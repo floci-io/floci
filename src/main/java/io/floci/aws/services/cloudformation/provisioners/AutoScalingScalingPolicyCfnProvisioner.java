@@ -22,6 +22,7 @@ import java.util.Set;
  * StepAdjustments, MinAdjustmentMagnitude, MetricAggregationType, PredictiveScalingConfiguration
  * and the customized-metric and DisableScaleIn parts of TargetTrackingConfiguration have no
  * counterpart in {@link ScalingPolicy} and are accepted without effect.
+ * A failed stack update rolls the policy back by rewriting the previous template's properties.
  */
 @ApplicationScoped
 public class AutoScalingScalingPolicyCfnProvisioner implements CfnResourceProvisioner {

@@ -258,6 +258,50 @@ class CognitoFederatedSignInIntegrationTest {
         }
     }
 
+    // Catches: Floci's own request to an identity provider's token endpoint reaching the instance-metadata address.
+    @Test
+    void idpResponseRefusesATokenEndpointOnTheMetadataAddress() throws Exception {
+        String domain = "federated-metadata-" + System.nanoTime() + ".teos.localhost.floci.io";
+        String poolId = cognitoJson("CreateUserPool", "{\"PoolName\":\"MetadataIdpPool\"}")
+                .path("UserPool").path("Id").asString();
+        String clientId = cognitoJson("CreateUserPoolClient", """
+                {"UserPoolId":"%s","ClientName":"metadata-client","AllowedOAuthFlowsUserPoolClient":true,
+                 "AllowedOAuthFlows":["code"],"AllowedOAuthScopes":["openid"],"CallbackURLs":["https://client.example/callback"]}
+                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
+        cognitoJson("CreateIdentityProvider", """
+                {"UserPoolId":"%s","ProviderName":"MetadataIdp","ProviderType":"OIDC",
+                 "ProviderDetails":{"authorize_url":"https://idp.example/authorize","token_url":"http://169.254.169.254/latest/meta-data/","attributes_url":"http://169.254.169.254/latest/meta-data/iam/","client_id":"provider-client"},
+                 "AttributeMapping":{"username":"sub"}}
+                """.formatted(poolId));
+        cognitoJson("CreateUserPoolDomain", customDomain(domain, poolId, requestCertificate(domain)));
+        String location = given()
+                .redirects().follow(false)
+                .header("Host", domain)
+                .queryParam("client_id", clientId)
+                .queryParam("redirect_uri", "https://client.example/callback")
+                .queryParam("response_type", "code")
+                .queryParam("scope", "openid")
+                .queryParam("identity_provider", "MetadataIdp")
+                .when()
+                .get("/oauth2/authorize")
+                .then().statusCode(302).extract().header("Location");
+
+        given()
+                .redirects().follow(false)
+                .header("Host", domain)
+                .queryParam("state", queryParameter(location, "state"))
+                .queryParam("code", "provider-code")
+                .when()
+                .get("/oauth2/idpresponse")
+                .then()
+                .statusCode(400)
+                .body("error", equalTo("invalid_request"))
+                .body("error_description", equalTo(
+                        "Identity provider MetadataIdp token endpoint resolves to a link-local or metadata address"));
+
+        assertEquals(0, cognitoJson("ListUsers", "{\"UserPoolId\":\"%s\"}".formatted(poolId)).path("Users").size());
+    }
+
     private String queryParameter(String location, String name) {
         for (String parameter : URI.create(location).getRawQuery().split("&")) {
             String[] pair = parameter.split("=", 2);

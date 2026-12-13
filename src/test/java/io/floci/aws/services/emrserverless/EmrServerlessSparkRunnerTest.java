@@ -19,6 +19,7 @@ import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.LaunchImage;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
+import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.launcher.BootstrapProcess;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.s3.S3Service;
@@ -107,6 +108,11 @@ class EmrServerlessSparkRunnerTest {
     private static final SparkJobRunner.Storage ON_YARN = STORAGE.withYarn("ip-10-0-0-1.ec2.internal",
             "http://floci:4566");
     private static final List<String> AWS_ENVIRONMENT = List.of("AWS_ACCESS_KEY_ID=ASIASTEP",
+            "AWS_ENDPOINT_URL=http://floci:4566");
+    // The environment of a step whose image has EMR's Flink, added by Floci.
+    private static final Map<String, String> FLINK = Map.of("FLOCI_FLINK", "1");
+    // The AWS environment of a session of a cluster's instance profile's role.
+    private static final List<String> INSTANCE_ENVIRONMENT = List.of("AWS_ACCESS_KEY_ID=ASIAINSTANCE",
             "AWS_ENDPOINT_URL=http://floci:4566");
 
     private final EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
@@ -1277,6 +1283,110 @@ class EmrServerlessSparkRunnerTest {
     }
 
     @Test
+    void aCommandsFlinkOnItsClustersYarnFindsTheNodesHadoopFlocisS3AndTheInstanceProfilesSession() {
+        String site = EmrServerlessSparkRunner.flinkSite(stepJob(Map.of()).onStorage(ON_YARN), "http://floci:4566",
+                INSTANCE_ENVIRONMENT);
+
+        // Flink passes a flink.yarn. key on to YARN, whose default class path is not the nodes' layout.
+        assertEquals(String.join("\n",
+                "flink.yarn.application.classpath: $HADOOP_CONF_DIR,/usr/lib/hadoop-mapreduce/*,"
+                        + "/usr/lib/hadoop-mapreduce/lib/*,/usr/lib/hadoop/*,/usr/lib/hadoop/lib/*,"
+                        + "/usr/lib/hadoop-hdfs/*,/usr/lib/hadoop-hdfs/lib/*,/usr/lib/hadoop-yarn/*,"
+                        + "/usr/lib/hadoop-yarn/lib/*,/usr/lib/hadoop-lzo/lib/*",
+                // Its JobManagers archive their completed jobs where the primary node's history server reads them.
+                "jobmanager.archive.fs.dir: hdfs:///completed-jobs/",
+                "fs.s3a.endpoint: http://floci:4566",
+                "fs.s3a.endpoint.region: eu-west-1",
+                "fs.s3a.path.style.access: true",
+                "fs.s3a.committer.magic.track.commits.in.memory.enabled: true",
+                "fs.s3.impl: org.apache.hadoop.fs.s3a.S3AFileSystem",
+                "fs.AbstractFileSystem.s3.impl: org.apache.hadoop.fs.s3a.S3A",
+                "containerized.master.env.AWS_ACCESS_KEY_ID: ASIAINSTANCE",
+                "containerized.taskmanager.env.AWS_ACCESS_KEY_ID: ASIAINSTANCE",
+                "containerized.master.env.AWS_ENDPOINT_URL: http://floci:4566",
+                "containerized.taskmanager.env.AWS_ENDPOINT_URL: http://floci:4566"), site);
+    }
+
+    @Test
+    void aFlinkCommandsJobManagerAndTaskManagersGetTheClustersInstanceSessionNotTheSteps() {
+        // A detached session keeps them past the step, whose credentials end with it.
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+        SessionCreds instance = new SessionCreds("ASIAINSTANCE", "secret", "token");
+        when(awsEnv.sdkBaselineEnv("eu-west-1", Optional.empty(), "http://floci:4566", Optional.of(instance),
+                "123456789012")).thenReturn(INSTANCE_ENVIRONMENT);
+        when(awsEnv.sdkBaselineEnv(eq("eu-west-1"), eq(Optional.empty()), eq("http://floci:4566"),
+                argThat(credentials -> credentials.isEmpty()), any())).thenReturn(AWS_ENVIRONMENT);
+
+        runner(builder).run(commandJob(List.of("flink-yarn-session", "-d"), Map.of(),
+                ON_YARN.withInstanceSession(instance), FLINK), progress);
+
+        verify(spec).withEnv(eq("FLOCI_FLINK_SITE"), argThat(site ->
+                site.contains("containerized.master.env.AWS_ACCESS_KEY_ID: ASIAINSTANCE")
+                        && site.contains("containerized.taskmanager.env.AWS_ACCESS_KEY_ID: ASIAINSTANCE")
+                        && !site.contains("ASIASTEP")));
+    }
+
+    @Test
+    void aCommandOnItsClustersYarnGetsItsFlinkSiteWhichItsFlinkConfigurationTakesFirst() {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+
+        runner(builder).run(commandJob(List.of("flink-yarn-session", "-d"), Map.of(), ON_YARN, FLINK), progress);
+
+        verify(spec).withEnv(eq("FLOCI_FLINK_SITE"), argThat(site -> site.startsWith(
+                "flink.yarn.application.classpath: $HADOOP_CONF_DIR,/usr/lib/hadoop-mapreduce/*,")));
+        verify(spec).withEntrypoint(argThat(entrypoint -> entrypoint.get(2).contains(String.join("\n",
+                "if [ -n \"${FLOCI_FLINK_SITE:-}\" ] && [ -d \"${FLINK_CONF_DIR:-/etc/flink/conf}\" ]; then",
+                "  mkdir -p /tmp/floci-flink-conf",
+                "  cp -rL \"${FLINK_CONF_DIR:-/etc/flink/conf}/.\" /tmp/floci-flink-conf 2>/dev/null",
+                "  printf \"\\n%s\\n\" \"$FLOCI_FLINK_SITE\" >> /tmp/floci-flink-conf/flink-conf.yaml"))
+                && entrypoint.get(2).contains("  flink_lines flink-conf.yaml \"${FLOCI_FLINK_CONF:-}\"\n")
+                && entrypoint.get(2).contains("  export FLINK_CONF_DIR=/tmp/floci-flink-conf\nfi")));
+    }
+
+    @Test
+    void aFlinkCommandWithNoInstanceSessionGivesItsJobManagerAndTaskManagersItsOwnEnvironment() {
+        // A step with a runtime role, whose jobs cannot use the cluster's instance profile.
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+        when(awsEnv.sdkBaselineEnv(eq("eu-west-1"), eq(Optional.empty()), eq("http://floci:4566"),
+                argThat(credentials -> credentials.isEmpty()), any())).thenReturn(AWS_ENVIRONMENT);
+
+        runner(builder).run(commandJob(List.of("flink-yarn-session", "-d"), Map.of(), ON_YARN, FLINK), progress);
+
+        verify(spec).withEnv(eq("FLOCI_FLINK_SITE"), argThat(site ->
+                site.contains("containerized.master.env.AWS_ACCESS_KEY_ID: ASIASTEP")
+                        && site.contains("containerized.taskmanager.env.AWS_ACCESS_KEY_ID: ASIASTEP")));
+    }
+
+    @Test
+    void aCommandWhereThereIsNoYarnGetsNoFlinkSite() {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+
+        runner(builder).run(commandJob(List.of("flink-yarn-session", "-d"), Map.of(), STORAGE, FLINK), progress);
+
+        verify(spec, never()).withEnv(eq("FLOCI_FLINK_SITE"), anyString());
+    }
+
+    @Test
+    void aCommandOnYarnWhoseImageHasNoFlinkOfFlocisGetsNoFlinkSite() {
+        // A Flink a bootstrap action installs, with Floci's off, keeps its own configuration.
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+
+        runner(builder).run(commandJob(List.of("flink-yarn-session", "-d"), Map.of(), ON_YARN), progress);
+
+        verify(spec, never()).withEnv(eq("FLOCI_FLINK_SITE"), anyString());
+    }
+
+    @Test
     void aCommandOnItsClusterGetsItsTezSite() {
         ContainerBuilder builder = mock(ContainerBuilder.class);
         ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
@@ -1716,6 +1826,38 @@ class EmrServerlessSparkRunnerTest {
     }
 
     @Test
+    void aStepsCommandFindsAnAwsThatTakesTheImagesCliToFloci(@TempDir Path folder) throws Exception {
+        ContainerBuilder builder = mock(ContainerBuilder.class);
+        ContainerBuilder.Builder spec = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
+        when(builder.newContainer(anyString())).thenReturn(spec);
+
+        runner(builder).run(commandJob(List.of("bash", "-c", "aws s3 cp s3://bucket/key /tmp/"), Map.of(), STORAGE),
+                progress);
+
+        ArgumentCaptor<List<String>> entrypoint = ArgumentCaptor.captor();
+        verify(spec).withEntrypoint(entrypoint.capture());
+        String script = entrypoint.getValue().get(2);
+        // The wrapper's lines that write it and make it runnable, in the block they run in, in a folder of the test's.
+        int start = script.indexOf("  cat > /tmp/floci-bin/sudo");
+        assertTrue(start >= 0, script);
+        int end = script.indexOf("\n", script.indexOf("  chmod +x ", start));
+        Path bin = Files.createDirectory(folder.resolve("bin"));
+        Path image = Files.createDirectory(folder.resolve("image"));
+        for (String name : List.of("hdfs", "hadoop-streaming")) {
+            Files.writeString(bin.resolve(name), "");
+        }
+        FakeAwsCli.write(image, "1.18.147");
+        String lines = script.substring(start, end).replace("/tmp/floci-bin/", bin + "/");
+        BootstrapProcess.Result written = BootstrapProcess.run(new ProcessBuilder("bash", "-c",
+                "if true; then\n" + lines + "\nfi").directory(folder.toFile()));
+        assertEquals(0, written.exit(), written.output());
+
+        assertEquals(new BootstrapProcess.Result(0, "--endpoint-url|http://floci:4566|s3|ls|"),
+                BootstrapProcess.run(FakeAwsCli.command(List.of(bin.resolve("aws").toString(), "s3", "ls"),
+                        bin + ":" + image + ":/usr/bin:/bin", "http://floci:4566", folder)));
+    }
+
+    @Test
     void aHiveStepOnAClusterFindsTheSudoAStepHasButAnEmrServerlessHiveRunDoesNot(@TempDir Path folder)
             throws Exception {
         ContainerBuilder builder = mock(ContainerBuilder.class);
@@ -1739,6 +1881,14 @@ class EmrServerlessSparkRunnerTest {
                 block + "\nsudo -u hadoop sh -c 'printf \"%s|\" \"$0\"' ran").directory(folder.toFile());
         shell.environment().put("FLOCI_CLUSTER_STEP", "1");
         assertEquals(new BootstrapProcess.Result(0, "ran|"), BootstrapProcess.run(shell));
+        // Its shell commands find Floci's aws too, which takes the emr-6.x images' CLI to Floci.
+        Path image = Files.createDirectory(folder.resolve("image"));
+        FakeAwsCli.write(image, "1.18.147");
+        ProcessBuilder aws = FakeAwsCli.command(List.of("bash", "-c", block + "\naws s3 ls"),
+                image + ":/usr/bin:/bin", "http://floci:4566", folder);
+        aws.environment().put("FLOCI_CLUSTER_STEP", "1");
+        assertEquals(new BootstrapProcess.Result(0, "--endpoint-url|http://floci:4566|s3|ls|"),
+                BootstrapProcess.run(aws.directory(folder.toFile())));
 
         ContainerBuilder serverlessBuilder = mock(ContainerBuilder.class);
         ContainerBuilder.Builder serverless = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
@@ -2595,9 +2745,17 @@ class EmrServerlessSparkRunnerTest {
 
     private static SparkJobRunner.Job commandJob(List<String> command, Map<String, String> sparkDefaults,
                                                  SparkJobRunner.Storage storage) {
+        return commandJob(command, sparkDefaults, storage, Map.of());
+    }
+
+    // The same, with these variables in its environment too.
+    private static SparkJobRunner.Job commandJob(List<String> command, Map<String, String> sparkDefaults,
+                                                 SparkJobRunner.Storage storage, Map<String, String> variables) {
+        Map<String, String> environment = new LinkedHashMap<>(Map.of("PYSPARK_PYTHON", "/usr/bin/python3.11"));
+        environment.putAll(variables);
         return new SparkJobRunner.Job("emr", "s-1A2B3C4D5E6F7", "123456789012", "eu-west-1", "emr-7.5.0", SPARK, null,
                 null, "floci-network", "arn:aws:iam::123456789012:role/job", sparkDefaults, List.of(), command,
-                Duration.ZERO, null, null, Map.of("PYSPARK_PYTHON", "/usr/bin/python3.11"), List.of(),
+                Duration.ZERO, null, null, environment, List.of(),
                 storage, Map.of(), Map.of(), Map.of(), Map.of(), Map.of(), null);
     }
 

@@ -403,6 +403,7 @@ class ContainerLauncherTest {
 
         ContainerSpec spec = captureRealContainerSpec();
         assertEquals(256L * 1024 * 1024, spec.memoryBytes());
+        assertNull(spec.nanoCpus());
         assertEquals(256L * 1024 * 1024, spec.linuxOptions().memorySwapBytes(),
                 "memory plus swap equal to the memory limit: no swap");
     }
@@ -421,6 +422,59 @@ class ContainerLauncherTest {
         assertEquals(128L * 1024 * 1024, spec.memoryBytes());
         assertEquals(128L * 1024 * 1024, spec.linuxOptions().memorySwapBytes(),
                 "memory plus swap equal to the memory limit: no swap");
+    }
+
+    @ParameterizedTest
+    @CsvSource({", 72357263", "1536, 868287167", "1769, 1000000000", "10240, 5788581119"})
+    void launchScalesCpuQuotaWithFunctionMemory(Integer memorySize, long expectedNanoCpus) {
+        EmulatorConfig.LambdaServiceConfig lambda = config.services().lambda();
+        when(lambda.scaleCpuWithMemory()).thenReturn(true);
+        LambdaFunction fn = new LambdaFunction();
+        fn.setFunctionName("cpu-fn");
+        fn.setHotReloadHostPath("/home/ci/code");
+        fn.setRuntime("nodejs20.x");
+        fn.setHandler("index.handler");
+        if (memorySize != null) {
+            fn.setMemorySize(memorySize);
+        }
+
+        launcher.launch(fn);
+
+        assertEquals(expectedNanoCpus, captureRealContainerSpec().nanoCpus());
+    }
+
+    @Test
+    void launchSkipsCpuQuotaForLegacyMemoryBelowTheSupportedRange() {
+        EmulatorConfig.LambdaServiceConfig lambda = config.services().lambda();
+        when(lambda.scaleCpuWithMemory()).thenReturn(true);
+        LambdaFunction fn = new LambdaFunction();
+        fn.setFunctionName("legacy-memory");
+        fn.setHotReloadHostPath("/home/ci/code");
+        fn.setRuntime("nodejs20.x");
+        fn.setHandler("index.handler");
+        fn.setMemorySize(16);
+
+        launcher.launch(fn);
+
+        ContainerSpec spec = captureRealContainerSpec();
+        assertNull(spec.nanoCpus());
+        assertEquals(16L * 1024 * 1024, spec.memoryBytes());
+    }
+
+    @Test
+    void launchSkipsCpuQuotaWhenDockerCannotSupplyIt() {
+        EmulatorConfig.LambdaServiceConfig lambda = config.services().lambda();
+        when(lambda.scaleCpuWithMemory()).thenReturn(true);
+        when(lifecycleManager.cpuQuotaUnavailable()).thenReturn(true);
+        LambdaFunction fn = new LambdaFunction();
+        fn.setFunctionName("no-cpu-quota");
+        fn.setHotReloadHostPath("/home/ci/code");
+        fn.setRuntime("nodejs20.x");
+        fn.setHandler("index.handler");
+
+        launcher.launch(fn);
+
+        assertNull(captureRealContainerSpec().nanoCpus());
     }
 
     @Test
@@ -901,6 +955,7 @@ class ContainerLauncherTest {
         when(config.services().lambda().dockerFlags()).thenReturn(Optional.of(
                 "--env NODE_EXTRA_CA_CERTS=/opt/certs/root.pem "
                         + "--volume /tmp/certs:/opt/certs:ro --add-host api.local:host-gateway "
+                        + "--tmpfs /tmp:rw,exec,size=512m --tmpfs /scratch --storage-opt size=1g "
                         + "--dns 1.1.1.1 --label purpose=debug --network lambda-net "
                         + "--user 1000:1000 --privileged --publish 127.0.0.1:5050:5050"));
         Path codePath = Files.createDirectory(tempDir.resolve("flags-code"));
@@ -915,6 +970,8 @@ class ContainerLauncherTest {
 
         ContainerSpec spec = captureRealContainerSpec();
         assertTrue(spec.env().contains("NODE_EXTRA_CA_CERTS=/opt/certs/root.pem"));
+        assertEquals(Map.of("/tmp", "rw,exec,size=512m", "/scratch", ""), spec.linuxOptions().tmpfs());
+        assertEquals(Map.of("size", "1g"), spec.linuxOptions().storageOpts());
         assertEquals("lambda-net", spec.networkMode());
         assertEquals("1000:1000", spec.user());
         assertTrue(spec.privileged());
@@ -945,6 +1002,16 @@ class ContainerLauncherTest {
         ContainerSpec spec = captureRealContainerSpec();
         assertEquals("172.18.0.4", spec.dnsServers().getFirst());
         assertTrue(spec.env().contains("AWS_ENDPOINT_URL=http://localhost.floci.io:4566"));
+    }
+
+    @Test
+    void launchFunction_rejectsBlankTmpfsTarget() {
+        when(config.services().lambda().dockerFlags()).thenReturn(Optional.of("--tmpfs :size=512m"));
+
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
+                () -> launcher.launch(imageFunction()));
+
+        assertTrue(exception.getMessage().contains("tmpfs target"));
     }
 
     @Test

@@ -5,6 +5,7 @@ import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testutil.UrlEncodedTagSets;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -26,9 +27,11 @@ import java.util.Map;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
+import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -43,6 +46,8 @@ class IamTagOnCreateEnforcementIntegrationTest {
 
     private static final String ADMIN = "test";
     private static final String ACCOUNT = "000000000000";
+    private static final String CLOUDFRONT_XMLNS = "http://cloudfront.amazonaws.com/doc/2020-05-31/";
+    private static final String ROUTE53_XMLNS = "https://route53.amazonaws.com/doc/2013-04-01/";
     private static final String IMAGE = "ami-0abcdef1234567890";
     private static final String TRUST = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
             + "\"Principal\":{\"Service\":\"lambda.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"}]}";
@@ -609,6 +614,36 @@ class IamTagOnCreateEnforcementIntegrationTest {
     }
 
     /**
+     * IoT's CreateTopicRule sends a rule's tags in the {@code x-amz-tagging} header, "For URI Request parameters use
+     * format: ...key1=value1&key2=value2...": a rule created with them needs {@code iot:TagResource} too, and
+     * {@code CreateTopicRule} is checked with them, past S3's 10 as well, since IoT takes up to 50 on a resource.
+     */
+    @Test
+    void aTopicRuleCreatedWithTagsInItsHeaderNeedsTagResourceAndIsCheckedWithThem() {
+        User user = user("tag-topic-rule");
+        String name = "tagRule_" + suffix();
+        String rule = "{\"topicRulePayload\":{\"sql\":\"SELECT * FROM 'iam/tagged'\",\"actions\":[]}}";
+        String eleven = UrlEncodedTagSets.header(UrlEncodedTagSets.numbered(Map.of("team", "blue"), 10));
+        user.policy(allow("iot:CreateTopicRule"));
+        refusedRest(user.rest("iot").header("x-amz-tagging", "team=blue").body(rule).post("/rules/" + name).then(),
+                "iot:TagResource");
+
+        user.policy(allow("iot:CreateTopicRule") + "," + allow("iot:TagResource") + ","
+                + denyTeam("iot:CreateTopicRule", "red"));
+        refusedRest(user.rest("iot").header("x-amz-tagging", "k=v&team=red").body(rule).post("/rules/" + name).then(),
+                "iot:CreateTopicRule");
+        user.rest("iot").header("x-amz-tagging", eleven).body(rule).post("/rules/" + name).then()
+                .statusCode(200);
+        cleanup.register(() -> admin("iot").delete("/rules/" + name));
+        admin("iot").queryParam("resourceArn", "arn:aws:iot:us-east-1:" + ACCOUNT + ":rule/" + name).get("/tags")
+                .then().statusCode(200).body("tags.size()", equalTo(11));
+
+        user.policy(allow("iot:CreateTopicRule"));
+        user.rest("iot").body(rule).post("/rules/" + name + "_untagged").then().statusCode(200);
+        cleanup.register(() -> admin("iot").delete("/rules/" + name + "_untagged"));
+    }
+
+    /**
      * A domain created with tags needs {@code es:AddTags} on the domain its body names, in both OpenSearch API
      * versions, as the OpenSearch Service developer guide's policy for creating a domain only with a tag grants
      * {@code es:CreateDomain} and {@code es:AddTags}; the create's own action is checked with the tags it carries,
@@ -841,6 +876,302 @@ class IamTagOnCreateEnforcementIntegrationTest {
         cleanup.register(() -> admin("guardduty", region).delete("/detector/{id}", untagged));
     }
 
+    /**
+     * Batch checks {@code batch:SetCapacityTags} for a compute environment's {@code computeResources.capacityTags}
+     * alone, "whenever a CreateComputeEnvironment or UpdateComputeEnvironment request includes capacityTags", and
+     * {@code batch:TagResource} for the compute environment's own {@code tags}: a deny on one never refuses the
+     * other's tags, a request including empty capacity tags is checked too, and a request carrying none needs no
+     * {@code batch:SetCapacityTags}.
+     */
+    @Test
+    void capacityTagsNeedSetCapacityTagsAloneAndTheComputeEnvironmentsTagsTagResource() {
+        User user = user("tag-capacity");
+        user.policy(allow("batch:*") + "," + denyTeam("batch:SetCapacityTags", "red") + ","
+                + denyTeam("batch:TagResource", "green"));
+        String name = "tag-capacity-" + suffix();
+        cleanup.register(() -> deleteComputeEnvironment(name));
+
+        refusedRest(user.rest("batch").body(computeEnvironment(name, "red", "blue"))
+                .post("/v1/createcomputeenvironment").then(), "batch:SetCapacityTags");
+        refusedRest(user.rest("batch").body(computeEnvironment(name, "blue", "green"))
+                .post("/v1/createcomputeenvironment").then(), "batch:TagResource");
+        refusedRest(user.rest("batch").body("{\"computeEnvironment\":\"" + name + "\",\"computeResources\":"
+                + "{\"capacityTags\":{\"team\":\"red\"}}}").post("/v1/updatecomputeenvironment").then(),
+                "batch:SetCapacityTags");
+        // Capacity tags a TagResource deny names, and tags a SetCapacityTags deny names, are not theirs.
+        user.rest("batch").body(computeEnvironment(name, "green", "red")).post("/v1/createcomputeenvironment").then()
+                .statusCode(200).body("computeEnvironmentName", equalTo(name));
+
+        user.policy(allow("batch:*") + ",{\"Effect\":\"Deny\",\"Action\":\"batch:SetCapacityTags\","
+                + "\"Resource\":\"*\"}");
+        refusedRest(user.rest("batch").body("{\"computeEnvironment\":\"" + name + "\",\"computeResources\":"
+                + "{\"capacityTags\":{}}}").post("/v1/updatecomputeenvironment").then(), "batch:SetCapacityTags");
+        refusedRest(user.rest("batch").body("{\"computeEnvironmentName\":\"" + name + "-empty\",\"type\":"
+                + "\"UNMANAGED\",\"computeResources\":{\"capacityTags\":{}}}").post("/v1/createcomputeenvironment")
+                .then(), "batch:SetCapacityTags");
+        user.rest("batch").body("{\"computeEnvironment\":\"" + name + "\",\"computeResources\":{\"maxvCpus\":4}}")
+                .post("/v1/updatecomputeenvironment").then().statusCode(200);
+        admin("batch").contentType("application/json").body("{\"computeEnvironments\":[\"" + name + "\"]}")
+                .post("/v1/describecomputeenvironments").then().statusCode(200)
+                .body("computeEnvironments[0].computeResources.capacityTags.team", equalTo("green"))
+                .body("computeEnvironments[0].tags.team", equalTo("red"));
+
+        user.policy(allow("batch:CreateComputeEnvironment") + "," + allow("batch:TagResource"));
+        cleanup.register(() -> deleteComputeEnvironment(name + "-plain"));
+        user.rest("batch").body("{\"computeEnvironmentName\":\"" + name + "-plain\",\"type\":\"UNMANAGED\","
+                + "\"state\":\"DISABLED\",\"tags\":{\"team\":\"blue\"}}").post("/v1/createcomputeenvironment")
+                .then().statusCode(200).body("computeEnvironmentName", equalTo(name + "-plain"));
+    }
+
+    /**
+     * QuickSight, AWS Marketplace and Service Catalog are read too: a dashboard's tags need
+     * {@code quicksight:TagResource}, a change set's {@code ChangeSetTags} {@code aws-marketplace:TagResource}, and
+     * a portfolio update's {@code AddTags} and {@code RemoveTags} go to its own action, as the request's tags and the
+     * keys of the tags it removes. A refused update leaves the portfolio's tags as they were.
+     */
+    @Test
+    void dashboardsChangeSetsAndPortfolioUpdatesAreCheckedWithTheirTags() {
+        User user = user("tag-catalogs");
+        user.policy(allow("quicksight:*") + "," + allow("aws-marketplace:*") + "," + allow("servicecatalog:*") + ","
+                + denyTeam("quicksight:TagResource", "red") + "," + denyTeam("aws-marketplace:TagResource", "red")
+                + "," + denyTeam("servicecatalog:UpdatePortfolio", "red") + ",{\"Effect\":\"Deny\","
+                + "\"Action\":\"servicecatalog:UpdatePortfolio\",\"Resource\":\"*\","
+                + "\"Condition\":{\"ForAnyValue:StringEquals\":{\"aws:TagKeys\":[\"owner\"]}}}");
+        String dashboard = "tag-dashboard-" + suffix();
+        cleanup.register(() -> admin("quicksight").delete("/accounts/" + ACCOUNT + "/dashboards/" + dashboard));
+
+        // QuickSight's model sends AccessDeniedException as a 401.
+        user.rest("quicksight").body(dashboard(dashboard, "red"))
+                .post("/accounts/" + ACCOUNT + "/dashboards/" + dashboard).then().statusCode(401)
+                .body(containsString("not authorized to perform: quicksight:TagResource"));
+        user.rest("quicksight").body(dashboard(dashboard, "blue"))
+                .post("/accounts/" + ACCOUNT + "/dashboards/" + dashboard).then().statusCode(202)
+                .body("DashboardId", equalTo(dashboard));
+
+        refusedRest(user.rest("aws-marketplace").body(changeSet("red")).post("/StartChangeSet").then(),
+                "aws-marketplace:TagResource");
+        user.rest("aws-marketplace").body(changeSet("blue")).post("/StartChangeSet").then().statusCode(200)
+                .body("ChangeSetId", notNullValue());
+
+        String portfolio = admin("servicecatalog").contentType("application/x-amz-json-1.1")
+                .header("X-Amz-Target", "AWS242ServiceCatalogService.CreatePortfolio")
+                .body("{\"DisplayName\":\"tagged\",\"ProviderName\":\"floci\",\"Tags\":[{\"Key\":\"owner\","
+                        + "\"Value\":\"ops\"},{\"Key\":\"env\",\"Value\":\"dev\"}]}")
+                .post("/").then().statusCode(200).extract().path("PortfolioDetail.Id");
+        cleanup.register(() -> admin("servicecatalog").contentType("application/x-amz-json-1.1")
+                .header("X-Amz-Target", "AWS242ServiceCatalogService.DeletePortfolio")
+                .body("{\"Id\":\"" + portfolio + "\"}").post("/"));
+        refusedJson(user.json("servicecatalog", "AWS242ServiceCatalogService.UpdatePortfolio", "1.1")
+                .body("{\"Id\":\"" + portfolio + "\",\"AddTags\":[{\"Key\":\"team\",\"Value\":\"red\"}]}")
+                .post("/").then(), "servicecatalog:UpdatePortfolio");
+        refusedJson(user.json("servicecatalog", "AWS242ServiceCatalogService.UpdatePortfolio", "1.1")
+                .body("{\"Id\":\"" + portfolio + "\",\"RemoveTags\":[\"owner\"]}").post("/").then(),
+                "servicecatalog:UpdatePortfolio");
+        user.json("servicecatalog", "AWS242ServiceCatalogService.UpdatePortfolio", "1.1")
+                .body("{\"Id\":\"" + portfolio + "\",\"AddTags\":[{\"Key\":\"team\",\"Value\":\"blue\"}],"
+                        + "\"RemoveTags\":[\"env\"]}").post("/").then().statusCode(200)
+                .body("Tags.Key", contains("owner", "team"));
+        admin("servicecatalog").contentType("application/x-amz-json-1.1")
+                .header("X-Amz-Target", "AWS242ServiceCatalogService.DescribePortfolio")
+                .body("{\"Id\":\"" + portfolio + "\"}").post("/").then().statusCode(200)
+                .body("Tags.Key", contains("owner", "team")).body("Tags.Value", contains("ops", "blue"));
+    }
+
+    /**
+     * A create's tags are checked on what its tagging action takes of what it makes. Batch's RegisterJobDefinition
+     * makes a job definition, while {@code batch:TagResource} takes the revision it registers,
+     * {@code job-definition/<name>:<revision>}; Marketplace's StartChangeSet makes a change set, on which
+     * {@code aws-marketplace:TagResource} is checked for its {@code ChangeSetTags}, not on the entity it changes. So an
+     * allow and a deny written for those resources each hold.
+     */
+    @Test
+    void aCreatesTagsAreCheckedOnTheRevisionOrChangeSetItMakes() {
+        User user = user("tag-made");
+        String definition = "tag-definition-" + suffix();
+        String revisions = "arn:aws:batch:*:*:job-definition/" + definition + ":*";
+        String register = "{\"jobDefinitionName\":\"" + definition + "\",\"type\":\"container\","
+                + "\"containerProperties\":{\"image\":\"busybox\",\"vcpus\":1,\"memory\":128},"
+                + "\"tags\":{\"team\":\"blue\"}}";
+        cleanup.register(() -> admin("batch").contentType("application/json")
+                .body("{\"jobDefinition\":\"" + definition + ":1\"}").post("/v1/deregisterjobdefinition"));
+        user.policy(allow("batch:*") + "," + on("Deny", "batch:TagResource", revisions));
+        refusedRest(user.rest("batch").body(register).post("/v1/registerjobdefinition").then(), "batch:TagResource");
+        user.policy(allow("batch:RegisterJobDefinition") + "," + on("Allow", "batch:TagResource", revisions));
+        user.rest("batch").body(register).post("/v1/registerjobdefinition").then().statusCode(200)
+                .body("revision", equalTo(1));
+
+        String changeSets = "arn:aws:aws-marketplace:*:*:AWSMarketplace/ChangeSet/*";
+        user.policy(allow("aws-marketplace:*") + "," + on("Deny", "aws-marketplace:TagResource", changeSets));
+        refusedRest(user.rest("aws-marketplace").body(changeSet("blue")).post("/StartChangeSet").then(),
+                "aws-marketplace:TagResource");
+        user.policy(allow("aws-marketplace:StartChangeSet") + ","
+                + on("Allow", "aws-marketplace:TagResource", changeSets));
+        user.rest("aws-marketplace").body(changeSet("blue")).post("/StartChangeSet").then().statusCode(200)
+                .body("ChangeSetId", notNullValue());
+    }
+
+    /**
+     * CloudFront and Route 53 send tags in an XML body. A CloudFront create carries them at {@code Tags/Items/Tag},
+     * checked with {@code cloudfront:TagResource}; its TagResource sends the {@code Tags} as the body and its
+     * UntagResource the {@code TagKeys}; Route 53's ChangeTagsForResource adds {@code AddTags} and removes
+     * {@code RemoveTagKeys}, checked with its own action. Their handlers apply a {@code Tag} wherever the body holds
+     * one, a key given again keeping its last value, so a {@code Tag} outside {@code Tags} is checked too.
+     */
+    @Test
+    void cloudFrontAndRoute53RequestsAreCheckedWithTheTagsOfTheirXmlBodies() {
+        User user = user("tag-xml");
+        String ownerKey = ",{\"Effect\":\"Deny\",\"Action\":\"%s\",\"Resource\":\"*\",\"Condition\":"
+                + "{\"ForAnyValue:StringEquals\":{\"aws:TagKeys\":[\"owner\"]}}}";
+        user.policy(allow("cloudfront:*") + "," + allow("route53:*") + "," + denyTeam("cloudfront:TagResource", "red")
+                + "," + denyTeam("route53:ChangeTagsForResource", "red")
+                + ownerKey.formatted("cloudfront:UntagResource") + ownerKey.formatted("route53:ChangeTagsForResource"));
+
+        String store = "tag-kvs-" + suffix();
+        refused(user.xml("cloudfront").body(keyValueStore(store, "<Tags><Items>" + tag("team", "red") + "</Items>"
+                + "</Tags>")).post("/2020-05-31/key-value-store").then(), "cloudfront:TagResource");
+        refused(user.xml("cloudfront").body(keyValueStore(store, "<Tags><Items>" + tag("team", "blue")
+                + "</Items></Tags>" + tag("team", "red"))).post("/2020-05-31/key-value-store").then(),
+                "cloudfront:TagResource");
+        Response created = user.xml("cloudfront").body(keyValueStore(store, "<Tags><Items>" + tag("team", "blue")
+                + tag("owner", "ops") + "</Items></Tags>")).post("/2020-05-31/key-value-store");
+        created.then().statusCode(201);
+        String etag = created.header("ETag");
+        cleanup.register(() -> admin("cloudfront").header("If-Match", etag)
+                .delete("/2020-05-31/key-value-store/" + store).then().statusCode(204));
+        String arn = created.xmlPath().getString("KeyValueStore.ARN");
+
+        refused(user.xml("cloudfront").queryParam("Operation", "Tag").queryParam("Resource", arn)
+                .body("<Tags xmlns=\"" + CLOUDFRONT_XMLNS + "\"><Items>" + tag("team", "red") + "</Items></Tags>")
+                .post("/2020-05-31/tagging").then(), "cloudfront:TagResource");
+        user.xml("cloudfront").queryParam("Operation", "Tag").queryParam("Resource", arn)
+                .body("<Tags xmlns=\"" + CLOUDFRONT_XMLNS + "\"><Items>" + tag("env", "dev") + "</Items></Tags>")
+                .post("/2020-05-31/tagging").then().statusCode(204);
+        refused(user.xml("cloudfront").queryParam("Operation", "Untag").queryParam("Resource", arn)
+                .body("<TagKeys xmlns=\"" + CLOUDFRONT_XMLNS + "\"><Items><Key>owner</Key></Items></TagKeys>")
+                .post("/2020-05-31/tagging").then(), "cloudfront:UntagResource");
+        user.xml("cloudfront").queryParam("Operation", "Untag").queryParam("Resource", arn)
+                .body("<TagKeys xmlns=\"" + CLOUDFRONT_XMLNS + "\"><Items><Key>env</Key></Items></TagKeys>")
+                .post("/2020-05-31/tagging").then().statusCode(204);
+        admin("cloudfront").queryParam("Resource", arn).get("/2020-05-31/tagging").then().statusCode(200)
+                .body(containsString("<Key>team</Key>")).body(containsString("<Key>owner</Key>"))
+                .body(not(containsString("<Key>env</Key>")));
+
+        String tags = hostedZoneTags();
+        refused(user.xml("route53").body(changeTags("<AddTags>" + tag("team", "red") + "</AddTags>")).post(tags)
+                .then(), "route53:ChangeTagsForResource");
+        refused(user.xml("route53").body(changeTags(tag("team", "red"))).post(tags).then(),
+                "route53:ChangeTagsForResource");
+        refused(user.xml("route53").body(changeTags("<RemoveTagKeys><Key>owner</Key></RemoveTagKeys>")).post(tags)
+                .then(), "route53:ChangeTagsForResource");
+        user.xml("route53").body(changeTags("<AddTags>" + tag("team", "blue") + "</AddTags>")).post(tags).then()
+                .statusCode(200);
+        admin("route53").get(tags).then().statusCode(200).body(containsString("<Key>team</Key>"))
+                .body(containsString("<Value>blue</Value>"));
+    }
+
+    /**
+     * S3's CreateBucket carries the tags it applies to the bucket in its {@code CreateBucketConfiguration}, and
+     * {@code s3:CreateBucket} takes {@code aws:RequestTag/<key>} and {@code aws:TagKeys}: it is checked with them, and
+     * the tags it applies are the ones checked, a tag giving its value twice keeping the later one.
+     */
+    @Test
+    void aBucketCreatedWithTagsIsCheckedWithThem() {
+        User user = user("tag-bucket");
+        user.policy(allow("s3:*") + "," + denyTeam("s3:CreateBucket", "red"));
+        String bucket = "tag-bucket-" + suffix();
+        cleanup.register(() -> EnforcementFixtures.removeBucket(baseUri.getPort(), auth(ADMIN, "s3"), bucket));
+
+        refused(user.xml("s3").body(bucketConfiguration(tag("team", "red"))).put("/" + bucket).then(),
+                "s3:CreateBucket");
+        admin("s3").head("/" + bucket).then().statusCode(404);
+        user.xml("s3").body(bucketConfiguration(tag("team", "blue"))).put("/" + bucket).then().statusCode(200);
+        admin("s3").get("/" + bucket + "?tagging").then().statusCode(200).body(containsString("<Key>team</Key>"))
+                .body(containsString("<Value>blue</Value>"));
+
+        String twice = "tag-bucket-twice-" + suffix();
+        cleanup.register(() -> EnforcementFixtures.removeBucket(baseUri.getPort(), auth(ADMIN, "s3"), twice));
+        String teamTwice = "<Tag><Key>team</Key><Value>%s</Value><Value>%s</Value></Tag>";
+        refused(user.xml("s3").body(bucketConfiguration(teamTwice.formatted("blue", "red"))).put("/" + twice).then(),
+                "s3:CreateBucket");
+        user.xml("s3").body(bucketConfiguration(teamTwice.formatted("red", "blue"))).put("/" + twice).then()
+                .statusCode(200);
+        admin("s3").get("/" + twice + "?tagging").then().statusCode(200).body(containsString("<Value>blue</Value>"))
+                .body(not(containsString("<Value>red</Value>")));
+    }
+
+    /**
+     * A bucket created with tags also needs {@code s3:TagResource}, as CreateBucket's API reference says of its
+     * {@code Tags}: "You must have the s3:TagResource permission to create a general purpose bucket with tags". One
+     * created with none needs {@code s3:CreateBucket} alone.
+     */
+    @Test
+    void aBucketCreatedWithTagsNeedsTagResource() {
+        User user = user("tag-bucket-tagging");
+        user.policy(allow("s3:CreateBucket"));
+        String bucket = "tag-bucket-tagging-" + suffix();
+        String plain = "tag-bucket-plain-" + suffix();
+        cleanup.register(() -> EnforcementFixtures.removeBucket(baseUri.getPort(), auth(ADMIN, "s3"), bucket));
+        cleanup.register(() -> EnforcementFixtures.removeBucket(baseUri.getPort(), auth(ADMIN, "s3"), plain));
+
+        refused(user.xml("s3").body(bucketConfiguration(tag("team", "blue"))).put("/" + bucket).then(),
+                "s3:TagResource");
+        admin("s3").head("/" + bucket).then().statusCode(404);
+        user.xml("s3").put("/" + plain).then().statusCode(200);
+
+        user.policy(allow("s3:CreateBucket") + "," + allow("s3:TagResource"));
+        user.xml("s3").body(bucketConfiguration(tag("team", "blue"))).put("/" + bucket).then().statusCode(200);
+    }
+
+    /**
+     * Route 53's ChangeTagsForResource removes the keys inside {@code RemoveTagKeys} alone, so a request adding tags
+     * alone removes none, and an allow on the tags it adds lets it through.
+     */
+    @Test
+    void aRoute53RequestAddingTagsAloneIsCheckedWithTheTagsItAdds() {
+        User user = user("tag-xml-add");
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"route53:ChangeTagsForResource\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:RequestTag/team\":\"blue\"}}}");
+        String tags = hostedZoneTags();
+        user.xml("route53").body(changeTags("<AddTags>" + tag("team", "blue") + "</AddTags>")).post(tags).then()
+                .statusCode(200);
+        refused(user.xml("route53").body(changeTags("<AddTags>" + tag("team", "red") + "</AddTags>")).post(tags)
+                .then(), "route53:ChangeTagsForResource");
+    }
+
+    /** The tagging path of a hosted zone an administrator creates, deleted after the test. */
+    private String hostedZoneTags() {
+        String zone = admin("route53").contentType("application/xml").body("<CreateHostedZoneRequest xmlns=\""
+                        + ROUTE53_XMLNS + "\"><Name>tag-" + suffix() + ".example.com</Name><CallerReference>"
+                        + suffix() + "</CallerReference></CreateHostedZoneRequest>")
+                .post("/2013-04-01/hostedzone").then().statusCode(201).extract().xmlPath()
+                .getString("CreateHostedZoneResponse.HostedZone.Id").replace("/hostedzone/", "");
+        cleanup.register(() -> admin("route53").delete("/2013-04-01/hostedzone/" + zone));
+        return "/2013-04-01/tags/hostedzone/" + zone;
+    }
+
+    /** A {@code CreateKeyValueStoreRequest} naming the store, with the XML given after its name. */
+    private static String keyValueStore(String name, String after) {
+        return "<CreateKeyValueStoreRequest xmlns=\"" + CLOUDFRONT_XMLNS + "\"><Name>" + name + "</Name>" + after
+                + "</CreateKeyValueStoreRequest>";
+    }
+
+    /** A Route 53 {@code ChangeTagsForResourceRequest} holding the XML given. */
+    private static String changeTags(String inside) {
+        return "<ChangeTagsForResourceRequest xmlns=\"" + ROUTE53_XMLNS + "\">" + inside
+                + "</ChangeTagsForResourceRequest>";
+    }
+
+    /** A {@code Tag} element of the key and value given. */
+    /** A {@code CreateBucketConfiguration} carrying {@code tags}, inside its {@code Tags}. */
+    private static String bucketConfiguration(String tags) {
+        return "<CreateBucketConfiguration xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Tags>" + tags
+                + "</Tags></CreateBucketConfiguration>";
+    }
+
+    private static String tag(String key, String value) {
+        return "<Tag><Key>" + key + "</Key><Value>" + value + "</Value></Tag>";
+    }
+
     /** An {@code EnableSecurityHub} body tagging the hub with the {@code team} given, or with no tags. */
     private static String hub(String team) {
         return team == null ? "{\"EnableDefaultStandards\":false}"
@@ -877,6 +1208,40 @@ class IamTagOnCreateEnforcementIntegrationTest {
             index++;
         }
         return request.post("/").then();
+    }
+
+    /** A deny of {@code action} for a request tagging {@code team} with {@code value}. */
+    private static String denyTeam(String action, String value) {
+        return "{\"Effect\":\"Deny\",\"Action\":\"" + action + "\",\"Resource\":\"*\","
+                + "\"Condition\":{\"StringEquals\":{\"aws:RequestTag/team\":\"" + value + "\"}}}";
+    }
+
+    /**
+     * An unmanaged compute environment whose capacity tags and own tags each tag a team, made disabled so the test
+     * can delete it.
+     */
+    private static String computeEnvironment(String name, String capacityTeam, String team) {
+        return "{\"computeEnvironmentName\":\"" + name + "\",\"type\":\"UNMANAGED\",\"state\":\"DISABLED\","
+                + "\"computeResources\":{\"capacityTags\":{\"team\":\"" + capacityTeam + "\"}},\"tags\":"
+                + "{\"team\":\"" + team + "\"}}";
+    }
+
+    /** Deletes a compute environment the test made, disabled, as Batch deletes only a disabled one. */
+    private static void deleteComputeEnvironment(String name) {
+        admin("batch").contentType("application/json").body("{\"computeEnvironment\":\"" + name + "\"}")
+                .post("/v1/deletecomputeenvironment").then().statusCode(200);
+    }
+
+    private static String dashboard(String id, String team) {
+        return "{\"DashboardId\":\"" + id + "\",\"Name\":\"" + id + "\",\"Definition\":"
+                + "{\"DataSetIdentifierDeclarations\":[]},\"Tags\":[{\"Key\":\"team\",\"Value\":\"" + team + "\"}]}";
+    }
+
+    private static String changeSet(String team) {
+        return "{\"Catalog\":\"AWSMarketplace\",\"ChangeSet\":[{\"ChangeType\":\"CreateProduct\",\"Entity\":"
+                + "{\"Type\":\"SaaSProduct@1.0\",\"Identifier\":\"@1\"},\"DetailsDocument\":"
+                + "{\"ProductTitle\":\"Tagged\"}}],\"ChangeSetTags\":[{\"Key\":\"team\",\"Value\":\"" + team
+                + "\"}]}";
     }
 
     private static ValidatableResponse createApplication(User user, String name, String team) {
@@ -955,7 +1320,12 @@ class IamTagOnCreateEnforcementIntegrationTest {
     }
 
     private static String allow(String action) {
-        return "{\"Effect\":\"Allow\",\"Action\":\"" + action + "\",\"Resource\":\"*\"}";
+        return on("Allow", action, "*");
+    }
+
+    /** A statement of {@code effect} for {@code action} on {@code resource}. */
+    private static String on(String effect, String action, String resource) {
+        return "{\"Effect\":\"" + effect + "\",\"Action\":\"" + action + "\",\"Resource\":\"" + resource + "\"}";
     }
 
     private User user(String name) {
@@ -1001,6 +1371,10 @@ class IamTagOnCreateEnforcementIntegrationTest {
 
         RequestSpecification rest(String service, String region) {
             return given().header("Authorization", auth(accessKeyId, region, service)).contentType("application/json");
+        }
+
+        RequestSpecification xml(String service) {
+            return given().header("Authorization", auth(accessKeyId, service)).contentType("application/xml");
         }
 
         RequestSpecification cbor(String service) {

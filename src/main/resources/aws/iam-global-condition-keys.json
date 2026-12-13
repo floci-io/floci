@@ -1,0 +1,405 @@
+{
+  "_source": {
+    "source": "tools/aws/sources/iam-global-condition-keys.json",
+    "pages": [
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html",
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_variables.html#principaltable",
+      "https://docs.aws.amazon.com/athena/latest/ug/odbc-v2-driver-release-notes.html",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/VirtualHosting.html"
+    ],
+    "generator": "tools/aws/regen_iam_global_condition_keys.py",
+    "note": "Every AWS global condition key the IAM user guide describes. `always` marks one always included in the request context; `anonymous` says whether anonymous requests include it, where the guide says; `anonymousValue` is its value for one; `redactedOnServiceCalls` marks one a call a service makes on a caller's behalf has redacted; `header` is the HTTP header the caller provides it in; `valueFrom` is what the request gives its value, the requester's IP address, whether it was sent using TLS or the Region called; `forwardedCallValue` and `directCallValue` are its value on a call a service makes with forward access sessions and on one the principal makes directly. `calledInResourceRegion` names the services that serve a resource only in its own Region."
+  },
+  "keys": {
+    "aws:AssumedRoot": {
+      "section": "Properties of a role session",
+      "type": "Boolean",
+      "valueType": "Single-valued"
+    },
+    "aws:CalledVia": {
+      "section": "Properties of the request",
+      "type": "String (list)",
+      "valueType": "Multivalued"
+    },
+    "aws:CalledViaAWSMCP": {
+      "section": "Properties of the request",
+      "type": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:CalledViaFirst": {
+      "section": "Properties of the request",
+      "type": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:CalledViaLast": {
+      "section": "Properties of the request",
+      "type": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:ChatbotSourceArn": {
+      "section": "Properties of a role session",
+      "type": "ARN",
+      "valueType": "Single-valued"
+    },
+    "aws:CrossPartitionSourceRegion": {
+      "section": "Properties of a role session",
+      "type": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:CurrentTime": {
+      "section": "Properties of the request",
+      "type": "Date",
+      "valueType": "Single-valued",
+      "always": true
+    },
+    "aws:Ec2InstanceSourcePrivateIPv4": {
+      "section": "Properties of a role session",
+      "type": "IP address",
+      "valueType": "Single-valued"
+    },
+    "aws:Ec2InstanceSourceVpc": {
+      "section": "Properties of a role session",
+      "type": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:EpochTime": {
+      "section": "Properties of the request",
+      "type": "Date, Numeric",
+      "valueType": "Single-valued",
+      "always": true
+    },
+    "aws:FederatedProvider": {
+      "section": "Properties of a role session",
+      "type": "String*",
+      "valueType": "Single-valued"
+    },
+    "aws:IsMcpServiceAction": {
+      "section": "Properties of the request",
+      "type": "Boolean",
+      "valueType": "Single-valued"
+    },
+    "aws:MultiFactorAuthAge": {
+      "section": "Properties of a role session",
+      "type": "Numeric",
+      "valueType": "Single-valued"
+    },
+    "aws:MultiFactorAuthPresent": {
+      "section": "Properties of a role session",
+      "type": "Boolean",
+      "valueType": "Single-valued"
+    },
+    "aws:OriginIdentity/IdentityProviderAccount": {
+      "section": "Properties of an agent or workload identity",
+      "type": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:OriginIdentity/IdentityProviderOrgID": {
+      "section": "Properties of an agent or workload identity",
+      "type": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:OriginIdentity/IssuedFor": {
+      "section": "Properties of an agent or workload identity",
+      "type": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:OriginIdentity/Issuer": {
+      "section": "Properties of an agent or workload identity",
+      "type": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:OriginIdentity/Subject": {
+      "section": "Properties of an agent or workload identity",
+      "type": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:OriginIdentity/SubjectType": {
+      "section": "Properties of an agent or workload identity",
+      "type": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:OriginIdentity/WorkloadIdentityTemplateArn": {
+      "section": "Properties of an agent or workload identity",
+      "type": "ARN",
+      "valueType": "Single-valued"
+    },
+    "aws:PrincipalAccount": {
+      "section": "Properties of the principal",
+      "type": "String",
+      "valueType": "Single-valued",
+      "anonymous": true,
+      "anonymousValue": "anonymous"
+    },
+    "aws:PrincipalArn": {
+      "section": "Properties of the principal",
+      "type": "ARN",
+      "valueType": "Single-valued",
+      "anonymous": false
+    },
+    "aws:PrincipalIsAWSService": {
+      "section": "Properties of the principal",
+      "type": "Boolean",
+      "valueType": "Single-valued",
+      "anonymous": false
+    },
+    "aws:PrincipalOrgID": {
+      "section": "Properties of the principal",
+      "type": "String",
+      "valueType": "Single-valued",
+      "anonymous": false
+    },
+    "aws:PrincipalOrgPaths": {
+      "section": "Properties of the principal",
+      "type": "String (list)",
+      "valueType": "Multivalued",
+      "anonymous": false
+    },
+    "aws:PrincipalServiceName": {
+      "section": "Properties of the principal",
+      "type": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:PrincipalServiceNamesList": {
+      "section": "Properties of the principal",
+      "type": "String (list)",
+      "valueType": "Multivalued"
+    },
+    "aws:PrincipalTag/tag-key": {
+      "section": "Properties of the principal",
+      "type": "String",
+      "valueType": "Single-valued",
+      "anonymous": false
+    },
+    "aws:PrincipalType": {
+      "section": "Properties of the principal",
+      "type": "String",
+      "valueType": "Single-valued",
+      "anonymous": true,
+      "anonymousValue": "Anonymous"
+    },
+    "aws:RequestTag/tag-key": {
+      "section": "Properties of the request",
+      "type": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:RequestedRegion": {
+      "section": "Properties of the request",
+      "type": "String",
+      "valueType": "Single-valued",
+      "always": true,
+      "valueFrom": "regionCalled"
+    },
+    "aws:ResourceAccount": {
+      "section": "Properties of the resource",
+      "type": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:ResourceOrgID": {
+      "section": "Properties of the resource",
+      "type": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:ResourceOrgPaths": {
+      "section": "Properties of the resource",
+      "type": "String (list)",
+      "valueType": "Multivalued"
+    },
+    "aws:ResourceTag/tag-key": {
+      "section": "Properties of the resource",
+      "type": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:SecureTransport": {
+      "section": "Properties of the request",
+      "type": "Boolean",
+      "valueType": "Single-valued",
+      "always": true,
+      "valueFrom": "sentOverTls"
+    },
+    "aws:SignInSessionArn": {
+      "section": "Properties of a role session",
+      "type": "ARN",
+      "valueType": "Single-valued"
+    },
+    "aws:SourceAccount": {
+      "section": "Properties of the request",
+      "type": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:SourceArn": {
+      "section": "Properties of the request",
+      "type": "ARN",
+      "valueType": "Single-valued"
+    },
+    "aws:SourceIdentity": {
+      "section": "Properties of a role session",
+      "type": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:SourceIp": {
+      "section": "Properties of the network",
+      "type": "IP address",
+      "valueType": "Single-valued",
+      "redactedOnServiceCalls": true,
+      "valueFrom": "requesterAddress"
+    },
+    "aws:SourceOrgID": {
+      "section": "Properties of the request",
+      "type": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:SourceOrgPaths": {
+      "section": "Properties of the request",
+      "type": "String (list)",
+      "valueType": "Multivalued"
+    },
+    "aws:SourceVpc": {
+      "section": "Properties of the network",
+      "type": "String",
+      "valueType": "Single-valued",
+      "redactedOnServiceCalls": true
+    },
+    "aws:SourceVpcArn": {
+      "section": "Properties of the network",
+      "type": "ARN",
+      "valueType": "Single-valued",
+      "redactedOnServiceCalls": true
+    },
+    "aws:SourceVpce": {
+      "section": "Properties of the network",
+      "type": "String",
+      "valueType": "Single-valued",
+      "redactedOnServiceCalls": true
+    },
+    "aws:TagKeys": {
+      "section": "Properties of the request",
+      "type": "String (list)",
+      "valueType": "Multivalued"
+    },
+    "aws:TokenIssueTime": {
+      "section": "Properties of a role session",
+      "type": "Date",
+      "valueType": "Single-valued"
+    },
+    "aws:UserAgent": {
+      "section": "Properties of the request",
+      "type": "String",
+      "valueType": "Single-valued",
+      "always": true,
+      "header": "User-Agent"
+    },
+    "aws:ViaAWSMCPService": {
+      "section": "Properties of the request",
+      "type": "Boolean",
+      "valueType": "Single-valued",
+      "directCallValue": "false"
+    },
+    "aws:ViaAWSService": {
+      "section": "Properties of the request",
+      "type": "Boolean",
+      "valueType": "Single-valued",
+      "always": true,
+      "forwardedCallValue": "true",
+      "directCallValue": "false"
+    },
+    "aws:ViaCustomerDomain": {
+      "section": "Properties of the request",
+      "type": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:VpcSourceIp": {
+      "section": "Properties of the network",
+      "type": "IP address",
+      "valueType": "Single-valued",
+      "redactedOnServiceCalls": true
+    },
+    "aws:VpceAccount": {
+      "section": "Properties of the network",
+      "type": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:VpceOrgID": {
+      "section": "Properties of the network",
+      "type": "String",
+      "valueType": "Single-valued",
+      "redactedOnServiceCalls": true
+    },
+    "aws:VpceOrgPaths": {
+      "section": "Properties of the network",
+      "type": "String (list)",
+      "valueType": "Multivalued"
+    },
+    "aws:WorkloadAttestation/<tier>/<provider>/<key>": {
+      "section": "Properties of an agent or workload identity",
+      "type": "String",
+      "valueType": "Single-valued"
+    },
+    "aws:referer": {
+      "section": "Properties of the request",
+      "type": "String",
+      "valueType": "Single-valued",
+      "header": "Referer"
+    },
+    "aws:userid": {
+      "section": "Properties of the principal",
+      "type": "String",
+      "valueType": "Single-valued",
+      "anonymous": true,
+      "anonymousValue": "anonymous"
+    },
+    "aws:username": {
+      "section": "Properties of the principal",
+      "type": "String",
+      "valueType": "Single-valued",
+      "anonymous": false
+    },
+    "codebuild:BuildArn": {
+      "section": "Properties of a role session",
+      "type": "ARN",
+      "valueType": "Single-valued"
+    },
+    "codebuild:ProjectArn": {
+      "section": "Properties of a role session",
+      "type": "ARN",
+      "valueType": "Single-valued"
+    },
+    "ec2:RoleDelivery": {
+      "section": "Properties of a role session",
+      "type": "Numeric",
+      "valueType": "Single-valued"
+    },
+    "ec2:SourceInstanceArn": {
+      "section": "Properties of a role session",
+      "type": "ARN",
+      "valueType": "Single-valued"
+    },
+    "glue:CredentialIssuingService": {
+      "section": "Properties of a role session",
+      "type": "String",
+      "valueType": "Single-valued"
+    },
+    "glue:RoleAssumedBy": {
+      "section": "Properties of a role session",
+      "type": "String",
+      "valueType": "Single-valued"
+    },
+    "identitystore:UserId": {
+      "section": "Properties of a role session",
+      "type": "String",
+      "valueType": "Single-valued"
+    },
+    "lambda:SourceFunctionArn": {
+      "section": "Properties of a role session",
+      "type": "ARN",
+      "valueType": "Single-valued"
+    },
+    "ssm:SourceInstanceArn": {
+      "section": "Properties of a role session",
+      "type": "ARN",
+      "valueType": "Single-valued"
+    }
+  },
+  "calledInResourceRegion": [
+    "s3"
+  ]
+}

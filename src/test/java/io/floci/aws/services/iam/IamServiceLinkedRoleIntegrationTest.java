@@ -36,6 +36,8 @@ class IamServiceLinkedRoleIntegrationTest {
     private static final String SERVICE = "es.amazonaws.com";
 
     private static final String SERVICE_LINKED_ROLE_PATH = "/aws-service-role/";
+    private static final String RESERVED_PATH =
+            "Paths beginning with '/aws-service-role' are reserved for AWS Service Linked Roles";
 
     /** Created by the protection test and the only entity here that is not a role. */
     private static final String PROTECTION_PROBE_PROFILE = "protectprobe-profile";
@@ -230,13 +232,12 @@ class IamServiceLinkedRoleIntegrationTest {
     }
 
     /**
-     * CreateRole does not reserve the service-role prefix, so a caller can park an ordinary role at
-     * exactly {@code /aws-service-role/}. Recovering the principal from that path leaves an empty
-     * segment, which must be rejected rather than crashing out of a substring.
+     * CreateRole reserves the service-role path, so no ordinary role can be parked at exactly
+     * {@code /aws-service-role/}, and the action finds nothing there to delete.
      */
     @Test
     @Order(11)
-    void deletingARoleParkedAtTheBareServiceRolePathIsRejected() {
+    void aRoleCannotBeParkedAtTheBareServiceRolePath() {
         given()
             .formParam("Action", "CreateRole")
             .formParam("RoleName", "ParkedAtThePrefix")
@@ -246,7 +247,9 @@ class IamServiceLinkedRoleIntegrationTest {
         .when()
             .post("/")
         .then()
-            .statusCode(200);
+            .statusCode(400)
+            .body("ErrorResponse.Error.Code", equalTo("InvalidInput"))
+            .body("ErrorResponse.Error.Message", equalTo(RESERVED_PATH));
 
         given()
             .formParam("Action", "DeleteServiceLinkedRole")
@@ -301,10 +304,10 @@ class IamServiceLinkedRoleIntegrationTest {
             .post("/")
         .then()
             .statusCode(200)
-            // No recording covers this dimension, so it keeps the derived name. The point of
-            // the case is that the two principals stay distinct, which holds either way.
+            // Application Auto Scaling's ARN reference names this dimension's role, so the
+            // two principals stay distinct.
             .body("CreateServiceLinkedRoleResponse.CreateServiceLinkedRoleResult.Role.RoleName",
-                    equalTo("AWSServiceRoleForRdsApplicationAutoscaling"));
+                    equalTo("AWSServiceRoleForApplicationAutoScaling_RDSCluster"));
     }
 
     /**
@@ -472,13 +475,10 @@ class IamServiceLinkedRoleIntegrationTest {
             .body("ErrorResponse.Error.Code", equalTo("NoSuchEntity"));
     }
 
-    /**
-     * CreateRole accepts the service-role prefix, so path is not evidence of how a role was made.
-     * An ordinary role sitting at a well-formed service-linked path must survive this action.
-     */
+    /** An ordinary role cannot take a well-formed service-linked path or name to pass for one. */
     @Test
     @Order(17)
-    void anOrdinaryRoleAtAServiceLinkedPathIsNotDeletable() {
+    void anOrdinaryRoleCannotTakeAServiceLinkedPathOrName() {
         given()
             .formParam("Action", "CreateRole")
             .formParam("RoleName", "ImpostorAtTheServicePath")
@@ -488,27 +488,34 @@ class IamServiceLinkedRoleIntegrationTest {
         .when()
             .post("/")
         .then()
-            .statusCode(200);
+            .statusCode(400)
+            .body("ErrorResponse.Error.Code", equalTo("InvalidInput"))
+            .body("ErrorResponse.Error.Message", equalTo(RESERVED_PATH));
 
         given()
-            .formParam("Action", "DeleteServiceLinkedRole")
-            .formParam("RoleName", "ImpostorAtTheServicePath")
+            .formParam("Action", "CreateRole")
+            .formParam("RoleName", "AWSServiceRoleForImpostor")
+            .formParam("Path", "/")
+            .formParam("AssumeRolePolicyDocument", "{\"Version\":\"2012-10-17\",\"Statement\":[]}")
             .header("Authorization", AUTH_HEADER)
         .when()
             .post("/")
         .then()
-            .statusCode(404)
-            .body("ErrorResponse.Error.Code", equalTo("NoSuchEntity"));
+            .statusCode(400)
+            .body("ErrorResponse.Error.Code", equalTo("InvalidInput"))
+            .body("ErrorResponse.Error.Message",
+                    equalTo("Role name prefix AWSServiceRoleFor can only be used for AWS Service Linked Roles"));
 
-        // ...and it is still there.
-        given()
-            .formParam("Action", "GetRole")
-            .formParam("RoleName", "ImpostorAtTheServicePath")
-            .header("Authorization", AUTH_HEADER)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200);
+        for (String roleName : new String[] {"ImpostorAtTheServicePath", "AWSServiceRoleForImpostor"}) {
+            given()
+                .formParam("Action", "GetRole")
+                .formParam("RoleName", roleName)
+                .header("Authorization", AUTH_HEADER)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(404);
+        }
     }
 
     @Test
@@ -574,7 +581,8 @@ class IamServiceLinkedRoleIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("ErrorResponse.Error.Code", equalTo("UnmodifiableEntity"));
+            .body("ErrorResponse.Error.Code", equalTo("UnmodifiableEntity"))
+            .body("ErrorResponse.Error.Message", equalTo(protectedRole("AWSServiceRoleForAttachprobe")));
     }
 
     @Test
@@ -592,7 +600,8 @@ class IamServiceLinkedRoleIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("ErrorResponse.Error.Code", equalTo("UnmodifiableEntity"));
+            .body("ErrorResponse.Error.Code", equalTo("UnmodifiableEntity"))
+            .body("ErrorResponse.Error.Message", equalTo(protectedRole("AWSServiceRoleForPutprobe")));
     }
 
     @Test
@@ -608,7 +617,8 @@ class IamServiceLinkedRoleIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("ErrorResponse.Error.Code", equalTo("UnmodifiableEntity"));
+            .body("ErrorResponse.Error.Code", equalTo("UnmodifiableEntity"))
+            .body("ErrorResponse.Error.Message", equalTo(protectedRole("AWSServiceRoleForDelroleprobe")));
 
         given()
             .formParam("Action", "GetRole")
@@ -646,9 +656,9 @@ class IamServiceLinkedRoleIntegrationTest {
 
     /**
      * The sentence AWS was recorded answering for the one change this package guards on
-     * {@code UpdateRole}, with the role's own name and the rest fixed. The other actions guarded
-     * here carry no recording of their own and keep this emulator's sentence, which is why only
-     * this one is held to a message.
+     * {@code UpdateRole}, with the role's own name and the rest fixed. The actions whose refusal
+     * AWS's fidelity checks recorded answer in theirs ({@link #protectedRole}), and the rest keep
+     * this emulator's sentence.
      */
     @Test
     @Order(35)
@@ -668,6 +678,12 @@ class IamServiceLinkedRoleIntegrationTest {
             .body("ErrorResponse.Error.Code", equalTo("UnmodifiableEntity"))
             .body("ErrorResponse.Error.Message", equalTo(roleName
                     + " is an AWS service linked role, max session duration cannot be changed."));
+    }
+
+    /** The refusal AWS's fidelity checks recorded for a change only the role's service may make. */
+    private static String protectedRole(String roleName) {
+        return "Cannot perform the operation on the protected role '" + roleName
+                + "' - this role is only modifiable by AWS";
     }
 
     private static void refusedAsUnmodifiable(String action, String... formParams) {
@@ -1078,25 +1094,13 @@ class IamServiceLinkedRoleIntegrationTest {
                     "the path listing should see the role just created, found: " + leftOver);
 
             for (String roleName : leftOver) {
-                // Two kinds live under this path. Most are service-linked and only
-                // DeleteServiceLinkedRole will take them. A couple are ordinary roles the protection
-                // tests park there with CreateRole, and that action answers NoSuchEntity for those,
-                // because the mark comes from the action that minted the role, not from its path.
-                // Any other status leaves the role in place for the closing assertion to name.
-                int status = iam("DeleteServiceLinkedRole")
+                // Every role under this path is service-linked, as CreateRole refuses the path to
+                // any other, and only DeleteServiceLinkedRole will take one. A refusal leaves the
+                // role in place for the closing assertion to name.
+                iam("DeleteServiceLinkedRole")
                     .formParam("RoleName", roleName)
                 .when()
-                    .post("/")
-                .then()
-                    .extract().statusCode();
-                if (status == 404) {
-                    iam("DeleteRole")
-                        .formParam("RoleName", roleName)
-                    .when()
-                        .post("/")
-                    .then()
-                        .statusCode(200);
-                }
+                    .post("/");
             }
 
             List<String> remaining = rolesThisClassAdded();

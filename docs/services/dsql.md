@@ -87,7 +87,9 @@ When Floci runs in Docker, publish `5432` alongside `4566`.
   Floci issued. With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED`, the principal also needs
   `dsql:DbConnectAdmin` or `dsql:DbConnect` on the cluster ARN, and the cluster's resource-based
   policy is evaluated as DSQL evaluates it on connect, with the client's address as
-  `aws:SourceIp`. An explicit `Deny` in it refuses the connection with the hint `User: <caller> is
+  `aws:SourceIp`, one of the keys DSQL's guide lists for it ("Use condition keys like
+  aws:SourceVpc and aws:SourceIp to control network access"). Service control policies,
+  permissions boundaries and session policies apply as they do to a signed request. An explicit `Deny` in it refuses the connection with the hint `User: <caller> is
   not authorized to perform: dsql:<action> on resource: <cluster ARN> with an explicit deny in a
   resource-based policy`.
 - Refusals are `FATAL` with DSQL's text and a `Session Id` detail: `08P01` without TLS, `08006` for

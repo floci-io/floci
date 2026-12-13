@@ -2,10 +2,12 @@ package io.floci.aws.services.ssooidc;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.services.apigatewayv2.JwtSignatureVerifier;
 import io.floci.aws.services.ssoadmin.SsoAdminService;
 import io.floci.aws.services.ssoadmin.model.ApplicationAccessScope;
 import io.floci.aws.services.ssoadmin.model.ApplicationGrant;
@@ -25,6 +27,7 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import org.jboss.logging.Logger;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -45,6 +48,8 @@ import java.util.Set;
 @Path("/")
 @Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class SsoOidcController {
+    private static final Logger LOG = Logger.getLogger(SsoOidcController.class);
+
     private static final Set<String> IAM_GRANT_TYPES = Set.of(
             "authorization_code",
             "refresh_token",
@@ -55,15 +60,18 @@ public class SsoOidcController {
     private final SsoAdminService ssoAdminService;
     private final RequestContext requestContext;
     private final ObjectMapper objectMapper;
+    private final JwtSignatureVerifier jwtSignatureVerifier;
     private final String localPrincipalId;
 
     @Inject
     public SsoOidcController(SsoOidcService service, SsoAdminService ssoAdminService,
-                             RequestContext requestContext, ObjectMapper objectMapper, EmulatorConfig config) {
+                             RequestContext requestContext, ObjectMapper objectMapper,
+                             JwtSignatureVerifier jwtSignatureVerifier, EmulatorConfig config) {
         this.service = service;
         this.ssoAdminService = ssoAdminService;
         this.requestContext = requestContext;
         this.objectMapper = objectMapper;
+        this.jwtSignatureVerifier = jwtSignatureVerifier;
         this.localPrincipalId = config.services().ssooidc().localPrincipalId().filter(id -> !id.isBlank()).orElse(null);
     }
 
@@ -228,6 +236,13 @@ public class SsoOidcController {
         return List.copyOf(scopes);
     }
 
+    /**
+     * Checks a JWT Bearer assertion as the IAM Identity Center User Guide requires of a trusted token issuer's tokens
+     * ("Prerequisites and considerations for trusted token issuers"): "The token must be signed and in JSON Web Token
+     * (JWT) format using the RS256 algorithm", with the {@code iss}, {@code sub}, {@code aud} and {@code exp} claims,
+     * and its signature verified with the public keys the issuer's OIDC discovery endpoint gives. The guide also
+     * supports the optional claims of RFC 7523, whose {@code nbf} is a time before which a token is not accepted.
+     */
     private void validateJwtBearerGrant(JsonNode request, ApplicationGrant grant) {
         String assertion = requiredText(request, "assertion");
         String[] parts = assertion.split("\\.", -1);
@@ -240,46 +255,74 @@ public class SsoOidcController {
         } catch (Exception e) {
             throw new SsoOidcException("invalid_grant", "assertion JWT payload is invalid", 400);
         }
-        if (claims.has("exp") && JsonNodes.asLong(claims.path("exp"), 0) <= Instant.now().getEpochSecond()) {
+        long now = Instant.now().getEpochSecond();
+        if (!claims.path("exp").isNumber()) {
+            throw new SsoOidcException("invalid_grant", "assertion must contain exp", 400);
+        }
+        if (JsonNodes.asLong(claims.path("exp"), 0) <= now) {
             throw new SsoOidcException("expired_token", "assertion has expired", 400);
         }
-        String issuer = JsonNodes.asText(claims.path("iss"), null);
-        if (issuer == null) {
-            throw new SsoOidcException("invalid_grant", "assertion must contain iss", 400);
+        if (claims.has("nbf") && (!claims.path("nbf").isNumber() || JsonNodes.asLong(claims.path("nbf"), 0) > now)) {
+            throw new SsoOidcException("invalid_grant", "assertion is not valid yet", 400);
         }
+        String issuer = requiredClaim(claims, "iss");
+        requiredClaim(claims, "sub");
         Set<String> audiences = jwtAudiences(claims.get("aud"));
-        JsonNode configuredIssuers = grant.grant().path("JwtBearer").path("AuthorizedTokenIssuers");
-        boolean authorized = false;
-        for (JsonNode configuredIssuer : configuredIssuers) {
-            String issuerArn = JsonNodes.asText(configuredIssuer.path("TrustedTokenIssuerArn"), null);
-            if (issuerArn == null) {
-                continue;
-            }
-            try {
-                TrustedTokenIssuer trusted = ssoAdminService.getTrustedTokenIssuer(issuerArn);
-                if (!issuer.equals(trusted.oidcJwtConfiguration().issuerUrl())) {
-                    continue;
-                }
-                JsonNode configuredAudiences = configuredIssuer.get("AuthorizedAudiences");
-                if (configuredAudiences == null || configuredAudiences.isNull()) {
-                    authorized = true;
-                    break;
-                }
-                for (JsonNode audience : configuredAudiences) {
-                    if (audience.isString() && audiences.contains(audience.stringValue(null))) {
-                        authorized = true;
-                        break;
-                    }
-                }
-                if (authorized) {
-                    break;
-                }
-            } catch (RuntimeException ignored) {
-                // A missing configured issuer cannot authorize this assertion.
+        if (audiences.isEmpty()) {
+            throw new SsoOidcException("invalid_grant", "assertion must contain aud", 400);
+        }
+        for (JsonNode configuredIssuer : grant.grant().path("JwtBearer").path("AuthorizedTokenIssuers")) {
+            if (issuedBy(configuredIssuer, issuer, audiences) && signedBy(issuer, assertion)) {
+                return;
             }
         }
-        if (!authorized) {
-            throw new SsoOidcException("invalid_grant", "assertion issuer or audience is not authorized", 400);
+        // One message for all three, so that the answer does not tell which of them an assertion got right.
+        throw new SsoOidcException("invalid_grant", "assertion issuer, audience or signature is not authorized", 400);
+    }
+
+    private static String requiredClaim(JsonNode claims, String name) {
+        JsonNode claim = claims.path(name);
+        if (!claim.isString() || claim.stringValue().isBlank()) {
+            throw new SsoOidcException("invalid_grant", "assertion must contain " + name, 400);
+        }
+        return claim.stringValue();
+    }
+
+    /** Whether the grant's trusted token issuer is the assertion's, for one of the audiences the grant gives it. */
+    private boolean issuedBy(JsonNode configuredIssuer, String issuer, Set<String> audiences) {
+        String issuerArn = JsonNodes.asText(configuredIssuer.path("TrustedTokenIssuerArn"), null);
+        if (issuerArn == null) {
+            return false;
+        }
+        TrustedTokenIssuer trusted;
+        try {
+            trusted = ssoAdminService.getTrustedTokenIssuer(issuerArn);
+        } catch (AwsException e) {
+            LOG.debugv("A JWT Bearer grant names a trusted token issuer that cannot be read: {0}", e.getMessage());
+            return false;
+        }
+        if (!issuer.equals(trusted.oidcJwtConfiguration().issuerUrl())) {
+            return false;
+        }
+        JsonNode configuredAudiences = configuredIssuer.path("AuthorizedAudiences");
+        if (!configuredAudiences.isArray()) {
+            return true;
+        }
+        for (JsonNode audience : configuredAudiences) {
+            if (audience.isString() && audiences.contains(audience.stringValue())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean signedBy(String issuer, String assertion) {
+        try {
+            jwtSignatureVerifier.verify(assertion, issuer);
+            return true;
+        } catch (JwtSignatureVerifier.JwtVerificationException e) {
+            LOG.debugv("A JWT Bearer assertion of issuer {0} does not verify: {1}", issuer, e.getMessage());
+            return false;
         }
     }
 

@@ -1,10 +1,12 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsCanonicalUserId;
 import io.floci.aws.core.common.AwsServiceNamespaces;
 import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.ResourcePolicyRequirements;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.PolicySource;
@@ -87,7 +89,24 @@ public class IamPolicyEvaluator {
          */
         ALLOW_ACCOUNT,
         EXPLICIT_DENY,
-        NEUTRAL
+        NEUTRAL,
+        /**
+         * The policy of a resource whose own policy must allow a request ({@link ResourcePolicyRequirements}), which
+         * allows it neither for the caller nor for the caller's account: identity policies cannot grant it within the
+         * account either ("Without permission from the key policy, IAM policies that allow permissions have no
+         * effect", for a KMS key). {@link #withRequirement} gives it on the enforcement path only, as AWS's policy
+         * simulator still reads such a policy as any other.
+         */
+        MISSING_REQUIRED_ALLOW,
+        /**
+         * A grant on the resource that allows the request to the caller ({@link ResourcePolicyProviders#withGrants}).
+         * It allows the request as a policy naming the caller does, and across accounts without the caller's own
+         * policies too, which a KMS key's grants stand in for: users and roles in another account "cannot use the KMS
+         * key until you attach IAM policies that delegate those permissions, or use grants to manage access to the
+         * KMS key". An explicit Deny in any policy still refuses it ("a caller can be denied access by an explicit
+         * DENY statement [...] in the key policy, IAM policy, or grant").
+         */
+        GRANT
     }
 
     /** What a request came to: allowed, denied by an explicit Deny, or denied for want of an Allow. */
@@ -395,6 +414,7 @@ public class IamPolicyEvaluator {
                 ? ResourceAccountRelationship.CROSS_ACCOUNT : accountRelationship;
         boolean resourceAllow = resolvedDecision == ResourcePolicyDecision.ALLOW
                 || resolvedDecision == ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER
+                || resolvedDecision == ResourcePolicyDecision.GRANT
                 || resolvedDecision == ResourcePolicyDecision.ALLOW_ACCOUNT
                         && relationship == ResourceAccountRelationship.CROSS_ACCOUNT;
         boolean directIamUserResourceAllow = resolvedDecision == ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER;
@@ -426,11 +446,11 @@ public class IamPolicyEvaluator {
         }
 
         // 3. Base grant: same-account access needs either policy family; cross-account access
-        //    needs both the caller's identity policy and the resource owner's policy.
+        //    needs both the caller's identity policy and the resource owner's policy, or a grant.
         DecidingStatement identityAllow =
                 firstMatch(PolicyLayer.IDENTITY, -1, identityDocs, false, loweredAction, resource, ctx);
         if (relationship == ResourceAccountRelationship.CROSS_ACCOUNT) {
-            if (identityAllow == null) {
+            if (identityAllow == null && resolvedDecision != ResourcePolicyDecision.GRANT) {
                 return implicitDeny(PolicyLayer.IDENTITY);
             }
             if (!resourceAllow) {
@@ -438,6 +458,8 @@ public class IamPolicyEvaluator {
             }
         } else if (identityAllow == null && !resourceAllow) {
             return implicitDeny(PolicyLayer.IDENTITY);
+        } else if (resolvedDecision == ResourcePolicyDecision.MISSING_REQUIRED_ALLOW) {
+            return implicitDeny(PolicyLayer.RESOURCE);
         }
 
         // 4. A same-account resource policy that names an IAM user ARN grants directly to that
@@ -529,6 +551,18 @@ public class IamPolicyEvaluator {
             case ACCOUNT -> ResourcePolicyDecision.ALLOW_ACCOUNT;
             case NONE -> ResourcePolicyDecision.NEUTRAL;
         };
+    }
+
+    /**
+     * {@code decision}, made on {@code resource}'s own policy, as the enforcement path takes it: a policy that allows
+     * the request neither for the caller nor for its account is {@link ResourcePolicyDecision#MISSING_REQUIRED_ALLOW}
+     * on a resource whose policy must allow it ({@link ResourcePolicyRequirements}). A resource with no policy
+     * ({@code hasPolicy} false), a KMS key that does not exist among them, is left to its service to answer.
+     */
+    public static ResourcePolicyDecision withRequirement(ResourcePolicyDecision decision, boolean hasPolicy,
+                                                         String resource) {
+        return decision == ResourcePolicyDecision.NEUTRAL && hasPolicy && ResourcePolicyRequirements.requires(resource)
+                ? ResourcePolicyDecision.MISSING_REQUIRED_ALLOW : decision;
     }
 
     /**
@@ -661,8 +695,8 @@ public class IamPolicyEvaluator {
         details.put("IAM Policy", identityDecision);
         details.put("Resource Policy", switch (resourceDecision) {
             case EXPLICIT_DENY -> SimulationDecision.EXPLICIT_DENY;
-            case ALLOW, ALLOW_DIRECT_IAM_USER, ALLOW_ACCOUNT -> SimulationDecision.ALLOWED;
-            case NEUTRAL -> SimulationDecision.IMPLICIT_DENY;
+            case ALLOW, ALLOW_DIRECT_IAM_USER, ALLOW_ACCOUNT, GRANT -> SimulationDecision.ALLOWED;
+            case NEUTRAL, MISSING_REQUIRED_ALLOW -> SimulationDecision.IMPLICIT_DENY;
         });
         if (boundaryDecision != null) {
             details.put("Permissions Boundary Policy", boundaryDecision);
@@ -1466,7 +1500,8 @@ public class IamPolicyEvaluator {
     private boolean matchesDirectIamUserStatement(PolicyStatement stmt, RequestPrincipal principal,
                                                   String action, String resource, Map<String, List<String>> ctx) {
         if (principal.type() != RequestPrincipal.Type.IAM
-                || principal.arn() == null || !principal.arn().contains(":user/")) {
+                || !AwsArnUtils.isArn(principal.arn())
+                || !AwsArnShapes.isIamUser(AwsArnUtils.parse(principal.arn()))) {
             return false;
         }
         String principalArn = principal.arn();
@@ -1599,7 +1634,9 @@ public class IamPolicyEvaluator {
      * Matches a statement's {@code Principal} (or {@code NotPrincipal}) map against a typed caller.
      * {@code "*"} matches anyone. {@code {"AWS": "*"}} matches IAM identities and services alike,
      * which policies AWS writes itself rely on (an FIS Deny pausing DynamoDB replication names the
-     * replication service that way). Any other {@code AWS} entry names IAM identities only, and a
+     * replication service that way), and an anonymous caller too: the IAM User Guide says "For
+     * anonymous users, the following elements are equivalent", {@code "Principal": "*"} and
+     * {@code "Principal" : { "AWS" : "*" }}. Any other {@code AWS} entry names IAM identities only, and a
      * role session matches the role it assumed through that role's own ARN, path included.
      * {@code Service} names one service exactly; {@code {"Service": "*"}} is not a form AWS accepts
      * and matches nothing. {@code CanonicalUser}, which S3 bucket policies accept, names an account
@@ -1629,7 +1666,7 @@ public class IamPolicyEvaluator {
                     }
                 }
             } else if ("AWS".equalsIgnoreCase(type)) {
-                if (patterns.contains("*") && principal.type() != RequestPrincipal.Type.ANONYMOUS) {
+                if (patterns.contains("*")) {
                     return PrincipalMatch.CALLER;
                 }
                 if (principal.type() == RequestPrincipal.Type.IAM && principal.arn() != null) {
@@ -1668,7 +1705,7 @@ public class IamPolicyEvaluator {
         String accountId = extractAccountId(principalArn);
         String roleArn = principal.roleArn() != null
                 ? principal.roleArn()
-                : extractRoleArnFromAssumedRole(principalArn);
+                : AwsArnShapes.assumedRoleToRoleArn(principalArn).orElse(null);
         PrincipalMatch strongest = PrincipalMatch.NONE;
         for (String pattern : patterns) {
             if (pattern.matches("\\d{12}")) {
@@ -1698,24 +1735,6 @@ public class IamPolicyEvaluator {
         }
         String account = AwsArnUtils.parse(arn).accountId();
         return account.matches("\\d{12}") ? account : null;
-    }
-
-    /**
-     * The role an assumed-role session ARN was minted from, in the session's own partition:
-     * {@code arn:aws-cn:sts::1:assumed-role/r/s} names {@code arn:aws-cn:iam::1:role/r}.
-     */
-    private static String extractRoleArnFromAssumedRole(String arn) {
-        if (!AwsArnUtils.isArnFor(arn, "sts")) {
-            return null;
-        }
-        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
-        if (parsed.resource().startsWith("assumed-role/")) {
-            String sessionPath = parsed.resource().substring("assumed-role/".length());
-            int nextSlash = sessionPath.indexOf('/');
-            String roleName = nextSlash > 0 ? sessionPath.substring(0, nextSlash) : sessionPath;
-            return AwsArnUtils.Arn.global(parsed.partition(), "iam", parsed.accountId(), "role/" + roleName).toString();
-        }
-        return null;
     }
 
     private boolean matchesStatement(PolicyStatement stmt, String action, String resource,

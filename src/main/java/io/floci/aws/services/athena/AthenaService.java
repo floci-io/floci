@@ -44,9 +44,6 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 
-import java.io.BufferedReader;
-import java.io.ByteArrayInputStream;
-import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -1541,37 +1538,28 @@ public class AthenaService {
     }
 
     private ResultSet parseCsv(byte[] data, List<String> columnTypes) {
-        List<ResultSet.Row> rows = new ArrayList<>();
-        List<ResultSet.ColumnInfo> columns = new ArrayList<>();
-
-        try (BufferedReader reader = new BufferedReader(
-                new InputStreamReader(new ByteArrayInputStream(data), StandardCharsets.UTF_8))) {
-
-            String headerLine = reader.readLine();
-            if (headerLine == null) {
-                return emptyResultSet();
-            }
-
-            String[] headers = CsvParser.parseLine(headerLine).toArray(String[]::new);
-            List<String> athenaTypes = new ArrayList<>();
-            for (int i = 0; i < headers.length; i++) {
-                ResultSet.ColumnInfo column = columnInfo(headers[i],
-                        i < columnTypes.size() ? columnTypes.get(i) : "VARCHAR");
-                columns.add(column);
-                athenaTypes.add(column.getType());
-            }
-
-            // Header row is included in GetQueryResults per AWS spec
-            rows.add(toRow(headers, List.of()));
-
-            String line;
-            while ((line = reader.readLine()) != null) {
-                rows.add(toRow(CsvParser.parseLine(line).toArray(String[]::new), athenaTypes));
-            }
-        } catch (Exception e) {
-            LOG.debugv("CSV parse error: {0}", e.getMessage());
+        List<List<String>> records = CsvParser.parseRecordsWithNulls(new String(data, StandardCharsets.UTF_8));
+        if (records.isEmpty()) {
+            return emptyResultSet();
         }
 
+        List<ResultSet.Row> rows = new ArrayList<>();
+        List<ResultSet.ColumnInfo> columns = new ArrayList<>();
+        String[] headers = records.getFirst().toArray(String[]::new);
+        List<String> athenaTypes = new ArrayList<>();
+        for (int i = 0; i < headers.length; i++) {
+            ResultSet.ColumnInfo column = columnInfo(headers[i],
+                    i < columnTypes.size() ? columnTypes.get(i) : "VARCHAR");
+            columns.add(column);
+            athenaTypes.add(column.getType());
+        }
+
+        // Header row is included in GetQueryResults per AWS spec
+        rows.add(toRow(headers, List.of()));
+
+        for (List<String> values : records.subList(1, records.size())) {
+            rows.add(toRow(values.toArray(String[]::new), athenaTypes));
+        }
         return new ResultSet(rows, new ResultSet.ResultSetMetadata(columns));
     }
 

@@ -19,6 +19,7 @@ import java.util.*;
 import java.util.Base64;
 import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 class DynamoDbPartiQLHandler {
 
@@ -92,17 +93,14 @@ class DynamoDbPartiQLHandler {
         DynamoDbPartiQLKeyPlan keys = new DynamoDbPartiQLKeyPlan(stmt.where(), accessPath, table);
         keys.requireKeyTypesMatchSchema();
         keys.requireNoOverlap();
-        keys.requireFilterWithoutKeys();
         keys.requireReadsWithinLimit();
-        requireFilterAttributesProjected(keys, accessPath, table);
-        requireColumnsProjected(stmt, accessPath, table);
 
         if (!stmt.orderBy().isEmpty()) {
             requireOrderByShape(stmt, accessPath, keys);
         }
         JsonNode cursor = decodeNextToken(ctx.nextToken(), ctx.tokenBinding());
-        Page page = keys.readsNamedPartitions()
-                ? readKeyReads(stmt, table, accessPath, keys.keyReads(stmt.orderBy()), cursor, ctx.limit(), region)
+        Page page = keys.readsByKey()
+                ? readKeyReads(stmt, table, accessPath, keys, cursor, ctx.limit(), region)
                 : readScan(stmt, table, accessPath, cursor, ctx.limit(), region);
         List<JsonNode> items = page.items();
         JsonNode lastEvaluatedKey = page.lastEvaluatedKey();
@@ -134,74 +132,75 @@ class DynamoDbPartiQLHandler {
         if (lastEvaluatedKey != null) {
             resp.put("NextToken", encodeNextToken(lastEvaluatedKey, ctx.tokenBinding()));
         }
-        return new Result(resp, readCapacity(stmt, table, accessPath, page, ctx.consistentRead()));
+        return new Result(resp, readCapacity(accessPath, page, ctx.consistentRead()));
     }
 
-    private static DynamoDbWriteCapacity.Cost readCapacity(Stmt.Select stmt, TableDefinition table,
-                                                           DynamoDbAccessPath accessPath, Page page,
+    private static DynamoDbWriteCapacity.Cost readCapacity(DynamoDbAccessPath accessPath, Page page,
                                                            boolean consistentRead) {
         double units = NativeDynamoDbJsonHandler.readCapacityUnits(page.readBytes(), consistentRead);
         if (!accessPath.isIndex()) {
             return new DynamoDbWriteCapacity.Cost(units, Map.of(), Map.of());
         }
-        double tableUnits = 0;
-        if (fetchesFromTable(stmt, table, accessPath)) {
-            for (JsonNode item : page.scannedItems()) {
-                tableUnits += NativeDynamoDbJsonHandler.readCapacityUnits(
-                        DynamoDbItemSize.billedItemSize(table, item), consistentRead);
-            }
-        }
+        double tableUnits = NativeDynamoDbJsonHandler.readCapacityUnits(page.fetchedBytes(), consistentRead);
         Map<String, Double> indexUnits = Map.of(accessPath.indexName(), units);
         return accessPath.isGlobalSecondaryIndex()
                 ? new DynamoDbWriteCapacity.Cost(tableUnits, indexUnits, Map.of())
                 : new DynamoDbWriteCapacity.Cost(tableUnits, Map.of(), indexUnits);
     }
 
-    // An LSI read that selects an attribute the index does not project fetches every row it
-    // walks from the base table, and each fetch is charged on its own.
-    private static boolean fetchesFromTable(Stmt.Select stmt, TableDefinition table,
-                                            DynamoDbAccessPath accessPath) {
-        if (accessPath.isGlobalSecondaryIndex() || "ALL".equals(accessPath.projectionType())) {
-            return false;
-        }
-        Set<String> projected = accessPath.projectedAttributeNames(table);
-        return stmt.columns().stream()
-                .map(Path::root)
-                .anyMatch(column -> !projected.contains(column));
+    private static boolean fetchesRows(Stmt.Select stmt, TableDefinition table, DynamoDbAccessPath accessPath) {
+        return accessPath.fetchesFromTable(table, null, stmt.columns().stream().map(Path::root).toList());
     }
 
     // readBytes holds the bytes of each read DynamoDB charges on its own.
     private record Page(List<JsonNode> items, JsonNode lastEvaluatedKey, List<Long> readBytes,
-                        List<JsonNode> scannedItems) {}
+                        List<Long> fetchedBytes) {}
 
     // DynamoDB scans the table or index when it cannot read every branch by key.
     private Page readScan(Stmt.Select stmt, TableDefinition table, DynamoDbAccessPath accessPath,
                           JsonNode exclusiveStartKey, Integer limit, String region) {
+        requireColumnsProjected(stmt, accessPath, table);
         ExprAttrBuilder eav = new ExprAttrBuilder();
         ExprAttrNameBuilder ean = new ExprAttrNameBuilder();
-        boolean partialProjection = !"ALL".equals(accessPath.projectionType());
+        boolean fetchItems = fetchesRows(stmt, table, accessPath);
+        boolean partialProjection = !"ALL".equals(accessPath.projectionType()) && !fetchItems;
         String fe = partialProjection ? null : buildFe(stmt.where(), eav, ean);
         DynamoDbAccessPathValidator.validateExclusiveStartKey(exclusiveStartKey, table, accessPath);
         DynamoDbService.ScanResult result = service.scan(stmt.table(), fe,
                 ean.isEmpty() ? null : ean.toNode(mapper),
                 eav.isEmpty() ? null : eav.toNode(mapper),
-                null, limit, exclusiveStartKey, accessPath.indexName(), region);
+                null, limit, exclusiveStartKey, accessPath.indexName(), null, null, "AND", region, fetchItems);
         List<JsonNode> matching = partialProjection
                 ? matchingIndexView(result.items(), stmt.where(), accessPath, table)
                 : result.items();
-        return new Page(matching, result.lastEvaluatedKey(), result.readBytes(), result.scannedItems());
+        return new Page(matching, result.lastEvaluatedKey(), result.readBytes(), result.fetchedBytes());
     }
 
     // DynamoDB reads each branch as a Query of its own, in key order, and charges each read on its own.
     // The token names the read to go on with, and the key to resume from when the page stopped inside it.
+    // DynamoDB refuses a read only when it runs it, and runs the refused reads last.
     private Page readKeyReads(Stmt.Select stmt, TableDefinition table, DynamoDbAccessPath accessPath,
-                              List<DynamoDbPartiQLKeyPlan.KeyRead> reads, JsonNode cursor, Integer limit,
-                              String region) {
-        int read = cursor == null ? 0 : readIndex(cursor, reads.size());
+                              DynamoDbPartiQLKeyPlan keys, JsonNode cursor, Integer limit, String region) {
+        List<DynamoDbPartiQLKeyPlan.KeyRead> reads = new ArrayList<>();
+        AwsException refusal = null;
+        for (DynamoDbPartiQLKeyPlan.KeyRead candidate : keys.keyReads(stmt.orderBy())) {
+            try {
+                requireReadAccepted(stmt, candidate, accessPath, table);
+                reads.add(candidate);
+            } catch (AwsException e) {
+                refusal = e;
+            }
+        }
+        int read = cursor == null ? 0 : readIndex(cursor, refusal == null ? reads.size() : reads.size() + 1);
+        if (refusal != null && read == reads.size()) {
+            throw refusal;
+        }
         JsonNode exclusiveStartKey = cursor == null ? null : cursor.get("k");
         List<JsonNode> rows = new ArrayList<>();
         List<Long> readBytes = new ArrayList<>();
-        List<JsonNode> scannedItems = new ArrayList<>();
+        List<Long> fetchedBytes = new ArrayList<>();
+        boolean fetchItems = fetchesRows(stmt, table, accessPath);
+        int scanned = 0;
         int bytesLeft = DynamoDbService.MAX_RESPONSE_BYTES;
         for (; read < reads.size(); read++) {
             DynamoDbPartiQLKeyPlan.KeyRead keyRead = reads.get(read);
@@ -210,24 +209,41 @@ class DynamoDbPartiQLHandler {
             String kce = buildKce(keyRead.partition(), keyRead.sortCondition(), accessPath.partitionKeyName(),
                     accessPath.sortKeyName(), eav, ean);
             DynamoDbAccessPathValidator.validateExclusiveStartKey(exclusiveStartKey, table, accessPath);
-            Integer remaining = limit == null ? null : limit - scannedItems.size();
+            Integer remaining = limit == null ? null : limit - scanned;
             DynamoDbService.QueryResult result = service.query(stmt.table(), null, eav.toNode(mapper), kce, null,
                     remaining, !keyRead.descending(), accessPath.indexName(), exclusiveStartKey,
-                    ean.toNode(mapper), region, bytesLeft);
+                    ean.toNode(mapper), region, bytesLeft, fetchItems);
             exclusiveStartKey = null;
             readBytes.add(result.scannedBytes());
             bytesLeft -= result.readSize();
-            scannedItems.addAll(result.items());
+            scanned += result.scannedCount();
+            fetchedBytes.addAll(result.fetchedBytes());
             rows.addAll(matchingIndexView(result.items(), keyRead.filters(), accessPath, table));
             if (result.lastEvaluatedKey() != null) {
-                return new Page(rows, readCursor(read, result.lastEvaluatedKey()), readBytes, scannedItems);
+                return new Page(rows, readCursor(read, result.lastEvaluatedKey()), readBytes, fetchedBytes);
             }
-            if ((limit != null && scannedItems.size() >= limit) || bytesLeft <= 0) {
-                JsonNode next = read + 1 < reads.size() ? readCursor(read + 1, null) : null;
-                return new Page(rows, next, readBytes, scannedItems);
+            if ((limit != null && scanned >= limit) || bytesLeft <= 0) {
+                read++;
+                break;
             }
         }
-        return new Page(rows, null, readBytes, scannedItems);
+        JsonNode next = read < reads.size() || refusal != null ? readCursor(read, null) : null;
+        return new Page(rows, next, readBytes, fetchedBytes);
+    }
+
+    private static void requireReadAccepted(Stmt.Select stmt, DynamoDbPartiQLKeyPlan.KeyRead read,
+                                            DynamoDbAccessPath accessPath, TableDefinition table) {
+        requireFilterWithoutKeys(read, accessPath);
+        requireFilterAttributesProjected(read, accessPath, table);
+        requireColumnsProjected(stmt, accessPath, table);
+    }
+
+    private static void requireFilterWithoutKeys(DynamoDbPartiQLKeyPlan.KeyRead read, DynamoDbAccessPath accessPath) {
+        Set<String> keys = accessPath.keyAttributeNames();
+        List<String> refused = inHashOrder(read.filterAttributes().filter(keys::contains));
+        if (!refused.isEmpty()) {
+            throw DynamoDbAccessPathValidator.keyAttributeInFilter(refused.getFirst());
+        }
     }
 
     private static int readIndex(JsonNode cursor, int reads) {
@@ -367,29 +383,33 @@ class DynamoDbPartiQLHandler {
 
     private String buildCondExpr(Cond c, ExprAttrBuilder eav, ExprAttrNameBuilder ean) {
         return switch (c) {
-            case Cond.Eq eq   -> ean.alias(eq.path()) + " = " + eav.add(toTypedNode(eq.val()));
-            case Cond.Cmp cmp -> ean.alias(cmp.path()) + " " + cmp.op() + " " + eav.add(toTypedNode(cmp.val()));
-            case Cond.Between b ->
-                ean.alias(b.path()) + " BETWEEN " + eav.add(toTypedNode(b.lo())) + " AND " + eav.add(toTypedNode(b.hi()));
+            case Cond.Eq eq   -> ean.alias(eq.path()) + " = " + operandText(eq.val(), eav, ean);
+            case Cond.Cmp cmp -> ean.alias(cmp.path()) + " " + cmp.op() + " " + operandText(cmp.val(), eav, ean);
+            case Cond.Between b -> ean.alias(b.path()) + " BETWEEN " + operandText(b.lo(), eav, ean)
+                    + " AND " + operandText(b.hi(), eav, ean);
             case Cond.BeginsWith bw ->
-                "begins_with(" + ean.alias(bw.path()) + ", " + eav.add(toTypedNode(bw.prefix())) + ")";
+                "begins_with(" + ean.alias(bw.path()) + ", " + operandText(bw.prefix(), eav, ean) + ")";
             case Cond.In in -> ean.alias(in.path()) + " IN (" + in.values().stream()
-                    .map(v -> eav.add(toTypedNode(v)))
+                    .map(v -> operandText(v, eav, ean))
                     .collect(Collectors.joining(", ")) + ")";
             case Cond.Missing m ->
                 (m.negated() ? "attribute_exists(" : "attribute_not_exists(") + ean.alias(m.path()) + ")";
             case Cond.Contains ct ->
-                "contains(" + ean.alias(ct.path()) + ", " + eav.add(toTypedNode(ct.operand())) + ")";
+                "contains(" + ean.alias(ct.path()) + ", " + operandText(ct.operand(), eav, ean) + ")";
             case Cond.AttributeType at ->
                 "attribute_type(" + ean.alias(at.path()) + ", " + eav.add(toTypedNode(at.type())) + ")";
             case Cond.SizeCmp sc ->
-                "size(" + ean.alias(sc.path()) + ") " + sc.op() + " " + eav.add(toTypedNode(sc.val()));
+                "size(" + ean.alias(sc.path()) + ") " + sc.op() + " " + operandText(sc.val(), eav, ean);
             case Cond.IsType isType -> (isType.negated() ? "NOT " : "") + "attribute_type(" + ean.alias(isType.path())
                     + ", " + eav.add(mapper.createObjectNode().put("S", isType.type().attributeType())) + ")";
             case Cond.And and -> joinOperands(and.operands(), " AND ", eav, ean);
             case Cond.Or or   -> joinOperands(or.operands(), " OR ", eav, ean);
             case Cond.Not not -> "NOT (" + buildCondExpr(not.operand(), eav, ean) + ")";
         };
+    }
+
+    private String operandText(PVal operand, ExprAttrBuilder eav, ExprAttrNameBuilder ean) {
+        return operand instanceof PVal.Attribute attribute ? ean.alias(attribute.path()) : eav.add(toTypedNode(operand));
     }
 
     private String joinOperands(List<Cond> operands, String separator,
@@ -399,12 +419,15 @@ class DynamoDbPartiQLHandler {
                 .collect(Collectors.joining(separator)) + ")";
     }
 
-    private static void requireFilterAttributesProjected(DynamoDbPartiQLKeyPlan keys, DynamoDbAccessPath accessPath,
-                                                         TableDefinition table) {
+    private static void requireFilterAttributesProjected(DynamoDbPartiQLKeyPlan.KeyRead read,
+                                                         DynamoDbAccessPath accessPath, TableDefinition table) {
         if (!accessPath.isIndex() || "ALL".equals(accessPath.projectionType())) {
             return;
         }
-        List<String> unprojected = keys.unprojectedFilterAttributes(accessPath.projectedAttributeNames(table));
+        Set<String> projected = accessPath.projectedAttributeNames(table);
+        List<String> unprojected = List.copyOf(read.filterAttributes()
+                .filter(name -> !projected.contains(name))
+                .collect(Collectors.toCollection(HashSet::new)));
         if (!unprojected.isEmpty()) {
             throw DynamoDbAccessPathValidator.unprojectedFilterAttributes(accessPath.indexName(), unprojected);
         }
@@ -417,21 +440,24 @@ class DynamoDbPartiQLHandler {
             return;
         }
         Set<String> projected = accessPath.projectedAttributeNames(table);
-        List<String> unprojected = stmt.columns().stream()
+        List<String> unprojected = inHashOrder(stmt.columns().stream()
                 .map(Path::root)
                 .filter(c -> !"*".equals(c))
-                .filter(c -> !projected.contains(c))
-                .map(Utf8Name::new)
-                .collect(Collectors.toCollection(HashSet::new))
-                .stream()
-                .map(Utf8Name::name)
-                .toList();
+                .filter(c -> !projected.contains(c)));
         if (!unprojected.isEmpty()) {
             throw DynamoDbAccessPathValidator.unprojectedGsiAttributes(accessPath.indexName(), unprojected);
         }
     }
 
-    // DynamoDB lists the unprojected columns in the order of a HashSet that hashes their UTF-8 bytes.
+    // DynamoDB lists unprojected columns and refused keys in the order of a HashSet that hashes their UTF-8 bytes.
+    private static List<String> inHashOrder(Stream<String> names) {
+        return names.map(Utf8Name::new)
+                .collect(Collectors.toCollection(HashSet::new))
+                .stream()
+                .map(Utf8Name::name)
+                .toList();
+    }
+
     private record Utf8Name(String name) {
         @Override
         public int hashCode() {
@@ -810,8 +836,13 @@ class DynamoDbPartiQLHandler {
 
     private static List<Cond> asEqualities(List<Cond> where) {
         return where.stream()
-                .map(c -> c instanceof Cond.In in && in.values().size() == 1 ? new Cond.Eq(in.path(), in.values().getFirst()) : c)
+                .map(c -> c instanceof Cond.In in && literalMembers(in).size() == 1
+                        ? new Cond.Eq(in.path(), literalMembers(in).getFirst()) : c)
                 .toList();
+    }
+
+    private static List<PVal> literalMembers(Cond.In in) {
+        return in.values().stream().filter(PVal::isLiteral).toList();
     }
 
     private static Set<String> keyAttributeNames(TableDefinition table) {
@@ -819,7 +850,8 @@ class DynamoDbPartiQLHandler {
     }
 
     private static boolean isKeyEquality(Cond cond, Set<String> keyNames) {
-        return cond instanceof Cond.Eq eq && eq.bareAttribute().filter(keyNames::contains).isPresent();
+        return cond instanceof Cond.Eq eq && eq.val().isLiteral()
+                && eq.bareAttribute().filter(keyNames::contains).isPresent();
     }
 
     private static Map<String, PVal> firstKeyValues(TableDefinition table, List<Cond> where) {
@@ -836,7 +868,7 @@ class DynamoDbPartiQLHandler {
     private static Optional<Cond.Eq> secondKeyValue(TableDefinition table, List<Cond> where) {
         Map<String, PVal> firstValues = firstKeyValues(table, where);
         return where.stream()
-                .filter(c -> c instanceof Cond.Eq eq
+                .filter(c -> c instanceof Cond.Eq eq && eq.val().isLiteral()
                         && eq.bareAttribute().map(firstValues::get).filter(first -> !first.equals(eq.val())).isPresent())
                 .map(Cond.Eq.class::cast)
                 .findFirst();
@@ -894,6 +926,7 @@ class DynamoDbPartiQLHandler {
                 tuple.fields().forEach((name, value) -> fields.set(name, toTypedNode(value)));
                 yield node;
             }
+            case PVal.Attribute ignored -> throw new IllegalStateException("A path has no value to convert");
             case PVal.Bag bag -> {
                 ObjectNode node = mapper.createObjectNode();
                 ArrayNode members = node.putArray(bag.type());

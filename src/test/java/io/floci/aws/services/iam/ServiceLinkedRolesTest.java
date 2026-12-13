@@ -4,8 +4,11 @@ import io.floci.aws.core.common.ServicePrincipals;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -110,6 +113,60 @@ class ServiceLinkedRolesTest {
             }
         }
         assertTrue(wrong.isEmpty(), "suffix support can only come from a recorded create: " + wrong);
+    }
+
+    /**
+     * A row no recording covers takes its policy from the role's page of AWS documentation, which
+     * the generator reads only for a policy the managed policy catalog holds under the
+     * service-role path, and only one to a role. A row naming anything else did not come from that
+     * reading.
+     */
+    @Test
+    void aRowNoRecordingCoversNamesOneServiceRolePolicyTheCatalogHolds() {
+        Set<String> catalog = AwsManagedPolicies.POLICIES.stream()
+                .filter(def -> ServiceLinkedRoles.PATH.equals(def.path()))
+                .map(def -> def.path() + def.name()).collect(Collectors.toSet());
+        List<String> wrong = new ArrayList<>();
+        for (ServiceLinkedRoles.Entry entry : ServiceLinkedRoles.all().values()) {
+            if (!"recording".equals(entry.source())
+                    && (entry.policies().size() > 1 || !catalog.containsAll(entry.policies()))) {
+                wrong.add(entry.principal() + " is " + entry.source() + " but names " + entry.policies());
+            }
+        }
+        assertTrue(wrong.isEmpty(), "a documented policy is one service-role policy the catalog holds: " + wrong);
+    }
+
+    /**
+     * A recorded policy the managed policy catalog holds must be one the catalog marks as kept for a
+     * service-linked role, which no user, group or role can attach. Both sources are generated, so a
+     * policy one reads as a service-linked role's and the other as attachable means one of them
+     * misread AWS.
+     */
+    @Test
+    void everyRecordedPolicyTheCatalogHoldsIsKeptForAServiceLinkedRole() {
+        Map<String, AwsManagedPolicies.ManagedPolicyDef> catalog = new HashMap<>();
+        for (AwsManagedPolicies.ManagedPolicyDef def : AwsManagedPolicies.POLICIES) {
+            catalog.put(def.path() + def.name(), def);
+        }
+        List<String> attachable = new ArrayList<>();
+        for (ServiceLinkedRoles.Entry entry : ServiceLinkedRoles.all().values()) {
+            for (String policy : entry.policies()) {
+                AwsManagedPolicies.ManagedPolicyDef def = catalog.get(policy);
+                if (def != null && def.attachable()) {
+                    attachable.add(entry.principal() + " -> " + policy);
+                }
+            }
+        }
+        assertTrue(attachable.isEmpty(), "a service-linked role's policy cannot be attachable: " + attachable);
+    }
+
+    @Test
+    void policiesAreFoundForAPrincipalInAnyPartitionForm() {
+        assertEquals(List.of("/aws-service-role/AmazonECSServiceRolePolicy"),
+                ServiceLinkedRoles.policies(ServicePrincipals.of("ecs")));
+        assertEquals(ServiceLinkedRoles.policies(ServicePrincipals.of("ecs")),
+                ServiceLinkedRoles.policies("ecs.amazonaws.com.cn"));
+        assertTrue(ServiceLinkedRoles.policies("unrecordedprobe.amazonaws.com").isEmpty());
     }
 
     /**

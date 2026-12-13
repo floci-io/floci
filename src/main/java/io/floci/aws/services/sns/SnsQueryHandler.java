@@ -14,7 +14,6 @@ import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -28,6 +27,7 @@ import java.util.TreeMap;
 public class SnsQueryHandler {
 
     private static final Logger LOG = Logger.getLogger(SnsQueryHandler.class);
+    private static final String BATCH_ENTRIES = "PublishBatchRequestEntries";
 
     private final SnsService snsService;
 
@@ -497,32 +497,31 @@ public class SnsQueryHandler {
 
     private Response handlePublishBatch(MultivaluedMap<String, String> params, String region) {
         String topicArn = getParam(params, "TopicArn");
-        List<Map<String, Object>> entries = new ArrayList<>();
-        List<String[]> entryAttributeFailures = new ArrayList<>();
-        for (int i = 1; ; i++) {
-            String entryPrefix = "PublishBatchRequestEntries.member." + i;
-            String id = getParam(params, entryPrefix + ".Id");
-            if (id == null) break;
-            Map<String, Object> entry = new HashMap<>();
-            entry.put("Id", id);
-            entry.put("Message", getParam(params, entryPrefix + ".Message"));
-            entry.put("Subject", getParam(params, entryPrefix + ".Subject"));
-            entry.put("MessageGroupId", getParam(params, entryPrefix + ".MessageGroupId"));
-            entry.put("MessageDeduplicationId", getParam(params, entryPrefix + ".MessageDeduplicationId"));
-
-            Map<String, MessageAttributeValue> attributes;
-            try {
-                attributes = parseMessageAttributes(params, entryPrefix + ".MessageAttributes.entry.");
-            } catch (AwsException e) {
-                // Real AWS SNS surfaces per-entry attribute errors as Failed entries
-                // and keeps processing the rest of the batch, instead of aborting.
-                entryAttributeFailures.add(new String[]{id, e.getErrorCode(), e.getMessage(), "true"});
-                continue;
-            }
-            if (!attributes.isEmpty()) entry.put("MessageAttributes", attributes);
-            entries.add(entry);
-        }
         try {
+            List<Map<String, Object>> entries = new ArrayList<>();
+            for (AwsQueryLists.IndexedMember member
+                    : AwsQueryLists.byPosition(AwsQueryLists.members(params, BATCH_ENTRIES, null))) {
+                Map<String, Object> entry = new HashMap<>();
+                entries.add(entry);
+                if (member == null) {
+                    continue;
+                }
+                String entryPrefix = member.prefix();
+                entry.put("Id", getParam(params, entryPrefix + ".Id"));
+                entry.put("Message", getParam(params, entryPrefix + ".Message"));
+                entry.put("Subject", getParam(params, entryPrefix + ".Subject"));
+                entry.put("MessageStructure", getParam(params, entryPrefix + ".MessageStructure"));
+                entry.put("MessageGroupId", getParam(params, entryPrefix + ".MessageGroupId"));
+                entry.put("MessageDeduplicationId", getParam(params, entryPrefix + ".MessageDeduplicationId"));
+                Map<String, MessageAttributeValue> attributes =
+                        parseMessageAttributes(params, entryPrefix + ".MessageAttributes.entry.");
+                if (!attributes.isEmpty()) {
+                    entry.put("MessageAttributes", attributes);
+                }
+            }
+            if (entries.isEmpty() && !params.containsKey(BATCH_ENTRIES)) {
+                entries = null;
+            }
             SnsService.BatchPublishResult result = snsService.publishBatch(topicArn, entries, region);
 
             XmlBuilder xml = new XmlBuilder().start("Successful");
@@ -530,9 +529,7 @@ public class SnsQueryHandler {
                 xml.start("member").elem("Id", s[0]).elem("MessageId", s[1]).end("member");
             }
             xml.end("Successful").start("Failed");
-            List<String[]> allFailed = new ArrayList<>(result.failed());
-            allFailed.addAll(entryAttributeFailures);
-            for (String[] f : allFailed) {
+            for (String[] f : result.failed()) {
                 xml.start("member").elem("Id", f[0]).elem("Code", f[1])
                    .elem("Message", f[2]).elem("SenderFault", f[3]).end("member");
             }
@@ -674,21 +671,10 @@ public class SnsQueryHandler {
         for (int i = 1; ; i++) {
             String name = params.getFirst(prefix + i + ".Name");
             if (name == null) break;
-            String value = params.getFirst(prefix + i + ".Value.StringValue");
-            String binaryValueBase64 = params.getFirst(prefix + i + ".Value.BinaryValue");
-            String dataType = params.getFirst(prefix + i + ".Value.DataType");
-            if (binaryValueBase64 != null) {
-                byte[] binaryValue;
-                try {
-                    binaryValue = Base64.getDecoder().decode(binaryValueBase64);
-                } catch (IllegalArgumentException e) {
-                    throw new AwsException("InvalidParameterValue",
-                            "Invalid binary value for message attribute '" + name + "': not valid base64.", 400);
-                }
-                attributes.put(name, new MessageAttributeValue(binaryValue, dataType != null ? dataType : "Binary"));
-            } else if (value != null) {
-                attributes.put(name, new MessageAttributeValue(value, dataType != null ? dataType : "String"));
-            }
+            attributes.put(name, SnsMessageAttributes.of(
+                    params.getFirst(prefix + i + ".Value.DataType"),
+                    params.getFirst(prefix + i + ".Value.StringValue"),
+                    params.getFirst(prefix + i + ".Value.BinaryValue")));
         }
         return attributes;
     }

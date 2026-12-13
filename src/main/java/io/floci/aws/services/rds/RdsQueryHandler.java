@@ -1,6 +1,7 @@
 package io.floci.aws.services.rds;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorMessages;
 import io.floci.aws.core.common.AwsException;
@@ -1174,7 +1175,7 @@ public class RdsQueryHandler {
                .elem("LicenseModel", licenseModel(option.get("engine")))
                .start("AvailabilityZones")
                  .start("AvailabilityZone")
-                   .elem("Name", config.defaultAvailabilityZone())
+                   .elem("Name", AvailabilityZones.defaultFor(regionResolver.getRegion(), config))
                  .end("AvailabilityZone")
                .end("AvailabilityZones")
                .end("OrderableDBInstanceOption");
@@ -1482,6 +1483,9 @@ public class RdsQueryHandler {
                     ? vpcSecurityGroupIds(params) : null;
             DbClusterMonitoringSettings monitoring = clusterMonitoringSettings(params);
             monitoring.validate();
+            List<String> availabilityZones = service.requireClusterAvailabilityZones(region, dbSubnetGroupName,
+                    availabilityZone, clusterAvailabilityZones(params));
+            availabilityZone = RdsService.clusterWriterZone(availabilityZone, multiAz, availabilityZones);
             DbCluster cluster;
             if (globalClusterIdentifier != null && !globalClusterIdentifier.isBlank()) {
                 cluster = service.createDbClusterInGlobalCluster(globalClusterIdentifier, id, engine,
@@ -1512,6 +1516,7 @@ public class RdsQueryHandler {
             try {
                 // the groups are checked against the VPC the new cluster was placed in
                 service.requireClusterSecurityGroups(region, id, securityGroupIds);
+                service.setClusterAvailabilityZones(region, id, availabilityZones);
                 service.setClusterMonitoringSettings(region, id, monitoring, true);
                 if (!associatedRoles.isEmpty()) {
                     cluster = service.addRolesToNewDbCluster(region, id, associatedRoles);
@@ -1538,6 +1543,10 @@ public class RdsQueryHandler {
         } catch (AwsException e) {
             return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.RDS, e.getHttpStatus());
         }
+    }
+
+    private static List<String> clusterAvailabilityZones(MultivaluedMap<String, String> params) {
+        return AwsQueryLists.values(params, "AvailabilityZones", "AvailabilityZone");
     }
 
     /** The Enhanced Monitoring, Performance Insights and Database Insights members of a Create/ModifyDBCluster. */
@@ -3268,7 +3277,7 @@ public class RdsQueryHandler {
                     params.getFirst("EngineVersion"), optionalInt(params.getFirst("Port")),
                     params.getFirst("DatabaseName"), params.getFirst("DBSubnetGroupName"),
                     params.getFirst("DBClusterParameterGroupName"),
-                    params.getFirst("AvailabilityZones.member.1"),
+                    clusterAvailabilityZones(params),
                     parseOptionalBoolean(params, "EnableIAMDatabaseAuthentication"),
                     params.getFirst("EngineMode"),
                     Boolean.TRUE.equals(parseOptionalBoolean(params, "DeletionProtection")),
@@ -3400,7 +3409,7 @@ public class RdsQueryHandler {
                 .elem("Status", backup.getStatus())
                 .elem("Port", i.getEndpoint() != null ? i.getEndpoint().port() : i.getProxyPort())
                 .elem("AvailabilityZone", i.getAvailabilityZone() != null
-                        ? i.getAvailabilityZone() : config.defaultAvailabilityZone());
+                        ? i.getAvailabilityZone() : AvailabilityZones.defaultFor(backup.getRegion(), config));
         if (i.getVpcId() != null) {
             xml.elem("VpcId", i.getVpcId());
         }
@@ -3617,8 +3626,12 @@ public class RdsQueryHandler {
            .elem("Iops", iops(i))
            .elem("StorageThroughput", storageThroughput(i))
            .elem("PubliclyAccessible", i.isPubliclyAccessible())
-           .elem("AvailabilityZone", i.getAvailabilityZone() != null ? i.getAvailabilityZone() : config.defaultAvailabilityZone())
-           .elem("PreferredMaintenanceWindow", i.getPreferredMaintenanceWindow() != null
+           .elem("AvailabilityZone", i.getAvailabilityZone() != null ? i.getAvailabilityZone() : defaultZoneOf(i.getDbInstanceArn()));
+        String secondaryZone = service.standbyAvailabilityZone(i);
+        if (secondaryZone != null) {
+            xml.elem("SecondaryAvailabilityZone", secondaryZone);
+        }
+        xml.elem("PreferredMaintenanceWindow", i.getPreferredMaintenanceWindow() != null
                    ? i.getPreferredMaintenanceWindow() : DbInstanceSettings.DEFAULT_MAINTENANCE_WINDOW)
            .elem("PreferredBackupWindow", i.getPreferredBackupWindow() != null
                    ? i.getPreferredBackupWindow() : DbInstanceSettings.DEFAULT_BACKUP_WINDOW)
@@ -3901,8 +3914,12 @@ public class RdsQueryHandler {
            .elem("BackupRetentionPeriod", c.getBackupRetentionPeriod())
            .elem("DeletionProtection", c.isDeletionProtection())
            .elem("CopyTagsToSnapshot", c.isCopyTagsToSnapshot())
-           .elem("KmsKeyId", c.getKmsKeyId())
-           .elem("AvailabilityZone", c.getAvailabilityZone() != null ? c.getAvailabilityZone() : config.defaultAvailabilityZone())
+           .elem("KmsKeyId", c.getKmsKeyId());
+        xml.start("AvailabilityZones");
+        for (String zone : service.clusterAvailabilityZones(c)) {
+            xml.elem("AvailabilityZone", zone);
+        }
+        xml.end("AvailabilityZones")
            .elem("PreferredMaintenanceWindow", c.getPreferredMaintenanceWindow() != null
                    ? c.getPreferredMaintenanceWindow() : BackupWindows.DEFAULT_MAINTENANCE_WINDOW)
            .elem("PreferredBackupWindow", c.getPreferredBackupWindow() != null
@@ -4009,12 +4026,17 @@ public class RdsQueryHandler {
             xml.start("Subnet")
                .elem("SubnetIdentifier", subnetId)
                .start("SubnetAvailabilityZone")
-                 .elem("Name", az != null ? az : config.defaultAvailabilityZone())
+                 .elem("Name", az != null ? az : defaultZoneOf(g.getDbSubnetGroupArn()))
                .end("SubnetAvailabilityZone")
                .elem("SubnetStatus", "Active")
                .end("Subnet");
         }
         return xml.end("Subnets").build();
+    }
+
+    /** The zone a record with none reports: the default zone of the Region its ARN names. */
+    private String defaultZoneOf(String arn) {
+        return AvailabilityZones.defaultForArn(arn, config);
     }
 
     private DbSubnetGroup dbSubnetGroupForInstance(DbInstance instance) {
@@ -4038,7 +4060,7 @@ public class RdsQueryHandler {
             fallback.setSubnetAvailabilityZones(zones);
         } else {
             fallback.setSubnetIds(List.of("subnet-00000000"));
-            fallback.setSubnetAvailabilityZones(Map.of("subnet-00000000", config.defaultAvailabilityZone()));
+            fallback.setSubnetAvailabilityZones(Map.of("subnet-00000000", defaultZoneOf(instance.getDbInstanceArn())));
         }
         return fallback;
     }

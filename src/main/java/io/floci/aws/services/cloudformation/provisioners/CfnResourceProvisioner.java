@@ -85,7 +85,7 @@ public interface CfnResourceProvisioner {
      * Puts the physical entity back to the configuration it had before the failed stack update
      * that is now rolling back, and returns whether it did. Only a provisioner that snapshots
      * that configuration before it mutates can answer true; {@code CloudFormationService} reports
-     * the resource as UPDATE_FAILED with "Rollback is not implemented" on false.
+     * "Rollback is not implemented" on false unless the type has a {@code replay} row in {@link CfnRollbackPolicy}.
      */
     default boolean rollbackUpdate(StackResource resource) {
         return false;

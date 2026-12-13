@@ -4,11 +4,11 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegionFacts;
-import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CloudFrontEdgeDomain;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ModelTemplateGenerator;
@@ -24,6 +24,7 @@ import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.WriteProfile;
+import io.floci.aws.services.acm.AcmCertificateReferenceProvider.CertificateReference;
 import io.floci.aws.services.apigateway.model.Account;
 import io.floci.aws.services.apigateway.model.ApiGatewayResource;
 import io.floci.aws.services.apigateway.model.ApiKey;
@@ -188,6 +189,15 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     private static final String V2_EDGE_DOMAIN_MESSAGE = "Only REGIONAL domain names can be managed through the "
             + "API Gateway V2 API. For EDGE domain names, please use the API Gateway V1 API. Also note that only REST "
             + "APIs can be attached to EDGE domain names.";
+    /** What AWS answers for a v1 base path mapping call whose target is an HTTP or WebSocket API. */
+    private static final String V1_MAPPING_OF_V2_API_MESSAGE = "Mixing of REST APIs and HTTP APIs on the same "
+            + "domain name can only be accomplished through API Gateway's V2 DomainName interface. Currently, "
+            + "WebSocket APIs can only be attached to a domain name with other WebSocket APIs. This must also occur "
+            + "through API Gateway's V2 DomainName interface.";
+    /** What AWS answers for a mapping, v1 or v2, to a stage its API does not have. */
+    private static final String INVALID_STAGE_IDENTIFIER = "Invalid stage identifier specified";
+    /** The patch paths UpdateBasePathMapping takes, as AWS lists them when it refuses another. */
+    private static final String BASE_PATH_MAPPING_PATCH_PATHS = "[/basePath, /restapiId, /stage]";
     /** What AWS answers for a v2 domain created or updated with the EDGE endpoint type. */
     private static final String V2_EDGE_ENDPOINT_TYPE_MESSAGE =
             "EDGE endpoint type is not supported for APIGatewayV2 domainName";
@@ -471,6 +481,17 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 .orElseThrow(() -> new AwsException("NotFoundException", "Invalid API id specified", 404));
     }
 
+    /**
+     * The resource policy of the REST API {@code accountId} owns in {@code region}, as it is stored; empty for an API
+     * with none, or no such API. Read in the owner's account whoever the request's caller is, since the policy is
+     * what decides on a caller of another account.
+     */
+    public Optional<String> findRestApiPolicy(String accountId, String region, String apiId) {
+        return apiStore.getForAccount(accountId, apiKey(region, apiId))
+                .map(RestApi::getPolicy)
+                .filter(policy -> !policy.isBlank());
+    }
+
     public boolean hasRestApi(String apiId) {
         return apiStore.keys().stream().anyMatch(key -> key.endsWith("::" + apiId));
     }
@@ -656,6 +677,40 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 "Errors found during import:\tUnable to put method '" + httpMethod
                         + "' on resource at path '" + path + "': " + cause.getMessage(),
                 400);
+    }
+
+    /**
+     * Fails an import whose integration names a path parameter by its greedy template spelling,
+     * {@code method.request.path.proxy+}, as a request parameter source or a cache key. The method
+     * stores that parameter as {@code method.request.path.proxy}, and AWS refuses both spellings with
+     * these messages, measured against real AWS. Without the check the mapping would import and
+     * resolve to nothing.
+     */
+    private static void rejectGreedySpellingInIntegration(String httpMethod, String path,
+                                                          Map<String, Object> integrationExt) {
+        String envelope = "Errors found during import:\n\tUnable to put integration on '" + httpMethod
+                + "' for resource at path '" + path + "': ";
+        if (integrationExt.get("requestParameters") instanceof Map<?, ?> parameters) {
+            for (Object source : parameters.values()) {
+                if (source instanceof String expression && isGreedyPathSpelling(expression)) {
+                    throw new AwsException("BadRequestException", envelope
+                            + "Invalid mapping expression specified: Validation Result: warnings : [], errors : "
+                            + "[Invalid mapping expression parameter specified: " + expression + "]", 400);
+                }
+            }
+        }
+        if (integrationExt.get("cacheKeyParameters") instanceof List<?> keys) {
+            for (Object key : keys) {
+                if (key instanceof String expression && isGreedyPathSpelling(expression)) {
+                    throw new AwsException("BadRequestException",
+                            envelope + "Invalid cache key parameter specified", 400);
+                }
+            }
+        }
+    }
+
+    private static boolean isGreedyPathSpelling(String expression) {
+        return expression.startsWith("method.request.path.") && expression.endsWith("+");
     }
 
     /**
@@ -1097,7 +1152,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             boolean all = selected.contains("apigateway");
             ObjectNode document = RestApiOpenApiExporter.export(snapshot, "swagger".equals(exportType),
                     all || selected.contains("integrations"), all || selected.contains("authorizers"), all);
-            String host = apiId + ".execute-api." + region + "." + AwsRegions.dnsSuffixFor(region);
+            String host = AwsEndpoints.executeApiHost(apiId, region);
             if ("swagger".equals(exportType)) {
                 document.put("host", host);
                 document.put("basePath", "/" + stageName);
@@ -3075,6 +3130,27 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return pageById(getDomainNames(region), CustomDomain::getDomainName, limit, position);
     }
 
+    /**
+     * The ACM certificate each of the account's custom domain names serves for its current endpoint
+     * type, held by the domain, so ACM lists the domain in {@code InUseBy} and refuses to delete the
+     * certificate. A certificate left in the other endpoint type's field after a migration is not
+     * served, so it is not held. Reads the store without taking {@code domainNameLock}.
+     */
+    public List<CertificateReference> acmCertificateReferences() {
+        List<CertificateReference> references = new ArrayList<>();
+        for (String key : domainStore.keys()) {
+            String region = key.substring(0, key.indexOf("::"));
+            domainStore.get(key).ifPresent(domain -> {
+                String certificateArn = v2CertificateArn(domain);
+                if (certificateArn != null && !certificateArn.isBlank()) {
+                    references.add(new CertificateReference(certificateArn,
+                            domainNameArn(region, domain.getDomainName())));
+                }
+            });
+        }
+        return references;
+    }
+
     public void deleteDomainName(String region, String domainName) {
         synchronized (domainNameLock) {
             getDomainName(region, domainName);
@@ -3187,6 +3263,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     }
 
     public BasePathMapping createBasePathMapping(String region, String domainName, Map<String, Object> request) {
+        getDomainName(region, domainName);
+        requireRestApiTarget(region, (String) request.get("restApiId"), (String) request.get("stage"));
         return createBasePathMapping(region, domainName, request, REST_API_TYPE, Set.of());
     }
 
@@ -3312,6 +3390,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         // only applied once the whole patch is known to be good.
         String newRestApiId = mapping.getRestApiId();
         String newStage = mapping.getStage();
+        String newStoredPath = normalizedPath;
         if (patchOperations != null) {
             for (Map<String, String> op : patchOperations) {
                 if (op == null) {
@@ -3319,29 +3398,84 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 }
                 String path = op.get("path");
                 String value = op.get("value");
-
-                if (path == null || value == null) {
+                requireBasePathMappingPatch(path, op.get("op"));
+                if (value == null) {
                     throw new AwsException("BadRequestException", "Invalid patch operation", 400);
                 }
-
-                if (!"add".equals(op.get("op")) && !"replace".equals(op.get("op"))) {
-                    throw new AwsException("BadRequestException", "Unsupported operation: " + op.get("op"), 400);
-                }
-
-                if ("/restApiId".equals(path)) {
-                    newRestApiId = value;
-                } else if ("/stage".equals(path)) {
-                    newStage = value;
-                } else {
-                    throw new AwsException("BadRequestException", "Unsupported path: " + path, 400);
+                switch (path) {
+                    case "/restapiId" -> newRestApiId = value;
+                    case "/stage" -> newStage = value;
+                    default -> newStoredPath = movedBasePath(value);
                 }
             }
         }
 
+        // AWS checks the target of every patch, so one that sets the stage or API a WebSocket mapping already
+        // has is refused too (measured).
+        requireRestApiTarget(region, newRestApiId, newStage);
+        if (!Objects.equals(newRestApiId, mapping.getRestApiId()) || !Objects.equals(newStage, mapping.getStage())) {
+            // A mapping the v2 API made to an HTTP or WebSocket API can be retargeted here, and only to a REST
+            // API, after which the custom-domain routes have to serve it as one.
+            requireProtocolTypesCompatible(region, domainName, REST_API_TYPE, normalizedPath);
+            mapping.setApiType(REST_API_TYPE);
+        }
         mapping.setRestApiId(newRestApiId);
         mapping.setStage(newStage);
-        basePathMappingStore.put(mappingKey(region, domainName, normalizedPath), mapping);
+        // AWS moves the mapping, and one already at the new base path is replaced (measured).
+        storeMapping(region, domainName, normalizedPath, mapping, newStoredPath);
         return mapping;
+    }
+
+    /**
+     * Stores {@code mapping}, read from the record under {@code storedPath}, under {@code basePath}, and
+     * answers the path it is stored under. A mapping that moves keeps its id, pinned before the record
+     * leaves the path a legacy id was derived from. A record already at {@code basePath} is replaced,
+     * under whichever spelling it was stored (a root record written before writes were canonicalised
+     * sits under {@code ""} or {@code "/"}), so a caller that must not replace one checks first. The new
+     * record is written before the old one goes, so an interrupted move cannot lose the mapping.
+     */
+    private String storeMapping(String region, String domainName, String storedPath, BasePathMapping mapping,
+                                String basePath) {
+        if (basePath.equals(canonicalBasePath(storedPath))) {
+            basePathMappingStore.put(mappingKey(region, domainName, storedPath), mapping);
+            return storedPath;
+        }
+        mapping.setApiMappingId(new StoredMapping(storedPath, mapping).apiMappingId());
+        mapping.setBasePath(basePath);
+        for (String occupied : storedPaths(region, domainName, basePath)) {
+            if (!occupied.equals(basePath)) {
+                basePathMappingStore.delete(mappingKey(region, domainName, occupied));
+            }
+        }
+        basePathMappingStore.put(mappingKey(region, domainName, basePath), mapping);
+        basePathMappingStore.delete(mappingKey(region, domainName, storedPath));
+        return basePath;
+    }
+
+    /**
+     * Refuses a patch operation UpdateBasePathMapping does not take, with AWS's messages (measured,
+     * us-east-1, 2026-12-11): only {@code replace}, of {@code /basePath}, {@code /restapiId} or
+     * {@code /stage}, spelled so.
+     */
+    private static void requireBasePathMappingPatch(String path, String op) {
+        if (!"/basePath".equals(path) && !"/restapiId".equals(path) && !"/stage".equals(path)) {
+            throw UsagePlanLimits.invalidPatchPath(op, path, "Must be one of: " + BASE_PATH_MAPPING_PATCH_PATHS);
+        }
+        if (!"replace".equals(op)) {
+            throw UsagePlanLimits.invalidPatchPath(op, path, "Please choose supported operations");
+        }
+    }
+
+    /**
+     * The path a {@code /basePath} patch moves a mapping to. AWS takes {@code (none)}, and a blank value,
+     * for the root, and answers an empty base path, or one with more than one level, as a mapping it
+     * cannot find (measured).
+     */
+    private static String movedBasePath(String value) {
+        if (value.isEmpty() || value.contains("/")) {
+            throw new AwsException("NotFoundException", "Invalid base path mapping identifier specified", 404);
+        }
+        return canonicalBasePath(value);
     }
 
     // ──────────────────────────── Custom Domains and API Mappings (v2) ────────────────────────────
@@ -3554,20 +3688,13 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             requireMappingAllowed(domain, basePath, target.apiType());
             requireProtocolTypesCompatible(region, domainName, target.apiType(), found.storedPath());
             BasePathMapping mapping = found.mapping();
-            String storedPath = found.storedPath();
-            if (!basePath.equals(canonicalBasePath(storedPath))) {
+            if (!basePath.equals(canonicalBasePath(found.storedPath()))) {
                 requireApiMappingKeyFree(region, domainName, basePath);
-                // Pinned before the record leaves the path a legacy id was derived from.
-                mapping.setApiMappingId(found.apiMappingId());
-                basePathMappingStore.delete(mappingKey(region, domainName, storedPath));
-                mapping.setBasePath(basePath);
-                storedPath = basePath;
             }
             mapping.setRestApiId(target.apiId());
             mapping.setStage(target.stage());
             mapping.setApiType(target.apiType());
-            basePathMappingStore.put(mappingKey(region, domainName, storedPath), mapping);
-            return new StoredMapping(storedPath, mapping);
+            return new StoredMapping(storeMapping(region, domainName, found.storedPath(), mapping, basePath), mapping);
         }
     }
 
@@ -3583,16 +3710,46 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         if (apiType == null && !restApi) {
             throw new AwsException("BadRequestException", "Invalid API identifier specified: " + apiId, 400);
         }
-        try {
-            if (restApi) {
-                getStage(region, apiId, stageName);
-            } else {
+        if (restApi) {
+            requireRestStage(region, apiId, stageName);
+        } else {
+            try {
                 apiGatewayV2Service.getStage(region, apiId, stageName);
+            } catch (AwsException e) {
+                throw new AwsException("BadRequestException", INVALID_STAGE_IDENTIFIER, 400);
             }
-        } catch (AwsException e) {
-            throw new AwsException("BadRequestException", "Invalid stage identifier specified", 400);
         }
         return new MappingTarget(apiId, stageName, restApi ? REST_API_TYPE : apiType);
+    }
+
+    /** Refuses a stage the REST API does not have, with the message AWS gives a mapping to one. */
+    private void requireRestStage(String region, String apiId, String stageName) {
+        try {
+            getStage(region, apiId, stageName);
+        } catch (AwsException e) {
+            throw new AwsException("BadRequestException", INVALID_STAGE_IDENTIFIER, 400);
+        }
+    }
+
+    /**
+     * The v1 base path mapping calls map only a REST API that exists, to a stage of it that exists when
+     * they name one (measured, us-east-1, 2026-12-11). No stage, or {@code (none)}, leaves the stage to
+     * the request path, as the API reference documents. AWS refuses an HTTP or WebSocket API there, even
+     * on a domain with no other mapping and for a PATCH of only the stage of a mapping the v2 API made to
+     * one, even one that sets the stage or API the mapping already has (measured, us-east-1, 2026-12-12). An
+     * id that also names a REST API, which only an overridden id can do, is that REST API here.
+     */
+    private void requireRestApiTarget(String region, String apiId, String stageName) {
+        boolean restApi = restApiExists(region, apiId);
+        if (!restApi && v2ApiType(region, apiId) != null) {
+            throw new AwsException("BadRequestException", V1_MAPPING_OF_V2_API_MESSAGE, 400);
+        }
+        if (!restApi) {
+            throw new AwsException("BadRequestException", "Invalid REST API identifier specified", 400);
+        }
+        if (stageName != null && !stageName.isEmpty() && !"(none)".equals(stageName)) {
+            requireRestStage(region, apiId, stageName);
+        }
     }
 
     private String v2ApiType(String region, String apiId) {
@@ -3719,12 +3876,20 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     /** Whichever spelling an earlier record was written under, "" and an omitted key are one key. */
     private void requireApiMappingKeyFree(String region, String domainName, String basePath) {
-        boolean keyTaken = basePathMappingsByStoredPath(region, domainName).keySet().stream()
-                .anyMatch(existing -> canonicalBasePath(existing).equals(basePath));
-        if (keyTaken) {
+        if (!storedPaths(region, domainName, basePath).isEmpty()) {
             throw new AwsException("ConflictException",
                     "ApiMapping key already exists for this domain name", 409);
         }
+    }
+
+    /**
+     * The paths records of {@code basePath} are stored under on the domain: the canonical one, and for the
+     * root also {@code ""} or {@code "/"}, where writes before canonicalisation left a root record.
+     */
+    private List<String> storedPaths(String region, String domainName, String basePath) {
+        return basePathMappingsByStoredPath(region, domainName).keySet().stream()
+                .filter(existing -> canonicalBasePath(existing).equals(basePath))
+                .toList();
     }
 
     public StoredMapping getApiMapping(String region, String domainName, String apiMappingId) {
@@ -3756,9 +3921,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     public void deleteApiMapping(String region, String domainName, String apiMappingId) {
         // Deleted by the path the selected record is stored under, so the record that answered the
-        // lookup is the record that goes.
-        StoredMapping found = getApiMapping(region, domainName, apiMappingId);
-        deleteBasePathMappingRecord(region, domainName, found.storedPath());
+        // lookup is the record that goes. The lookup and the delete hold the domain lock together, so
+        // a v1 move cannot put another mapping under that path in between.
+        synchronized (domainNameLock) {
+            StoredMapping found = getApiMapping(region, domainName, apiMappingId);
+            deleteBasePathMappingRecord(region, domainName, found.storedPath());
+        }
     }
 
     /**
@@ -3803,8 +3971,32 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     public record CustomDomainRoute(String accountId, String region, String domainName) {}
 
     /**
+     * The custom domain a request's {@code Host} names, by its regional hostname
+     * ({@code {domain}.regional.local}) or by its own name, a port and letter case ignored.
+     *
+     * @return the domain's routing scope if found, or null if no domain matches
+     */
+    public CustomDomainRoute findDomainByHost(String host) {
+        String hostname = stripPort(host);
+        CustomDomainRoute domain = findDomainByRegionalHostname(hostname);
+        return domain != null ? domain : findDomainByName(hostname);
+    }
+
+    private static String stripPort(String host) {
+        int colonIndex = host.lastIndexOf(':');
+        if (colonIndex > 0) {
+            String maybePort = host.substring(colonIndex + 1);
+            if (!maybePort.isEmpty() && maybePort.chars().allMatch(Character::isDigit)) {
+                return host.substring(0, colonIndex);
+            }
+        }
+        return host;
+    }
+
+    /**
      * Resolves a custom domain by its regionalDomainName (e.g., "my-domain.regional.local").
-     * Derives the domain name from the regionalDomainName and performs a key-based lookup.
+     * Derives the domain name from the regionalDomainName and performs a key-based lookup,
+     * letter case ignored as {@link #findDomainByName} ignores it.
      *
      * @return the domain's routing scope if found, or null if no domain matches
      */
@@ -3815,14 +4007,21 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     /**
      * Resolves data-plane ownership before the caller's account context is initialized.
-     * Management reads keep their account-scoped lookup.
+     * Management reads keep their account-scoped lookup. A host name is matched regardless of
+     * letter case, as DNS matches it, and the route carries the domain's name as stored.
      *
      * @return the domain's routing scope if found, or null if no domain matches
      */
     public CustomDomainRoute findDomainByName(String domainName) {
         String keySuffix = "::" + domainName;
-        List<AccountAwareStorageBackend.AccountEntry<CustomDomain>> matches =
-                domainEntries(key -> key.endsWith(keySuffix));
+        List<AccountAwareStorageBackend.AccountEntry<CustomDomain>> matches = domainEntries(key -> key.regionMatches(
+                true, key.length() - keySuffix.length(), keySuffix, 0, keySuffix.length()));
+        if (matches.size() > 1) {
+            // Names that differ only in letter case are distinct domains to the management API.
+            List<AccountAwareStorageBackend.AccountEntry<CustomDomain>> exact = matches.stream()
+                    .filter(entry -> entry.key().endsWith(keySuffix)).toList();
+            matches = exact.isEmpty() ? matches : exact;
+        }
         if (matches.size() > 1) {
             throw new AwsException("ConflictException",
                     "Custom domain '" + domainName + "' is ambiguous across accounts or regions", 409);
@@ -3835,7 +4034,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         if (delimiter <= 0) {
             throw new IllegalStateException("Invalid custom domain storage key: " + entry.key());
         }
-        return new CustomDomainRoute(entry.accountId(), entry.key().substring(0, delimiter), domainName);
+        return new CustomDomainRoute(entry.accountId(), entry.key().substring(0, delimiter),
+                entry.key().substring(delimiter + 2));
     }
 
     /**
@@ -3856,10 +4056,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     }
 
     private static String domainNameOfRegional(String regionalDomainName) {
-        if (!regionalDomainName.endsWith(".regional.local")) {
+        String suffix = ".regional.local";
+        int nameLength = regionalDomainName.length() - suffix.length();
+        if (nameLength <= 0 || !regionalDomainName.regionMatches(true, nameLength, suffix, 0, suffix.length())) {
             return null;
         }
-        return regionalDomainName.substring(0, regionalDomainName.length() - ".regional.local".length());
+        return regionalDomainName.substring(0, nameLength);
     }
 
     private List<AccountAwareStorageBackend.AccountEntry<CustomDomain>> domainEntries(Predicate<String> matchesKey) {
@@ -3868,6 +4070,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             return List.of();
         }
         return domainStore.scanAllAccountEntries(matchesKey);
+    }
+
+    /** Every API mapping of a custom domain, read in the domain owner's account. */
+    public List<BasePathMapping> domainMappings(CustomDomainRoute domain) {
+        String mappingPrefix = domainKey(domain.region(), domain.domainName()) + "::";
+        return basePathMappingStore.scanForAccount(domain.accountId(), key -> key.startsWith(mappingPrefix));
     }
 
     /**
@@ -3879,9 +4087,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
      * @return the matching BasePathMapping, or null if none matches
      */
     public BasePathMapping resolveBasePathMapping(CustomDomainRoute domain, String requestPath) {
-        String mappingPrefix = domainKey(domain.region(), domain.domainName()) + "::";
-        List<BasePathMapping> allMappings =
-                basePathMappingStore.scanForAccount(domain.accountId(), key -> key.startsWith(mappingPrefix));
+        List<BasePathMapping> allMappings = domainMappings(domain);
 
         if (allMappings.isEmpty()) {
             return null;
@@ -5291,9 +5497,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 for (Map.Entry<PathItem.HttpMethod, Operation> opEntry : operations.entrySet()) {
                     String httpMethod = opEntry.getKey().name().toUpperCase();
                     try {
-                        applyOperation(region, apiId, resourceId, httpMethod, opEntry.getValue(), openAPI,
-                                schemeToAuthorizerId, schemeToAuthType, apiKeySchemes,
-                                validatorNameToId, defaultValidatorId);
+                        applyOperation(region, apiId, resourceId, path, httpMethod, opEntry.getValue(),
+                                pathItem.getParameters(), openAPI, schemeToAuthorizerId, schemeToAuthType,
+                                apiKeySchemes, validatorNameToId, defaultValidatorId);
                     } catch (AwsException e) {
                         if (PARAMETER_NAME_ERROR.equals(e.getMessage())) {
                             throw importParameterNameFailure(httpMethod, path, e);
@@ -5313,7 +5519,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 if (anyMethodExt != null) {
                     Operation anyOperation = parseAnyMethodOperation(path, anyMethodExt);
                     try {
-                        applyOperation(region, apiId, resourceId, "ANY", anyOperation, openAPI,
+                        applyOperation(region, apiId, resourceId, path, "ANY", anyOperation, null, openAPI,
                                 schemeToAuthorizerId, schemeToAuthType, apiKeySchemes,
                                 validatorNameToId, defaultValidatorId);
                     } catch (AwsException e) {
@@ -5375,8 +5581,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 "paths.'" + path + "'.x-amazon-apigateway-any-method", result);
     }
 
-    private void applyOperation(String region, String apiId, String resourceId, String httpMethod,
-            Operation operation, OpenAPI openAPI, Map<String, String> schemeToAuthorizerId,
+    private void applyOperation(String region, String apiId, String resourceId, String path, String httpMethod,
+            Operation operation, List<Parameter> pathParameters, OpenAPI openAPI,
+            Map<String, String> schemeToAuthorizerId,
             Map<String, String> schemeToAuthType, Set<String> apiKeySchemes,
             Map<String, String> validatorNameToId,
             String defaultValidatorId) {
@@ -5439,27 +5646,37 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             }
         }
 
-        // Map OpenAPI parameters to requestParameters
-        if (operation.getParameters() != null && !operation.getParameters().isEmpty()) {
-            Map<String, Boolean> requestParameters = new HashMap<>();
-            for (Parameter declared : operation.getParameters()) {
-                Parameter param = resolveParameter(declared, openAPI);
-                if (param == null) {
-                    continue;
-                }
-                String location = switch (param.getIn()) {
-                    case "query" -> "method.request.querystring." + param.getName();
-                    case "header" -> "method.request.header." + param.getName();
-                    case "path" -> "method.request.path." + param.getName();
-                    default -> null;
-                };
-                if (location != null) {
-                    requestParameters.put(location, param.getRequired() != null && param.getRequired());
-                }
+        // Declare the request parameters an AWS import declares, measured against real AWS: each
+        // variable of the path, the path's own parameters on an operation (an ANY method takes none of
+        // them), then the operation's parameters, which override them.
+        Map<String, Boolean> requestParameters = new HashMap<>();
+        for (String variable : ResourcePaths.variables(path)) {
+            requestParameters.put("method.request.path." + variable, true);
+        }
+        List<Parameter> declaredParameters = new ArrayList<>();
+        if (pathParameters != null) {
+            declaredParameters.addAll(pathParameters);
+        }
+        if (operation.getParameters() != null) {
+            declaredParameters.addAll(operation.getParameters());
+        }
+        for (Parameter declared : declaredParameters) {
+            Parameter param = resolveParameter(declared, openAPI);
+            if (param == null) {
+                continue;
             }
-            if (!requestParameters.isEmpty()) {
-                methodRequest.put("requestParameters", requestParameters);
+            String location = switch (param.getIn()) {
+                case "query" -> "method.request.querystring." + param.getName();
+                case "header" -> "method.request.header." + param.getName();
+                case "path" -> "method.request.path." + pathParameterName(param.getName(), path);
+                default -> null;
+            };
+            if (location != null) {
+                requestParameters.put(location, param.getRequired() != null && param.getRequired());
             }
+        }
+        if (!requestParameters.isEmpty()) {
+            methodRequest.put("requestParameters", requestParameters);
         }
 
         // Link request validator (operation-level overrides API-level default)
@@ -5495,6 +5712,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         }
 
         if (integrationExt != null) {
+            rejectGreedySpellingInIntegration(httpMethod, path, integrationExt);
             applyIntegration(region, apiId, resourceId, httpMethod, integrationExt);
         }
         if (operation.getResponses() != null) {
@@ -5510,6 +5728,22 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 putMethodResponse(region, apiId, resourceId, httpMethod, status, Map.of("responseParameters", headers));
             });
         }
+    }
+
+    /**
+     * The name a path parameter is stored under. A greedy path variable {@code {proxy+}} is filled
+     * as {@code proxy}, and a definition that declares it by its template spelling, {@code proxy+},
+     * imports as {@code method.request.path.proxy}, measured against real AWS. AWS's own examples
+     * declare it as {@code proxy}. Only a name spelled like the greedy variable that ends {@code path},
+     * the one place AWS allows one, is read that way; any other name is kept, and a {@code +} in it
+     * fails the parameter-name check.
+     */
+    private static String pathParameterName(String declared, String path) {
+        if (declared != null && declared.length() > 1 && declared.endsWith("+")
+                && path.endsWith("/{" + declared + "}")) {
+            return declared.substring(0, declared.length() - 1);
+        }
+        return declared;
     }
 
     private static final String PARAMETER_REF_PREFIX = "#/components/parameters/";

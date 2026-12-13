@@ -6,6 +6,7 @@ import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.LocalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -87,6 +88,12 @@ record DynamoDbAccessPath(String indexName, Kind kind, List<KeySchemaElement> ke
 
     boolean isGlobalSecondaryIndex() {
         return kind == Kind.GLOBAL_SECONDARY_INDEX;
+    }
+
+    boolean fetchesFromTable(TableDefinition table, String select, Collection<String> requestedAttributes) {
+        return kind == Kind.LOCAL_SECONDARY_INDEX && !"ALL".equals(projectionType)
+                && ("ALL_ATTRIBUTES".equals(select)
+                        || !projectedAttributeNames(table).containsAll(requestedAttributes));
     }
 
     Set<String> projectedAttributeNames(TableDefinition table) {

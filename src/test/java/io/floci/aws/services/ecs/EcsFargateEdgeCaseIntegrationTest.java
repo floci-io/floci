@@ -1655,8 +1655,7 @@ class EcsFargateEdgeCaseIntegrationTest {
                 + "\"capacityProviders\":[],\"defaultCapacityProviderStrategy\":[]}", 200);
         call("DeleteCapacityProvider", "{\"capacityProvider\":\"" + name + "\"}", 200)
                 .then().body("capacityProvider.updateStatus", equalTo("DELETE_IN_PROGRESS"))
-                // DELETE_IN_PROGRESS is an updateStatus, never one of the four status values.
-                .body("capacityProvider.status", equalTo("ACTIVE"));
+                .body("capacityProvider.status", equalTo("DEPROVISIONING"));
     }
 
     @Test

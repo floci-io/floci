@@ -1,5 +1,6 @@
 package io.floci.aws.services.connect;
 
+import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
@@ -10,6 +11,7 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.connect.model.ConnectInstance;
 import io.floci.aws.services.connect.model.ConnectStorageConfig;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServiceLinkedRoles;
 import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -84,14 +86,16 @@ public class ConnectService implements TagHandler {
     private final StorageBackend<String, ConnectInstance> instances;
     private final StorageBackend<String, ConnectStorageConfig> storageConfigs;
     private final RegionResolver regionResolver;
+    private final IamService iamService;
 
     @Inject
-    public ConnectService(StorageFactory storageFactory, RegionResolver regionResolver) {
+    public ConnectService(StorageFactory storageFactory, RegionResolver regionResolver, IamService iamService) {
         this.instances = storageFactory.create("connect", "connect-instances.json",
                 new TypeReference<Map<String, ConnectInstance>>() {});
         this.storageConfigs = storageFactory.create("connect", "connect-storage-configs.json",
                 new TypeReference<Map<String, ConnectStorageConfig>>() {});
         this.regionResolver = regionResolver;
+        this.iamService = iamService;
     }
 
     // ──────────────────────────── Instances ────────────────────────────
@@ -135,10 +139,14 @@ public class ConnectService implements TagHandler {
         instance.setInstanceAlias(instanceAlias);
         instance.setDirectoryId(directoryId);
         instance.setCreatedTime(Instant.now());
+        // Each instance has its own role, AWSServiceRoleForAmazonConnect_unique-id, created with it. AWS
+        // does not say what the id is: the instance's own, without its hyphens, keeps the name within
+        // IAM's 64 characters.
+        String roleSuffix = instanceId.replace("-", "");
         instance.setServiceRole(regionResolver.buildGlobalArn("iam",
                 "role/aws-service-role/" + ServicePrincipals.of("connect") + "/"
                         + ServiceLinkedRoles.roleName(ServicePrincipals.of("connect")).orElseThrow()
-                        + "_" + instanceId));
+                        + "_" + roleSuffix));
         instance.setInboundCallsEnabled(inboundCallsEnabled);
         instance.setOutboundCallsEnabled(outboundCallsEnabled);
         if (instanceAlias != null) {
@@ -157,6 +165,7 @@ public class ConnectService implements TagHandler {
         attributes.put("OUTBOUND_CALLS", String.valueOf(outboundCallsEnabled));
         instance.setAttributes(attributes);
 
+        iamService.ensureServiceLinkedRole(ServicePrincipals.of("connect"), roleSuffix, null);
         instances.put(key(region, instanceId), instance);
         LOG.infov("Created Connect instance: {0}", instanceId);
         return instance;
@@ -198,6 +207,10 @@ public class ConnectService implements TagHandler {
                     config.getAssociationId()));
         }
         instances.delete(key(region, instance.getId()));
+        // "Connect Customer cleans up the resources and deletes the service-linked role for you." A role
+        // the account deleted already, or one an older instance only named, is left as it is.
+        AwsArnShapes.roleName(AwsArnUtils.parse(instance.getServiceRole()))
+                .ifPresent(iamService::deleteServiceLinkedRoleIfPresent);
         LOG.infov("Deleted Connect instance: {0}", instance.getId());
     }
 

@@ -4,16 +4,21 @@ import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.services.apigatewayv2.HttpProxyApiFixtures;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.RestAssured;
 import io.restassured.http.ContentType;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
 import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -22,6 +27,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A caller's percent-encoding has to reach an HTTP backend as the caller wrote it. JAX-RS hands the
@@ -210,6 +216,54 @@ class ApiGatewayHttpProxyEncodedPathIntegrationTest {
         getExpecting200(urlTemplate.replace("{apiId}", apiId));
 
         assertEquals("/backend/NIFTY%2050", lastRawPath.get());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "/execute-api/{apiId}/test, 127.0.0.1",
+            "/execute-api//{apiId}/test, 127.0.0.1",
+            "/_aws/execute-api/{apiId}/test, 127.0.0.1",
+            "/restapis/{apiId}/test/_user_request_, 127.0.0.1",
+            "/test, {apiId}.execute-api.localhost.floci.io"
+    })
+    void restProxyPathMappingKeepsAnEmptySegment(String invokePrefix, String host) throws IOException {
+        String apiId = createRestApi("HTTP_PROXY", "/{proxy+}", "/{proxy}",
+                "{\"integration.request.path.proxy\":\"method.request.path.proxy\"}");
+        String suffix = "/documents//version/example";
+        getVerbatim(backendPort, "127.0.0.1", suffix);
+        assertEquals(suffix, lastRawPath.get());
+
+        lastRawPath.set(null);
+        getVerbatim(RestAssured.port, host.replace("{apiId}", apiId), invokePrefix.replace("{apiId}", apiId) + suffix);
+        assertEquals(suffix, lastRawPath.get());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "/documents/{proxy+}, /backend/{proxy}, /documents//version/example, /backend//version/example",
+            "/catalog/{kind}/{proxy+}, /backend/{kind}/{proxy}, /catalog//scopes/a%2Fb/c, /backend/scopes/a%2Fb/c",
+            "/catalog/{kind}/{proxy+}, /backend/{kind}/{proxy}, /catalog//scopes//a%2Fb/c, /backend/scopes//a%2Fb/c"
+    })
+    void restNestedProxyUsesTheOriginalGreedyCapture(String resourcePath, String targetPath,
+                                                     String requestPath, String expectedPath) throws IOException {
+        String apiId = createRestApi("HTTP_PROXY", resourcePath, targetPath,
+                "{\"integration.request.path.proxy\":\"method.request.path.proxy\"}");
+
+        getVerbatim(RestAssured.port, "127.0.0.1", "/execute-api/" + apiId + "/test" + requestPath);
+
+        assertEquals(expectedPath, lastRawPath.get());
+    }
+
+    private static void getVerbatim(int port, String host, String path) throws IOException {
+        try (Socket socket = new Socket("127.0.0.1", port)) {
+            socket.setSoTimeout(5000);
+            String request = "GET " + path + " HTTP/1.1\r\nHost: " + host + "\r\nConnection: close\r\n\r\n";
+            socket.getOutputStream().write(request.getBytes(StandardCharsets.US_ASCII));
+            BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(socket.getInputStream(), StandardCharsets.US_ASCII));
+            String status = reader.readLine();
+            assertTrue(status != null && status.startsWith("HTTP/1.1 200"), status);
+        }
     }
 
     @Test

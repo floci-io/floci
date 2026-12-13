@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -775,7 +776,8 @@ public class WafV2Service {
 
     /** A CLOUDFRONT-scoped resource lives in the partition's implicit global region (us-east-1, cn-northwest-1). */
     private String cloudFrontScopeRegion(String region) {
-        return cloudFrontPartition(region).implicitGlobalRegion();
+        requireCloudFrontScope(region);
+        return AwsRegions.globalRegionFor(region);
     }
 
     /**

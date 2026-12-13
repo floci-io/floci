@@ -250,6 +250,19 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // Set on a primary node that runs a Spark History Server, as on a cluster with Spark; its version on its web port
     // says it has started.
     private static final String SPARK_HISTORY_VARIABLE = "FLOCI_SPARK_HISTORY";
+    // Set on a cluster's primary node that runs Flink's history server, to the port it takes, with the configuration it
+    // reads in this folder; its configuration on its web port says it has started.
+    private static final String FLINK_HISTORY_VARIABLE = "FLOCI_FLINK_HISTORY";
+    private static final String FLINK_HISTORY_CONF = "/tmp/floci-flink-history-conf";
+    private static final String FLINK_HISTORY_CONFIG = "http://" + BIND + ":$" + FLINK_HISTORY_VARIABLE + "/config";
+    // Lines the history server's Log4j file gets after the cluster's, so what it logs reaches the node's output too,
+    // as EMR's own log4j.properties writes only its log file, and a node that ends shows why.
+    private static final List<String> FLINK_HISTORY_CONSOLE = List.of(
+            "rootLogger.appenderRef.floci.ref = FlociConsoleAppender",
+            "appender.floci.name = FlociConsoleAppender",
+            "appender.floci.type = Console",
+            "appender.floci.layout.type = PatternLayout",
+            "appender.floci.layout.pattern = %d{yyyy-MM-dd HH:mm:ss,SSS} %-5p %-60c %x - %m%n");
     private static final String SPARK_HISTORY_VERSION = "http://" + BIND + ":"
             + EmrServerlessSparkRunner.SPARK_HISTORY_WEB_PORT + "/api/v1/version";
     // Where a NodeManager keeps its containers' logs, on the node's volume, as <application>/<container>/<file>.
@@ -419,8 +432,15 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // Hive's exec jar goes in, and, with YARN, the folder its Spark applications' event logs go in
     // (EmrServerlessSparkRunner.SPARK_EVENT_LOGS). With SPARK_HISTORY_VARIABLE set, a Spark History Server starts then,
     // as EMR's primary node runs one on a cluster with Spark, reading that folder, listening on its port where HDFS
-    // does. HDFS_READY then says the node is ready, once the metastore takes connections, the NodeManager has
-    // registered, and the JobHistory server and the Spark History Server answer. A daemon that exits, before or after,
+    // does. With FLINK_HISTORY_VARIABLE set, to the port it takes, Flink's history server starts too, as EMR's restarts
+    // on a change to the cluster's Flink classifications, reading the folder its steps' JobManagers archive their
+    // completed jobs to (EmrServerlessSparkRunner.FLINK_COMPLETED_JOBS), with a copy of Flink's configuration that has
+    // the cluster's lines, then, last so they win, the address and port Floci publishes it at: the port the cluster's
+    // flink-conf names where that is a port (EmrFlink.historyWebPort), so a value Flink would refuse cannot keep the
+    // node from being ready. Its log4j.properties is its console's too, as it runs in the foreground, with a console
+    // appender of Floci's (FLINK_HISTORY_CONSOLE). HDFS_READY then says the node is
+    // ready, once the metastore takes connections, the NodeManager has registered, and the JobHistory server and the
+    // Spark and Flink history servers answer. A daemon that exits, before or after,
     // the metastore among them, ends the container, its readiness gone, so the next step starts it again on its data.
     // With HADOOP_FOLDER_VARIABLE set, every daemon runs from the Hadoop in that folder. With NO_HDFS_VARIABLE set, as
     // on a cluster with Trino alone from emr-7.14.0, no NameNode or DataNode runs, and nothing waits for them or puts
@@ -482,6 +502,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     + "dirs=\"/tmp /user/hadoop\"; "
                     + "[ -z \"$" + YARN_MEMORY_VARIABLE + "\" ] || dirs=\"$dirs "
                     + EmrServerlessSparkRunner.SPARK_EVENT_LOGS + "\"; "
+                    + "[ -z \"$" + FLINK_HISTORY_VARIABLE + "\" ] || dirs=\"$dirs "
+                    + EmrServerlessSparkRunner.FLINK_COMPLETED_JOBS + "\"; "
                     + "if [ -n \"$" + HIVE_METASTORE_VARIABLE + "\" ]; then "
                     + "dirs=\"$dirs /user/hive/warehouse " + HIVE_JARS + "\"; "
                     + "[ -z \"$" + HIVE_METASTORE_SITE_VARIABLE + "\" ] || mapfile -t site <<< \"$"
@@ -528,6 +550,20 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     + " -Dspark.history.ui.port=" + EmrServerlessSparkRunner.SPARK_HISTORY_WEB_PORT + "\""
                     + " /usr/lib/spark/bin/spark-class org.apache.spark.deploy.history.HistoryServer & n=$((n + 1)); "
                     + "fi; "
+                    + "if [ -n \"$" + FLINK_HISTORY_VARIABLE + "\" ]; then "
+                    + String.join("; ", EmrServerlessSparkRunner.flinkConfCopy(FLINK_HISTORY_CONF,
+                            "\"historyserver.archive.fs.dir: hdfs://$FLOCI_HDFS_HOST:8020"
+                                    + EmrServerlessSparkRunner.FLINK_COMPLETED_JOBS + "\""))
+                    + "; printf \"\\n%s\\n\" \"historyserver.web.address: $FLOCI_HDFS_BIND\" \""
+                    + EmrFlink.HISTORY_WEB_PORT_PROPERTY + ": $" + FLINK_HISTORY_VARIABLE + "\" >> "
+                    + FLINK_HISTORY_CONF + "/flink-conf.yaml; "
+                    + "cp " + FLINK_HISTORY_CONF + "/log4j.properties " + FLINK_HISTORY_CONF
+                    + "/log4j-console.properties; "
+                    + "printf \"\\n%s\\n\" \"" + String.join("\" \"", FLINK_HISTORY_CONSOLE) + "\" >> "
+                    + FLINK_HISTORY_CONF + "/log4j-console.properties; "
+                    + "FLINK_CONF_DIR=" + FLINK_HISTORY_CONF + " HADOOP_CLASSPATH=\"$(hadoop classpath)\""
+                    + " /usr/lib/flink/bin/historyserver.sh start-foreground & n=$((n + 1)); "
+                    + "fi; "
                     + "if [ -n \"$" + HIVE_METASTORE_VARIABLE + "\" ]; then "
                     + "if [ -z \"$" + NO_HDFS_VARIABLE + "\" ]; then "
                     + "jar=$(ls /usr/lib/hive/lib/hive-exec-[0-9]*.jar | head -1); "
@@ -542,6 +578,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
                     + "fi; "
                     + "if [ -n \"$" + SPARK_HISTORY_VARIABLE + "\" ]; then "
                     + untilReady("curl -sf -m 5 " + SPARK_HISTORY_VERSION + " > /dev/null")
+                    + "fi; "
+                    + "if [ -n \"$" + FLINK_HISTORY_VARIABLE + "\" ]; then "
+                    + untilReady("curl -sf -m 5 " + FLINK_HISTORY_CONFIG + " > /dev/null")
                     + "fi; "
                     + "if [ -n \"$" + TIMELINE_VARIABLE + "\" ]; then "
                     + untilReady("curl -sf -m 5 " + TIMELINE_ABOUT + " > /dev/null")
@@ -664,6 +703,8 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     // The containers this process started that reach Floci's S3, metastore services, query engines and HBase's daemons
     // on S3, by container name: the session each reaches S3 with, if any, and the address of Floci's it was given.
     private final Map<String, MetastoreSession> sessions = new ConcurrentHashMap<>();
+    // For each cluster, the session of its instance profile's role what its steps leave on its YARN reaches S3 with.
+    private final Map<String, InstanceSession> instanceSessions = new ConcurrentHashMap<>();
     // For each node, the size of each container log already in S3, by its path under YARN_LOGS.
     private final Map<String, Map<String, Long>> archivedLogs = new ConcurrentHashMap<>();
     // The HDFS containers this process has started or found running, by name, which a reset or a shutdown removes.
@@ -1778,6 +1819,9 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             if (yarn.sparkHistory()) {
                 spec.withLoopbackPortBinding(EmrServerlessSparkRunner.SPARK_HISTORY_WEB_PORT, 0);
             }
+            if (yarn.flinkHistory() != null) {
+                spec.withLoopbackPortBinding(yarn.flinkHistory().webPort(), 0);
+            }
             if (yarn.timelineServer()) {
                 spec.withLoopbackPortBinding(TIMELINE_WEB_PORT, 0);
             }
@@ -1803,6 +1847,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
             }
             if (yarn.sparkHistory()) {
                 spec.withEnv(SPARK_HISTORY_VARIABLE, "1");
+            }
+            if (yarn.flinkHistory() != null) {
+                spec.withEnv(FLINK_HISTORY_VARIABLE, String.valueOf(yarn.flinkHistory().webPort()));
+                yarn.flinkHistory().environment().forEach(spec::withEnv);
             }
             if (yarn.timelineServer()) {
                 spec.withEnv(TIMELINE_VARIABLE, "1");
@@ -2368,6 +2416,28 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     }
 
     private record MetastoreSession(String accountId, String accessKeyId, String endpoint) {
+    }
+
+    @Override
+    public Optional<SessionCreds> instanceSession(String clusterId, String role, String accountId) {
+        if (role == null) {
+            return Optional.empty();
+        }
+        // Made once, a step racing another for it taking the same, named for the cluster's primary node.
+        return Optional.ofNullable(instanceSessions.computeIfAbsent(clusterId, known -> new InstanceSession(accountId,
+                roleCredentials.forRole(role, accountId, hdfsName(known)).orElse(null))).credentials());
+    }
+
+    // The session the cluster's YARN applications reached S3 with goes with its storage, or with Floci's containers.
+    private void releaseInstanceSession(String clusterId) {
+        InstanceSession session = instanceSessions.remove(clusterId);
+        if (session != null && session.credentials() != null) {
+            roleCredentials.unregister(session.accountId(), session.credentials().accessKeyId());
+        }
+    }
+
+    // A cluster's session, null where IAM holds no such role, which is kept so it is asked for once.
+    private record InstanceSession(String accountId, SessionCreds credentials) {
     }
 
     // The cluster of another HDFS container of this deployment running in the namespace network gives, or null.
@@ -3090,8 +3160,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
         // Its query engine before its primary node, whose network it shares.
         boolean engineGone = removeEnginesKnown(clusterId, run);
         boolean containerGone = engineGone && removeKnown(hdfsName(clusterId));
-        // Its relay goes, trusted no more, and every address given on its network with it.
+        // Its relay goes, trusted no more, and every address given on its network with it, as does the session its
+        // YARN applications reached S3 with, which went with its nodes.
         boolean relayGone = relays == null || relays.stop(clusterId);
+        releaseInstanceSession(clusterId);
         identities.remove(clusterId);
         String nodes = ContainerStorageHelper.dockerName(config, SERVICE + "-" + clusterId + "-node-");
         nodeAddresses.keySet().removeIf(name -> name.equals(hdfsName(clusterId)) || name.startsWith(nodes));
@@ -3114,6 +3186,10 @@ public class EmrClusterStorage implements ClusterStorage, ContainerTeardown {
     @Override
     public void stopManagedContainers() {
         teardowns.incrementAndGet();
+        // The YARN applications that held them go with the nodes.
+        for (String clusterId : List.copyOf(instanceSessions.keySet())) {
+            releaseInstanceSession(clusterId);
+        }
         nodeRequests.clear();
         draining.clear();
         departed.clear();

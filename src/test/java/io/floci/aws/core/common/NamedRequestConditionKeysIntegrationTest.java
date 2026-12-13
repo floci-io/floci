@@ -13,12 +13,19 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.function.Executable;
 import software.amazon.awssdk.awscore.exception.AwsServiceException;
+import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.elasticache.ElastiCacheClient;
 import software.amazon.awssdk.services.kms.KmsClient;
+import software.amazon.awssdk.services.kms.model.DataKeyPairSpec;
+import software.amazon.awssdk.services.kms.model.DataKeySpec;
+import software.amazon.awssdk.services.kms.model.EncryptionAlgorithmSpec;
+import software.amazon.awssdk.services.kms.model.GrantOperation;
+import software.amazon.awssdk.services.kms.model.KeyMetadata;
 import software.amazon.awssdk.services.kms.model.KeySpec;
 import software.amazon.awssdk.services.kms.model.KeyUsageType;
+import software.amazon.awssdk.services.kms.model.OriginType;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.ResourceNotFoundException;
 import software.amazon.awssdk.services.s3.S3Client;
@@ -26,6 +33,9 @@ import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
@@ -188,6 +198,487 @@ class NamedRequestConditionKeysIntegrationTest {
         UserCredentials byName = deniedWhen("ecs:ListServices", "{\"StringLike\":{\"ecs:cluster\":\"denied-*\"}}");
         json("ecs", ECS + "ListServices", byName.accessKeyId(), "{\"cluster\":\"" + cluster + "\"}")
                 .body(not(containsString("AccessDenied")));
+    }
+
+    /**
+     * A key naming a path of members reads the member at that path from the top of the request:
+     * {@code codebuild:vpcConfig.vpcId}, CreateProject's {@code vpcConfig.vpcId}. A key holding a variable is read
+     * under the name each element of its list fills it with:
+     * {@code codebuild:secondarySources/${sourceIdentifier}.location}, each secondary source's location under its
+     * identifier.
+     */
+    @Test
+    void aCodeBuildPathKeyAndAKeyHoldingAVariableReadTheMembersTheyName() {
+        UserCredentials byPath = deniedWhen("codebuild:CreateProject",
+                "{\"StringEquals\":{\"codebuild:vpcConfig.vpcId\":\"vpc-denied\"}}");
+        String vpc = ",\"vpcConfig\":{\"vpcId\":\"%s\",\"subnets\":[\"subnet-1\"],\"securityGroupIds\":[\"sg-1\"]}";
+        createProject(byPath, vpc.formatted("vpc-denied")).statusCode(400).body(containsString("AccessDenied"));
+        servedProject(byPath, vpc.formatted("vpc-other"));
+        UserCredentials byVariable = deniedWhen("codebuild:CreateProject",
+                "{\"StringLike\":{\"codebuild:secondarySources/restricted.location\":\"*\"}}");
+        String source = ",\"secondarySources\":[{\"type\":\"S3\",\"sourceIdentifier\":\"%s\","
+                + "\"location\":\"bucket/source.zip\"}]";
+        createProject(byVariable, source.formatted("restricted")).statusCode(400)
+                .body(containsString("AccessDenied"));
+        servedProject(byVariable, source.formatted("other"));
+    }
+
+    /**
+     * {@code kms:EncryptionContext:${EncryptionContextKey}} is read once for each pair of the request's encryption
+     * context, under its key, which a policy names letter case aside, as KMS's guide says: "The key name is not case
+     * sensitive."
+     */
+    @Test
+    void aKmsEncryptionContextPairIsReadUnderItsKey() {
+        UserCredentials user = deniedWhen("kms:Encrypt",
+                "{\"StringEquals\":{\"kms:EncryptionContext:Stage\":\"prod\"}}");
+        try (KmsClient admin = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint);
+             KmsClient caller = AwsTestClients.create(KmsClient.builder(), user.accessKeyId(),
+                     user.secretAccessKey(), Region.US_EAST_1, endpoint)) {
+            String keyId = admin.createKey(r -> r.description("encryption context")).keyMetadata().keyId();
+            try {
+                SdkBytes plaintext = SdkBytes.fromUtf8String("p");
+                denied(() -> caller.encrypt(r -> r.keyId(keyId).plaintext(plaintext)
+                        .encryptionContext(Map.of("Stage", "prod"))));
+                denied(() -> caller.encrypt(r -> r.keyId(keyId).plaintext(plaintext)
+                        .encryptionContext(Map.of("stage", "prod"))));
+                caller.encrypt(r -> r.keyId(keyId).plaintext(plaintext).encryptionContext(Map.of("Stage", "dev")));
+                caller.encrypt(r -> r.keyId(keyId).plaintext(plaintext).encryptionContext(Map.of("Team", "prod")));
+            } finally {
+                admin.scheduleKeyDeletion(r -> r.keyId(keyId).pendingWindowInDays(7));
+            }
+        }
+    }
+
+    /**
+     * {@code kms:EncryptionContextKeys} holds the key of each pair of the request's encryption context, without its
+     * value, as the Service Authorization Reference says: "This condition key evaluates only the key in each key-value
+     * encryption context pair".
+     */
+    @Test
+    void aKmsEncryptionContextKeysAreReadWithoutTheirValues() {
+        UserCredentials user = deniedWhen("kms:Encrypt",
+                "{\"ForAnyValue:StringEquals\":{\"kms:EncryptionContextKeys\":\"Stage\"}}");
+        // Denied any key but Team: a blank key is a key of the context KMS keeps, so it is outside the list too.
+        UserCredentials listed = deniedWhen("kms:Encrypt",
+                "{\"ForAnyValue:StringNotEquals\":{\"kms:EncryptionContextKeys\":[\"Team\"]}}");
+        try (KmsClient admin = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint);
+             KmsClient caller = AwsTestClients.create(KmsClient.builder(), user.accessKeyId(),
+                     user.secretAccessKey(), Region.US_EAST_1, endpoint);
+             KmsClient teams = AwsTestClients.create(KmsClient.builder(), listed.accessKeyId(),
+                     listed.secretAccessKey(), Region.US_EAST_1, endpoint)) {
+            String keyId = admin.createKey(r -> r.description("encryption context keys")).keyMetadata().keyId();
+            try {
+                SdkBytes plaintext = SdkBytes.fromUtf8String("p");
+                denied(() -> caller.encrypt(r -> r.keyId(keyId).plaintext(plaintext)
+                        .encryptionContext(Map.of("Stage", "any", "Team", "a"))));
+                caller.encrypt(r -> r.keyId(keyId).plaintext(plaintext).encryptionContext(Map.of("Team", "Stage")));
+                caller.encrypt(r -> r.keyId(keyId).plaintext(plaintext));
+                teams.encrypt(r -> r.keyId(keyId).plaintext(plaintext).encryptionContext(Map.of("Team", "a")));
+                denied(() -> teams.encrypt(r -> r.keyId(keyId).plaintext(plaintext)
+                        .encryptionContext(Map.of("Team", "a", " ", "extra"))));
+            } finally {
+                admin.scheduleKeyDeletion(r -> r.keyId(keyId).pendingWindowInDays(7));
+            }
+        }
+    }
+
+    /**
+     * {@code kms:CallerAccount} holds the caller's account, as the Service Authorization Reference says: "based on the
+     * AWS account ID of the caller".
+     */
+    @Test
+    void aKmsRequestCarriesItsCallersAccount() {
+        UserCredentials ours = deniedWhen("kms:DescribeKey",
+                "{\"StringEquals\":{\"kms:CallerAccount\":\"" + ACCOUNT + "\"}}");
+        UserCredentials others = deniedWhen("kms:DescribeKey",
+                "{\"StringEquals\":{\"kms:CallerAccount\":\"111122223333\"}}");
+        try (KmsClient admin = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint);
+             KmsClient denied = AwsTestClients.create(KmsClient.builder(), ours.accessKeyId(),
+                     ours.secretAccessKey(), Region.US_EAST_1, endpoint);
+             KmsClient served = AwsTestClients.create(KmsClient.builder(), others.accessKeyId(),
+                     others.secretAccessKey(), Region.US_EAST_1, endpoint)) {
+            String keyId = admin.createKey(r -> r.description("caller account")).keyMetadata().keyId();
+            try {
+                denied(() -> denied.describeKey(r -> r.keyId(keyId)));
+                served.describeKey(r -> r.keyId(keyId));
+            } finally {
+                admin.scheduleKeyDeletion(r -> r.keyId(keyId).pendingWindowInDays(7));
+            }
+        }
+    }
+
+    /**
+     * {@code kms:RequestAlias} is the alias a request names its key by, as an alias name or an alias ARN, and nothing
+     * when it names the key by its ID or ARN: the KMS developer guide says the KeyId "must be a matching alias name or
+     * alias ARN".
+     */
+    @Test
+    void aKmsRequestAliasIsTheAliasItsKeyIdNames() {
+        String alias = "alias/named-keys-" + suffix();
+        UserCredentials user = deniedWhen("kms:DescribeKey",
+                "{\"StringEquals\":{\"kms:RequestAlias\":\"" + alias + "\"}}");
+        try (KmsClient admin = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint);
+             KmsClient caller = kms(user)) {
+            KeyMetadata key = admin.createKey(r -> r.description("request alias")).keyMetadata();
+            try {
+                admin.createAlias(r -> r.aliasName(alias).targetKeyId(key.keyId()));
+                String aliasArn = key.arn().substring(0, key.arn().lastIndexOf(":key/") + 1) + alias;
+                denied(() -> caller.describeKey(r -> r.keyId(alias)));
+                denied(() -> caller.describeKey(r -> r.keyId(aliasArn)));
+                caller.describeKey(r -> r.keyId(key.keyId()));
+                caller.describeKey(r -> r.keyId(key.arn()));
+            } finally {
+                try {
+                    admin.deleteAlias(r -> r.aliasName(alias));
+                } finally {
+                    admin.scheduleKeyDeletion(r -> r.keyId(key.keyId()).pendingWindowInDays(7));
+                }
+            }
+        }
+    }
+
+    /**
+     * {@code kms:EncryptionAlgorithm} is {@code SYMMETRIC_DEFAULT} on a data key request, which carries no algorithm,
+     * and on an Encrypt giving none, and {@code kms:PolicyName} is {@code default} on a GetKeyPolicy giving no name:
+     * the KMS developer guide gives both keys those values where the request does not.
+     */
+    @Test
+    void aKmsKeyTheRequestGivesNoValueForHoldsTheValueTheGuideGivesIt() {
+        String symmetric = "{\"StringEquals\":{\"kms:EncryptionAlgorithm\":\"SYMMETRIC_DEFAULT\"}}";
+        UserCredentials dataKeys = deniedWhen("kms:GenerateDataKey", symmetric);
+        UserCredentials encrypts = deniedWhen("kms:Encrypt", symmetric);
+        // A negated operator matches a key the request lacks: the default keeps the data key served.
+        UserCredentials others = deniedWhen("kms:GenerateDataKey",
+                "{\"StringNotEquals\":{\"kms:EncryptionAlgorithm\":\"SYMMETRIC_DEFAULT\"}}");
+        UserCredentials policies = deniedWhen("kms:GetKeyPolicy",
+                "{\"StringEquals\":{\"kms:PolicyName\":\"default\"}}");
+        try (KmsClient admin = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint);
+             KmsClient dataKeyCaller = kms(dataKeys);
+             KmsClient encryptCaller = kms(encrypts);
+             KmsClient otherCaller = kms(others);
+             KmsClient policyCaller = kms(policies)) {
+            String keyId = admin.createKey(r -> r.description("default values")).keyMetadata().keyId();
+            try {
+                denied(() -> dataKeyCaller.generateDataKey(r -> r.keyId(keyId).keySpec(DataKeySpec.AES_256)));
+                denied(() -> encryptCaller.encrypt(r -> r.keyId(keyId).plaintext(SdkBytes.fromUtf8String("x"))));
+                otherCaller.generateDataKey(r -> r.keyId(keyId).keySpec(DataKeySpec.AES_256));
+                denied(() -> policyCaller.getKeyPolicy(r -> r.keyId(keyId)));
+                denied(() -> policyCaller.getKeyPolicy(r -> r.keyId(keyId).policyName("default")));
+            } finally {
+                admin.scheduleKeyDeletion(r -> r.keyId(keyId).pendingWindowInDays(7));
+            }
+        }
+    }
+
+    /**
+     * A CreateGrant request carries its operations as {@code kms:GrantOperations}, the encryption context constraint
+     * it has as {@code kms:GrantConstraintType}, not its SourceArn, and that SourceArn as
+     * {@code kms:GrantConstraintSourceArn}, as the KMS developer guide names them.
+     */
+    @Test
+    void aKmsGrantsOperationsConstraintTypeAndSourceArnAreRead() {
+        UserCredentials types = deniedWhen("kms:CreateGrant",
+                "{\"StringEquals\":{\"kms:GrantConstraintType\":\"EncryptionContextEquals\"}}");
+        UserCredentials operations = deniedWhen("kms:CreateGrant",
+                "{\"ForAnyValue:StringEquals\":{\"kms:GrantOperations\":\"Decrypt\"}}");
+        String table = "arn:aws:dynamodb:us-east-1:" + ACCOUNT + ":table/named-keys";
+        UserCredentials sources = deniedWhen("kms:CreateGrant",
+                "{\"ArnLike\":{\"kms:GrantConstraintSourceArn\":\"" + table + "\"}}");
+        String grantee = "arn:aws:iam::" + ACCOUNT + ":root";
+        try (KmsClient admin = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint);
+             KmsClient typeCaller = kms(types);
+             KmsClient operationCaller = kms(operations);
+             KmsClient sourceCaller = kms(sources)) {
+            String keyId = admin.createKey(r -> r.description("grant keys")).keyMetadata().keyId();
+            try {
+                denied(() -> typeCaller.createGrant(r -> r.keyId(keyId).granteePrincipal(grantee)
+                        .operations(GrantOperation.ENCRYPT)
+                        .constraints(c -> c.encryptionContextEquals(Map.of("Team", "a")))));
+                typeCaller.createGrant(r -> r.keyId(keyId).granteePrincipal(grantee).operations(GrantOperation.ENCRYPT)
+                        .constraints(c -> c.encryptionContextSubset(Map.of("Team", "a"))));
+                typeCaller.createGrant(r -> r.keyId(keyId).granteePrincipal(grantee).operations(GrantOperation.ENCRYPT)
+                        .constraints(c -> c.sourceArn(table)));
+                denied(() -> operationCaller.createGrant(r -> r.keyId(keyId).granteePrincipal(grantee)
+                        .operations(GrantOperation.ENCRYPT, GrantOperation.DECRYPT)));
+                operationCaller.createGrant(r -> r.keyId(keyId).granteePrincipal(grantee)
+                        .operations(GrantOperation.ENCRYPT));
+                denied(() -> sourceCaller.createGrant(r -> r.keyId(keyId).granteePrincipal(grantee)
+                        .operations(GrantOperation.ENCRYPT).constraints(c -> c.sourceArn(table))));
+                sourceCaller.createGrant(r -> r.keyId(keyId).granteePrincipal(grantee)
+                        .operations(GrantOperation.ENCRYPT));
+            } finally {
+                admin.scheduleKeyDeletion(r -> r.keyId(keyId).pendingWindowInDays(7));
+            }
+        }
+    }
+
+    /**
+     * {@code kms:DataKeyPairSpec} is a GenerateDataKeyPair's KeyPairSpec, {@code kms:KeyOrigin} a CreateKey's Origin,
+     * and {@code kms:ScheduleKeyDeletionPendingWindowInDays} a ScheduleKeyDeletion's PendingWindowInDays, the
+     * parameters the KMS developer guide names; a CreateKey giving no Origin carries no {@code kms:KeyOrigin}, the
+     * guide giving the key no value there.
+     */
+    @Test
+    void aKmsKeyIsReadFromTheParameterTheGuideNames() {
+        UserCredentials pairs = deniedWhen("kms:GenerateDataKeyPair",
+                "{\"StringEquals\":{\"kms:DataKeyPairSpec\":\"RSA_2048\"}}");
+        UserCredentials origins = deniedWhen("kms:CreateKey", "{\"StringEquals\":{\"kms:KeyOrigin\":\"EXTERNAL\"}}");
+        UserCredentials unnamed = deniedWhen("kms:CreateKey", "{\"Null\":{\"kms:KeyOrigin\":\"true\"}}");
+        UserCredentials windows = deniedWhen("kms:ScheduleKeyDeletion",
+                "{\"NumericLessThanEquals\":{\"kms:ScheduleKeyDeletionPendingWindowInDays\":\"21\"}}");
+        List<String> created = new ArrayList<>();
+        try (KmsClient admin = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint);
+             KmsClient pairCaller = kms(pairs);
+             KmsClient originCaller = kms(origins);
+             KmsClient unnamedCaller = kms(unnamed);
+             KmsClient windowCaller = kms(windows)) {
+            String keyId = admin.createKey(r -> r.description("named parameters")).keyMetadata().keyId();
+            created.add(keyId);
+            try {
+                denied(() -> pairCaller.generateDataKeyPair(r -> r.keyId(keyId).keyPairSpec(DataKeyPairSpec.RSA_2048)));
+                pairCaller.generateDataKeyPair(r -> r.keyId(keyId).keyPairSpec(DataKeyPairSpec.ECC_NIST_P256));
+                denied(() -> originCaller.createKey(r -> r.origin(OriginType.EXTERNAL)));
+                created.add(originCaller.createKey(r -> r.description("no origin")).keyMetadata().keyId());
+                denied(() -> unnamedCaller.createKey(r -> r.description("no origin")));
+                created.add(unnamedCaller.createKey(r -> r.origin(OriginType.AWS_KMS)).keyMetadata().keyId());
+                denied(() -> windowCaller.scheduleKeyDeletion(r -> r.keyId(keyId).pendingWindowInDays(7)));
+                windowCaller.scheduleKeyDeletion(r -> r.keyId(keyId).pendingWindowInDays(30));
+                created.remove(keyId);
+            } finally {
+                for (String deleted : created) {
+                    admin.scheduleKeyDeletion(r -> r.keyId(deleted).pendingWindowInDays(7));
+                }
+            }
+        }
+    }
+
+    /**
+     * {@code kms:TrailingDaysWithoutKeyUsage} is read from the record of the key DisableKey and ScheduleKeyDeletion act
+     * on: the whole days since its last use, none for a key just used. A deny on DisableKey below one day refuses it,
+     * one from one day on lets it through, and a deny on ScheduleKeyDeletion below 90 days refuses it. The days a used
+     * key's record gives from its last use are read in {@code IamConditionContextResolverTest}, at a fixed clock.
+     */
+    @Test
+    void aKmsKeysTrailingDaysWithoutUsageAreReadFromItsRecord() {
+        UserCredentials recent = deniedWhen("kms:DisableKey",
+                "{\"NumericLessThan\":{\"kms:TrailingDaysWithoutKeyUsage\":\"1\"}}");
+        UserCredentials idle = deniedWhen("kms:DisableKey",
+                "{\"NumericGreaterThanEquals\":{\"kms:TrailingDaysWithoutKeyUsage\":\"1\"}}");
+        UserCredentials deleting = deniedWhen("kms:ScheduleKeyDeletion",
+                "{\"NumericLessThan\":{\"kms:TrailingDaysWithoutKeyUsage\":\"90\"}}");
+        try (KmsClient admin = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint);
+             KmsClient recentCaller = kms(recent);
+             KmsClient idleCaller = kms(idle);
+             KmsClient deletingCaller = kms(deleting)) {
+            String keyId = admin.createKey(r -> r.description("trailing days")).keyMetadata().keyId();
+            try {
+                admin.encrypt(r -> r.keyId(keyId).plaintext(SdkBytes.fromUtf8String("used")));
+                denied(() -> recentCaller.disableKey(r -> r.keyId(keyId)));
+                idleCaller.disableKey(r -> r.keyId(keyId));
+                admin.enableKey(r -> r.keyId(keyId));
+                denied(() -> deletingCaller.scheduleKeyDeletion(r -> r.keyId(keyId).pendingWindowInDays(7)));
+            } finally {
+                admin.scheduleKeyDeletion(r -> r.keyId(keyId).pendingWindowInDays(7));
+            }
+        }
+    }
+
+    /**
+     * The properties of the key an operation acts on are read from its record, on any operation authorized for a key,
+     * as the Service Authorization Reference gives {@code kms:KeySpec}, {@code kms:KeyUsage}, {@code kms:KeyOrigin},
+     * {@code kms:MultiRegion} and {@code kms:MultiRegionKeyType}: a deny on a value refuses the operation on a key
+     * holding it and serves it on one that does not, a key in one Region holding no multi-Region key type.
+     */
+    @Test
+    void aKmsKeysPropertiesAreReadFromItsRecordOnTheOperationsActingOnIt() {
+        UserCredentials bySpec = deniedWhen("kms:DescribeKey",
+                "{\"StringEquals\":{\"kms:KeySpec\":\"SYMMETRIC_DEFAULT\"}}");
+        UserCredentials byUsage = deniedWhen("kms:DescribeKey",
+                "{\"StringEquals\":{\"kms:KeyUsage\":\"SIGN_VERIFY\"}}");
+        UserCredentials byOrigin = deniedWhen("kms:DescribeKey", "{\"StringEquals\":{\"kms:KeyOrigin\":\"EXTERNAL\"}}");
+        UserCredentials byMultiRegion = deniedWhen("kms:Encrypt", "{\"Bool\":{\"kms:MultiRegion\":\"true\"}}");
+        UserCredentials byType = deniedWhen("kms:DescribeKey",
+                "{\"StringEquals\":{\"kms:MultiRegionKeyType\":\"PRIMARY\"}}");
+        try (KmsClient admin = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint);
+             KmsClient specCaller = kms(bySpec);
+             KmsClient usageCaller = kms(byUsage);
+             KmsClient originCaller = kms(byOrigin);
+             KmsClient multiRegionCaller = kms(byMultiRegion);
+             KmsClient typeCaller = kms(byType)) {
+            List<String> created = new ArrayList<>();
+            try {
+                String symmetric = admin.createKey(r -> r.description("properties")).keyMetadata().keyId();
+                created.add(symmetric);
+                String signing = admin.createKey(r -> r.keyUsage(KeyUsageType.SIGN_VERIFY).keySpec(KeySpec.RSA_2048))
+                        .keyMetadata().keyId();
+                created.add(signing);
+                String external = admin.createKey(r -> r.origin(OriginType.EXTERNAL)).keyMetadata().keyId();
+                created.add(external);
+                String primary = admin.createKey(r -> r.multiRegion(true)).keyMetadata().keyId();
+                created.add(primary);
+
+                denied(() -> specCaller.describeKey(r -> r.keyId(symmetric)));
+                specCaller.describeKey(r -> r.keyId(signing));
+                denied(() -> usageCaller.describeKey(r -> r.keyId(signing)));
+                usageCaller.describeKey(r -> r.keyId(symmetric));
+                denied(() -> originCaller.describeKey(r -> r.keyId(external)));
+                originCaller.describeKey(r -> r.keyId(symmetric));
+                denied(() -> multiRegionCaller.encrypt(r -> r.keyId(primary).plaintext(SdkBytes.fromUtf8String("a"))));
+                multiRegionCaller.encrypt(r -> r.keyId(symmetric).plaintext(SdkBytes.fromUtf8String("a")));
+                denied(() -> typeCaller.describeKey(r -> r.keyId(primary)));
+                typeCaller.describeKey(r -> r.keyId(symmetric));
+            } finally {
+                for (String keyId : created) {
+                    admin.scheduleKeyDeletion(r -> r.keyId(keyId).pendingWindowInDays(7));
+                }
+            }
+        }
+    }
+
+    /**
+     * A ReEncrypt's parts each read their own side of it: {@code kms:ReEncryptOnSameKey} is whether its destination
+     * key, by ID or by alias, is the key its ciphertext was encrypted under, as the KMS developer guide says ("the same
+     * one used for the original encryption"); {@code kms:ReEncryptFrom} takes {@code kms:RequestAlias} from its
+     * SourceKeyId and {@code kms:EncryptionAlgorithm} from its SourceEncryptionAlgorithm, {@code SYMMETRIC_DEFAULT}
+     * where it gives none, and {@code kms:ReEncryptTo} both from its destination members.
+     */
+    @Test
+    void aKmsReEncryptsPartsEachReadTheirOwnSide() {
+        String alias = "alias/named-keys-" + suffix();
+        UserCredentials sameKeys = deniedWhen("kms:ReEncryptTo", "{\"Bool\":{\"kms:ReEncryptOnSameKey\":\"false\"}}");
+        UserCredentials sourceAliases = deniedWhen("kms:ReEncryptFrom",
+                "{\"StringEquals\":{\"kms:RequestAlias\":\"" + alias + "\"}}");
+        UserCredentials rsaDestinations = deniedWhen("kms:ReEncryptTo",
+                "{\"StringEquals\":{\"kms:EncryptionAlgorithm\":\"RSAES_OAEP_SHA_256\"}}");
+        // A negated operator matches a key the request lacks: the default keeps the re-encryption served.
+        UserCredentials symmetricSources = deniedWhen("kms:ReEncryptFrom",
+                "{\"StringNotEquals\":{\"kms:EncryptionAlgorithm\":\"SYMMETRIC_DEFAULT\"}}");
+        List<String> created = new ArrayList<>();
+        try (KmsClient admin = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint);
+             KmsClient sameCaller = kms(sameKeys);
+             KmsClient aliasCaller = kms(sourceAliases);
+             KmsClient rsaCaller = kms(rsaDestinations);
+             KmsClient symmetricCaller = kms(symmetricSources)) {
+            boolean aliased = false;
+            try {
+                String source = admin.createKey(r -> r.description("re-encrypt source")).keyMetadata().keyId();
+                created.add(source);
+                String other = admin.createKey(r -> r.description("re-encrypt destination")).keyMetadata().keyId();
+                created.add(other);
+                String rsa = admin.createKey(r -> r.keySpec(KeySpec.RSA_2048).keyUsage(KeyUsageType.ENCRYPT_DECRYPT))
+                        .keyMetadata().keyId();
+                created.add(rsa);
+                admin.createAlias(r -> r.aliasName(alias).targetKeyId(source));
+                aliased = true;
+                SdkBytes blob = admin.encrypt(r -> r.keyId(source).plaintext(SdkBytes.fromUtf8String("x")))
+                        .ciphertextBlob();
+                sameCaller.reEncrypt(r -> r.ciphertextBlob(blob).destinationKeyId(source));
+                sameCaller.reEncrypt(r -> r.ciphertextBlob(blob).destinationKeyId(alias));
+                denied(() -> sameCaller.reEncrypt(r -> r.ciphertextBlob(blob).destinationKeyId(other)));
+                denied(() -> aliasCaller.reEncrypt(r -> r.ciphertextBlob(blob).sourceKeyId(alias)
+                        .destinationKeyId(other)));
+                aliasCaller.reEncrypt(r -> r.ciphertextBlob(blob).destinationKeyId(alias));
+                denied(() -> rsaCaller.reEncrypt(r -> r.ciphertextBlob(blob).destinationKeyId(rsa)
+                        .destinationEncryptionAlgorithm(EncryptionAlgorithmSpec.RSAES_OAEP_SHA_256)));
+                rsaCaller.reEncrypt(r -> r.ciphertextBlob(blob).destinationKeyId(other));
+                symmetricCaller.reEncrypt(r -> r.ciphertextBlob(blob).destinationKeyId(rsa)
+                        .destinationEncryptionAlgorithm(EncryptionAlgorithmSpec.RSAES_OAEP_SHA_256));
+                denied(() -> symmetricCaller.reEncrypt(r -> r.ciphertextBlob(blob).destinationKeyId(other)
+                        .sourceEncryptionAlgorithm(EncryptionAlgorithmSpec.RSAES_OAEP_SHA_1)));
+            } finally {
+                try {
+                    if (aliased) {
+                        admin.deleteAlias(r -> r.aliasName(alias));
+                    }
+                } finally {
+                    scheduleDeletion(admin, created);
+                }
+            }
+        }
+    }
+
+    /**
+     * A ReEncrypt's {@code kms:ReEncryptFrom} holds the encryption context it decrypts with, its
+     * SourceEncryptionContext, and its {@code kms:ReEncryptTo} the one it encrypts with, its
+     * DestinationEncryptionContext, as {@code kms:EncryptionContext:<key>} and {@code kms:EncryptionContextKeys}, which
+     * the KMS developer guide gives ReEncrypt; neither part holds the other's.
+     */
+    @Test
+    void aKmsReEncryptsPartsEachReadTheirOwnEncryptionContext() {
+        UserCredentials teams = deniedWhen("kms:ReEncryptFrom",
+                "{\"StringEquals\":{\"kms:EncryptionContext:Team\":\"a\"}}");
+        UserCredentials stages = deniedWhen("kms:ReEncryptTo",
+                "{\"ForAnyValue:StringEquals\":{\"kms:EncryptionContextKeys\":\"Stage\"}}");
+        Map<String, String> team = Map.of("Team", "a");
+        Map<String, String> stage = Map.of("Stage", "b");
+        List<String> created = new ArrayList<>();
+        try (KmsClient admin = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint);
+             KmsClient teamCaller = kms(teams);
+             KmsClient stageCaller = kms(stages)) {
+            try {
+                String source = admin.createKey(r -> r.description("re-encrypt context source")).keyMetadata()
+                        .keyId();
+                created.add(source);
+                String destination = admin.createKey(r -> r.description("re-encrypt context destination"))
+                        .keyMetadata().keyId();
+                created.add(destination);
+                SdkBytes teamBlob = admin.encrypt(r -> r.keyId(source).plaintext(SdkBytes.fromUtf8String("x"))
+                        .encryptionContext(team)).ciphertextBlob();
+                SdkBytes stageBlob = admin.encrypt(r -> r.keyId(source).plaintext(SdkBytes.fromUtf8String("x"))
+                        .encryptionContext(stage)).ciphertextBlob();
+                denied(() -> teamCaller.reEncrypt(r -> r.ciphertextBlob(teamBlob).sourceEncryptionContext(team)
+                        .destinationKeyId(destination)));
+                teamCaller.reEncrypt(r -> r.ciphertextBlob(stageBlob).sourceEncryptionContext(stage)
+                        .destinationKeyId(destination).destinationEncryptionContext(team));
+                denied(() -> stageCaller.reEncrypt(r -> r.ciphertextBlob(teamBlob).sourceEncryptionContext(team)
+                        .destinationKeyId(destination).destinationEncryptionContext(stage)));
+                stageCaller.reEncrypt(r -> r.ciphertextBlob(stageBlob).sourceEncryptionContext(stage)
+                        .destinationKeyId(destination));
+            } finally {
+                scheduleDeletion(admin, created);
+            }
+        }
+    }
+
+    /** Schedules the deletion of each of {@code keys}, every one tried even when one before it fails. */
+    private static void scheduleDeletion(KmsClient admin, List<String> keys) {
+        RuntimeException failed = null;
+        for (String key : keys) {
+            try {
+                admin.scheduleKeyDeletion(r -> r.keyId(key).pendingWindowInDays(7));
+            } catch (RuntimeException e) {
+                if (failed == null) {
+                    failed = e;
+                } else {
+                    failed.addSuppressed(e);
+                }
+            }
+        }
+        if (failed != null) {
+            throw failed;
+        }
+    }
+
+    private KmsClient kms(UserCredentials user) {
+        return AwsTestClients.create(KmsClient.builder(), user.accessKeyId(), user.secretAccessKey(), Region.US_EAST_1,
+                endpoint);
+    }
+
+    /** A CodeBuild CreateProject request, with {@code extra} members, signed as {@code user}. */
+    private ValidatableResponse createProject(UserCredentials user, String extra) {
+        return json("codebuild", "CodeBuild_20161006.CreateProject", user.accessKeyId(), ("{\"name\":\"named-keys-%s\","
+                + "\"source\":{\"type\":\"NO_SOURCE\",\"buildspec\":\"version: 0.2\"},"
+                + "\"artifacts\":{\"type\":\"NO_ARTIFACTS\"},\"environment\":{\"type\":\"LINUX_CONTAINER\","
+                + "\"image\":\"aws/codebuild/standard:7.0\",\"computeType\":\"BUILD_GENERAL1_SMALL\"},"
+                + "\"serviceRole\":\"arn:aws:iam::%s:role/named-keys\"%s}").formatted(suffix(), ACCOUNT, extra));
+    }
+
+    /** A CreateProject request the deny does not refuse, its project deleted. */
+    private void servedProject(UserCredentials user, String extra) {
+        String name = createProject(user, extra).statusCode(200).extract().jsonPath().getString("project.name");
+        json("codebuild", "CodeBuild_20161006.DeleteProject", ACCOUNT, "{\"name\":\"" + name + "\"}")
+                .statusCode(200);
     }
 
     /** A new user allowed everything, but denied {@code action} under {@code condition}. */

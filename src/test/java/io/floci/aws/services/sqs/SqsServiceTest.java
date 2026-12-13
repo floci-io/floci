@@ -79,6 +79,26 @@ class SqsServiceTest {
     }
 
     @Test
+    void aMissingLookupNameCannotFindAQueueNamedNull() {
+        Queue queue = sqsService.createQueue("null", null, "us-east-1");
+        AwsException error = assertThrows(AwsException.class,
+                () -> sqsService.getQueueUrl(null, "us-east-1"));
+        assertEquals("AWS.SimpleQueueService.NonExistentQueue", error.getErrorCode());
+        assertEquals(queue.getQueueUrl(), sqsService.getQueueUrl("null", "us-east-1"));
+    }
+
+    @Test
+    void queueLookupKeepsTheStandardAndFifoNameLengthBoundary() {
+        for (String name : List.of("q".repeat(80), "q".repeat(75) + ".fifo")) {
+            Queue queue = sqsService.createQueue(name, null, "us-east-1");
+            assertEquals(queue.getQueueUrl(), sqsService.getQueueUrl(name, "us-east-1"));
+        }
+        String tooLong = "q".repeat(81);
+        sqsService.createQueue(tooLong, null, "us-east-1");
+        assertThrows(AwsException.class, () -> sqsService.getQueueUrl(tooLong, "us-east-1"));
+    }
+
+    @Test
     void createQueueIsIdempotent() {
         String region = "eu-west-1";
         Queue q1 = sqsService.createQueue("test-queue", null, region);
@@ -282,6 +302,40 @@ class SqsServiceTest {
                 () -> sqsService.setQueueAttributes(queue.getQueueUrl(), Map.of("DelaySeconds", invalid), region));
         assertEquals("InvalidAttributeValue", onSet.getErrorCode());
         assertEquals("Invalid value for the parameter DelaySeconds.", onSet.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"Statement\":[", "{\"Statement\":[]} {}", " ", "[]", "5", "true"})
+    void policyAttributeThatIsNotOneJsonObjectIsRejected(String invalid) {
+        String region = "eu-west-1";
+        AwsException onCreate = assertThrows(AwsException.class,
+                () -> sqsService.createQueue("policy-json", Map.of("Policy", invalid), region));
+        assertEquals("InvalidAttributeValue", onCreate.getErrorCode());
+        assertEquals("Invalid value for the parameter Policy.", onCreate.getMessage());
+        assertThrows(AwsException.class, () -> sqsService.getQueueUrl("policy-json", region));
+
+        String policy = "{ \"Statement\": [] }\n";
+        Queue queue = sqsService.createQueue("policy-json", Map.of("Policy", policy), region);
+        AwsException onSet = assertThrows(AwsException.class,
+                () -> sqsService.setQueueAttributes(queue.getQueueUrl(), Map.of("Policy", invalid), region));
+        assertEquals("InvalidAttributeValue", onSet.getErrorCode());
+        assertEquals("Invalid value for the parameter Policy.", onSet.getMessage());
+        assertEquals(policy, sqsService.getQueueAttributes(queue.getQueueUrl(), List.of("Policy"), region)
+                .get("Policy"));
+    }
+
+    @Test
+    void policyObjectIsPreservedAndEmptyValueRemovesIt() {
+        String region = "eu-west-1";
+        String policy = "{ \"Statement\": [] }\n";
+        Queue queue = sqsService.createQueue("policy-object-control", Map.of("Policy", ""), region);
+        String url = queue.getQueueUrl();
+
+        sqsService.setQueueAttributes(url, Map.of("Policy", policy), region);
+        assertEquals(policy, sqsService.getQueueAttributes(url, List.of("Policy"), region).get("Policy"));
+
+        sqsService.setQueueAttributes(url, Map.of("Policy", ""), region);
+        assertFalse(sqsService.getQueueAttributes(url, List.of("Policy"), region).containsKey("Policy"));
     }
 
     @ParameterizedTest

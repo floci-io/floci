@@ -1,5 +1,6 @@
 package io.floci.aws.services.autoscaling;
 
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
@@ -1066,7 +1067,7 @@ public class AutoScalingService implements PassedRoleLookup {
                     inst.setLifecycleState("InService");
                     inst.setHealthStatus("Healthy");
                     inst.setAvailabilityZone(
-                            asg.getAvailabilityZones().isEmpty() ? region + "a" : asg.getAvailabilityZones().get(0));
+                            asg.getAvailabilityZones().isEmpty() ? AvailabilityZones.first(region) : asg.getAvailabilityZones().get(0));
                     inst.setLaunchConfigurationName(asg.getLaunchConfigurationName());
                     inst.setLaunchTemplateId(asg.getLaunchTemplateId());
                     inst.setLaunchTemplateName(asg.getLaunchTemplateName());

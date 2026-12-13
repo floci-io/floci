@@ -1,6 +1,7 @@
 package io.floci.aws.services.rds.proxy;
 
 import io.floci.aws.config.FlociCertificateAuthority;
+import io.floci.aws.core.common.auth.IamAuthTokenAuthorizer;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testutil.IamServiceTestHelper;
@@ -1604,7 +1605,8 @@ class MySqlProtocolHandlerTest {
     }
 
     private static RdsSigV4Validator testSigV4Validator() {
-        return new RdsSigV4Validator(IamServiceTestHelper.iamServiceWithAccessKey("AKIATEST", "secret"));
+        return new RdsSigV4Validator(IamServiceTestHelper.iamServiceWithAccessKey("AKIATEST", "secret"),
+                mock(IamAuthTokenAuthorizer.class));
     }
 
     /** What the proxy publishes for the endpoint {@link #rdsToken} generates tokens for. */

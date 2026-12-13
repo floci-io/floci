@@ -8,6 +8,7 @@ import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -114,11 +115,18 @@ public class AuthorizerPolicyEvaluator {
         return true;
     }
 
-    /** The global condition keys an authorizer policy can test for the current request. */
+    /**
+     * The global condition keys an authorizer policy can test for the current request. {@code aws:SourceIp} is left
+     * out for a null {@code sourceIp}, the address of a request whose connection names none.
+     */
     public static Map<String, List<String>> requestConditions(String sourceIp, boolean secureTransport) {
-        return Map.of("aws:SourceIp", List.of(sourceIp),
-                "aws:SecureTransport", List.of(Boolean.toString(secureTransport)),
-                "aws:CurrentTime", List.of(Instant.now().toString()));
+        Map<String, List<String>> conditions = new LinkedHashMap<>();
+        if (sourceIp != null) {
+            conditions.put("aws:SourceIp", List.of(sourceIp));
+        }
+        conditions.put("aws:SecureTransport", List.of(Boolean.toString(secureTransport)));
+        conditions.put("aws:CurrentTime", List.of(Instant.now().toString()));
+        return Map.copyOf(conditions);
     }
 
     /**

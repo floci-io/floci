@@ -22,6 +22,7 @@ import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.ExposedPort;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.HostConfig;
+import com.github.dockerjava.api.model.Info;
 import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.MountType;
 import com.github.dockerjava.api.model.Ports;
@@ -88,9 +89,6 @@ public class ContainerLifecycleManager {
     private static final long NANO_CPUS_PER_CPU = 1_000_000_000L;
     private static final String CONTAINER_NETWORK_MODE_PREFIX = "container:";
 
-    /** Host interface a port marked loopback-only publishes on. */
-    private static final String LOOPBACK_HOST_IP = "127.0.0.1";
-
     private final DockerClient dockerClient;
     private final DockerClient streamingDockerClient;
     private final ImageProvider imageProvider;
@@ -101,12 +99,13 @@ public class ContainerLifecycleManager {
     private final CreateWait createWait;
     private final GelfLogListener gelfLogListener;
     private final SshDockerEndpoint sshEndpoint;
+    private final PublishedPortAddress publishedPortAddress;
 
     /** Volumes whose shared-ownership root has already been initialised this process (run-once guard). */
     private final ConcurrentHashMap<String, Boolean> initializedSharedVolumes = new ConcurrentHashMap<>();
 
     /** Daemon CPU count, resolved on first use. Null until then, so that empty can mean "unknown". */
-    private final AtomicReference<OptionalInt> hostCpuCount = new AtomicReference<>();
+    private final AtomicReference<Info> daemonCpuInfo = new AtomicReference<>();
 
     /** Whether the daemon is Docker Desktop, resolved on first use and kept. Null until then. */
     private final AtomicReference<Boolean> dockerDesktop = new AtomicReference<>();
@@ -118,10 +117,11 @@ public class ContainerLifecycleManager {
                                      ContainerDetector containerDetector,
                                      EmulatorConfig config,
                                      GelfLogListener gelfLogListener,
-                                     SshDockerEndpoint sshEndpoint) {
+                                     SshDockerEndpoint sshEndpoint,
+                                     PublishedPortAddress publishedPortAddress) {
         this(dockerClient, streamingDockerClient, imageProvider, containerDetector, config,
                 RetryingTarCopier.DEFAULT_BACKOFF_MS, System::nanoTime, TimeUnit.NANOSECONDS::sleep,
-                gelfLogListener, sshEndpoint);
+                gelfLogListener, sshEndpoint, publishedPortAddress);
     }
 
     public ContainerLifecycleManager(DockerClient dockerClient,
@@ -130,7 +130,7 @@ public class ContainerLifecycleManager {
                                      ContainerDetector containerDetector,
                                      EmulatorConfig config) {
         this(dockerClient, streamingDockerClient, imageProvider, containerDetector, config,
-                GelfLogListener.disabled(), SshDockerEndpoint.none());
+                GelfLogListener.disabled(), SshDockerEndpoint.none(), PublishedPortAddress.everyInterface());
     }
 
     ContainerLifecycleManager(DockerClient dockerClient,
@@ -150,7 +150,8 @@ public class ContainerLifecycleManager {
                               LongSupplier nanoTime,
                               CreateWait createWait) {
         this(dockerClient, dockerClient, imageProvider, containerDetector, config, archiveRetryBackoffMillis,
-                nanoTime, createWait, GelfLogListener.disabled(), SshDockerEndpoint.none());
+                nanoTime, createWait, GelfLogListener.disabled(), SshDockerEndpoint.none(),
+                PublishedPortAddress.everyInterface());
     }
 
     ContainerLifecycleManager(DockerClient dockerClient,
@@ -158,9 +159,19 @@ public class ContainerLifecycleManager {
                               ContainerDetector containerDetector,
                               EmulatorConfig config,
                               GelfLogListener gelfLogListener) {
+        this(dockerClient, imageProvider, containerDetector, config, gelfLogListener,
+                PublishedPortAddress.everyInterface());
+    }
+
+    ContainerLifecycleManager(DockerClient dockerClient,
+                              ImageProvider imageProvider,
+                              ContainerDetector containerDetector,
+                              EmulatorConfig config,
+                              GelfLogListener gelfLogListener,
+                              PublishedPortAddress publishedPortAddress) {
         this(dockerClient, dockerClient, imageProvider, containerDetector, config,
                 RetryingTarCopier.DEFAULT_BACKOFF_MS, System::nanoTime, TimeUnit.NANOSECONDS::sleep, gelfLogListener,
-                SshDockerEndpoint.none());
+                SshDockerEndpoint.none(), publishedPortAddress);
     }
 
     private ContainerLifecycleManager(DockerClient dockerClient,
@@ -172,9 +183,11 @@ public class ContainerLifecycleManager {
                                       LongSupplier nanoTime,
                                       CreateWait createWait,
                                       GelfLogListener gelfLogListener,
-                                      SshDockerEndpoint sshEndpoint) {
+                                      SshDockerEndpoint sshEndpoint,
+                                      PublishedPortAddress publishedPortAddress) {
         this.gelfLogListener = gelfLogListener;
         this.sshEndpoint = sshEndpoint;
+        this.publishedPortAddress = publishedPortAddress;
         this.dockerClient = dockerClient;
         this.streamingDockerClient = streamingDockerClient;
         this.imageProvider = imageProvider;
@@ -1385,8 +1398,8 @@ public class ContainerLifecycleManager {
         }
     }
 
-    // The networks a container is on, by name.
-    private Map<String, ContainerNetwork> networksOf(String containerId) {
+    /** The networks the container {@code containerId} is on, by name; empty when Docker reports none. */
+    public Map<String, ContainerNetwork> networksOf(String containerId) {
         InspectContainerResponse inspect = dockerClient.inspectContainerCmd(containerId).exec();
         Map<String, ContainerNetwork> networks = inspect.getNetworkSettings() != null
                 ? inspect.getNetworkSettings().getNetworks() : null;
@@ -1934,6 +1947,9 @@ public class ContainerLifecycleManager {
         if (!linux.tmpfs().isEmpty()) {
             hostConfig.withTmpFs(linux.tmpfs());
         }
+        if (!linux.storageOpts().isEmpty()) {
+            hostConfig.withStorageOpt(linux.storageOpts());
+        }
 
         if (spec.cgroupnsMode() != null && !spec.cgroupnsMode().isBlank()) {
             hostConfig.withCgroupnsMode(spec.cgroupnsMode());
@@ -2043,25 +2059,38 @@ public class ContainerLifecycleManager {
     }
 
     /**
+     * The host address a container port this manager publishes binds when its caller names none:
+     * {@link PublishedPortAddress#LOOPBACK} or a configured address, or null for every interface.
+     * A caller that publishes with an explicit address for a reason of its own (an address family,
+     * say) uses it to keep that choice as narrow as the default.
+     */
+    public String defaultPublishedHostIp() {
+        return publishedPortAddress.defaultHostIp();
+    }
+
+    /**
      * The host interface a published port binds to.
      *
      * <p>An explicit address from {@code portBindingHostIps} wins, so a caller that reads the
      * address from configuration keeps control of it. {@code loopbackPortBindings} is the fixed
      * form of the same decision, for a port that is an implementation detail and must never leave
-     * the host. A port in neither binds every interface, which is Docker's own default and what
-     * every caller that does not ask has always got.
+     * the host. A port in neither binds {@link PublishedPortAddress}'s address, which follows Floci's
+     * own listener: loopback when Floci is reachable on loopback only, every interface (Docker's own
+     * default) otherwise.
      *
      * <p>A host port of 0 leaves the port to the daemon, and the endpoint is read back from
      * inspect after start. A port Floci picked itself would be probed where Floci runs, not where
      * the daemon binds it: on Docker Desktop that is the VM, whose ephemeral range lies inside the
      * Mac's, so a VM socket on the same number fails the start with "address already in use".
      */
-    private static Ports.Binding bindingFor(ContainerSpec spec, int containerPort, int hostPort) {
+    private Ports.Binding bindingFor(ContainerSpec spec, int containerPort, int hostPort) {
         String hostIp = spec.portBindingHostIps() == null
                 ? null
                 : spec.portBindingHostIps().get(containerPort);
         if (hostIp == null || hostIp.isBlank()) {
-            hostIp = spec.loopbackPortBindings().contains(containerPort) ? LOOPBACK_HOST_IP : null;
+            hostIp = spec.loopbackPortBindings().contains(containerPort)
+                    ? PublishedPortAddress.LOOPBACK
+                    : publishedPortAddress.defaultHostIp();
         }
         return new Ports.Binding(hostIp, hostPort == 0 ? null : String.valueOf(hostPort));
     }
@@ -2074,36 +2103,39 @@ public class ContainerLifecycleManager {
      * larger task on fewer CPUs is closer to the caller's intent than refusing to run it.
      */
     private long clampToHostCpus(long nanoCpus) {
-        OptionalInt cpus = hostCpuCount();
-        if (cpus.isEmpty()) {
+        Info info = daemonCpuInfo();
+        Integer cpus = info == null ? null : info.getNCPU();
+        if (cpus == null || cpus <= 0) {
             return nanoCpus;
         }
-        long ceiling = cpus.getAsInt() * NANO_CPUS_PER_CPU;
+        long ceiling = cpus * NANO_CPUS_PER_CPU;
         if (nanoCpus <= ceiling) {
             return nanoCpus;
         }
         LOG.warnv("Requested {0} nanoCPUs but the Docker daemon reports {1} CPUs; clamping to {2}",
-                nanoCpus, cpus.getAsInt(), ceiling);
+                nanoCpus, cpus, ceiling);
         return ceiling;
     }
 
-    /** The daemon's CPU count, resolved once. Empty when the daemon did not report one. */
-    private OptionalInt hostCpuCount() {
-        OptionalInt cached = hostCpuCount.get();
+    /** Whether an optional quota should be skipped for this launch. */
+    public boolean cpuQuotaUnavailable() {
+        Info info = daemonCpuInfo();
+        return info == null || Boolean.FALSE.equals(info.getCpuCfsQuota());
+    }
+
+    /** Cache successful discovery only so a transient error can be retried on a later launch. */
+    private Info daemonCpuInfo() {
+        Info cached = daemonCpuInfo.get();
         if (cached != null) {
             return cached;
         }
-        OptionalInt resolved = OptionalInt.empty();
         try {
-            Integer ncpu = dockerClient.infoCmd().exec().getNCPU();
-            if (ncpu != null && ncpu > 0) {
-                resolved = OptionalInt.of(ncpu);
-            }
+            Info info = dockerClient.infoCmd().exec();
+            daemonCpuInfo.compareAndSet(null, info);
         } catch (RuntimeException e) {
-            LOG.debugv(e, "Could not read the Docker daemon's CPU count; leaving CPU quotas unclamped");
+            LOG.debugv(e, "Could not read the Docker daemon's CPU information");
         }
-        hostCpuCount.set(resolved);
-        return resolved;
+        return daemonCpuInfo.get();
     }
 
     /**
@@ -2177,7 +2209,7 @@ public class ContainerLifecycleManager {
 
             if (binding != null && binding.length > 0) {
                 int hostPort = Integer.parseInt(binding[0].getHostPortSpec());
-                return new EndpointInfo(sshEndpoint.publishedPortHost(), hostPort);
+                return new EndpointInfo(nativeDialHost(binding[0].getHostIp()), hostPort);
             }
             if (requireReachable) {
                 throw new IllegalStateException(
@@ -2192,6 +2224,15 @@ public class ContainerLifecycleManager {
                     "Container " + inspect.getId() + " has no reachable address for port " + containerPort);
         }
         return new EndpointInfo(host, containerPort);
+    }
+
+    /**
+     * The host a natively running Floci dials a binding published on {@code hostIp} on: the daemon's host for every
+     * interface or {@code 127.0.0.1}, otherwise the address itself, bracketed when IPv6, since a port bound on one
+     * specific address answers there only.
+     */
+    String nativeDialHost(String hostIp) {
+        return PublishedPortAddress.specificHost(hostIp).orElseGet(sshEndpoint::publishedPortHost);
     }
 
     private String resolveReachableHost(InspectContainerResponse inspect, String preferredNetwork) {

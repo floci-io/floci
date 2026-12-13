@@ -154,7 +154,7 @@ Cedar sidecar pattern already used for Verified Permissions, avoids paying that 
 build regardless of whether AppSync is ever used. The sidecar is `floci/floci-sidecar-graphql`,
 published from [floci-io/floci-sidecars](https://github.com/floci-io/floci-sidecars) and pinned to
 an exact version (a cached `latest` is never re-pulled): pull it ahead of time on an air-gapped
-host with `docker pull floci/floci-sidecar-graphql:0.2.0`. `GraphqlSidecarManager` lazily starts
+host with `docker pull floci/floci-sidecar-graphql:0.2.1`. `GraphqlSidecarManager` lazily starts
 the sidecar container on first use and checks the contract version it reports on `/health`; a
 sidecar speaking another contract major is refused immediately with an `InternalServerException`
 naming the image and the variable to change. `floci.services.appsync.graphql-url` points at an
@@ -489,6 +489,30 @@ are disabled. Supported response charsets are respected; a missing, blank, or un
 falls back to UTF-8. HTTPS keeps certificate and hostname verification enabled.
 HTTP resolver callbacks use separate batches so independent query fields can run concurrently;
 root mutation fields retain their selection order.
+
+VTL response templates render JSON. If the upstream body is a JSON object and the GraphQL
+field returns an object, a template can emit the body directly with `$ctx.result.body`.
+Bare non-JSON text causes a mapping error, a blank body yields `null`, and a JSON array is
+suited to a matching GraphQL list field.
+For a GraphQL `String` field that should contain the original HTTP response text, encode the
+body as a JSON string:
+
+```vtl
+$util.toJson($ctx.result.body)
+```
+
+To extract a value from a JSON response body, parse the body inside the template and encode
+the value the field should return:
+
+```vtl
+#set($body = $util.parseJson($ctx.result.body))
+$util.toJson($body.status)
+```
+
+Use the extraction example with a JSON object that contains `status`. Floci's
+`$util.parseJson` returns an empty map for malformed JSON or an empty string, so there is
+no `status` to extract in those cases. Choose a GraphQL field type compatible with the
+value the template emits, or convert the value explicitly before calling `$util.toJson`.
 
 Unsigned requests support public HTTP(S) endpoints and local development services on localhost
 or private container networks. Floci rejects IPv4 and IPv6 link-local addresses

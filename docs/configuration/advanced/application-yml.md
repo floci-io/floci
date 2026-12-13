@@ -183,6 +183,7 @@ floci:
       enabled: true
       ephemeral: false                        # true = remove container after each invocation
       docker-flags: ""                        # Extra Docker create flags for Lambda containers
+      scale-cpu-with-memory: false             # Set Lambda Docker CPU quota from function memory
       ecr-base-uri: public.ecr.aws            # Registry for Lambda runtime images (legacy: floci.ecr-base-uri / FLOCI_ECR_BASE_URI)
       runtime-images:                         # Optional per-runtime image references
         "python3.12": "registry.example/lambda-python:3.12"
@@ -383,7 +384,7 @@ All keys in this table are declared on `EmulatorConfig` and accept environment v
 |----------------------------------------------------|------------------|---------------------------------------------------------------|
 | `FLOCI_PROTOCOLS_MAX_REQUEST_SIZE`                 | `2048`           | Max HTTP request body size in MB (legacy: `FLOCI_MAX_REQUEST_SIZE`) |
 | `FLOCI_DEFAULT_REGION`                             | `us-east-1`      | Default AWS region used in ARNs and response URLs             |
-| `FLOCI_DEFAULT_AVAILABILITY_ZONE`                  | `us-east-1a`     | Default AZ reported by EC2, RDS, and other AZ-aware services  |
+| `FLOCI_DEFAULT_AVAILABILITY_ZONE`                  | `us-east-1a`     | Default AZ of `FLOCI_DEFAULT_REGION`, reported by RDS, Neptune, DocumentDB and the EC2 instance metadata for a resource with no zone; other regions default to their first zone |
 | `FLOCI_DEFAULT_ACCOUNT_ID`                         | `000000000000`   | Default AWS account ID used in ARNs                           |
 | `FLOCI_SERVICES_LAMBDA_ECR_BASE_URI`               | `public.ecr.aws` | Registry used when pulling Lambda runtime images (legacy: `FLOCI_ECR_BASE_URI`) |
 | `FLOCI_SERVICES_LAMBDA_RUNTIME_IMAGES__PYTHON3_12__` | *(unset)* | Image reference for `python3.12`; double underscores quote the dotted runtime key |

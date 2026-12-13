@@ -365,6 +365,18 @@ a user group by its `UserGroupId` (and, for `ModifyUserGroup`, each user its `Us
 calls name their resource in `ResourceName`, which is not read, so they are checked on `*`, as is a
 Describe action naming no resource.
 
+A user whose authentication mode is IAM signs in only when the credential that signed its token may
+connect, as the ElastiCache guide says: "The IAM identity needs an associated policy to grant the
+`elasticache:Connect` action to the ElastiCache cache and ElastiCache user". The proxy checks
+`elasticache:Connect` on the replication group's or serverless cache's ARN and on the user's, with
+each one's tags as `aws:ResourceTag/<key>`. A token naming no IAM user of the cache signs in nowhere
+under enforcement, since the grant names the user. A connection to a replication group carries the
+client's address as `aws:SourceIp`, as the guide lists it: "When using IAM authentication with
+replication groups, aws:SourceIp and aws:ResourceTag/%s (from associated replication groups and
+users) are supported". The guide gives a serverless cache reached through a VPC endpoint
+`aws:VpcSourceIp`, `aws:SourceVpc` and `aws:SourceVpce` instead, which Floci does not set, as it
+reaches a serverless cache through no VPC endpoint.
+
 ## Replicas and failover
 
 The members of a cluster-mode-disabled replication group share one backend, so a replica is a

@@ -772,17 +772,78 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .body("{\"repositoryName\":\"" + name + "\",\"force\":true}").post("/"));
         User user = user("res-repo-registry");
         user.policy(allowOn("ecr:DescribeRepositories", "arn:aws:ecr:" + REGION + ":" + other + ":repository/" + name));
-        describeRepositoriesWith(user, inOther).statusCode(400).body(containsString("RepositoryNotFoundException"));
+        // The repository holds no policy, so the owner's side allows nothing.
+        String ownerSide = "on resource: arn:aws:ecr:" + REGION + ":" + other + ":repository/" + name
+                + " because no resource-based policy allows";
+        refusedJson(describeRepositoriesWith(user, inOther).body(containsString(ownerSide)), "ecr:DescribeRepositories");
         refusedJson(describeRepositories(user, name), "ecr:DescribeRepositories");
+        String missing = "{\"registryId\":\"" + other + "\",\"repositoryNames\":[\"" + name + "-missing\"]}";
+        user.policy(allowOn("ecr:DescribeRepositories", "arn:aws:ecr:" + REGION + ":" + other + ":repository/*"));
+        describeRepositoriesWith(user, missing).statusCode(400).body(containsString("RepositoryNotFoundException"));
 
         // Its policy allows another account, not the caller's, so the owner's side allows nothing.
         allowDescribeRepositories(other, name, "444455556666");
-        refusedJson(describeRepositoriesWith(user, inOther), "ecr:DescribeRepositories");
+        refusedJson(describeRepositoriesWith(user, inOther).body(containsString(ownerSide)), "ecr:DescribeRepositories");
         allowDescribeRepositories(other, name, ACCOUNT);
-        describeRepositoriesWith(user, inOther).body(not(containsString("AccessDeniedException")));
+        describeRepositoriesWith(user, inOther).statusCode(200)
+                .body("repositories[0].registryId", equalTo(other))
+                .body("repositories[0].repositoryName", equalTo(name));
 
         user.policy(allowOn("ecr:DescribeRepositories", "arn:aws:ecr:" + REGION + ":" + ACCOUNT + ":repository/" + name));
         refusedJson(describeRepositoriesWith(user, inOther), "ecr:DescribeRepositories");
+
+        // A listing names no repository, so it is checked on "*" alone and reads none of the other registry's.
+        user.policy(allowOn("ecr:DescribeRepositories", "*"));
+        describeRepositoriesWith(user, "{\"registryId\":\"" + other + "\"}").statusCode(200)
+                .body("repositories", hasSize(0));
+    }
+
+    /**
+     * The tag handlers act only on the repository whose stored ARN is the one given. An ARN with an extra segment is
+     * not one IAM reads as a repository, so it is checked on "*" alone, and it must not reach the repository of the
+     * account it names; a well-formed ARN of that repository still needs its policy to allow the caller.
+     */
+    @Test
+    void aTagCallReachesOnlyTheRepositoryItsArnIs() {
+        String name = "res-repo-tags-" + suffix();
+        String other = "111122223333";
+        String arn = "arn:aws:ecr:" + REGION + ":" + other + ":repository/" + name;
+        String malformed = "arn:aws:ecr:" + REGION + ":" + other + ":x:repository/" + name;
+        ownerJson(other, "ecr", "AmazonEC2ContainerRegistry_V20150921.CreateRepository")
+                .body("{\"repositoryName\":\"" + name + "\",\"tags\":[{\"Key\":\"team\",\"Value\":\"data\"}]}")
+                .post("/").then().statusCode(200);
+        cleanup.register(() -> ownerJson(other, "ecr", "AmazonEC2ContainerRegistry_V20150921.DeleteRepository")
+                .body("{\"repositoryName\":\"" + name + "\",\"force\":true}").post("/"));
+        User user = user("res-repo-tags");
+        user.policy(allowOn("ecr:TagResource", "*") + "," + allowOn("ecr:UntagResource", "*") + ","
+                + allowOn("ecr:ListTagsForResource", "*"));
+
+        send(user, "ecr", "AmazonEC2ContainerRegistry_V20150921.TagResource", "1.1", "{\"resourceArn\":\""
+                + malformed + "\",\"tags\":[{\"Key\":\"team\",\"Value\":\"web\"}]}")
+                .statusCode(400).body(containsString("RepositoryNotFoundException"));
+        send(user, "ecr", "AmazonEC2ContainerRegistry_V20150921.UntagResource", "1.1", "{\"resourceArn\":\""
+                + malformed + "\",\"tagKeys\":[\"team\"]}")
+                .statusCode(400).body(containsString("RepositoryNotFoundException"));
+        send(user, "ecr", "AmazonEC2ContainerRegistry_V20150921.ListTagsForResource", "1.1",
+                "{\"resourceArn\":\"" + malformed + "\"}")
+                .statusCode(400).body(containsString("RepositoryNotFoundException"));
+        refusedJson(send(user, "ecr", "AmazonEC2ContainerRegistry_V20150921.TagResource", "1.1",
+                "{\"resourceArn\":\"" + arn + "\",\"tags\":[{\"Key\":\"team\",\"Value\":\"web\"}]}"),
+                "ecr:TagResource");
+        refusedJson(send(user, "ecr", "AmazonEC2ContainerRegistry_V20150921.ListTagsForResource", "1.1",
+                "{\"resourceArn\":\"" + arn + "\"}"), "ecr:ListTagsForResource");
+
+        ownerJson(other, "ecr", "AmazonEC2ContainerRegistry_V20150921.ListTagsForResource")
+                .body("{\"resourceArn\":\"" + arn + "\"}").post("/").then().statusCode(200)
+                .body("tags", hasSize(1)).body("tags[0].Value", equalTo("data"));
+
+        String policy = ("{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\""
+                + ACCOUNT + "\"},\"Action\":\"ecr:ListTagsForResource\"}]}").replace("\"", "\\\"");
+        ownerJson(other, "ecr", "AmazonEC2ContainerRegistry_V20150921.SetRepositoryPolicy")
+                .body("{\"repositoryName\":\"" + name + "\",\"policyText\":\"" + policy + "\"}")
+                .post("/").then().statusCode(200);
+        send(user, "ecr", "AmazonEC2ContainerRegistry_V20150921.ListTagsForResource", "1.1",
+                "{\"resourceArn\":\"" + arn + "\"}").statusCode(200).body("tags[0].Value", equalTo("data"));
     }
 
     /** Sets the policy of {@code account}'s repository {@code name} to allow {@code principal} to describe it. */
@@ -1239,6 +1300,37 @@ class IamRequestResourceEnforcementIntegrationTest {
                 "ec2-instance-connect:SendSSHPublicKey");
         refusedJson(sendSshPublicKey(user, "SendSerialConsoleSSHPublicKey", "i-0000000000000000f"),
                 "ec2-instance-connect:SendSerialConsoleSSHPublicKey");
+    }
+
+    /**
+     * RunInstances is checked on each security group its {@code SecurityGroupId.N} names, or its primary network
+     * interface's {@code NetworkInterface.1.SecurityGroupId.N} does, so a deny on one holds against a grant on
+     * {@code *}. Its {@code Placement.GroupId} is the placement group's id, so a deny on a security group of the same
+     * id does not reach a launch naming it there.
+     */
+    @Test
+    void runInstancesIsCheckedOnItsSecurityGroupsAndNotOnItsPlacementGroupId() {
+        String group = admin("ec2").formParam("Action", "CreateSecurityGroup").formParam("Version", "2016-11-15")
+                .formParam("GroupName", "res-launch-" + suffix()).formParam("GroupDescription", "launch")
+                .post("/").then().statusCode(200).extract().path("CreateSecurityGroupResponse.groupId");
+        cleanup.register(() -> admin("ec2").formParam("Action", "DeleteSecurityGroup").formParam("Version", "2016-11-15")
+                .formParam("GroupId", group).post("/").then().statusCode(200));
+
+        User user = user("res-run-instances");
+        user.policy(allowOn("ec2:RunInstances", "*") + ","
+                + denyOn("ec2:RunInstances", "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":security-group/" + group));
+        refused(runInstancesDryRun(user).formParam("SecurityGroupId.1", group).post("/").then(), "ec2:RunInstances");
+        refused(runInstancesDryRun(user).formParam("NetworkInterface.1.DeviceIndex", "0")
+                .formParam("NetworkInterface.1.SecurityGroupId.1", group).post("/").then(), "ec2:RunInstances");
+        runInstancesDryRun(user).formParam("Placement.GroupId", group).post("/").then().statusCode(412)
+                .body(containsString("DryRunOperation"));
+    }
+
+    /** A dry run of a RunInstances launching one instance, as {@code user}. */
+    private static RequestSpecification runInstancesDryRun(User user) {
+        return user.query("ec2", "RunInstances").formParam("Version", "2016-11-15")
+                .formParam("ImageId", "ami-0abcdef1234567890").formParam("InstanceType", "t3.micro")
+                .formParam("MinCount", "1").formParam("MaxCount", "1").formParam("DryRun", "true");
     }
 
     private static ValidatableResponse sendSshPublicKey(User user, String operation, String instanceId) {
@@ -2056,7 +2148,14 @@ class IamRequestResourceEnforcementIntegrationTest {
         trail(other, null);
 
         User user = user("res-trail");
-        user.policy(allowOn("cloudtrail:GetTrailStatus", arn) + "," + allowOn("cloudtrail:AddTags", arn));
+        user.policy(allowOn("cloudtrail:GetTrailStatus", arn) + "," + allowOn("cloudtrail:AddTags", arn)
+                + "," + allowOn("cloudtrail:GetTrail", arn));
+        send(user, "cloudtrail", "CloudTrail_20131101.GetTrail", "1.1", "{\"Name\":\"" + name + "\"}")
+                .statusCode(200);
+        send(user, "cloudtrail", "CloudTrail_20131101.GetTrail", "1.1", "{\"Name\":\"" + arn + "\"}")
+                .statusCode(200);
+        refusedJson(send(user, "cloudtrail", "CloudTrail_20131101.GetTrail", "1.1",
+                "{\"Name\":\"" + other + "\"}"), "cloudtrail:GetTrail");
         send(user, "cloudtrail", "CloudTrail_20131101.GetTrailStatus", "1.1", "{\"Name\":\"" + name + "\"}")
                 .statusCode(200);
         send(user, "cloudtrail", "CloudTrail_20131101.GetTrailStatus", "1.1", "{\"Name\":\"" + arn + "\"}")

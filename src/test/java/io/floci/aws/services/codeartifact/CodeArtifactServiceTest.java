@@ -698,7 +698,8 @@ class CodeArtifactServiceTest {
         });
         CodeArtifactNuGetController controller = new CodeArtifactNuGetController(service, bagetterClient,
                 mock(CodeArtifactNuGetExternalConnectionImporter.class),
-                mock(CodeArtifactNuGetUpstreamRepositoryImporter.class), http);
+                mock(CodeArtifactNuGetUpstreamRepositoryImporter.class), http,
+                mock(CodeArtifactPackageAuthorizer.class));
 
         byte[] packageBytes;
         try (ByteArrayOutputStream output = new ByteArrayOutputStream(); ZipOutputStream zip =

@@ -3,6 +3,13 @@ package io.floci.aws.services.swf;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.EmulatorConfig.ServicesConfig;
 import io.floci.aws.config.EmulatorConfig.SwfServiceConfig;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.swf.SwfService.Decision;
+import io.floci.aws.services.swf.SwfService.StartWorkflowExecutionRequest;
+import io.floci.aws.services.swf.model.SwfDecisionTask;
+import io.floci.aws.services.swf.model.SwfHistoryEvent;
+import io.floci.aws.services.swf.model.SwfWorkflowType;
+import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.TestTime;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
@@ -12,11 +19,14 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 
 import java.time.Duration;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.eq;
@@ -47,6 +57,49 @@ class SwfTimeoutSweeperTest {
     @Test
     void positiveConfiguredIntervalSetsTheFirstAndSubsequentSweeps() {
         assertSweepPeriod(30L, Duration.ofSeconds(30));
+    }
+
+    @Test
+    void timerExpiringBetweenSweepsFiresOnTheNextSweep() {
+        TestTime time = TestTime.create();
+        String region = "us-east-1";
+        String account = "000000000000";
+        String domain = "timer-domain";
+        String workflowId = "timer-workflow";
+        SwfService service = new SwfService(new InMemoryStorageFactory(account),
+                new RegionResolver(region, account), time.clock(), mock(LambdaInvoker.class));
+        SwfTimeoutSweeper sweeper = new SwfTimeoutSweeper(service, configWithInterval(2L), time.scheduler());
+        sweeper.onStart(new StartupEvent());
+        String runId = startWorkflow(service, region, domain, workflowId);
+        SwfDecisionTask task = service.pollForDecisionTask(region, domain, "decisions", "decider").orElseThrow();
+        Decision timer = new Decision("StartTimer", Map.of("timerId", "reminder", "startToFireTimeout", "3"));
+        service.respondDecisionTaskCompleted(task.getTaskToken(), List.of(timer), null);
+
+        // The timer is due at three seconds, between the sweeps at two and four seconds.
+        time.advance(Duration.ofSeconds(4).minusMillis(1));
+        SwfHistoryEvent started = service.getWorkflowExecutionHistory(region, domain, workflowId, runId, false)
+                .getLast();
+        assertEquals("TimerStarted", started.getEventType());
+        assertEquals(1, service.openTimerCount(service.describeWorkflowExecution(region, domain, workflowId, runId)));
+
+        time.advance(Duration.ofMillis(1));
+        List<SwfHistoryEvent> fired = service.getWorkflowExecutionHistory(region, domain, workflowId, runId, false)
+                .stream().filter(event -> event.getEventType().equals("TimerFired")).toList();
+        assertEquals(1, fired.size());
+        SwfHistoryEvent firedEvent = fired.getFirst();
+        assertEquals("reminder", firedEvent.getAttributes().get("timerId"));
+        assertEquals(started.getEventId(), firedEvent.getAttributes().get("startedEventId"));
+        assertEquals(0, service.openTimerCount(service.describeWorkflowExecution(region, domain, workflowId, runId)));
+    }
+
+    private static String startWorkflow(SwfService service, String region, String domain, String workflowId) {
+        service.registerDomain(domain, "timer test", "7", Map.of(), region);
+        SwfWorkflowType type = new SwfWorkflowType();
+        type.setName("TimerWorkflow");
+        type.setVersion("1");
+        service.registerWorkflowType(region, domain, type);
+        return service.startWorkflowExecution(new StartWorkflowExecutionRequest(region, domain, workflowId,
+                type.getName(), type.getVersion(), "decisions", null, null, "300", "10", "TERMINATE", null, null));
     }
 
     private static void assertSweepPeriod(long configuredSeconds, Duration expectedPeriod) {

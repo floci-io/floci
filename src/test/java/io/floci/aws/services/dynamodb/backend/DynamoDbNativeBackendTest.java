@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.dynamodb.DynamoDbBulkOperationService;
 import io.floci.aws.services.dynamodb.DynamoDbJsonHandler;
 import io.floci.aws.services.dynamodb.DynamoDbService;
 import io.floci.aws.services.dynamodb.DynamoDbStreamService;
@@ -81,7 +82,7 @@ class DynamoDbNativeBackendTest {
                 forwarder, null, mapper, mock(EmulatorConfig.class, RETURNS_DEEP_STUBS));
         NativeDynamoDbTableService tables = new NativeDynamoDbTableService(service, streams, mock(KinesisService.class));
         backend = new NativeDynamoDbBackend(new NativeDynamoDbJsonHandler(service, tables, mapper,
-                        mock(EmulatorConfig.class, RETURNS_DEEP_STUBS)),
+                        mock(EmulatorConfig.class, RETURNS_DEEP_STUBS), mock(DynamoDbBulkOperationService.class)),
                 new NativeDynamoDbStreamsJsonHandler(streams, service, new RegionResolver(REGION, ACCOUNT), mapper),
                 tables, service, streams, ttl, mapper);
     }

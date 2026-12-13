@@ -170,6 +170,29 @@ class S3ObjectOperationsBucketPolicyIntegrationTest {
         given().body("plain").when().put(bucket + "/plain").then().statusCode(200);
     }
 
+    /**
+     * The s3:PutObjectAcl an upload's canned ACL needs is offered the keys the upload carries, as the enforcement
+     * filter offers them: a policy denying it for one {@code s3:x-amz-acl} refuses that ACL and no other.
+     */
+    @Test
+    void anUploadsAclActionIsOfferedTheUploadsAclKey() {
+        String bucket = bucket(false);
+        // ACLs enabled, so an upload's ACL is applied rather than refused.
+        owner().body("<OwnershipControls><Rule><ObjectOwnership>ObjectWriter</ObjectOwnership></Rule>"
+                        + "</OwnershipControls>")
+                .when().put(bucket + "?ownershipControls").then().statusCode(200);
+        policy(bucket, denyWhen("{\"StringEquals\":{\"s3:x-amz-acl\":\"bucket-owner-read\"}}", "s3:PutObjectAcl"));
+
+        owner().header("x-amz-acl", "bucket-owner-read").body("x").when().put(bucket + "/read")
+                .then().statusCode(403);
+        owner().header("x-amz-acl", "bucket-owner-read").queryParam("uploads", "").when().post(bucket + "/upload")
+                .then().statusCode(403);
+        owner().header("x-amz-acl", "bucket-owner-full-control").body("x").when().put(bucket + "/full")
+                .then().statusCode(200);
+        owner().header("x-amz-acl", "private").body("x").when().put(bucket + "/private")
+                .then().statusCode(200);
+    }
+
     @Test
     void anObjectCreationOffersItsTagAndObjectLockKeys() {
         String bucket = lockedBucket();
@@ -200,6 +223,21 @@ class S3ObjectOperationsBucketPolicyIntegrationTest {
                 .then().statusCode(403);
         owner().header("x-amz-object-lock-legal-hold", "OFF").body("x").when().put(bucket + "/released")
                 .then().statusCode(200);
+    }
+
+    /**
+     * The s3:PutObjectTagging a tagged creation needs is offered the keys the Service Reference gives that action,
+     * the request's tags, and not the creation's Object Lock keys, which s3:PutObject and their own actions take.
+     */
+    @Test
+    void theTaggingActionACreationNeedsIsOfferedOnlyItsTagKeys() {
+        String bucket = lockedBucket();
+        policy(bucket, denyWhen("{\"StringEquals\":{\"s3:object-lock-legal-hold\":\"ON\"}}", "s3:PutObjectTagging")
+                + "," + denyWhen("{\"StringEquals\":{\"s3:RequestObjectTag/env\":\"secret\"}}", "s3:PutObjectTagging"));
+        owner().header("x-amz-tagging", "env=a").header("x-amz-object-lock-legal-hold", "ON").body("x")
+                .when().put(bucket + "/held").then().statusCode(200);
+        owner().header("x-amz-tagging", "env=secret").header("x-amz-object-lock-legal-hold", "ON").body("x")
+                .when().put(bucket + "/secret").then().statusCode(403);
     }
 
     @Test

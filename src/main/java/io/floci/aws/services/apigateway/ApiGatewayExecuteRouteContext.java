@@ -1,5 +1,7 @@
 package io.floci.aws.services.apigateway;
 
+import io.floci.aws.config.ProxyPeerAddresses;
+import io.floci.aws.core.common.RequestSourceAddress;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.context.RequestScoped;
@@ -18,19 +20,32 @@ import java.util.UUID;
 public class ApiGatewayExecuteRouteContext {
 
     private final CurrentVertxRequest currentVertxRequest;
+    private final ProxyPeerAddresses proxyPeers;
 
     public ApiGatewayExecuteRouteContext() {
-        this(null);
+        this(null, null);
     }
 
     @Inject
-    public ApiGatewayExecuteRouteContext(CurrentVertxRequest currentVertxRequest) {
+    public ApiGatewayExecuteRouteContext(CurrentVertxRequest currentVertxRequest, ProxyPeerAddresses proxyPeers) {
         this.currentVertxRequest = currentVertxRequest;
+        this.proxyPeers = proxyPeers;
     }
 
+    /**
+     * The address the request was made from, as {@link RequestSourceAddress} reads it: with TLS on, the client
+     * Floci's TLS proxy accepted rather than the loopback end of the proxy's own connection. Null when the request's
+     * connection names none, which a policy condition on {@code aws:SourceIp} must not take for loopback; loopback
+     * off a request.
+     */
     String sourceIp() {
         RoutingContext context = currentVertxRequest != null ? currentVertxRequest.getCurrent() : null;
-        return context != null ? context.request().connection().remoteAddress().hostAddress() : "127.0.0.1";
+        return context != null ? RequestSourceAddress.of(context.request(), proxyPeers) : "127.0.0.1";
+    }
+
+    String receivedPath() {
+        RoutingContext context = currentVertxRequest != null ? currentVertxRequest.getCurrent() : null;
+        return context != null ? context.request().path() : null;
     }
 
     String localIp() {

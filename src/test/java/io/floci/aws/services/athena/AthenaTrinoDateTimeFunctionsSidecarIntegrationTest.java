@@ -36,6 +36,77 @@ class AthenaTrinoDateTimeFunctionsSidecarIntegrationTest {
     }
 
     @Test
+    void dateParseReadsAStringByAMySqlStyleFormat() {
+        Map<String, Object> row = row(duck, "SELECT "
+                + "date_parse('2026-06-01', '%Y-%m-%d') = TIMESTAMP '2026-06-01 00:00:00' AS date_only, "
+                + "date_parse('2026-06-01 13:45:09', '%Y-%m-%d %H:%i:%s') = TIMESTAMP '2026-06-01 13:45:09' AS time, "
+                + "date_parse('June 3, 2026 1:05 PM', '%M %e, %Y %l:%i %p') = TIMESTAMP '2026-06-03 13:05:00' AS words, "
+                + "date_parse('2026-06-01 10:11:12.345', '%Y-%m-%d %H:%i:%s.%f') = TIMESTAMP '2026-06-01 10:11:12.345' AS millis");
+
+        assertEquals(true, row.get("date_only"));
+        assertEquals(true, row.get("time"));
+        assertEquals(true, row.get("words"));
+        assertEquals(true, row.get("millis"));
+    }
+
+    @Test
+    void dateParseReadsATwoDigitYearInTrinosWindowFrom1970To2069() {
+        Map<String, Object> row = row(duck, "SELECT "
+                + "date_parse('68-01-01', '%y-%m-%d') = TIMESTAMP '2068-01-01 00:00:00' AS y68, "
+                + "date_parse('69-01-01', '%y-%m-%d') = TIMESTAMP '2069-01-01 00:00:00' AS y69, "
+                + "date_parse('70-01-01', '%y-%m-%d') = TIMESTAMP '1970-01-01 00:00:00' AS y70, "
+                + "date_parse('1969-01-01', '%Y-%m-%d') = TIMESTAMP '1969-01-01 00:00:00' AS four_digits");
+
+        assertEquals(true, row.get("y68"));
+        assertEquals(true, row.get("y69"));
+        assertEquals(true, row.get("y70"));
+        assertEquals(true, row.get("four_digits"));
+    }
+
+    @Test
+    void dateParseReadsUpToNineFractionDigitsCutToMilliseconds() {
+        Map<String, Object> row = row(duck, "SELECT "
+                + "date_parse('2026-06-01 10:11:12.1', '%Y-%m-%d %H:%i:%s.%f') = TIMESTAMP '2026-06-01 10:11:12.100' AS one, "
+                + "date_parse('2026-06-01 10:11:12.123456', '%Y-%m-%d %H:%i:%s.%f') = TIMESTAMP '2026-06-01 10:11:12.123' AS six, "
+                + "date_parse('2026-06-01 10:11:12.123456789', '%Y-%m-%d %H:%i:%s.%f') = TIMESTAMP '2026-06-01 10:11:12.123' AS nine, "
+                + "date_parse('2026-06-01 10:11:12.999999999', '%Y-%m-%d %H:%i:%s.%f') = TIMESTAMP '2026-06-01 10:11:12.999' AS below, "
+                + "date_parse('9999-12-31 23:59:59.999', '%Y-%m-%d %H:%i:%s.%f') = TIMESTAMP '9999-12-31 23:59:59.999' AS late, "
+                + "date_parse('1600-01-01 00:00:00.1', '%Y-%m-%d %H:%i:%s.%f') = TIMESTAMP '1600-01-01 00:00:00.100' AS early");
+
+        assertEquals(true, row.get("one"));
+        assertEquals(true, row.get("six"));
+        assertEquals(true, row.get("nine"));
+        assertEquals(true, row.get("below"));
+        assertEquals(true, row.get("late"));
+        assertEquals(true, row.get("early"));
+    }
+
+    @Test
+    void dateParseReadsAnIsoWeekDateAndATimeOnUnixEpochDay() {
+        Map<String, Object> row = row(duck, "SELECT "
+                + "date_parse('2020-01-Mon', '%x-%v-%a') = TIMESTAMP '2019-12-30 00:00:00' AS week_date, "
+                + "date_parse('10:11', '%H:%i') = TIMESTAMP '1970-01-01 10:11:00' AS time_only, "
+                + "date_parse('2026z', '%Y%z') = TIMESTAMP '2026-01-01 00:00:00' AS literal_letter, "
+                + "date_parse('2026-06-01', /* format */ '%Y-%m-%d') = TIMESTAMP '2026-06-01 00:00:00' AS commented, "
+                + "date_parse(NULL, '%Y-%U-%w') IS NULL AS refused_null");
+
+        assertEquals(true, row.get("week_date"));
+        assertEquals(true, row.get("time_only"));
+        assertEquals(true, row.get("literal_letter"));
+        assertEquals(true, row.get("commented"));
+        assertEquals(true, row.get("refused_null"));
+    }
+
+    @Test
+    void dateParseRefusesAWeekSpecifierTrinoDoesNotSupport() {
+        RuntimeException e = assertThrows(RuntimeException.class,
+                () -> row(duck, "SELECT date_parse('2026-05-3', '%Y-%U-%w') AS t"));
+
+        assertTrue(e.getMessage().contains("INVALID_FUNCTION_ARGUMENT: %U not supported in date format string"),
+                e.getMessage());
+    }
+
+    @Test
     void fromIso8601TimestampReadsADateTimeWithAnOffsetAsThatInstant() {
         Map<String, Object> row = row(duck, "SELECT "
                 + "from_iso8601_timestamp('2026-12-02T08:22:50Z') = TIMESTAMP '2026-12-02 08:22:50 UTC' AS utc, "

@@ -544,6 +544,12 @@ class KinesisEventSourcePollerTest {
                 "arn:aws:kinesis:us-east-1:000000000000:stream/orders/not-a-consumer"));
     }
 
+    @Test
+    void anArnWithNoStreamResourceNamesNoStream() {
+        String arn = "arn:aws:kinesis:us-east-1:000000000000:orders";
+        assertEquals(arn, KinesisEventSourcePoller.streamNameFromArn(arn));
+    }
+
     // ─────────── MaximumRetryAttempts, MaximumRecordAgeInSeconds and DestinationConfig.OnFailure ───────────
 
     @Test

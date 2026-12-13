@@ -172,6 +172,33 @@ class EcsIamIntegrationTest {
                 "ecs:DescribeCapacityProviders");
     }
 
+    @Test
+    void aTagScopedDescribeGrantStillMatchesTheRetainedProvider() {
+        String name = capacityProvider();
+        String arn = arn("capacity-provider/" + name);
+        call(ACCOUNT, "TagResource", Map.of("resourceArn", arn,
+                "tags", List.of(Map.of("key", "team", "value", "batch")))).statusCode(200);
+        String user = user("""
+                {
+                  "Version": "2012-10-17",
+                  "Statement": [{
+                    "Effect": "Allow",
+                    "Action": "ecs:DescribeCapacityProviders",
+                    "Resource": "%s",
+                    "Condition": {"StringEquals": {"aws:ResourceTag/team": "batch"}}
+                  }]
+                }
+                """.formatted(arn));
+        Map<String, ?> request = Map.of("capacityProviders", List.of(arn), "include", List.of("TAGS"));
+
+        call(user, "DescribeCapacityProviders", request).statusCode(200)
+                .body("capacityProviders[0].status", equalTo("ACTIVE"));
+        call(ACCOUNT, "DeleteCapacityProvider", Map.of("capacityProvider", name)).statusCode(200);
+        call(user, "DescribeCapacityProviders", request).statusCode(200)
+                .body("capacityProviders[0].status", equalTo("INACTIVE"))
+                .body("capacityProviders[0].tags[0].value", equalTo("batch"));
+    }
+
     private String cluster() {
         String name = "iam-" + UUID.randomUUID().toString().substring(0, 8);
         call(ACCOUNT, "CreateCluster", Map.of("clusterName", name)).statusCode(200);

@@ -42,7 +42,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -62,6 +61,8 @@ class EmrServiceTest {
     private static final String MANAGED_SCALING =
             "{\"ComputeLimits\":{\"UnitType\":\"Instances\",\"MinimumCapacityUnits\":1,\"MaximumCapacityUnits\":5}}";
     private static final String AUTO_TERMINATION = "{\"IdleTimeout\":3600}";
+    /** The role a cluster that takes an automatic scaling policy is created with. */
+    private static final String AUTO_SCALING_ROLE = "EMR_AutoScaling_DefaultRole";
     private static final String AUTO_SCALING = """
             {"Constraints":{"MinCapacity":1,"MaxCapacity":4},"Rules":[{"Name":"scale-out",
              "Action":{"SimpleScalingPolicyConfiguration":{"ScalingAdjustment":1}},
@@ -721,6 +722,7 @@ class EmrServiceTest {
         EmrServiceFixture fixture = new EmrServiceFixture(0, 0, 30);
         EmrService service = fixture.service;
         EmrCluster withGroup = cluster("settings", true);
+        withGroup.setAutoScalingRole(AUTO_SCALING_ROLE);
         withGroup.getInstanceGroups().add(group("CORE", 2));
         EmrCluster cluster = service.runJobFlow(withGroup, REGION);
         String id = cluster.getId();
@@ -1002,7 +1004,7 @@ class EmrServiceTest {
         EmrAutomaticScaling scaling = attachingOutsideTheService(fixture);
         EmrService service = fixture.withAutomaticScaling(scaling);
         EmrCluster withGroup = cluster("scaled", true);
-        withGroup.setAutoScalingRole("EMR_AutoScaling_DefaultRole");
+        withGroup.setAutoScalingRole(AUTO_SCALING_ROLE);
         withGroup.getInstanceGroups().add(group("CORE", 2));
         EmrCluster cluster = service.runJobFlow(withGroup, REGION);
         String id = cluster.getId();
@@ -1014,12 +1016,12 @@ class EmrServiceTest {
         JsonNode resolved = json(AUTO_SCALING.formatted(id));
         assertEquals(resolved.toString(),
                 service.describeCluster(id).getInstanceGroups().get(0).getAutoScalingPolicy());
-        verify(scaling).align(id, groupId, resolved, "EMR_AutoScaling_DefaultRole", REGION);
+        verify(scaling).align(id, groupId, resolved, AUTO_SCALING_ROLE, REGION);
 
         service.removeAutoScalingPolicy(id, groupId);
         fixture.deliver();
 
-        verify(scaling).align(id, groupId, null, "EMR_AutoScaling_DefaultRole", REGION);
+        verify(scaling).align(id, groupId, null, AUTO_SCALING_ROLE, REGION);
     }
 
     /** A policy given with its group, as the cluster is created or the group added, is attached as a put one is. */
@@ -1029,6 +1031,7 @@ class EmrServiceTest {
         EmrAutomaticScaling scaling = attachingOutsideTheService(fixture);
         EmrService service = fixture.withAutomaticScaling(scaling);
         EmrCluster withGroup = cluster("scaled", true);
+        withGroup.setAutoScalingRole(AUTO_SCALING_ROLE);
         EmrInstanceGroup core = group("CORE", 2);
         core.setAutoScalingPolicy(AUTO_SCALING.formatted("${emr.clusterId}"));
         withGroup.getInstanceGroups().addAll(List.of(group("MASTER", 1), core));
@@ -1041,9 +1044,9 @@ class EmrServiceTest {
         fixture.deliver();
 
         JsonNode resolved = json(AUTO_SCALING.formatted(id));
-        verify(scaling).align(id, cluster.getInstanceGroups().get(1).getId(), resolved, null, REGION);
-        verify(scaling).align(id, taskId, resolved, null, REGION);
-        verify(scaling, times(2)).align(eq(id), anyString(), any(), isNull(), eq(REGION));
+        verify(scaling).align(id, cluster.getInstanceGroups().get(1).getId(), resolved, AUTO_SCALING_ROLE, REGION);
+        verify(scaling).align(id, taskId, resolved, AUTO_SCALING_ROLE, REGION);
+        verify(scaling, times(2)).align(eq(id), anyString(), any(), eq(AUTO_SCALING_ROLE), eq(REGION));
     }
 
     /** What a group's policy attached goes once its cluster has ended, and only then. */
@@ -1059,12 +1062,12 @@ class EmrServiceTest {
         service.terminateJobFlows(List.of(id));
         fixture.pass(Duration.ofSeconds(29));
 
-        verify(scaling, never()).align(id, groupId, null, null, REGION);
+        verify(scaling, never()).align(id, groupId, null, AUTO_SCALING_ROLE, REGION);
 
         fixture.pass(Duration.ofSeconds(1));
 
         assertEquals("TERMINATED", service.describeCluster(id).getState());
-        verify(scaling).align(id, groupId, null, null, REGION);
+        verify(scaling).align(id, groupId, null, AUTO_SCALING_ROLE, REGION);
     }
 
     /** A cluster that ends as it is terminated, with no time to shut down, takes down what its policies attached. */
@@ -1080,7 +1083,7 @@ class EmrServiceTest {
         service.terminateJobFlows(List.of(id));
         fixture.deliver();
 
-        verify(scaling).align(id, cluster.getInstanceGroups().get(0).getId(), null, null, REGION);
+        verify(scaling).align(id, cluster.getInstanceGroups().get(0).getId(), null, AUTO_SCALING_ROLE, REGION);
     }
 
     /**
@@ -1106,7 +1109,7 @@ class EmrServiceTest {
 
         verify(scaling, never()).align(anyString(), anyString(), any(), any(), anyString());
         fixture.deliver();
-        verify(scaling).align(id, groupId, json(AUTO_SCALING.formatted(id)), null, REGION);
+        verify(scaling).align(id, groupId, json(AUTO_SCALING.formatted(id)), AUTO_SCALING_ROLE, REGION);
     }
 
     /**
@@ -1200,6 +1203,7 @@ class EmrServiceTest {
     // A running cluster with one core instance group of two instances.
     private static EmrCluster withCoreGroup(EmrService service) {
         EmrCluster requested = cluster("scaled", true);
+        requested.setAutoScalingRole(AUTO_SCALING_ROLE);
         requested.getInstanceGroups().add(group("CORE", 2));
         return service.runJobFlow(requested, REGION);
     }
@@ -1220,17 +1224,62 @@ class EmrServiceTest {
         restarted.withAutomaticScaling(scaling);
         restarted.deliver();
 
-        verify(scaling).align(ended.getId(), ended.getInstanceGroups().get(0).getId(), null, null, REGION);
+        verify(scaling).align(ended.getId(), ended.getInstanceGroups().get(0).getId(), null, AUTO_SCALING_ROLE,
+                REGION);
         verify(scaling, never()).align(eq(up), anyString(), any(), any(), anyString());
     }
 
     // A cluster whose one group, its core, has an automatic scaling policy.
     private static EmrCluster scaledCluster() {
         EmrCluster cluster = cluster("scaled", true);
+        cluster.setAutoScalingRole(AUTO_SCALING_ROLE);
         EmrInstanceGroup core = group("CORE", 2);
         core.setAutoScalingPolicy(AUTO_SCALING.formatted("${emr.clusterId}"));
         cluster.getInstanceGroups().add(core);
         return cluster;
+    }
+
+    /**
+     * A cluster created without an AutoScalingRole, or with one of only blanks, takes no automatic scaling policy, put
+     * on any of its groups, given with a group it adds or given as it is created, and stores none.
+     */
+    @Test
+    void aClusterWithoutAnAutoScalingRoleTakesNoPolicy() {
+        EmrService service = new EmrServiceFixture().service;
+        EmrCluster requested = cluster("no-role", true);
+        requested.getInstanceGroups().addAll(List.of(group("MASTER", 1), group("CORE", 2)));
+        EmrCluster cluster = service.runJobFlow(requested, REGION);
+        String id = cluster.getId();
+        for (EmrInstanceGroup group : cluster.getInstanceGroups()) {
+            assertRefusedForItsRole(() -> service.putAutoScalingPolicy(id, group.getId(),
+                    json(AUTO_SCALING.formatted(id))));
+        }
+        EmrInstanceGroup task = group("TASK", 1);
+        task.setAutoScalingPolicy(AUTO_SCALING.formatted("${emr.clusterId}"));
+        assertRefusedForItsRole(() -> service.addInstanceGroups(id, List.of(task)));
+        List<EmrInstanceGroup> kept = service.describeCluster(id).getInstanceGroups();
+        assertEquals(2, kept.size());
+        assertTrue(kept.stream().allMatch(group -> group.getAutoScalingPolicy() == null));
+
+        EmrCluster scaled = scaledCluster();
+        scaled.setAutoScalingRole(" ");
+        assertRefusedForItsRole(() -> service.runJobFlow(scaled, REGION));
+
+        // The role is checked before the policy, on the primary group too.
+        EmrCluster primary = cluster("no-role-primary", true);
+        EmrInstanceGroup master = group("MASTER", 1);
+        master.setAutoScalingPolicy(AUTO_SCALING.formatted("${emr.clusterId}"));
+        primary.getInstanceGroups().add(master);
+        assertRefusedForItsRole(() -> service.runJobFlow(primary, REGION));
+        primary.setAutoScalingRole(AUTO_SCALING_ROLE);
+        assertEquals("InvalidRequestException",
+                assertThrows(AwsException.class, () -> service.runJobFlow(primary, REGION)).getErrorCode());
+    }
+
+    private static void assertRefusedForItsRole(Executable call) {
+        AwsException e = assertThrows(AwsException.class, call);
+        assertEquals("ValidationException", e.getErrorCode());
+        assertEquals("Auto Scaling Role should be specified for the cluster", e.getMessage());
     }
 
     /**

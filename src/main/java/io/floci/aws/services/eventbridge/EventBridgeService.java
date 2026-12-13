@@ -13,6 +13,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.StarWildcard;
 import io.floci.aws.core.common.StoredResourceArns;
+import io.floci.aws.core.common.StripedLocks;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
@@ -83,15 +84,20 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     private static final Logger LOG = Logger.getLogger(EventBridgeService.class);
     private static final int MAX_LIST_LIMIT = 100;
     private static final List<String> REQUIRED_ENTRY_FIELDS = List.of("Source", "DetailType", "Detail");
+    /** AWS refuses a caller's entry whose source starts with {@code aws.}, so no such entry meets a managed rule. */
+    private static final String SERVICE_EVENT = "ServiceEvent";
     private static final Set<String> NUMERIC_OPERATORS = Set.of("=", ">", ">=", "<", "<=");
     private static final List<String> ANYTHING_BUT_OPERATORS =
             List.of("prefix", "suffix", "equals-ignore-case", "wildcard");
+    /** Envelope fields an event pattern can match, each with the entry key that holds its value. */
+    private static final Map<String, String> ENVELOPE_FIELDS = Map.of("version", "Version", "id", "Id", "time", "Time");
 
     private final StorageBackend<String, EventBus> busStore;
     private final StorageBackend<String, Rule> ruleStore;
     private final StorageBackend<String, List<Target>> targetStore;
     private final StorageBackend<String, Archive> archiveStore;
     private final StorageBackend<String, List<ArchivedEvent>> archivedEventStore;
+    private final StripedLocks archiveLocks = new StripedLocks(256);
     private final StorageBackend<String, Replay> replayStore;
     private final StorageBackend<String, Connection> connectionStore;
     private final StorageBackend<String, ApiDestination> apiDestinationStore;
@@ -200,15 +206,21 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
     // ──────────────────────────── Event Buses ────────────────────────────
 
     public EventBus getOrCreateDefaultBus(String region) {
+        return getOrCreateDefaultBus(region, null);
+    }
+
+    /** The default bus of {@code accountId}, created if missing, or of the caller's account when it is null. */
+    private EventBus getOrCreateDefaultBus(String region, String accountId) {
         String key = busKey(region, "default");
-        return busStore.get(key).orElseGet(() -> {
+        return getInAccount(busStore, accountId, key).orElseGet(() -> {
+            String owner = accountId != null ? accountId : regionResolver.getAccountId();
             EventBus bus = new EventBus(
                     "default",
-                    regionResolver.buildArn("events", region, "event-bus/default"),
+                    regionResolver.buildArn("events", region, owner, "event-bus/default"),
                     null,
                     Instant.now()
             );
-            busStore.put(key, bus);
+            putInAccount(busStore, accountId, key, bus);
             return bus;
         });
     }
@@ -1177,6 +1189,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         entry.put("DetailType", detailType);
         entry.put("Detail", detail);
         entry.put("Resources", resources);
+        entry.put(SERVICE_EVENT, Boolean.TRUE);
         return entry;
     }
 
@@ -1306,7 +1319,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             String busStoreKey = busKey(region, effectiveBus);
 
             if ("default".equals(effectiveBus)) {
-                getOrCreateDefaultBus(region);
+                getOrCreateDefaultBus(region, accountId);
             } else if (getInAccount(busStore, accountId, busStoreKey).isEmpty()) {
                 if (dropForMissingBus) {
                     LOG.infov("PutEvents dropped an event for event bus {0}, which does not exist in {1}",
@@ -1323,6 +1336,12 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             }
 
             String eventId = UUID.randomUUID().toString();
+            // A pattern's version, id and time fields match the values the delivered envelope carries.
+            entry.put("Version", "0");
+            entry.put("Id", eventId);
+            if (!(entry.get("Time") instanceof Instant)) {
+                entry.put("Time", Instant.now());
+            }
             String rulePrefix = ruleKeyPrefix(region, effectiveBus);
             List<Rule> candidateRules = scanInAccount(ruleStore, accountId, k -> isRuleKeyOfBus(k, rulePrefix));
 
@@ -1332,6 +1351,9 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 }
                 // A rule without an event pattern is a schedule rule: it never matches put events.
                 if (rule.getEventPattern() == null || rule.getEventPattern().isBlank()) {
+                    continue;
+                }
+                if (rule.getManagedBy() != null && !Boolean.TRUE.equals(entry.get(SERVICE_EVENT))) {
                     continue;
                 }
                 if (matchesPattern(entry, rule.getEventPattern())) {
@@ -1421,6 +1443,11 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         if (event.hasNonNull("region")) {
             entry.put("Region", JsonNodes.asText(event.get("region")));
         }
+        ENVELOPE_FIELDS.forEach((field, key) -> {
+            if (event.hasNonNull(field)) {
+                entry.put(key, JsonNodes.asText(event.get(field)));
+            }
+        });
         return matchesPattern(entry, eventPattern);
     }
 
@@ -1511,6 +1538,16 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                 String eventRegion = (String) event.getOrDefault(
                         "Region", regionResolver.getDefaultRegion());
                 if (!matchesArrayField(regionField, eventRegion)) {
+                    return false;
+                }
+            }
+            // Amazon EventBridge User Guide, Comparison operators for use in event patterns, Prefix
+            // matching: {"time": [{"prefix": "2017-10-02"}]} matches an event whose time starts with
+            // 2017-10-02. The envelope's version and id are matched the same way.
+            for (Map.Entry<String, String> envelopeField : ENVELOPE_FIELDS.entrySet()) {
+                JsonNode fieldPattern = pattern.get(envelopeField.getKey());
+                if (fieldPattern != null && fieldPattern.isArray()
+                        && !matchesArrayField(fieldPattern, envelopeText(event.get(envelopeField.getValue())))) {
                     return false;
                 }
             }
@@ -1650,10 +1687,10 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         if (element.isObject()) {
             String value = actual != null && actual.isString() ? JsonNodes.asText(actual) : null;
             if (element.has("prefix")) {
-                return value != null && value.startsWith(JsonNodes.asText(element.get("prefix")));
+                return actual != null && PipesFilterMatcher.matchesAffix(element.get("prefix"), actual, true);
             }
             if (element.has("suffix")) {
-                return value != null && value.endsWith(JsonNodes.asText(element.get("suffix")));
+                return actual != null && PipesFilterMatcher.matchesAffix(element.get("suffix"), actual, false);
             }
             // Amazon EventBridge User Guide, Comparison operators for use in event patterns,
             // Matching using wildcards: each * matches any run of characters in a string value,
@@ -1729,6 +1766,11 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             return false;
         }
         return matcher.test(JsonNodes.asText(operands), value);
+    }
+
+    /** An envelope field's value as the delivered event carries it: a PutEvents time is given to the second. */
+    private static String envelopeText(Object value) {
+        return value instanceof Instant time ? time.truncatedTo(ChronoUnit.SECONDS).toString() : (String) value;
     }
 
     private boolean containsLeafValue(JsonNode actual) {
@@ -1872,7 +1914,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
      */
     public Optional<String> findBusPolicy(String busArn) {
         AwsArnUtils.Arn arn = AwsArnUtils.parse(busArn);
-        String name = arn.resource().substring("event-bus/".length());
+        String name = arn.resourceAfterType();
         return getInAccount(busStore, arn.accountId(), busKey(arn.region(), name))
                 .map(EventBus::getPolicy)
                 .filter(policy -> !policy.isBlank());
@@ -2069,10 +2111,13 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
 
     public void deleteArchive(String archiveName, String region) {
         String key = archiveKey(region, archiveName);
-        Archive archive = archiveStore.get(key)
-                .orElseThrow(() -> EventBridgeErrors.archiveNotFound(archiveName));
-        archiveStore.delete(key);
-        archivedEventStore.delete(archivedEventKey(region, archiveName));
+        Archive archive;
+        synchronized (archiveLock(null, key)) {
+            archive = archiveStore.get(key)
+                    .orElseThrow(() -> EventBridgeErrors.archiveNotFound(archiveName));
+            archiveStore.delete(key);
+            archivedEventStore.delete(archivedEventKey(region, archiveName));
+        }
         resourceGroupsTaggingService.deleteResources(List.of(archive.getArchiveArn()), region);
         LOG.infov("Deleted archive: {0}", archiveName);
     }
@@ -2152,7 +2197,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             return Map.of();
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
-        if (!regionResolver.partitionForRegion(arn.region()).equals(arn.partition())) {
+        if (!regionResolver.inRegionPartition(arn)) {
             return Map.of();
         }
         if (arn.resource().startsWith("event-busv2/") || arn.resource().startsWith("subscriber/")
@@ -2668,14 +2713,18 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         }
         String busArn = bus.getArn();
         String archivePrefix = "archive:" + region + ":";
-        List<Archive> candidates = scanInAccount(archiveStore, accountId, k ->
-                k.startsWith(archivePrefix)
-                        && getInAccount(archiveStore, accountId, k).map(a ->
-                        a.getState() == ArchiveState.ENABLED
-                                && busArn.equals(a.getEventSourceArn())).orElse(false));
-
-        for (Archive archive : candidates) {
-            if (matchesPattern(entry, archive.getEventPattern())) {
+        List<Archive> candidates = scanInAccount(archiveStore, accountId, k -> k.startsWith(archivePrefix));
+        for (Archive candidate : candidates) {
+            if (!isEnabledForBus(candidate, busArn)) {
+                continue;
+            }
+            String key = archiveKey(region, candidate.getArchiveName());
+            synchronized (archiveLock(accountId, key)) {
+                Archive archive = getInAccount(archiveStore, accountId, key).orElse(null);
+                if (archive == null || !isEnabledForBus(archive, busArn)
+                        || !matchesPattern(entry, archive.getEventPattern())) {
+                    continue;
+                }
                 String evKey = archivedEventKey(region, archive.getArchiveName());
                 List<ArchivedEvent> stored = new ArrayList<>(
                         getInAccount(archivedEventStore, accountId, evKey).orElse(new ArrayList<>()));
@@ -2687,12 +2736,27 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
                         (String) entry.get("Detail"),
                         busArn
                 );
+                if (entry.get("Time") instanceof Instant time) {
+                    ae.setEnvelopeTime(time);
+                }
                 stored.add(ae);
                 putInAccount(archivedEventStore, accountId, evKey, stored);
                 archive.setEventCount(archive.getEventCount() + 1);
-                putInAccount(archiveStore, accountId, archiveKey(region, archive.getArchiveName()), archive);
+                putInAccount(archiveStore, accountId, key, archive);
             }
         }
+    }
+
+    private static boolean isEnabledForBus(Archive archive, String busArn) {
+        return archive.getState() == ArchiveState.ENABLED && busArn.equals(archive.getEventSourceArn());
+    }
+
+    private Object archiveLock(String accountId, String key) {
+        if (archiveStore instanceof AccountAwareStorageBackend<?> accounts) {
+            String owner = accountId != null ? accountId : accounts.accountId();
+            return archiveLocks.lockFor(AccountAwareStorageBackend.rawKey(owner, key));
+        }
+        return archiveLocks.lockFor(key);
     }
 
     // ──────────────────────────── Replays ────────────────────────────

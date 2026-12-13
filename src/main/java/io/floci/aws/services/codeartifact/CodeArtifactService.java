@@ -24,6 +24,7 @@ import io.floci.aws.services.codeartifact.model.PackageAsset;
 import io.floci.aws.services.codeartifact.model.PackageGroup;
 import io.floci.aws.services.codeartifact.model.PackageGroupRestriction;
 import io.floci.aws.services.codeartifact.model.PackageOriginConfig;
+import io.floci.aws.services.iam.TokenCreator;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -243,8 +244,17 @@ public class CodeArtifactService implements Resettable {
             Long publishedEpochSeconds, String originType, String externalConnectionName,
             String upstreamRepositoryName) {}
     public record AuthorizationToken(String token, long expirationEpochSeconds) {}
-    public record AuthorizationTokenScope(String owner, String region) {}
-    private record AuthorizationTokenRecord(String owner, String region, String domain, Instant expiration) {}
+    /**
+     * What a token stands for at its use: the account and Region it was issued under, and the caller it was issued to,
+     * whose policies its uses are checked against under IAM enforcement (null where none was recorded).
+     */
+    public record AuthorizationTokenScope(String owner, String region, TokenCreator creator) {
+        public AuthorizationTokenScope(String owner, String region) {
+            this(owner, region, null);
+        }
+    }
+    private record AuthorizationTokenRecord(String owner, String region, String domain, Instant expiration,
+                                            TokenCreator creator) {}
 
     // ------------------------------------------------------------- package groups (views)
 
@@ -710,7 +720,7 @@ public class CodeArtifactService implements Resettable {
         r.setDomainOwner(owner);
         r.setAdministratorAccount(regionResolver.getAccountId());
         r.setRegion(region);
-        r.setArn(regionResolver.buildArn("codeartifact", region, "repository/" + domain + "/" + repository));
+        r.setArn(regionResolver.buildArn("codeartifact", region, repositoryResource(domain, repository)));
         r.setDescription(description);
         r.setUpstreams(upstreams != null ? new ArrayList<>(upstreams) : new ArrayList<>());
         r.setCreatedTime(Instant.now().getEpochSecond());
@@ -5455,13 +5465,24 @@ public class CodeArtifactService implements Resettable {
 
     public AuthorizationToken getAuthorizationToken(String region, String domain, String domainOwner,
                                                       Long durationSeconds) {
+        return getAuthorizationToken(region, domain, domainOwner, durationSeconds, null);
+    }
+
+    /** A token for {@code domain} issued to {@code creator}, the caller whose policies its uses are checked against. */
+    public AuthorizationToken getAuthorizationToken(String region, String domain, String domainOwner,
+                                                      Long durationSeconds, TokenCreator creator) {
         String owner = effectiveOwner(domainOwner);
         requireDomain(owner, domainKey(region, domain), domain);
         long duration = validateTokenDuration(durationSeconds);
         Instant expiration = Instant.now().plusSeconds(duration);
         String token = generateAuthorizationToken();
-        authorizationTokens.put(token, new AuthorizationTokenRecord(owner, region, domain, expiration));
+        authorizationTokens.put(token, new AuthorizationTokenRecord(owner, region, domain, expiration, creator));
         return new AuthorizationToken(token, expiration.getEpochSecond());
+    }
+
+    /** A repository's ARN resource, as CodeArtifact names one: {@code repository/<domain>/<repository>}. */
+    private static String repositoryResource(String domain, String repository) {
+        return "repository/" + domain + "/" + repository;
     }
 
     /**
@@ -5486,7 +5507,7 @@ public class CodeArtifactService implements Resettable {
         if (!record.domain().equals(domain)) {
             return Optional.empty();
         }
-        return Optional.of(new AuthorizationTokenScope(record.owner(), record.region()));
+        return Optional.of(new AuthorizationTokenScope(record.owner(), record.region(), record.creator()));
     }
 
     private static long validateTokenDuration(Long durationSeconds) {
@@ -6409,6 +6430,14 @@ public class CodeArtifactService implements Resettable {
      */
     private static String ownerScopedKey(String owner, String packageKey) {
         return owner + "::" + packageKey;
+    }
+
+    /**
+     * A package's name as CodeArtifact stores it and AWS writes it in ARNs ("the normalized name must be used in
+     * CodeArtifact CLI or API requests ... and in ARNs"), the name a package manager's publish of it is checked on.
+     */
+    static String normalizedPackageName(String format, String packageName) {
+        return accountingPackageName(format, packageName);
     }
 
     /**

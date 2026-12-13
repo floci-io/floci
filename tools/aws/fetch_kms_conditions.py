@@ -1,0 +1,415 @@
+#!/usr/bin/env python3
+"""Vendor what the Service Authorization Reference and the KMS developer guide say each KMS condition key holds into
+tools/aws/sources/kms-condition-keys.json, a source of the request condition key table.
+
+AWS's Service Reference lists the keys each KMS action takes, and botocore models each request, but neither says what
+a key holds when no request member is named as it is. The Service Authorization Reference's table of the keys KMS
+defines says it in words:
+
+    kms:CallerAccount  Filters access to specified AWS KMS operations based on the AWS account ID of the caller. You
+    can use this condition key to allow or deny access to all IAM users and roles in an AWS account in a single policy
+    statement
+
+    kms:EncryptionContext:${EncryptionContextKey}  Filters access to a symmetric AWS KMS key based on the encryption
+    context in a cryptographic operation. This condition evaluates the key and value in each key-value encryption
+    context pair
+
+    kms:EncryptionContextKeys  Filters access to a symmetric AWS KMS key based on the encryption context in a
+    cryptographic operation. This condition key evaluates only the key in each key-value encryption context pair
+
+    kms:KeySpec  Filters access to an API operation based on the KeySpec property of the AWS KMS key that is created
+    by or used in the operation. Use it to qualify authorization of the CreateKey operation or any operation that is
+    authorized for a KMS key resource
+
+    https://docs.aws.amazon.com/service-authorization/latest/reference/list_kms.html
+
+The developer guide's page of KMS condition keys gives each key a section, with a table of the operations it applies to,
+and says in words which parameter of the request it reads, where it is not named as the key:
+
+    You can use this condition key to control access to the GenerateDataKeyPair and GenerateDataKeyPairWithoutPlaintext
+    operations based on the value of the KeyPairSpec parameter in the request.
+
+    You can use this condition key to limit the values that principals can specify in the PendingWindowInDays parameter
+    of a ScheduleKeyDeletion request.
+
+    You can use this condition key to control access to the CreateGrant operation based on the SourceArn value in the
+    Constraints parameter of the request.
+
+    To satisfy this condition, the value of the KeyId parameter in the request must be a matching alias name or alias
+    ARN. [...] the value of the KeyId parameter in the request is alias/finance-key or an alias ARN with that alias
+    name, such as arn:aws:kms:us-west-2:111122223333:alias/finance-key.
+
+    The grant constraint can be one of two types: EncryptionContextEquals or EncryptionContextSubset. You can use this
+    condition key to check that the request contains one type or the other.
+
+    If the request doesn't include the PolicyName parameter, the value of the condition key is default.
+
+    You can use this condition key to control access to the ReEncrypt operation based on whether the request specifies
+    a destination KMS key that is the same one used for the original encryption.
+
+    The kms:TrailingDaysWithoutKeyUsage condition key represents the number of trailing days without cryptographic
+    operations on a KMS key, [...] The trailing days value is always rounded down. [...] For keys created on or after
+    the TrackingStartDate that have not been used since tracking started: Formula: Present Date - KeyCreationDate [...]
+    For keys that have been used since tracking started, irrespective of when the key was created: Formula: Present
+    Date - Timestamp of KeyLastUsage
+
+    https://docs.aws.amazon.com/kms/latest/developerguide/conditions-kms.html
+
+The guide's page on a key's last usage lists the operations whose use the record those formulas read holds, and says
+which of them records its use for two keys:
+
+    Only the following successful cryptographic operations are tracked and recorded for reporting the last usage
+    information. [...] The ReEncrypt operation uses two keys: a source key for decryption and a destination key for
+    encryption. Last usage information is recorded for both keys independently [...]
+
+    https://docs.aws.amazon.com/kms/latest/developerguide/monitoring-keys-determining-usage.html
+
+This script copies every row of the reference's table of condition keys as it stands (`rows`), and what a row says its
+key holds where no request member is named as the key (`keys`): a key "based on the AWS account ID of the caller" holds
+the caller's account (`callerAccount`), and a key that "evaluates only the key in each key-value <pair> pair" holds the
+key of each pair the key whose row says it "evaluates the key and value in each key-value <pair> pair" is read from
+(`keysOf`). From the guide it reads, for each key whose section names the parameter it reads (`member`), with the
+operations its sentence names, or else every operation its table gives (`operations`):
+
+  - a parameter whose value has to be "a matching <kind> name or <kind> ARN", where the key holds the name: the start
+    of the name its example gives, up to its first slash (`prefix`, `alias/`);
+  - the types a request "contains one type or the other" of, where the key holds the name of each type the request
+    has (`names`), the member holding them left to the request's model;
+  - the value of the key when the request does not include the parameter (`default`), and, where the section says
+    "These operations use only [...] the <value> algorithm" of the operations its table gives beyond the ones its
+    sentence names, those operations, which always give the key that value (`always`).
+
+And for a key whose section reads no parameter but whether the request specifies a resource "that is the same one
+used for" another, with the operations its sentence names, that the key holds whether the resources the operation is
+checked on are the same one (`same`), which ones being left to the request resource table. For a key whose section
+says it "represents the number of trailing <unit>s" since a date, with the operations its sentence names, the unit, the
+way the value is rounded, and each formula giving the date: the member of a record it takes the date from, whether it
+is for a key that "have been used since tracking started" or for one that has not, and, for the latter, whether the key
+was created on or after, or before, the date it compares the creation with (`since`), which record being left to the
+request condition key table; with the operations the page on a key's last usage lists as those whose use is tracked,
+and each it says uses two keys, recording its use for both (`tracked`).
+
+Each entry keeps the sentences it is read from. Nothing in the output is written by hand;
+regen_request_condition_keys.py reads it.
+
+Run from anywhere in the repo:
+    python3 tools/aws/fetch_kms_conditions.py           # rewrite the vendored file from the page
+    python3 tools/aws/fetch_kms_conditions.py --verify  # online: the file still says what the page does
+"""
+from __future__ import annotations
+
+import re
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+import vendored_sources
+from fetch_eks_conditions import fetch_url, key_rows, text
+
+PAGE = "https://docs.aws.amazon.com/service-authorization/latest/reference/list_kms.html"
+GUIDE = "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-kms.html"
+USAGE = "https://docs.aws.amazon.com/kms/latest/developerguide/monitoring-keys-determining-usage.html"
+# The pages, in the order `stale` takes them.
+PAGES = (PAGE, GUIDE, USAGE)
+REPO_ROOT = Path(__file__).resolve().parents[2]
+OUTPUT = REPO_ROOT / "tools/aws/sources/kms-condition-keys.json"
+# What --verify compares, the file's date aside.
+FIELDS = ("keys", "rows", "properties")
+
+KEY_RE = re.compile(r"^kms:\S+$")
+# The section of the page holding its table of condition keys, after the tables of its actions and resource types.
+KEYS_SECTION_RE = re.compile(r'<h2 id="[^"]*-policy-keys">')
+CALLER_RE = re.compile(r"\bbased on the AWS account ID of the caller\b")
+# A row giving its key a property of the key an operation creates or uses, on any operation authorized for a key.
+PROPERTY_RE = re.compile(r"\bbased on the (?P<property>[A-Z]\w+) property of the AWS KMS key (?:that is )?"
+                         r"created by or used in the operation\b")
+ANY_KEY_RE = re.compile(r"\bany operation that is authorized for a KMS key\b")
+# A row naming a property of the key at all, which PROPERTY_RE must then read whole.
+PROPERTY_MENTION_RE = re.compile(r"\bproperty of the AWS KMS key\b")
+KEYS_ONLY_RE = re.compile(r"\bevaluates only the key in each key-value (?P<pair>[a-z]+(?: [a-z]+)*) pair\b")
+KEY_AND_VALUE = r"\bevaluates the key and value in each key-value {pair} pair\b"
+
+# The guide's section of a key: its heading names the key, and its table's fourth column the operations it applies to.
+GUIDE_SECTION_RE = re.compile(r'<h2 id="conditions-kms-[^"]*">(?P<key>[^<]*)</h2>(?P<body>.*?)(?=<h2 |\Z)', re.S)
+TABLE_RE = re.compile(r"<table.*?</table>", re.S)
+OPERATION_RE = re.compile(r"^[A-Z][A-Za-z]+$")
+# Where a section names the parameter its key reads.
+VALUE_OF_RE = re.compile(r"\bbased on the value of the (?P<member>[A-Z]\w+) parameter\b")
+SPECIFY_IN_RE = re.compile(r"\blimit the values that principals can specify in the (?P<member>[A-Z]\w+) parameter of "
+                           r"an? (?P<operation>[A-Z]\w+) request\b")
+VALUE_IN_RE = re.compile(r"\bbased on the (?P<field>[A-Z]\w+) value in the (?P<member>[A-Z]\w+) parameter of the "
+                         r"request\b")
+PARAMETER_RE = re.compile(r"\bthe (?P<member>[A-Z]\w+) parameter\b")
+MATCHING_RE = re.compile(r"\bthe value of the (?P<member>[A-Z]\w+) parameter in the request must be a matching "
+                         r"(?P<kind>[a-z]+) name or (?P=kind) ARN\b")
+EXAMPLE_NAME_RE = r"\bis (?P<name>[a-z]+/\S+) or an? {kind} ARN with that {kind} name, such as (?P<arn>arn:\S+?)\.?$"
+TYPES_RE = re.compile(r"\bcan be one of \w+ types: (?P<names>[A-Z]\w+(?:, [A-Z]\w+)*,? or [A-Z]\w+)\. You can use this "
+                      r"condition key to check that the request contains one type or the other\b")
+DEFAULT_RE = re.compile(r"\bIf the request doesn't include the (?P<member>[A-Z]\w+) parameter, the value of the "
+                        r"condition key is (?P<value>[\w-]+)\b")
+DEFAULT_VALUE_RE = re.compile(r"\bthe (?P<value>[A-Z][A-Z0-9_]+) \w+, which might not be specified in a request "
+                              r"because it's the default value\b")
+ALWAYS_RE = re.compile(r"\bThese operations use only [^.]* the (?P<value>[A-Z][A-Z0-9_]+) \w+\.")
+# Where a section's key holds whether two resources a request names are the same one.
+SAME_RE = re.compile(r"\bbased on whether the request specifies an? [a-z]+ [\w ]+? that is the same one used for the "
+                     r"[a-z]+ [a-z]+\.")
+# Where a section's key holds the number of whole units of time since a date a record of the resource holds.
+TRAILING_RE = re.compile(r"\brepresents the number of trailing (?P<unit>[a-z]+)s without\b")
+ROUNDED_RE = re.compile(r"\bThe trailing [a-z]+ value is always rounded (?P<rounding>down|up)\.")
+CONTROL_RE = re.compile(r"\bto control access to the [A-Z]\w+(?: and [A-Z]\w+)* operations\b")
+# The usage page's list of the operations whose use is tracked, and its words of one recording it for two keys.
+TRACKED_SECTION_RE = re.compile(r'<h3 id="tracked-crypto-operations">[^<]*</h3>(?P<body>.*?)(?=<h3 |\Z)', re.S)
+TRACKED_RE = re.compile(r"\bOnly the following successful cryptographic operations are tracked\b")
+LISTED_RE = re.compile(r'<li class="listitem">\s*<p><code class="code">(?P<operation>[^<]*)</code></p>\s*</li>')
+TWO_KEYS_RE = re.compile(r"\bThe (?P<operation>[A-Z]\w+) operation uses two keys\b")
+BOTH_KEYS_RE = re.compile(r"^Last usage information is recorded for both keys\b")
+# A formula ends at its member: what follows is the end of the text or the next sentence, so a formula given a term
+# after its member (a "+ 1", an "of" another record) is not read as the one it was.
+FORMULA_RE = re.compile(r"\bFor keys (?:(?P<used>that have been used)|created (?P<order>on or after|before) the "
+                        r"(?P<than>[A-Z]\w+) that have not been used) since tracking started\b[^:]*: Formula: Present "
+                        r"Date - (?P<field>[A-Z]\w+)(?: of (?P<record>[A-Z]\w+))?(?=\s*$|\s+[A-Z][a-z]+\s)")
+
+
+def keys_section(page: str) -> str:
+    """The page from the heading of its table of condition keys on."""
+    found = KEYS_SECTION_RE.search(page)
+    if found is None:
+        raise ValueError(f"{PAGE} has no section of condition keys: its layout changed")
+    return page[found.start():]
+
+
+def prose(fragment: str) -> str:
+    """A fragment of the guide as text without its examples, no space before a mark of punctuation."""
+    found = text(re.sub(r"<pre.*?</pre>", " ", fragment, flags=re.S))
+    return re.sub(r"\( ", "(", re.sub(r" (?=[,.;:)])", "", found))
+
+
+def sentences(fragment: str) -> list[str]:
+    return re.split(r"(?<=\.)\s+(?=[A-Z])", prose(fragment))
+
+
+def guide_sections(page: str) -> list[tuple[str, list[str], list[str]]]:
+    """Each key's section of the guide: the key, the operations its table names, each in its own cell, and the
+    sentences after the table."""
+    found = []
+    for section in GUIDE_SECTION_RE.finditer(page):
+        key = text(section.group("key"))
+        table = TABLE_RE.search(section.group("body"))
+        if not KEY_RE.match(key) or table is None:
+            continue
+        rows = re.findall(r"<tr>(.*?)</tr>", table.group(0), re.S)
+        cells = re.findall(r"<td[^>]*>(.*?)</td>", rows[-1], re.S) if rows else []
+        if len(cells) != 5 or text(cells[0]) != key:
+            raise ValueError(f"{GUIDE} gives {key} a table of {len(cells)} columns, not the key, its condition and "
+                             f"value types, its operations and its policy types: its layout changed")
+        operations = [text(cell) for cell in re.findall(r"<p>(.*?)</p>", cells[3], re.S)]
+        found.append((key, [name for name in operations if OPERATION_RE.match(name)],
+                      sentences(section.group("body")[table.end():])))
+    if not found:
+        raise ValueError(f"{GUIDE} has no section of a condition key: its layout changed")
+    return found
+
+
+def named_operations(sentence: str, operations: list[str]) -> list[str]:
+    """The operations of a key's table `sentence` names, or every one when it names none."""
+    named = [name for name in operations if re.search(rf"\b{name}\b", sentence)]
+    return sorted(named or operations)
+
+
+def since_entry(key: str, operations: list[str], said: list[str], sentence: str, unit: str) -> dict:
+    """What a section saying its key "represents the number of trailing <unit>s" since a date gives (`since`): the
+    operations its sentence of access names, the rounding, and each formula's member and case."""
+    rounded = [(other, match) for other in said for match in [ROUNDED_RE.search(other)] if match is not None]
+    control = [other for other in said if CONTROL_RE.search(other)]
+    formulas = [match for other in said for match in FORMULA_RE.finditer(other)]
+    since = []
+    for formula in formulas:
+        member = (f"{formula.group('record')}.{formula.group('field')}" if formula.group("record")
+                  else formula.group("field"))
+        case = {"member": member, "used": formula.group("used") is not None}
+        if formula.group("order"):
+            case["created"], case["than"] = formula.group("order"), formula.group("than")
+        since.append({**case, "sentence": formula.string})
+    cases = sorted((case["used"], case.get("created")) for case in since)
+    if len(rounded) != 1 or len(control) != 1 or cases != [(False, "before"), (False, "on or after"), (True, None)] \
+            or len({case["than"] for case in since if not case["used"]}) != 1:
+        raise ValueError(f"{GUIDE} gives {key} no one rounding, sentence of the operations it controls, and formula "
+                         f"for a key used, created before and created on or after the date it compares: its wording "
+                         f"changed")
+    return {"key": key, "since": since, "unit": unit, "rounding": rounded[0][1].group("rounding"),
+            "operations": named_operations(control[0], operations), "sentence": sentence,
+            "roundingSentence": rounded[0][0], "operationsSentence": control[0]}
+
+
+def tracked(page: str) -> dict:
+    """What the page on a key's last usage says its record holds the use of: the operations its section of them
+    lists, and each operation it says uses two keys whose use is recorded for both, with those sentences."""
+    section = TRACKED_SECTION_RE.search(page)
+    body = section.group("body") if section is not None else ""
+    lead = [sentence for sentence in sentences(body) if TRACKED_RE.search(sentence)]
+    # Every item of the list is an operation's name alone: one marked up otherwise is refused, not left out.
+    items = re.findall(r"<li\b.*?</li>", body, re.S)
+    listed = [text(found.group("operation")) for item in items for found in [LISTED_RE.fullmatch(item)]
+              if found is not None]
+    if len(lead) != 1 or not listed or len(listed) != len(items) \
+            or not all(OPERATION_RE.match(name) for name in listed):
+        raise ValueError(f"{USAGE} lists no operations whose use it tracks: its layout or wording changed")
+    said = sentences(page[section.start():])
+    two = {found.group("operation"): f"{first} {second}" for first, second in zip(said, said[1:])
+           for found in [TWO_KEYS_RE.search(first)] if found is not None and BOTH_KEYS_RE.search(second)}
+    if not two or not set(two) <= set(listed):
+        raise ValueError(f"{USAGE} says no operation it tracks records its use for both of the two keys it uses: its "
+                         f"wording changed")
+    return {"operations": sorted(listed), "sentence": lead[0], "twoKeys": dict(sorted(two.items()))}
+
+
+def guide_entry(key: str, operations: list[str], said: list[str]) -> dict | None:
+    """What a key's section of the guide says its key reads, or None where it names no parameter and no resources."""
+    for sentence in said:
+        trailing = TRAILING_RE.search(sentence)
+        if trailing is not None:
+            return since_entry(key, operations, said, sentence, trailing.group("unit"))
+    for sentence in said:
+        if SAME_RE.search(sentence):
+            return {"key": key, "same": True, "operations": named_operations(sentence, operations),
+                    "sentence": sentence}
+    for sentence in said:
+        matching = MATCHING_RE.search(sentence)
+        if matching is None:
+            continue
+        example_re = EXAMPLE_NAME_RE.format(kind=re.escape(matching.group("kind")))
+        examples = [found for found in (re.search(example_re, other) for other in said) if found is not None]
+        if len(examples) != 1 or not examples[0].group("arn").endswith(":" + examples[0].group("name")):
+            raise ValueError(f"{GUIDE} gives {key} a {matching.group('kind')} name or ARN without one example of "
+                             f"both: its wording changed")
+        name = examples[0].group("name")
+        return {"key": key, "member": matching.group("member"), "prefix": name[:name.index("/") + 1],
+                "sentence": sentence, "example": examples[0].string}
+    # The types and what the key checks of them are two sentences.
+    types = TYPES_RE.search(" ".join(said))
+    if types is not None:
+        return {"key": key, "names": re.split(r",? or |, ", types.group("names")),
+                "operations": named_operations(said[0], operations), "sentence": types.group(0) + ".",
+                "operationsSentence": said[0]}
+    found = [(sentence, match) for sentence in said
+             for match in (VALUE_IN_RE.search(sentence), SPECIFY_IN_RE.search(sentence), VALUE_OF_RE.search(sentence))
+             if match is not None]
+    if not found:
+        named = {match.group("member") for sentence in said for match in PARAMETER_RE.finditer(sentence)}
+        if len(named) != 1:
+            return None
+        found = [(sentence, match) for sentence in said for match in [PARAMETER_RE.search(sentence)]
+                 if match is not None][:1]
+    members = {match.group("field") and f"{match.group('member')}.{match.group('field')}"
+               if "field" in match.re.groupindex else match.group("member") for _, match in found}
+    if len(members) != 1:
+        raise ValueError(f"{GUIDE} gives {key} the parameters {sorted(members)}, not one: its wording changed")
+    sentence = found[0][0]
+    entry = {"key": key, "member": members.pop(), "operations": named_operations(sentence, operations),
+             "sentence": sentence}
+    defaults = [(other, match) for other in said
+                for match in [DEFAULT_RE.search(other) or DEFAULT_VALUE_RE.search(other)] if match is not None]
+    if defaults:
+        other, match = defaults[0]
+        if "member" in match.re.groupindex and match.group("member") != entry["member"]:
+            raise ValueError(f"{GUIDE} gives {key} a default for {match.group('member')}, not "
+                             f"{entry['member']}: its wording changed")
+        entry["default"], entry["defaultSentence"] = match.group("value"), other
+    always = [(other, match) for other in said for match in [ALWAYS_RE.search(other)] if match is not None]
+    others = sorted(set(operations) - set(entry["operations"]))
+    if always and others:
+        other, match = always[0]
+        if entry.get("default", match.group("value")) != match.group("value"):
+            raise ValueError(f"{GUIDE} gives {key} the default {entry['default']} and {match.group('value')} on "
+                             f"{', '.join(others)}: its wording changed")
+        entry["always"], entry["alwaysValue"], entry["alwaysSentence"] = others, match.group("value"), other
+    return entry
+
+
+def build(fetch) -> dict:
+    rows = key_rows(keys_section(fetch(PAGE)), KEY_RE, PAGE)
+    keys = []
+    for key, row in rows:
+        caller = CALLER_RE.search(row)
+        if caller is not None:
+            keys.append({"key": key, "callerAccount": True, "row": row})
+        keys_only = KEYS_ONLY_RE.search(row)
+        if keys_only is None:
+            continue
+        paired = [other for other, other_row in rows
+                  if re.search(KEY_AND_VALUE.format(pair=re.escape(keys_only.group("pair"))), other_row)]
+        if len(paired) != 1:
+            raise ValueError(f"{PAGE} gives {key} the key of each {keys_only.group('pair')} pair, and {len(paired)} "
+                             f"keys the key and value of each such pair: its wording changed")
+        keys.append({"key": key, "keysOf": paired[0], "row": row,
+                     "pairedRow": next(other_row for other, other_row in rows if other == paired[0])})
+    if not any(entry.get("callerAccount") for entry in keys):
+        raise ValueError(f"{PAGE} gives no key the caller's account: its wording changed")
+    if not any("keysOf" in entry for entry in keys):
+        raise ValueError(f"{PAGE} gives no key the key of each pair another key holds: its wording changed")
+    properties = key_properties(rows)
+    given = {entry["key"] for entry in keys}
+    for key, operations, said in guide_sections(fetch(GUIDE)):
+        entry = guide_entry(key, operations, said)
+        if entry is not None and key not in given:
+            keys.append(entry)
+    for entry in keys:
+        if "since" in entry:
+            entry["tracked"] = tracked(fetch(USAGE))
+    for kind in ("prefix", "names", "default", "always", "same", "since"):
+        if not any(kind in entry for entry in keys):
+            raise ValueError(f"{GUIDE} gives no key a {kind}: its wording changed")
+    return {
+        "_source": {
+            "pages": list(PAGES),
+            "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
+            "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
+            "note": "Every row of the reference's table of KMS condition keys, copied as it stands, each key whose row "
+                    "says it holds the caller's account, or the key of each pair another key's row says it holds "
+                    "the key and value of, with that key, and each key whose section of the guide names the "
+                    "parameter it reads, the resources it compares, or the dates it counts the time since, with "
+                    "the operations the page on a key's last usage tracks, and the sentences it is read from; and "
+                    "each key whose row says it holds a property of the KMS key an operation uses, with the "
+                    "property.",
+        },
+        "keys": sorted(keys, key=lambda entry: entry["key"]),
+        "rows": [{"key": key, "row": row} for key, row in sorted(rows)],
+        "properties": properties,
+    }
+
+
+def key_properties(rows: list[tuple[str, str]]) -> list[dict]:
+    """Each key whose row says it holds a property of the KMS key an operation creates or uses, on any operation
+    authorized for a key, with the property its row names and the row. A row naming a property of the key in other
+    words is refused, so a page reworded in one row loses no key unseen."""
+    properties = []
+    for key, row in rows:
+        found = PROPERTY_RE.search(row)
+        if found is None:
+            if PROPERTY_MENTION_RE.search(row):
+                raise ValueError(f"{PAGE} gives {key} a property of the AWS KMS key in words it does not read: its "
+                                 f"wording changed")
+            continue
+        if ANY_KEY_RE.search(row) is None:
+            raise ValueError(f"{PAGE} gives {key} a property of the KMS key without the operations it holds it on: its "
+                             f"wording changed")
+        properties.append({"key": key, "property": found.group("property"), "row": row})
+    if not properties:
+        raise ValueError(f"{PAGE} gives no key a property of the KMS key an operation uses: its wording changed")
+    return sorted(properties, key=lambda entry: entry["key"])
+
+
+def stale(vendored: dict, page: str, guide: str, usage: str) -> bool:
+    """Whether the pages now give something other than the vendored file, its date aside."""
+    return vendored_sources.stale(vendored, build({PAGE: page, GUIDE: guide, USAGE: usage}.__getitem__), FIELDS)
+
+
+def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
+    return vendored_sources.run(argv, __doc__, __file__, OUTPUT, PAGES, FIELDS, fetch, build,
+                                "the Service Authorization Reference and two pages of the KMS developer guide",
+                                "request-condition-keys-sync",
+                                lambda built: f"{len(built['keys'])} keys, {len(built['rows'])} rows")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

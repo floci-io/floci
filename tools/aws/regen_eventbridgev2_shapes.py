@@ -14,9 +14,10 @@ import request_shapes
 MODEL = Path("eventbridgev2/2025-05-15")
 OUTPUT = request_shapes.REPO_ROOT / "src/main/resources/aws/eventbridgev2-request-shapes.json"
 
-OPERATIONS = ("CreateEventSource", "DeleteEventSource", "DescribeEventSource", "ListEventSources",
-              "ListTagsForResource", "PutEvents", "PutRawEvents", "RevokeResource", "RotateWebhookCredentials",
-              "TagResource", "UntagResource", "UpdateEventSource")
+OPERATIONS = ("CreateEventSource", "DeleteEventSource", "DeleteResourcePolicy", "DescribeEventSource",
+              "GetResourcePolicy", "ListEventSources", "ListResourcePolicies", "ListTagsForResource", "PutEvents",
+              "PutRawEvents", "PutResourcePolicy", "RevokeResource", "RotateWebhookCredentials",
+              "TagResource", "UntagResource", "UpdateEventBus", "UpdateEventSource")
 
 # The order AWS lists the values of a violated enum in. It follows no rule, so each is measured.
 ENUM_ORDER = {

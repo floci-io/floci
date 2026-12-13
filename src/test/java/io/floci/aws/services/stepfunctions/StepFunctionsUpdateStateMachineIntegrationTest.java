@@ -1,10 +1,15 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.testing.KmsTestKeys;
+import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -26,6 +31,12 @@ class StepFunctionsUpdateStateMachineIntegrationTest {
     private static final String CT = "application/x-amz-json-1.0";
     private static final String DEF = "{\\\"StartAt\\\":\\\"D\\\",\\\"States\\\":{\\\"D\\\":{\\\"Type\\\":\\\"Pass\\\",\\\"End\\\":true}}}";
     private static final String DEF2 = "{\\\"StartAt\\\":\\\"W\\\",\\\"States\\\":{\\\"W\\\":{\\\"Type\\\":\\\"Wait\\\",\\\"Seconds\\\":1,\\\"End\\\":true}}}";
+
+    @Inject
+    KmsService kmsService;
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
 
     @BeforeAll
     static void setup() {
@@ -100,6 +111,8 @@ class StepFunctionsUpdateStateMachineIntegrationTest {
 
     @Test
     void updateWithPublishReturnsVersionArn() {
+        String versionKeyAlias = "alias/version-key-" + System.nanoTime();
+        String versionKey = KmsTestKeys.aliasedKey(kmsService, cleanup, versionKeyAlias);
         String arn = createStateMachine("upd-pub-" + System.currentTimeMillis());
         Response published = call("UpdateStateMachine", """
                 {
@@ -118,13 +131,13 @@ class StepFunctionsUpdateStateMachineIntegrationTest {
                   "tracingConfiguration":{"enabled":true},
                   "encryptionConfiguration":{
                     "type":"CUSTOMER_MANAGED_KMS_KEY",
-                    "kmsKeyId":"alias/version-key",
+                    "kmsKeyId":"%s",
                     "kmsDataKeyReusePeriodSeconds":120
                   },
                   "publish":true,
                   "versionDescription":"first update"
                 }
-                """.formatted(arn, DEF2));
+                """.formatted(arn, DEF2, versionKeyAlias));
         published.then().statusCode(200)
                 .body("updateDate", notNullValue())
                 .body("revisionId", notNullValue())
@@ -160,7 +173,7 @@ class StepFunctionsUpdateStateMachineIntegrationTest {
                 .body("loggingConfiguration.includeExecutionData", is(true))
                 .body("tracingConfiguration.enabled", is(true))
                 .body("encryptionConfiguration.type", is("CUSTOMER_MANAGED_KMS_KEY"))
-                .body("encryptionConfiguration.kmsKeyId", is("alias/version-key"))
+                .body("encryptionConfiguration.kmsKeyId", is(versionKey))
                 .body("encryptionConfiguration.kmsDataKeyReusePeriodSeconds", is(120));
 
         call("DescribeStateMachine", "{\"stateMachineArn\":\"" + arn + "\"}")
@@ -250,6 +263,8 @@ class StepFunctionsUpdateStateMachineIntegrationTest {
 
     @Test
     void updateRotatesRevisionAndRoundTripsConfigurations() {
+        String sfnKeyAlias = "alias/sfn-key-" + System.nanoTime();
+        String sfnKey = KmsTestKeys.aliasedKey(kmsService, cleanup, sfnKeyAlias);
         String arn = createStateMachine("upd-config-" + System.currentTimeMillis());
         Response initial = call(
                 "DescribeStateMachine", "{\"stateMachineArn\":\"" + arn + "\"}");
@@ -277,11 +292,11 @@ class StepFunctionsUpdateStateMachineIntegrationTest {
                   "tracingConfiguration":{"enabled":true},
                   "encryptionConfiguration":{
                     "type":"CUSTOMER_MANAGED_KMS_KEY",
-                    "kmsKeyId":"alias/sfn-key",
+                    "kmsKeyId":"%s",
                     "kmsDataKeyReusePeriodSeconds":120
                   }
                 }
-                """.formatted(arn, DEF2));
+                """.formatted(arn, DEF2, sfnKeyAlias));
         update.then().statusCode(200).body("revisionId", notNullValue());
         String updatedRevision = update.jsonPath().getString("revisionId");
         assertNotEquals(initialRevision, updatedRevision);
@@ -293,7 +308,7 @@ class StepFunctionsUpdateStateMachineIntegrationTest {
                 .body("loggingConfiguration.includeExecutionData", is(true))
                 .body("tracingConfiguration.enabled", is(true))
                 .body("encryptionConfiguration.type", is("CUSTOMER_MANAGED_KMS_KEY"))
-                .body("encryptionConfiguration.kmsKeyId", is("alias/sfn-key"))
+                .body("encryptionConfiguration.kmsKeyId", is(sfnKey))
                 .body("encryptionConfiguration.kmsDataKeyReusePeriodSeconds", is(120));
 
         call("DescribeStateMachine",

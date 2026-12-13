@@ -85,6 +85,24 @@ class IamRestRoutesTest {
         assertEquals(Optional.empty(), own.operation("svc", "POST", "/tagging", null));
     }
 
+    /**
+     * A literal of a route matches a character outside RFC 3986's unreserved set percent-encoded too, as the Jobs data
+     * plane's {@code /jobs/$next} may be sent {@code /jobs/%24next}, which the router decodes to it.
+     */
+    @Test
+    void aLiteralMatchesItsReservedCharactersPercentEncoded() {
+        IamRestRoutes next = routes(ROUTES.replace("\"GetRoot\":",
+                "\"StartNext\": {\"method\": \"PUT\", \"requestUri\": \"/things/{ThingName}/jobs/$next\"}, "
+                        + "\"GetRoot\":"));
+        for (String path : List.of("/things/web/jobs/$next", "/things/web/jobs/%24next")) {
+            IamRestRoutes.Match match = next.match("svc", "PUT", path, null).orElseThrow();
+            assertEquals("StartNext", match.operation());
+            assertEquals(Map.of("ThingName", "web"), match.labels());
+        }
+        assertEquals(Optional.empty(), next.match("svc", "PUT", "/things/web/jobs/%2524next", null));
+        assertEquals(Optional.empty(), next.match("svc", "PUT", "/things/web/jobs/next", null));
+    }
+
     @Test
     void anAlternativeOfNoKnownMethodIsRejected() {
         String alternative = ROUTES.replace("\"requestUri\": \"/things/\"",
@@ -99,6 +117,54 @@ class IamRestRoutesTest {
                 "\"requestUri\": \"/things/\", \"alternatives\": [{\"requestUri\": \"/other\", "
                         + "\"located\": {\"member\": \"header\"}}]");
         assertThrows(IllegalStateException.class, () -> routes(alternative));
+    }
+
+    /**
+     * A route may say where it locates members, as S3 Tables' Iceberg REST endpoint names its table bucket as its
+     * {@code {prefix}}: in a label of its own path, in its query, or at a position of its JSON body, as a rename names
+     * its table's ({@code body.source.name}). A label its path does not hold, or a body position with no key, is
+     * refused.
+     */
+    @Test
+    void aRouteLocatesMembersInALabelOfItsOwnPathOrInItsQuery() {
+        String getThing = "\"GetThing\": {\"method\": \"GET\", \"requestUri\": \"/things/{ThingName}\"";
+        IamRestRoutes located = routes(ROUTES.replace(getThing,
+                getThing + ", \"located\": {\"name\": \"{ThingName}\", \"owner\": \"?owner\", "
+                        + "\"group\": \"body.thing.group\"}"));
+        assertEquals(Map.of("name", "{ThingName}", "owner", "?owner", "group", "body.thing.group"),
+                located.match("svc", "GET", "/things/web", null).orElseThrow().located());
+        assertEquals(Map.of(), routes.match("svc", "GET", "/things/web", null).orElseThrow().located());
+
+        assertThrows(IllegalStateException.class, () -> routes(ROUTES.replace(getThing,
+                getThing + ", \"located\": {\"name\": \"{Other}\"}")));
+        for (String position : List.of("body.", "body..group", "bodything")) {
+            assertThrows(IllegalStateException.class, () -> routes(ROUTES.replace(getThing,
+                    getThing + ", \"located\": {\"group\": \"" + position + "\"}")), position);
+        }
+        assertThrows(IllegalStateException.class, () -> routes(ROUTES.replace(getThing,
+                getThing + ", \"located\": \"{ThingName}\"")));
+    }
+
+    /**
+     * A route may list the actions every request of it needs besides its operation's, each with the resource types it
+     * acts on, as S3 Tables' Iceberg loadTable needs {@code s3tables:GetTableData} on a table; a route listing none
+     * needs none. A list that is not one of actions with their types is refused.
+     */
+    @Test
+    void aRouteListsTheActionsEveryRequestOfItNeedsBesidesItsOperations() {
+        String getThing = "\"GetThing\": {\"method\": \"GET\", \"requestUri\": \"/things/{ThingName}\"";
+        IamRestRoutes listed = routes(ROUTES.replace(getThing,
+                getThing + ", \"companions\": [{\"action\": \"svc:GetPart\", \"types\": [\"part\"]}]"));
+        assertEquals(List.of(IamAuthorizedActions.Companion.onEveryRequest("svc:GetPart", List.of("part"))),
+                listed.match("svc", "GET", "/things/web", null).orElseThrow().companions());
+        assertEquals(List.of(), routes.match("svc", "GET", "/things/web", null).orElseThrow().companions());
+
+        for (String companions : List.of("[]", "\"svc:GetPart\"", "[\"svc:GetPart\"]", "[{}]",
+                "[{\"action\": \"GetPart\", \"types\": [\"part\"]}]", "[{\"action\": \"svc:GetPart\"}]",
+                "[{\"action\": \"svc:GetPart\", \"types\": []}]")) {
+            assertThrows(IllegalStateException.class, () -> routes(ROUTES.replace(getThing,
+                    getThing + ", \"companions\": " + companions)), companions);
+        }
     }
 
     private final IamRestRoutes routes = routes(ROUTES);
@@ -124,6 +190,32 @@ class IamRestRoutesTest {
 
         assertThrows(IllegalStateException.class, () -> routes(ROUTES.replace("\"svc\": {\"credentialScope\": \"svc\",",
                 "\"svc\": {\"credentialScope\": \"svc\", \"documented\": \"a page\",")));
+    }
+
+    /**
+     * A documented model's block says how a request its routes take is refused, as its definition answers a 403:
+     * Glue's Iceberg REST endpoint in Apache Iceberg's error, held in {@code error}. A model whose block says nothing
+     * refuses in its protocol's own error.
+     */
+    @Test
+    void aDocumentedModelsBlockGivesHowItsRequestsAreRefused() {
+        IamRestRoutes refusing = routes(ROUTES.replace("\"svc\": {\"credentialScope\": \"svc\",",
+                "\"svc\": {\"credentialScope\": \"svc\", \"documented\": {\"page\": \"https://docs.example/svc\", "
+                        + "\"accessDenied\": {\"status\": 403, \"errorWrapperMember\": \"error\"}},"));
+        assertEquals(Optional.of(new DocumentedAccessDenied(403, "error")), refusing.documentedAccessDenied("svc"));
+        IamRestRoutes silent = routes(ROUTES.replace("\"svc\": {\"credentialScope\": \"svc\",",
+                "\"svc\": {\"credentialScope\": \"svc\", \"documented\": {\"page\": \"https://docs.example/svc\"},"));
+        assertEquals(Optional.empty(), silent.documentedAccessDenied("svc"));
+
+        assertEquals(Optional.of(new DocumentedAccessDenied(403, "error")),
+                IamRestRoutes.vendored().documentedAccessDenied("glue-iceberg-rest"));
+
+        for (String invalid : List.of("{\"status\": 200, \"errorWrapperMember\": \"error\"}",
+                "{\"status\": 403, \"errorWrapperMember\": \"\"}", "{\"status\": \"403\", \"errorWrapperMember\": \"error\"}")) {
+            assertThrows(IllegalStateException.class, () -> routes(ROUTES.replace(
+                    "\"svc\": {\"credentialScope\": \"svc\",", "\"svc\": {\"credentialScope\": \"svc\", \"documented\": "
+                            + "{\"page\": \"https://docs.example/svc\", \"accessDenied\": " + invalid + "},")));
+        }
     }
 
     @Test
@@ -160,6 +252,67 @@ class IamRestRoutesTest {
                    "two": {"credentialScope": "svc", "accessDeniedStatus": 403,
                            "operations": {"GetTwo": {"method": "GET", "requestUri": "/two"}}}
                  }}""";
+        assertThrows(IllegalStateException.class, () -> routes(document));
+    }
+
+    @Test
+    void aRouteOfAnOlderApiVersionIsMatchedWithThatVersion() {
+        IamRestRoutes versioned = routes("""
+                {"models": {
+                   "svc": {"credentialScope": "svc", "apiVersion": "2015-03-31",
+                           "olderVersions": {"2014-11-11": {"operations": {
+                               "AddSource": {"method": "POST", "requestUri": "/2014-11-13/sources/"},
+                               "GetThing": {"method": "GET", "requestUri": "/2014-11-13/things/{Name}"}}}},
+                           "operations": {"GetThing": {"method": "GET", "requestUri": "/2015-03-31/things/{Name}"}}}
+                 }}""");
+        IamRestRoutes.Match older = versioned.match("svc", "GET", "/2014-11-13/things/web", null).orElseThrow();
+        assertEquals("GetThing", older.operation());
+        assertEquals("svc", older.model());
+        assertEquals("2014-11-11", older.apiVersion());
+        assertEquals("svc@2014-11-11", older.modelKey());
+        assertEquals(Map.of("Name", "web"), older.labels());
+        IamRestRoutes.Match latest = versioned.match("svc", "GET", "/2015-03-31/things/web", null).orElseThrow();
+        assertEquals("GetThing", latest.operation());
+        assertEquals("2015-03-31", latest.apiVersion());
+        assertEquals("svc", latest.modelKey());
+        assertEquals(Optional.of("AddSource"), versioned.operation("svc", "POST", "/2014-11-13/sources", null));
+    }
+
+    /**
+     * The vendored routes of an older API version an SDK built on it still sends: Lambda's 2014-11-11 function routes
+     * under {@code /2014-11-13/} and CloudFront's 2014-05-31 ones, each matched with its version. Lambda's latest
+     * still serves InvokeAsync on the 2014-11-11 route, so a request on it is the latest's.
+     */
+    @Test
+    void theVendoredRoutesOfOlderApiVersionsAreMatchedWithTheirVersion() {
+        IamRestRoutes vendored = IamRestRoutes.vendored();
+        IamRestRoutes.Match function = vendored.match("lambda", "GET", "/2014-11-13/functions/web", null).orElseThrow();
+        assertEquals("GetFunction", function.operation());
+        assertEquals("2014-11-11", function.apiVersion());
+        assertEquals("lambda@2014-11-11", function.modelKey());
+        assertEquals(Map.of("FunctionName", "web"), function.labels());
+        assertEquals("2015-03-31", vendored.match("lambda", "GET", "/2015-03-31/functions/web", null).orElseThrow()
+                .apiVersion());
+        IamRestRoutes.Match source = vendored.match("lambda", "POST", "/2014-11-13/event-source-mappings/", null)
+                .orElseThrow();
+        assertEquals("AddEventSource", source.operation());
+        assertEquals("lambda@2014-11-11", source.modelKey());
+        IamRestRoutes.Match invoke = vendored.match("lambda", "POST", "/2014-11-13/functions/web/invoke-async/", null)
+                .orElseThrow();
+        assertEquals("InvokeAsync", invoke.operation());
+        assertEquals("lambda", invoke.modelKey());
+        IamRestRoutes.Match distribution = vendored.match("cloudfront", "GET", "/2014-05-31/distribution/E1", null)
+                .orElseThrow();
+        assertEquals("GetDistribution", distribution.operation());
+        assertEquals("2014-05-31", distribution.apiVersion());
+        assertEquals(Map.of("Id", "E1"), distribution.labels());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"[]", "{\"2014-11-11\": {}}", "{\"2014-11-11\": {\"operations\": {}}}"})
+    void malformedOlderApiVersionsAreRejected(String older) {
+        String document = ROUTES.replace("\"credentialScope\": \"svc\"",
+                "\"credentialScope\": \"svc\", \"olderVersions\": " + older);
         assertThrows(IllegalStateException.class, () -> routes(document));
     }
 
@@ -215,7 +368,8 @@ class IamRestRoutesTest {
      * Operations sharing a route are told apart by what botocore requires their request to carry: S3's UploadPart, on
      * {@code PUT /{Bucket}/{Key+}} with PutObject, requires {@code partNumber} and {@code uploadId}, and CopyObject the
      * {@code x-amz-copy-source} header. The route requiring more wins when the request carries it all, a header is
-     * matched whatever its case, and with no headers known a route requiring one cannot be told to match.
+     * matched whatever its case and only with a value, as S3 runs a request whose {@code x-amz-copy-source} is empty
+     * as the plain write, and with no headers known a route requiring one cannot be told to match.
      */
     @Test
     void operationsSharingARouteAreToldApartByWhatTheirRequestMustCarry() {
@@ -241,6 +395,10 @@ class IamRestRoutesTest {
         // One of the two query parameters is not enough, and without headers a copy is read as the plain write.
         assertEquals(Optional.of("PutObject"), operation(table, query("partNumber", "1"), none));
         assertEquals(Optional.of("PutObject"), table.operation("obj", "PUT", "/b/k", null));
+        MultivaluedMap<String, String> empty = new MultivaluedHashMap<>();
+        empty.add("x-amz-copy-source", "");
+        assertEquals(Optional.of("PutObject"), operation(table, null, empty));
+        assertEquals(Optional.of("UploadPart"), operation(table, part, empty));
         assertEquals(Optional.of("objects"), table.match("obj", "PUT", "/b/k", null, false, copy)
                 .map(IamRestRoutes.Match::model));
     }

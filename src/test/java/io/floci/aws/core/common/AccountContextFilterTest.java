@@ -1,6 +1,7 @@
 package io.floci.aws.core.common;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.auth.BedrockApiKeys;
 import io.floci.aws.services.s3.S3Controller;
 import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.container.ContainerRequestContext;
@@ -49,6 +50,7 @@ class AccountContextFilterTest {
     private boolean strictPartitions;
     private boolean enforceIam;
     private ResolvedServiceCatalog catalog;
+    private BedrockApiKeys apiKeys;
     private AccountContextFilter filter;
 
     @BeforeEach
@@ -62,11 +64,13 @@ class AccountContextFilterTest {
         strictPartitions = false;
         enforceIam = false;
         catalog = mock(ResolvedServiceCatalog.class);
+        apiKeys = mock(BedrockApiKeys.class);
         when(catalog.byResourceClass(S3Controller.class)).thenReturn(Optional.of(legacyDescriptor()));
         when(catalog.canonicalCredentialScope(anyString())).thenAnswer(call -> call.getArgument(0));
         SessionAccountLookup sessionLookup = akid -> Optional.ofNullable(sessionAccounts.get(akid));
         filter = new AccountContextFilter(accountResolver, regionResolver, requestContext, sessionLookup,
-                closedAccountLookup(closedAccounts::contains), this::config, () -> catalog);
+                closedAccountLookup(closedAccounts::contains), this::config, () -> catalog,
+                () -> apiKeys);
     }
 
     private ServiceDescriptor legacyDescriptor() {
@@ -235,7 +239,8 @@ class AccountContextFilterTest {
     void anUnsignedRequestGetsTheDeploymentPartition() {
         RegionResolver china = new RegionResolver("cn-north-1", DEFAULT_ACCOUNT);
         AccountContextFilter chinaFilter = new AccountContextFilter(accountResolver, china, requestContext,
-                akid -> Optional.empty(), closedAccountLookup(accountId -> false), this::config, () -> catalog);
+                akid -> Optional.empty(), closedAccountLookup(accountId -> false), this::config, () -> catalog,
+                () -> apiKeys);
         chinaFilter.filter(mockContext(null, null));
         assertEquals("cn-north-1", requestContext.getRegion());
         assertEquals("aws-cn", requestContext.getPartition());
@@ -480,7 +485,8 @@ class AccountContextFilterTest {
         @SuppressWarnings("unchecked")
         Instance<ClosedAccountLookup> absent = mock(Instance.class);
         AccountContextFilter withoutOrganizations = new AccountContextFilter(accountResolver, regionResolver,
-                requestContext, akid -> Optional.empty(), absent, this::config, () -> catalog);
+                requestContext, akid -> Optional.empty(), absent, this::config, () -> catalog,
+                () -> apiKeys);
         ContainerRequestContext ctx = mockContext(
             "AWS4-HMAC-SHA256 Credential=333344445555/20260617/us-east-1/dynamodb/aws4_request, "
                 + "SignedHeaders=host, Signature=abc",
@@ -586,6 +592,17 @@ class AccountContextFilterTest {
         filter.filter(ctx);
         assertEquals("111122223333", requestContext.getAccountId());
         assertEquals(DEFAULT_REGION, requestContext.getRegion());
+    }
+
+    @Test
+    void aRequestPinnedToAClosedAccountIsRefused() {
+        closedAccounts.add("111122223333");
+        ContainerRequestContext ctx = mockContext("Bearer eyJhbGciOiJSUzI1NiJ9.e30.c2ln", null);
+        when(ctx.getProperty(AccountContextFilter.PINNED_ACCOUNT_PROPERTY)).thenReturn("111122223333");
+
+        filter.filter(ctx);
+
+        assertRefusedAsUnrecognized(ctx);
     }
 
     @Test
@@ -743,7 +760,8 @@ class AccountContextFilterTest {
         strictPartitions = true;
         RegionResolver gov = new RegionResolver("us-gov-west-1", DEFAULT_ACCOUNT);
         AccountContextFilter govFilter = new AccountContextFilter(accountResolver, gov, requestContext,
-                key -> Optional.empty(), closedAccountLookup(accountId -> false), this::config, () -> catalog);
+                key -> Optional.empty(), closedAccountLookup(accountId -> false), this::config, () -> catalog,
+                () -> apiKeys);
         String credential = "AKID/20261015/custom:222222222222/cloudfront/aws4_request";
         ContainerRequestContext ctx = mockContext(query ? null : "AWS4-HMAC-SHA256 Credential=" + credential,
                 query ? credential : null);

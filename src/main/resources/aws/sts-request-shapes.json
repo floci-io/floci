@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_sts_shapes.py",
-    "botocore": "botocore 1.44.18 (local/aws/botocore)"
+    "botocore": "botocore 1.44.22 (local/aws/botocore)"
   },
   "operations": {
     "GetAccessKeyInfo": "GetAccessKeyInfoRequest",
@@ -59,7 +59,6 @@
       "type": "structure",
       "required": [
         "RoleArn",
-        "RoleSessionName",
         "WebIdentityToken"
       ],
       "members": {

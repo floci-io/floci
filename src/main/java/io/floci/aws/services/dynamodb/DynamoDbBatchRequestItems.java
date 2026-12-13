@@ -23,10 +23,7 @@ final class DynamoDbBatchRequestItems {
     private static final List<String> TABLE_NAME_RULES =
             SmithyValidationErrors.constraintSet(3, 255, "[a-zA-Z0-9_.-]+", null);
     private static final List<String> TABLE_ARN_RULES = List.of("Valid resource name or resource arn must be given. "
-            + "Valid resource arn format is 'arn:<awsPartition>:<vendor>:<region>:<subscriber>:resourceType/resourceName', "
-            + "where Resource name must have length less than or equal to 255, "
-            + "Resource name must have length greater than or equal to 3, "
-            + "Resource name must satisfy regular expression pattern: [a-zA-Z0-9_.-]+");
+            + "Valid resource arn format is " + DynamoDbTableNames.ARN_FORMAT);
     private static final List<String> KEYS_AND_ATTRIBUTES_MEMBERS = List.of("AttributesToGet", "ConsistentRead",
             "ExpressionAttributeNames", "Keys", "ProjectionExpression");
     private static final ObjectWriter ECHO_WRITER =

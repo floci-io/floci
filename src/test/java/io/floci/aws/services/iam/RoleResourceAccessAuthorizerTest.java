@@ -1,5 +1,6 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
 import io.floci.aws.services.iam.model.CallerContext;
@@ -7,6 +8,7 @@ import io.floci.aws.services.iam.model.IamRole;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -16,7 +18,9 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.startsWith;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -34,6 +38,7 @@ class RoleResourceAccessAuthorizerTest {
 
     private ResourcePolicyProvider functionPolicies;
     private IamService iamService;
+    private IamConditionContextResolver conditionContext;
     private RoleResourceAccessAuthorizer authorizer;
 
     @BeforeEach
@@ -50,8 +55,11 @@ class RoleResourceAccessAuthorizerTest {
         when(iamService.findRole(ACCOUNT, "exec")).thenReturn(Optional.of(role));
         when(iamService.resolvePrincipalContext(anyString()))
                 .thenReturn(CallerContext.of(List.of(INVOKE_ANYTHING)));
+        conditionContext = mock(IamConditionContextResolver.class);
+        when(conditionContext.withResourceContext(any(), anyString(), anyString()))
+                .thenAnswer(call -> call.getArgument(0));
         authorizer = new RoleResourceAccessAuthorizer(iamService, new IamPolicyEvaluator(JacksonConfig.jsonMapper()),
-                providers, scps);
+                providers, scps, new ResourceArnBuilder(), conditionContext);
     }
 
     @Test
@@ -83,6 +91,88 @@ class RoleResourceAccessAuthorizerTest {
         assertThat(refusal.orElseThrow(), containsString("with an explicit deny in a resource-based policy"));
     }
 
+    /** A refusal a session's policy alone makes names the session policy, not a permissions boundary. */
+    @Test
+    void aSessionPolicyThatAllowsTheActionNotIsTheRefusalsReason() {
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(new CallerContext(List.of(INVOKE_ANYTHING),
+                """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}""",
+                null));
+
+        Optional<String> refusal = authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of());
+
+        assertThat(refusal.orElseThrow(), containsString("because no session policy allows the " + ACTION));
+    }
+
+    @Test
+    void anExplicitDenyInASessionPolicyIsTheRefusalsReason() {
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(new CallerContext(List.of(INVOKE_ANYTHING),
+                """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Deny","Action":"lambda:*","Resource":"*"}]}""",
+                null));
+
+        Optional<String> refusal = authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of());
+
+        assertThat(refusal.orElseThrow(), containsString("with an explicit deny in a session policy"));
+    }
+
+    @Test
+    void aKeyWhosePolicyDoesNotDelegateTheActionRefusesARoleItsOwnPoliciesAllow() {
+        // "Without permission from the key policy, IAM policies that allow permissions have no effect."
+        String key = "arn:aws:kms:us-east-1:" + ACCOUNT + ":key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"kms:*","Resource":"*"}]}""")));
+        String delegating = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:root"},
+                "Action":"%s","Resource":"*"}]}""";
+        when(functionPolicies.getResourcePolicies("kms", "kms:Decrypt", key))
+                .thenReturn(List.of(new ResourcePolicy(delegating.formatted(ACCOUNT, "kms:DescribeKey"), ACCOUNT)));
+
+        assertThat(authorizer.refusal(ROLE, "kms:Decrypt", key, "us-east-1", Map.of()).orElseThrow(),
+                containsString("because no resource-based policy allows the kms:Decrypt action"));
+
+        when(functionPolicies.getResourcePolicies("kms", "kms:Decrypt", key))
+                .thenReturn(List.of(new ResourcePolicy(delegating.formatted(ACCOUNT, "kms:Decrypt"), ACCOUNT)));
+        assertThat(authorizer.refusal(ROLE, "kms:Decrypt", key, "us-east-1", Map.of()), equalTo(Optional.empty()));
+    }
+
+    @Test
+    void aGrantOnAKeyWhosePolicyDoesNotDelegateTheActionLetsTheRoleItNamesWithoutAPolicyOfItsOwn() {
+        // "the grant allows the grantee principal to call the specified grant operations on the KMS key"
+        String key = "arn:aws:kms:us-east-1:" + ACCOUNT + ":key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of()));
+        when(functionPolicies.getResourcePolicies("kms", "kms:Decrypt", key)).thenReturn(List.of(new ResourcePolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"arn:aws:iam::%s:root"},
+                "Action":"kms:DescribeKey","Resource":"*"}]}""".formatted(ACCOUNT), ACCOUNT)));
+        assertThat(authorizer.refusal(ROLE, "kms:Decrypt", key, "us-east-1", Map.of()).isPresent(), equalTo(true));
+
+        when(functionPolicies.grantees(eq(key), eq("kms:Decrypt"), any(), any())).thenReturn(List.of(ROLE));
+        assertThat(authorizer.refusal(ROLE, "kms:Decrypt", key, "us-east-1", Map.of()), equalTo(Optional.empty()));
+        assertThat(authorizer.refusal(ROLE, "kms:Encrypt", key, "us-east-1", Map.of()).isPresent(), equalTo(true));
+    }
+
+    @Test
+    void aRequestSentAsTheRoleReachesTheGrantsItsBodyNames() {
+        // A CreateGrant through a grant passes on only that grant's own operations, so its body must be read.
+        String key = "arn:aws:kms:us-east-1:" + ACCOUNT + ":key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of()));
+        when(functionPolicies.getResourcePolicies("kms", "kms:CreateGrant", key)).thenReturn(List.of(
+                new ResourcePolicy("""
+                        {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                        "Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":"kms:DescribeKey","Resource":"*"}]}"""
+                        .formatted(ACCOUNT), ACCOUNT)));
+        ObjectNode createGrant = JacksonConfig.jsonMapper().createObjectNode().put("KeyId", key)
+                .put("GranteePrincipal", "arn:aws:iam::" + ACCOUNT + ":role/child");
+        createGrant.putArray("Operations").add("Decrypt");
+        when(functionPolicies.grantees(eq(key), eq("kms:CreateGrant"), any(), eq(createGrant)))
+                .thenReturn(List.of(ROLE));
+
+        assertThat(authorizer.requestRefusal(ROLE, "kms:CreateGrant", createGrant, "aws", "us-east-1", ACCOUNT),
+                equalTo(Optional.empty()));
+        assertThat(authorizer.refusal(ROLE, "kms:CreateGrant", key, "us-east-1", Map.of()).isPresent(),
+                equalTo(true));
+    }
+
     @Test
     void aRoleThatDoesNotExistIsRefused() {
         String missing = "arn:aws:iam::" + ACCOUNT + ":role/gone";
@@ -90,5 +180,69 @@ class RoleResourceAccessAuthorizerTest {
         Optional<String> refusal = authorizer.refusal(missing, ACTION, OWN_FUNCTION, "us-east-1", Map.of());
 
         assertThat(refusal.orElseThrow(), containsString("no identity-based policy allows the " + ACTION));
+    }
+
+    /**
+     * A request a service sends as the role is checked as the same request made directly: Invoke as the
+     * lambda:InvokeFunction the generated table gives it, on the function its FunctionName names. A version or alias
+     * written into the name is part of it; a Qualifier given apart names nothing, the Service Reference giving the
+     * action the function alone.
+     */
+    @Test
+    void aRequestSentAsTheRoleIsCheckedAsTheSameRequestMadeDirectly() {
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"%s"}]}""".formatted(OWN_FUNCTION))));
+        ObjectNode invoke = JacksonConfig.jsonMapper().createObjectNode().put("FunctionName", OWN_FUNCTION);
+
+        assertThat(requestRefusal(invoke), equalTo(Optional.empty()));
+        assertThat(requestRefusal(invoke.deepCopy().put("Qualifier", "live")), equalTo(Optional.empty()));
+        String refusal = requestRefusal(invoke.deepCopy().put("FunctionName", OWN_FUNCTION + ":live")).orElseThrow();
+        assertThat(refusal, containsString("lambda:InvokeFunction"));
+        assertThat(refusal, containsString(OWN_FUNCTION + ":live"));
+    }
+
+    /**
+     * Each resource a request sent as the role names is decided with the condition keys it gives a direct request
+     * ({@link IamConditionContextResolver#withResourceContext}), so a deny on a tag of the function holds for it.
+     */
+    @Test
+    void aRequestSentAsTheRoleIsDecidedWithTheKeysItsResourceGives() {
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of(INVOKE_ANYTHING, """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Deny","Action":"lambda:InvokeFunction","Resource":"*",
+                  "Condition":{"StringEquals":{"aws:ResourceTag/Environment":"prod"}}}]}""")));
+        when(conditionContext.withResourceContext(any(), eq(ACTION), eq(OWN_FUNCTION)))
+                .thenReturn(Map.of("aws:ResourceTag/Environment", List.of("prod")));
+        ObjectNode invoke = JacksonConfig.jsonMapper().createObjectNode().put("FunctionName", OWN_FUNCTION);
+
+        String refusal = requestRefusal(invoke).orElseThrow();
+
+        assertThat(refusal, containsString("with an explicit deny"));
+    }
+
+    /** The role's tags reach its policies as {@code aws:PrincipalTag}, as they do for a session of the role. */
+    @Test
+    void theRolesTagsAreItsPrincipalTags() {
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"*",
+                  "Condition":{"StringEquals":{"aws:PrincipalTag/team":"blue"}}}]}""")));
+
+        assertThat(authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of()).isPresent(), equalTo(true));
+        iamService.findRole(ACCOUNT, "exec").orElseThrow().setTags(Map.of("team", "blue"));
+        assertThat(authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of()), equalTo(Optional.empty()));
+    }
+
+    @Test
+    void aRequestForAnOperationTheTablesDoNotReadIsRefused() {
+        ObjectNode invoke = JacksonConfig.jsonMapper().createObjectNode().put("FunctionName", OWN_FUNCTION);
+
+        Optional<String> refusal = authorizer.requestRefusal(ROLE, "lambda:NoSuchOperation", invoke, "aws",
+                "us-east-1", ACCOUNT);
+
+        assertThat(refusal, equalTo(Optional.of("the generated IAM tables read no lambda:NoSuchOperation request")));
+    }
+
+    private Optional<String> requestRefusal(ObjectNode invoke) {
+        return authorizer.requestRefusal(ROLE, "lambda:Invoke", invoke, "aws", "us-east-1", ACCOUNT);
     }
 }

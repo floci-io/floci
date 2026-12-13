@@ -1,6 +1,7 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamGlobalConditionKeys;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
@@ -75,6 +76,49 @@ class S3ServiceTest {
     void setUp() {
         Path dataRoot = tempDir.resolve("s3");
         s3Service = new S3Service(new InMemoryStorage<>(), new InMemoryStorage<>(), dataRoot, false);
+    }
+
+    /**
+     * The keys S3 offers a principal's request on a bucket to a check made outside S3: the owner's account, the
+     * request time and that the principal is not a service, but no {@code aws:SourceIp}, which AWS redacts from a
+     * call a service makes.
+     */
+    @Test
+    void aPrincipalsRequestContextNamesTheBucketOwnerAndNoAddress() {
+        s3Service.createBucket("context-bucket", "us-east-1");
+
+        Map<String, List<String>> context =
+                s3Service.principalRequestContext("s3:GetObject", "arn:aws:s3:::context-bucket/key");
+
+        assertEquals(List.of("000000000000"), context.get("aws:ResourceAccount"));
+        assertEquals(List.of("false"), context.get("aws:PrincipalIsAWSService"));
+        assertTrue(context.containsKey("aws:CurrentTime"));
+        assertFalse(context.containsKey("aws:SourceIp"));
+        assertFalse(s3Service.principalRequestContext("s3:GetObject", "arn:aws:s3:::no-such-bucket/key")
+                .containsKey("aws:ResourceAccount"));
+    }
+
+    /**
+     * The keys of an object's request are those its action takes, as the Service Reference gives them: a read
+     * offers {@code s3:ResourceAccount} and the tags of the object's current version, and a write, which takes no
+     * {@code s3:ExistingObjectTag/<key>}, offers no tags of the object it would replace.
+     */
+    @Test
+    void aPrincipalsRequestContextOffersTheKeysItsActionTakes() {
+        s3Service.createBucket("tagged-bucket", "eu-west-2");
+        s3Service.putObject("tagged-bucket", "key", "data".getBytes(StandardCharsets.UTF_8), "text/plain", Map.of());
+        s3Service.putObjectTagging("tagged-bucket", "key", Map.of("classification", "private"));
+
+        Map<String, List<String>> read =
+                s3Service.principalRequestContext("s3:GetObject", "arn:aws:s3:::tagged-bucket/key");
+        // S3 serves a bucket only at its own Region's endpoint, so that is the Region the request was called in.
+        assertTrue(IamGlobalConditionKeys.calledInResourceRegion("s3"));
+        assertFalse(IamGlobalConditionKeys.regionCalledKeys().isEmpty());
+        IamGlobalConditionKeys.regionCalledKeys().forEach(key -> assertEquals(List.of("eu-west-2"), read.get(key)));
+        assertEquals(List.of("000000000000"), read.get("s3:ResourceAccount"));
+        assertEquals(List.of("private"), read.get("s3:ExistingObjectTag/classification"));
+        assertFalse(s3Service.principalRequestContext("s3:PutObject", "arn:aws:s3:::tagged-bucket/key")
+                .containsKey("s3:ExistingObjectTag/classification"));
     }
 
     @Test

@@ -113,10 +113,16 @@ def service_model(version_dir: Path) -> Path | None:
     return None
 
 
+def version_dirs(model_dir: Path) -> list[Path]:
+    """A botocore model's directory for each API version holding a service model, oldest first: the
+    last is what current SDKs send."""
+    return sorted(path for path in model_dir.iterdir() if path.is_dir() and service_model(path) is not None)
+
+
 def latest_version(model_dir: Path) -> Path | None:
     """A botocore model's directory for its latest API version holding a service model, which is
     what current SDKs send, or None when no version holds one."""
-    versions = sorted(path for path in model_dir.iterdir() if path.is_dir() and service_model(path) is not None)
+    versions = version_dirs(model_dir)
     return versions[-1] if versions else None
 
 

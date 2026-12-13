@@ -1,6 +1,7 @@
 package io.floci.aws.services.floci.duck;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
@@ -8,14 +9,11 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
-import io.quarkus.runtime.ShutdownEvent;
+import io.floci.aws.core.common.docker.SidecarHealthHelper;
 import jakarta.enterprise.context.ApplicationScoped;
-import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
-import java.net.HttpURLConnection;
-import java.net.URI;
 import java.util.Optional;
 
 /**
@@ -29,13 +27,12 @@ import java.util.Optional;
  * the user runs floci-duck as a separate service.
  */
 @ApplicationScoped
-public class FlociDuckManager {
+public class FlociDuckManager implements ContainerTeardown {
 
     private static final Logger LOG = Logger.getLogger(FlociDuckManager.class);
     private static final String CONTAINER_NAME = "duck";
     private static final int DUCK_PORT = 3000;
-    private static final int HEALTH_POLL_MAX_MS = 30_000;
-    private static final int HEALTH_POLL_INTERVAL_MS = 500;
+    private static final String HEALTH_PATH = "/health";
 
     private final ContainerBuilder containerBuilder;
     private final ContainerLifecycleManager lifecycleManager;
@@ -67,24 +64,13 @@ public class FlociDuckManager {
         Optional<String> configured = config.services().duck().url();
         if (configured.isPresent() && !configured.get().isBlank()) {
             String url = configured.get();
-            if (probeHealth(url)) {
+            if (SidecarHealthHelper.probeHealth(url, HEALTH_PATH)) {
                 resolvedUrl = url;
                 LOG.infov("floci-duck is available at pre-configured URL: {0}", url);
                 return true;
             }
         }
         return false;
-    }
-
-    private boolean probeHealth(String baseUrl) {
-        try {
-            HttpURLConnection conn = (HttpURLConnection) URI.create(baseUrl + "/health").toURL().openConnection();
-            conn.setConnectTimeout(500);
-            conn.setReadTimeout(500);
-            return conn.getResponseCode() == 200;
-        } catch (Exception e) {
-            return false;
-        }
     }
 
     /**
@@ -133,41 +119,26 @@ public class FlociDuckManager {
 
         String url = "http://" + endpoint;
         LOG.infov("floci-duck container started, waiting for health check at {0}", url);
-        waitForHealth(url);
+        SidecarHealthHelper.waitForHealth(url, HEALTH_PATH);
 
         resolvedUrl = url;
         LOG.infov("floci-duck is ready at {0}", resolvedUrl);
     }
 
-    private void waitForHealth(String baseUrl) {
-        String healthUrl = baseUrl + "/health";
-        long deadline = System.currentTimeMillis() + HEALTH_POLL_MAX_MS;
-
-        while (System.currentTimeMillis() < deadline) {
-            try {
-                HttpURLConnection conn = (HttpURLConnection) URI.create(healthUrl).toURL().openConnection();
-                conn.setConnectTimeout(2000);
-                conn.setReadTimeout(2000);
-                if (conn.getResponseCode() == 200) {
-                    return;
-                }
-            } catch (Exception ignored) {
-            }
-            try {
-                Thread.sleep(HEALTH_POLL_INTERVAL_MS);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new RuntimeException("Interrupted while waiting for floci-duck", e);
-            }
-        }
-        throw new RuntimeException("floci-duck did not become healthy within " + HEALTH_POLL_MAX_MS + " ms");
-    }
-
-    void onStop(@Observes ShutdownEvent event) {
+    /**
+     * Stops the managed container at process shutdown and on {@code /state/reset}, and forgets it, so the next use
+     * starts a fresh one. Its URL is dropped even when Docker could not confirm the removal, so no caller is sent
+     * to a container that may be stopped; the id is kept for the next teardown to retry. A pre-configured URL is
+     * not this process's to stop and is kept.
+     */
+    @Override
+    public synchronized void stopManagedContainers() {
         if (containerId == null) {
             return;
         }
         LOG.info("Stopping floci-duck container");
-        lifecycleManager.stopAndRemove(containerId, null);
+        resolvedUrl = null;
+        lifecycleManager.stopAndRemoveStrict(containerId, null);
+        containerId = null;
     }
 }

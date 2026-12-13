@@ -321,7 +321,16 @@ public class EmrServerlessSessionService implements SparkConnectTargets, Resetta
      * before stopping an application", it names no such requirement for sessions. Under this service's lock, as
      * StartSession's admission is, so no session starts between the two.
      */
-    public synchronized void stopApplication(String applicationId) {
+    public void stopApplication(String applicationId) {
+        try {
+            stopApplicationHeld(applicationId);
+        } finally {
+            // The job runs it ended are published once this service is no longer held.
+            jobRuns.publishQueuedEvents();
+        }
+    }
+
+    private synchronized void stopApplicationHeld(String applicationId) {
         jobRuns.stopApplication(applicationId);
         Instant now = now();
         for (SessionRecord record : store.scan(key -> true)) {

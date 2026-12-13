@@ -1885,6 +1885,33 @@ class LambdaServiceTest {
     }
 
     @Test
+    void createFunctionUrlConfigRequiresAnAuthType() {
+        // Catches: a URL created without an AuthType getting NONE, which an IAM condition on
+        // lambda:FunctionUrlAuthType never saw; botocore marks AuthType required on create.
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.createFunctionUrlConfig(REGION, "any-fn", null, Map.of()));
+
+        assertEquals("ValidationException", error.getErrorCode());
+        assertEquals("1 validation error detected: Value null at 'authType' failed to satisfy constraint: "
+                + "Member must not be null", error.getMessage());
+    }
+
+    @Test
+    void updateFunctionUrlConfig_nullAuthType_keepsTheUrlsAuthType() {
+        // Catches: an explicit null AuthType clearing the URL's auth type, which its invocation check then cannot read
+        service.createFunction(REGION, baseRequest("url-null-auth-fn"));
+        LambdaUrlConfig seeded = new LambdaUrlConfig();
+        seeded.setAuthType("AWS_IAM");
+        service.getFunction(REGION, "url-null-auth-fn").setUrlConfig(seeded);
+        Map<String, Object> request = new HashMap<>();
+        request.put("AuthType", null);
+
+        service.updateFunctionUrlConfig(REGION, "url-null-auth-fn", null, request);
+
+        assertEquals("AWS_IAM", service.getFunctionUrlConfig(REGION, "url-null-auth-fn", null).getAuthType());
+    }
+
+    @Test
     void getAndDeleteFunctionUrlConfig_rejectMalformedQualifier() {
         // Catches: Get/DeleteFunctionUrlConfig skipping the FunctionUrlQualifier constraint that Create/Update enforce
         AwsException numeric = assertThrows(AwsException.class,
@@ -1910,6 +1937,17 @@ class LambdaServiceTest {
 
         assertEquals("ValidationException", error.getErrorCode());
         assertNull(service.getFunction(REGION, "update-desc-fn").getDescription());
+    }
+
+    @Test
+    void createFunctionRejectsInvalidMemoryBeforeStoringFunction() {
+        for (Object invalid : List.of("abc", 16, 10241, 4294967552L, 256.5)) {
+            Map<String, Object> request = baseRequest("invalid-memory-create");
+            request.put("MemorySize", invalid);
+            AwsException error = assertThrows(AwsException.class, () -> service.createFunction(REGION, request));
+            assertEquals("InvalidParameterValueException", error.getErrorCode());
+            assertThrows(AwsException.class, () -> service.getFunction(REGION, "invalid-memory-create"));
+        }
     }
 
     @Test

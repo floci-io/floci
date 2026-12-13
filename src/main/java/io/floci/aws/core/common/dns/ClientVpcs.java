@@ -2,10 +2,7 @@ package io.floci.aws.core.common.dns;
 
 import io.floci.aws.core.common.RequestSourceAddress;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
-import io.quarkus.arc.Arc;
-import io.quarkus.arc.ArcContainer;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
-import io.vertx.ext.web.RoutingContext;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
@@ -15,7 +12,7 @@ import java.util.Optional;
 
 /**
  * The VPC a client is in, as the {@link DnsClientVpcSource}s claim its address: for a DNS query, the address it came
- * from, and for an API request, the address of the connection it arrived on ({@link RequestSourceAddress}).
+ * from, and for an API request, the address it was made from ({@link RequestSourceAddress}).
  */
 @ApplicationScoped
 public class ClientVpcs {
@@ -46,16 +43,12 @@ public class ClientVpcs {
 
     /** The VPC of the client the current API request came from, when one source alone claims its address. */
     public Optional<ClientVpc> ofCurrentRequest() {
-        // Off a request (a background thread), the request-scoped bean has no context to read.
-        ArcContainer container = Arc.container();
-        if (currentRequest == null || container != null
-                && (!container.isRunning() || !container.requestContext().isActive())) {
-            return Optional.empty();
-        }
-        RoutingContext context = currentRequest.getCurrent();
-        String address = context == null || context.request() == null ? null
-                : RequestSourceAddress.of(context.request());
-        return origin(sources, address).agreed();
+        return origin(sources, currentRequestAddress().orElse(null)).agreed();
+    }
+
+    /** The address the current API request came from ({@link RequestSourceAddress}), empty off a request. */
+    public Optional<String> currentRequestAddress() {
+        return Optional.ofNullable(RequestSourceAddress.ofCurrent(currentRequest));
     }
 
     /** What {@code sources} claim of {@code clientAddress}. */

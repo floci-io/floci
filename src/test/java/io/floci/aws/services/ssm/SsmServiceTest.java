@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.ec2.Ec2ImageCatalog;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.Secret;
@@ -99,6 +100,75 @@ class SsmServiceTest {
                 RequestResources.ofBody("ssm:UpdateAssociation",
                         MAPPER.readTree("{\"AssociationId\":\"" + id + "\"}"),
                         "aws", "us-east-1", "000000000000", ssmService));
+    }
+
+    @Test
+    void publicParametersAndCatalogPathsResolveWithoutAnAccountUnlessStored() throws Exception {
+        InMemoryStorage<String, Parameter> parameters = new InMemoryStorage<>();
+        SsmService service = new SsmService(parameters, new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), 5,
+                new RegionResolver("us-east-1", "000000000000"), new Ec2ImageCatalog(), null);
+        String callerPrefix = "arn:aws:ssm:us-east-1:000000000000:parameter/";
+        String publicPrefix = "arn:aws:ssm:us-east-1::parameter/";
+        String amiName = "/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64";
+        String publicArn = publicPrefix + "aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-arm64";
+
+        assertEquals(List.of(publicArn), RequestResources.ofBody("ssm:GetParameter",
+                MAPPER.readTree("{\"Name\":\"" + amiName + "\"}"), "aws", "us-east-1", "000000000000", service));
+        assertEquals(List.of(publicArn), RequestResources.ofBody("ssm:GetParameter",
+                MAPPER.readTree("{\"Name\":\" " + amiName + " \"}"), "aws", "us-east-1", "000000000000", service));
+        assertEquals(List.of(publicArn), RequestResources.ofBody("ssm:GetParameter",
+                MAPPER.readTree("{\"Name\":\"" + publicArn + "\"}"), "aws", "us-east-1", "000000000000", service));
+        assertEquals(List.of("arn:aws-us-gov:ssm:us-gov-west-1::parameter" + amiName), RequestResources.ofBody(
+                "ssm:GetParameter", MAPPER.readTree("{\"Name\":\"" + amiName + "\"}"),
+                "aws-us-gov", "us-gov-west-1", "000000000000", service));
+        assertEquals(List.of("arn:aws-cn:ssm:cn-north-1::parameter" + amiName), RequestResources.ofBody(
+                "ssm:GetParameter", MAPPER.readTree("{\"Name\":\"" + amiName + "\"}"),
+                "aws-cn", "cn-north-1", "000000000000", service));
+
+        assertEquals(List.of(publicPrefix + "aws/service"), RequestResources.ofBody("ssm:GetParametersByPath",
+                MAPPER.readTree("{\"Path\":\"/aws/service\"}"), "aws", "us-east-1", "000000000000", service));
+        assertEquals(List.of(publicPrefix + "aws/service/"), RequestResources.ofBody("ssm:GetParametersByPath",
+                MAPPER.readTree("{\"Path\":\"/aws/service/\"}"), "aws", "us-east-1", "000000000000", service));
+        assertEquals(List.of(publicPrefix + "aws/service/ami-amazon-linux-latest"), RequestResources.ofBody(
+                "ssm:GetParametersByPath", MAPPER.readTree("{\"Path\":\"/aws/service/ami-amazon-linux-latest\"}"),
+                "aws", "us-east-1", "000000000000", service));
+
+        assertEquals(List.of(callerPrefix + amiName), RequestResources.ofBody("ssm:GetParameter",
+                MAPPER.readTree("{\"Name\":\"/" + amiName + "\"}"), "aws", "us-east-1", "000000000000", service));
+        assertEquals(List.of(callerPrefix + "aws/reference/secretsmanager/secret"), RequestResources.ofBody(
+                "ssm:GetParameter", MAPPER.readTree("{\"Name\":\"/aws/reference/secretsmanager/secret\"}"),
+                "aws", "us-east-1", "000000000000", service));
+        assertEquals(List.of(callerPrefix + "aws/service-other/x"), RequestResources.ofBody("ssm:GetParameter",
+                MAPPER.readTree("{\"Name\":\"/aws/service-other/x\"}"), "aws", "us-east-1", "000000000000", service));
+        assertEquals(List.of(callerPrefix + "aws/service/not-in-catalog"), RequestResources.ofBody("ssm:GetParameter",
+                MAPPER.readTree("{\"Name\":\"/aws/service/not-in-catalog\"}"),
+                "aws", "us-east-1", "000000000000", service));
+        assertEquals(List.of(callerPrefix + "aws"), RequestResources.ofBody("ssm:GetParametersByPath",
+                MAPPER.readTree("{\"Path\":\"/aws\"}"), "aws", "us-east-1", "000000000000", service));
+        assertEquals(List.of(callerPrefix + "aws/service-other"), RequestResources.ofBody("ssm:GetParametersByPath",
+                MAPPER.readTree("{\"Path\":\"/aws/service-other\"}"), "aws", "us-east-1", "000000000000", service));
+        assertEquals(List.of(callerPrefix), RequestResources.ofBody("ssm:GetParametersByPath",
+                MAPPER.readTree("{\"Path\":\"/\"}"), "aws", "us-east-1", "000000000000", service));
+
+        assertEquals(List.of(publicArn, callerPrefix + "app/private"), RequestResources.ofBody("ssm:GetParameters",
+                MAPPER.readTree("{\"Names\":[\"" + amiName + "\",\"/app/private\"]}"),
+                "aws", "us-east-1", "000000000000", service));
+
+        String retainedName = "/aws/service/retained-x";
+        parameters.put("us-east-1::" + retainedName, new Parameter(retainedName, "v2", "String"));
+        assertEquals(List.of(callerPrefix + "aws/service/retained-x"), RequestResources.ofBody("ssm:GetParameter",
+                MAPPER.readTree("{\"Name\":\"" + retainedName + "\"}"), "aws", "us-east-1", "000000000000", service));
+        assertEquals(List.of(callerPrefix + "aws/service/retained-x"), RequestResources.ofBody("ssm:GetParameter",
+                MAPPER.readTree("{\"Name\":\"" + retainedName + ":1\"}"),
+                "aws", "us-east-1", "000000000000", service));
+        assertEquals(List.of(callerPrefix + "aws/service"), RequestResources.ofBody("ssm:GetParametersByPath",
+                MAPPER.readTree("{\"Path\":\"/aws/service\"}"), "aws", "us-east-1", "000000000000", service));
+        assertEquals(List.of(publicPrefix + "aws/service/ami-amazon-linux-latest"), RequestResources.ofBody(
+                "ssm:GetParametersByPath", MAPPER.readTree("{\"Path\":\"/aws/service/ami-amazon-linux-latest\"}"),
+                "aws", "us-east-1", "000000000000", service));
+        assertEquals(List.of(publicArn), RequestResources.ofBody("ssm:GetParameter",
+                MAPPER.readTree("{\"Name\":\"" + amiName + "\"}"), "aws", "us-east-1", "000000000000", service));
     }
 
     @Test
@@ -983,6 +1053,21 @@ class SsmServiceTest {
         assertEquals("false", ssmService.resetServiceSetting(arn, "eu-west-1").getSettingValue());
     }
 
+    @Test
+    void theDefaultHostManagementRoleIsNoneUntilARoleIsNamedByIdOrArn() {
+        String setting = "/ssm/managed-instance/default-ec2-instance-management-role";
+        ServiceSetting unset = ssmService.getServiceSetting(setting, "us-east-1");
+        assertEquals("$None", unset.getSettingValue());
+        assertEquals("Default", unset.getStatus());
+
+        String role = "service-role/AWSSystemsManagerDefaultEC2InstanceManagementRole";
+        ssmService.updateServiceSetting(unset.getArn(), role, "us-east-1");
+        ServiceSetting named = ssmService.getServiceSetting(setting, "us-east-1");
+        assertEquals(role, named.getSettingValue());
+        assertEquals("Customized", named.getStatus());
+        assertEquals("$None", ssmService.resetServiceSetting(setting, "us-east-1").getSettingValue());
+    }
+
     private AwsArnUtils.Arn highThroughputArn() {
         return AwsArnUtils.parse(ssmService.getServiceSetting(HIGH_THROUGHPUT, "eu-west-1").getArn());
     }
@@ -1305,18 +1390,18 @@ class SsmServiceTest {
         ssmService.createDocument("Doc3", "{}", "Command", "us-west-2");
 
         List<SsmDocument> eastDocs = ssmService.listDocuments("us-east-1", null);
-        assertEquals(5, eastDocs.size());
+        assertEquals(6, eastDocs.size());
         assertTrue(eastDocs.stream().anyMatch(d -> "Doc1".equals(d.getName())));
         assertTrue(eastDocs.stream().anyMatch(d -> "Doc2".equals(d.getName())));
 
         List<SsmDocument> westDocs = ssmService.listDocuments("us-west-2", Map.of());
-        assertEquals(4, westDocs.size());
+        assertEquals(5, westDocs.size());
         assertTrue(westDocs.stream().anyMatch(d -> "Doc3".equals(d.getName())));
         assertFalse(westDocs.stream().anyMatch(d -> "Doc1".equals(d.getName()) || "Doc2".equals(d.getName())));
 
-        // Filter by DocumentType
+        // Filter by DocumentType, which the AWS-managed agent document now also answers to.
         List<SsmDocument> commandDocs = ssmService.listDocuments("us-east-1", Map.of("DocumentType", List.of("Command")));
-        assertEquals(1, commandDocs.size());
+        assertEquals(2, commandDocs.size());
         assertEquals("Doc1", commandDocs.get(0).getName());
 
         // Filter by Name
@@ -1332,16 +1417,16 @@ class SsmServiceTest {
         List<SsmDocument> selfDocs = ssmService.listDocuments("us-east-1", Map.of("Owner", List.of("Self")));
         assertEquals(2, selfDocs.size());
         List<SsmDocument> allDocs = ssmService.listDocuments("us-east-1", Map.of("Owner", List.of("All")));
-        assertEquals(5, allDocs.size());
+        assertEquals(6, allDocs.size());
 
         // Amazon selects the built-in documents.
         List<SsmDocument> amazonDocs = ssmService.listDocuments("us-east-1", Map.of("Owner", List.of("Amazon")));
-        assertEquals(3, amazonDocs.size());
+        assertEquals(4, amazonDocs.size());
         assertTrue(amazonDocs.stream().allMatch(d -> "Amazon".equals(d.getOwner())));
 
         // Filter by PlatformTypes (all documents default to Windows/Linux/MacOS)
         List<SsmDocument> windowsDocs = ssmService.listDocuments("us-east-1", Map.of("PlatformTypes", List.of("Windows")));
-        assertEquals(5, windowsDocs.size());
+        assertEquals(6, windowsDocs.size());
         List<SsmDocument> aixDocs = ssmService.listDocuments("us-east-1", Map.of("PlatformTypes", List.of("AIX")));
         assertTrue(aixDocs.isEmpty());
     }
@@ -1354,7 +1439,7 @@ class SsmServiceTest {
         List<SsmDocument> documents = ssmService.listDocuments("us-west-2", null);
 
         assertEquals(List.of("AWS-StartPortForwardingSession", "AWS-StartPortForwardingSessionToRemoteHost",
-                        "AWS-StartSSHSession", "WestDoc"),
+                        "AWS-StartSSHSession", "AWS-UpdateSSMAgent", "WestDoc"),
                 documents.stream().map(SsmDocument::getName).sorted().toList());
     }
 
@@ -1378,7 +1463,7 @@ class SsmServiceTest {
         assertEquals("123456789012", accountDocs.get(0).getOwner());
 
         List<SsmDocument> unfilteredDocs = service.listDocuments("us-east-1", null);
-        assertEquals(4, unfilteredDocs.size());
+        assertEquals(5, unfilteredDocs.size());
         assertEquals("123456789012", unfilteredDocs.stream()
                 .filter(d -> "LegacyDoc".equals(d.getName())).findFirst().orElseThrow().getOwner());
 

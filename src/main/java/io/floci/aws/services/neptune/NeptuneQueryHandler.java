@@ -1,6 +1,7 @@
 package io.floci.aws.services.neptune;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorMessages;
 import io.floci.aws.core.common.AwsException;
@@ -441,7 +442,7 @@ public class NeptuneQueryHandler {
         xml.start("AvailabilityZones");
         List<String> zones = c.getAvailabilityZones();
         if (zones.isEmpty()) {
-            xml.elem("AvailabilityZone", config.defaultAvailabilityZone());
+            xml.elem("AvailabilityZone", AvailabilityZones.defaultForArn(c.getDbClusterArn(), config));
         } else {
             zones.forEach(zone -> xml.elem("AvailabilityZone", zone));
         }
@@ -523,7 +524,7 @@ public class NeptuneQueryHandler {
                 .elem("KmsKeyId", cluster != null ? cluster.getKmsKeyId() : null)
                 .elem("StorageType", cluster != null ? cluster.getStorageType() : null)
                 .elem("AvailabilityZone", i.getAvailabilityZone() != null
-                        ? i.getAvailabilityZone() : config.defaultAvailabilityZone())
+                        ? i.getAvailabilityZone() : AvailabilityZones.defaultForArn(i.getDbInstanceArn(), config))
                 .elem("PreferredBackupWindow", backupWindow)
                 .elem("PreferredMaintenanceWindow", i.getPreferredMaintenanceWindow() != null
                         ? i.getPreferredMaintenanceWindow() : BackupWindows.DEFAULT_MAINTENANCE_WINDOW)

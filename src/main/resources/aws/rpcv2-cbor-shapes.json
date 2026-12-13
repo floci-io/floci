@@ -1,5 +1,5 @@
 {
-  "_source": {"generator": "tools/aws/regen_rpcv2_cbor_shapes.py", "botocore": "botocore 1.44.18 (local/aws/botocore)", "ec2messages": "aws/amazon-ssm-agent agent/runcommand/mds/mdsservice.go blob f3e4d67147e5027ca2568d597077e56310921610"},
+  "_source": {"generator": "tools/aws/regen_rpcv2_cbor_shapes.py", "botocore": "botocore 1.44.22 (local/aws/botocore)", "ec2messages": "aws/amazon-ssm-agent agent/runcommand/mds/mdsservice.go blob f3e4d67147e5027ca2568d597077e56310921610"},
   "aliases": {
     "ACM": "acm",
     "AWS Marketplace Entitlement Service": "marketplace-entitlement",
@@ -4301,6 +4301,7 @@
         "ListHandshakesForOrganizationResponse": {"type": "structure", "members": {"Handshakes": {"shape": "Handshakes"}}},
         "ListInboundResponsibilityTransfersResponse": {"type": "structure", "members": {"ResponsibilityTransfers": {"shape": "ResponsibilityTransfers"}}},
         "ListOutboundResponsibilityTransfersResponse": {"type": "structure", "members": {"ResponsibilityTransfers": {"shape": "ResponsibilityTransfers"}}},
+        "OneTimePasscodeResendCooldownException": {"type": "structure", "members": {"NextPasscodeAvailableAt": {"shape": "Timestamp"}}},
         "ResponsibilityTransfer": {"type": "structure", "members": {"StartTimestamp": {"shape": "Timestamp"}, "EndTimestamp": {"shape": "Timestamp"}}},
         "ResponsibilityTransfers": {"type": "list", "member": "ResponsibilityTransfer"},
         "TerminateResponsibilityTransferRequest": {"type": "structure", "members": {"EndTimestamp": {"shape": "Timestamp"}}},

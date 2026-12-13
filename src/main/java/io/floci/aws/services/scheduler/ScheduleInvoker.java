@@ -59,6 +59,8 @@ public class ScheduleInvoker {
     static final String CONTEXT_EXECUTION_ID = "<aws.scheduler.execution-id>";
     static final String CONTEXT_ATTEMPT_NUMBER = "<aws.scheduler.attempt-number>";
 
+    private static final String UNIVERSAL_TARGET = "aws-sdk";
+
     private final SqsService sqsService;
     private final LambdaService lambdaService;
     private final SnsService snsService;
@@ -119,14 +121,14 @@ public class ScheduleInvoker {
         String region = regionResolver.regionOf(schedule.getArn());
         String input = contextualInput(schedule, scheduledAt, executionId, attemptNumber);
         if (isUniversalTarget(arn)) {
-            invokeUniversalTarget(arn.substring(arn.indexOf(":aws-sdk:") + ":aws-sdk:".length()),
+            invokeUniversalTarget(AwsArnUtils.parse(arn).resourceAfterType(),
                     input, region, schedule.getAccountId(), target.getRoleArn());
             return universalTargetRequest(input);
         }
 
         TargetKind kind = TargetKind.of(target);
         String payload = templatedPayload(schedule, input, scheduledAt);
-        String targetRegion = extractRegion(arn, region);
+        String targetRegion = AwsArnUtils.regionOrDefault(arn, region);
         switch (kind) {
             case SQS -> {
                 String queueUrl = AwsArnUtils.arnToQueueUrl(arn, baseUrl);
@@ -224,16 +226,16 @@ public class ScheduleInvoker {
 
         static TargetKind of(Target target) {
             String arn = target.getArn();
-            if (arn.contains(":sqs:")) {
+            if (AwsArnUtils.isArnFor(arn, "sqs")) {
                 return SQS;
             }
-            if (arn.contains(":lambda:") || arn.contains(":function:")) {
+            if (AwsArnUtils.isArnFor(arn, "lambda")) {
                 return LAMBDA;
             }
-            if (arn.contains(":sns:")) {
+            if (AwsArnUtils.isArnFor(arn, "sns")) {
                 return SNS;
             }
-            if (arn.contains(":ecs:") && target.getEcsParameters() != null) {
+            if (AwsArnUtils.isArnFor(arn, "ecs") && target.getEcsParameters() != null) {
                 return ECS_RUN_TASK;
             }
             if (isStateMachineArn(arn)) {
@@ -248,12 +250,10 @@ public class ScheduleInvoker {
 
     /**
      * Universal targets (arn:aws:scheduler:::aws-sdk:&lt;service&gt;:&lt;action&gt;) carry the real
-     * resource identifiers inside Input, not in the target ARN. They are detected before the
-     * ARN-substring routing of {@link TargetKind}, which would otherwise mis-match (e.g.
-     * "aws-sdk:sns:publish" contains ":sns:").
+     * resource identifiers inside Input, not in the target ARN, whose service is always scheduler.
      */
     private static boolean isUniversalTarget(String arn) {
-        return arn.contains(":aws-sdk:");
+        return AwsArnUtils.isArnFor(arn, "scheduler", UNIVERSAL_TARGET);
     }
 
     private String universalTargetRequest(String input) {
@@ -435,7 +435,7 @@ public class ScheduleInvoker {
                 String messageGroupId = text(params, "MessageGroupId");
                 String messageDeduplicationId = text(params, "MessageDeduplicationId");
                 Map<String, MessageAttributeValue> messageAttributes = SnsMessageAttributes.parse(params.path("MessageAttributes"));
-                String snsRegion = extractRegion(topicArn != null ? topicArn : targetArn, region);
+                String snsRegion = AwsArnUtils.regionOrDefault(topicArn != null ? topicArn : targetArn, region);
                 snsService.publish(topicArn, targetArn, null, message, subject, messageAttributes,
                         messageGroupId, messageDeduplicationId, snsRegion);
                 LOG.debugv("Scheduler delivered to SNS (universal target): {0}", topicArn);
@@ -519,7 +519,7 @@ public class ScheduleInvoker {
     }
 
     private static boolean isEventBridgePutEventsArn(String arn) {
-        return arn.contains(":events:") && arn.contains(":event-bus/");
+        return AwsArnUtils.isArnFor(arn, "events", "event-bus");
     }
 
     private static boolean isStateMachineArn(String arn) {
@@ -538,7 +538,7 @@ public class ScheduleInvoker {
     /** One PutEvents entry for an event-bus target, as delivered and as reported in diagnostics. */
     private Map<String, Object> eventBridgeEntry(Target target, String payload) {
         String busArn = target.getArn();
-        String busName = busArn.substring(busArn.indexOf(":event-bus/") + ":event-bus/".length());
+        String busName = AwsArnUtils.parse(busArn).resourceAfterType();
 
         // AWS requires DetailType and Source on the target's EventBridgeParameters for
         // event-bus targets; honor them. Keep the historical defaults as a fallback for
@@ -568,9 +568,5 @@ public class ScheduleInvoker {
                 return "{}";
             }
         }
-    }
-
-    private static String extractRegion(String arn, String defaultRegion) {
-        return AwsArnUtils.regionOrDefault(arn, defaultRegion);
     }
 }

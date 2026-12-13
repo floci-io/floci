@@ -11,6 +11,7 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import java.time.Clock;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -43,6 +44,7 @@ class SpectrumFederatedSchemaPreparationTest {
     private MskSchemaRegistry mskSchemas;
     private FederatedSchemaRegistry federatedSchemas;
     private ExternalTableMaterializer materializer;
+    private FederatedPostgresMaterializer federatedMaterializer;
     private BackendSql backend;
     private SpectrumQueryPreparation preparation;
 
@@ -54,9 +56,11 @@ class SpectrumFederatedSchemaPreparationTest {
         federatedSchemas = new FederatedSchemaRegistry(
                 AccountAwareStorageBackend.<FederatedSchemaBinding>inMemory(ACCOUNT));
         materializer = mock(ExternalTableMaterializer.class);
+        federatedMaterializer = mock(FederatedPostgresMaterializer.class);
         backend = mock(BackendSql.class);
         when(backend.permitsCachePublication()).thenReturn(true);
-        when(backend.queryString(argThat(sql -> sql != null && sql.contains("pg_namespace"))))
+        when(backend.queryString(argThat(sql -> sql != null
+                        && sql.contains("FROM pg_catalog.pg_namespace WHERE nspname"))))
                 .thenReturn(Optional.of("1"));
         ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class), JacksonConfig.jsonMapper());
         KinesisStreamingViews views = new KinesisStreamingViews(
@@ -64,8 +68,12 @@ class SpectrumFederatedSchemaPreparationTest {
                 null, null, null, Clock.systemUTC());
         preparation = new SpectrumQueryPreparation(glueSchemas, kinesisSchemas, mskSchemas, federatedSchemas,
                 new ExternalFunctionRegistry(AccountAwareStorageBackend.<ExternalFunctionBinding>inMemory(ACCOUNT)),
-                materializer, new ExternalStatementParser(), mock(GlueService.class), metadata,
-                new ExternalCatalogLocks(), views, (accountId, clusterIdentifier) -> null);
+                new LambdaUdfEvaluator(
+                        new ExternalFunctionRegistry(AccountAwareStorageBackend.<ExternalFunctionBinding>inMemory(ACCOUNT)),
+                        new LambdaUdfInvoker(null, null, null, null, null, null)),
+                materializer, federatedMaterializer, new ExternalStatementParser(), mock(GlueService.class), metadata,
+                new ExternalCatalogLocks(), views, MskStreamingViews.inMemory(),
+                (accountId, clusterIdentifier) -> null, (statement, session, sql) -> { });
     }
 
     private Optional<FederatedSchemaBinding> bound(String schema) {
@@ -221,6 +229,29 @@ class SpectrumFederatedSchemaPreparationTest {
         assertThat(error.getMessage(), containsString("ams.customers"));
         assertThat(error.getMessage(), containsString("federated MySQL external schema"));
         verify(materializer, never()).ensureCurrent(any(), any(), any(), anyString(), anyString(), any());
+    }
+
+    @Test
+    void materializesPostgresFederatedTablesOnQualifiedRead() {
+        preparation.prepare(CREATE, SESSION, backend);
+        String read = "SELECT * FROM apg.orders o JOIN apg.items i ON i.order_id = o.id";
+
+        assertThat(preparation.referencesExternal(read, SESSION), equalTo(true));
+        assertThat(preparation.prepare(read, SESSION, backend), equalTo(false));
+
+        verify(federatedMaterializer).materialize(backend, SESSION, bound("apg").orElseThrow(),
+                Set.of("orders", "items"), null);
+    }
+
+    @Test
+    void searchPathSqlMatchesMaterializedTablesInFederatedSchemasAndDropForgetsSchema() {
+        String searchSql = SpectrumQueryPreparation.federatedSearchPathSql(false, Set.of("orders"), Set.of("apg"));
+        assertThat(searchSql, containsString("pg_catalog.pg_class"));
+        assertThat(searchSql, containsString("pg_catalog.pg_namespace"));
+
+        preparation.prepare(CREATE, SESSION, backend);
+        assertThat(preparation.prepare("DROP SCHEMA apg", SESSION, backend), equalTo(true));
+        verify(federatedMaterializer).forgetSchema(SESSION.clusterKey(), "dev", "apg");
     }
 
     @Test
@@ -396,5 +427,85 @@ class SpectrumFederatedSchemaPreparationTest {
         preparation.forgetRuntime(ACCOUNT, SESSION.clusterKey());
 
         assertThat(bound("apg").isPresent(), equalTo(false));
+    }
+
+    @Test
+    void rejectsCreateViewOverFederatedPostgresSchema() {
+        preparation.prepare(CREATE, SESSION, backend);
+
+        SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
+                () -> preparation.prepare("CREATE VIEW public.v AS SELECT * FROM apg.orders", SESSION, backend));
+
+        assertThat(error.sqlState(), equalTo("0A000"));
+        assertThat(error.getMessage(), containsString("cannot be used in a view"));
+        verifyNoInteractions(federatedMaterializer);
+    }
+
+    @Test
+    void dropsInternalStagingTablesOnPlainDropSchemaRestrictAndNotOnCascade() {
+        preparation.prepare(CREATE, SESSION, backend);
+        when(federatedMaterializer.dropTableStatements(SESSION.clusterKey(), "dev", "apg"))
+                .thenReturn(List.of("DROP TABLE IF EXISTS \"apg\".\"orders\" RESTRICT"));
+
+        preparation.prepare("DROP SCHEMA apg", SESSION, backend);
+
+        verify(backend).execute(argThat(sql -> sql.startsWith("DROP TABLE IF EXISTS \"apg\".\"orders\" RESTRICT; ")
+                && sql.contains("DROP SCHEMA \"apg\" RESTRICT")));
+
+        preparation.prepare(CREATE, SESSION, backend);
+        preparation.prepare("DROP SCHEMA apg CASCADE", SESSION, backend);
+
+        verify(backend).execute(argThat(sql -> sql.startsWith("DROP SCHEMA \"apg\" CASCADE; ")
+                && sql.contains("purge_external_schema(E'apg')")));
+    }
+
+    @Test
+    void rejectsUnqualifiedTruncateWhenSearchPathResolvesToFederatedSchema() {
+        preparation.prepare(CREATE, SESSION, backend);
+        when(backend.queryString(argThat(sql -> sql != null && sql.contains("ARRAY[E'orders']"))))
+                .thenReturn(Optional.of("apg"));
+
+        SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
+                () -> preparation.prepare("TRUNCATE orders", SESSION, backend));
+
+        assertThat(error.sqlState(), equalTo("0A000"));
+    }
+
+    @Test
+    void forwardsFinishCycleToFederatedMaterializer() {
+        preparation.finishCycle(backend);
+        verify(federatedMaterializer).finishCycle(backend);
+
+        preparation.finishCycle(backend, true);
+        verify(federatedMaterializer).finishCycle(backend, true);
+    }
+
+    @Test
+    void rejectsNestedCopyExportWhenSearchPathResolvesToFederatedSchema() {
+        preparation.prepare(CREATE, SESSION, backend);
+        when(backend.queryString(argThat(sql -> sql != null && sql.contains("ARRAY[E'orders']"))))
+                .thenReturn(Optional.of("apg"));
+
+        SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
+                () -> preparation.prepare("COPY (SELECT * FROM orders) TO STDOUT", SESSION, backend));
+
+        assertThat(error.sqlState(), equalTo("0A000"));
+    }
+
+    @Test
+    void detectsNonTransactionalPostgresFederatedQueries() {
+        preparation.prepare(CREATE, SESSION, backend);
+        preparation.prepare(CREATE_MYSQL, SESSION, backend);
+
+        assertThat(preparation.referencesFederatedPostgres(
+                "SELECT * FROM apg.orders o JOIN apg.items i ON i.order_id = o.id", SESSION), equalTo(true));
+        assertThat(preparation.referencesFederatedPostgres(
+                "SET timezone = 'UTC'; SELECT * FROM apg.orders o JOIN apg.items i ON i.order_id = o.id", SESSION),
+                equalTo(true));
+        assertThat(preparation.referencesFederatedPostgres("DROP SCHEMA apg", SESSION), equalTo(false));
+        assertThat(preparation.referencesFederatedPostgres(
+                "BEGIN; SELECT * FROM apg.orders; COMMIT;", SESSION), equalTo(false));
+        assertThat(preparation.referencesFederatedPostgres(
+                "SELECT * FROM ams.customers", SESSION), equalTo(false));
     }
 }

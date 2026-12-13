@@ -72,6 +72,26 @@ class BedrockApplicationInferenceProfileServiceTest {
     }
 
     @Test
+    void theInferenceTargetAModelIdNamesIsTheModelOrTheProfileAndTheModelOfEachRegionItRoutesTo() {
+        assertEquals(List.of(MODEL_ARN), service.inferenceTargetArns("amazon.nova-micro-v1:0", REGION));
+        assertEquals(List.of(MODEL_ARN), service.inferenceTargetArns(MODEL_ARN, REGION));
+        assertEquals(List.of("arn:aws:bedrock:us-east-1:" + ACCOUNT + ":inference-profile/us.amazon.nova-micro-v1:0",
+                        MODEL_ARN, "arn:aws:bedrock:us-east-2::foundation-model/amazon.nova-micro-v1:0",
+                        "arn:aws:bedrock:us-west-2::foundation-model/amazon.nova-micro-v1:0"),
+                service.inferenceTargetArns("us.amazon.nova-micro-v1:0", REGION));
+        ApplicationInferenceProfile application = service.createApplicationInferenceProfile(
+                "target", null, MODEL_ARN, Map.of(), REGION);
+        assertEquals(List.of(application.getInferenceProfileArn(), MODEL_ARN),
+                service.inferenceTargetArns(application.getInferenceProfileArn(), REGION));
+        // The runtime invokes any identifier, so one the catalog does not list still names that model, and an ARN
+        // naming no profile Floci holds names the resource it is.
+        assertEquals(List.of("arn:aws:bedrock:us-east-1::foundation-model/example.unlisted-v1:0"),
+                service.inferenceTargetArns("example.unlisted-v1:0", REGION));
+        String foreign = "arn:aws:bedrock:us-east-1:111122223333:inference-profile/us.amazon.nova-micro-v1:0";
+        assertEquals(List.of(foreign), service.inferenceTargetArns(foreign, REGION));
+    }
+
+    @Test
     void deleteRemovesTheProfileAndCannotDeleteSystemProfiles() {
         ApplicationInferenceProfile created = service.createApplicationInferenceProfile(
                 "to delete", null, MODEL_ARN, Map.of(), REGION);

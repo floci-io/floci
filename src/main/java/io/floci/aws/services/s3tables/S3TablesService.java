@@ -37,6 +37,8 @@ public class S3TablesService {
     private static final String TABLE_INFIX = "/table/";
     private static final String NAMESPACE_INFIX = "/namespace/";
     private static final int LIST_PAGE_SIZE = 1000;
+    private static final String SSE_AES256 = "AES256";
+    private static final String SSE_KMS = "aws:kms";
     private static final int MAX_TAGS = 50;
     private static final int TAG_KEY_MAX = 128;
     private static final int TAG_VALUE_MAX = 256;
@@ -50,12 +52,15 @@ public class S3TablesService {
     private final StorageBackend<String, TableBucket> store;
     private final RegionResolver regionResolver;
     private final S3Service s3Service;
+    private final IcebergTableMetadataWriter icebergMetadata;
 
     @Inject
-    public S3TablesService(StorageFactory factory, RegionResolver regionResolver, S3Service s3Service) {
+    public S3TablesService(StorageFactory factory, RegionResolver regionResolver, S3Service s3Service,
+                           IcebergTableMetadataWriter icebergMetadata) {
         this.store = factory.create("s3tables", "s3tables.json", new TypeReference<Map<String, TableBucket>>() {});
         this.regionResolver = regionResolver;
         this.s3Service = s3Service;
+        this.icebergMetadata = icebergMetadata;
     }
 
     public synchronized TableBucket createTableBucket(String name, Object encryptionConfiguration,
@@ -87,8 +92,72 @@ public class S3TablesService {
     }
 
     public synchronized Object getTableBucketEncryption(String tableBucketArn, String region) {
-        Object configuration = getTableBucket(tableBucketArn, region).getEncryptionConfiguration();
-        return configuration == null ? Map.of("sseAlgorithm", "AES256") : configuration;
+        return bucketEncryption(getTableBucket(tableBucketArn, region));
+    }
+
+    public synchronized void putTableBucketEncryption(String tableBucketArn, Object encryptionConfiguration,
+                                                      String region) {
+        validateEncryption(encryptionConfiguration);
+        setBucketEncryption(getTableBucket(tableBucketArn, region), encryptionConfiguration, region);
+    }
+
+    public synchronized void deleteTableBucketEncryption(String tableBucketArn, String region) {
+        setBucketEncryption(getTableBucket(tableBucketArn, region), null, region);
+    }
+
+    private void validateEncryption(Object encryptionConfiguration) {
+        if (!(encryptionConfiguration instanceof Map<?, ?> configuration)) {
+            throw badRequest("encryptionConfiguration is required.");
+        }
+        Object algorithm = configuration.get("sseAlgorithm");
+        if (!SSE_AES256.equals(algorithm) && !SSE_KMS.equals(algorithm)) {
+            throw badRequest("sseAlgorithm must be AES256 or aws:kms.");
+        }
+        if (SSE_KMS.equals(algorithm)
+                && !(configuration.get("kmsKeyArn") instanceof String keyArn && !keyArn.isBlank())) {
+            throw badRequest("kmsKeyArn is required when sseAlgorithm is aws:kms.");
+        }
+    }
+
+    /**
+     * Changes a bucket's default for new tables, first pinning the default its existing tables were created under,
+     * and leaves the bucket as it was when the change cannot be saved.
+     */
+    private void setBucketEncryption(TableBucket bucket, Object encryptionConfiguration, String region) {
+        Object previous = bucket.getEncryptionConfiguration();
+        Object inherited = bucketEncryption(bucket);
+        List<S3Table> pinned = new ArrayList<>();
+        for (Namespace namespace : bucket.getNamespaces().values()) {
+            for (S3Table table : namespace.getTables().values()) {
+                if (table.getEncryptionConfiguration() == null) {
+                    table.setEncryptionConfiguration(inherited);
+                    pinned.add(table);
+                }
+            }
+        }
+        bucket.setEncryptionConfiguration(encryptionConfiguration);
+        try {
+            persist(bucket, region);
+        } catch (RuntimeException e) {
+            bucket.setEncryptionConfiguration(previous);
+            for (S3Table table : pinned) {
+                table.setEncryptionConfiguration(null);
+            }
+            throw e;
+        }
+    }
+
+    private static Object bucketEncryption(TableBucket bucket) {
+        Object configuration = bucket.getEncryptionConfiguration();
+        return configuration == null ? Map.of("sseAlgorithm", SSE_AES256) : configuration;
+    }
+
+    /** A table's own encryption, or the default of the table bucket it was created in when it set none. */
+    public synchronized Object getTableEncryption(String tableBucketArn, String namespaceName, String name,
+                                                  String region) {
+        TableBucket bucket = getTableBucket(tableBucketArn, region);
+        Object configuration = getTable(bucket, namespaceName, name).getEncryptionConfiguration();
+        return configuration == null ? bucketEncryption(bucket) : configuration;
     }
 
     public synchronized List<TableBucket> listTableBuckets(String prefix, String region) {
@@ -193,8 +262,12 @@ public class S3TablesService {
         table.setNamespaceId(namespace.getNamespaceId());
         table.setTableBucketId(bucket.getTableBucketId());
         table.setWarehouseLocation(createWarehouse(region));
-        namespace.getTables().put(name, table);
         try {
+            Map<?, ?> iceberg = icebergToWrite(metadata);
+            if (iceberg != null) {
+                table.setMetadataLocation(icebergMetadata.writeInitialMetadata(table.getWarehouseLocation(), iceberg));
+            }
+            namespace.getTables().put(name, table);
             persist(bucket, region);
         } catch (RuntimeException e) {
             namespace.getTables().remove(name);
@@ -202,6 +275,20 @@ public class S3TablesService {
             throw e;
         }
         return table;
+    }
+
+    /**
+     * {@code metadata.iceberg} when it gives a schema, or properties without a {@code schemaV2}, from which S3 Tables
+     * writes the table's first metadata file (properties without any schema being refused); null otherwise, a
+     * {@code schemaV2} leaving the table without metadata until a client commits some.
+     */
+    private static Map<?, ?> icebergToWrite(Object metadata) {
+        if (metadata instanceof Map<?, ?> tableMetadata && tableMetadata.get("iceberg") instanceof Map<?, ?> iceberg
+                && (iceberg.containsKey("schema")
+                        || iceberg.containsKey("properties") && !iceberg.containsKey("schemaV2"))) {
+            return iceberg;
+        }
+        return null;
     }
 
     public synchronized S3Table getTable(String tableBucketArn, String namespaceName, String name, String region) {
@@ -304,20 +391,17 @@ public class S3TablesService {
     /**
      * The policies S3 Tables holds on what {@code arn} names, found as {@link #storedTags} finds it, in the account and
      * Region the ARN names, whichever account asks: a table bucket's own, and for a table of it the bucket's and the
-     * table's, which both govern it; empty for another ARN, one naming nothing stored, or nothing with a policy.
+     * table's, which both govern it. A table of the bucket it holds none of yet (the one a create makes, its id open)
+     * is governed by the bucket's alone. Empty for another ARN, one naming no stored bucket, or nothing with a policy.
      */
     public synchronized List<String> storedPolicies(String arn) {
         TableBucket bucket = storedBucketOf(arn).orElse(null);
         if (bucket == null) {
             return List.of();
         }
-        if (arn.equals(bucket.getArn())) {
-            return bucket.getResourcePolicy() == null ? List.of() : List.of(bucket.getResourcePolicy());
-        }
-        return storedTableOf(bucket, arn)
-                .map(table -> Stream.of(bucket.getResourcePolicy(), table.getResourcePolicy())
-                        .filter(Objects::nonNull).toList())
-                .orElse(List.of());
+        String tablePolicy = arn.equals(bucket.getArn()) ? null
+                : storedTableOf(bucket, arn).map(S3Table::getResourcePolicy).orElse(null);
+        return Stream.of(bucket.getResourcePolicy(), tablePolicy).filter(Objects::nonNull).toList();
     }
 
     /** The table bucket {@code arn} names, or the bucket of the table it names, in the account and Region it names. */

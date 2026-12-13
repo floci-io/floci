@@ -7,6 +7,7 @@ import io.floci.aws.testutil.S3RequestSigner;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
+import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.MethodOrderer;
@@ -69,6 +70,8 @@ class S3AuthEnforcementIntegrationTest {
     private static final String VERSION_KEY = "versioned.txt";
     private static final String WRITE_KEY = "signed.txt";
     private static final String ANON_WRITE_KEY = "anon.txt";
+    private static final String ANON_POST_KEY = "anon-posted.txt";
+    private static final String TAGGED_KEY = "tagged.txt";
     private static final String SIGNING_TIMESTAMP = DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'")
             .withZone(ZoneOffset.UTC)
             .format(Instant.now());
@@ -194,6 +197,25 @@ class S3AuthEnforcementIntegrationTest {
         .then()
             .statusCode(403)
             .body(containsString("AccessDenied"));
+    }
+
+    @Test
+    @Order(5)
+    void unsignedRequestCannotListTheAccountsBuckets() {
+        // ListBuckets acts on no bucket, so no bucket policy can grant it to an anonymous caller.
+        given()
+        .when()
+            .get("/")
+        .then()
+            .statusCode(403)
+            .body(containsString("AccessDenied"));
+        given()
+            .filter(LOCAL_SIGNER)
+        .when()
+            .get("/")
+        .then()
+            .statusCode(200)
+            .body(containsString("<Name>" + PRIVATE_BUCKET + "</Name>"));
     }
 
     @Test
@@ -817,12 +839,29 @@ class S3AuthEnforcementIntegrationTest {
             .statusCode(403)
             .body(containsString("AccessDenied"));
 
+        anonymousPostForm(WRITE_BUCKET, ANON_WRITE_KEY, "posted-by-anonymous")
+        .then()
+            .statusCode(403)
+            .body(containsString("AccessDenied"));
+
         given()
             .filter(LOCAL_SIGNER)
         .when()
             .get("/" + WRITE_BUCKET + "/" + ANON_WRITE_KEY)
         .then()
             .statusCode(404);
+    }
+
+    /**
+     * A browser POST form naming no credential and carrying no policy, which S3 decides as anonymous from the bucket
+     * policy and ACLs, as it does an anonymous PutObject.
+     */
+    private static Response anonymousPostForm(String bucket, String key, String body) {
+        return given()
+            .multiPart("key", key)
+            .multiPart("file", key, body.getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+            .post("/" + bucket);
     }
 
     @Test
@@ -1196,6 +1235,17 @@ class S3AuthEnforcementIntegrationTest {
             .statusCode(200)
             .body(equalTo("anonymous via public-read-write ACL"));
 
+        anonymousPostForm(PUBLIC_WRITE_ACL_BUCKET, ANON_POST_KEY, "anonymous form via public-read-write ACL")
+        .then()
+            .statusCode(204);
+        given()
+            .filter(LOCAL_SIGNER)
+        .when()
+            .get("/" + PUBLIC_WRITE_ACL_BUCKET + "/" + ANON_POST_KEY)
+        .then()
+            .statusCode(200)
+            .body(equalTo("anonymous form via public-read-write ACL"));
+
         given()
             .body("overwrite attempt")
         .when()
@@ -1239,6 +1289,11 @@ class S3AuthEnforcementIntegrationTest {
             .body("should stay denied despite public-read-write ACL")
         .when()
             .put("/" + DENY_WRITE_ACL_BUCKET + "/" + ANON_WRITE_KEY)
+        .then()
+            .statusCode(403)
+            .body(containsString("AccessDenied"));
+
+        anonymousPostForm(DENY_WRITE_ACL_BUCKET, ANON_POST_KEY, "should stay denied despite public-read-write ACL")
         .then()
             .statusCode(403)
             .body(containsString("AccessDenied"));
@@ -1411,10 +1466,11 @@ class S3AuthEnforcementIntegrationTest {
 
     @Test
     @Order(43)
-    void conditionalPolicyDenyFailsClosedOverridingPublicWriteAcl() {
-        // Floci has no request context to evaluate a Condition against, so a conditional Deny
-        // is treated as applying (fail closed) -- consistent with S3PublicAccessEvaluatorTest's
-        // conditionalDenyFailsClosedAndOverridesAllow, this must also override the ACL fallback.
+    void aConditionalPolicyDenyOverridesAPublicWriteAclOnlyWhenItsConditionHolds() {
+        // A bucket policy is evaluated for an anonymous caller as IAM evaluates any resource policy, so a Deny limited
+        // by a condition refuses only the requests meeting it; where it does, it overrides the ACL fallback. The
+        // request offers aws:SourceIp, the address it came from: here the test's loopback client; and
+        // aws:SecureTransport, false over the test's plain HTTP.
         createBucketWithoutPublicAccessBlock(CONDITIONAL_DENY_ACL_BUCKET);
         enableLegacyAcls(CONDITIONAL_DENY_ACL_BUCKET);
 
@@ -1429,12 +1485,33 @@ class S3AuthEnforcementIntegrationTest {
         given()
             .filter(LOCAL_SIGNER)
             .contentType("application/json")
-            .body(conditionalDenyObjectActionPolicy(CONDITIONAL_DENY_ACL_BUCKET, "s3:PutObject"))
+            .body(conditionalDenyObjectActionPolicy(CONDITIONAL_DENY_ACL_BUCKET, "s3:PutObject",
+                    "\"203.0.113.0/24\""))
         .when()
             .put("/" + CONDITIONAL_DENY_ACL_BUCKET + "?policy")
         .then()
             .statusCode(200);
+        given()
+            .body("written: the request does not come from the denied range")
+        .when()
+            .put("/" + CONDITIONAL_DENY_ACL_BUCKET + "/" + ANON_WRITE_KEY)
+        .then()
+            .statusCode(200);
+        // The public ACL lets anyone create an object, not replace one, so each later attempt writes a missing key and
+        // only the policy can refuse it.
+        given().filter(LOCAL_SIGNER).when().delete("/" + CONDITIONAL_DENY_ACL_BUCKET + "/" + ANON_WRITE_KEY)
+        .then()
+            .statusCode(204);
 
+        given()
+            .filter(LOCAL_SIGNER)
+            .contentType("application/json")
+            .body(conditionalDenyObjectActionPolicy(CONDITIONAL_DENY_ACL_BUCKET, "s3:PutObject",
+                    "[\"127.0.0.0/8\", \"::1/128\"]"))
+        .when()
+            .put("/" + CONDITIONAL_DENY_ACL_BUCKET + "?policy")
+        .then()
+            .statusCode(200);
         given()
             .body("should stay denied despite the public-read-write ACL")
         .when()
@@ -1442,6 +1519,74 @@ class S3AuthEnforcementIntegrationTest {
         .then()
             .statusCode(403)
             .body(containsString("AccessDenied"));
+        given()
+            .filter(LOCAL_SIGNER)
+            .body("a signed request comes from the denied range too")
+        .when()
+            .put("/" + CONDITIONAL_DENY_ACL_BUCKET + "/" + ANON_WRITE_KEY)
+        .then()
+            .statusCode(403)
+            .body(containsString("AccessDenied"));
+
+        given()
+            .filter(LOCAL_SIGNER)
+            .contentType("application/json")
+            .body("""
+                {"Version":"2012-10-17","Statement":{"Effect":"Deny","Principal":"*","Action":"s3:PutObject",
+                 "Resource":"arn:aws:s3:::%s/*","Condition":{"Bool":{"aws:SecureTransport":"false"}}}}
+                """.formatted(CONDITIONAL_DENY_ACL_BUCKET))
+        .when()
+            .put("/" + CONDITIONAL_DENY_ACL_BUCKET + "?policy")
+        .then()
+            .statusCode(200);
+        given()
+            .body("refused: the request was not sent over TLS")
+        .when()
+            .put("/" + CONDITIONAL_DENY_ACL_BUCKET + "/" + ANON_WRITE_KEY)
+        .then()
+            .statusCode(403)
+            .body(containsString("AccessDenied"));
+        given().filter(LOCAL_SIGNER).when().delete("/" + CONDITIONAL_DENY_ACL_BUCKET + "/" + ANON_WRITE_KEY)
+        .then()
+            .statusCode(204);
+
+        // A read takes s3:ExistingObjectTag/<key>, the tags of the object it reads, so a deny limited by them refuses
+        // an anonymous read of an object carrying them, though the policy lets everyone read. The policy replaces the
+        // one refusing writes over plain HTTP, so the object can be put.
+        given()
+            .filter(LOCAL_SIGNER)
+            .contentType("application/json")
+            .body("""
+                {"Version":"2012-10-17","Statement":[
+                 {"Effect":"Allow","Principal":"*","Action":"s3:GetObject","Resource":"arn:aws:s3:::%1$s/*"},
+                 {"Effect":"Deny","Principal":"*","Action":"s3:GetObject","Resource":"arn:aws:s3:::%1$s/*",
+                  "Condition":{"StringEquals":{"s3:ExistingObjectTag/classification":"private"}}}]}
+                """.formatted(CONDITIONAL_DENY_ACL_BUCKET))
+        .when()
+            .put("/" + CONDITIONAL_DENY_ACL_BUCKET + "?policy")
+        .then()
+            .statusCode(200);
+        given().filter(LOCAL_SIGNER).body("tagged").when().put("/" + CONDITIONAL_DENY_ACL_BUCKET + "/" + TAGGED_KEY)
+        .then()
+            .statusCode(200);
+        given().when().get("/" + CONDITIONAL_DENY_ACL_BUCKET + "/" + TAGGED_KEY)
+        .then()
+            .statusCode(200);
+        given()
+            .filter(LOCAL_SIGNER)
+            .contentType("application/xml")
+            .body("<Tagging><TagSet><Tag><Key>classification</Key><Value>private</Value></Tag></TagSet></Tagging>")
+        .when()
+            .put("/" + CONDITIONAL_DENY_ACL_BUCKET + "/" + TAGGED_KEY + "?tagging")
+        .then()
+            .statusCode(200);
+        given().when().get("/" + CONDITIONAL_DENY_ACL_BUCKET + "/" + TAGGED_KEY)
+        .then()
+            .statusCode(403)
+            .body(containsString("AccessDenied"));
+        given().filter(LOCAL_SIGNER).when().delete("/" + CONDITIONAL_DENY_ACL_BUCKET + "/" + TAGGED_KEY)
+        .then()
+            .statusCode(204);
     }
 
     @Test
@@ -1581,7 +1726,7 @@ class S3AuthEnforcementIntegrationTest {
             .body(equalTo("locked"));
     }
 
-    private static String conditionalDenyObjectActionPolicy(String bucket, String action) {
+    private static String conditionalDenyObjectActionPolicy(String bucket, String action, String sourceIps) {
         return """
                 {
                   "Version": "2012-10-17",
@@ -1591,13 +1736,13 @@ class S3AuthEnforcementIntegrationTest {
                     "Action": "%s",
                     "Resource": "arn:aws:s3:::%s/*",
                     "Condition": {
-                      "StringEquals": {
-                        "aws:SourceIp": "203.0.113.0/24"
+                      "IpAddress": {
+                        "aws:SourceIp": %s
                       }
                     }
                   }
                 }
-                """.formatted(action, bucket);
+                """.formatted(action, bucket, sourceIps);
     }
 
     private static String completeMultipartBody(String eTag) {
@@ -2539,6 +2684,44 @@ class S3AuthEnforcementIntegrationTest {
         // "new" has no null version: its public current version does not make one readable.
         given().when().get("/" + bucket + "/new").then().statusCode(200).body(equalTo("new"));
         given().queryParam("versionId", "null").when().get("/" + bucket + "/new").then().statusCode(403);
+    }
+
+    /**
+     * S3 decides a write by the keys the request sends, as IAM decides a request it checks: a bucket policy denying
+     * the tags a PutBucketTagging sets refuses the request setting them, an anonymous one or a signed one, and not one
+     * setting others.
+     */
+    @Test
+    @Order(60)
+    void aBucketPolicyDenyOnTheTagsARequestSetsRefusesIt() {
+        String bucket = "auth-request-tag-deny-bucket";
+        createBucketWithoutPublicAccessBlock(bucket);
+        given()
+            .filter(LOCAL_SIGNER)
+            .contentType("application/json")
+            .body("""
+                    {"Version":"2012-10-17","Statement":[
+                     {"Effect":"Allow","Principal":"*","Action":"s3:PutBucketTagging","Resource":"arn:aws:s3:::%1$s"},
+                     {"Effect":"Deny","Principal":"*","Action":"s3:PutBucketTagging","Resource":"arn:aws:s3:::%1$s",
+                      "Condition":{"StringEquals":{"aws:RequestTag/protected":"true"}}}]}""".formatted(bucket))
+        .when()
+            .put("/" + bucket + "?policy")
+        .then()
+            .statusCode(200);
+        String allowed = "<Tagging><TagSet><Tag><Key>team</Key><Value>web</Value></Tag></TagSet></Tagging>";
+        String denied = "<Tagging><TagSet><Tag><Key>protected</Key><Value>true</Value></Tag></TagSet></Tagging>";
+
+        given().contentType("application/xml").body(allowed).when().put("/" + bucket + "?tagging")
+        .then()
+            .statusCode(204);
+        given().contentType("application/xml").body(denied).when().put("/" + bucket + "?tagging")
+        .then()
+            .statusCode(403)
+            .body(containsString("AccessDenied"));
+        given().filter(LOCAL_SIGNER).contentType("application/xml").body(denied).when().put("/" + bucket + "?tagging")
+        .then()
+            .statusCode(403)
+            .body(containsString("AccessDenied"));
     }
 
     private static String publicObjectActionPolicy(String bucket, String action) {

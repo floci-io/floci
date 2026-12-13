@@ -110,12 +110,14 @@ AWS::BedrockAgentCore::Memory	MemoryStrategies	accepted and not stored, a warnin
 AWS::BedrockAgentCore::Memory	NamespaceKeys	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Memory	StreamDeliveryResources	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Runtime	CapacityProviderConfiguration	accepted and not stored, a warning is logged
+AWS::BedrockAgentCore::Runtime	CpuConfigurations	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Runtime	FilesystemConfigurations	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Runtime	HooksConfiguration	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Runtime	LifecycleConfiguration	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Runtime	PlatformVersion	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Runtime	RequestHeaderConfiguration	accepted and not stored, a warning is logged
 AWS::BedrockAgentCore::Runtime	ResourceConfigurations	accepted and not stored, a warning is logged
+AWS::BedrockAgentCore::Runtime	WorkloadIdentityTemplateArn	accepted and not stored, a warning is logged
 AWS::CertificateManager::Certificate	CertificateAuthorityArn	accepted and ignored
 AWS::CertificateManager::Certificate	CertificateUsage	accepted and ignored
 AWS::CertificateManager::Certificate	DomainValidationOptions	accepted and ignored, as the AcmCfnProvisioner javadoc records
@@ -137,20 +139,24 @@ AWS::CloudTrail::Trail	KMSKeyId	accepted and ignored
 AWS::CloudTrail::Trail	RecursiveLogging	accepted and ignored
 AWS::CloudTrail::Trail	Tags	accepted and ignored
 AWS::CloudWatch::Alarm	ActionConfiguration	accepted and ignored
-AWS::CloudWatch::Alarm	EvaluateLowSampleCountPercentile	accepted and ignored
 AWS::CloudWatch::Alarm	EvaluationWindow	accepted and ignored
-AWS::CloudWatch::Alarm	ExtendedStatistic	accepted and ignored
 AWS::CloudWatch::Alarm	Metrics	accepted and ignored
 AWS::CloudWatch::Alarm	Tags	accepted and ignored
 AWS::CloudWatch::Alarm	ThresholdMetricId	accepted and ignored
 AWS::CloudWatch::Alarm	WarmUpConfiguration	accepted and ignored
 AWS::CloudWatch::CompositeAlarm	ActionConfiguration	accepted and ignored
+AWS::CloudWatch::OTelEnrichment	EnableTagEnrichment	accepted and ignored
+AWS::CodeDeploy::DeploymentGroup	Deployment	accepted and ignored; the stack creates the group without running a first deployment
+AWS::CodeDeploy::DeploymentGroup	Ec2DeploymentOptions	accepted and ignored
 AWS::Cognito::UserPoolClient	AuthSessionValidity	accepted and ignored
 AWS::Cognito::UserPoolClient	EnablePropagateAdditionalUserContextData	accepted and ignored
+AWS::Cognito::UserPoolClient	PublishSecretsInAWSSecretsManager	accepted and ignored
 AWS::Cognito::UserPoolDomain	Routing	accepted and ignored, as the CognitoCfnProvisioner javadoc records
 AWS::Cognito::UserPoolIdentityProvider	AcrMapping	accepted and ignored
 AWS::Config::ConfigRule	Compliance	accepted and ignored
 AWS::DSQL::Cluster	MetricGroups	accepted and ignored
+AWS::DSQL::Cluster	RecoveryPeriodInDays	accepted and ignored
+AWS::DSQL::Cluster	Source	accepted and ignored
 AWS::DynamoDB::GlobalTable	GlobalTableSourceArn	accepted and ignored
 AWS::DynamoDB::GlobalTable	GlobalTableWitnesses	accepted and ignored
 AWS::DynamoDB::GlobalTable	MultiRegionConsistency	accepted and ignored
@@ -212,11 +218,8 @@ AWS::EC2::NatGateway	VpcId	accepted and ignored
 AWS::EC2::NetworkAcl	Tags	accepted and ignored
 AWS::EC2::Route	CarrierGatewayId	accepted and ignored
 AWS::EC2::Route	CoreNetworkArn	accepted and ignored
-AWS::EC2::Route	InstanceId	accepted and ignored
 AWS::EC2::Route	LocalGatewayId	accepted and ignored
-AWS::EC2::Route	NetworkInterfaceId	accepted and ignored
 AWS::EC2::Route	OdbNetworkArn	accepted and ignored
-AWS::EC2::Route	TransitGatewayId	accepted and ignored
 AWS::EC2::Route	VpcEndpointId	accepted and ignored
 AWS::EC2::Subnet	AssignIpv6AddressOnCreation	accepted and ignored
 AWS::EC2::Subnet	AvailabilityZoneId	accepted and ignored
@@ -370,7 +373,6 @@ AWS::KinesisFirehose::DeliveryStream	MSKSourceConfiguration	documented as ignore
 AWS::KinesisFirehose::DeliveryStream	RedshiftDestinationConfiguration	documented as ignored (docs/services/cloudformation.md, Kinesis Data Firehose)
 AWS::KinesisFirehose::DeliveryStream	SnowflakeDestinationConfiguration	documented as ignored (docs/services/cloudformation.md, Kinesis Data Firehose)
 AWS::KinesisFirehose::DeliveryStream	SplunkDestinationConfiguration	documented as ignored (docs/services/cloudformation.md, Kinesis Data Firehose)
-AWS::Lambda::Alias	ProvisionedConcurrencyConfig	accepted and ignored
 AWS::Lambda::CodeSigningConfig	Tags	accepted and ignored
 AWS::Lambda::EventSourceMapping	AmazonManagedKafkaEventSourceConfig	accepted and ignored
 AWS::Lambda::EventSourceMapping	DocumentDBEventSourceConfig	accepted and ignored
@@ -418,7 +420,6 @@ AWS::Pipes::Pipe	KmsKeyIdentifier	accepted and ignored
 AWS::Pipes::Pipe	LogConfiguration	accepted and ignored
 AWS::RDS::DBCluster	AllocatedStorage	accepted and ignored
 AWS::RDS::DBCluster	AutoMinorVersionUpgrade	accepted and ignored
-AWS::RDS::DBCluster	AvailabilityZones	accepted and ignored
 AWS::RDS::DBCluster	BacktrackWindow	accepted and ignored
 AWS::RDS::DBCluster	BackupRetentionPeriod	accepted and ignored
 AWS::RDS::DBCluster	CopyTagsToSnapshot	accepted and ignored

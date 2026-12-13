@@ -144,6 +144,12 @@ final class WebhookEvents {
 
     static PublishedEvent event(JsonNode data, String rawData, Map<String, String> metadata, EventIds ids,
                                 String contentType, Instant ingested, String eventId, String sequenceNumber) {
+        return event(data, rawData, metadata, ids, contentType, Map.of(), ingested, eventId, sequenceNumber);
+    }
+
+    static PublishedEvent event(JsonNode data, String rawData, Map<String, String> metadata, EventIds ids,
+                                String contentType, Map<String, String> afterIngestion, Instant ingested,
+                                String eventId, String sequenceNumber) {
         ObjectNode copied = JsonNodeFactory.instance.objectNode();
         metadata.forEach(copied::put);
         ObjectNode system = JsonNodeFactory.instance.objectNode();
@@ -151,6 +157,7 @@ final class WebhookEvents {
         system.put("DeduplicationId", ids.deduplicationId());
         system.put("ContentType", contentType);
         system.put("aws:IngestionTime", INGESTION_TIME.format(ingested));
+        afterIngestion.forEach(system::put);
         system.put("aws:EventId", eventId);
         system.put("aws:SequenceNumber", sequenceNumber);
         system.put("aws:DeliveryType", "LIVE");

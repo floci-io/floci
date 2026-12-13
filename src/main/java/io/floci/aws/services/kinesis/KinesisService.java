@@ -53,6 +53,9 @@ public class KinesisService implements ResourceProvider {
     private static final String DEFAULT_STREAM_MODE = "PROVISIONED";
     private static final int DEFAULT_INSPECTION_RECORD_LIMIT = 100;
     private static final int MAX_INSPECTION_RECORD_LIMIT = 1000;
+    // GetRecords caps a page at 10,000 records and defaults to that cap when Limit is absent. The request
+    // shape refuses a larger Limit, so this bound is what a page stops at, not what it asks for.
+    private static final int MAX_RECORDS_PER_PAGE = 10_000;
     // MaxRecordSizeInKiB bounds, as AWS constrains them on CreateStream and
     // UpdateMaxRecordSize. The per-stream default lives on KinesisStream.
     private static final int MIN_RECORD_SIZE_KIB = 1024;
@@ -180,6 +183,10 @@ public class KinesisService implements ResourceProvider {
 
     private void beginStatusUpdate(KinesisStream stream) {
         enterStatusWindow(stream, "UPDATING", updatingDelayMillis);
+    }
+
+    boolean inRegionPartition(AwsArnUtils.Arn arn) {
+        return regionResolver.inRegionPartition(arn);
     }
 
     public KinesisStream createStream(String streamName, int shardCount, String region) {
@@ -313,7 +320,8 @@ public class KinesisService implements ResourceProvider {
      * name alone, or an ARN for another account, region or resource type, names no stream here.
      */
     public KinesisStream describeStreamByArn(String streamArn, String region) {
-        String streamName = streamArn.substring(streamArn.lastIndexOf('/') + 1);
+        String streamName = AwsArnUtils.parseOrThrow(streamArn, () -> new AwsException(
+                "ResourceNotFoundException", "Stream " + streamArn + " not found", 400)).resourceId();
         KinesisStream stream = resolveStream(streamName, region);
         if (!streamArn.equals(stream.getStreamArn())) {
             throw new AwsException("ResourceNotFoundException", "Stream " + streamName + " not found", 400);
@@ -543,7 +551,7 @@ public class KinesisService implements ResourceProvider {
     }
 
     private String streamNameFromTagArn(String resourceArn) {
-        return AwsArnUtils.parse(resourceArn).resource().substring("stream/".length());
+        return AwsArnUtils.parse(resourceArn).resourceId();
     }
 
     private KinesisConsumer resolveConsumerForTags(String key) {
@@ -1439,7 +1447,7 @@ public class KinesisService implements ResourceProvider {
     private Map<String, Object> recordsPage(String streamName, String shardId, ShardReadSnapshot read,
                                              int startIndex, Integer limit) {
         List<KinesisRecord> allRecords = read.records().records();
-        int max = limit != null ? Math.min(limit, 1000) : 1000;
+        int max = limit != null ? Math.min(limit, MAX_RECORDS_PER_PAGE) : MAX_RECORDS_PER_PAGE;
         List<KinesisRecord> result = new ArrayList<>();
         int nextIndex = startIndex;
         for (int i = startIndex; i < allRecords.size() && result.size() < max; i++) {

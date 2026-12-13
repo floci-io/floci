@@ -24,6 +24,10 @@ Cloud Control.
 - **Asynchronous create/delete**: `CreateResource` returns an `IN_PROGRESS` `ProgressEvent`
   and a request token immediately; provisioning runs in the background. Poll
   `GetResourceRequestStatus` with the token until the status is `SUCCESS` or `FAILED`.
+  When the resource provisioner reports a failure, its reason is returned in
+  `ProgressEvent.StatusMessage`. If the provisioner identifies a resource left by
+  that attempt, the failed event includes its identifier. Use `DeleteResource` to
+  remove it and any recorded partial attachments.
   `DeleteResource` is synchronous (deletes are fast enough not to need polling) but
   still returns a `ProgressEvent` for API-shape consistency.
 - **Create backpressure**: creates run on 4 workers with room for 64 more queued, both
@@ -31,7 +35,11 @@ Cloud Control.
   `CreateResource` beyond that fails with `ThrottlingException` (HTTP 400) and no
   request token; the AWS SDKs retry it automatically. Outside `memory` storage mode,
   creates still `IN_PROGRESS` when Floci stopped are replayed on the next start, even
-  past that limit.
+  past that limit. If shutdown interrupted a create after the provisioner marked a
+  resource as owned, replay first removes that attempt's partial resource using its
+  saved delete attributes. The retry keeps the original request token and can produce
+  a new resource identifier. If cleanup fails, the token reports the failure and the
+  original identifier so the caller can use `DeleteResource`.
 - **`ListResources` / `GetResource` type coverage**: the read side lists
   `AWS::S3::Bucket`, `AWS::EC2::VPC`, `AWS::EC2::Subnet`, `AWS::EC2::SecurityGroup`,
   `AWS::EC2::Instance`, `AWS::EC2::LaunchTemplate`, `AWS::IAM::Role`, `AWS::IAM::User`,

@@ -1,0 +1,43 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonbedrock.html",
+      "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_InvokeModel.html",
+      "https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-permissions-id.html"
+    ],
+    "fetcher": "tools/aws/fetch_bedrock_guardrail_conditions.py",
+    "retrieved": "2026-12-10",
+    "note": "The Bedrock key whose row of the Service Authorization Reference's table of condition keys gives its value as a guardrail's ARN, or its ARN and numeric version, with the member the row names and the member the API reference says holds the guardrail's version number, the value it says that member can also hold, the inference APIs the user guide names, and the guide's examples of a numeric version and of the DRAFT version, each copied as it stands."
+  },
+  "keys": [
+    {
+      "key": "bedrock:GuardrailIdentifier",
+      "operations": [
+        "Converse",
+        "ConverseStream",
+        "InvokeModel",
+        "InvokeModelWithResponseStream"
+      ],
+      "member": "guardrailIdentifier",
+      "separator": ":",
+      "version": "guardrailVersion",
+      "unversioned": [
+        "DRAFT"
+      ],
+      "row": "Filters access by the GuardrailIdentifier containing the GuardrailArn or the GuardrailArn:NumericVersion",
+      "memberSentence": "The unique identifier of the guardrail that you want to use. If you don't provide a value, no guardrail is applied to the invocation.",
+      "versionSentence": "The version number for the guardrail. The value can also be DRAFT.",
+      "operationsSentence": "You can apply this enforcement for the following inference APIs:",
+      "examples": [
+        {
+          "title": "Example 1: Enforce the use of a specific guardrail and its numeric version",
+          "value": "arn:aws:bedrock:us-east-1:123456789012:guardrail/guardrail-id:1"
+        },
+        {
+          "title": "Example 2: Enforce the use of a specific guardrail and its DRAFT version",
+          "value": "arn:aws:bedrock:us-east-1:123456789012:guardrail/guardrail-id"
+        }
+      ]
+    }
+  ]
+}

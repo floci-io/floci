@@ -382,6 +382,25 @@ public final class TestFixtures {
         return metadata == null ? "amazonaws.com" : metadata.partition().dnsSuffix();
     }
 
+    /**
+     * The implicit global region of {@link #partition()}, where a partition-global resource such as a
+     * certificate CloudFront requests lives ({@code us-east-1}, {@code cn-northwest-1}, ...). The SDK's
+     * region metadata does not carry it, so the values come from the published partitions data.
+     */
+    public static Region globalRegion() {
+        return Region.of(switch (partition()) {
+            case "aws" -> "us-east-1";
+            case "aws-cn" -> "cn-northwest-1";
+            case "aws-us-gov" -> "us-gov-west-1";
+            case "aws-eusc" -> "eusc-de-east-1";
+            case "aws-iso" -> "us-iso-east-1";
+            case "aws-iso-b" -> "us-isob-east-1";
+            case "aws-iso-e" -> "eu-isoe-west-1";
+            case "aws-iso-f" -> "us-isof-south-1";
+            default -> throw new IllegalStateException("no global region known for partition " + partition());
+        });
+    }
+
     /** A regional ARN in the fixture partition and region. */
     public static String arn(String service, String accountId, String resource) {
         return arn(service, REGION.id(), accountId, resource);
@@ -1663,9 +1682,17 @@ public final class TestFixtures {
     }
 
     public static AcmClient acmClient() {
+        return acmClient(REGION);
+    }
+
+    /**
+     * An ACM client signing for {@code region}: a certificate CloudFront requests lives in the partition's
+     * global region ({@code us-east-1}, {@code cn-northwest-1}), which need not be {@link #region()}.
+     */
+    public static AcmClient acmClient(Region region) {
         return AcmClient.builder()
                 .endpointOverride(ENDPOINT)
-                .region(REGION)
+                .region(region)
                 .credentialsProvider(CREDENTIALS)
                 .build();
     }

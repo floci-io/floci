@@ -49,7 +49,7 @@ Current MVP 2 limitations:
 - `GetConnection` reports live sessions only. `ListSubscriptions` also reports the subscriptions of a disconnected persistent session.
 - A persistent session does not store the QoS 1 copies that were sent but not acknowledged when its connection dropped. Stored messages are sent all at once on reconnect, not at AWS's 10 per second, do not expire by their MQTT 5 Message Expiry Interval, and are not limited by AWS's queued messages per second quota. Sessions are in memory only: a broker restart or an emulator reset discards them.
 - Jobs reserved MQTT topics remain follow-up scope; Jobs Data HTTP APIs are implemented first.
-- Dynamic thing groups, job rollouts, cancellations, documents from S3, and advanced job scheduling are not yet modeled. Fleet indexing has its configuration and a bounded `SearchIndex` subset, see [Fleet Indexing](#fleet-indexing).
+- Job rollouts, cancellations, documents from S3, and advanced job scheduling are not yet modeled. Fleet indexing has its configuration and a bounded `SearchIndex` subset, see [Fleet Indexing](#fleet-indexing).
 
 ## Domain Configurations
 
@@ -158,7 +158,7 @@ A search of `AWS_ThingGroups` reports the caller's thing groups in the `thingGro
 Results:
 
 - A thing has `thingName` and `thingId`, and `thingTypeName`, `thingGroupNames` and `attributes` only when it has them. `shadow` and `deviceDefender` are never returned: Floci keeps no indexed shadow document.
-- A thing group has `thingGroupName` and `thingGroupId`, and `thingGroupDescription` and `attributes`, both read from its `thingGroupProperties`, only when it has them. `parentGroupNames` is never returned: Floci models static groups, so no group has a parent.
+- A thing group has `thingGroupName` and `thingGroupId`, and `thingGroupDescription` and `attributes`, both read from its `thingGroupProperties`, only when it has them. `parentGroupNames` is never returned: Floci models no group hierarchy, so no group has a parent. Dynamic thing groups are listed in this index too.
 - Things and thing groups come in their own name order. AWS does not specify an order.
 - `maxResults` and `nextToken` page the results. Without `maxResults` every match comes in one page. The token marks the last document returned, so the next page continues after it even when documents before it were deleted, as on AWS. A token continues only the request that issued it: the same `queryString`, and `indexName` and `queryVersion` sent the same way, since an omitted member differs from its explicit default. `maxResults` may change between pages.
 - An index answers at once: a thing or a thing group is searchable as soon as it is created, where AWS takes a few seconds.
@@ -192,6 +192,34 @@ Status: control plane only.
 - Requests must be signed for `iot`: an unsigned request, or one signed for another service, on `/packages` or `/package-configuration` is left to S3, so buckets of those names keep working.
 
 Limitations: artifacts are not read from S3, `clientToken` is not used for idempotency, the SBOM operations are not served, and `versionUpdateByJobsConfig` is stored but jobs do not update the `$package` shadow.
+
+## Dynamic Thing Groups
+
+`CreateDynamicThingGroup`, `UpdateDynamicThingGroup` and `DeleteDynamicThingGroup` manage groups whose members are the things a [fleet indexing](#fleet-indexing) query matches. Thing indexing must be on, and cannot be turned off while a dynamic group exists. The query is the `SearchIndex` subset Floci evaluates over `AWS_Things`.
+
+- Membership is evaluated when it is read: `ListThingsInThingGroup`, `ListThingGroupsForThing` and `CreateJob` targeting the group see the things that match at that moment. A `SNAPSHOT` or `CONTINUOUS` job gets executions only for the members it had when it was created.
+- `DescribeThingGroup` reports `queryString`, `indexName`, `queryVersion` and `status` `ACTIVE`.
+- `AddThingToThingGroup`, `RemoveThingFromThingGroup`, `UpdateThingGroup` and `DeleteThingGroup` are refused on a dynamic group.
+- A `thingGroupNames` term, in `SearchIndex` or in a dynamic group query, matches static groups only. Tags on dynamic groups are not stored.
+
+## Job Templates
+
+`CreateJobTemplate`, `DescribeJobTemplate`, `ListJobTemplates` and `DeleteJobTemplate` are served. A template takes its document from `document`, `documentSource` or the job named by `jobArn`. `CreateJob` with `jobTemplateArn` takes the template's document unless the request has its own, and the template's description unless the request has one. Rollout, abort, timeout, retry, maintenance window, presigned URL and destination package version settings are stored and returned by `DescribeJobTemplate` but not applied to jobs. Template tags and AWS managed templates are not supported.
+
+Requests to `/dynamic-thing-groups` and `/job-templates` must be signed for `iot`: other requests on those paths are left to S3.
+
+## Commands
+
+`CreateCommand`, `GetCommand`, `ListCommands`, `UpdateCommand`, `DeleteCommand`, `GetCommandExecution`, `ListCommandExecutions` and `DeleteCommandExecution` are served, and `StartCommandExecution` for requests signed as `iot-jobs-data`, as the IoT Jobs Data Plane signs it. Commands and executions are stored per account and Region.
+
+- In the `AWS-IoT` namespace a command needs a `payload` or a `payloadTemplate`.
+- `StartCommandExecution` targets a thing ARN, registered or not, or an MQTT client ARN. Every declared mandatory parameter needs a value in the request or a default. A command with a static `payload` takes no `parameters`, and a deprecated command cannot be started.
+- **Executions are not delivered to devices**: nothing is published to the command MQTT topics and device responses are not read. An execution is `CREATED` until its `executionTimeoutSeconds` (default 10) have passed, then `TIMED_OUT` with the reason code `$NO_RESPONSE_FROM_DEVICE`. As only a device report completes an execution, `completedAt` is never set. As AWS deletes only an execution its device ended, `DeleteCommandExecution` refuses every stored one.
+- `DeleteCommand` removes a command deprecated for 12 hours or more at once (204). Any other is deprecated and `pendingDeletion` (202), is no longer listed, and disappears once that time has passed.
+- `ListCommandExecutions` needs `startedTimeFilter`, read against the creation time, or `completedTimeFilter`, which matches nothing here.
+- Value conditions are not evaluated, `payloadTemplate` is not substituted, and command tags are not stored.
+
+Requests on `/commands` and `/command-executions` must be signed for IoT: other requests on those paths are left to S3.
 
 ## Logging Options
 
@@ -465,9 +493,26 @@ Floci holds on a policy, a topic rule, an authorizer, a domain configuration, a 
 rule's payload sent wrapped under `topicRulePayload`, which Floci also takes, is checked as the body AWS's wire form
 sends.
 
-Not checked yet: the IoT Data and Jobs Data plane routes, which sign as `iotdata` and `iot-jobs-data` rather than
-their IAM namespaces, and the routes Floci serves under a method botocore does not model for them (`PUT
-/rules/{ruleName}`, `GET /attached-policies/{target}`, `GET /policy-targets/{policyName}`).
+The IoT Data plane signs as `iotdata` and the Jobs Data plane as `iot-jobs-data`, neither an IAM namespace, so each is
+checked under the namespace the Service Authorization Reference lists its actions in: the IoT Data plane's requests as
+`iot:` actions (`Publish` on its topic, a shadow on its thing), and the Jobs Data plane's as `iotjobsdata:` actions on
+the thing they name, with `DescribeJobExecution` and `UpdateJobExecution` checked with their path's `jobId` as
+`iot:JobId`. The Jobs Data plane's `StartCommandExecution` is checked as `iot:StartCommandExecution`, as AWS lists it,
+on the command and the thing its request names; signed for the control plane, the same `POST /command-executions` is
+`ListCommandExecutions`. The two planes also share `GET /things/{thingName}/jobs` and
+`GET /things/{thingName}/jobs/{jobId}`, and each answers only its own members: the Jobs Data plane's
+`GetPendingJobExecutions` lists every queued and in-progress execution and no finished one, and the control plane's
+`DescribeJobExecution` leaves out the job document the Jobs Data plane's carries. `StartNextPendingJobExecution` is
+checked whether its `$next` is sent as itself or as `%24next`.
+
+Not checked yet: `iot:StartCommandExecution`'s `iot:CommandExecutionParameterBoolean`, `...Number` and `...String`
+keys, whose parameter values AWS does not say which member of a request's `parameters` each reads.
+
+Floci also serves three routes under a method AWS IoT does not give them: `PUT /rules/{ruleName}`,
+`GET /attached-policies/{target}` and `GET /policy-targets/{policyName}`. No IAM action covers one, so with
+[enforcement](iam.md#iam-enforcement-mode) on they are refused with `MethodNotAllowedException` (405), except to
+the `test` access key, which enforcement does not check. Send AWS's own method, `POST`, which is checked as
+`iot:CreateTopicRule`, `iot:ListAttachedPolicies` and `iot:ListTargetsForPolicy`.
 
 ## Implementation Shape
 
@@ -500,6 +545,9 @@ Phase 8 adds stored IoT topic rules and dispatches matching IoT publishes to rul
 Supported rule behavior:
 
 - `CreateTopicRule`, `GetTopicRule`, `ListTopicRules`, `EnableTopicRule`, `DisableTopicRule`, and `DeleteTopicRule` through AWS SDK-compatible IoT control-plane paths.
+- `CreateTopicRule` applies the tags its request sends in the `x-amz-tagging` header (`key1=value1&key2=value2`), so
+  `ListTagsForResource` on the rule's ARN returns them, and refuses more than the 50 tags IoT keeps on a resource as
+  `InvalidRequestException`; `ReplaceTopicRule` keeps the rule's tags.
 - Rule SQL parsing and evaluation for the subset described under [Rule SQL](#rule-sql): the `SELECT` projection,
   the `FROM` topic filter, and the `WHERE` predicate.
 - MQTT-style topic filter matching for exact topics, `+`, and terminal `#`.

@@ -520,6 +520,33 @@ public class CodeDeployService {
         return group;
     }
 
+    /**
+     * Sets a deployment group's whole configuration, the way CloudFormation's update handler writes
+     * it: every optional setting {@code fields} leaves out is cleared, and an omitted deployment
+     * configuration goes back to the default. The group keeps its id, name and compute platform. The
+     * new configuration is built apart and swapped in, so a concurrent read never sees it half written.
+     */
+    public DeploymentGroup replaceDeploymentGroupSettings(String region, String appName, String groupName,
+                                                          String deploymentConfigName, String serviceRoleArn,
+                                                          Map<String, Object> fields) {
+        DeploymentGroup existing = getDeploymentGroup(region, appName, groupName);
+        DeploymentGroup group = new DeploymentGroup();
+        group.setApplicationName(existing.getApplicationName());
+        group.setDeploymentGroupId(existing.getDeploymentGroupId());
+        group.setDeploymentGroupName(existing.getDeploymentGroupName());
+        group.setComputePlatform(existing.getComputePlatform());
+        group.setDeploymentConfigName(deploymentConfigName != null ? deploymentConfigName : "CodeDeployDefault.OneAtATime");
+        group.setServiceRoleArn(serviceRoleArn);
+        applyGroupFields(group, fields);
+        Map<String, DeploymentGroup> groupStore = deploymentGroupsFor(region).get(appName);
+        if (groupStore == null || !groupStore.replace(groupName, existing, group)) {
+            throw new AwsException("DeploymentGroupDoesNotExistException",
+                    "Deployment group does not exist: " + groupName, 400);
+        }
+        persistRegion(deploymentGroups, region);
+        return group;
+    }
+
     public void deleteDeploymentGroup(String region, String appName, String groupName) {
         getApplication(region, appName);
         Map<String, Map<String, DeploymentGroup>> appGroups = deploymentGroupsFor(region);
@@ -1984,7 +2011,10 @@ public class CodeDeployService {
         }
         Object asg = fields.get("autoScalingGroups");
         if (asg instanceof List<?> list) {
-            group.setAutoScalingGroups((List<Map<String, Object>>) list);
+            // A request names the groups; a read answers each as an AutoScalingGroup object.
+            group.setAutoScalingGroups(list.stream()
+                    .map(entry -> entry instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.<String, Object>of("name", String.valueOf(entry)))
+                    .toList());
         }
         setMapField(group, fields, "deploymentStyle", DeploymentGroup::setDeploymentStyle);
         setMapField(group, fields, "blueGreenDeploymentConfiguration", DeploymentGroup::setBlueGreenDeploymentConfiguration);

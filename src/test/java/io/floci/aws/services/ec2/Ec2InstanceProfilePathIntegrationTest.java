@@ -1,5 +1,6 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.services.ec2.Ec2InstanceCredentials.RoleDelivery;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.iam.IamService;
 import io.quarkus.test.junit.QuarkusTest;
@@ -78,7 +79,7 @@ class Ec2InstanceProfilePathIntegrationTest {
             Instance instance = ec2.findInstanceForAccount(account, "us-east-1", instanceId).orElseThrow();
             credentials.register(instance);
             assertEquals(roleArn, credentials.role(instance).orElseThrow().getArn());
-            assertTrue(credentials.get(instance, name, Instant.now()).isPresent());
+            assertTrue(credentials.get(instance, name, RoleDelivery.IMDS_V2, Instant.now()).isPresent());
         } finally {
             credentials.clear();
             if (instanceId != null) {

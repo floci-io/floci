@@ -171,7 +171,7 @@ The attributes follow the [CloudFormation resource schema](https://docs.aws.amaz
 | `ModifyScheduledAction` | Change the role, schedule, target, window, description or `Enable` of an action; a new schedule, or enabling a disabled action, restarts the count from now |
 | `DeleteScheduledAction` | Remove an action |
 | `DescribeScheduledActions` | List actions filtered by `ScheduledActionName`, `TargetActionType`, `Active`, `StartTime`, `EndTime` and the `cluster-identifier` and `iam-role` filters, paged with `MaxRecords` (20 to 100) and `Marker`, with `State` and `NextInvocations` |
-| `CreateSnapshotSchedule` | Create a UTC rate or cron schedule that takes automated snapshots on associated clusters, with optional tags |
+| `CreateSnapshotSchedule` | Create a UTC rate or cron schedule that takes automated snapshots on associated clusters, with optional tags; with `DryRun=true`, answers with the schedule it would create after the same checks, and creates nothing |
 | `ModifySnapshotSchedule` | Replace a schedule's definitions |
 | `DescribeSnapshotSchedules` | List schedules filtered by `ScheduleIdentifier`, `ClusterIdentifier`, `TagKeys` and `TagValues`, paged with `MaxRecords` and `Marker`, with their associated clusters |
 | `DeleteSnapshotSchedule` | Remove a schedule; refused with `InvalidClusterSnapshotScheduleState` while a cluster uses it |
@@ -978,7 +978,12 @@ scratch bucket; because AWS Spectrum performs no S3 write and realistic role pol
 boundaries or SCPs follow AWS's read-only permissions on source data, this internal scratch write
 is authorized ahead of the role's policies directly for the minted transfer session key and scratch key,
 verifying Floci's internal tag on the bucket. Reads of the scratch bucket and every other bucket stay under
-normal policy evaluation.
+normal policy evaluation. With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED` alone, the role is checked for each
+listing and object before the transfer, its identity policy together with the bucket policy, but the floci-duck
+transfer itself is signed with the account's key, so it is the up-front checks that hold the role to its
+permissions. Those checks see the keys S3 offers a request on the bucket, such as `aws:ResourceAccount`, the bucket
+owner's account, the bucket's tags and, for a read of an object, its tags as `s3:ExistingObjectTag/<key>`, so a policy
+matching on them decides as it would at S3.
 
 With `floci.services.redshift.spectrum-lake-formation-enforcement=true`
 (`FLOCI_SERVICES_REDSHIFT_SPECTRUM_LAKE_FORMATION_ENFORCEMENT`, default `false`), a query on an external
@@ -1124,8 +1129,6 @@ SECRET_ARN 'arn:aws:secretsmanager:us-east-1:123456789012:secret:my-AbCdEf';
 5432 on PostgreSQL or 3306 on MySQL. `DROP SCHEMA [IF EXISTS] apg [CASCADE | RESTRICT]` removes the local schema,
 its metadata row and its registration.
 
-- Federated schemas are catalog only for now: a query that reads a table of the schema is refused with SQLSTATE
-  `0A000`.
 - The schema is read only. A write that targets one of its relations (`INSERT`, `UPDATE`, `DELETE`,
   `TRUNCATE`, `ALTER TABLE ... SET SCHEMA apg`), creating an object of any kind in it (`CREATE TABLE apg.t`,
   `CREATE SEQUENCE apg.s`, `CREATE EXTERNAL TABLE`, `CREATE EXTERNAL FUNCTION apg.f`, a materialized view)
@@ -1141,6 +1144,33 @@ its metadata row and its registration.
 - The role, the secret and the endpoint are not checked when the schema is created.
 - `CREATE EXTERNAL SCHEMA` inside an explicit transaction fails with SQLSTATE `0A000`, and `DROP SCHEMA` with
   `25001`, because the schema registration is not part of the PostgreSQL transaction.
+
+#### Reading a PostgreSQL federated schema
+
+A query that reads a table of a PostgreSQL federated schema, such as `SELECT * FROM apg.orders o JOIN
+local_customers c ON ...`, runs against the RDS instance or Aurora cluster whose endpoint matches `URI` and
+`PORT`:
+
+1. The `IAM_ROLE` must be one of the cluster's associated roles, or the query fails with SQLSTATE `42501`. This
+   is checked before the secret is read; the role must then allow `secretsmanager:GetSecretValue` on
+   `SECRET_ARN`, whose `username` and `password` are the credentials used to connect.
+2. Floci opens a connection to the source database, starts a `READ ONLY` `REPEATABLE READ` transaction, and
+   copies every table of the schema that the statement reads into the cluster. All of them are copied from
+   that one transaction and swapped in together, so a join of two federated tables sees one source snapshot.
+3. The statement then runs on the cluster against the copies, and `svv_external_tables` and
+   `svv_external_columns` list the tables and columns of the source schema.
+
+- A table that holds more rows than `floci.services.redshift.spectrum-max-rows` (default 1000000) fails the
+  query with SQLSTATE `58030`.
+- A table that does not exist in the source schema fails with `42P01`. A source that cannot be resolved to a
+  running RDS instance or Aurora cluster, or cannot be reached, fails with `08001`.
+- Each statement opens its own source transaction. AWS keeps the remote `READ ONLY REPEATABLE READ`
+  transaction for the duration of the Amazon Redshift transaction; here, inside an explicit transaction, a
+  table already read keeps its copy until the transaction ends, but a table first read by a later statement
+  comes from a newer snapshot of the source.
+- Still refused with SQLSTATE `0A000`: reading a MySQL federated schema (planned as the next part), a federated
+  table reached through the `search_path` by an unqualified name rather than as `apg.table`, and a view or a
+  streaming materialized view that reads a federated table.
 
 ### Streaming materialized views
 

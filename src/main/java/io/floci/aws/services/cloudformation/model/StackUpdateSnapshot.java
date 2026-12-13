@@ -11,6 +11,7 @@ import java.util.Map;
  * update that took it has returned, or after a restart.
  *
  * @param tags prior tags, or null when a legacy snapshot did not capture them
+ * @param storedByFailedUpdate true when the failed update stored this snapshot for a retry
  */
 @RegisterForReflection
 @JsonIgnoreProperties(ignoreUnknown = true)
@@ -23,14 +24,29 @@ public record StackUpdateSnapshot(
         Map<String, String> exports,
         Map<String, String> outputExportNames,
         Map<String, StackResource> resources,
-        Map<String, String> tags) {
+        Map<String, String> tags,
+        boolean storedByFailedUpdate) {
+
+    public StackUpdateSnapshot(String templateBody, String originalTemplateBody,
+                               Map<String, String> parameters, Map<String, String> resolvedParameters,
+                               Map<String, String> outputs, Map<String, String> exports,
+                               Map<String, String> outputExportNames, Map<String, StackResource> resources,
+                               Map<String, String> tags) {
+        this(templateBody, originalTemplateBody, parameters, resolvedParameters, outputs, exports,
+                outputExportNames, resources, tags, false);
+    }
 
     public StackUpdateSnapshot(String templateBody, String originalTemplateBody,
                                Map<String, String> parameters, Map<String, String> resolvedParameters,
                                Map<String, String> outputs, Map<String, String> exports,
                                Map<String, String> outputExportNames, Map<String, StackResource> resources) {
         this(templateBody, originalTemplateBody, parameters, resolvedParameters, outputs, exports,
-                outputExportNames, resources, null);
+                outputExportNames, resources, null, false);
+    }
+
+    public StackUpdateSnapshot storedByTheFailedUpdate() {
+        return new StackUpdateSnapshot(templateBody, originalTemplateBody, parameters, resolvedParameters,
+                outputs, exports, outputExportNames, resources, tags, true);
     }
 
     /** The parameter values the template was deployed with: the resolved ones, else the raw ones of an older stack. */

@@ -127,7 +127,9 @@ a colon in that setting. Existing stored namespaces are not migrated or deleted 
   which transcribe the AWS General Reference, and from the General Reference itself and the China,
   GovCloud and EUSC user guides); Network
   load balancers have their own zone, distinct from the Application/Classic one. The CloudFront
-  hosted zone is published for `aws` and `aws-cn`; the SAML sign-on URL for five partitions. An
+  hosted zone is published for `aws`, `aws-cn` and `aws-eusc`. The
+  [European Sovereign Cloud Route 53 guide](https://docs.aws.eu/esc/latest/userguide/route53.html)
+  gives the sovereign zone ID. The SAML sign-on URL is published for five partitions. An
   assertion may also be addressed to a Region's sign-in endpoint, as the
   [commercial](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_enable-console-saml.html)
   and [EUSC](https://docs.aws.eu/IAM/latest/UserGuide/id_roles_providers_enable-console-saml.html)
@@ -143,14 +145,16 @@ a colon in that setting. Existing stored namespaces are not migrated or deleted 
   in EUSC), as the China, GovCloud and EUSC user guides state it; the path after the host is the
   commercial console's. A generated CloudFront
   distribution domain name ends in `cloudfront.cn` in China, as the China guide names the default
-  CloudFront domain, unless `floci.services.cloudfront.domain-suffix` is set. A regional API Gateway
+  CloudFront domain, unless `floci.services.cloudfront.domain-suffix` is set. When Floci has
+  neither a configured suffix nor a published suffix for the partition, it generates a name on
+  the commercial suffix and leaves the alias zone unset. A regional API Gateway
   custom domain reports the regional hosted zone the AWS General Reference publishes for its region.
   The ISO and EUSC regions have no load
   balancer hosted zones, and only the two ISO-F regions have an S3 website zone; where a table has
   no row the field is omitted rather than guessed. The one exception is API Gateway, whose response
   always carries a zone: a region with no row reports a placeholder, listed under the open questions
   below. An `EDGE` API Gateway REST API or custom domain is
-  refused outside the commercial partition (`BadRequestException`): GovCloud, EUSC and ISO have no
+  refused by Floci outside the commercial partition (`BadRequestException`). GovCloud and ISO have no
   CloudFront, and China has no edge-optimized API Gateway
   ([China API Gateway](https://docs.amazonaws.cn/en_us/aws/latest/userguide/api-gateway.html)).
   A Lambda function URL is refused in GovCloud and China (`InvalidParameterValueException` on

@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.NavigableMap;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.SortedSet;
 import java.util.TreeSet;
@@ -718,6 +719,8 @@ public class GlueSchemaRegistryService {
 
     // ---- Helpers ---------------------------------------------------------
 
+    public record VersionWithSchema(SchemaVersion version, Schema schema) {}
+
     public record SchemaWithFirstVersion(Schema schema, SchemaVersion firstVersion) {}
 
     public record VersionDeletionResult(long versionNumber, String errorCode, String errorMessage) {}
@@ -988,6 +991,17 @@ public class GlueSchemaRegistryService {
         versionByDefinitionHash.remove(key);
         schemaStore.delete(key);
         return versionsDeleted;
+    }
+
+    /** The version by that id with its schema, if its schema is of {@code region}. */
+    public Optional<VersionWithSchema> findSchemaVersion(String schemaVersionId, String region) {
+        return versionStore.get(schemaVersionId)
+                .filter(version -> region.equals(regionResolver.regionOf(version.getSchemaArn())))
+                .flatMap(version -> {
+                    String[] parts = parseSchemaArn(version.getSchemaArn());
+                    return schemaStore.get(schemaKey(region, parts[0], parts[1]))
+                            .map(schema -> new VersionWithSchema(version, schema));
+                });
     }
 
     private Schema schemaForVersion(SchemaVersion version) {

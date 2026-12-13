@@ -65,13 +65,13 @@ public class EmrBootstrapRunner implements BootstrapRunner, ContainerTeardown {
     private static final int NO_TIMEOUT = Integer.MAX_VALUE;
     private static final int NODE_INFO_TIMEOUT_SECONDS = 60;
     // What each action runs as root, with the sudo a step has too (see EmrServerlessSparkRunner.SUDO), whose options
-    // the action, already root, has no need of: $1 is its script, and the rest that script's arguments. The JVMs it
-    // starts trust Floci's CA once the container has its trust store.
+    // the action, already root, has no need of, and the aws a step has, which takes the image's AWS CLI to Floci (see
+    // EmrServerlessSparkRunner.AWS): $1 is its script, and the rest that script's arguments. The JVMs it starts trust
+    // Floci's CA once the container has its trust store.
     private static final String ACTION_COMMAND = String.join("\n",
             ContainerCaBundle.JAVA_TRUST_SHELL_LINE,
             "mkdir -p /tmp/floci-bin",
-            EmrServerlessSparkRunner.SUDO_FILE,
-            "chmod 755 /tmp/floci-bin/sudo",
+            EmrServerlessSparkRunner.WRAPPERS,
             "export PATH=\"/tmp/floci-bin:$PATH\" HOME=/home/hadoop",
             "cd /home/hadoop",
             "script=$1",
@@ -82,9 +82,10 @@ public class EmrBootstrapRunner implements BootstrapRunner, ContainerTeardown {
             "chown -R hadoop:hadoop /home/hadoop",
             "exit $code");
     // Run once every action has: what only the actions needed goes before the image is kept, the trust store
-    // included, which each step's container gets afresh.
+    // included, which each step's container gets afresh, and the versions Floci's aws kept.
     // The primary node's files, which say which node it is, go too, so a node started from the image writes its own.
-    private static final String CLEANUP_COMMAND = "rm -f /tmp/floci-bin/sudo /tmp/floci-bootstrap-action-* "
+    private static final String CLEANUP_COMMAND = "rm -f /tmp/floci-bin/sudo /tmp/floci-bin/aws /tmp/"
+            + EmrServerlessSparkRunner.AWS_VERSIONS + "* /tmp/floci-bootstrap-action-* "
             + ContainerCaBundle.JAVA_TRUST_STORE_PATH + " " + EmrServerlessSparkRunner.INSTANCE_FILE + " "
             + EmrServerlessSparkRunner.EXTRA_INSTANCE_DATA_FILE + "; rmdir /tmp/floci-bin;"
             + " rmdir /mnt/var/lib/info /mnt/var/lib/instance-controller 2>/dev/null";

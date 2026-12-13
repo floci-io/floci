@@ -265,6 +265,30 @@ class AppSyncExecutionIntegrationTest {
     }
 
     @Test
+    void aVariableSentAsNullExecutes() {
+        String nullApi = createApi("null-" + UUID.randomUUID().toString().substring(0, 8));
+        String nullKey = createApiKey(nullApi);
+        startSchema(nullApi, "type Query { hello(limit: Int): String }");
+        AppSyncRequests.awaitSchemaSuccess(nullApi, AUTH);
+
+        given()
+            .header("x-api-key", nullKey)
+            .contentType("application/json")
+            .body("""
+                {
+                  "query": "query Hello($limit: Int) { hello(limit: $limit) }",
+                  "variables": {"limit": null}
+                }
+                """)
+        .when()
+            .post("/v1/apis/" + nullApi + "/graphql")
+        .then()
+            .statusCode(200)
+            .body("data.hello", nullValue())
+            .body("errors", nullValue());
+    }
+
+    @Test
     void httpSubscriptionReturns200OperationNotSupported() {
         String subApi = createApi("sub-" + UUID.randomUUID().toString().substring(0, 8));
         String subKey = createApiKey(subApi);

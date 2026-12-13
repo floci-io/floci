@@ -194,7 +194,13 @@ the windows. The same checks as on AWS apply (`KmsKeyId` needs `StorageEncrypted
 windows are at least 30 minutes and may not overlap). `KmsKeyId` is accepted as a key ARN,
 key id, alias ARN or alias name, resolved against the KMS store in the request's region and
 returned as the key ARN; a key that does not exist or is not enabled is
-`KMSKeyNotAccessibleFault`. Where AWS picks a random window,
+`KMSKeyNotAccessibleFault`. A `CreateDBInstance` request with `StorageEncrypted` and no
+`KmsKeyId` encrypts the instance with the account's AWS managed `aws/rds` key, which
+`DescribeDBInstances` returns as its `KmsKeyId`, as AWS does. Only a standalone instance created through
+this request gets the default: an instance in a DB cluster does not, a read replica follows its source,
+and `AWS::RDS::DBInstance` still ignores `KmsKeyId`. The key is stored with the instance as its ARN, so
+when RDS state is persisted but KMS state is not, a restore or copy that reuses the ARN fails with
+`KMSKeyNotAccessibleFault` after a restart, as it does for a key you created. Where AWS picks a random window,
 Floci uses `04:00-06:00` and `mon:00:00-mon:03:00` (or, when the window given on create overlaps the
 usual default, a 30-minute window starting where the given one ends); a window given on modify is
 checked against the instance's other window. Modifications apply immediately —
@@ -285,6 +291,29 @@ to 1 and accepting 0 through 15. Both the instance response and the cluster memb
 list report that value. Invalid tiers are rejected before other requested changes
 are applied. These additions cover configuration read-back; log shipping, snapshot
 tag-copy execution, restore settings and failover target selection are unchanged.
+
+### Cluster Availability Zones
+
+A cluster takes the `AvailabilityZones` its `CreateDBCluster` names, each of which must be a zone
+of its DB subnet group (`InvalidVPCNetworkStateFault` otherwise), and places its writer in the
+first it names. Without them it reports the distinct zones of its subnet group's subnets, sorted by
+name, and places its writer in the zone of the group's first subnet, which need not be the first
+zone of that sorted list. As Aurora does, the cluster reports a list of fewer than three topped up
+to three from the region's zones, even ones outside its subnet group, so a Terraform `aws_rds_cluster` that
+names fewer than three zones plans a replacement after every apply, as it does against AWS.
+`ModifyDBCluster` leaves the list as it is. A cluster snapshot keeps the reported list. As on
+Aurora, a restore does not inherit the zones of its snapshot or source cluster:
+`RestoreDBClusterFromSnapshot` takes the zones it names, which may be outside its subnet group but
+must be zones of the region (`InsufficientStorageClusterCapacity` otherwise, as on Aurora), or else
+its subnet group's, and `RestoreDBClusterToPointInTime` takes its subnet group's.
+`AWS::RDS::DBCluster` passes its `AvailabilityZones` to the create, and replaces the cluster when
+the template's list changes, a reordered or removed list included, as its resource schema makes the
+property create-only under conditions and keeps its order; a change set previews that replacement.
+
+Two differences from AWS remain. Floci models three zones per region, so the zones it adds when
+topping a list up are not the ones AWS would pick. AWS lists the zones in no stable order, while
+Floci lists the named zones first and then the added ones; Terraform compares them as a set, so
+this does not change a plan.
 
 ## Cluster parameter groups
 
@@ -1457,8 +1486,9 @@ in as `rdsadmin`, and the `rdsadmin` database refuses everyone else, as on RDS.
 On RDS, `rds_superuser` can do some things that stock PostgreSQL leaves to a superuser alone. In Floci the master
 cannot:
 
-- create an extension PostgreSQL does not mark trusted, such as `pg_stat_statements`, `postgres_fdw`, `dblink` or
-  `postgis`. An image's init scripts still install theirs in the instance's database, as PostGIS's do;
+- create an extension PostgreSQL does not mark trusted other than `dblink`, `pg_stat_statements` and `vector`
+  (below), such as `postgres_fdw`, `postgis` or `file_fdw`. An image's init scripts still install theirs in the
+  instance's database, as PostGIS's do;
 - run `CREATE PUBLICATION ... FOR ALL TABLES` or `ALTER SYSTEM`. Turn logical replication on with
   `rds.logical_replication` in the DB parameter group, as on RDS;
 - open a replication connection with its password, or use a physical replication slot. As a member of
@@ -1477,6 +1507,22 @@ the command ends, through the event triggers
 `floci_extension_privilege_grant` and `floci_extension_privilege_revoke`. Floci installs them in every database,
 in one created from `template0` the first time a client connects to it, and makes them members of `plpgsql`, so
 `pg_dump` leaves them out.
+
+The master and the other members of `rds_superuser` can also create `dblink`, `pg_stat_statements` and `vector`,
+which PostgreSQL does not mark trusted, on PostgreSQL 13 and later, as on RDS. The master stays a role without
+`SUPERUSER` (`is_superuser` is `off`) and still cannot run `CREATE ROLE ... SUPERUSER`, `ALTER SYSTEM` or
+`COPY ... PROGRAM`. Floci marks the control files of those three extensions trusted when the container starts, so
+PostgreSQL runs their script as the bootstrap superuser, which differs from AWS, where the catalog does not report
+them trusted. The event trigger `floci_extension_guard`, installed in every database beside the two above, refuses
+`CREATE EXTENSION` and `ALTER EXTENSION` of them with `42501` and rolls the command back for a role that is neither
+a superuser nor a member of `rds_superuser`, so such a role gets no more than the trusted-extension rules give it. A
+session that cannot be given the guard is refused at login. The guard checks the current role, as PostgreSQL has
+restored it when the command ends, so a role set with `SET ROLE` or the owner of a `SECURITY DEFINER` function that
+runs the command is the one judged. `vector` only where the image ships it, and
+`pg_stat_statements` only collects statistics with `shared_preload_libraries` set in the DB parameter group. An image
+without `pg_config`, or with read-only control files, still starts: the control files stay untrusted, Floci logs a
+warning with the script's output, and the master gets PostgreSQL's own `must be superuser` refusal for these
+extensions.
 
 Like any role that is not a superuser, it also cannot set a parameter PostgreSQL leaves to superusers, such as
 `log_min_duration_statement`, nor store a custom placeholder parameter as a role default.
@@ -1528,7 +1574,7 @@ endpoints. Omitting the flag preserves the current setting. Existing connections
 are not disconnected.
 
 
-A token can be signed with an access key or with temporary credentials: an assumed role's, or the execution role credentials Floci hands a Lambda function. A token signed with temporary credentials carries their session token in `X-Amz-Security-Token`, and it is accepted while that session is valid and only with the session token issued alongside the access key.
+A token can be signed with an access key of the database's account or with temporary credentials: an assumed role's, or the execution role credentials Floci hands a Lambda function. A token signed with temporary credentials carries their session token in `X-Amz-Security-Token`, and it is accepted while that session is valid and only with the session token issued alongside the access key.
 
 On RDS, a token is only good for the endpoint it was generated for: the hostname, port and region passed to `generate-db-auth-token` are the ones the instance (or cluster, or RDS Proxy) publishes. MySQL and MariaDB endpoints in Floci always refuse a token generated for another endpoint. PostgreSQL endpoints do the same by default; set `FLOCI_SERVICES_RDS_IAM_TOKEN_ENDPOINT_BINDING=false` to accept a token generated for another name, for clients that generate tokens for a container name or DNS alias the endpoint does not publish. Either way, the username must match the `DBUser` in the token exactly. Because clients on the host reach the same proxy over the loopback interface, a token generated for `localhost` or `127.0.0.1` on the published port is accepted as well. Clients on a Docker network connect by Floci's container name, so set `FLOCI_SERVICES_RDS_ENDPOINT_HOST` to that name (see [Docker Compose](#docker-compose)) so it is what the endpoint publishes and tokens are generated for. With [IAM enforcement](iam.md#iam-enforcement-mode) turned on, the token's principal must also be allowed `rds-db:connect` on the database user, scoped the way AWS scopes it:
 
@@ -1536,7 +1582,7 @@ On RDS, a token is only good for the endpoint it was generated for: the hostname
 arn:aws:rds-db:<region>:<account-id>:dbuser:<DbiResourceId>/<db-user-name>
 ```
 
-Aurora cluster endpoints and their member instance endpoints use the cluster's `DbClusterResourceId`, including after member reboot or runtime recovery, and connections through an RDS Proxy use the proxy's `prx-…` resource id. A token that fails any of these checks is refused with the engine's ordinary authentication failure; the reason is written to Floci's log.
+Aurora cluster endpoints and their member instance endpoints use the cluster's `DbClusterResourceId`, including after member reboot or runtime recovery, and connections through an RDS Proxy use the proxy's `prx-…` resource id. The check is the one IAM enforcement runs on a signed request, so service control policies, permissions boundaries and session policies apply to it too. The RDS guide lists no condition keys for the connection, so an RDS connection carries no `aws:SourceIp`, and a condition on it is evaluated as a condition on any key a request does not carry. A token that fails any of these checks is refused with the engine's ordinary authentication failure; the reason is written to Floci's log.
 
 On native PostgreSQL instance and cluster endpoints, the token names a database
 role (`DBUser`). The role must have its own `LOGIN` attribute and a direct or indirect grant of `rds_iam`, including when

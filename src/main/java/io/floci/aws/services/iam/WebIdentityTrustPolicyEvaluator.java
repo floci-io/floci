@@ -54,8 +54,9 @@ public class WebIdentityTrustPolicyEvaluator {
      * the tags of the role being assumed under the keys the generated table gives its type
      * ({@code aws:ResourceTag/<key>}, {@code iam:ResourceTag/<key>}), which a policy reads on it as on the
      * resource of the request, as AWS includes them when the resource already has tags, beside the
-     * source identity the token sets, as {@code sts:SourceIdentity}. An explicit {@code Deny} wins over
-     * any {@code Allow}, per AWS precedence.
+     * source identity the token sets, as {@code sts:SourceIdentity}, and whether the token's roles claim
+     * lists the role, as {@code sts:RoleAuthorizedByIdp}. An explicit {@code Deny} wins over any
+     * {@code Allow}, per AWS precedence.
      */
     public boolean allows(String trustPolicyDocument, String oidcProviderArn, String issuerKeyPrefix,
                           Map<String, List<String>> claims, String roleSessionName,
@@ -199,7 +200,8 @@ public class WebIdentityTrustPolicyEvaluator {
 
     /**
      * The request context the trust policy is read with: the keys given in full ({@code roleTags}: the role's tags,
-     * the token's request tags and source identity), each claim under the issuer's key prefix
+     * the token's request tags and source identity, and {@code sts:RoleAuthorizedByIdp}), each claim under the issuer's
+     * key prefix
      * ({@code <provider-host-and-path>:sub}), and the session name as {@code sts:RoleSessionName}.
      */
     private static Map<String, List<String>> context(String issuerKeyPrefix, Map<String, List<String>> claims,

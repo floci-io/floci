@@ -132,7 +132,7 @@ class LeafCfnProvisionerTest {
 
             StackResource r = resource("Key", "AWS::KMS::Key");
             r.setPhysicalId("Key-1a2b3c4d");
-            r.getAttributes().put("Arn", CfnResourceDispatcher.STUB_ARN_PREFIX + "Key");
+            r.getAttributes().put("Arn", CfnResourceDispatcher.stubArn("us-east-1", "Key"));
             ProvisionContext update = new ProvisionContext(engine, REGION, "000000000000",
                     "my-stack", "Key-1a2b3c4d");
 

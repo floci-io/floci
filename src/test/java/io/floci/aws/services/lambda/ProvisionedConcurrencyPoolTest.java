@@ -634,7 +634,8 @@ class ProvisionedConcurrencyPoolTest {
         assertEquals("IN_PROGRESS", get().status());
         assertEquals(0, get().allocated());
         assertEquals(2, get().requested());
-        assertEquals("ResourceConflictException", assertThrows(AwsException.class, () -> put(2)).getErrorCode());
+        assertEquals("ResourceConflictException",
+                assertThrows(ProvisionedAllocationRetiringException.class, () -> put(2)).getErrorCode());
 
         pool.reconcileSafely();
         assertTrue(first.alive);

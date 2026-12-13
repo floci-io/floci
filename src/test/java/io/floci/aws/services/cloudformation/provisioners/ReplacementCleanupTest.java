@@ -105,7 +105,7 @@ class ReplacementCleanupTest {
         r.setResourceType("AWS::Cognito::UserPoolUserToGroupAttachment");
 
         ReplacementCleanup.record(r, new ProvisionContext(null, "us-east-1", "000000000000", "stack", "pool|group|user"),
-                Map.of("Arn", CfnResourceDispatcher.STUB_ARN_PREFIX + "Membership",
+                Map.of("Arn", CfnResourceDispatcher.stubArn("us-east-1", "Membership"),
                         "__FlociCognitoMemberships", "{\"pool|group|user\":[\"pool\",\"group\",\"user\"]}"));
 
         assertTrue(ReplacementCleanup.hasReplacement(r));

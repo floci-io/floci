@@ -3,12 +3,18 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.autoscaling.AutoScalingService;
 import io.floci.aws.services.autoscaling.model.ScalingPolicy;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.autoscaling.AutoScalingClient;
+import software.amazon.awssdk.services.autoscaling.model.DescribePoliciesResponse;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.StackResourceDetail;
 
 import java.util.List;
 import java.util.Map;
@@ -16,6 +22,7 @@ import java.util.Map;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -141,6 +148,54 @@ class AutoScalingScalingPolicyCfnIntegrationTest {
         CfnStackWaits.awaitStackDeleted(STACK);
 
         assertEquals(List.of(), autoScalingService.describePolicies(REGION, null, List.of(trackingName, simpleName)));
+    }
+
+    @Test
+    void failedUpdateRestoresSingleScalingPolicyWithItsOriginalIdentity() {
+        String stackName = "asg-policy-rollback-" + Long.toString(System.nanoTime(), 36);
+        String groupName = stackName + "-group";
+        String template = """
+                {"Resources": {
+                  "Lc": {"Type": "AWS::AutoScaling::LaunchConfiguration",
+                         "Properties": {"ImageId": "ami-11111111", "InstanceType": "t3.micro"}},
+                  "Asg": {"Type": "AWS::AutoScaling::AutoScalingGroup", "Properties": {
+                    "AutoScalingGroupName": "%s", "LaunchConfigurationName": {"Ref": "Lc"},
+                    "MinSize": "0", "MaxSize": "0", "AvailabilityZones": ["us-east-1a"]
+                  }},
+                  "Policy": {"Type": "AWS::AutoScaling::ScalingPolicy", "Properties": {
+                    "AutoScalingGroupName": {"Ref": "Asg"}, "PolicyType": "SimpleScaling",
+                    "AdjustmentType": "ChangeInCapacity", "ScalingAdjustment": %d%s
+                  }}%s
+                }}""";
+        try (CloudFormationClient cfn = AwsTestClients.create(CloudFormationClient.builder(), "test", Region.US_EAST_1);
+             AutoScalingClient scaling = AwsTestClients.create(AutoScalingClient.builder(), "test", Region.US_EAST_1)) {
+            CfnStackWaits.createStack(cfn, stackName, template.formatted(groupName, 1, "", ""), "CREATE_COMPLETE");
+            try {
+                DescribePoliciesResponse before = scaling.describePolicies(request -> request.autoScalingGroupName(groupName));
+                assertEquals(1, before.scalingPolicies().size());
+                String policyName = before.scalingPolicies().getFirst().policyName();
+                String policyArn = before.scalingPolicies().getFirst().policyARN();
+                assertTrue(policyName != null && policyArn != null);
+                String update = template.formatted(groupName, 3, ", \"Cooldown\": 60",
+                        CfnStackWaits.failingResourceAfter("Policy"));
+                assertAll(
+                        () -> CfnStackWaits.updateStack(cfn, stackName, update, "UPDATE_ROLLBACK_COMPLETE"),
+                        () -> {
+                            StackResourceDetail resource = cfn.describeStackResource(request -> request
+                                    .stackName(stackName).logicalResourceId("Policy")).stackResourceDetail();
+                            assertEquals("UPDATE_COMPLETE", resource.resourceStatusAsString(), resource.resourceStatusReason());
+                        });
+
+                DescribePoliciesResponse after = scaling.describePolicies(request -> request.autoScalingGroupName(groupName));
+                assertEquals(1, after.scalingPolicies().size());
+                assertEquals(policyName, after.scalingPolicies().getFirst().policyName());
+                assertEquals(policyArn, after.scalingPolicies().getFirst().policyARN());
+                assertEquals(1, after.scalingPolicies().getFirst().scalingAdjustment());
+                assertEquals(300, after.scalingPolicies().getFirst().cooldown());
+            } finally {
+                CfnStackWaits.deleteStack(cfn, stackName);
+            }
+        }
     }
 
     private ScalingPolicy tracking(String name) {

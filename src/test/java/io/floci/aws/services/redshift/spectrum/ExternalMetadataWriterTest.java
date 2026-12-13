@@ -91,6 +91,29 @@ class ExternalMetadataWriterTest {
     }
 
     @Test
+    void postgresFederatedSchemaPopulatesTablesAndColumnsWhenProvided() throws Exception {
+        FederatedSchemaBinding binding = new FederatedSchemaBinding("000000000000", "000000000000:c", "dev", "apg",
+                FederatedEngine.POSTGRES, "orders", "sales", "db.example.com", 5433,
+                "arn:aws:iam::000000000000:role/R", "arn:aws:secretsmanager:us-east-1:000000000000:secret:s");
+        List<ExternalMetadataWriter.FederatedTableMetadata> tables = List.of(
+                new ExternalMetadataWriter.FederatedTableMetadata("items", "TABLE", List.of(
+                        new ExternalMetadataWriter.FederatedColumnMetadata("id", "INTEGER", false),
+                        new ExternalMetadataWriter.FederatedColumnMetadata("payload", "VARCHAR(65535)", true))));
+
+        JsonNode payload = refreshPayload("apg", writer.refreshFederatedSql(binding, tables));
+
+        assertEquals(1, payload.path("tables").size());
+        assertEquals("items", payload.path("tables").get(0).path("tablename").asString());
+        assertEquals("TABLE", payload.path("tables").get(0).path("tabletype").asString());
+        assertEquals(2, payload.path("columns").size());
+        assertEquals("id", payload.path("columns").get(0).path("columnname").asString());
+        assertEquals("INTEGER", payload.path("columns").get(0).path("external_type").asString());
+        assertEquals("false", payload.path("columns").get(0).path("is_nullable").asString());
+        assertEquals("payload", payload.path("columns").get(1).path("columnname").asString());
+        assertEquals("true", payload.path("columns").get(1).path("is_nullable").asString());
+    }
+
+    @Test
     void mysqlFederatedSchemaListsAsKindEightWithoutASchemaOption() throws Exception {
         FederatedSchemaBinding binding = new FederatedSchemaBinding("000000000000", "000000000000:c", "dev", "ams",
                 FederatedEngine.MYSQL, "shop", null, "mysql.example.com", 3306,

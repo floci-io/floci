@@ -557,7 +557,7 @@ public class PipesService implements TagHandler, ResourceProvider {
         }
         if (source.startsWith("smk://")) {
             requireKafkaParameters(sourceParameters, "SelfManagedKafkaParameters");
-        } else if (source.contains(":kafka:")) {
+        } else if (AwsArnUtils.isArnFor(source, "kafka")) {
             requireKafkaParameters(sourceParameters, "ManagedStreamingKafkaParameters");
         }
         validateParallelizationFactor(source, sourceParameters);
@@ -630,9 +630,9 @@ public class PipesService implements TagHandler, ResourceProvider {
             return;
         }
         validateParallelizationFactorBlock(sourceParameters, "KinesisStreamParameters",
-                "Kinesis stream", source.contains(":kinesis:"));
+                "Kinesis stream", AwsArnUtils.isArnFor(source, "kinesis"));
         validateParallelizationFactorBlock(sourceParameters, "DynamoDBStreamParameters",
-                "DynamoDB Stream", source.contains(":dynamodb:"));
+                "DynamoDB Stream", AwsArnUtils.isArnFor(source, "dynamodb"));
     }
 
     private void validateParallelizationFactorBlock(JsonNode sourceParameters, String parameterBlock,

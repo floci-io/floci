@@ -152,6 +152,25 @@ This flow supports `ProviderType=OIDC`, `ProviderType=Google` and `ProviderType=
 implemented. The pool's own users sign in through managed login instead (see
 [Managed login](#managed-login)).
 
+#### Identity provider endpoint addresses
+
+During OIDC and Google sign-in, Floci itself requests the provider's token endpoint
+(`token_url`), its userinfo endpoint (`attributes_url`) and, with a Google issuer override, its
+discovery document. On AWS those requests come from Cognito's own network, so Floci keeps them
+from reaching addresses that only make sense on the machine Floci runs on:
+
+- An endpoint whose host is, or resolves to, a link-local or instance-metadata address
+  (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`, and their IPv4-mapped forms) is refused with
+  `InvalidParameterException`, which `/oauth2/idpresponse` answers as `invalid_request`.
+- Loopback and private addresses stay reachable, so a local identity provider (Keycloak, dex,
+  a mock OIDC server, a neighbouring container) keeps working. No setting refuses them.
+- A redirect from any of these endpoints is not followed: configure the endpoint's final URL.
+- Floci connects to the address it checked, over HTTP and HTTPS alike, so a name that answers
+  differently on a second lookup cannot lead the request elsewhere.
+- An endpoint URL with user info (`https://user:password@host/...`) is refused.
+- Each request has 15 seconds to complete, and an answer whose body is larger than 1 MiB fails
+  sign-in rather than being cut short.
+
 #### SAML sign-in
 
 Register a SAML 2.0 provider with its metadata document in `ProviderDetails.MetadataFile`,
@@ -221,7 +240,8 @@ For an offline test provider, set `floci.services.cognito.google-issuer` or
 `FLOCI_SERVICES_COGNITO_GOOGLE_ISSUER` to its issuer URL. The default is
 `https://accounts.google.com`. When overridden, Floci resolves the authorization, token, and
 userinfo endpoints from `<issuer>/.well-known/openid-configuration` during sign-in. The discovery
-document must return the configured `issuer` and all three endpoints. Local test issuers may
+document must return the configured `issuer` and all three endpoints, and is fetched without
+following redirects. Local test issuers may
 use HTTP. Google endpoint overrides in `ProviderDetails` are not used: endpoint selection is
 controlled by the server configuration.
 
@@ -345,7 +365,7 @@ further divergences, both deliberate:
 | AdminConfirmSignUp | Confirms a user's sign-up without a confirmation code. |
 | AdminDisableUser | Disables a user, whose sign-in then fails with `NotAuthorizedException` (`User is disabled.`). Tokens already issued keep working, where AWS revokes the user's access tokens. |
 | AdminEnableUser | Re-enables a disabled user. |
-| AdminResetUserPassword | Clears a user's password and sets the status to `RESET_REQUIRED`, so sign-in fails with `PasswordResetRequiredException`. Floci sends no reset code: finish with `ForgotPassword` and `ConfirmForgotPassword`, or `AdminSetUserPassword`. Refused when the pool's account recovery is `admin_only`, for a user still in `FORCE_CHANGE_PASSWORD` (`NotAuthorizedException`), and for a user with no verified email or phone number to send the code to (`InvalidParameterException`, as `ForgotPassword`). |
+| AdminResetUserPassword | Clears a user's password and sets the status to `RESET_REQUIRED`, so sign-in fails with `PasswordResetRequiredException`. Sends a reset code to the verified email or phone number, as `ForgotPassword` does, through the CustomMessage trigger (`CustomMessage_ForgotPassword`, with the request's `ClientMetadata`) or the Custom Email Sender; the user finishes with `ConfirmForgotPassword`, or an administrator with `AdminSetUserPassword`. Refused when the pool's account recovery is `admin_only`, for a user still in `FORCE_CHANGE_PASSWORD` (`NotAuthorizedException`), and for a user with no verified email or phone number to send the code to (`InvalidParameterException`, as `ForgotPassword`). |
 | AdminSetUserMFAPreference | Sets a user's SMS, email and software-token MFA preferences from `SMSMfaSettings`, `EmailMfaSettings` and `SoftwareTokenMfaSettings`, and passkey MFA from `WebAuthnMfaSettings` (see [Passkeys](#passkeys)). See [MFA preferences](#mfa-preferences). |
 | AdminDeleteSoftwareToken | Removes the user's verified TOTP authenticator and turns software-token MFA off for them, so a pool that requires it asks for a new authenticator (`MFA_SETUP`) at the next sign-in. A user with no verified authenticator, including one whose association still waits for its first code, fails with `ResourceNotFoundException` (`Software token MFA has not been configured for this user.`). |
 | AdminListDevices | Lists the user's remembered devices. Floci does not track devices: sign-in returns no `NewDeviceMetadata` and `ConfirmDevice` is not served, so `Devices` is always empty. A pool without `DeviceConfiguration` fails with `InvalidUserPoolConfigurationException` (`Device tracking not currently enabled for this pool.`). `Limit` is 0 to 60 and `PaginationToken` must be non-empty with no whitespace, as on AWS. No page carries a `PaginationToken`, so a token sent back fails as one AWS cannot decode. |
@@ -579,7 +599,7 @@ check is `NotAuthorizedException`.
 
 | Action | Description |
 |--------|-------------|
-| ListUsers | Lists users stored in a user pool, ordered by username. Returns up to `Limit` users (0 to 60; 60 when omitted or 0) and a `PaginationToken` while more remain. |
+| ListUsers | Lists users stored in a user pool, ordered by username. Returns up to `Limit` users (0 to 60; 60 when omitted or 0) and a `PaginationToken` while more remain. `Filter` matches one attribute with `=` or `^=`: `status` is the user's enabled flag (`Enabled` or `Disabled`, case-sensitive), and `cognito:user_status` matches its value case-insensitively. |
 
 ## Supported AuthFlow Values
 
@@ -673,7 +693,7 @@ as in the [AWS example](https://docs.aws.amazon.com/cognito/latest/developerguid
 |---|---|
 | `CustomEmailSender_SignUp` | `SignUp` |
 | `CustomEmailSender_ResendCode` | `ResendConfirmationCode` |
-| `CustomEmailSender_ForgotPassword` | `ForgotPassword` |
+| `CustomEmailSender_ForgotPassword` | `ForgotPassword`, `AdminResetUserPassword` |
 | `CustomEmailSender_UpdateUserAttribute` | `UpdateUserAttributes` changing `email` |
 | `CustomEmailSender_VerifyUserAttribute` | `GetUserAttributeVerificationCode` for `email` |
 | `CustomEmailSender_Authentication` | the `EMAIL_OTP` sign-in code of `USER_AUTH` and managed login |

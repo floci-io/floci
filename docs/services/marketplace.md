@@ -120,12 +120,14 @@ request is checked as the action AWS checks for its operation, on the resources 
 change set by its catalog and id, an entity by its catalog and id (under the ARN the catalog minted it with, its entity
 type included), a deployment configuration by its catalog, product and delivery option, a deployment parameter under the product its path gives, a listing, an offer, an offer set or a
 product by its id, and a dashboard or a resource policy's entity by the ARN the request gives. An `aws:ResourceTag`
-condition reads the tags Floci holds on a catalog entity, a change set or a deployment parameter.
+condition reads the tags Floci holds on a catalog entity, a change set or a deployment parameter. A `StartChangeSet`
+change of type `AddDeliveryOptions` passes the role each AMI source in its details names (`AmiSource.AccessRoleArn`,
+"used by AWS Marketplace to access the provided AMI") to AWS Marketplace, so it also needs `iam:PassRole` on that role,
+whether the change gives its details as `DetailsDocument` or as the `Details` string.
 
 Not checked yet: the entities a `BatchDescribeEntities` lists are not named, so it is checked on `*`, and nor are the
 entities a `StartChangeSet`'s changes act on, so it is checked on any entity of its catalog; a `StartChangeSet` is not
-checked with `catalog:ChangeType`; the role a `StartChangeSet` AMI change's details name (`AmiSource.AccessRoleArn`) is
-not checked for `iam:PassRole`; and the tags a `StartChangeSet` carries are not checked for
+checked with `catalog:ChangeType`; and the tags a `StartChangeSet` carries are not checked for
 `aws-marketplace:TagResource`.
 
 ## Configuration

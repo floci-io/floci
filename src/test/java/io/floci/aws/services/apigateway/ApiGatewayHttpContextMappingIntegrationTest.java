@@ -167,7 +167,7 @@ class ApiGatewayHttpContextMappingIntegrationTest {
                 null, null, List.of(), null, null);
         Map<String, Object> auth = cognitoService.initiateAuth(client.getClientId(),
                 "USER_PASSWORD_AUTH", Map.of("USERNAME", username, "PASSWORD", "Perm1234!"));
-        String token = (String) ((Map<?, ?>) auth.get("AuthenticationResult")).get("AccessToken");
+        String token = (String) ((Map<?, ?>) auth.get("AuthenticationResult")).get("IdToken");
 
         String authorizerId = given().contentType(ContentType.JSON).body(Map.of(
                         "name", "groups-authorizer", "type", "COGNITO_USER_POOLS",

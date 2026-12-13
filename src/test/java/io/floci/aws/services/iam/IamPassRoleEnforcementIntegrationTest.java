@@ -855,6 +855,72 @@ class IamPassRoleEnforcementIntegrationTest {
     }
 
     @Test
+    void anOpenSearchDomainNeedsPassRoleOnItsCognitoRoleForOpenSearchService() {
+        // The Service Reference lists the opensearch client's CreateDomain in an opensearch document of its own, while
+        // the client signs as es: the request is authorized as es:CreateDomain, and its role passed to OpenSearch
+        // Service.
+        String role = role("os-cognito");
+        User user = user("passrole-os");
+        String name = "passrole-os-" + suffix();
+        String domain = """
+                {"DomainName":"%s",
+                 "CognitoOptions":{"Enabled":true,"UserPoolId":"us-east-1_passrole","IdentityPoolId":
+                  "us-east-1:00000000-0000-0000-0000-000000000000","RoleArn":"%s"}}""".formatted(name, role);
+        String create = allow("es:CreateDomain", "*");
+
+        user.policy(create);
+        denied(user.rest("es").body(domain).post("/2021-01-01/opensearch/domain").then());
+        user.policy(create + "," + passRole(role, "ec2.amazonaws.com"));
+        denied(user.rest("es").body(domain).post("/2021-01-01/opensearch/domain").then());
+        user.policy(create + "," + passRole(role, "es.amazonaws.com"));
+        user.rest("es").body(domain).post("/2021-01-01/opensearch/domain").then().statusCode(200);
+        cleanup.register(() -> admin("es").delete("/2021-01-01/opensearch/domain/" + name));
+    }
+
+    @Test
+    void aQuickSightDataSourceNeedsPassRoleOnlyOnTheRoleItsOwnParametersGiveIt() {
+        // An Athena data source's role is passed to QuickSight. The consumer account role is one QuickSight assumes
+        // through it, and the roles of the credentials' alternate parameters are an allow list the request's own
+        // parameters are compared with, so neither is passed. A Snowflake data source's DatabaseAccessControlRole is
+        // a role of the database, whose default the database takes when the request names none, so no role is passed
+        // for it either, even one written as a role's ARN.
+        String role = role("qs-athena");
+        String consumer = role("qs-consumer");
+        String alternate = role("qs-alternate");
+        String database = role("qs-snowflake");
+        User user = user("passrole-qs");
+        String path = "/accounts/" + ACCOUNT + "/data-sources";
+        String athenaId = "passrole-qs-" + suffix();
+        String athena = """
+                {"DataSourceId":"%s","Name":"athena","Type":"ATHENA",
+                 "DataSourceParameters":{"AthenaParameters":{"WorkGroup":"primary","RoleArn":"%s",
+                  "ConsumerAccountRoleArn":"%s"}},
+                 "Credentials":{"CredentialPair":{"Username":"reader","Password":"secret",
+                  "AlternateDataSourceParameters":[{"AthenaParameters":{"WorkGroup":"other","RoleArn":"%s"}}]}}}"""
+                .formatted(athenaId, role, consumer, alternate);
+        String create = allow("quicksight:CreateDataSource", "*");
+
+        // QuickSight's model sends AccessDeniedException as a 401.
+        user.policy(create);
+        user.rest("quicksight").body(athena).post(path).then().statusCode(401).body(containsString("iam:PassRole"));
+        user.policy(create + "," + passRole(role, "ec2.amazonaws.com"));
+        user.rest("quicksight").body(athena).post(path).then().statusCode(401).body(containsString("iam:PassRole"));
+        user.policy(create + "," + passRole(role, "quicksight.amazonaws.com"));
+        user.rest("quicksight").body(athena).post(path).then().statusCode(202);
+        cleanup.register(() -> admin("quicksight").delete(path + "/" + athenaId));
+
+        String snowflakeId = "passrole-qs-" + suffix();
+        String snowflake = """
+                {"DataSourceId":"%s","Name":"snowflake","Type":"SNOWFLAKE",
+                 "DataSourceParameters":{"SnowflakeParameters":{"Host":"example.snowflakecomputing.com",
+                  "Database":"sales","Warehouse":"reporting","DatabaseAccessControlRole":"%s"}}}"""
+                .formatted(snowflakeId, database);
+        user.policy(create);
+        user.rest("quicksight").body(snowflake).post(path).then().statusCode(202);
+        cleanup.register(() -> admin("quicksight").delete(path + "/" + snowflakeId));
+    }
+
+    @Test
     void aGuardDutyMalwareProtectionPlanNeedsPassRoleOnItsRoleForThePlan() {
         String role = role("malware-plan");
         String other = role("malware-plan-other");
@@ -1685,6 +1751,91 @@ class IamPassRoleEnforcementIntegrationTest {
                 .statusCode(400).body(containsString("AssociationDoesNotExist"));
         ssm(user, "SendCommand").body(command).post("/").then()
                 .statusCode(400).body(containsString("InvalidInstanceId"));
+    }
+
+    @Test
+    void theDefaultHostManagementSettingNeedsPassRoleOnTheRoleItNamesForSsm() {
+        String name = "dhmc-" + suffix();
+        String role = EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/service-role/", name,
+                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:*\","
+                        + "\"Resource\":\"*\"}]}");
+        User user = user("passrole-dhmc");
+        String setting = "/ssm/managed-instance/default-ec2-instance-management-role";
+        cleanup.register(() -> ssmAdmin("ResetServiceSetting", "{\"SettingId\":\"" + setting + "\"}"));
+        String update = allow("ssm:UpdateServiceSetting", "*");
+        String[] settingIds = {setting, "arn:aws:ssm:us-east-1:" + ACCOUNT + ":servicesetting" + setting};
+
+        // The setting names its role by name, under the role's path, whether the request gives the setting by its id
+        // or its ARN; a grant to pass the role to Lambda does not cover SSM.
+        user.policy(update + "," + passRole(role, LAMBDA));
+        for (String settingId : settingIds) {
+            deniedJson(ssm(user, "UpdateServiceSetting").body(dhmcUpdate(settingId, name)).post("/").then());
+        }
+        user.policy(update + "," + passRole(role, SSM));
+        for (String settingId : settingIds) {
+            ssm(user, "UpdateServiceSetting").body(dhmcUpdate(settingId, name)).post("/").then().statusCode(200);
+        }
+        ssmAdmin("GetServiceSetting", "{\"SettingId\":\"" + setting + "\"}")
+                .body(containsString("\"service-role/" + name + "\""));
+    }
+
+    private static String dhmcUpdate(String settingId, String roleName) {
+        return "{\"SettingId\":\"" + settingId + "\",\"SettingValue\":\"service-role/" + roleName + "\"}";
+    }
+
+    private static ValidatableResponse ssmAdmin(String operation, String body) {
+        return admin("ssm").header("X-Amz-Target", "AmazonSSM." + operation)
+                .contentType("application/x-amz-json-1.1").body(body).post("/").then().statusCode(200);
+    }
+
+    @Test
+    void creatingAnAutomationRunbookNeedsPassRoleOnTheConstantRoleItAssumesForSsm() {
+        String role = role("runbook-create");
+        User user = user("passrole-runbook-create");
+        // YAML opening with a quoted key, its role in a block ending in a line break.
+        String runbook = "\"schemaVersion\": '0.3'\nassumeRole: |\n  " + role + "\nmainSteps:\n- name: wait\n"
+                + "  action: aws:sleep\n  inputs:\n    Duration: PT1S\n";
+        String create = allow("ssm:CreateDocument", "*");
+
+        // A grant to pass the role to Lambda does not cover SSM.
+        user.policy(create + "," + passRole(role, LAMBDA));
+        deniedJson(ssm(user, "CreateDocument").body(automationRunbook("passrole-" + suffix(), runbook))
+                .post("/").then());
+        user.policy(create + "," + passRole(role, SSM));
+        createRunbook(user, runbook);
+    }
+
+    @Test
+    void startingARunbookAwsOwnsNeedsPassRoleOnTheRoleItsRoleParameterIsGivenForSsm() {
+        String role = role("runbook-owned");
+        User user = user("passrole-runbook-owned");
+        String start = "{\"DocumentName\":\"AWS-RestartEC2Instance\",\"Parameters\":{\"AutomationAssumeRole\":[\""
+                + role + "\"],\"InstanceId\":[\"i-0123456789abcdef0\"]}}";
+        String asCaller = "{\"DocumentName\":\"AWS-RestartEC2Instance\",\"Parameters\":{\"InstanceId\":"
+                + "[\"i-0123456789abcdef0\"]}}";
+        String actions = allow("ssm:StartAutomationExecution", "*");
+
+        // A grant to pass the role to Lambda does not cover SSM; with no role given the runbook runs as its caller.
+        user.policy(actions + "," + passRole(role, LAMBDA));
+        deniedJson(ssm(user, "StartAutomationExecution").body(start).post("/").then());
+        ssm(user, "StartAutomationExecution").body(asCaller).post("/").then()
+                .body(not(containsString("iam:PassRole")));
+        // With one for SSM the request reaches SSM.
+        user.policy(actions + "," + passRole(role, SSM));
+        ssm(user, "StartAutomationExecution").body(start).post("/").then()
+                .body(not(containsString("iam:PassRole")));
+    }
+
+    /** Creates the YAML Automation runbook as the user, under a fresh name deleted after the test. */
+    private void createRunbook(User user, String content) {
+        String name = "passrole-" + suffix();
+        ssm(user, "CreateDocument").body(automationRunbook(name, content)).post("/").then().statusCode(200);
+        cleanup.register(() -> ssmAdmin("DeleteDocument", "{\"Name\":\"" + name + "\"}"));
+    }
+
+    private static String automationRunbook(String name, String content) {
+        return JacksonConfig.jsonMapper().createObjectNode().put("Name", name).put("Content", content)
+                .put("DocumentType", "Automation").put("DocumentFormat", "YAML").toString();
     }
 
     @Test

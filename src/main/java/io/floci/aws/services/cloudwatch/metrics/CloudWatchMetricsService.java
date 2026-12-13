@@ -39,7 +39,9 @@ import tools.jackson.databind.node.NullNode;
 import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.StringNode;
 
+import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.math.MathContext;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -59,6 +61,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.SortedMap;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -430,6 +433,148 @@ public class CloudWatchMetricsService implements Resettable {
                                                 int periodSeconds,
                                                 List<String> statistics,
                                                 String unit, String region) {
+        Map<Long, List<MetricDatum>> buckets = periodBuckets(namespace, metricName, dimensions,
+                startTime, endTime, periodSeconds, unit, region);
+
+        List<Datapoint> result = new ArrayList<>();
+        for (Map.Entry<Long, List<MetricDatum>> entry : buckets.entrySet()) {
+            List<MetricDatum> group = entry.getValue();
+            double sc = group.stream().mapToDouble(MetricDatum::getSampleCount).sum();
+            double sum = group.stream().mapToDouble(MetricDatum::getSum).sum();
+            double min = group.stream().mapToDouble(MetricDatum::getMinimum).min().orElse(0);
+            double max = group.stream().mapToDouble(MetricDatum::getMaximum).max().orElse(0);
+            double avg = sc > 0 ? sum / sc : 0;
+            String resolvedUnit = group.stream()
+                    .map(MetricDatum::getUnit)
+                    .filter(u -> u != null && !u.isBlank())
+                    .findFirst().orElse("None");
+            result.add(new Datapoint(
+                    Instant.ofEpochSecond(entry.getKey()),
+                    sc, sum, avg, min, max, resolvedUnit
+            ));
+        }
+        result.sort(Comparator.comparing(Datapoint::timestamp));
+        return result;
+    }
+
+    /** A percentile statistic, p0 to p100 with up to ten decimal places. */
+    private static final Pattern PERCENTILE = Pattern.compile("p(\\d{1,2}(\\.\\d{1,10})?|100(\\.0{1,10})?)");
+
+    /** The percentile a {@code pNN} statistic names, or null when the statistic is not a percentile. */
+    public static BigDecimal percentileOf(String statistic) {
+        if (statistic == null || !PERCENTILE.matcher(statistic).matches()) {
+            return null;
+        }
+        return new BigDecimal(statistic.substring(1));
+    }
+
+    /**
+     * Each period's value for the {@code pNN} statistics among those given, by period start and then by statistic
+     * as the request spelled it. A period that has no percentile (see {@link #getMetricPercentiles}) has no entry.
+     */
+    public Map<Instant, Map<String, Double>> getMetricExtendedStatistics(String namespace, String metricName,
+                                                                         List<Dimension> dimensions,
+                                                                         Instant startTime, Instant endTime,
+                                                                         int periodSeconds,
+                                                                         List<String> extendedStatistics,
+                                                                         String unit, String region) {
+        Map<String, BigDecimal> percentiles = new LinkedHashMap<>();
+        for (String statistic : extendedStatistics) {
+            BigDecimal percentile = percentileOf(statistic);
+            if (percentile != null) {
+                percentiles.put(statistic, percentile);
+            }
+        }
+        Map<Instant, Map<String, Double>> result = new TreeMap<>();
+        if (percentiles.isEmpty()) {
+            return result;
+        }
+        // The samples are read and sorted once, however many percentiles are asked for.
+        for (PeriodSamples period : percentileSamples(periodBuckets(namespace, metricName, dimensions,
+                startTime, endTime, periodSeconds, unit, region))) {
+            Map<String, Double> values = new LinkedHashMap<>();
+            percentiles.forEach((statistic, percentile) -> values.put(statistic, period.nearestRank(percentile)));
+            result.put(Instant.ofEpochSecond(period.bucket()), values);
+        }
+        return result;
+    }
+
+    /** One period's percentile and the number of samples it was taken over. */
+    public record PercentileDatapoint(Instant timestamp, double value, double sampleCount) {}
+
+    /**
+     * The given percentile (0 to 100) of each period's samples. A period has none when one of its
+     * values is negative, or when it holds a statistic set whose samples cannot be recovered: AWS
+     * computes percentiles only from raw values, or from a set whose Minimum equals its Maximum and
+     * whose Sum is Minimum times SampleCount.
+     */
+    public List<PercentileDatapoint> getMetricPercentiles(String namespace, String metricName,
+                                                          List<Dimension> dimensions,
+                                                          Instant startTime, Instant endTime,
+                                                          int periodSeconds, BigDecimal percentile,
+                                                          String unit, String region) {
+        List<PercentileDatapoint> result = new ArrayList<>();
+        for (PeriodSamples period : percentileSamples(periodBuckets(namespace, metricName, dimensions,
+                startTime, endTime, periodSeconds, unit, region))) {
+            result.add(new PercentileDatapoint(Instant.ofEpochSecond(period.bucket()),
+                    period.nearestRank(percentile), period.count().doubleValue()));
+        }
+        result.sort(Comparator.comparing(PercentileDatapoint::timestamp));
+        return result;
+    }
+
+    /** One period's samples in ascending order of value, and their total weight. */
+    private record PeriodSamples(long bucket, List<MetricDatum> sorted, BigDecimal count) {
+
+        /**
+         * Nearest rank: the smallest value whose cumulative weight reaches the percentile's share of the total,
+         * computed in decimal so p99.9 of 10,000 samples is exactly 9,990.
+         */
+        double nearestRank(BigDecimal percentile) {
+            BigDecimal target = percentile.multiply(count).divide(BigDecimal.valueOf(100), MathContext.DECIMAL128);
+            BigDecimal seen = BigDecimal.ZERO;
+            for (MetricDatum sample : sorted) {
+                seen = seen.add(BigDecimal.valueOf(sample.getSampleCount()));
+                if (seen.compareTo(target) >= 0) {
+                    return sample.getMinimum();
+                }
+            }
+            return sorted.getLast().getMinimum();
+        }
+    }
+
+    /** The periods that have a percentile, each with its samples sorted once for every percentile asked of it. */
+    private static List<PeriodSamples> percentileSamples(Map<Long, List<MetricDatum>> buckets) {
+        List<PeriodSamples> periods = new ArrayList<>();
+        for (Map.Entry<Long, List<MetricDatum>> entry : buckets.entrySet()) {
+            // A value published with a zero count was never observed.
+            List<MetricDatum> samples = new ArrayList<>(entry.getValue().stream()
+                    .filter(sample -> sample.getSampleCount() != 0)
+                    .toList());
+            if (samples.isEmpty() || !samples.stream().allMatch(CloudWatchMetricsService::hasRecoverableSamples)) {
+                continue;
+            }
+            samples.sort(Comparator.comparingDouble(MetricDatum::getMinimum));
+            // Summed in decimal, as the ranks are: a double sum drops a weight too small to move it.
+            BigDecimal count = samples.stream().map(sample -> BigDecimal.valueOf(sample.getSampleCount()))
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            periods.add(new PeriodSamples(entry.getKey(), samples, count));
+        }
+        return periods;
+    }
+
+    private static boolean hasRecoverableSamples(MetricDatum datum) {
+        double count = datum.getSampleCount();
+        double value = datum.getMinimum();
+        double expected = value * count;
+        return count > 0 && value >= 0 && value == datum.getMaximum()
+                && Math.abs(datum.getSum() - expected) <= 1e-9 * Math.max(Math.abs(datum.getSum()), Math.abs(expected));
+    }
+
+    private Map<Long, List<MetricDatum>> periodBuckets(String namespace, String metricName,
+                                                       List<Dimension> dimensions,
+                                                       Instant startTime, Instant endTime,
+                                                       int periodSeconds, String unit, String region) {
         String dimKey = dimensions != null ? buildDimKey(dimensions) : "";
         String prefix = region + "::" + namespace + "::" + metricName + "::" + dimKey + "::";
 
@@ -454,26 +599,7 @@ public class CloudWatchMetricsService implements Resettable {
             long bucket = (d.getTimestamp() / periodSeconds) * periodSeconds;
             buckets.computeIfAbsent(bucket, k -> new ArrayList<>()).add(d);
         }
-
-        List<Datapoint> result = new ArrayList<>();
-        for (Map.Entry<Long, List<MetricDatum>> entry : buckets.entrySet()) {
-            List<MetricDatum> group = entry.getValue();
-            double sc = group.stream().mapToDouble(MetricDatum::getSampleCount).sum();
-            double sum = group.stream().mapToDouble(MetricDatum::getSum).sum();
-            double min = group.stream().mapToDouble(MetricDatum::getMinimum).min().orElse(0);
-            double max = group.stream().mapToDouble(MetricDatum::getMaximum).max().orElse(0);
-            double avg = sc > 0 ? sum / sc : 0;
-            String resolvedUnit = group.stream()
-                    .map(MetricDatum::getUnit)
-                    .filter(u -> u != null && !u.isBlank())
-                    .findFirst().orElse("None");
-            result.add(new Datapoint(
-                    Instant.ofEpochSecond(entry.getKey()),
-                    sc, sum, avg, min, max, resolvedUnit
-            ));
-        }
-        result.sort(Comparator.comparing(Datapoint::timestamp));
-        return result;
+        return buckets;
     }
 
     private List<MetricDatum> indexedDatapoints(String prefix, long startEpoch, long endExclusive) {
@@ -519,16 +645,24 @@ public class CloudWatchMetricsService implements Resettable {
                 MetricStat stat = query.metricStat();
                 int period = stat.period() > 0 ? stat.period() : 60;
 
-                List<Datapoint> datapoints = getMetricStatistics(
-                        stat.namespace(), stat.metricName(), stat.dimensions(),
-                        startTime, endTime, period,
-                        List.of(stat.stat()), stat.unit(), region);
-
                 List<Instant> timestamps = new ArrayList<>();
                 List<Double> values = new ArrayList<>();
-                for (Datapoint dp : datapoints) {
-                    timestamps.add(dp.timestamp());
-                    values.add(resolveStatValue(dp, stat.stat()));
+                BigDecimal percentile = percentileOf(stat.stat());
+                if (percentile != null) {
+                    for (PercentileDatapoint dp : getMetricPercentiles(
+                            stat.namespace(), stat.metricName(), stat.dimensions(),
+                            startTime, endTime, period, percentile, stat.unit(), region)) {
+                        timestamps.add(dp.timestamp());
+                        values.add(dp.value());
+                    }
+                } else {
+                    for (Datapoint dp : getMetricStatistics(
+                            stat.namespace(), stat.metricName(), stat.dimensions(),
+                            startTime, endTime, period,
+                            List.of(stat.stat()), stat.unit(), region)) {
+                        timestamps.add(dp.timestamp());
+                        values.add(resolveStatValue(dp, stat.stat()));
+                    }
                 }
 
                 String label = query.label() != null ? query.label() : stat.metricName();
@@ -548,10 +682,7 @@ public class CloudWatchMetricsService implements Resettable {
             case "Minimum" -> dp.minimum();
             case "Maximum" -> dp.maximum();
             case "SampleCount" -> dp.sampleCount();
-            default -> {
-                if (stat.startsWith("p")) yield dp.maximum();
-                else yield dp.average();
-            }
+            default -> dp.average();
         };
     }
 
@@ -849,6 +980,36 @@ public class CloudWatchMetricsService implements Resettable {
     public List<MetricAlarm> describeAlarms(List<String> names, String prefix, String region) {
         return matchingAlarms(names, prefix, region).stream().filter(MetricAlarm.class::isInstance)
                 .map(MetricAlarm.class::cast).toList();
+    }
+
+    /**
+     * The DescribeAlarmsForMetric members: the metric by namespace, name and dimensions, and a null statistic,
+     * extended statistic, period or unit when the request leaves that filter out.
+     */
+    public record MetricAlarmFilter(String namespace, String metricName, List<Dimension> dimensions, String statistic,
+                                    String extendedStatistic, Integer period, String unit) {}
+
+    /**
+     * The alarms on one metric, by name: only standard alarms, so none defined with {@code Metrics} or with a
+     * PromQL query, and no composite alarm. The metric is its namespace, name and whole set of dimensions; an
+     * alarm on the same name with other dimensions watches another metric.
+     */
+    public List<MetricAlarm> describeAlarmsForMetric(MetricAlarmFilter filter, String region) {
+        Set<Dimension> dimensions = Set.copyOf(filter.dimensions());
+        return matchingAlarms(List.of(), null, region).stream()
+                .filter(MetricAlarm.class::isInstance).map(MetricAlarm.class::cast)
+                .filter(alarm -> alarm.getMetrics().isEmpty() && alarm.promQlCriteria() == null)
+                .filter(alarm -> Objects.equals(filter.namespace(), alarm.getNamespace())
+                        && Objects.equals(filter.metricName(), alarm.getMetricName())
+                        && dimensions.equals(alarm.getDimensions() == null
+                                ? Set.of() : Set.copyOf(alarm.getDimensions())))
+                .filter(alarm -> filter.statistic() == null || filter.statistic().equals(alarm.getStatistic()))
+                .filter(alarm -> filter.extendedStatistic() == null
+                        || filter.extendedStatistic().equals(alarm.getExtendedStatistic()))
+                .filter(alarm -> filter.period() == null || filter.period().equals(alarm.getPeriod()))
+                .filter(alarm -> filter.unit() == null || filter.unit().equals(alarm.getUnit()))
+                .sorted(Comparator.comparing(MetricAlarm::getAlarmName))
+                .toList();
     }
 
     /** The DescribeAlarms members that choose the alarms it lists: a null string or an empty list when left out. */

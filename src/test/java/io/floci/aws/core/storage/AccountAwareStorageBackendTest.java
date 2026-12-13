@@ -3,10 +3,12 @@ package io.floci.aws.core.storage;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -921,5 +923,147 @@ class AccountAwareStorageBackendTest {
                 AccountAwareStorageBackend.entriesInEveryAccount(storage, "111111111111", key -> key.startsWith("keep:")));
         assertEquals(List.of("first"),
                 AccountAwareStorageBackend.valuesInEveryAccount(storage, key -> key.startsWith("keep:")));
+    }
+
+    /**
+     * Found in any account, or in a scan of every account, an entry is read once, as its account reads it: its
+     * account-scoped entry over an unmigrated copy under the key from before accounts, whichever the store lists first.
+     */
+    @Test
+    void anEntryFoundInAnyAccountIsItsAccountScopedEntry() {
+        String account = "000000000000";
+        String key = "us-east-1::resource";
+        for (boolean legacyFirst : List.of(true, false)) {
+            List<String> listed = legacyFirst ? List.of(key, account + "/" + key) : List.of(account + "/" + key, key);
+            InMemoryStorage<String, String> raw = listingIn(listed);
+            raw.put(key, "legacy");
+            raw.put(account + "/" + key, "scoped");
+            AccountAwareStorageBackend<String> store = new AccountAwareStorageBackend<>(raw, null, account);
+
+            AccountAwareStorageBackend.AccountEntry<String> found = AccountAwareStorageBackend.entryInAnyAccount(
+                    store, account, key, value -> true).orElseThrow();
+            List<AccountAwareStorageBackend.AccountEntry<String>> scanned =
+                    AccountAwareStorageBackend.entriesOnceInEveryAccount(store, account, key::equals);
+
+            assertEquals(account, found.accountId());
+            assertEquals("scoped", found.value(), "legacy listed first: " + legacyFirst);
+            assertEquals(List.of(new AccountAwareStorageBackend.AccountEntry<>(account, key, "scoped")), scanned,
+                    "legacy listed first: " + legacyFirst);
+        }
+    }
+
+    @Test
+    void entryInAnyAccountReturnsTheFirstAcceptedEntry() {
+        AccountAwareStorageBackend<String> store = AccountAwareStorageBackend.inMemory("000000000000");
+        store.putForAccount("111111111111", "resource", "first");
+        store.putForAccount("222222222222", "resource", "second");
+
+        assertEquals(Optional.of(new AccountAwareStorageBackend.AccountEntry<>("222222222222", "resource", "second")),
+                AccountAwareStorageBackend.entryInAnyAccount(store, "000000000000", "resource", "second"::equals));
+        assertEquals(Optional.empty(),
+                AccountAwareStorageBackend.entryInAnyAccount(store, "000000000000", "resource", "third"::equals));
+    }
+
+    @Test
+    void onceInEveryAccountHelpersReadAPlainStoreAsTheDefaultAccounts() {
+        InMemoryStorage<String, String> plain = new InMemoryStorage<>();
+        plain.put("keep:a", "first");
+        plain.put("skip:b", "second");
+
+        assertEquals(List.of(new AccountAwareStorageBackend.AccountEntry<>("111111111111", "keep:a", "first")),
+                AccountAwareStorageBackend.entriesOnceInEveryAccount(plain, "111111111111",
+                        key -> key.startsWith("keep:")));
+        assertEquals(Optional.of(new AccountAwareStorageBackend.AccountEntry<>("111111111111", "keep:a", "first")),
+                AccountAwareStorageBackend.entryInAnyAccount(plain, "111111111111", "keep:a", value -> true));
+    }
+
+    @Test
+    void putInRecordAccountDropsTheCopyFromBeforeAccounts() {
+        InMemoryStorage<String, String> raw = new InMemoryStorage<>();
+        AccountAwareStorageBackend<String> storage = new AccountAwareStorageBackend<>(raw, null, "000000000000");
+        raw.put("resource", "legacy");
+
+        AccountAwareStorageBackend.putInRecordAccount(storage, "000000000000", "resource", "written");
+
+        assertEquals(Optional.of("written"), raw.get("000000000000/resource"));
+        assertEquals(Set.of("000000000000/resource"), raw.keys());
+    }
+
+    @Test
+    void putInRecordAccountWithoutALegacyCopyWritesTheNamedAccount() {
+        InMemoryStorage<String, String> raw = new InMemoryStorage<>();
+        AccountAwareStorageBackend<String> storage = new AccountAwareStorageBackend<>(raw, null, "000000000000");
+        // The default account's copy from before accounts is not another account's to drop.
+        raw.put("resource", "legacy");
+
+        AccountAwareStorageBackend.putInRecordAccount(storage, "111111111111", "resource", "owned");
+
+        assertEquals(Optional.of("owned"), raw.get("111111111111/resource"));
+        assertEquals(Optional.of("legacy"), raw.get("resource"));
+        InMemoryStorage<String, String> plain = new InMemoryStorage<>();
+        AccountAwareStorageBackend.putInRecordAccount(plain, "111111111111", "resource", "value");
+        assertEquals(Optional.of("value"), plain.get("resource"));
+    }
+
+    @Test
+    void deleteInRecordAccountDeletesTheCopyFromBeforeAccountsToo() {
+        InMemoryStorage<String, String> raw = new InMemoryStorage<>();
+        AccountAwareStorageBackend<String> storage = new AccountAwareStorageBackend<>(raw, null, "000000000000");
+        raw.put("resource", "legacy");
+        raw.put("000000000000/resource", "scoped");
+        raw.put("111111111111/resource", "other");
+
+        AccountAwareStorageBackend.deleteInRecordAccount(storage, "000000000000", "resource");
+
+        assertEquals(Set.of("111111111111/resource"), raw.keys());
+        InMemoryStorage<String, String> plain = new InMemoryStorage<>();
+        plain.put("resource", "value");
+        AccountAwareStorageBackend.deleteInRecordAccount(plain, "111111111111", "resource");
+        assertTrue(plain.keys().isEmpty());
+    }
+
+    /** A batch the store refuses leaves a record and its copy from before accounts both in place. */
+    @Test
+    void aRefusedRecordDeleteLeavesTheRecordAndItsOldCopy() {
+        InMemoryStorage<String, String> raw = new InMemoryStorage<>() {
+            @Override
+            public synchronized void apply(StorageBatch<String, String> batch) {
+                throw new IllegalStateException("batch refused");
+            }
+        };
+        AccountAwareStorageBackend<String> storage = new AccountAwareStorageBackend<>(raw, null, "000000000000");
+        raw.put("resource", "legacy");
+        raw.put("000000000000/resource", "scoped");
+
+        assertThrows(IllegalStateException.class,
+                () -> AccountAwareStorageBackend.deleteInRecordAccount(storage, "000000000000", "resource"));
+        assertThrows(IllegalStateException.class,
+                () -> AccountAwareStorageBackend.putInRecordAccount(storage, "000000000000", "resource", "new"));
+
+        assertEquals(Set.of("resource", "000000000000/resource"), Set.copyOf(raw.keys()));
+        assertEquals(Optional.of("scoped"), raw.get("000000000000/resource"));
+    }
+
+    /** An in-memory store listing its keys in the order given, whichever order it holds them in. */
+    private static <V> InMemoryStorage<String, V> listingIn(List<String> order) {
+        return new OrderedListing<>(order);
+    }
+
+    private static final class OrderedListing<V> extends InMemoryStorage<String, V> {
+
+        private final List<String> order;
+
+        private OrderedListing(List<String> order) {
+            this.order = order;
+        }
+
+        @Override
+        public Set<String> keys() {
+            Set<String> held = super.keys();
+            Set<String> listed = new LinkedHashSet<>(order);
+            listed.retainAll(held);
+            listed.addAll(held);
+            return listed;
+        }
     }
 }

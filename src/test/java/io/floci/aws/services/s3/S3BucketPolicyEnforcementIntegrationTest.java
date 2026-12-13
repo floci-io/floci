@@ -92,6 +92,54 @@ class S3BucketPolicyEnforcementIntegrationTest {
         }
     }
 
+    /** S3 offers {@code aws:ResourceAccount}, the bucket owner's account, to the bucket policy it evaluates. */
+    @Test
+    void aCrossAccountGrantConditionedOnTheResourceAccountMatches() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        Credentials owner = adminOf("resource-owner-" + suffix, ACCOUNT_A);
+        Credentials reader = adminOf("resource-reader-" + suffix, ACCOUNT_B);
+        String bucket = bucketWithObject("resource-account-" + suffix, owner);
+        given().filter(owner.signer()).body("""
+                {"Version":"2012-10-17","Statement":[{
+                  "Effect":"Allow","Principal":{"AWS":"%s"},"Action":"s3:GetObject",
+                  "Resource":"arn:aws:s3:::%s/*","Condition":{"StringEquals":{"aws:ResourceAccount":"%s"}}}]}
+                """.formatted(reader.userArn(), bucket, ACCOUNT_A))
+                .put("/" + bucket + "?policy").then().statusCode(200);
+
+        given().filter(reader.signer()).get("/" + bucket + "/object.txt").then().statusCode(200);
+    }
+
+    /**
+     * A signed request offers the keys of the connection it arrived on to the bucket policy as to the caller's own:
+     * {@code aws:SourceIp}, here the test's loopback client, which a Deny on another range leaves alone, and
+     * {@code aws:SecureTransport}, false over the test's plain HTTP.
+     */
+    @Test
+    void aBucketPolicyDenyReadsTheConnectionASignedRequestArrivedOn() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        Credentials owner = adminOf("source-ip-owner-" + suffix, ACCOUNT_A);
+        String bucket = bucketWithObject("source-ip-" + suffix, owner);
+        String policy = """
+                {"Version":"2012-10-17","Statement":[{
+                  "Effect":"Deny","Principal":"*","Action":"s3:GetObject","Resource":"arn:aws:s3:::%s/*",
+                  "Condition":{"IpAddress":{"aws:SourceIp":%s}}}]}
+                """;
+        given().filter(owner.signer()).body(policy.formatted(bucket, "[\"203.0.113.0/24\"]"))
+                .put("/" + bucket + "?policy").then().statusCode(200);
+        given().filter(owner.signer()).get("/" + bucket + "/object.txt").then().statusCode(200);
+
+        given().filter(owner.signer()).body(policy.formatted(bucket, "[\"127.0.0.0/8\",\"::1/128\"]"))
+                .put("/" + bucket + "?policy").then().statusCode(200);
+        given().filter(owner.signer()).get("/" + bucket + "/object.txt").then().statusCode(403);
+
+        given().filter(owner.signer()).body("""
+                {"Version":"2012-10-17","Statement":[{
+                  "Effect":"Deny","Principal":"*","Action":"s3:GetObject","Resource":"arn:aws:s3:::%s/*",
+                  "Condition":{"Bool":{"aws:SecureTransport":"false"}}}]}
+                """.formatted(bucket)).put("/" + bucket + "?policy").then().statusCode(200);
+        given().filter(owner.signer()).get("/" + bucket + "/object.txt").then().statusCode(403);
+    }
+
     /**
      * Within the bucket's account S3 refuses with the caller, the resource and the policy that refused it, and
      * CloudTrail records the message S3 answered.

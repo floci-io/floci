@@ -69,12 +69,22 @@ final class TagOnCreate {
      * the CreateAction key, whether the operation's own action takes the tags as well, the keys naming a resource
      * type's tags that take them too ({@code s3tables:TableBucketTag/} for a table bucket's create), whether AWS
      * grants the tagging actions on any resource ({@code *}), whether any one of the actions allowing every set
-     * will do ({@code anyTagging}) rather than every one of them, and the keys of the tags a request removing them
-     * lists, once as each handler serving it reads them and once under each other spelling.
+     * will do ({@code anyTagging}) rather than every one of them, the keys of the tags a request removing them
+     * lists, once as each handler serving it reads them and once under each other spelling, and the sets of a member
+     * AWS checks a tagging action of its own for ({@code scoped}), one holding no tags where the request sends the
+     * member empty, which none of the others is checked for nor the operation's own action takes. {@code names} are
+     * the keys the tags are checked under ({@link TagOnCreateMembers.RequestTagNames}).
      */
     record Tagging(List<String> actions, List<TagSet> sets, List<TagSet> otherSpellings, boolean createAction,
                    boolean requestTags, List<String> requestTagKeys, boolean anyResource, boolean anyTagging,
-                   List<List<String>> tagKeys) {
+                   List<List<String>> tagKeys, List<Scoped> scoped, TagOnCreateMembers.RequestTagNames names) {
+
+        Tagging(List<String> actions, List<TagSet> sets, List<TagSet> otherSpellings, boolean createAction,
+                boolean requestTags, List<String> requestTagKeys, boolean anyResource, boolean anyTagging,
+                List<List<String>> tagKeys, List<Scoped> scoped) {
+            this(actions, sets, otherSpellings, createAction, requestTags, requestTagKeys, anyResource, anyTagging,
+                    tagKeys, scoped, TagOnCreateMembers.RequestTagNames.AWS);
+        }
 
         /** Every set each tagging action is checked for, so no tag a handler might apply goes unchecked. */
         List<TagSet> checked() {
@@ -82,6 +92,15 @@ final class TagOnCreate {
             checked.addAll(otherSpellings);
             return checked;
         }
+    }
+
+    /**
+     * A tagging action AWS checks only for one member's tags, and each set of them, as its handler reads them and
+     * under any other spelling: {@code batch:SetCapacityTags}, which "AWS Batch evaluates [...] as an additional
+     * authorization check whenever a CreateComputeEnvironment or UpdateComputeEnvironment request includes
+     * capacityTags", for the {@code computeResources.capacityTags} a compute environment's instances get.
+     */
+    record Scoped(String action, List<TagSet> sets) {
     }
 
     /**
@@ -105,13 +124,45 @@ final class TagOnCreate {
      * ({@link ReadTags}).
      */
     static Optional<Tagging> of(String operation, ContainerRequestContext ctx) {
+        return of(operation, ctx, false);
+    }
+
+    /**
+     * As {@link #of(String, ContainerRequestContext)}, for a request to a service speaking REST-XML when
+     * {@code restXml}, whose body is read as XML: CloudFront's tags are at {@code Tags/Items/Tag} below its document
+     * element, Route 53's at {@code AddTags/Tag}. A body is read only for a member it carries, so an S3 object's
+     * content, whose tags are in a header, is not.
+     */
+    static Optional<Tagging> of(String operation, ContainerRequestContext ctx, boolean restXml) {
         TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
         if (entry == null) {
             return Optional.empty();
         }
+        Map<String, List<String>> query = ctx.getUriInfo() == null ? null : ctx.getUriInfo().getQueryParameters();
+        if (restXml) {
+            boolean inBody = !entry.tagKeys().isEmpty()
+                    || entry.members().stream().anyMatch(member -> member.header() == null);
+            String xml = inBody ? IamConditionContextResolver.bodyText(ctx) : null;
+            return of(operation, entry, Map.of(), null, query, xml == null || xml.isBlank() ? null : xml,
+                    ctx::getHeaderString);
+        }
         Map<String, String> form = IamConditionContextResolver.formParameters(ctx);
-        return of(operation, entry, form, form.isEmpty() ? PassedRoles.jsonBody(ctx) : null,
-                ctx.getUriInfo() == null ? null : ctx.getUriInfo().getQueryParameters());
+        return of(operation, entry, form, form.isEmpty() ? PassedRoles.jsonBody(ctx) : null, query, null,
+                ctx::getHeaderString);
+    }
+
+    /**
+     * As {@link #of(String, ContainerRequestContext)}, for a service checking its own resource policies with the
+     * request's tags ({@link RequestTagChecks}), from the request's headers and query string, and the text of its body
+     * where the service read it, else null.
+     */
+    static Optional<Tagging> ofRequest(String operation, Function<String, String> header,
+                                       Map<String, List<String>> query, String body) {
+        TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
+        if (entry == null) {
+            return Optional.empty();
+        }
+        return of(operation, entry, Map.of(), null, query, body == null || body.isBlank() ? null : body, header);
     }
 
     /**
@@ -120,7 +171,7 @@ final class TagOnCreate {
      */
     static Optional<Tagging> ofBody(String operation, JsonNode body) {
         TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
-        return entry == null ? Optional.empty() : of(operation, entry, Map.of(), body, null);
+        return entry == null ? Optional.empty() : of(operation, entry, Map.of(), body, null, null, null);
     }
 
     /**
@@ -129,33 +180,58 @@ final class TagOnCreate {
      */
     static Optional<Tagging> ofForm(String operation, Map<String, String> form) {
         TagOnCreateMembers.Entry entry = TagOnCreateMembers.of(operation);
-        return entry == null ? Optional.empty() : of(operation, entry, form, null, null);
+        return entry == null ? Optional.empty() : of(operation, entry, form, null, null, null, null);
     }
 
     /**
      * As {@link #of(String, ContainerRequestContext)}, from the request's form, its body where the form is empty, and
-     * its query string, null where it has none of its own (a state machine's task, whose body holds every member).
+     * its query string, null where it has none of its own (a state machine's task, whose body holds every member);
+     * {@code xml} the text of a REST-XML request's body, or null for any other; {@code header} reads a request header,
+     * null where the request has none of its own.
      */
     private static Optional<Tagging> of(String operation, TagOnCreateMembers.Entry entry, Map<String, String> form,
-                                        JsonNode body, Map<String, List<String>> query) {
+                                        JsonNode body, Map<String, List<String>> query, String xml,
+                                        Function<String, String> header) {
         Set<TagSet> sets = new LinkedHashSet<>();
         Set<TagSet> otherSpellings = new LinkedHashSet<>();
+        Map<String, Set<TagSet>> scoped = new LinkedHashMap<>();
         for (TagOnCreateMembers.Member member : entry.members()) {
+            if (member.header() != null) {
+                sets.addAll(inHeader(member, header, query));
+                continue;
+            }
+            boolean own = !member.tagging().isEmpty();
+            Set<TagSet> read = own ? new LinkedHashSet<>() : sets;
+            Set<TagSet> spelled = own ? new LinkedHashSet<>() : otherSpellings;
             if (!form.isEmpty()) {
                 if (member.inForm()) {
-                    sets.addAll(fromForm(form, operation, member));
+                    read.addAll(fromForm(form, operation, member));
                 }
-                otherSpellings.addAll(anySpellingInForm(form, member));
+                spelled.addAll(anySpellingInForm(form, member));
+            } else if (xml != null) {
+                read.addAll(anyElement(xml, member));
             } else if (body != null && body.isObject()) {
                 Map<String, Map<String, String>> byType = new LinkedHashMap<>();
                 collect(topLevel(body, operation, member.steps().getFirst().name()), member, 0, null, byType);
-                byType.forEach((type, tags) -> add(sets, type, tags));
-                otherSpellings.addAll(anySpellingInBody(body, member));
+                byType.forEach((type, tags) -> add(read, type, tags));
+                if (own) {
+                    // AWS checks the member's own action whenever the request includes the member, empty too.
+                    byType.forEach((type, tags) -> {
+                        if (tags.isEmpty()) {
+                            read.add(new TagSet(type, Map.of()));
+                        }
+                    });
+                }
+                spelled.addAll(anySpellingInBody(body, member));
+            }
+            if (own) {
+                withoutRepeats(spelled, read);
+                read.addAll(spelled);
+                member.tagging().forEach(action -> scoped.computeIfAbsent(action, ignored -> new LinkedHashSet<>())
+                        .addAll(read));
             }
         }
-        // A set already in one the handler reads, of the same resource type, adds nothing to check.
-        otherSpellings.removeIf(other -> sets.stream().anyMatch(set -> Objects.equals(set.resourceType(),
-                other.resourceType()) && set.tags().entrySet().containsAll(other.tags().entrySet())));
+        withoutRepeats(otherSpellings, sets);
         // Two lists the table names, read where a request holds both under one name, are one list.
         Set<List<String>> tagKeys = new LinkedHashSet<>();
         for (TagOnCreateMembers.KeyList list : entry.tagKeys()) {
@@ -171,11 +247,86 @@ final class TagOnCreate {
             if (body != null && body.isObject()) {
                 tagKeys.addAll(keysInBody(body, list.step()));
             }
+            // No REST-XML service takes a list the model gives in the query string in its body.
+            if (xml != null && !list.inQueryString()) {
+                tagKeys.addAll(keysAt(xml, list.step()));
+            }
         }
-        return sets.isEmpty() && otherSpellings.isEmpty() && tagKeys.isEmpty() ? Optional.empty()
+        List<Scoped> scopedSets = new ArrayList<>();
+        scoped.forEach((action, read) -> {
+            if (!read.isEmpty()) {
+                scopedSets.add(new Scoped(action, List.copyOf(read)));
+            }
+        });
+        return sets.isEmpty() && otherSpellings.isEmpty() && tagKeys.isEmpty() && scopedSets.isEmpty()
+                ? Optional.empty()
                 : Optional.of(new Tagging(entry.tagging(), List.copyOf(sets), List.copyOf(otherSpellings),
                         entry.createAction(), entry.requestTags(), entry.requestTagKeys(), entry.anyResource(),
-                        entry.anyTagging(), List.copyOf(tagKeys)));
+                        entry.anyTagging(), List.copyOf(tagKeys), List.copyOf(scopedSets), entry.requestTagNames()));
+    }
+
+    /**
+     * The tags of a member in a header holding them as a query string, as S3's handler reads an object's
+     * {@code x-amz-tagging} and IoT's a topic rule's: the header, or where the request has none, the query parameter
+     * of its name, which an SDK presigner hoists the header into, parsed as the handlers parse it
+     * ({@link UrlEncodedTags#pairs}), each service's own limit on how many tags it takes left to its handler, which
+     * checks it once IAM has authorized the request, as a principal "can perform actions or operations on resources"
+     * only "once authorized" (IAM User Guide, "Understanding how IAM works"). None for a member the service applies
+     * only when another header has a value it does not have, case aside: a CopyObject's {@code x-amz-tagging} under
+     * any {@code x-amz-tagging-directive} but {@code REPLACE}.
+     */
+    private static List<TagSet> inHeader(TagOnCreateMembers.Member member, Function<String, String> header,
+                                         Map<String, List<String>> query) {
+        if (header == null || member.when() != null
+                && !member.when().value().equalsIgnoreCase(header.apply(member.when().header()))) {
+            return List.of();
+        }
+        Map<String, String> tags = UrlEncodedTags.pairs(
+                UrlEncodedTags.headerOrQuery(header.apply(member.header()), query, member.header()));
+        return tags.isEmpty() ? List.of() : List.of(new TagSet(null, tags));
+    }
+
+    /**
+     * The tags of every element anywhere in a REST-XML body named as the member's list names its elements, as the
+     * handlers read them ({@link XmlTags#parse}): CloudFront's and Route 53's apply each {@code Tag} they find,
+     * wherever it sits, its {@code Key} and its {@code Value}, empty when it has none, a key given again keeping its
+     * last value, and CloudFront's refuses one with no key as {@code InvalidTagging}, as this does; S3's
+     * {@code CreateBucket} and S3 Control's {@code TagResource} read theirs the same way. A list whose model names no
+     * elements holds {@code member} ones, as REST-XML serializes it (S3 Control's {@code CreateJob} {@code Tags}), and
+     * is read at its path alone ({@link XmlTags#parseAt}): an unnamed list elsewhere in the body, such as a job
+     * manifest's {@code Fields}, holds {@code member} elements too. None for a member that is no list of tags, which
+     * {@code regen_iam_tag_on_create.py} gives no XML body.
+     */
+    private static List<TagSet> anyElement(String xml, TagOnCreateMembers.Member member) {
+        PassedRoleMembers.Step last = member.steps().getLast();
+        if (last.into() != PassedRoleMembers.Into.LIST || member.key() == null) {
+            return List.of();
+        }
+        if (last.key().isEmpty()) {
+            return PassedRoles.xmlPath(member.steps())
+                    .map(path -> setsOf(null, XmlTags.parseAt(xml, path, member.key(), member.value())))
+                    .orElse(List.of());
+        }
+        return setsOf(null, XmlTags.parse(xml, last.key(), member.key(), member.value()));
+    }
+
+    /**
+     * The keys a REST-XML body lists at the list's path below its document element, read as the handlers removing them
+     * read them ({@link XmlParser#valuesAt}): CloudFront's at {@code Items/Key}, Route 53's at
+     * {@code RemoveTagKeys/Key}. None where the body lists none or does not parse.
+     */
+    private static List<List<String>> keysAt(String xml, PassedRoleMembers.Step list) {
+        return PassedRoles.xmlPath(List.of(list)).map(path -> {
+            Map<String, List<String>> values = XmlParser.valuesAt(xml, List.of(path));
+            List<String> keys = values == null ? List.of() : values.getOrDefault(path, List.of());
+            return keys.isEmpty() ? List.<List<String>>of() : List.of(distinct(keys));
+        }).orElse(List.of());
+    }
+
+    /** Drops each of {@code spelled} a set of {@code read} of the same resource type holds: it adds nothing to check. */
+    private static void withoutRepeats(Set<TagSet> spelled, Set<TagSet> read) {
+        spelled.removeIf(other -> read.stream().anyMatch(set -> Objects.equals(set.resourceType(),
+                other.resourceType()) && set.tags().entrySet().containsAll(other.tags().entrySet())));
     }
 
     /**
@@ -642,15 +793,15 @@ final class TagOnCreate {
 
     /**
      * The tags a body carries at the member, by the resource type of the tag specification they are in, null
-     * outside one.
+     * outside one: a type for each list or map the body sends there, holding no tags where it is empty.
      */
     private static void collect(JsonNode value, TagOnCreateMembers.Member member, int index,
                                 String type, Map<String, Map<String, String>> byType) {
         List<PassedRoleMembers.Step> steps = member.steps();
         PassedRoleMembers.Step step = steps.get(index);
         if (index == steps.size() - 1) {
-            Map<String, String> tags = byType.computeIfAbsent(type, ignored -> new ReadTags());
             if (step.into() == PassedRoleMembers.Into.LIST && value != null && value.isArray()) {
+                Map<String, String> tags = byType.computeIfAbsent(type, ignored -> new ReadTags());
                 for (JsonNode tag : value) {
                     JsonNode key = tag.get(member.key());
                     if (key != null && key.isValueNode() && !key.isNull()) {
@@ -658,6 +809,7 @@ final class TagOnCreate {
                     }
                 }
             } else if (step.into() == PassedRoleMembers.Into.MAP && value != null && value.isObject()) {
+                Map<String, String> tags = byType.computeIfAbsent(type, ignored -> new ReadTags());
                 value.properties().forEach(tag -> tags.put(tag.getKey(), tag.getValue().isNull() ? ""
                         : JsonNodes.asText(tag.getValue())));
             }
@@ -697,7 +849,7 @@ final class TagOnCreate {
      * {@code CreateAction} key.
      */
     static Map<String, List<String>> conditionContext(Tagging tagging, String action, TagSet set, String operation) {
-        Map<String, List<String>> context = requestTagContext(tagging.requestTagKeys(), set);
+        Map<String, List<String>> context = requestTagContext(tagging, set);
         if (tagging.createAction()) {
             String namespace = action.substring(0, action.indexOf(':'));
             context.put(namespace + ":CreateAction", List.of(operation.substring(operation.indexOf(':') + 1)));
@@ -721,10 +873,10 @@ final class TagOnCreate {
             contexts.add(new HashMap<>());
         }
         for (TagSet set : tagging.checked()) {
-            contexts.add(requestTagContext(tagging.requestTagKeys(), set));
+            contexts.add(requestTagContext(tagging, set));
         }
         for (List<String> keys : tagging.tagKeys()) {
-            contexts.add(new HashMap<>(Map.of("aws:TagKeys", keys)));
+            contexts.add(new HashMap<>(Map.of(tagging.names().keys(), keys)));
         }
         return contexts;
     }
@@ -733,21 +885,27 @@ final class TagOnCreate {
      * {@code tags} as the keys a request passing them carries, {@code aws:RequestTag/<key>} and {@code aws:TagKeys}.
      */
     static Map<String, List<String>> requestTagContext(Map<String, String> tags) {
-        return requestTagContext(List.of(), new TagSet(null, tags));
+        return requestTagContext(List.of(), TagOnCreateMembers.RequestTagNames.AWS, new TagSet(null, tags));
+    }
+
+    private static Map<String, List<String>> requestTagContext(Tagging tagging, TagSet set) {
+        return requestTagContext(tagging.requestTagKeys(), tagging.names(), set);
     }
 
     /**
-     * {@code set}'s tags as {@code aws:RequestTag/<key>} and {@code aws:TagKeys}, and as each of {@code typedKeys}, the
-     * keys naming a resource type's tags that act on the request's tags when it creates that resource
-     * ({@code s3tables:TableBucketTag/<key>}).
+     * {@code set}'s tags under {@code names}, each tag as {@code aws:RequestTag/<key>} and their keys as
+     * {@code aws:TagKeys} for most operations ({@link TagOnCreateMembers.RequestTagNames}), and as each of
+     * {@code typedKeys}, the keys naming a resource type's tags that act on the request's tags when it creates that
+     * resource ({@code s3tables:TableBucketTag/<key>}).
      */
-    private static Map<String, List<String>> requestTagContext(List<String> typedKeys, TagSet set) {
+    private static Map<String, List<String>> requestTagContext(List<String> typedKeys,
+                                                               TagOnCreateMembers.RequestTagNames names, TagSet set) {
         Map<String, List<String>> context = new HashMap<>();
         set.tags().forEach((key, value) -> {
-            context.put("aws:RequestTag/" + key, List.of(value));
+            context.put(names.tag() + key, List.of(value));
             typedKeys.forEach(prefix -> context.put(prefix + key, List.of(value)));
         });
-        context.put("aws:TagKeys", List.copyOf(set.tags().keySet()));
+        context.put(names.keys(), List.copyOf(set.tags().keySet()));
         return context;
     }
 
@@ -793,7 +951,7 @@ final class TagOnCreate {
                 // The handler applies none of this type's tags, so a create that requires a tag does not get it.
                 contexts.add(new HashMap<>());
             }
-            sets.forEach(set -> contexts.add(requestTagContext(tagging.requestTagKeys(), set)));
+            sets.forEach(set -> contexts.add(requestTagContext(tagging, set)));
             checks.add(new OwnCheck(matching.isEmpty() ? List.of(arn) : matching, contexts));
         });
         List<String> rest = resources.stream().filter(resource -> !typed.contains(resource)).toList();
@@ -804,10 +962,33 @@ final class TagOnCreate {
         // Every resource is of a type a set names: a set naming none, and the keys a request removes, go on each.
         List<Map<String, List<String>>> untyped = new ArrayList<>();
         tagging.checked().stream().filter(set -> !byType.containsKey(set.resourceType()))
-                .forEach(set -> untyped.add(requestTagContext(tagging.requestTagKeys(), set)));
-        tagging.tagKeys().forEach(keys -> untyped.add(new HashMap<>(Map.of("aws:TagKeys", keys))));
+                .forEach(set -> untyped.add(requestTagContext(tagging, set)));
+        tagging.tagKeys().forEach(keys -> untyped.add(new HashMap<>(Map.of(tagging.names().keys(), keys))));
         if (!untyped.isEmpty()) {
             checks.add(new OwnCheck(resources, untyped));
+        }
+        return checks;
+    }
+
+    /** A check of a tagging action for one set of tags: the resources it goes to and its condition keys. */
+    record TagCheck(List<String> resources, Map<String, List<String>> context) {
+    }
+
+    /**
+     * {@code tagAction} for each of {@code sets}, as the filter and a state machine's task check it: on the resources
+     * each set goes to ({@link #resources}) and with its condition keys ({@link #conditionContext}). A create tags the
+     * resource it makes, not the parent it makes it in, so the resources are {@code created}, what
+     * {@link RequestResources} gives the create as made, and {@code resources}, the ones the operation itself is
+     * checked on, where it gives none.
+     */
+    static List<TagCheck> checks(Tagging tagging, String operation, String tagAction, List<TagSet> sets,
+                                 List<String> created, List<String> resources, String partition, String region,
+                                 String accountId) {
+        List<String> made = created.isEmpty() ? resources : created;
+        List<TagCheck> checks = new ArrayList<>();
+        for (TagSet set : sets) {
+            checks.add(new TagCheck(resources(tagging, operation, set, partition, region, accountId, made),
+                    conditionContext(tagging, tagAction, set, operation)));
         }
         return checks;
     }
