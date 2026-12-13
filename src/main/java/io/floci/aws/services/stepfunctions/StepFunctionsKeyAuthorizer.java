@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
+import io.floci.aws.services.kms.KmsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
@@ -13,7 +14,11 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * Checks the requests made to KMS for data encrypted with a customer managed key: those Step Functions makes as the
@@ -22,21 +27,27 @@ import java.util.Optional;
  * permission to the API caller. When an execution role calls AWS KMS directly, you must grant AWS KMS permissions on
  * the execution role." Which actions an operation or an execution needs, what leaves them out and the encryption
  * context they carry come from the generated table ({@link IamAuthorizedActions#forwarded},
- * {@link IamAuthorizedActions#executionRole}); only the key is Step Functions' to name.
+ * {@link IamAuthorizedActions#executionRole}); only the key is Step Functions' to name. A key KMS refuses such a
+ * request on whoever asks refuses the operation with IAM enforcement on or off ({@link #requireUsable}).
  */
 @ApplicationScoped
 public class StepFunctionsKeyAuthorizer {
 
     private static final int KMS_REFUSAL_STATUS = 400;
+    /** The operations that set a key, whose model gives them {@code InvalidEncryptionConfiguration} for a bad one. */
+    private static final Set<String> CONFIGURING = Set.of("CreateStateMachine", "UpdateStateMachine", "CreateActivity");
+    private static final Pattern WORD_START = Pattern.compile("(?<=[a-z])(?=[A-Z])");
 
     private final IamEnforcementFilter iamEnforcementFilter;
     private final RoleResourceAccessAuthorizer roleAccess;
+    private final KmsService kms;
 
     @Inject
     public StepFunctionsKeyAuthorizer(IamEnforcementFilter iamEnforcementFilter,
-                                      RoleResourceAccessAuthorizer roleAccess) {
+                                      RoleResourceAccessAuthorizer roleAccess, KmsService kms) {
         this.iamEnforcementFilter = iamEnforcementFilter;
         this.roleAccess = roleAccess;
+        this.kms = kms;
     }
 
     /** What an execution's role uses a key for, named as the guide names the kind of workflow or task. */
@@ -59,18 +70,17 @@ public class StepFunctionsKeyAuthorizer {
 
     /**
      * Checks the caller {@code authorization} names for what {@code operation} needs on {@code key}, in the order the
-     * table gives it. A key named by its id or an alias is read in the account and Region of the state machine or
-     * activity it encrypts.
+     * table gives it, then the key itself ({@link #requireUsable}) where the operation has KMS make a request. A key
+     * named by its id or an alias is read in the account and Region of the state machine or activity it encrypts. A
+     * request naming no credential has only the key checked.
      *
      * @throws AwsException {@code KmsAccessDeniedException} with KMS's message when the caller's policies or the key's
      *         refuse one of the actions
      */
     void authorize(String operation, JsonNode request, String authorization, EncryptionKey key) {
-        if (authorization == null) {
-            return;
-        }
-        authorizeCaller(operation, request, key, (use, resource, kmsRequest) -> iamEnforcementFilter.forwardedRefusal(
-                authorization, use, key.keyId(), resource.accountId(), resource.region(), kmsRequest));
+        authorizeCaller(operation, request, key, authorization == null ? null
+                : (use, resource, kmsRequest) -> iamEnforcementFilter.forwardedRefusal(authorization, use,
+                        key.keyId(), resource.accountId(), resource.region(), kmsRequest));
     }
 
     /**
@@ -85,19 +95,53 @@ public class StepFunctionsKeyAuthorizer {
                 roleArn, use, key.keyId(), resource.accountId(), resource.region(), kmsRequest));
     }
 
+    /** {@code decision} is null for a caller with no credential, whose access is not decided. */
     private void authorizeCaller(String operation, JsonNode request, EncryptionKey key, CallerDecision decision) {
-        if (!iamEnforcementFilter.enforces()) {
+        List<IamAuthorizedActions.Forwarded> made = IamAuthorizedActions.forwarded("states:" + operation).stream()
+                .filter(use -> use.madeFor(request))
+                .toList();
+        if (made.isEmpty()) {
             return;
         }
-        AwsArnUtils.Arn resource = AwsArnUtils.parse(key.resourceArn());
-        for (IamAuthorizedActions.Forwarded use : IamAuthorizedActions.forwarded("states:" + operation)) {
-            if (!use.madeFor(request)) {
-                continue;
+        if (decision != null && iamEnforcementFilter.enforces()) {
+            AwsArnUtils.Arn resource = AwsArnUtils.parse(key.resourceArn());
+            for (IamAuthorizedActions.Forwarded use : made) {
+                decision.refusal(use, resource, kmsRequest(use.context(), key)).ifPresent(refusal -> {
+                    throw refused(refusal);
+                });
             }
-            decision.refusal(use, resource, kmsRequest(use.context(), key)).ifPresent(refusal -> {
-                throw refused(refusal);
-            });
         }
+        requireUsable(operation, key);
+    }
+
+    /**
+     * Refuses {@code operation} on data encrypted with {@code key} when KMS refuses the requests it makes for the key
+     * itself, whoever makes them and with IAM enforcement on or off: a key KMS holds nothing under, or one that is not
+     * a symmetric encryption key or not enabled ({@link KmsService#dataKeyRefusal}). The guide: "If a AWS KMS key is
+     * disabled in AWS KMS, any related running executions will fail. New executions cannot be started. You can no
+     * longer decrypt the data encrypted under that disabled AWS KMS key until it is re-enabled."
+     *
+     * @throws AwsException with KMS's message: {@code InvalidEncryptionConfiguration} for an operation that sets the
+     *         key, which the model gives for "the KMS key is not symmetric or inactive"; else
+     *         {@code KmsInvalidStateException}, "the KMS key is not in valid state, for example: Disabled or Deleted",
+     *         with the key's {@code kmsKeyState} where KMS holds the key
+     */
+    void requireUsable(String operation, EncryptionKey key) {
+        AwsArnUtils.Arn resource = AwsArnUtils.parse(key.resourceArn());
+        kms.dataKeyRefusal(key.keyId(), resource.accountId(), resource.region()).ifPresent(refusal -> {
+            AwsException error = refusal.error();
+            String message = AwsErrorMessages.relayed(error.getMessage(), "Kms", error.getHttpStatus());
+            if (CONFIGURING.contains(operation)) {
+                throw new AwsException("InvalidEncryptionConfiguration", message, 400);
+            }
+            throw new AwsException("KmsInvalidStateException", message, 400, refusal.keyState() == null ? null
+                    : Map.of("kmsKeyState", modelledState(refusal.keyState())));
+        });
+    }
+
+    /** KMS's {@code PendingDeletion} as Step Functions' model spells it, {@code PENDING_DELETION}. */
+    private static String modelledState(String keyState) {
+        return WORD_START.matcher(keyState).replaceAll("_").toUpperCase(Locale.ROOT);
     }
 
     /** Why a caller may not have one of the requests it needs made to KMS, or nothing. */

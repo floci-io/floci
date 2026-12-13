@@ -604,6 +604,33 @@ activity created with one. An execution keeps the key its state machine had when
 `includedData: METADATA_ONLY` leaves `input`, `output`, `error` and `cause` out of what `DescribeExecution` and
 `StartSyncExecution` return, and `IncludedData` does the same for an `aws-sdk:sfn:startSyncExecution` task.
 
+### Keys KMS does not use
+
+A key KMS refuses a data key on, whoever asks, refuses what Step Functions would use it for, with IAM enforcement on
+or off: one KMS holds nothing under, one disabled, pending deletion or pending import, or one that is not a symmetric
+encryption key. The guide: "If a AWS KMS key is disabled in AWS KMS, any related running executions will fail. New
+executions cannot be started. You can no longer decrypt the data encrypted under that disabled AWS KMS key until it is
+re-enabled."
+
+| Operation | Refused with |
+|-----------|--------------|
+| `CreateStateMachine`, `UpdateStateMachine`, `CreateActivity`, and CloudFormation creating or updating a state machine | `InvalidEncryptionConfiguration` |
+| `StartExecution`, and `StartSyncExecution` whatever `includedData` is | `KmsInvalidStateException` |
+| `DescribeStateMachine`, `DescribeStateMachineForExecution`, `DescribeExecution`, `GetExecutionHistory`, `GetActivityTask`, as the [table below](#customer-managed-keys-under-iam-enforcement) gives them `kms:Decrypt` | `KmsInvalidStateException` |
+| `SendTaskSuccess`, `SendTaskFailure` with an `error` or a `cause`, and `StopExecution` with either on a running execution | `KmsInvalidStateException` |
+
+The model gives `InvalidEncryptionConfiguration` for a key that "is not symmetric or inactive", and Floci answers a
+key that does not exist the same way, as a configuration KMS cannot encrypt with. `StopExecution` and
+`SendTaskFailure` encrypt their error and cause, and "a caller can stop an execution without using any AWS KMS
+permissions in the execution role if the caller provides a null value for both error and cause fields because no data
+needs to be encrypted"; a task's output goes into the execution's history, which "will be encrypted with the key
+applied to the State Machine". Each refusal carries KMS's message, and `KmsInvalidStateException` the key's state as
+`kmsKeyState` (`DISABLED`, `PENDING_DELETION` or `PENDING_IMPORT`), none for a key KMS holds nothing under.
+
+A running execution goes on when its key is disabled or scheduled for deletion, and still schedules its activity
+tasks. When the parent of a `.sync` task ends first, Step Functions stops the child whatever state the child's key is
+in: no caller asks for that stop.
+
 ## Customer managed keys under IAM enforcement
 
 With IAM enforcement on, the caller of an operation on data encrypted with a customer managed key needs permission on
@@ -659,7 +686,7 @@ refused. A repeated `StartExecution` that returns the running execution starts n
 failed because it had insufficient privileges to run the specified code."
 
 The role is checked when an execution starts and when it schedules an activity's task, so a permission taken away later
-does not fail a running execution, and a disabled or missing key is not refused. A nested `.sync` execution's output is
+does not fail a running execution. A nested `.sync` execution's output is
 not checked against the calling role. AWS reads it by polling `DescribeExecution` or from an event, and its guide says
 such a task "may complete properly using events, even when the role lacks the required permissions for polling".
 

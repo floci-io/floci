@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.ElapsedConditionKeys;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -2387,6 +2388,57 @@ public class KmsService implements ResourceProvider {
         return dataKey;
     }
 
+    /** What a data key request needs of its key: one for encryption, enabled and symmetric. */
+    private static void requireDataKeyUsable(KmsKey key, String operation) {
+        validateKeyUsage(key, KmsKeyUsage.ENCRYPT_DECRYPT, operation);
+        validateKeyIsUsableForCryptoOperations(key);
+        if (KmsKeySpec.SYMMETRIC_DEFAULT != key.getKeySpec()) {
+            throw new AwsException("InvalidKeyUsageException",
+                    "You cannot generate a data key with an asymmetric CMK", 400);
+        }
+    }
+
+    /**
+     * Why KMS refuses a {@code GenerateDataKey} request another service makes on the key {@code keyIdOrArn} names, for
+     * the key itself whoever asks: none held under the name, or one that is not a symmetric encryption key or not
+     * enabled, as {@link #generateDataKey} refuses it. Empty for a key such a request may be made on. Nothing is
+     * generated or recorded. A key id or alias name is read in the account and Region given, an ARN in its own.
+     */
+    public Optional<KeyRefusal> dataKeyRefusal(String keyIdOrArn, String accountId, String region) {
+        String account = accountId;
+        String inRegion = region;
+        if (AwsArnUtils.isArnFor(keyIdOrArn, "kms")) {
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(keyIdOrArn);
+            account = arn.accountId();
+            inRegion = arn.region();
+        }
+        String keyRegion = inRegion;
+        return RequestScopes.callAs(account, () -> {
+            KmsKey key;
+            try {
+                key = resolveKey(keyIdOrArn, keyRegion);
+            } catch (AwsException e) {
+                return Optional.of(new KeyRefusal(null, e));
+            }
+            try {
+                requireDataKeyUsable(key, "GenerateDataKey");
+                return Optional.<KeyRefusal>empty();
+            } catch (AwsException e) {
+                return Optional.of(new KeyRefusal("Enabled".equals(key.getKeyState()) ? null : key.getKeyState(), e));
+            }
+        });
+    }
+
+    /**
+     * Why KMS refuses a request for the key it names ({@link #dataKeyRefusal}).
+     *
+     * @param keyState the state of a key that is not enabled, such as {@code Disabled} or {@code PendingDeletion};
+     *                 null for an enabled key, refused for its kind, and for a key KMS holds nothing under
+     * @param error    what KMS answers the request with
+     */
+    public record KeyRefusal(String keyState, AwsException error) {
+    }
+
     /**
      * A data key for the handler's {@code operation}, whose use the handler records unless the request is a dry run.
      */
@@ -2396,11 +2448,7 @@ public class KmsService implements ResourceProvider {
         if ((keySpec == null) == (numberOfBytes == null)) {
             throw new AwsException("ValidationException", "Please specify either number of bytes or key spec.", 400);
         }
-        validateKeyUsage(key, KmsKeyUsage.ENCRYPT_DECRYPT, operation);
-        validateKeyIsUsableForCryptoOperations(key);
-        if (KmsKeySpec.SYMMETRIC_DEFAULT != key.getKeySpec()) {
-            throw new AwsException("InvalidKeyUsageException", "You cannot generate a data key with an asymmetric CMK", 400);
-        }
+        requireDataKeyUsable(key, operation);
         int len = keySpec == null ? numberOfBytes : "AES_128".equals(keySpec) ? 16 : 32;
 
         byte[] plaintext = new byte[len];

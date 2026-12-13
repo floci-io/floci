@@ -316,7 +316,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 null,
                 null,
                 false,
-                UNCHECKED_KEY).stateMachine();
+                keyUsable("CreateStateMachine")).stateMachine();
     }
 
     /**
@@ -381,7 +381,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 null,
                 revisionId,
                 false,
-                UNCHECKED_KEY).stateMachine();
+                keyUsable("CreateStateMachine")).stateMachine();
     }
 
     /** The key is resolved and checked before the lock is taken, which callback tokens and activity queues share. */
@@ -508,7 +508,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     }
 
     public UpdateStateMachineResult updateStateMachine(String arn, UpdateStateMachineRequest request) {
-        return updateStateMachine(arn, request, UNCHECKED_KEY);
+        return updateStateMachine(arn, request, keyUsable("UpdateStateMachine"));
     }
 
     /**
@@ -926,8 +926,11 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         if (repeated.isPresent()) {
             return repeated.get();
         }
-        encryptionKey(sm).ifPresent(key -> keyAuthorizer.authorizeRole(sm.getRoleArn(),
-                express ? RoleUse.ASYNCHRONOUS_EXPRESS : RoleUse.STANDARD, key));
+        encryptionKey(sm).ifPresent(key -> {
+            keyAuthorizer.authorizeRole(sm.getRoleArn(),
+                    express ? RoleUse.ASYNCHRONOUS_EXPRESS : RoleUse.STANDARD, key);
+            keyAuthorizer.requireUsable("StartExecution", key);
+        });
 
         Execution exec;
         ExecutionHistory history;
@@ -1038,6 +1041,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         encryptionKey(sm).ifPresent(key -> {
             keyCheck.accept(key);
             keyAuthorizer.authorizeRole(sm.getRoleArn(), RoleUse.SYNCHRONOUS_EXPRESS, key);
+            keyAuthorizer.requireUsable("StartSyncExecution", key);
         });
 
         String execName = (name != null && !name.isBlank()) ? name : UUID.randomUUID().toString();
@@ -1204,6 +1208,14 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     }
 
     /**
+     * The check of a request with no caller to decide, such as one CloudFormation makes: the key alone, which KMS
+     * refuses whoever asks ({@link StepFunctionsKeyAuthorizer#requireUsable}).
+     */
+    private Consumer<EncryptionKey> keyUsable(String operation) {
+        return key -> keyAuthorizer.requireUsable(operation, key);
+    }
+
+    /**
      * The customer managed key {@code stateMachine}'s data is encrypted with. A version's is bound to the ARN of the
      * state machine it was published from: PublishStateMachineVersion is none of the APIs the guide gives a KMS
      * permission, so publishing encrypts nothing anew, and data is decrypted with the context it was encrypted with.
@@ -1300,10 +1312,28 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
      * Aborts a running execution. The caller's {@code error} and {@code cause} land on the
      * Execution itself, not only on the history event, so DescribeExecution reports them.
      * {@link #markAborted} carries the terminal write and the reasons it is made under the
-     * Execution's own monitor.
+     * Execution's own monitor. An error or cause written on a running execution is encrypted with its customer
+     * managed key, which KMS must then use ({@link StepFunctionsKeyAuthorizer#requireUsable}); a stop carrying neither,
+     * or one of an execution that has ended, writes nothing and uses none.
      */
     public void stopExecution(String arn, String cause, String error) {
+        stopExecution(arn, cause, error, keyUsable("StopExecution"));
+    }
+
+    /**
+     * Ends the child of a {@code .sync} task whose parent ended first, as Step Functions itself does, with no caller
+     * whose request needs the key: a child whose key KMS refuses ends all the same, as the guide has "any related
+     * running executions" of a disabled key fail.
+     */
+    void stopChildExecution(String arn, String cause) {
+        stopExecution(arn, cause, null, UNCHECKED_KEY);
+    }
+
+    private void stopExecution(String arn, String cause, String error, Consumer<EncryptionKey> keyCheck) {
         Execution exec = describeExecution(arn);
+        if (carriesData(cause, error) && running(exec)) {
+            encryptionKey(exec).ifPresent(keyCheck);
+        }
         if (!markAborted(arn, exec, error, cause)) {
             return;
         }
@@ -1381,6 +1411,12 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
      * is inside left to record, and those events belong to an execution the caller has already been
      * told is finished.
      */
+    private static boolean running(Execution execution) {
+        synchronized (execution) {
+            return "RUNNING".equals(execution.getStatus());
+        }
+    }
+
     private boolean markAborted(String arn, Execution exec, String error, String cause) {
         synchronized (exec) {
             if (!"RUNNING".equals(exec.getStatus())) {
@@ -1479,7 +1515,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     // ──────────────────────────── Activities ────────────────────────────
 
     public Activity createActivity(String name, String region, Map<String, String> tags) {
-        return createActivity(name, region, tags, null, UNCHECKED_KEY);
+        return createActivity(name, region, tags, null, keyUsable("CreateActivity"));
     }
 
     /**
@@ -1899,8 +1935,9 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     /** Claims an owned callback exactly once; completion runs outside the token lock. */
     public boolean sendTaskSuccess(String taskToken, String output) {
         JsonNode result;
+        PendingTask pending;
         synchronized (this) {
-            requirePendingTask(taskToken);
+            pending = requirePendingTask(taskToken);
         }
         try {
             result = objectMapper.readTree(output);
@@ -1910,17 +1947,46 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         if (result == null || result.isMissingNode()) {
             throw new AwsException("InvalidOutput", "Output is not valid JSON.", 400);
         }
+        requireUsableKey(pending, "SendTaskSuccess");
         TaskResult completion = new TaskResult(result, null);
         CompletableFuture<JsonNode> future = claimPendingTask(taskToken, completion);
         completion.complete(future);
         return true;
     }
 
+    /**
+     * Fails a task. An error or cause is encrypted with the execution's customer managed key, which KMS must then use;
+     * a failure carrying neither, or an empty cause, uses none.
+     */
     public boolean sendTaskFailure(String taskToken, String cause, String error) {
+        if (carriesData(cause, error)) {
+            PendingTask pending;
+            synchronized (this) {
+                pending = requirePendingTask(taskToken);
+            }
+            requireUsableKey(pending, "SendTaskFailure");
+        }
         TaskResult completion = new TaskResult(null, new AslExecutor.FailStateException(error, cause));
         CompletableFuture<JsonNode> future = claimPendingTask(taskToken, completion);
         completion.complete(future);
         return true;
+    }
+
+    private static boolean carriesData(String cause, String error) {
+        return error != null || (cause != null && !cause.isEmpty());
+    }
+
+    /**
+     * Refuses {@code operation}, which writes a task's result into the history of the execution {@code pending} belongs
+     * to, when KMS refuses that execution's customer managed key: the history "will be encrypted with the key applied
+     * to the State Machine".
+     */
+    private void requireUsableKey(PendingTask pending, String operation) {
+        if (pending.executionArn() == null || executionStore == null) {
+            return;
+        }
+        AccountAwareStorageBackend.getInAccount(executionStore, pending.accountId(), pending.executionArn())
+                .flatMap(this::encryptionKey).ifPresent(key -> keyAuthorizer.requireUsable(operation, key));
     }
 
     /** A foreign, closed or unknown token cannot refresh a task's heartbeat. */
