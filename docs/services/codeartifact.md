@@ -628,7 +628,15 @@ state.
   `PublishPackageVersion` is the direct-publish path for `generic`; Maven, npm, pypi, nuget, and
   cargo each check the same `requireContainerBackedPackagePublishAllowed` gate from their own
   native wire protocol (`mvn deploy`, `npm publish`, `twine upload`, `nuget push`, `cargo publish`)
-  directly against the repository endpoint. `upstream` is stored and reported faithfully for every
+  directly against the repository endpoint. An npm write is checked on the package Verdaccio files
+  it under, on every route Verdaccio stores a publish from: a package document at the package's
+  path or at its revision, and a tarball sent on its own. Only a document that attaches a tarball
+  publishes a version. A document that attaches none (`npm deprecate`, or removing a version) and
+  a tarball sent on its own skip the Archived and Disposed check, the byte count, and the readme
+  capture, and leave every version's status as it was; under IAM enforcement they still need
+  `codeartifact:PublishPackageVersion`, as a publish does. Only a document at the package's path
+  is answered as a byte-identical republish: at its revision, Verdaccio rewrites the package as
+  the document says. `upstream` is stored and reported faithfully for every
   format, and gates every format's own external-connection retention and repository-to-repository
   upstream retention, both of which now resolve for cargo too, alongside Maven, npm, pypi, and
   nuget (see above).

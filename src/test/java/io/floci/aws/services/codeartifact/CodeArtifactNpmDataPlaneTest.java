@@ -30,6 +30,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Random;
@@ -131,34 +132,35 @@ class CodeArtifactNpmDataPlaneTest {
      */
     @ParameterizedTest
     @CsvSource(textBlock = """
-            PUT,    /react,                                      publish, ,      react
-            PUT,    /react/,                                     publish, ,      react
-            PUT,    /@scope%2Fui,                                publish, scope, ui
-            PUT,    /@scope%2fui,                                publish, scope, ui
-            PUT,    /@scope/ui,                                  publish, scope, ui
-            PUT,    /%40scope%2Fui,                              publish, scope, ui
-            PUT,    /%40scope/ui,                                publish, scope, ui
-            PUT,    /re%61ct,                                    publish, ,      react
-            PUT,    /react/-rev/3-abc,                           publish, ,      react
-            PUT,    /react/%2Drev/3-abc,                         publish, ,      react
-            PUT,    /react/-REV/3-abc,                           publish, ,      react
-            PUT,    /@scope/ui/-Rev/3-abc,                       publish, scope, ui
-            PUT,    /@scope/ui/-rev/3-abc,                       publish, scope, ui
-            PUT,    /react/-/react-1.0.0.tgz/-rev/3-abc,         publish, ,      react
-            PUT,    /react/beta,                                 tag,     ,      react
-            PUT,    /react/-rev,                                 tag,     ,      react
-            PUT,    /@scope%2Fui/beta,                           tag,     scope, ui
-            PUT,    /-/package/react/dist-tags/beta,             tag,     ,      react
-            POST,   /-/package/react/dist-tags/beta,             tag,     ,      react
-            DELETE, /-/package/react/dist-tags/beta,             tag,     ,      react
-            POST,   /-/package/react/dist-tags,                  tag,     ,      react
-            DELETE, /-/package/@scope%2fui/dist-tags/beta,       tag,     scope, ui
-            PUT,    /-/package/%40scope%2Fui/dist-tags/beta,     tag,     scope, ui
-            PUT,    /-/PACKAGE/react/DIST-TAGS/beta/,            tag,     ,      react
+            PUT,    /react,                                      document,   ,      react
+            PUT,    /react/,                                     document,   ,      react
+            PUT,    /@scope%2Fui,                                document,   scope, ui
+            PUT,    /@scope%2fui,                                document,   scope, ui
+            PUT,    /@scope/ui,                                  document,   scope, ui
+            PUT,    /%40scope%2Fui,                              document,   scope, ui
+            PUT,    /%40scope/ui,                                document,   scope, ui
+            PUT,    /re%61ct,                                    document,   ,      react
+            PUT,    /react/-rev/3-abc,                           revision,   ,      react
+            PUT,    /react/%2Drev/3-abc,                         revision,   ,      react
+            PUT,    /react/-REV/3-abc,                           revision,   ,      react
+            PUT,    /@scope/ui/-Rev/3-abc,                       revision,   scope, ui
+            PUT,    /@scope/ui/-rev/3-abc,                       revision,   scope, ui
+            PUT,    /react/-/react-1.0.0.tgz/-rev/3-abc,         tarball,    ,      react
+            PUT,    /react/beta,                                 tag_change, ,      react
+            PUT,    /react/-rev,                                 tag_change, ,      react
+            PUT,    /@scope%2Fui/beta,                           tag_change, scope, ui
+            PUT,    /-/package/react/dist-tags/beta,             tag_change, ,      react
+            POST,   /-/package/react/dist-tags/beta,             tag_change, ,      react
+            DELETE, /-/package/react/dist-tags/beta,             tag_change, ,      react
+            POST,   /-/package/react/dist-tags,                  tag_change, ,      react
+            DELETE, /-/package/@scope%2fui/dist-tags/beta,       tag_change, scope, ui
+            PUT,    /-/package/%40scope%2Fui/dist-tags/beta,     tag_change, scope, ui
+            PUT,    /-/PACKAGE/react/DIST-TAGS/beta/,            tag_change, ,      react
             """)
     void aWriteIsCheckedOnThePackageVerdaccioFilesItUnder(String method, String rest, String kind, String namespace,
                                                           String name) {
-        assertEquals(Optional.of(new CodeArtifactNpmDataPlane.PackageWrite(kind.equals("tag"),
+        assertEquals(Optional.of(new CodeArtifactNpmDataPlane.PackageWrite(
+                        CodeArtifactNpmDataPlane.WriteKind.valueOf(kind.toUpperCase(Locale.ROOT)),
                         new CodeArtifactPackageAuthorizer.PackageName(namespace, name))),
                 CodeArtifactNpmDataPlane.packageWrite(HttpMethod.valueOf(method), rest), method + " " + rest);
     }
@@ -192,9 +194,11 @@ class CodeArtifactNpmDataPlaneTest {
     /** A write whose package does not decode names none, and is refused rather than passed on unchecked. */
     @Test
     void aWriteWhosePackageDoesNotDecodeNamesNone() {
-        assertEquals(Optional.of(new CodeArtifactNpmDataPlane.PackageWrite(false, null)),
+        assertEquals(Optional.of(new CodeArtifactNpmDataPlane.PackageWrite(
+                        CodeArtifactNpmDataPlane.WriteKind.DOCUMENT, null)),
                 CodeArtifactNpmDataPlane.packageWrite(HttpMethod.PUT, "/re%ZZact"));
-        assertEquals(Optional.of(new CodeArtifactNpmDataPlane.PackageWrite(true, null)),
+        assertEquals(Optional.of(new CodeArtifactNpmDataPlane.PackageWrite(
+                        CodeArtifactNpmDataPlane.WriteKind.TAG_CHANGE, null)),
                 CodeArtifactNpmDataPlane.packageWrite(HttpMethod.DELETE, "/-/package/re%Zact/dist-tags/beta"));
     }
 
@@ -688,6 +692,199 @@ class CodeArtifactNpmDataPlaneTest {
         assertEquals(true, upstreamReceivedPut.get());
     }
 
+    /**
+     * Each write Verdaccio stores a publish from is refused for a blocked package, under the package Verdaccio files
+     * it under: a document at its revision, a tarball sent on its own, and a name with an encoded scope mark or an
+     * encoded character, which the refusal carries as JSON.
+     */
+    @ParameterizedTest
+    @CsvSource(textBlock = """
+            /my-pkg/-rev/3-abc,                       ,      my-pkg
+            /my-pkg/-/my-pkg-1.0.0.tgz/-rev/3-abc,    ,      my-pkg
+            /%40scope/my-pkg,                         scope, my-pkg
+            /my%2Dpkg,                                ,      my-pkg
+            /my%22pkg,                                ,      my"pkg
+            """)
+    void aPublishToABlockedPackageIsRefusedOnEachPathVerdaccioStoresOneFrom(String rest, String namespace,
+                                                                          String name) throws Exception {
+        AtomicReference<Boolean> upstreamReceivedPut = new AtomicReference<>(false);
+        upstream = startUpstreamRecordingPuts(upstreamReceivedPut);
+        CodeArtifactService service = blockedPublishService(namespace, name);
+        startDataPlane(service, verdaccioClientFor(upstream));
+
+        HttpResponse response = put("/codeartifact/npm/" + DOMAIN + "/" + REPOSITORY + rest, "good-token",
+                npmPublishEnvelope("my-pkg", "1.0.0", "my-pkg-1.0.0.tgz",
+                        "fresh bytes".getBytes(StandardCharsets.UTF_8)));
+
+        assertEquals(409, response.statusCode(), rest);
+        assertEquals(false, upstreamReceivedPut.get(), rest);
+        assertTrue(JSON.readTree(response.body()).path("reason").asString().contains("'" + name + "'"), rest);
+    }
+
+    /** A document at its revision that attaches a tarball publishes that version, so it is counted as one. */
+    @Test
+    void aPublishAtItsRevisionIsCountedAndClearsTheVersionsStaleStatus() throws Exception {
+        AtomicReference<Boolean> upstreamReceivedPut = new AtomicReference<>(false);
+        upstream = startUpstreamRecordingPuts(upstreamReceivedPut);
+        CodeArtifactService service = resolvingService();
+        startDataPlane(service, verdaccioClientFor(upstream));
+
+        HttpResponse response = put("/codeartifact/npm/" + DOMAIN + "/" + REPOSITORY + "/my-pkg/-rev/3-abc",
+                "good-token", npmPublishEnvelope("my-pkg", "1.0.0", "my-pkg-1.0.0.tgz",
+                        "fresh bytes".getBytes(StandardCharsets.UTF_8)));
+
+        assertEquals(201, response.statusCode());
+        verify(service).recordContainerBackedAssetBytes(eq("us-east-1"), eq(DOMAIN), eq("000000000000"),
+                eq(REPOSITORY), eq("npm"), isNull(), eq("my-pkg"), eq(11L), anyLong());
+        verify(service).forgetContainerBackedStatusOverrideIfUnchanged(eq("us-east-1"), eq(DOMAIN),
+                eq("000000000000"), eq(REPOSITORY), eq("npm"), isNull(), eq("my-pkg"), eq("1.0.0"), isNull());
+    }
+
+    /**
+     * A document that attaches no tarball publishes no version ({@code npm deprecate}, or a version's removal at its
+     * revision), so a version it lists is neither refused for its status nor has that status or its readme changed,
+     * a readme too long for the strict scan included.
+     */
+    @ParameterizedTest
+    @CsvSource({"/my-pkg, 5", "/my-pkg/-rev/3-abc, 5", "/my-pkg, 1000001"})
+    void aDocumentWithoutATarballLeavesTheVersionsItListsAlone(String rest, int readmeLength) throws Exception {
+        AtomicReference<Boolean> upstreamReceivedPut = new AtomicReference<>(false);
+        upstream = startUpstreamRecordingPuts(upstreamReceivedPut);
+        CodeArtifactService service = resolvingService();
+        doThrow(new AwsException("ConflictException", "Package version '1.0.0' of package 'my-pkg' is Archived "
+                + "and cannot be republished.", 409))
+                .when(service).requireContainerBackedVersionNotArchivedOrDisposed(any(), any(), any(), any(), any(),
+                        any(), any(), any());
+        startDataPlane(service, verdaccioClientFor(upstream));
+
+        HttpResponse response = put("/codeartifact/npm/" + DOMAIN + "/" + REPOSITORY + rest, "good-token",
+                "{\"name\":\"my-pkg\",\"versions\":{\"1.0.0\":{\"name\":\"my-pkg\",\"version\":\"1.0.0\","
+                        + "\"deprecated\":\"use 2.0.0\",\"readme\":\"" + "x".repeat(readmeLength)
+                        + "\"}},\"_attachments\":{}}");
+
+        assertEquals(201, response.statusCode(), rest);
+        assertEquals(true, upstreamReceivedPut.get(), rest);
+        verify(service, never()).forgetContainerBackedStatusOverrideIfUnchanged(any(), any(), any(), any(), any(),
+                any(), any(), any(), any());
+        verify(service, never()).recordPublishedPackageVersionReadme(any(), any(), any(), any(), any(), any(), any(),
+                any(), any(), anyLong());
+    }
+
+    /**
+     * A tarball sent on its own adds no version, so its body is not read as a package document, even one shaped
+     * like a publish: nothing is counted and no version's status is checked or cleared.
+     */
+    @Test
+    void aTarballSentOnItsOwnIsForwardedWithoutBookingAVersion() throws Exception {
+        AtomicReference<Boolean> upstreamReceivedPut = new AtomicReference<>(false);
+        upstream = startUpstreamRecordingPuts(upstreamReceivedPut);
+        CodeArtifactService service = resolvingService();
+        startDataPlane(service, verdaccioClientFor(upstream));
+
+        HttpResponse response = put("/codeartifact/npm/" + DOMAIN + "/" + REPOSITORY
+                + "/my-pkg/-/my-pkg-1.0.0.tgz/-rev/3-abc", "good-token", npmPublishEnvelope("my-pkg", "1.0.0",
+                        "my-pkg-1.0.0.tgz", "fresh bytes".getBytes(StandardCharsets.UTF_8)));
+
+        assertEquals(201, response.statusCode());
+        assertEquals(true, upstreamReceivedPut.get());
+        verify(service).requireContainerBackedPackagePublishAllowed(eq("us-east-1"), eq(DOMAIN), eq("000000000000"),
+                eq(REPOSITORY), eq("npm"), isNull(), eq("my-pkg"));
+        verify(service, never()).requireContainerBackedVersionNotArchivedOrDisposed(any(), any(), any(), any(),
+                any(), any(), any(), any());
+        verify(service, never()).recordContainerBackedAssetBytes(any(), any(), any(), any(), any(), any(), any(),
+                anyLong(), anyLong());
+        verify(service, never()).forgetContainerBackedStatusOverrideIfUnchanged(any(), any(), any(), any(), any(),
+                any(), any(), any(), any());
+    }
+
+    /**
+     * A document at its revision is never answered as a byte-identical republish: Verdaccio rewrites the package as it
+     * says, removing the versions it omits, which a stored copy of its one attachment does not show was done.
+     */
+    @Test
+    void aByteIdenticalDocumentAtItsRevisionStillReachesVerdaccio() throws Exception {
+        byte[] content = "tarball bytes".getBytes(StandardCharsets.UTF_8);
+        AtomicReference<Boolean> upstreamReceivedPut = new AtomicReference<>(false);
+        upstream = startUpstreamRecordingPuts(upstreamReceivedPut);
+        VerdaccioSidecarClient verdaccioClient = verdaccioClientFor(upstream);
+        givenStoredVersion(verdaccioClient, null, "my-pkg", "1.0.0", "my-pkg-1.0.0.tgz", content, Map.of());
+        startDataPlane(resolvingService(), verdaccioClient);
+
+        HttpResponse response = put("/codeartifact/npm/" + DOMAIN + "/" + REPOSITORY + "/my-pkg/-rev/3-abc",
+                "good-token", npmPublishEnvelope("my-pkg", "1.0.0", "my-pkg-1.0.0.tgz", content));
+
+        assertEquals(201, response.statusCode());
+        assertEquals(true, upstreamReceivedPut.get());
+    }
+
+    /**
+     * A tarball sent on its own is streamed, not spooled, so it takes no publish slot: it reaches Verdaccio whole while
+     * every slot is held by a document still being checked.
+     */
+    @Test
+    void aTarballSentOnItsOwnIsStreamedWithoutWaitingForAPublishSlot() throws Exception {
+        String envelope = npmPublishEnvelope("my-pkg", "1.0.0", "my-pkg-1.0.0.tgz",
+                "fresh bytes".getBytes(StandardCharsets.UTF_8));
+        AtomicReference<String> tarballBody = new AtomicReference<>();
+        upstream = vertx.createHttpServer()
+                .requestHandler(request -> request.bodyHandler(body -> {
+                    if (request.path().contains("/-/")) {
+                        tarballBody.set(body.toString());
+                    }
+                    request.response().setStatusCode(201).end();
+                }))
+                .listen(0, "127.0.0.1")
+                .toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
+        VerdaccioSidecarClient verdaccioClient = verdaccioClientFor(upstream);
+        CountDownLatch entered = new CountDownLatch(4);
+        CountDownLatch release = new CountDownLatch(1);
+        when(verdaccioClient.fetchPackageDocument(anyString(), isNull(), eq("my-pkg"))).thenAnswer(invocation -> {
+            entered.countDown();
+            release.await(30, TimeUnit.SECONDS);
+            return Optional.empty();
+        });
+        startDataPlane(resolvingService(), verdaccioClient);
+
+        String path = "/codeartifact/npm/" + DOMAIN + "/" + REPOSITORY + "/my-pkg";
+        ExecutorService pool = Executors.newFixedThreadPool(4);
+        try {
+            List<CompletableFuture<HttpResponse>> held = new ArrayList<>();
+            for (int i = 0; i < 4; i++) {
+                held.add(CompletableFuture.supplyAsync(() -> putUnchecked(path, envelope), pool));
+            }
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+
+            HttpResponse response = put(path + "/-/my-pkg-1.0.0.tgz/-rev/3-abc", "good-token", "tarball bytes");
+
+            assertEquals(201, response.statusCode());
+            assertEquals("tarball bytes", tarballBody.get());
+            release.countDown();
+            for (CompletableFuture<HttpResponse> document : held) {
+                assertEquals(201, document.get(10, TimeUnit.SECONDS).statusCode());
+            }
+        } finally {
+            release.countDown();
+            pool.shutdownNow();
+        }
+    }
+
+    /** A service that resolves the test's token and repository, and refuses nothing. */
+    private static CodeArtifactService resolvingService() {
+        CodeArtifactService service = mock(CodeArtifactService.class);
+        when(service.resolveAuthorizationToken("good-token", DOMAIN))
+                .thenReturn(Optional.of(new AuthorizationTokenScope("000000000000", "us-east-1")));
+        when(service.ensureFormatContainerId("npm", "us-east-1", DOMAIN, "000000000000", REPOSITORY))
+                .thenReturn(NPM_REPOSITORY_ID);
+        return service;
+    }
+
+    private static VerdaccioSidecarClient verdaccioClientFor(HttpServer backend) {
+        VerdaccioSidecarClient verdaccioClient = mock(VerdaccioSidecarClient.class);
+        when(verdaccioClient.ensureReady(eq(NPM_REPOSITORY_ID), anyString()))
+                .thenReturn("http://127.0.0.1:" + backend.actualPort());
+        return verdaccioClient;
+    }
+
     private HttpServer startUpstreamRecordingPuts(AtomicReference<Boolean> receivedPut) throws Exception {
         return vertx.createHttpServer()
                 .requestHandler(request -> {
@@ -701,11 +898,7 @@ class CodeArtifactNpmDataPlaneTest {
     }
 
     private static CodeArtifactService blockedPublishService(String namespace, String packageName) {
-        CodeArtifactService service = mock(CodeArtifactService.class);
-        when(service.resolveAuthorizationToken("good-token", DOMAIN))
-                .thenReturn(Optional.of(new AuthorizationTokenScope("000000000000", "us-east-1")));
-        when(service.ensureFormatContainerId("npm", "us-east-1", DOMAIN, "000000000000", REPOSITORY))
-                .thenReturn(NPM_REPOSITORY_ID);
+        CodeArtifactService service = resolvingService();
         doThrow(new AwsException("ConflictException", "Package '" + packageName + "' cannot be published because "
                 + "its origin configuration blocks direct publish.", 409))
                 .when(service).requireContainerBackedPackagePublishAllowed(eq("us-east-1"), eq(DOMAIN),
