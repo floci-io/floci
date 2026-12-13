@@ -79,7 +79,9 @@ public class OpenFormatDecoder {
             body = inflated.get();
         }
         Optional<VersionWithSchema> found = glue.findSchemaVersion(schemaId, region);
-        if (authorization != null && iamEnforcementFilter.enforces() && !mayReadSchema(found, authorization)) {
+        List<String> resources = found.map(f -> List.of(f.schema().getRegistryArn(), f.version().getSchemaArn()))
+                .orElse(List.of("*"));
+        if (authorization != null && iamEnforcementFilter.enforces() && !mayRead(resources, authorization)) {
             return RawEvents.Entry.refused("Access denied to schema registry for schema: " + schemaId);
         }
         if (found.isEmpty()) {
@@ -121,30 +123,33 @@ public class OpenFormatDecoder {
             inflater.setInput(body);
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] chunk = new byte[8192];
+            long inflated = 0;
             while (!inflater.finished()) {
                 int count = inflater.inflate(chunk);
                 if (count == 0 && (inflater.needsInput() || inflater.needsDictionary())) {
                     return Optional.empty();
                 }
-                out.write(chunk, 0, count);
+                inflated += count;
+                if (inflated <= RawEvents.MAX_TOTAL_BYTES) {
+                    out.write(chunk, 0, count);
+                }
+            }
+            if (inflated > RawEvents.MAX_TOTAL_BYTES) {
+                throw RawEvents.overTheSizeLimit();
             }
             return Optional.of(out.toByteArray());
         } catch (DataFormatException e) {
+            LOG.debugv("A zlib payload does not inflate: {0}", e.getMessage());
             return Optional.empty();
         } finally {
             inflater.end();
         }
     }
 
-    private boolean mayReadSchema(Optional<VersionWithSchema> found, String authorization) {
+    private boolean mayRead(List<String> resources, String authorization) {
         try {
-            if (found.isEmpty()) {
-                iamEnforcementFilter.authorizeForwardedEntryResource(authorization, ACCESS_ACTION, "*");
-            } else {
-                iamEnforcementFilter.authorizeForwardedEntryResource(authorization, ACCESS_ACTION,
-                        found.get().schema().getRegistryArn());
-                iamEnforcementFilter.authorizeForwardedEntryResource(authorization, ACCESS_ACTION,
-                        found.get().version().getSchemaArn());
+            for (String resource : resources) {
+                iamEnforcementFilter.authorizeForwardedEntryResource(authorization, ACCESS_ACTION, resource);
             }
             return true;
         } catch (AwsException e) {

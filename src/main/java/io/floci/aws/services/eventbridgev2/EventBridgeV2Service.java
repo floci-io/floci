@@ -1107,8 +1107,7 @@ public class EventBridgeV2Service implements Resettable {
 
     private static void requireTotalSize(long totalSize) {
         if (totalSize > RawEvents.MAX_TOTAL_BYTES) {
-            throw new AwsException("InvalidInputException",
-                    "Total size of the entries in the request is over the limit.", 400);
+            throw RawEvents.overTheSizeLimit();
         }
     }
 

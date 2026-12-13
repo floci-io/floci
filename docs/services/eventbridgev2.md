@@ -204,6 +204,9 @@ An entry that cannot be read fails alone with `ValidationError` and AWS's messag
 | `Avro payload does not conform to schema` | The Avro record does not read with the schema |
 | `Protobuf payload does not conform to schema` | The message index or the Protobuf record does not read with the schema |
 
+A compressed record that inflates to more than 1,048,576 bytes fails the whole request with `InvalidInputException`,
+as on AWS. A record that does not inflate to its end still fails alone with `Malformed payload`.
+
 ### Delivery
 
 - `Transformer.Type` `RAW`, the default, sends the event data as the message body: for `PutEvents`,

@@ -219,6 +219,30 @@ class OpenFormatDecoderTest {
     }
 
     @Test
+    void aZlibBodyMayInflateToTheSizeLimit() {
+        assertEquals(NOT_FOUND, read(GLUE_REGISTRY, AVRO, wire((byte) 5, deflate(new byte[1_048_576]))).refusal());
+    }
+
+    @Test
+    void aZlibBodyInflatingPastTheSizeLimitFailsTheRequest() {
+        AwsException e = assertThrows(AwsException.class,
+                () -> read(GLUE_REGISTRY, AVRO, wire((byte) 5, deflate(new byte[1_048_577]))));
+
+        assertEquals("InvalidInputException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals("Total size of the entries in the request is over the limit.", e.getMessage());
+        verifyNoInteractions(glue);
+    }
+
+    @Test
+    void aBrokenChecksumPastTheSizeLimitIsMalformed() {
+        byte[] compressed = deflate(new byte[2 * 1_048_576]);
+        compressed[compressed.length - 1] ^= (byte) 0xff;
+
+        assertEquals("Malformed payload", read(GLUE_REGISTRY, AVRO, wire((byte) 5, compressed)).refusal());
+    }
+
+    @Test
     void anUnknownVersionIdIsRefused() {
         assertEquals(NOT_FOUND, read(GLUE_REGISTRY, AVRO, validAvro()).refusal());
     }

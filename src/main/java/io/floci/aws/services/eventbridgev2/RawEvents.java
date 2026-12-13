@@ -1,5 +1,6 @@
 package io.floci.aws.services.eventbridgev2;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonParser;
@@ -117,6 +118,11 @@ final class RawEvents {
     /** The bytes of {@code Data} and the UTF-8 bytes of the metadata keys and values. */
     static long size(JsonNode entry) {
         return size(entry.get("Data").binaryValue(), metadata(entry));
+    }
+
+    static AwsException overTheSizeLimit() {
+        return new AwsException("InvalidInputException",
+                "Total size of the entries in the request is over the limit.", 400);
     }
 
     static long size(byte[] data, Map<String, String> metadata) {

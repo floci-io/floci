@@ -11,6 +11,7 @@ import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.eventbridgev2.EventBridgeV2Client;
+import software.amazon.awssdk.services.eventbridgev2.model.InvalidInputException;
 import software.amazon.awssdk.services.eventbridgev2.model.PutRawEventsRequestEntry;
 import software.amazon.awssdk.services.eventbridgev2.model.PutRawEventsResponse;
 import software.amazon.awssdk.services.eventbridgev2.model.TransformerType;
@@ -25,6 +26,7 @@ import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.io.ByteArrayOutputStream;
 import java.net.URI;
 import java.nio.ByteBuffer;
 import java.time.Duration;
@@ -34,10 +36,12 @@ import java.util.List;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import java.util.zip.DeflaterOutputStream;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @QuarkusTest
 class EventBridgeV2OpenFormatIntegrationTest {
@@ -106,6 +110,50 @@ class EventBridgeV2OpenFormatIntegrationTest {
                         .build()));
             }
         }
+    }
+
+    @Test
+    void aRecordInflatingPastTheLimitFailsTheWholeRequest() throws Exception {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        ByteArrayOutputStream compressed = new ByteArrayOutputStream();
+        UUID id = UUID.randomUUID();
+        compressed.write(ByteBuffer.allocate(18).put((byte) 3).put((byte) 5).putLong(id.getMostSignificantBits())
+                .putLong(id.getLeastSignificantBits()).array());
+        try (DeflaterOutputStream zlib = new DeflaterOutputStream(compressed)) {
+            zlib.write(new byte[2 * 1_048_576]);
+        }
+        try (EventBridgeV2Client events = events(); SqsClient sqs = sqs()) {
+            String url = sqs.createQueue(request -> request.queueName("v2-open-big-" + suffix)).queueUrl();
+            String bus = events.createEventBus(request -> request.name("v2-open-big-" + suffix)).eventBusArn();
+            String raw = events.createSubscriber(request -> request.name("raw").eventBusArn(bus)
+                    .invokeConfiguration(invoke -> invoke.targetArn(queueArn(sqs, url)).roleArn(ROLE))).subscriberArn();
+            try {
+                InvalidInputException refused = assertThrows(InvalidInputException.class,
+                        () -> events.putRawEvents(request -> request.eventBusArn(bus)
+                                .schemaRegistryConfiguration(registry -> registry
+                                        .registryUri("arn:aws:glue:us-east-1:000000000000:registry/none"))
+                                .entries(json("\"first\""), PutRawEventsRequestEntry.builder()
+                                        .data(SdkBytes.fromByteArray(compressed.toByteArray()))
+                                        .systemMetadata(system -> system.contentType("application/avro")).build())));
+                assertEquals(400, refused.statusCode());
+                assertEquals("Total size of the entries in the request is over the limit.",
+                        refused.awsErrorDetails().errorMessage());
+
+                events.putRawEvents(request -> request.eventBusArn(bus).entries(json("\"after\"")));
+                Set<String> bodies = await().atMost(Duration.ofSeconds(10)).until(() -> receive(sqs, url).stream()
+                        .map(Message::body).collect(Collectors.toSet()), found -> found.contains("\"after\""));
+                assertEquals(Set.of("\"after\""), bodies);
+            } finally {
+                events.deleteSubscriber(request -> request.subscriberArn(raw));
+                events.deleteEventBus(request -> request.eventBusArn(bus));
+                sqs.deleteQueue(request -> request.queueUrl(url));
+            }
+        }
+    }
+
+    private static PutRawEventsRequestEntry json(String text) {
+        return PutRawEventsRequestEntry.builder().data(SdkBytes.fromUtf8String(text))
+                .systemMetadata(system -> system.contentType("application/json")).build();
     }
 
     private static String createSchema(GlueClient glue, String registry, String name, DataFormat format,
