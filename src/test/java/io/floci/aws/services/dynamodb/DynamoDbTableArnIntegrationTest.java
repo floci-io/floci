@@ -1086,6 +1086,15 @@ class DynamoDbTableArnIntegrationTest {
             refused("Scan", "{\"TableName\": \"" + elsewhere + "\", \"" + member + "\": {\"pk\": "
                     + "{\"ComparisonOperator\": \"EQ\"" + filter + "}}}", newerRegionFault);
         }
+        String oddValues = ", \"ExpressionAttributeValues\": {\":v\": " + ODD_VALUE + "}";
+        refused("GetItem", "{\"TableName\": \"" + elsewhere + "\", \"Key\": " + KEY + oddValues + "}",
+                newerRegionFault);
+        refused("TransactGetItems", transact(txGet(elsewhere, KEY, oddValues)),
+                errors(regionFault(elsewhere, "transactItems.1.member.get.tableName")));
+        refused("TransactWriteItems", transact(txPut(elsewhere, ", \"Key\": " + ODD)),
+                errors(regionFault(elsewhere, "transactItems.1.member.put.tableName")));
+        refused("TransactWriteItems", transact(txOperation("Delete", elsewhere, ", \"Item\": " + ODD)),
+                errors(regionFault(elsewhere, "transactItems.1.member.delete.tableName")));
 
         String emptyRegion = own.replace(":us-east-1:", "::");
         String dummy = own.replace(":table/", ":dummy/");
@@ -1115,6 +1124,22 @@ class DynamoDbTableArnIntegrationTest {
         refused("TransactWriteItems", transact(txPut(tableName, ""), txOddPut(elsewhere)), regionFault);
         refused("TransactWriteItems", transact(txPut(elsewhere, ""), txOddPut(dummy)),
                 errors(invalid("AWS region", elsewhere), invalid("resource type", dummy)));
+        assertTableEmpty(tableName);
+    }
+
+    @Test
+    void anUnknownAttributeValueMemberMakesATransactionCheckItsExpressionsBeforeItsItem() {
+        String tableName = tableName("odd-tx-order");
+        createTable(tableName);
+        String condition = ", \"ConditionExpression\": \"a = = b\"}}";
+        String syntax = "Invalid ConditionExpression: Syntax error; token: \"=\", near: \"= = b\"";
+        for (String attribute : List.of("\"n\": {\"N\": \"abc\"}", "\"\": {\"S\": \"x\"}")) {
+            refused("TransactWriteItems", transact("{\"Put\": {\"TableName\": \"" + tableName + "\", \"Item\": "
+                    + "{\"pk\": " + ODD_VALUE + ", " + attribute + "}" + condition), syntax);
+        }
+        refused("TransactWriteItems", transact("{\"Put\": {\"TableName\": \"" + tableName + "\", \"Item\": "
+                + "{\"pk\": {\"S\": \"x\"}, \"n\": {\"N\": \"abc\"}}" + condition),
+                "The parameter cannot be converted to a numeric value: abc");
         assertTableEmpty(tableName);
     }
 

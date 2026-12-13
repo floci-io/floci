@@ -701,14 +701,18 @@ public class NativeDynamoDbJsonHandler {
 
     // DynamoDB's newer validator gives up on an attribute value with a member it does not know.
     // It leaves the other unknown members out when it measures how deep a request nests.
-    private static boolean readByOlderValidator(JsonNode request, String target, List<String> legacyMembers) {
-        if (!request.hasNonNull(target)) {
+    // The first value member is the one the call requires.
+    private static boolean readByOlderValidator(JsonNode request, List<String> valueMembers,
+            List<String> legacyMembers) {
+        if (!request.hasNonNull(valueMembers.getFirst())) {
             return true;
         }
         List<JsonNode> values = new ArrayList<>();
-        request.path(target).forEach(values::add);
-        request.path("ExpressionAttributeValues").forEach(values::add);
-        int deepest = Math.max(jsonDepth(request.path(target)), jsonDepth(request.path("ExpressionAttributeValues")));
+        int deepest = 0;
+        for (String member : valueMembers) {
+            request.path(member).forEach(values::add);
+            deepest = Math.max(deepest, jsonDepth(request.path(member)));
+        }
         for (String member : legacyMembers) {
             for (JsonNode entry : request.path(member)) {
                 values.add(entry.path("Value"));
@@ -734,16 +738,22 @@ public class NativeDynamoDbJsonHandler {
         List<String> validationErrors = new ArrayList<>();
         if (tableName == null) {
             validationErrors.add(SmithyValidationErrors.notNull("tableName"));
-        } else if (AwsArnUtils.looksLikeArn(tableName)) {
-            addIfPresent(validationErrors, DynamoDbTableNames.tableCallArnViolation(tableName, region, "tableName"));
         } else {
-            validationErrors.addAll(DynamoDbTableNames.nameViolations(tableName));
+            validationErrors.addAll(olderTableNameErrors(tableName, region));
         }
         if (!request.hasNonNull("Key")) {
             validationErrors.add(SmithyValidationErrors.notNull("key"));
         }
         addReturnConsumedCapacityError(request, validationErrors);
         throwValidationErrors(validationErrors);
+    }
+
+    private static List<String> olderTableNameErrors(String tableName, String region) {
+        if (!AwsArnUtils.looksLikeArn(tableName)) {
+            return DynamoDbTableNames.nameViolations(tableName);
+        }
+        String violation = DynamoDbTableNames.tableCallArnViolation(tableName, region, "tableName");
+        return violation == null ? List.of() : List.of(violation);
     }
 
     // DynamoDB's newer validator gives up on a read whose attribute value has a member it does not know.
@@ -812,10 +822,8 @@ public class NativeDynamoDbJsonHandler {
         }
         throwValidationErrors(validationErrors);
 
-        if (AwsArnUtils.looksLikeArn(tableName)) {
-            throwIfPresent(DynamoDbTableNames.tableCallArnViolation(tableName, region, "tableName"));
-        } else if (tableName != null) {
-            throwValidationErrors(DynamoDbTableNames.nameViolations(tableName));
+        if (tableName != null) {
+            throwValidationErrors(olderTableNameErrors(tableName, region));
         }
         if (returnValues != null && !VALID_RETURN_VALUES_ITEM_WRITE.contains(returnValues)) {
             throw new AwsException("ValidationException", "ReturnValues can only be ALL_OLD or NONE", 400);
@@ -862,11 +870,7 @@ public class NativeDynamoDbJsonHandler {
         }
         throwValidationErrors(validationErrors.subList(0, Math.min(validationErrors.size(), 10)));
 
-        if (AwsArnUtils.looksLikeArn(tableName)) {
-            throwIfPresent(DynamoDbTableNames.tableCallArnViolation(tableName, region, "tableName"));
-        } else {
-            throwValidationErrors(DynamoDbTableNames.nameViolations(tableName));
-        }
+        throwValidationErrors(olderTableNameErrors(tableName, region));
         rejectMixedParameters(request, List.of("AttributeUpdates", "Expected", "ConditionalOperator"),
                 List.of("UpdateExpression", "ConditionExpression"));
         boolean usesExpressions = request.has("UpdateExpression") || request.has("ConditionExpression");
@@ -911,7 +915,7 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handlePutItem(JsonNode request, String region) {
-        if (readByOlderValidator(request, "Item", List.of("Expected"))) {
+        if (readByOlderValidator(request, List.of("Item", "ExpressionAttributeValues"), List.of("Expected"))) {
             requireValidOlderItemWrite(request, "Item", region);
         }
         String tableName = request.has("TableName") ? JsonNodes.asText(request.path("TableName")) : null;
@@ -990,7 +994,7 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleGetItem(JsonNode request, String region) {
-        if (readByOlderValidator(request, "Key", List.of())) {
+        if (readByOlderValidator(request, List.of("Key"), List.of())) {
             requireValidOlderGetItem(request, region);
         }
         String tableName = JsonNodes.asText(request.path("TableName"));
@@ -1044,7 +1048,7 @@ public class NativeDynamoDbJsonHandler {
             Set.of("NONE", "ALL_OLD", "ALL_NEW", "UPDATED_OLD", "UPDATED_NEW");
 
     private Response handleDeleteItem(JsonNode request, String region) {
-        if (readByOlderValidator(request, "Key", List.of("Expected"))) {
+        if (readByOlderValidator(request, List.of("Key", "ExpressionAttributeValues"), List.of("Expected"))) {
             requireValidOlderItemWrite(request, "Key", region);
         }
         String tableName = JsonNodes.asText(request.path("TableName"));
@@ -1082,7 +1086,8 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleUpdateItem(JsonNode request, String region) {
-        if (readByOlderValidator(request, "Key", List.of("Expected", "AttributeUpdates"))) {
+        if (readByOlderValidator(request, List.of("Key", "ExpressionAttributeValues"),
+                List.of("Expected", "AttributeUpdates"))) {
             requireValidOlderUpdate(request, region);
         }
         String tableName = JsonNodes.asText(request.path("TableName"));
@@ -3246,6 +3251,13 @@ public class NativeDynamoDbJsonHandler {
             "ConditionCheck", List.of("ConditionExpression", "Key", "TableName"),
             "Get", List.of("Key", "TableName"));
 
+    private static final Map<String, List<String>> TRANSACT_VALUE_MEMBERS = Map.of(
+            "Put", List.of("Item", "ExpressionAttributeValues"),
+            "Delete", List.of("Key", "ExpressionAttributeValues"),
+            "Update", List.of("Key", "ExpressionAttributeValues"),
+            "ConditionCheck", List.of("Key", "ExpressionAttributeValues"),
+            "Get", List.of("Key"));
+
     // DynamoDB's newer validator gives up on a request nested this deep, and the older one answers.
     private static final int OLDER_VALIDATOR_DEPTH = 128;
 
@@ -3310,10 +3322,10 @@ public class NativeDynamoDbJsonHandler {
                 addPartiQLReturnValuesError(action.op(), action.path("ReturnValuesOnConditionCheckFailure"), required);
             }
         }
-        boolean older = transactDepth(transactItems, ops) >= OLDER_VALIDATOR_DEPTH;
         // An attribute value with a member the newer validator does not know also sends the request to the older one.
-        boolean olderChecks = older || hasUnknownTransactValue(transactItems, ops);
-        if (missing || olderChecks) {
+        boolean older = transactDepth(transactItems, ops) >= OLDER_VALIDATOR_DEPTH
+                || hasUnknownTransactValue(transactItems, ops);
+        if (missing || older) {
             for (TransactAction action : actions) {
                 dynamoDbService.requireTableCallAccount(textOrNull(action.op(), "TableName"));
             }
@@ -3327,7 +3339,7 @@ public class NativeDynamoDbJsonHandler {
         }
         // The older validator stops at a missing member or an unknown ReturnValuesOnConditionCheckFailure,
         // before the operation and name checks. The newer one leaves that enum to the per-action checks.
-        if ((missing || olderChecks) && !required.isEmpty()) {
+        if ((missing || older) && !required.isEmpty()) {
             required.addAll(memberErrors);
             throwValidationErrors(required);
         }
@@ -3336,7 +3348,7 @@ public class NativeDynamoDbJsonHandler {
             String name = JsonNodes.asText(action.op().get("TableName"));
             if (!AwsArnUtils.looksLikeArn(name)) {
                 tableNames.addAll(nameViolations(name, action.path("TableName")));
-            } else if (olderChecks) {
+            } else if (older) {
                 addIfPresent(tableNames,
                         DynamoDbTableNames.tableCallArnViolation(name, region, action.path("TableName")));
             } else {
@@ -3346,7 +3358,7 @@ public class NativeDynamoDbJsonHandler {
         }
         boolean refuseNoOperation = write && noOperation;
         // A request too deep for the newer validator also gets an older answer for an empty action.
-        if (olderChecks) {
+        if (older) {
             throwValidationErrors(memberErrors);
             if (refuseNoOperation) {
                 throw new AwsException("ValidationException",
@@ -3493,7 +3505,7 @@ public class NativeDynamoDbJsonHandler {
     private static boolean hasUnknownTransactValue(JsonNode transactItems, List<String> ops) {
         for (JsonNode txItem : transactItems) {
             for (String op : ops) {
-                for (String member : List.of("Item", "Key", "ExpressionAttributeValues")) {
+                for (String member : TRANSACT_VALUE_MEMBERS.get(op)) {
                     for (JsonNode value : txItem.path(op).path(member)) {
                         if (DynamoDbAttributeValueValidator.hasUnknownMember(value)) {
                             return true;
