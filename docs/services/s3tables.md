@@ -64,6 +64,7 @@ after a restart too.
 | Namespaces | CreateNamespace, GetNamespace, ListNamespaces, DeleteNamespace |
 | Tables | CreateTable, GetTable, ListTables, DeleteTable, RenameTable |
 | Metadata location | GetTableMetadataLocation, UpdateTableMetadataLocation |
+| Table encryption | GetTableEncryption |
 | Table policy | PutTablePolicy, GetTablePolicy, DeleteTablePolicy |
 | Table maintenance | PutTableMaintenanceConfiguration, GetTableMaintenanceConfiguration |
 | Tags | TagResource, UntagResource, ListTagsForResource |
@@ -85,6 +86,11 @@ without an explicit configuration, including those loaded from older
 snapshots, report `AES256`. This is configuration readback; Floci does not
 encrypt table data or perform KMS cryptographic operations. Updating or
 deleting a bucket's encryption configuration is not implemented.
+
+`GetTableEncryption` returns the encryption configuration supplied to
+`CreateTable`. A table created without one reports its table bucket's
+configuration, as AWS applies the bucket's default encryption to new tables.
+A missing table or namespace returns `NotFoundException`.
 
 `PutTableBucketMetricsConfiguration` enables metrics configuration on a table
 bucket. `GetTableBucketMetricsConfiguration` returns its ARN and the fixed ID

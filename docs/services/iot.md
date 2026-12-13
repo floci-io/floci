@@ -506,9 +506,13 @@ on the command and the thing its request names; signed for the control plane, th
 checked whether its `$next` is sent as itself or as `%24next`.
 
 Not checked yet: `iot:StartCommandExecution`'s `iot:CommandExecutionParameterBoolean`, `...Number` and `...String`
-keys, whose parameter values AWS does not say which member of a request's `parameters` each reads, and the routes
-Floci serves under a method botocore does not model for them (`PUT /rules/{ruleName}`, `GET /attached-policies/{target}`,
-`GET /policy-targets/{policyName}`).
+keys, whose parameter values AWS does not say which member of a request's `parameters` each reads.
+
+Floci also serves three routes under a method AWS IoT does not give them: `PUT /rules/{ruleName}`,
+`GET /attached-policies/{target}` and `GET /policy-targets/{policyName}`. No IAM action covers one, so with
+[enforcement](iam.md#iam-enforcement-mode) on they are refused with `MethodNotAllowedException` (405), except to
+the `test` access key, which enforcement does not check. Send AWS's own method, `POST`, which is checked as
+`iot:CreateTopicRule`, `iot:ListAttachedPolicies` and `iot:ListTargetsForPolicy`.
 
 ## Implementation Shape
 

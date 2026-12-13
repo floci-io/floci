@@ -2192,7 +2192,7 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             return Map.of();
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
-        if (!regionResolver.partitionForRegion(arn.region()).equals(arn.partition())) {
+        if (!regionResolver.inRegionPartition(arn)) {
             return Map.of();
         }
         if (arn.resource().startsWith("event-busv2/") || arn.resource().startsWith("subscriber/")

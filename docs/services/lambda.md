@@ -64,6 +64,8 @@ Floci Lambda runs your function code locally inside real Docker containers - clo
 | `DeleteFunctionConcurrency` | Clear reserved concurrent executions |
 | `PutFunctionRecursionConfig` | Set the function's `RecursiveLoop` setting (`Allow` lifts the destination chain bound) |
 | `GetFunctionRecursionConfig` | Get the function's `RecursiveLoop` setting, `Terminate` by default |
+| `PutRuntimeManagementConfig` | Set the runtime update mode of `$LATEST` or a published version |
+| `GetRuntimeManagementConfig` | Get the runtime update mode, `Auto` by default |
 | `PutProvisionedConcurrencyConfig` | Initialize Docker environments for a published version or simple alias |
 | `GetProvisionedConcurrencyConfig` | Read the allocation's actual initialization status and capacity |
 | `ListProvisionedConcurrencyConfigs` | List configured versions and aliases with their current capacity |
@@ -228,6 +230,15 @@ template declares it, a stack update preserves the setting from `PutFunctionRecu
 Under `Terminate`, a chain of Lambda destinations stops at 16 hops (see Asynchronous Invocation
 Destinations below). Under `Allow`, the function is not stopped at that bound, as on AWS, so a
 function that continues itself through a destination runs on until it stops invoking itself.
+
+### Runtime Management Config
+
+`PutRuntimeManagementConfig` stores `UpdateRuntimeOn` (`Auto`, `FunctionUpdate` or `Manual`) on
+`$LATEST`, or on the published version its `Qualifier` names, and `GetRuntimeManagementConfig`
+reads it back, `Auto` until one is put. `Manual` requires a `RuntimeVersionArn`, which Get returns;
+the other modes return none. `PublishVersion` copies the setting of `$LATEST` into the new version,
+which then keeps its own. Floci stores the setting only: every function runs on the image its
+`Runtime` names, whatever the mode.
 
 ### Asynchronous Invocation Retries and Dead-Letter Queues
 
@@ -570,6 +581,14 @@ disabled fails with Lambda's error as the resource status reason.
     exceed `region-concurrency-limit`.
 
 Function URLs are also reachable directly on `/{proxy:.*}` under the Lambda URL controller, which routes the request into the normal `Invoke` path.
+
+The event's `requestContext.http.sourceIp` is the address of the connection the request arrived on, as Lambda's
+[request payload](https://docs.aws.amazon.com/lambda/latest/dg/urls-invocation.html) defines it ("the source IP
+address of the immediate TCP connection making the request"). With [TLS](../configuration/tls.md) on, it is the client Floci's
+TLS proxy accepted, not the proxy's own loopback connection. The controller reads no forwarding header itself, so a
+client's `X-Forwarded-For` doesn't change it (the header still reaches the event's `headers`); only behind a proxy
+that Quarkus's own proxy settings trust (Floci configures none) does Quarkus give the request the address that proxy
+forwards, and the client Floci's TLS proxy accepted still comes first.
 
 `ListFunctionUrlConfigs` lists the unpublished function's URL and its alias URLs.
 It accepts `MaxItems` from 1 through 50, defaulting to 50, and resumes with `Marker`.

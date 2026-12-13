@@ -502,12 +502,14 @@ public class Ec2ContainerManager {
                         ContainerNetworkReachability containerNetworkReachability,
                         VpcNetworkManager vpcNetworkManager,
                         ContainerReachableEndpoint reachableEndpoint,
+                        SecurityGroupFirewallManager firewallManager,
                         ExecutorService executor,
                         Duration userDataExecutionTimeout) {
         this(containerBuilder, lifecycleManager, logStreamer, containerDetector, dockerHostResolver, dockerClient,
                 portAllocator, config, metadataServer, portForwardManager, regionResolver,
                 containerNetworkReachability, vpcNetworkManager, reachableEndpoint, new Ec2InstanceTypeCatalog(),
                 executor, createServiceNetworkRetryExecutor(), userDataExecutionTimeout);
+        this.firewallManager = firewallManager;
     }
 
     /**
@@ -718,9 +720,15 @@ public class Ec2ContainerManager {
 
                 // IMDS proxy setup is best effort and has its own bounded commands. The instance
                 // is already running once Docker has assigned its reachable network address.
-                configureLinkLocalMetadataEndpoint(started.namespace() == null
-                        ? containerId : started.namespace().helperId(), instanceId,
-                        metadataHost(started.vpcNetwork(), flociHost), imdsPort);
+                if (started.namespace() == null) {
+                    // Created just now, privileged exactly when the operator allows it.
+                    configureGuestMetadataEndpoint(containerId, instanceId,
+                            metadataHost(started.vpcNetwork(), flociHost), imdsPort,
+                            config.services().ec2().allowPrivilegedInstances(), () -> true);
+                } else {
+                    configureHelperMetadataEndpoint(started.namespace().helperId(), instanceId,
+                            metadataHost(started.vpcNetwork(), flociHost), imdsPort);
+                }
 
                 // Routes from the subnet's route table, before UserData, which may use them.
                 networkReady(instance, false);
@@ -873,6 +881,12 @@ public class Ec2ContainerManager {
                                              int sshHostPort, SecurityGroupFirewallManager.Namespace namespace,
                                              boolean hasInstanceProfile, String instanceType,
                                              List<String> gpuDevices) {
+        boolean privileged = namespace == null && config.services().ec2().allowPrivilegedInstances();
+        if (image.systemd() && !config.services().ec2().allowPrivilegedInstances()) {
+            // RunInstances refuses these images first; this keeps any other caller off the shapes that hand a systemd
+            // guest the host, privilege or the host's cgroup tree.
+            throw new IllegalStateException("A systemd guest needs floci.services.ec2.allow-privileged-instances");
+        }
         // Minimal images keep the historic tail command, while cloud-image AMI guests can boot their init.
         ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image.dockerImage())
                 .withName(containerName)
@@ -888,9 +902,9 @@ public class Ec2ContainerManager {
                 // Which Floci owns this container, so the startup reconciler cannot reap a
                 // sibling emulator's live instances off a shared daemon. See LABEL_OWNER.
                 .withLabels(Map.of(LABEL_OWNER, ownerIdentity()))
-                // EC2 instances expose IMDS on 169.254.169.254. Floci needs network administration
-                // privileges in the local container to attach that link-local address.
-                .withPrivileged(namespace == null)
+                // Privileged guest code controls the Docker host, so only an operator's opt-in grants it. IMDS needs
+                // none: a network helper sets its link-local address up in the guest's namespace.
+                .withPrivileged(privileged)
                 .withCmd(image.systemd() ? SYSTEMD_INIT_COMMAND : List.of("tail", "-f", "/dev/null"));
         if (config.services().ec2().instanceResourceLimits() && instanceType != null && !instanceType.isBlank()) {
             Optional<CatalogInstanceType> catalogType = instanceTypeCatalog.find(instanceType);
@@ -914,7 +928,7 @@ public class Ec2ContainerManager {
             specBuilder.withLabels(Map.of(ContainerStorageHelper.SECURITY_GROUP_WORKLOAD_LABEL, "true"));
         }
         if (image.systemd()) {
-            applySystemdCgroup(specBuilder, namespace == null);
+            applySystemdCgroup(specBuilder, privileged);
             specBuilder
                     .withEnv("container", "docker")
                     .withMount(new Mount().withType(MountType.TMPFS).withTarget("/run"))
@@ -1559,7 +1573,7 @@ public class Ec2ContainerManager {
                     retainedMetadataRegistration = metadataServer.registeredContainer(protectedMetadataAddress)
                             .filter(registered -> registered == instance).isPresent();
                     metadataServer.registerContainer(protectedMetadataAddress, instanceId, instance);
-                    configureLinkLocalMetadataEndpoint(namespace.helperId(), instanceId,
+                    configureHelperMetadataEndpoint(namespace.helperId(), instanceId,
                             dockerHostResolver.resolve(), config.services().ec2().imdsPort());
                 }
                 dockerClient.startContainerCmd(containerId).exec();
@@ -1678,8 +1692,10 @@ public class Ec2ContainerManager {
                         return;
                     }
                     if (setUpMetadataEndpoint) {
-                        configureLinkLocalMetadataEndpoint(containerId, instanceId,
-                                metadataHost(instance, containerId), config.services().ec2().imdsPort(), stillRunning);
+                        // A container keeps the privilege it was created with, which an earlier Floci decided.
+                        configureGuestMetadataEndpoint(containerId, instanceId,
+                                metadataHost(instance, containerId), config.services().ec2().imdsPort(),
+                                runsPrivileged(containerId), stillRunning);
                     }
                     if (stillRunning.getAsBoolean() && !runsSystemd(containerId)) {
                         startSshd(containerId, instanceId);
@@ -2680,6 +2696,14 @@ public class Ec2ContainerManager {
         return Ec2MetadataProxy.startEc2Command(flociHost, imdsPort);
     }
 
+    static String[] metadataRelayInstallCommand() {
+        return Ec2MetadataProxy.installRelayCommand();
+    }
+
+    static String[] metadataRelayStartCommand(String flociHost, int imdsPort, boolean redirected) {
+        return Ec2MetadataProxy.startRelayCommand(flociHost, imdsPort, redirected);
+    }
+
 
     static List<String> localAwsEnvironment(String region, String serviceEndpoint, String imdsEndpoint) {
         return localAwsEnvironment(region, serviceEndpoint, imdsEndpoint, false);
@@ -2709,17 +2733,69 @@ public class Ec2ContainerManager {
         }
     }
 
-    private void configureLinkLocalMetadataEndpoint(String containerId, String instanceId, String flociHost, int imdsPort) {
-        configureLinkLocalMetadataEndpoint(containerId, instanceId, flociHost, imdsPort, () -> true);
+    /** The link-local IMDS endpoint of a protected instance, all of it in its firewall helper, which holds the namespace. */
+    private void configureHelperMetadataEndpoint(String helperId, String instanceId, String flociHost, int imdsPort) {
+        configureLinkLocalMetadataEndpoint(helperId, instanceId, metadataProxyInstallCommand(),
+                metadataProxyStartCommand(flociHost, imdsPort), () -> true);
     }
 
-    private void configureLinkLocalMetadataEndpoint(String containerId, String instanceId, String flociHost, int imdsPort,
-                                                    BooleanSupplier stillWanted) {
+    /**
+     * The link-local IMDS endpoint of an instance in its own namespace. A privileged container, which only the
+     * operator's opt-in creates, sets it up itself as it always has. Otherwise a network helper with
+     * {@code CAP_NET_ADMIN} puts the address and the port 80 redirect there, so the guest itself only runs the relay
+     * and needs no capability; without the helper the guest cannot hold the address, and is left without IMDS.
+     */
+    private void configureGuestMetadataEndpoint(String containerId, String instanceId, String flociHost, int imdsPort,
+                                                boolean privileged, BooleanSupplier stillWanted) {
+        if (privileged) {
+            configureLinkLocalMetadataEndpoint(containerId, instanceId, metadataProxyInstallCommand(),
+                    metadataProxyStartCommand(flociHost, imdsPort), stillWanted);
+            return;
+        }
+        boolean redirected;
         try {
             if (!stillWanted.getAsBoolean()) {
                 return;
             }
-            ContainerExec.Result install = execInContainerForResult(containerId, metadataProxyInstallCommand(), 180);
+            if (firewallManager == null) {
+                LOG.warnv("No network helper can add the link-local IMDS address for EC2 instance {0}", instanceId);
+                return;
+            }
+            ContainerExec.Result address = firewallManager.runInNamespace(containerId,
+                    Ec2MetadataProxy.metadataAddressScript(), 60);
+            redirected = address.exitCode() == 0;
+            if (!redirected && address.exitCode() != Ec2MetadataProxy.ADDRESS_WITHOUT_REDIRECT) {
+                LOG.warnv("Could not add the link-local IMDS address for EC2 instance {0} from the network helper"
+                        + " image (floci.network.security-group-enforcement.helper-image): {1}",
+                        instanceId, address.summary());
+                return;
+            }
+        } catch (Exception e) {
+            LOG.warnv("Could not add the link-local IMDS address for EC2 instance {0} from the network helper image"
+                    + " (floci.network.security-group-enforcement.helper-image): {1}", instanceId, e.getMessage());
+            return;
+        }
+        configureLinkLocalMetadataEndpoint(containerId, instanceId, metadataRelayInstallCommand(),
+                metadataRelayStartCommand(flociHost, imdsPort, redirected), stillWanted);
+    }
+
+    /** Whether Docker created the container privileged; false when it cannot be inspected. */
+    private boolean runsPrivileged(String containerId) {
+        try {
+            HostConfig hostConfig = dockerClient.inspectContainerCmd(containerId).exec().getHostConfig();
+            return hostConfig != null && Boolean.TRUE.equals(hostConfig.getPrivileged());
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private void configureLinkLocalMetadataEndpoint(String containerId, String instanceId, String[] installCommand,
+                                                    String[] startCommand, BooleanSupplier stillWanted) {
+        try {
+            if (!stillWanted.getAsBoolean()) {
+                return;
+            }
+            ContainerExec.Result install = execInContainerForResult(containerId, installCommand, 180);
             if (install.exitCode() != 0) {
                 LOG.warnv("Could not install IMDS proxy dependencies for EC2 instance {0}: {1}",
                         instanceId, install.summary());
@@ -2729,7 +2805,7 @@ public class Ec2ContainerManager {
                 return;
             }
 
-            ContainerExec.Result start = execInContainerForResult(containerId, metadataProxyStartCommand(flociHost, imdsPort), 30);
+            ContainerExec.Result start = execInContainerForResult(containerId, startCommand, 30);
             if (start.exitCode() != 0) {
                 LOG.warnv("Could not start link-local IMDS proxy for EC2 instance {0}: {1}",
                         instanceId, start.summary());

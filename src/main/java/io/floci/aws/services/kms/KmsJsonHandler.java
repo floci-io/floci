@@ -3,6 +3,7 @@ package io.floci.aws.services.kms;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.ElapsedConditionKeys;
 import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
@@ -42,49 +43,29 @@ public class KmsJsonHandler {
         this.regionResolver = regionResolver;
     }
 
-    private static final Set<String> KEY_ID_OPERATIONS = Set.of(
-            "GetPublicKey", "DescribeKey", "ReplicateKey", "CreateGrant", "ListGrants", "RevokeGrant", "Encrypt", "GenerateDataKey",
-            "GenerateDataKeyWithoutPlaintext", "GenerateDataKeyPair", "GenerateDataKeyPairWithoutPlaintext", "Sign", "Verify", "GenerateMac", "VerifyMac", "ScheduleKeyDeletion",
-            "CancelKeyDeletion", "TagResource", "UntagResource", "ListResourceTags", "GetKeyPolicy", "PutKeyPolicy",
-            "ListKeyPolicies", "UpdateKeyDescription", "GetKeyRotationStatus", "EnableKeyRotation",
-            "DisableKeyRotation", "EnableKey", "DisableKey", "RotateKeyOnDemand", "ListKeyRotations", "GetParametersForImport",
-            "ImportKeyMaterial", "DeleteImportedKeyMaterial");
-
-    private static final Set<String> KEY_ONLY_OPERATIONS = Set.of(
-            "ReplicateKey", "CreateGrant", "ListGrants", "RevokeGrant", "ScheduleKeyDeletion", "CancelKeyDeletion", "TagResource",
-            "UntagResource", "ListResourceTags", "GetKeyPolicy", "PutKeyPolicy", "ListKeyPolicies",
-            "UpdateKeyDescription", "GetKeyRotationStatus", "EnableKeyRotation", "DisableKeyRotation", "EnableKey",
-            "DisableKey", "RotateKeyOnDemand", "ListKeyRotations", "GetParametersForImport", "ImportKeyMaterial",
-            "DeleteImportedKeyMaterial");
-
     /**
-     * The operations whose request takes {@code DryRun}. A dry run of one is checked as the call itself
-     * is, and is then answered with DryRunOperationException: the grant calls answer before they change
-     * anything, and the others, which change nothing, in place of their result.
+     * Answers {@code action}. A dry run is one of an operation whose request takes {@code DryRun}: it is checked as
+     * the call itself is, and is then answered with DryRunOperationException, the grant calls answering before they
+     * change anything, and the others in place of their result, recording no use of a key ({@link #used}). Before
+     * the operation runs, each key identifier member its request requires is checked, and a key member KMS refuses
+     * an alias in is refused one ({@link KmsRequestShapes}).
      */
-    private static final Set<String> DRY_RUN_OPERATIONS = Set.of(
-            "CreateGrant", "RetireGrant", "RevokeGrant", "Encrypt", "Decrypt", "ReEncrypt", "GenerateDataKey",
-            "GenerateDataKeyWithoutPlaintext", "GenerateDataKeyPair", "GenerateDataKeyPairWithoutPlaintext",
-            "Sign", "Verify", "GenerateMac", "VerifyMac");
-
     public Response handle(String action, JsonNode request, String region) {
-        boolean dryRun = DRY_RUN_OPERATIONS.contains(action) && dryRun(request);
-        if (KEY_ID_OPERATIONS.contains(action)) {
-            validateKeyIdMember(request, "KeyId");
-            String keyId = JsonNodes.asText(request.path("KeyId"));
-            if (KEY_ONLY_OPERATIONS.contains(action) && (keyId.startsWith("alias/") || keyId.contains(":alias/"))) {
+        boolean dryRun = KmsRequestShapes.takes(action, "DryRun") && dryRun(request);
+        for (String member : KmsRequestShapes.requiredKeyMembers(action)) {
+            validateKeyIdMember(request, member);
+        }
+        for (String member : KmsRequestShapes.aliasRefused(action)) {
+            if (KmsService.aliasName(JsonNodes.asText(request.path(member), "")).isPresent()) {
                 throw new AwsException("InvalidArnException", "Key Aliases are not supported for this operation.", 400);
             }
-        } else if ("ReEncrypt".equals(action)) {
-            validateKeyIdMember(request, "DestinationKeyId");
-        } else if ("CreateAlias".equals(action) || "UpdateAlias".equals(action)) {
-            validateKeyIdMember(request, "TargetKeyId");
         }
         return switch (action) {
             case "CreateKey" -> handleCreateKey(request, region);
             case "GenerateRandom" -> handleGenerateRandom(request, region);
             case "GetPublicKey" -> handleGetPublicKey(request, region);
             case "DescribeKey" -> handleDescribeKey(request, region);
+            case "GetKeyLastUsage" -> handleGetKeyLastUsage(request, region);
             case "ReplicateKey" -> handleReplicateKey(request, region);
             case "ListKeys" -> handleListKeys(request, region);
             case "CreateGrant" -> handleCreateGrant(request, region, dryRun);
@@ -92,19 +73,19 @@ public class KmsJsonHandler {
             case "ListRetirableGrants" -> handleListRetirableGrants(request, region);
             case "RevokeGrant" -> handleRevokeGrant(request, region, dryRun);
             case "RetireGrant" -> handleRetireGrant(request, region, dryRun);
-            case "Encrypt" -> resultUnlessDryRun(dryRun, handleEncrypt(request, region));
-            case "Decrypt" -> resultUnlessDryRun(dryRun, handleDecrypt(request, region));
-            case "ReEncrypt" -> resultUnlessDryRun(dryRun, handleReEncrypt(request, region));
-            case "GenerateDataKey" -> resultUnlessDryRun(dryRun, handleGenerateDataKey(request, region));
+            case "Encrypt" -> used(action, dryRun, handleEncrypt(request, region));
+            case "Decrypt" -> used(action, dryRun, handleDecrypt(request, region));
+            case "ReEncrypt" -> used(action, dryRun, handleReEncrypt(request, region));
+            case "GenerateDataKey" -> used(action, dryRun, handleGenerateDataKey(request, region));
             case "GenerateDataKeyWithoutPlaintext" ->
-                    resultUnlessDryRun(dryRun, handleGenerateDataKeyWithoutPlaintext(request, region));
-            case "GenerateDataKeyPair" -> resultUnlessDryRun(dryRun, handleGenerateDataKeyPair(request, region));
+                    used(action, dryRun, handleGenerateDataKeyWithoutPlaintext(request, region));
+            case "GenerateDataKeyPair" -> used(action, dryRun, handleGenerateDataKeyPair(request, region));
             case "GenerateDataKeyPairWithoutPlaintext" ->
-                    resultUnlessDryRun(dryRun, handleGenerateDataKeyPairWithoutPlaintext(request, region));
-            case "Sign" -> resultUnlessDryRun(dryRun, handleSign(request, region));
-            case "Verify" -> resultUnlessDryRun(dryRun, handleVerify(request, region));
-            case "GenerateMac" -> resultUnlessDryRun(dryRun, handleGenerateMac(request, region));
-            case "VerifyMac" -> resultUnlessDryRun(dryRun, handleVerifyMac(request, region));
+                    used(action, dryRun, handleGenerateDataKeyPairWithoutPlaintext(request, region));
+            case "Sign" -> used(action, dryRun, handleSign(request, region));
+            case "Verify" -> used(action, dryRun, handleVerify(request, region));
+            case "GenerateMac" -> used(action, dryRun, handleGenerateMac(request, region));
+            case "VerifyMac" -> used(action, dryRun, handleVerifyMac(request, region));
             case "CreateAlias" -> handleCreateAlias(request, region);
             case "UpdateAlias" -> handleUpdateAlias(request, region);
             case "DeleteAlias" -> handleDeleteAlias(request, region);
@@ -262,16 +243,24 @@ public class KmsJsonHandler {
      * rather than coerced. A Limit above an action's documented page size is clamped by the service.
      */
     private static Integer limit(JsonNode request) {
-        JsonNode limit = request.path("Limit");
-        if (limit.isMissingNode() || limit.isNull()) {
+        Integer limit = integer(request, "Limit");
+        if (limit != null) {
+            validateRange("limit", limit, 1, 1000);
+        }
+        return limit;
+    }
+
+    /** The integer {@code member} gives, null when it is absent; refused rather than coerced when it is no integer. */
+    private static Integer integer(JsonNode request, String member) {
+        JsonNode value = request.path(member);
+        if (value.isMissingNode() || value.isNull()) {
             return null;
         }
-        if (!limit.isIntegralNumber() || !JsonNodes.canConvertToInt(limit)) {
+        if (!value.isIntegralNumber() || !JsonNodes.canConvertToInt(value)) {
             throw new AwsException("SerializationException",
-                    (limit.isNumber() ? "NUMBER_VALUE" : "STRING_VALUE") + " can not be converted to an Integer", 400);
+                    (value.isNumber() ? "NUMBER_VALUE" : "STRING_VALUE") + " can not be converted to an Integer", 400);
         }
-        validateRange("limit", JsonNodes.intValue(limit), 1, 1000);
-        return JsonNodes.intValue(limit);
+        return JsonNodes.intValue(value);
     }
 
     private static void putTruncation(ObjectNode response, KmsService.Page<?> page) {
@@ -394,10 +383,20 @@ public class KmsJsonHandler {
         return JsonBooleanCoercion.fromJson(request.path(member), "DECIMAL_VALUE cannot be converted to Boolean");
     }
 
-    /** The result of a call that changes nothing, or DryRunOperationException in its place for a dry run. */
-    private static Response resultUnlessDryRun(boolean dryRun, Response result) {
+    /**
+     * The result of the cryptographic operation {@code action} performed, or DryRunOperationException for a dry run.
+     * A use the request condition key table gives a key's record as holding is recorded on each key the result names in
+     * the members the table gives ({@link ElapsedConditionKeys#recordedResources}), ReEncrypt's two; a dry run uses
+     * none.
+     */
+    private Response used(String action, boolean dryRun, Response result) {
         if (dryRun) {
             throw KmsService.dryRunOperation();
+        }
+        if (result.getEntity() instanceof JsonNode body) {
+            for (String member : ElapsedConditionKeys.recordedResources("kms:" + action)) {
+                service.recordUse(action, JsonNodes.asText(body.path(member), null));
+            }
         }
         return result;
     }
@@ -451,7 +450,8 @@ public class KmsJsonHandler {
         Integer numberOfBytes = readNumberOfBytes(request);
         Map<String, String> context = readEncryptionContext(request.path("EncryptionContext"));
 
-        Map<String, Object> result = service.generateDataKey(keyId, spec, numberOfBytes, context, region);
+        Map<String, Object> result = service.generateDataKey(keyId, spec, numberOfBytes, context, region,
+                "GenerateDataKey");
 
         ObjectNode response = objectMapper.createObjectNode();
         response.put("Plaintext", Base64.getEncoder().encodeToString((byte[]) result.get("Plaintext")));
@@ -565,11 +565,11 @@ public class KmsJsonHandler {
         String algorithm = JsonNodes.asText(request.path("SigningAlgorithm"), null);
         KmsMessageType messageType = KmsMessageType.fromString(JsonNodes.asText(request.path("MessageType"), "RAW"));
 
-        byte[] signature = service.sign(keyId, message, algorithm, messageType, region);
+        KmsService.SignResult result = service.signAndResolveKey(keyId, message, algorithm, messageType, region);
 
         ObjectNode response = objectMapper.createObjectNode();
-        response.put("KeyId", service.describeKey(keyId, region).getArn());
-        response.put("Signature", Base64.getEncoder().encodeToString(signature));
+        response.put("KeyId", result.keyArn());
+        response.put("Signature", Base64.getEncoder().encodeToString(result.signature()));
         response.put("SigningAlgorithm", algorithm);
         return Response.ok(response).build();
     }
@@ -581,10 +581,11 @@ public class KmsJsonHandler {
         String algorithm = JsonNodes.asText(request.path("SigningAlgorithm"), null);
         KmsMessageType messageType = KmsMessageType.fromString(JsonNodes.asText(request.path("MessageType"), "RAW"));
 
-        service.verify(keyId, message, signature, algorithm, messageType, region);
+        KmsService.VerifyResult result = service.verifyAndResolveKey(keyId, message, signature, algorithm, messageType,
+                region);
 
         ObjectNode response = objectMapper.createObjectNode();
-        response.put("KeyId", service.describeKey(keyId, region).getArn());
+        response.put("KeyId", result.keyArn());
         response.put("SignatureValid", true);
         response.put("SigningAlgorithm", algorithm);
         return Response.ok(response).build();
@@ -653,7 +654,7 @@ public class KmsJsonHandler {
 
     private Response handleScheduleKeyDeletion(JsonNode request, String region) {
         String keyId = JsonNodes.asText(request.path("KeyId"));
-        int days = JsonNodes.asInt(request.path("PendingWindowInDays"), 30);
+        int days = pendingWindowInDays(request);
         service.scheduleKeyDeletion(keyId, days, region);
 
         KmsKey key = service.describeKey(keyId, region);
@@ -663,6 +664,26 @@ public class KmsJsonHandler {
         response.put("KeyState", key.getKeyState());
         response.put("PendingWindowInDays", days);
         return Response.ok(response).build();
+    }
+
+    /**
+     * The waiting period a ScheduleKeyDeletion asks for: an integer in the range the model gives, refused as
+     * {@code Limit} is when it is not one, of the days the API reference says KMS takes within it, and the days it
+     * says KMS reads when the request gives none.
+     */
+    private static int pendingWindowInDays(JsonNode request) {
+        KmsRequestShapes.Window window = KmsRequestShapes.window("ScheduleKeyDeletion", "PendingWindowInDays");
+        Integer days = integer(request, "PendingWindowInDays");
+        if (days == null) {
+            return Math.toIntExact(window.defaultValue());
+        }
+        KmsRequestShapes.Range range = KmsRequestShapes.range("ScheduleKeyDeletion", "PendingWindowInDays");
+        validateRange("pendingWindowInDays", days, range.min(), range.max());
+        if (days < window.min() || window.max() < days) {
+            throw new AwsException("ValidationException",
+                    "PendingWindowInDays must be between " + window.min() + " and " + window.max(), 400);
+        }
+        return days;
     }
 
     private Response handleCancelKeyDeletion(JsonNode request, String region) {
@@ -705,11 +726,40 @@ public class KmsJsonHandler {
     }
 
     private Response handleGetKeyPolicy(JsonNode request, String region) {
-        Map<String, Object> result = service.getKeyPolicy(JsonNodes.asText(request.path("KeyId")), region);
+        String policyName = policyName("GetKeyPolicy", request);
+        Map<String, Object> result = service.getKeyPolicy(JsonNodes.asText(request.path("KeyId")), policyName, region);
         return Response.ok(objectMapper.valueToTree(result)).build();
     }
 
+    /**
+     * The key policy a request names, the one the model documents as the default when it names none. A name the model
+     * gives no such policy is refused as AWS refuses it on PutKeyPolicy, and one the operation cannot set as its API
+     * reference says.
+     */
+    private static String policyName(String action, JsonNode request) {
+        KmsRequestShapes.PolicyNames names = KmsRequestShapes.policyNames(action);
+        JsonNode given = request.path(names.member());
+        if (given.isMissingNode() || given.isNull()) {
+            return names.defaultName();
+        }
+        if (!given.isString()) {
+            // PolicyNameType is a string; any other JSON value is refused rather than coerced.
+            throw new AwsException("SerializationException", jsonToken(given) + " can not be converted to a String",
+                    400);
+        }
+        String name = given.stringValue(null);
+        if (!names.valid().contains(name)) {
+            throw new AwsException("ValidationException", "Invalid policy name", 400);
+        }
+        if (!names.settable().contains(name)) {
+            throw new AwsException("ValidationException",
+                    "The " + name + " policy can only be managed by the RAM service.", 400);
+        }
+        return name;
+    }
+
     private Response handlePutKeyPolicy(JsonNode request, String region) {
+        policyName("PutKeyPolicy", request);
         service.putKeyPolicy(
                 JsonNodes.asText(request.path("KeyId")),
                 JsonNodes.asText(request.path("Policy")),
@@ -739,6 +789,25 @@ public class KmsJsonHandler {
             throw new AwsException("ValidationException", field + " is required", 400);
         }
         return JsonNodes.asText(value);
+    }
+
+    /**
+     * The key's last use as botocore's GetKeyLastUsage response gives it: its {@code KeyLastUsage} an empty object
+     * where it was not used since tracking started, its dates in epoch seconds. Floci records no CloudTrail event or
+     * request ID of a use, so {@code KeyLastUsage} holds its {@code Operation} and {@code Timestamp} alone.
+     */
+    private Response handleGetKeyLastUsage(JsonNode request, String region) {
+        KmsService.KeyLastUsage usage = service.getKeyLastUsage(JsonNodes.asText(request.path("KeyId")), region);
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("KeyId", usage.keyId());
+        ObjectNode lastUsage = response.putObject("KeyLastUsage");
+        if (usage.lastUse() != null) {
+            lastUsage.put("Operation", usage.lastUse().getOperation());
+            lastUsage.put("Timestamp", usage.lastUse().getDate() / 1000.0);
+        }
+        response.put("TrackingStartDate", usage.trackingStartDate());
+        response.put("KeyCreationDate", usage.creationDate());
+        return Response.ok(response).build();
     }
 
     private Response handleGetKeyRotationStatus(JsonNode request, String region) {
@@ -881,7 +950,7 @@ public class KmsJsonHandler {
         return JsonNodes.asInt(numberOfBytes, 0);
     }
 
-    private static void validateRange(String member, int value, int min, int max) {
+    private static void validateRange(String member, long value, long min, long max) {
         if (value < min) {
             throw SmithyValidationErrors.validationException("Value '" + value + "' at '"
                     + member + "' failed to satisfy constraint: Member must have value greater than or equal to " + min);

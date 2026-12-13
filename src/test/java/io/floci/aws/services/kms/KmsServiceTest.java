@@ -8,6 +8,7 @@ import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.services.kms.model.KmsAlias;
 import io.floci.aws.services.kms.model.KmsGrant;
 import io.floci.aws.services.kms.model.KmsKey;
+import io.floci.aws.services.kms.model.KmsKeyLastUse;
 import io.floci.aws.services.kms.model.KmsKeySpec;
 import io.floci.aws.services.kms.model.KmsKeyUsage;
 import io.floci.aws.services.kms.model.KmsMessageType;
@@ -103,7 +104,7 @@ class KmsServiceTest {
         kmsService = new KmsService(
                 keyStore,
                 aliasStore,
-                new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new RegionResolver("us-east-1", "000000000000")
         );
     }
@@ -4271,5 +4272,105 @@ class KmsServiceTest {
         // Another service's ARN naming the same alias is not a KMS alias ARN.
         assertThrows(AwsException.class, () -> kmsService.describeKey(
                 "arn:aws:sns:" + REGION + ":000000000000:alias/team:payments", REGION));
+    }
+
+    /**
+     * Another service's use of a key on its caller's behalf (SSM's, Glue's, a crawler's, Cognito's) is recorded as the
+     * key's last one, as KMS records each successful cryptographic operation; the handler's own entry points record
+     * nothing themselves, the handler recording the use unless the request is a dry run.
+     */
+    @Test
+    void anotherServicesUseOfAKeyIsRecordedAsItsLastOne() {
+        KmsKey key = kmsService.createKey("used by other services", REGION);
+        assertNull(kmsService.keyRecord(key.getArn()).get("KeyLastUsage.Operation"));
+        assertEquals(Instant.ofEpochSecond(key.getCreationDate()).toString(),
+                kmsService.keyRecord(key.getArn()).get("TrackingStartDate"));
+
+        kmsService.encrypt(key.getKeyId(), "a".getBytes(StandardCharsets.UTF_8), Map.of(), null, REGION);
+        assertNull(kmsService.keyRecord(key.getArn()).get("KeyLastUsage.Operation"));
+
+        byte[] ciphertext = kmsService.encrypt(key.getKeyId(), "a".getBytes(StandardCharsets.UTF_8), REGION);
+        assertEquals("Encrypt", kmsService.keyRecord(key.getArn()).get("KeyLastUsage.Operation"));
+        kmsService.decrypt(ciphertext, REGION);
+        assertEquals("Decrypt", kmsService.keyRecord(key.getArn()).get("KeyLastUsage.Operation"));
+        kmsService.generateDataKey(key.getKeyId(), "AES_256", null, REGION);
+        assertEquals("GenerateDataKey", kmsService.keyRecord(key.getArn()).get("KeyLastUsage.Operation"));
+        assertNotNull(kmsService.keyRecord(key.getArn()).get("KeyLastUsage.Timestamp"));
+        // An operation whose use no record holds leaves the last one as it was.
+        kmsService.recordUse("DescribeKey", key.getArn());
+        assertEquals("GenerateDataKey", kmsService.keyRecord(key.getArn()).get("KeyLastUsage.Operation"));
+    }
+
+    /**
+     * The record of a key holds its {@code KeyMetadata}'s properties as DescribeKey gives them, the multi-Region key
+     * type in its {@code MultiRegionConfiguration}, which a key in one Region has none of.
+     */
+    @Test
+    void aKeysRecordHoldsThePropertiesItsMetadataGives() {
+        KmsKey single = kmsService.createKey("single", "SIGN_VERIFY", "ECC_NIST_P256", null, Map.of(), null, false,
+                REGION);
+        Map<String, String> record = kmsService.keyRecord(single.getArn());
+        assertEquals("ECC_NIST_P256", record.get("KeySpec"));
+        assertEquals("SIGN_VERIFY", record.get("KeyUsage"));
+        assertEquals("AWS_KMS", record.get("Origin"));
+        assertEquals("false", record.get("MultiRegion"));
+        assertFalse(record.containsKey("MultiRegionConfiguration.MultiRegionKeyType"));
+
+        KmsKey primary = kmsService.createKey("primary", "ENCRYPT_DECRYPT", "SYMMETRIC_DEFAULT", null, Map.of(), null,
+                true, REGION);
+        KmsKey replica = kmsService.replicateKey(primary.getKeyId(), "replica", null, Map.of(), "us-west-2", REGION);
+        assertEquals("true", kmsService.keyRecord(primary.getArn()).get("MultiRegion"));
+        assertEquals("PRIMARY",
+                kmsService.keyRecord(primary.getArn()).get("MultiRegionConfiguration.MultiRegionKeyType"));
+        assertEquals("REPLICA",
+                kmsService.keyRecord(replica.getArn()).get("MultiRegionConfiguration.MultiRegionKeyType"));
+    }
+
+    /**
+     * A key stored before its use was recorded has no tracking start: the first read of its record gives it one, which
+     * is stored with the key, so a later read, by this service or one started again on the same store, gives the same.
+     */
+    @Test
+    void aKeyStoredBeforeItsUseWasRecordedKeepsTheTrackingStartItIsFirstGiven() {
+        KmsKey created = kmsService.createKey("stored before", REGION);
+        KmsKey stored = new KmsKey(created);
+        stored.setCreationDate(Instant.parse("2020-01-01T00:00:00Z").getEpochSecond());
+        stored.setTrackingStartDate(0);
+        keyStore.put(REGION + "::" + created.getKeyId(), stored);
+
+        String trackingStart = kmsService.keyRecord(created.getArn()).get("TrackingStartDate");
+
+        assertNotEquals("2020-01-01T00:00:00Z", trackingStart);
+        assertEquals(trackingStart, Instant.ofEpochSecond(
+                keyStore.get(REGION + "::" + created.getKeyId()).orElseThrow().getTrackingStartDate()).toString());
+        KmsService restarted = new KmsService(keyStore, aliasStore, new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver(REGION, "000000000000"));
+        assertEquals(trackingStart, restarted.keyRecord(created.getArn()).get("TrackingStartDate"));
+    }
+
+    /**
+     * A key stored before its use was recorded, and used before its record was first read, starts its tracking no
+     * later than that use, so GetKeyLastUsage never reports a use from before tracking started.
+     */
+    @Test
+    void aKeyUsedBeforeItsRecordIsFirstReadStartsItsTrackingNoLaterThanThatUse() {
+        InMemoryStorage<String, KmsKeyLastUse> usageStore = new InMemoryStorage<>();
+        KmsService service = new KmsService(keyStore, aliasStore, new InMemoryStorage<>(), usageStore,
+                new RegionResolver(REGION, "000000000000"));
+        KmsKey created = service.createKey("used before read", REGION);
+        KmsKey stored = new KmsKey(created);
+        stored.setCreationDate(Instant.parse("2020-01-01T00:00:00Z").getEpochSecond());
+        stored.setTrackingStartDate(0);
+        keyStore.put(REGION + "::" + created.getKeyId(), stored);
+        service.recordUse("Encrypt", created.getArn());
+        long usedAt = Instant.parse("2021-06-01T12:00:00.750Z").toEpochMilli();
+        for (String key : usageStore.keys()) {
+            usageStore.put(key, new KmsKeyLastUse("Encrypt", usedAt));
+        }
+
+        KmsService.KeyLastUsage usage = service.getKeyLastUsage(created.getKeyId(), REGION);
+
+        assertEquals(usedAt, usage.lastUse().getDate());
+        assertEquals(Instant.parse("2021-06-01T12:00:00Z").getEpochSecond(), usage.trackingStartDate());
     }
 }

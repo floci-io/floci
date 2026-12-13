@@ -8,6 +8,7 @@ import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.SessionCredential;
 import io.floci.aws.testutil.SigV4TokenTestHelper;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.path.xml.XmlPath;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
@@ -111,6 +112,41 @@ class EksWorkerAuthenticationIntegrationTest {
             given().header("Authorization", auth(account, "iam")).formParam("Action", "DeleteInstanceProfile")
                     .formParam("InstanceProfileName", name).post("/").then().statusCode(200);
             given().header("Authorization", auth(account, "iam")).formParam("Action", "DeleteRole")
+                    .formParam("RoleName", name).post("/").then().statusCode(200);
+        }
+    }
+
+    @Test
+    void anAssumedRolesSessionAuthenticatesOnlyOnClustersOfItsRolesAccount() throws Exception {
+        String roleAccount = "246813579013";
+        String callerAccount = "246813579014";
+        String name = "session-auth-" + UUID.randomUUID().toString().substring(0, 8);
+        given().header("Authorization", auth(roleAccount, "iam"))
+                .formParam("Action", "CreateRole").formParam("RoleName", name)
+                .formParam("AssumeRolePolicyDocument", "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                        + "\"Principal\":{\"AWS\":\"" + callerAccount + "\"},\"Action\":\"sts:AssumeRole\"}]}")
+                .post("/").then().statusCode(200);
+        try {
+            XmlPath assumed = given().header("Authorization", auth(callerAccount, "sts"))
+                    .formParam("Action", "AssumeRole").formParam("RoleSessionName", "kubectl")
+                    .formParam("RoleArn", "arn:aws:iam::" + roleAccount + ":role/" + name)
+                    .post("/").then().statusCode(200).extract().xmlPath()
+                    .setRootPath("AssumeRoleResponse.AssumeRoleResult.Credentials");
+            String token = SigV4TokenTestHelper.createEksToken(name, assumed.getString("AccessKeyId"),
+                    assumed.getString("SecretAccessKey"), Instant.now(), 60, assumed.getString("SessionToken"));
+            Map<String, Object> review = Map.of("apiVersion", "authentication.k8s.io/v1", "kind", "TokenReview",
+                    "spec", Map.of("token", token));
+            String scope = "/_floci/eks/clusters/" + name + "/token-webhook/scope/";
+
+            given().contentType("application/json").body(review)
+                    .post(scope + roleAccount + "/us-east-1/2026-09-17T00:00:00Z").then().statusCode(200)
+                    .body("status.authenticated", equalTo(true))
+                    .body("status.user.groups", contains("system:masters"));
+            given().contentType("application/json").body(review)
+                    .post(scope + callerAccount + "/us-east-1/2026-09-17T00:00:00Z").then().statusCode(200)
+                    .body("status.authenticated", equalTo(false));
+        } finally {
+            given().header("Authorization", auth(roleAccount, "iam")).formParam("Action", "DeleteRole")
                     .formParam("RoleName", name).post("/").then().statusCode(200);
         }
     }

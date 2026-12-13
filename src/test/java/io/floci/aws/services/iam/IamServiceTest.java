@@ -41,19 +41,24 @@ import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiPredicate;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.services.iam.InlinePolicyTestHelper.policyWithNonWhitespaceLength;
 import static io.floci.aws.testing.IamTestPolicies.EMPTY_POLICY_DOCUMENT;
@@ -1880,6 +1885,121 @@ class IamServiceTest {
     }
 
     @Test
+    void createRoleRefusesThePathAndNamePrefixReservedForServiceLinkedRoles() {
+        // The messages are the ones AWS's fidelity checks recorded it answering.
+        AwsException path = assertThrows(AwsException.class, () -> iamService.createRole(
+                "Parked", "/aws-service-role/es.amazonaws.com/", EMPTY_POLICY_DOCUMENT, null, 0, null));
+        assertEquals("InvalidInput", path.getErrorCode());
+        assertEquals(400, path.getHttpStatus());
+        assertEquals("Paths beginning with '/aws-service-role' are reserved for AWS Service Linked Roles",
+                path.getMessage());
+
+        AwsException name = assertThrows(AwsException.class, () -> iamService.createRole(
+                "AWSServiceRoleForImpostor", "/", EMPTY_POLICY_DOCUMENT, null, 0, null));
+        assertEquals("InvalidInput", name.getErrorCode());
+        assertEquals(400, name.getHttpStatus());
+        assertEquals("Role name prefix AWSServiceRoleFor can only be used for AWS Service Linked Roles",
+                name.getMessage());
+
+        // A caller that gives no leading slash, as a CloudFormation template can, would still store it there.
+        AwsException slashless = assertThrows(AwsException.class, () -> iamService.createRole(
+                "Slashless", "aws-service-role/es.amazonaws.com/", EMPTY_POLICY_DOCUMENT, null, 0, null));
+        assertEquals("InvalidInput", slashless.getErrorCode());
+
+        assertThrows(AwsException.class, () -> iamService.getRole("Parked"));
+        assertThrows(AwsException.class, () -> iamService.getRole("AWSServiceRoleForImpostor"));
+        assertThrows(AwsException.class, () -> iamService.getRole("Slashless"));
+        // The service makes its own role under both, through the same creation.
+        IamRole linked = iamService.createServiceLinkedRole("es.amazonaws.com", null, null);
+        assertEquals("/aws-service-role/es.amazonaws.com/", linked.getPath());
+    }
+
+    @Test
+    void aServiceLinkedRoleIsRefusedInTheRecordedSentenceWhereOneWasRecorded() {
+        String roleName = iamService.createServiceLinkedRole("es.amazonaws.com", null, null).getRoleName();
+        String recorded = "Cannot perform the operation on the protected role '" + roleName
+                + "' - this role is only modifiable by AWS";
+
+        AwsException delete = assertThrows(AwsException.class, () -> iamService.deleteRole(roleName));
+        assertEquals("UnmodifiableEntity", delete.getErrorCode());
+        assertEquals(400, delete.getHttpStatus());
+        assertEquals(recorded, delete.getMessage());
+        assertEquals(recorded, assertThrows(AwsException.class, () -> iamService.attachRolePolicy(roleName,
+                "arn:aws:iam::aws:policy/ReadOnlyAccess")).getMessage());
+        assertEquals(recorded, assertThrows(AwsException.class, () -> iamService.putRolePolicy(roleName,
+                "inline", EMPTY_POLICY_DOCUMENT)).getMessage());
+        assertEquals(recorded, assertThrows(AwsException.class, () -> iamService.updateAssumeRolePolicy(roleName,
+                EMPTY_POLICY_DOCUMENT)).getMessage());
+        assertEquals(recorded, assertThrows(AwsException.class,
+                () -> iamService.deleteRolePermissionsBoundary(roleName)).getMessage());
+
+        // Nothing recorded DetachRolePolicy's refusal, so it keeps this emulator's own sentence.
+        AwsException detach = assertThrows(AwsException.class,
+                () -> iamService.detachRolePolicy(roleName, "arn:aws:iam::aws:policy/ReadOnlyAccess"));
+        assertEquals("UnmodifiableEntity", detach.getErrorCode());
+        assertEquals("Role " + roleName + " is a service-linked role for es.amazonaws.com; "
+                + "request the change through that service.", detach.getMessage());
+    }
+
+    @Test
+    void aServiceLinkedRoleEnsuredTwiceIsCreatedOnceAndThenFound() {
+        IamRole created = iamService.ensureServiceLinkedRole("guardduty.amazonaws.com", null, null);
+        assertEquals("AWSServiceRoleForAmazonGuardDuty", created.getRoleName());
+        assertEquals("/aws-service-role/guardduty.amazonaws.com/", created.getPath());
+        assertTrue(created.isServiceLinkedRole());
+
+        IamRole found = iamService.ensureServiceLinkedRole("guardduty.amazonaws.com", null, null);
+        assertEquals(created.getRoleId(), found.getRoleId());
+        assertEquals(1, iamService.listRoles("/aws-service-role/").size());
+    }
+
+    @Test
+    void aServiceLinkedRoleTheAccountDeletedIsCreatedAgainOnTheNextUse() {
+        IamRole first = iamService.ensureServiceLinkedRole("macie.amazonaws.com", null, null);
+        iamService.deleteServiceLinkedRole(first.getRoleName());
+
+        IamRole second = iamService.ensureServiceLinkedRole("macie.amazonaws.com", null, null);
+        assertNotEquals(first.getRoleId(), second.getRoleId());
+        assertEquals(List.of(second.getRoleName()),
+                iamService.listRoles("/aws-service-role/").stream().map(IamRole::getRoleName).toList());
+    }
+
+    @Test
+    void aServiceLinkedRoleIsDeletedIfPresentAndAnythingElseIsLeftAlone() {
+        IamRole linked = iamService.ensureServiceLinkedRole("connect.amazonaws.com", "abc123", null);
+        iamService.deleteServiceLinkedRoleIfPresent(linked.getRoleName());
+        assertTrue(iamService.listRoles("/aws-service-role/").isEmpty());
+
+        // A role the account deleted already is no error, and an ordinary one of that name stays.
+        iamService.deleteServiceLinkedRoleIfPresent(linked.getRoleName());
+        iamService.createRole("Ordinary", "/", EMPTY_POLICY_DOCUMENT, null, 0, null);
+        iamService.deleteServiceLinkedRoleIfPresent("Ordinary");
+        assertEquals("Ordinary", iamService.getRole("Ordinary").getRoleName());
+    }
+
+    @Test
+    void firstUsesAtOnceMakeOneServiceLinkedRoleBetweenThem() throws Exception {
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<String>> results = new ArrayList<>();
+        try (ExecutorService executor = Executors.newFixedThreadPool(4)) {
+            for (int i = 0; i < 4; i++) {
+                results.add(executor.submit(() -> {
+                    start.await();
+                    return iamService.ensureServiceLinkedRole("ram.amazonaws.com", null, null).getRoleId();
+                }));
+            }
+            start.countDown();
+        }
+
+        Set<String> roleIds = new HashSet<>();
+        for (Future<String> result : results) {
+            roleIds.add(result.get());
+        }
+        assertEquals(1, roleIds.size());
+        assertEquals(1, iamService.listRoles("/aws-service-role/").size());
+    }
+
+    @Test
     void createServiceLinkedRoleForCloud9UsesAwsCanonicalName() {
         IamRole role = iamService.createServiceLinkedRole(
                 "cloud9.amazonaws.com", null, "Cloud9 SLR");
@@ -1888,6 +2008,52 @@ class IamServiceTest {
         assertEquals(
                 "arn:aws:iam::000000000000:role/aws-service-role/cloud9.amazonaws.com/AWSServiceRoleForAWSCloud9",
                 role.getArn());
+    }
+
+    @Test
+    void aServiceLinkedRoleStartsWithThePolicyItsRecordedCreateFoundAttached() {
+        IamRole role = iamService.createServiceLinkedRole("ecs.amazonaws.com", null, null);
+        String policyArn = "arn:aws:iam::aws:policy/aws-service-role/AmazonECSServiceRolePolicy";
+
+        assertEquals(List.of(policyArn), iamService.listAttachedRolePolicies(role.getRoleName(), null)
+                .stream().map(IamPolicy::getArn).toList());
+        assertEquals(1, iamService.getPolicy(policyArn).getAttachmentCount());
+
+        iamService.deleteServiceLinkedRole(role.getRoleName());
+        assertEquals(0, iamService.getPolicy(policyArn).getAttachmentCount());
+    }
+
+    @Test
+    void aServiceLinkedRolesPolicyIsTheOneItsPartitionServes() {
+        IamService china = iamService(false, new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver("cn-north-1", "000000000000"));
+        IamRole role = china.createServiceLinkedRole("ecs.amazonaws.com", null, null);
+        assertEquals(List.of("arn:aws-cn:iam::aws:policy/aws-service-role/AmazonECSServiceRolePolicy"),
+                role.getAttachedPolicyArns());
+    }
+
+    /**
+     * Every principal the table covers, held to the two generated sources it rests on: the role starts
+     * with each policy the table names for it, from its recorded create or its page of AWS
+     * documentation, that the managed policy catalog holds, in the table's order, and nothing else.
+     * So a principal the table names no policy for starts with none, and a policy the catalog lacks
+     * is left off rather than attached under an ARN that GetPolicy would answer NoSuchEntity for.
+     */
+    @Test
+    void everyServiceLinkedRoleStartsWithThePoliciesOfItsRowTheCatalogHolds() {
+        Set<String> catalog = AwsManagedPolicies.POLICIES.stream()
+                .map(def -> def.path() + def.name()).collect(Collectors.toSet());
+        String arnPrefix = AwsManagedPolicies.arnPrefix(new RegionResolver("us-east-1", "000000000000").getPartition());
+        List<String> wrong = new ArrayList<>();
+        for (ServiceLinkedRoles.Entry entry : ServiceLinkedRoles.all().values()) {
+            List<String> expected = entry.policies().stream().filter(catalog::contains)
+                    .map(policy -> arnPrefix + policy).toList();
+            IamRole role = iamService.createServiceLinkedRole(entry.principal(), null, null);
+            if (!expected.equals(role.getAttachedPolicyArns())) {
+                wrong.add(entry.principal() + ": expected " + expected + ", got " + role.getAttachedPolicyArns());
+            }
+        }
+        assertTrue(wrong.isEmpty(), String.join("\n", wrong));
     }
 
     @Test

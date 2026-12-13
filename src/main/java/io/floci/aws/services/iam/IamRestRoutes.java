@@ -473,8 +473,28 @@ final class IamRestRoutes {
      * model's, whatever method a request sends to it.
      */
     boolean takesPath(String scope, String path, MultivaluedMap<String, String> query) {
+        return takesPath(scope, path, query, false, null, List.of());
+    }
+
+    /**
+     * As {@link #takesPath(String, String, MultivaluedMap)}, for a request matched as
+     * {@link #match(String, String, String, MultivaluedMap, boolean, MultivaluedMap, Collection)} matches it.
+     */
+    boolean takesPath(String scope, String path, MultivaluedMap<String, String> query, boolean movedUnderPrefix,
+                      MultivaluedMap<String, String> headers, Collection<String> routed) {
         return routes.getOrDefault(scope, Map.of()).keySet().stream()
-                .anyMatch(method -> takesRoute(scope, method, path, query));
+                .anyMatch(method -> match(scope, method, path, query, movedUnderPrefix, headers, routed).isPresent());
+    }
+
+    /**
+     * Whether a route of the credential scope gives the method on the path, whatever query or headers it needs
+     * besides: S3's model gives {@code POST} on {@code /{Bucket}}, for {@code ?delete} among others.
+     */
+    boolean givesMethod(String scope, String method, String path, boolean movedUnderPrefix) {
+        String requestPath = IamActionRegistry.withoutTrailingSlash(path);
+        return routes.getOrDefault(scope, Map.of()).getOrDefault(method, List.of()).stream()
+                .anyMatch(route -> route.pattern(false).matcher(requestPath).matches()
+                        || movedUnderPrefix && route.pattern(true).matcher(requestPath).matches());
     }
 
     /** Whether a route of the credential scope takes the method, path and query: the request is one of its model's. */

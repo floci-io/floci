@@ -436,6 +436,87 @@ class EksServiceTest {
         assertFalse(service.reachesNodeThroughRouter(cluster, caller, callerAddress));
     }
 
+    /**
+     * A caller in another Region whose VPC is attached to a transit gateway peered with the cluster's VPC's gateway is
+     * given the private endpoint only while both ways go over the peering: the instance's route to the node goes to
+     * its gateway's router, the node's route back to the cluster's gateway's, a route of each VPC goes to its gateway,
+     * the two gateways' peering attachment is available, and their route tables carry the traffic over it both ways.
+     */
+    @Test
+    void aCallerReachesTheNodeThroughTwoPeeredTransitGatewaysOnlyWhileTheirRouteTablesCarryBothWays() {
+        String region = "us-east-1";
+        String callerRegion = "eu-west-1";
+        String account = "000000000000";
+        Ec2Service ec2 = spy(realEc2Service());
+        EksClusterManager nodes = mock(EksClusterManager.class);
+        EksService service = routedService(ec2, nodes);
+        Vpc clusterVpc = ec2.createVpc(region, "10.74.0.0/16", false);
+        Vpc callerVpc = ec2.createVpc(callerRegion, "10.75.0.0/16", false);
+        Subnet nodeSubnet = ec2.createSubnet(region, clusterVpc.getVpcId(), "10.74.1.0/24", "us-east-1a");
+        Subnet callerSubnet = ec2.createSubnet(callerRegion, callerVpc.getVpcId(), "10.75.1.0/24", "eu-west-1a");
+        RouteTable nodeTable = ec2.createRouteTable(region, clusterVpc.getVpcId());
+        ec2.associateRouteTable(region, nodeTable.getRouteTableId(), nodeSubnet.getSubnetId());
+        RouteTable callerTable = ec2.createRouteTable(callerRegion, callerVpc.getVpcId());
+        ec2.associateRouteTable(callerRegion, callerTable.getRouteTableId(), callerSubnet.getSubnetId());
+        String clusterGateway = ec2.createTransitGateway(region, "spoke", null, List.of()).getTransitGatewayId();
+        String callerGateway = ec2.createTransitGateway(callerRegion, "hub", null, List.of()).getTransitGatewayId();
+        ec2.createTransitGatewayVpcAttachment(region, clusterGateway, clusterVpc.getVpcId(),
+                List.of(nodeSubnet.getSubnetId()), null, List.of());
+        ec2.createTransitGatewayVpcAttachment(callerRegion, callerGateway, callerVpc.getVpcId(),
+                List.of(callerSubnet.getSubnetId()), null, List.of());
+        ec2.createRoute(region, nodeTable.getRouteTableId(), "10.75.0.0/16", null, null, null, null, null, null, null,
+                null, clusterGateway);
+        ec2.createRoute(callerRegion, callerTable.getRouteTableId(), "10.74.0.0/16", null, null, null, null, null,
+                null, null, null, callerGateway);
+        // Each gateway's router is a container; its address on its VPC's network is given here.
+        doReturn(Optional.of("10.75.255.2")).when(ec2)
+                .transitGatewayRouterAddress(callerGateway, account, callerRegion, callerVpc.getVpcId());
+        doReturn(Optional.of("10.74.255.2")).when(ec2)
+                .transitGatewayRouterAddress(clusterGateway, account, region, clusterVpc.getVpcId());
+        VpcRouters.Side callerSide = new VpcRouters.Side(account, callerRegion, callerVpc.getVpcId());
+        VpcRouters.Side clusterSide = new VpcRouters.Side(account, region, clusterVpc.getVpcId());
+        long instanceAddress = Cidr4.parse("10.75.1.20/32").orElseThrow().network();
+        long nodeAddress = Cidr4.parse("10.74.1.10/32").orElseThrow().network();
+
+        Cluster cluster = clusterWithNode("peered-gateways", clusterVpc, "10.74.1.10", nodeSubnet);
+        ClientVpc caller = new ClientVpc(account, callerRegion, callerVpc.getVpcId());
+        String callerAddress = "172.17.0.9";
+        Instance instance = callerInstance(ec2, caller, callerAddress, "i-hub", "10.75.1.20");
+        doReturn(Optional.of(List.of(new VpcRoutes.Entry("10.74.0.0/16", "10.75.255.2", null, true))))
+                .when(ec2).programmedRoutesOf(instance);
+        when(nodes.programmedVpcRoutes(cluster)).thenReturn(Optional.of(List.of(
+                new EksVpcRouteProgramming.VpcRouteEntry("10.75.0.0/16", "10.74.255.2", true))));
+
+        // The gateways aren't peered yet.
+        assertFalse(service.reachesNodeThroughRouter(cluster, caller, callerAddress));
+        String peering = ec2.createTransitGatewayPeeringAttachment(callerRegion, callerGateway, clusterGateway,
+                account, region, null, List.of()).getTransitGatewayAttachmentId();
+        doReturn(true).when(ec2).transitGatewayCarriesBothWaysOverPeering(callerGateway, callerSide,
+                instanceAddress, peering, clusterGateway, clusterSide, nodeAddress);
+        // Only once the peering is accepted.
+        assertFalse(service.reachesNodeThroughRouter(cluster, caller, callerAddress));
+        ec2.acceptTransitGatewayPeeringAttachment(region, peering);
+        assertTrue(service.reachesNodeThroughRouter(cluster, caller, callerAddress));
+
+        // The gateways' route tables don't carry both ways over the peering.
+        doReturn(false).when(ec2).transitGatewayCarriesBothWaysOverPeering(callerGateway, callerSide,
+                instanceAddress, peering, clusterGateway, clusterSide, nodeAddress);
+        assertFalse(service.reachesNodeThroughRouter(cluster, caller, callerAddress));
+        doReturn(true).when(ec2).transitGatewayCarriesBothWaysOverPeering(callerGateway, callerSide,
+                instanceAddress, peering, clusterGateway, clusterSide, nodeAddress);
+
+        // The node's tunnel back goes to another router on its network.
+        when(nodes.programmedVpcRoutes(cluster)).thenReturn(Optional.of(List.of(
+                new EksVpcRouteProgramming.VpcRouteEntry("10.75.0.0/16", "10.74.255.9", true))));
+        assertFalse(service.reachesNodeThroughRouter(cluster, caller, callerAddress));
+        when(nodes.programmedVpcRoutes(cluster)).thenReturn(Optional.of(List.of(
+                new EksVpcRouteProgramming.VpcRouteEntry("10.75.0.0/16", "10.74.255.2", true))));
+
+        // The peering deleted.
+        ec2.deleteTransitGatewayPeeringAttachment(region, peering);
+        assertFalse(service.reachesNodeThroughRouter(cluster, caller, callerAddress));
+    }
+
     /** A service on {@code ec2} whose cluster nodes are {@code nodes}, to ask which callers reach a node. */
     private EksService routedService(Ec2Service ec2, EksClusterManager nodes) {
         return new EksService(storageFactory, testConfig(), regionResolver, nodes, ec2,

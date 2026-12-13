@@ -28,6 +28,11 @@ final class RequestConditionKeys {
 
     private RequestConditionKeys() {}
 
+    /** The table's section {@code name} as the generator writes it; a missing node when it has none. */
+    static JsonNode section(String name) {
+        return TABLE.path(name);
+    }
+
     static boolean takes(String action, String key) {
         for (JsonNode taken : TABLE.path("actions").path(action)) {
             if (key.equals(JsonNodes.asText(taken))) {

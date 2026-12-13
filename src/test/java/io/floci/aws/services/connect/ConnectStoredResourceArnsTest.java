@@ -3,6 +3,7 @@ package io.floci.aws.services.connect;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.connect.model.ConnectInstance;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -11,6 +12,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
 
 /** What Amazon Connect gives IAM of an instance: its tags by its own ARN, and the instance its own ARN names. */
 class ConnectStoredResourceArnsTest {
@@ -24,7 +26,8 @@ class ConnectStoredResourceArnsTest {
 
     @BeforeEach
     void setUp() {
-        service = new ConnectService(new InMemoryStorageFactory(ACCOUNT), new RegionResolver(REGION, ACCOUNT));
+        service = new ConnectService(new InMemoryStorageFactory(ACCOUNT), new RegionResolver(REGION, ACCOUNT),
+                mock(IamService.class));
         stored = new ConnectStoredResourceArns(service);
         instance = service.createInstance("CONNECT_MANAGED", "stored-arns", null, true, false,
                 Map.of("team", "data"), REGION);

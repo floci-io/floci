@@ -13,6 +13,7 @@ import software.amazon.awssdk.services.cloudformation.model.Stack;
 import java.time.Duration;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.restassured.RestAssured.given;
@@ -143,9 +144,12 @@ public final class CfnStackWaits {
         return await("Stack " + stackName + " to reach " + expectedStatus)
                 .atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(50))
                 .until(() -> describeStack(client, request),
-                        stack -> hasExpectedStatus(stackName, expectedStatus,
-                        new StackState(stack.stackStatusAsString(),
-                                stack.stackStatusReason() == null ? "" : stack.stackStatusReason())));
+                        stack -> hasExpectedStatus(stackName, expectedStatus, stateOf(stack)));
+    }
+
+    private static StackState stateOf(Stack stack) {
+        return new StackState(stack.stackStatusAsString(),
+                stack.stackStatusReason() == null ? "" : stack.stackStatusReason());
     }
 
     /** Creates {@code stackName} from {@code template} through the SDK and waits for {@code expectedStatus}. */
@@ -173,7 +177,8 @@ public final class CfnStackWaits {
             return;
         }
         String stackId = stack.stackId();
-        client.deleteStack(DeleteStackRequest.builder().stackName(stackId).build());
+        String token = UUID.randomUUID().toString();
+        client.deleteStack(DeleteStackRequest.builder().stackName(stackId).clientRequestToken(token).build());
         awaitStatus(client, stackId, "DELETE_COMPLETE");
     }
 
@@ -278,6 +283,11 @@ public final class CfnStackWaits {
     }
 
     public static void deleteStack(String stackName, String authorization) {
+        deleteStack(stackName, authorization, Duration.ofSeconds(10));
+    }
+
+    /** Deletes in the caller's account and waits up to the specified duration for the stack name to disappear. */
+    public static void deleteStack(String stackName, String authorization, Duration deadline) {
         RequestSpecification request = given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DeleteStack")
@@ -286,7 +296,7 @@ public final class CfnStackWaits {
             request.header("Authorization", authorization);
         }
         request.when().post("/").then().statusCode(200);
-        awaitStackDeleted(stackName, authorization);
+        awaitStackDeleted(stackName, authorization, deadline);
     }
 
     /**

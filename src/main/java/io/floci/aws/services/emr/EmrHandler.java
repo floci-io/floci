@@ -2093,9 +2093,9 @@ public class EmrHandler {
             // Kept as given, an empty list included, so creation reads back like ModifyInstanceGroups.
             JsonNode configurations = g.path("Configurations");
             group.setConfigurations(configurations.isArray() ? configurations.toString() : null);
+            // Checked by the service, which checks the cluster's AutoScalingRole first.
             JsonNode autoScaling = g.path("AutoScalingPolicy");
             if (!autoScaling.isMissingNode() && !autoScaling.isNull()) {
-                EmrService.validateAutoScalingPolicy(autoScaling, group.getInstanceGroupType());
                 group.setAutoScalingPolicy(autoScaling.toString());
             }
             JsonNode ebs = g.path("EbsConfiguration");

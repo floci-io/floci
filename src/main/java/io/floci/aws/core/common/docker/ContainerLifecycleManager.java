@@ -1386,8 +1386,8 @@ public class ContainerLifecycleManager {
         }
     }
 
-    // The networks a container is on, by name.
-    private Map<String, ContainerNetwork> networksOf(String containerId) {
+    /** The networks the container {@code containerId} is on, by name; empty when Docker reports none. */
+    public Map<String, ContainerNetwork> networksOf(String containerId) {
         InspectContainerResponse inspect = dockerClient.inspectContainerCmd(containerId).exec();
         Map<String, ContainerNetwork> networks = inspect.getNetworkSettings() != null
                 ? inspect.getNetworkSettings().getNetworks() : null;

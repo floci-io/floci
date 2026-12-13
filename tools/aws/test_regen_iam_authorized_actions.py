@@ -1140,6 +1140,114 @@ def test_a_malformed_always_companion_is_rejected(companion):
     assert any("companions cloudwatch:QueryMetrics" in problem for problem in r.validate(document, []))
 
 
+# CodeArtifact's GetAuthorizationToken, listed with no authorized actions, and STS's bearer token action, with the keys
+# the reference lists for it and no resource type.
+CODEARTIFACT_TOKEN = {"Name": "codeartifact", "Operations": [{"Name": "GetAuthorizationToken"}],
+                      "Actions": [{"Name": "GetAuthorizationToken", "Resources": [{"Name": "domain"}]}]}
+STS_BEARER = {"Name": "sts", "Operations": [], "Actions": [
+    {"Name": "GetServiceBearerToken", "ActionConditionKeys": ["sts:AWSServiceName", "sts:DurationSeconds"]}]}
+# GetAuthorizationToken's request members, as the request carries them.
+TOKEN_PLACEMENTS = {"codeartifact": {"GetAuthorizationToken": {
+    "domain": "?domain", "domainOwner": "?domain-owner", "durationSeconds": "?duration"}}}
+TOKENS_PAGE = "https://docs.aws.amazon.com/codeartifact/latest/ug/tokens-authentication.html"
+
+
+def together(sentences: list[tuple[str, list[str]]] | None = None, examples: list[dict] | None = None) -> dict:
+    """The vendored permissions required together: each sentence's operation and actions, and the example statements."""
+    if sentences is None:
+        sentences = [("GetAuthorizationToken", ["sts:GetServiceBearerToken", "codeartifact:GetAuthorizationToken"])]
+    if examples is None:
+        examples = [{"page": TOKENS_PAGE, "action": "sts:GetServiceBearerToken",
+                     "condition": {"StringEquals": {"sts:AWSServiceName": "codeartifact.amazonaws.com"}}},
+                    {"page": TOKENS_PAGE, "action": "sts:GetServiceBearerToken",
+                     "condition": {"NumericLessThanEquals": {"sts:DurationSeconds": 3600},
+                                   "StringEquals": {"sts:AWSServiceName": "codeartifact.amazonaws.com"}}}]
+    return {"requiredTogether": [{"page": TOKENS_PAGE, "sentence": "s", "operation": operation, "actions": actions}
+                                 for operation, actions in sentences],
+            "examples": examples}
+
+
+def test_an_action_another_namespace_s_operation_needs_is_checked_on_any_resource_with_the_keys_its_request_carries():
+    assert r.required_together([CODEARTIFACT_TOKEN, STS_BEARER], together(), TOKEN_PLACEMENTS) == {
+        "codeartifact": {"GetAuthorizationToken": [
+            {"action": "sts:GetServiceBearerToken", "always": True, "anyResource": True,
+             "keys": {"sts:AWSServiceName": {"value": "codeartifact.amazonaws.com"},
+                      "sts:DurationSeconds": {"member": "?duration"}},
+             "callerPolicyWhenChained": False}]}}
+    # The generated companions carry it beside the others, and the document validates.
+    assert r.companions([CODEARTIFACT_TOKEN, STS_BEARER], None, together=together(), placements=TOKEN_PLACEMENTS) \
+        == r.required_together([CODEARTIFACT_TOKEN, STS_BEARER], together(), TOKEN_PLACEMENTS)
+    document = anchored()
+    document["companions"] = r.required_together([CODEARTIFACT_TOKEN, STS_BEARER], together(), TOKEN_PLACEMENTS)
+    assert r.validate(document, []) == []
+
+
+def test_a_key_no_member_names_and_the_examples_give_no_one_value_is_carried_by_no_request():
+    examples = [{"page": TOKENS_PAGE, "action": "sts:GetServiceBearerToken",
+                 "condition": {"StringEquals": {"sts:AWSServiceName": name}}}
+                for name in ("codeartifact.amazonaws.com", "ecr-public.amazonaws.com")]
+    found = r.required_together([CODEARTIFACT_TOKEN, STS_BEARER], together(examples=examples),
+                                {"codeartifact": {"GetAuthorizationToken": {}}})
+    assert found["codeartifact"]["GetAuthorizationToken"][0]["keys"] == {}
+    # A namespace the reference gives no document for, or no source, gives nothing.
+    assert r.required_together([STS_BEARER], together(), TOKEN_PLACEMENTS) == {}
+    assert r.required_together([CODEARTIFACT_TOKEN, STS_BEARER], None, TOKEN_PLACEMENTS) == {}
+
+
+@pytest.mark.parametrize("sentences, documents, message", [
+    ([("GetAuthorizationToken", ["sts:GetServiceBearerToken", "codeartifact:GetToken"])],
+     [CODEARTIFACT_TOKEN, STS_BEARER], "not one action of its name"),
+    ([("GetAuthorizationToken", ["sts:GetServiceBearerToken", "codeartifact:GetAuthorizationToken"]),
+      ("GetAuthorizationToken", ["sts:GetCallerIdentity", "codeartifact:GetAuthorizationToken"])],
+     [CODEARTIFACT_TOKEN, STS_BEARER], "beside its own action"),
+    (None, [{**CODEARTIFACT_TOKEN, "Operations": []}, STS_BEARER], "lists no codeartifact operation"),
+    (None, [{**CODEARTIFACT_TOKEN, "Actions": []}, STS_BEARER], "lists no codeartifact operation"),
+    (None, [{**CODEARTIFACT_TOKEN, "Operations": [{"Name": "GetAuthorizationToken", "AuthorizedActions": [
+        {"Service": "codeartifact", "Name": "ReadFromRepository"}]}]}, STS_BEARER], "lists no codeartifact operation"),
+    (None, [CODEARTIFACT_TOKEN], "no document for its namespace"),
+    (None, [CODEARTIFACT_TOKEN, {**STS_BEARER, "Actions": []}], "which the reference does not list"),
+    (None, [CODEARTIFACT_TOKEN, {**STS_BEARER, "Actions": [{"Name": "GetServiceBearerToken",
+                                                             "Resources": [{"Name": "role"}]}]}],
+     "gives a resource type"),
+])
+def test_permissions_required_together_that_no_longer_say_one_thing_fail_the_generation(sentences, documents,
+                                                                                         message):
+    with pytest.raises(ValueError, match=message):
+        r.required_together(documents, together(sentences), TOKEN_PLACEMENTS)
+
+
+@pytest.mark.parametrize("companion", [
+    {"action": "sts:GetServiceBearerToken", "always": True, "callerPolicyWhenChained": False},
+    {"action": "sts:GetServiceBearerToken", "always": True, "anyResource": False, "keys": {},
+     "callerPolicyWhenChained": False},
+    {"action": "sts:GetServiceBearerToken", "always": True, "anyResource": True, "callerPolicyWhenChained": False},
+    {"action": "sts:GetServiceBearerToken", "always": True, "anyResource": True, "keys": [],
+     "callerPolicyWhenChained": False},
+    {"action": "sts:GetServiceBearerToken", "always": True, "anyResource": True,
+     "keys": {"sts:DurationSeconds": {"member": "?duration", "value": "3600"}}, "callerPolicyWhenChained": False},
+    {"action": "sts:GetServiceBearerToken", "always": True, "anyResource": True,
+     "keys": {"sts:DurationSeconds": {"member": ""}}, "callerPolicyWhenChained": False},
+    {"action": "sts:GetServiceBearerToken", "always": True, "anyResource": True,
+     "keys": {"sts:DurationSeconds": {"member": "  "}}, "callerPolicyWhenChained": False},
+    {"action": "sts:GetServiceBearerToken", "always": True, "anyResource": True,
+     "keys": {"sts:AWSServiceName": {"value": " "}}, "callerPolicyWhenChained": False},
+    {"action": "sts:GetServiceBearerToken", "always": True, "anyResource": True,
+     "keys": {"DurationSeconds": {"member": "?duration"}}, "callerPolicyWhenChained": False},
+    {"action": "sts:GetServiceBearerToken", "always": True, "anyResource": True,
+     "keys": {":DurationSeconds": {"member": "?duration"}}, "callerPolicyWhenChained": False},
+    {"action": "sts:GetServiceBearerToken", "always": True, "anyResource": True,
+     "keys": {"sts:": {"member": "?duration"}}, "callerPolicyWhenChained": False},
+    {"action": "GetServiceBearerToken", "always": True, "anyResource": True, "keys": {},
+     "callerPolicyWhenChained": False},
+    {"action": "sts:GetServiceBearerToken", "member": "durationSeconds", "anyResource": True, "keys": {},
+     "callerPolicyWhenChained": False},
+])
+def test_a_malformed_companion_checked_on_any_resource_is_rejected(companion):
+    document = anchored()
+    document["companions"] = {"codeartifact": {"GetAuthorizationToken": [companion]}}
+    assert any("companions codeartifact:GetAuthorizationToken" in problem for problem in r.validate(document, []))
+
+
 FEDERATED_PAGE = {**SOURCE_IDENTITY,
                   "federated": [{"operation": "AssumeRoleWithSAML", "key": "sts:SourceIdentity",
                                  "attribute": "https://aws.amazon.com/SAML/Attributes/SourceIdentity"},
@@ -1965,8 +2073,133 @@ def test_a_forwarded_row_the_generator_cannot_read_fails_rather_than_dropping_a_
         r.forwarded([service("s3", {"PutObject": ["s3:PutObject"]}), kms], rows, "s3")
 
 
+# The Step Functions guide's tables, as tools/aws/fetch_stepfunctions_kms_permissions.py copies them.
+STATES_KMS = {
+    "tables": [
+        {"heading": "APIs using State Machine's AWS KMS key", "resource": "State Machine", "operations": {
+            "CreateStateMachine": ["kms:DescribeKey", "kms:GenerateDataKey"], "StartExecution": [],
+            "DescribeExecution": ["kms:Decrypt"]}},
+        {"heading": "APIs using Activity's AWS KMS key", "resource": "Activity", "operations": {
+            "GetActivityTask": ["kms:Decrypt"]}}],
+    "option": {"option": "METADATA_ONLY", "sentence": "some API actions have an option (METADATA_ONLY)"},
+    "context": {"named": "encryption context", "arn": "resource", "sentence": "the value is the resource ARN",
+                "keys": {"State Machines": "aws:states:stateMachineArn", "Activities": "aws:states:activityArn"}},
+    "executionRole": [
+        {"kinds": ["Standard", "Asynchronous Express"], "resource": "State Machine",
+         "actions": ["kms:Decrypt", "kms:GenerateDataKey"], "sentence": "your execution role requires"},
+        {"kinds": ["Activity Task"], "resource": "Activity", "actions": ["kms:Decrypt"],
+         "sentence": "the state machine execution role will require"}]}
+STATES_OPERATIONS = ["CreateStateMachine", "StartExecution", "DescribeExecution", "GetActivityTask"]
+STATES_MODEL = {
+    "metadata": {"endpointPrefix": "states"},
+    "operations": {name: {"input": {"shape": f"{name}Input"}} for name in STATES_OPERATIONS},
+    "shapes": {**{f"{name}Input": {"members": {"name": {"shape": "Name"}}} for name in STATES_OPERATIONS},
+               "DescribeExecutionInput": {"members": {"executionArn": {"shape": "Name"},
+                                                      "includedData": {"shape": "IncludedData"}}},
+               "Name": {"type": "string"}, "IncludedData": {"type": "string", "enum": ["ALL_DATA", "METADATA_ONLY"]}}}
+STATES_REFERENCE = [service("states", {name: [f"states:{name}"] for name in STATES_OPERATIONS}),
+                    {**KMS_KEY_ACTIONS, "Actions": KMS_KEY_ACTIONS["Actions"] + [
+                        {"Name": "DescribeKey", "Resources": [{"Name": "key"}],
+                         "ActionConditionKeys": ["kms:ViaService"]}]}]
+STATES_REQUESTS = {"kms": {**KMS_REQUESTS["kms"], "DescribeKey": {"KeyId": None}}}
+
+
+def states_forwarded(source=STATES_KMS, documents=STATES_REFERENCE, model=STATES_MODEL):
+    return r.stepfunctions_forwarded(documents, source, model, STATES_REQUESTS)
+
+
+def test_a_step_functions_operation_is_forwarded_for_the_actions_its_row_gives_in_their_order():
+    used = {"type": "key", "viaService": "kms:ViaService", "endpoint": "states"}
+    context = {"member": "EncryptionContext", "key": "aws:states:stateMachineArn", "arn": "resource"}
+    found = states_forwarded()
+    assert found == {"states": {
+        "CreateStateMachine": [{"action": "kms:DescribeKey", **used},
+                               {"action": "kms:GenerateDataKey", **used, "context": context}],
+        "DescribeExecution": [{"action": "kms:Decrypt", **used, "context": context,
+                               "unless": {"member": "includedData", "value": "METADATA_ONLY"}}],
+        "GetActivityTask": [{"action": "kms:Decrypt", **used,
+                             "context": {**context, "key": "aws:states:activityArn"}}]}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert states_forwarded(source=None) == {}
+    assert states_forwarded(documents=[KMS_KEY_ACTIONS]) == {}
+
+
+@pytest.mark.parametrize("changed, message", [
+    # An operation the reference does not have, one in both tables, an action of another type, a resource no key is for.
+    ({"tables": [{"resource": "Activity", "operations": {"StopActivity": ["kms:Decrypt"]}}]}, "StopActivity"),
+    ({"tables": STATES_KMS["tables"] + [{"resource": "Activity",
+                                         "operations": {"CreateStateMachine": ["kms:Decrypt"]}}]}, "named once"),
+    ({"tables": [{"resource": "Activity", "operations": {"GetActivityTask": ["kms:CreateAlias"]}}]}, "key alone"),
+    ({"tables": [{"resource": "Map Run", "operations": {"GetActivityTask": ["kms:Decrypt"]}}]}, "Map Run"),
+])
+def test_a_step_functions_row_the_generator_cannot_read_fails_rather_than_dropping_a_check(changed, message):
+    with pytest.raises(ValueError, match=message):
+        states_forwarded(source={**STATES_KMS, **changed})
+
+
+def states_execution_role(source=STATES_KMS, documents=STATES_REFERENCE):
+    return r.execution_role(documents, source, STATES_REQUESTS)
+
+
+def test_an_execution_role_needs_the_actions_its_sentence_gives_each_kind_and_no_via_service_key():
+    context = {"member": "EncryptionContext", "key": "aws:states:stateMachineArn", "arn": "resource"}
+    start = [{"action": "kms:Decrypt", "type": "key", "context": context},
+             {"action": "kms:GenerateDataKey", "type": "key", "context": context}]
+    found = states_execution_role()
+    assert found == {"states": {
+        "Activity Task": [{"action": "kms:Decrypt", "type": "key",
+                           "context": {**context, "key": "aws:states:activityArn"}}],
+        "Asynchronous Express": start, "Standard": start}}
+    document = anchored()
+    document["executionRole"] = found
+    assert r.validate(document, []) == []
+    assert states_execution_role(source=None) == {}
+    assert states_execution_role(documents=[KMS_KEY_ACTIONS]) == {}
+
+
+@pytest.mark.parametrize("needed, message", [
+    ({"kinds": ["Standard", "Standard"], "resource": "State Machine", "actions": ["kms:Decrypt"]}, "twice"),
+    ({"kinds": ["Standard"], "resource": "State Machine", "actions": ["kms:CreateAlias"]}, "key alone"),
+    ({"kinds": ["Standard"], "resource": "Map Run", "actions": ["kms:Decrypt"]}, "Map Run"),
+])
+def test_an_execution_role_sentence_the_generator_cannot_read_fails_rather_than_dropping_a_check(needed, message):
+    with pytest.raises(ValueError, match=message):
+        states_execution_role(source={**STATES_KMS, "executionRole": [needed]})
+
+
+@pytest.mark.parametrize("uses", [
+    [], "kms:Decrypt", [{"action": "states:StartExecution", "type": "key"}], [{"action": "kms:Decrypt"}],
+    [{"action": "kms:Decrypt", "type": "key", "viaService": "kms:ViaService"}],
+    [{"action": "kms:Decrypt", "type": "key", "context": {"member": "EncryptionContext"}}],
+])
+def test_a_malformed_execution_role_entry_is_refused(uses):
+    document = anchored()
+    document["executionRole"] = {"states": {"Standard": uses}}
+    assert any("executionRole states:Standard" in problem for problem in r.validate(document, []))
+
+
+@pytest.mark.parametrize("kinds", [[], {}, "Standard"])
+def test_an_execution_role_namespace_without_its_kinds_is_refused(kinds):
+    document = anchored()
+    document["executionRole"] = {"states": kinds}
+    assert any("executionRole states is not a map" in problem for problem in r.validate(document, []))
+
+
+def test_two_members_taking_the_option_fail_rather_than_choosing_one():
+    members = {"includedData": {"shape": "IncludedData"}, "returnedData": {"shape": "IncludedData"}}
+    model = {**STATES_MODEL, "shapes": {**STATES_MODEL["shapes"], "DescribeExecutionInput": {"members": members}}}
+    with pytest.raises(ValueError, match="METADATA_ONLY, not one"):
+        states_forwarded(model=model)
+
+
 @pytest.mark.parametrize("use", [
     {"action": "s3:GetObject", "type": "object", "endpoint": "s3"},
+    {"action": "kms:Decrypt", "type": "key", "endpoint": "s3", "context": {**OBJECT_CONTEXT, "arn": "resource"}},
+    {"action": "kms:Decrypt", "type": "key", "endpoint": "s3", "unless": {"member": "includedData"}},
+    {"action": "kms:Decrypt", "type": "key", "endpoint": "s3", "unless": {"member": "includedData", "value": ""}},
+    {"action": "kms:Decrypt", "type": "key", "endpoint": "s3", "unless": "METADATA_ONLY"},
     {"action": "kms:Decrypt", "type": "key"},
     {"action": "kms:Decrypt", "type": "key", "endpoint": "s3", "viaService": "s3:ViaService"},
     {"action": "kms:Decrypt", "type": "key", "endpoint": "s3", "source": False},

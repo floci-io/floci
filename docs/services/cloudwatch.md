@@ -95,6 +95,10 @@ exclusions, JSON and space-delimited patterns. An invalid pattern is refused wit
 `logGroupIdentifier`. Use `logStreamNamePrefix` to match streams by name prefix. Supplying both
 `logStreamNamePrefix` and `logStreamNames` returns `InvalidParameterException`.
 
+`GetLogEvents` and `FilterLogEvents` accept an explicit integer `limit` from 1 to 10,000.
+A value outside that range returns `InvalidParameterException`; omitting `limit` uses the
+configured event cap per query.
+
 ### Saved query definitions
 
 `PutQueryDefinition`, `DescribeQueryDefinitions`, and `DeleteQueryDefinition` store and manage
@@ -551,6 +555,7 @@ returns HTTP 404.
 | `PutMetricAlarm` | Create a metric alarm |
 | `PutCompositeAlarm` | Create or update a composite alarm rule |
 | `DescribeAlarms` | List alarms |
+| `DescribeAlarmsForMetric` | List the standard alarms on one metric, optionally narrowed by statistic, period or unit |
 | `DeleteAlarms` | Delete alarms |
 | `DisableAlarmActions` | Disable actions for named metric and composite alarms |
 | `EnableAlarmActions` | Re-enable actions for named metric and composite alarms |

@@ -26,10 +26,10 @@ import org.mockito.Mockito;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 
+import static io.floci.aws.testing.LocaleTestSupport.withTurkishLocale;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
@@ -188,19 +188,11 @@ class Route53ServiceTest {
         service.changeResourceRecordSets(zoneId,
                 List.of(change("CREATE", aRecord("api.indigo.example", 60, "192.0.2.53"))), null);
         Route53DnsRecordSource dns = new Route53DnsRecordSource(service);
-        Locale previous = Locale.getDefault();
-        Locale display = Locale.getDefault(Locale.Category.DISPLAY);
-        Locale format = Locale.getDefault(Locale.Category.FORMAT);
-        try {
-            Locale.setDefault(Locale.forLanguageTag("tr-TR"));
+        withTurkishLocale(() -> {
             String name = "API.INDIGO.EXAMPLE.";
             DnsAnswer answer = (privateZone ? dns.resolve(name, 1) : dns.resolveAuthoritative(name, 1)).orElseThrow();
             assertEquals(List.of("192.0.2.53"), answer.addresses());
-        } finally {
-            Locale.setDefault(previous);
-            Locale.setDefault(Locale.Category.DISPLAY, display);
-            Locale.setDefault(Locale.Category.FORMAT, format);
-        }
+        });
     }
 
     @Test

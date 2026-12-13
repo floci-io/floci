@@ -135,36 +135,29 @@ public class AppConfigDataService {
         session.setRequiredMinimumPollIntervalInSeconds(pollInterval);
 
         String activeVersion = appConfigService.getActiveVersion(session.getEnvironmentId(), session.getConfigurationProfileId());
-        
-        HostedConfigurationVersion version = null;
+        ResolvedContent content = new ResolvedContent(new byte[0], "application/octet-stream");
+        String versionLabel = "";
         if (activeVersion != null && !activeVersion.equals(session.getLastConfigurationVersion())) {
             try {
-                version = appConfigService.getHostedConfigurationVersion(session.getApplicationId(), session.getConfigurationProfileId(), Integer.parseInt(activeVersion));
+                ConfigurationProfile profile = appConfigService.getConfigurationProfile(
+                        session.getApplicationId(), session.getConfigurationProfileId());
+                HostedConfigurationVersion version = appConfigService.requireDeployedVersion(profile, activeVersion);
+                content = resolveContent(profile, version, accept);
+                versionLabel = version.getVersionLabel();
                 session.setLastConfigurationVersion(activeVersion);
-            } catch (Exception e) {
+            } catch (AwsException e) {
+                if (!"ResourceNotFoundException".equals(e.getErrorCode())) {
+                    throw e;
+                }
                 LOG.warnv("Active version {0} not found for session {1}", activeVersion, session.getId());
             }
         }
 
-        // Generate next token
         String nextToken = UUID.randomUUID().toString();
         session.setCurrentToken(nextToken);
-        sessionStore.delete(token); // Old token is invalid
+        sessionStore.delete(token);
         sessionStore.put(nextToken, session);
-
-        byte[] content = new byte[0];
-        String contentType = "application/octet-stream";
-        if (version != null) {
-            ConfigurationProfile profile = appConfigService.getConfigurationProfile(
-                    session.getApplicationId(), session.getConfigurationProfileId());
-            ResolvedContent resolved = resolveContent(profile, version, accept);
-            content = resolved.bytes();
-            contentType = resolved.contentType();
-        }
-        String versionLabel = (version != null) ? String.valueOf(version.getVersionNumber()) : "";
-
-        return new ConfigurationData(content, contentType, versionLabel, nextToken,
-                pollInterval);
+        return new ConfigurationData(content.bytes(), content.contentType(), versionLabel, nextToken, pollInterval);
     }
 
     public LegacyConfiguration getConfiguration(String application, String environment, String configuration,
@@ -195,22 +188,12 @@ public class AppConfigDataService {
         if (active == null) {
             throw new AwsException("BadRequestException", "No configuration is deployed", 400);
         }
-        HostedConfigurationVersion version = appConfigService.getHostedConfigurationVersion(
-                app.getId(), profile.getId(), hostedVersionNumber(active));
+        HostedConfigurationVersion version = appConfigService.requireDeployedVersion(profile, active);
         if (active.equals(clientVersion)) {
             return new LegacyConfiguration(new byte[0], version.getContentType(), active);
         }
         ResolvedContent content = resolveContent(profile, version, accept);
         return new LegacyConfiguration(content.bytes(), content.contentType(), active);
-    }
-
-    /** A deployed version that is not a version number names no hosted configuration version. */
-    private static int hostedVersionNumber(String deployedVersion) {
-        try {
-            return Integer.parseInt(deployedVersion);
-        } catch (NumberFormatException e) {
-            throw new AwsException("ResourceNotFoundException", "Hosted configuration version not found", 404);
-        }
     }
 
     private ResolvedContent resolveContent(ConfigurationProfile profile, HostedConfigurationVersion version,
@@ -351,6 +334,6 @@ public class AppConfigDataService {
 
     public record LegacyConfiguration(byte[] content, String contentType, String configurationVersion) {}
 
-    public record ConfigurationData(byte[] content, String contentType, String configurationVersion,
+    public record ConfigurationData(byte[] content, String contentType, String versionLabel,
                                     String nextPollConfigurationToken, int nextPollIntervalInSeconds) {}
 }

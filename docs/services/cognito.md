@@ -152,6 +152,25 @@ This flow supports `ProviderType=OIDC`, `ProviderType=Google` and `ProviderType=
 implemented. The pool's own users sign in through managed login instead (see
 [Managed login](#managed-login)).
 
+#### Identity provider endpoint addresses
+
+During OIDC and Google sign-in, Floci itself requests the provider's token endpoint
+(`token_url`), its userinfo endpoint (`attributes_url`) and, with a Google issuer override, its
+discovery document. On AWS those requests come from Cognito's own network, so Floci keeps them
+from reaching addresses that only make sense on the machine Floci runs on:
+
+- An endpoint whose host is, or resolves to, a link-local or instance-metadata address
+  (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`, and their IPv4-mapped forms) is refused with
+  `InvalidParameterException`, which `/oauth2/idpresponse` answers as `invalid_request`.
+- Loopback and private addresses stay reachable, so a local identity provider (Keycloak, dex,
+  a mock OIDC server, a neighbouring container) keeps working. No setting refuses them.
+- A redirect from any of these endpoints is not followed: configure the endpoint's final URL.
+- Floci connects to the address it checked, over HTTP and HTTPS alike, so a name that answers
+  differently on a second lookup cannot lead the request elsewhere.
+- An endpoint URL with user info (`https://user:password@host/...`) is refused.
+- Each request has 15 seconds to complete, and an answer whose body is larger than 1 MiB fails
+  sign-in rather than being cut short.
+
 #### SAML sign-in
 
 Register a SAML 2.0 provider with its metadata document in `ProviderDetails.MetadataFile`,
@@ -221,7 +240,8 @@ For an offline test provider, set `floci.services.cognito.google-issuer` or
 `FLOCI_SERVICES_COGNITO_GOOGLE_ISSUER` to its issuer URL. The default is
 `https://accounts.google.com`. When overridden, Floci resolves the authorization, token, and
 userinfo endpoints from `<issuer>/.well-known/openid-configuration` during sign-in. The discovery
-document must return the configured `issuer` and all three endpoints. Local test issuers may
+document must return the configured `issuer` and all three endpoints, and is fetched without
+following redirects. Local test issuers may
 use HTTP. Google endpoint overrides in `ProviderDetails` are not used: endpoint selection is
 controlled by the server configuration.
 

@@ -24,6 +24,7 @@ import io.floci.aws.services.iam.ResourceArnBuilder;
 import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.ScpProvider;
 import io.floci.aws.services.iam.model.CallerContext;
+import io.floci.aws.services.iot.IotController;
 import io.floci.aws.services.lambda.LambdaController;
 import io.floci.aws.services.route53.Route53Controller;
 import io.floci.aws.services.s3.S3Controller;
@@ -471,8 +472,8 @@ class IamEnforcementFilterTest {
         when(containerRequest.getHeaderString("Authorization")).thenReturn(auth);
         when(containerRequest.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY))
                 .thenReturn(ProtocolClaim.rest());
-        when(catalog.byResourceClass(ApiGatewayController.class))
-                .thenReturn(Optional.of(descriptor("apigateway", ServiceProtocol.REST_JSON,
+        when(catalog.servicesOf(ApiGatewayController.class))
+                .thenReturn(List.of(descriptor("apigateway", ServiceProtocol.REST_JSON,
                         Set.of("apigateway", "execute-api"), ApiGatewayController.class)));
         when(actionRegistry.resolveRoute("apigateway", containerRequest)).thenReturn("apigateway:POST");
         when(iamService.resolveCallerContext(eq("AKIAUSER"), any())).thenReturn(CallerContext.of(List.of()));
@@ -534,7 +535,7 @@ class IamEnforcementFilterTest {
         when(accountResolver.extractAccessKeyId(auth)).thenReturn("AKIAUSER");
         when(containerRequest.getHeaderString("Authorization")).thenReturn(auth);
         when(containerRequest.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY)).thenReturn(ProtocolClaim.rest());
-        when(catalog.byResourceClass(PromQlController.class)).thenReturn(Optional.of(descriptor("cloudwatch",
+        when(catalog.servicesOf(PromQlController.class)).thenReturn(List.of(descriptor("cloudwatch",
                 ServiceProtocol.QUERY, Set.of("cloudwatch"), PromQlController.class)));
         when(actionRegistry.resolveMatchedRoute(eq("cloudwatch"), any())).thenReturn("cloudwatch:GetMetricData");
         when(actionRegistry.matchedRouteOperation(eq("cloudwatch"), any())).thenReturn("cloudwatch:QueryMetrics");
@@ -637,7 +638,7 @@ class IamEnforcementFilterTest {
         when(accountResolver.extractAccessKeyId(auth)).thenReturn("AKIAUSER");
         when(containerRequest.getHeaderString("Authorization")).thenReturn(auth);
         when(containerRequest.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY)).thenReturn(ProtocolClaim.rest());
-        when(catalog.byResourceClass(S3TablesController.class)).thenReturn(Optional.of(descriptor("s3tables",
+        when(catalog.servicesOf(S3TablesController.class)).thenReturn(List.of(descriptor("s3tables",
                 ServiceProtocol.REST_JSON, Set.of("s3tables"), S3TablesController.class)));
         when(actionRegistry.resolveRoute("s3tables", containerRequest)).thenReturn(operation);
         when(iamService.resolveCallerContext(eq("AKIAUSER"), any())).thenReturn(CallerContext.of(List.of()));
@@ -658,8 +659,8 @@ class IamEnforcementFilterTest {
         when(containerRequest.getHeaderString("Authorization")).thenReturn(auth);
         when(containerRequest.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY))
                 .thenReturn(ProtocolClaim.rest());
-        when(catalog.byResourceClass(SchedulerController.class))
-                .thenReturn(Optional.of(descriptor("scheduler", ServiceProtocol.JSON,
+        when(catalog.servicesOf(SchedulerController.class))
+                .thenReturn(List.of(descriptor("scheduler", ServiceProtocol.JSON,
                         Set.of("scheduler"), SchedulerController.class)));
         when(actionRegistry.resolveRoute("scheduler", containerRequest)).thenReturn("scheduler:GetSchedule");
         when(arnBuilder.buildResources(any(), any(), any(), any(), any(), any())).thenReturn(List.of("*"));
@@ -685,8 +686,8 @@ class IamEnforcementFilterTest {
         when(containerRequest.getHeaderString("Authorization")).thenReturn(auth);
         when(containerRequest.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY))
                 .thenReturn(ProtocolClaim.rest());
-        when(catalog.byResourceClass(ApiGatewayController.class))
-                .thenReturn(Optional.of(descriptor("apigateway", ServiceProtocol.REST_JSON,
+        when(catalog.servicesOf(ApiGatewayController.class))
+                .thenReturn(List.of(descriptor("apigateway", ServiceProtocol.REST_JSON,
                         Set.of("apigateway", "execute-api"), ApiGatewayController.class)));
         when(actionRegistry.resolveRoute("apigateway", containerRequest)).thenReturn("apigateway:GET");
         when(arnBuilder.buildResources(any(), any(), any(), any(), any(), any())).thenReturn(List.of("*"));
@@ -708,8 +709,8 @@ class IamEnforcementFilterTest {
         when(containerRequest.getHeaderString("Authorization")).thenReturn(auth);
         when(containerRequest.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY))
                 .thenReturn(ProtocolClaim.rest());
-        when(catalog.byResourceClass(S3Controller.class))
-                .thenReturn(Optional.of(descriptor("s3", ServiceProtocol.REST_XML,
+        when(catalog.servicesOf(S3Controller.class))
+                .thenReturn(List.of(descriptor("s3", ServiceProtocol.REST_XML,
                         Set.of("s3", "s3express"), S3Controller.class)));
         when(actionRegistry.resolveRoute("s3", containerRequest)).thenReturn("s3:CreateBucket");
         when(iamService.resolveCallerContext(eq("AKIAUSER"), any())).thenReturn(CallerContext.of(List.of()));
@@ -1108,8 +1109,8 @@ class IamEnforcementFilterTest {
         when(accountResolver.extractAccessKeyId(auth)).thenReturn("AKIAUSER");
         when(containerRequest.getHeaderString("Authorization")).thenReturn(auth);
         when(containerRequest.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY)).thenReturn(ProtocolClaim.rest());
-        when(catalog.byResourceClass(S3Controller.class))
-                .thenReturn(Optional.of(descriptor("s3", ServiceProtocol.REST_XML, Set.of("s3"), S3Controller.class)));
+        when(catalog.servicesOf(S3Controller.class))
+                .thenReturn(List.of(descriptor("s3", ServiceProtocol.REST_XML, Set.of("s3"), S3Controller.class)));
         when(actionRegistry.resolveRoute("s3", containerRequest)).thenReturn("s3:ListAllMyBuckets");
 
         newFilter(resourceInfo(S3Controller.class)).filter(containerRequest);
@@ -1128,8 +1129,8 @@ class IamEnforcementFilterTest {
         when(accountResolver.extractAccessKeyId("AWS4-HMAC-SHA256 Credential=AKIAUSER/20260629/us-east-1/s3"))
                 .thenReturn("AKIAUSER");
         when(containerRequest.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY)).thenReturn(ProtocolClaim.rest());
-        when(catalog.byResourceClass(S3Controller.class))
-                .thenReturn(Optional.of(descriptor("s3", ServiceProtocol.REST_XML, Set.of("s3"), S3Controller.class)));
+        when(catalog.servicesOf(S3Controller.class))
+                .thenReturn(List.of(descriptor("s3", ServiceProtocol.REST_XML, Set.of("s3"), S3Controller.class)));
         when(actionRegistry.resolveRoute("s3", containerRequest)).thenReturn("s3:GetObject");
 
         newFilter(resourceInfo(S3Controller.class)).filter(containerRequest);
@@ -1149,8 +1150,8 @@ class IamEnforcementFilterTest {
         when(accountResolver.extractAccessKeyId(auth)).thenReturn("AKIAUSER");
         when(containerRequest.getHeaderString("Authorization")).thenReturn(auth);
         when(containerRequest.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY)).thenReturn(ProtocolClaim.rest());
-        when(catalog.byResourceClass(ApiGatewayController.class))
-                .thenReturn(Optional.of(descriptor("apigateway", ServiceProtocol.REST_JSON,
+        when(catalog.servicesOf(ApiGatewayController.class))
+                .thenReturn(List.of(descriptor("apigateway", ServiceProtocol.REST_JSON,
                         Set.of("apigateway", "execute-api"), ApiGatewayController.class)));
 
         newFilter(resourceInfo(ApiGatewayController.class)).filter(containerRequest);
@@ -1223,8 +1224,8 @@ class IamEnforcementFilterTest {
                 .thenReturn("AWS4-HMAC-SHA256 Credential=/20260629/us-east-1/s3/aws4_request, "
                         + "SignedHeaders=host, Signature=garbage");
         when(containerRequest.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY)).thenReturn(ProtocolClaim.rest());
-        when(catalog.byResourceClass(S3Controller.class))
-                .thenReturn(Optional.of(descriptor("s3", ServiceProtocol.REST_XML, Set.of("s3"), S3Controller.class)));
+        when(catalog.servicesOf(S3Controller.class))
+                .thenReturn(List.of(descriptor("s3", ServiceProtocol.REST_XML, Set.of("s3"), S3Controller.class)));
         when(actionRegistry.resolveRoute("s3", containerRequest)).thenReturn("s3:ListAllMyBuckets");
 
         newFilter(resourceInfo(S3Controller.class)).filter(containerRequest);
@@ -1242,8 +1243,8 @@ class IamEnforcementFilterTest {
         ContainerRequestContext containerRequest = mock(ContainerRequestContext.class);
         when(containerRequest.getHeaderString("Authorization")).thenReturn("Bearer not-an-aws-credential");
         when(containerRequest.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY)).thenReturn(ProtocolClaim.rest());
-        when(catalog.byResourceClass(S3Controller.class))
-                .thenReturn(Optional.of(descriptor("s3", ServiceProtocol.REST_XML, Set.of("s3"), S3Controller.class)));
+        when(catalog.servicesOf(S3Controller.class))
+                .thenReturn(List.of(descriptor("s3", ServiceProtocol.REST_XML, Set.of("s3"), S3Controller.class)));
         when(actionRegistry.resolveRoute("s3", containerRequest)).thenReturn("s3:ListAllMyBuckets");
 
         newFilter(resourceInfo(S3Controller.class)).filter(containerRequest);
@@ -1327,6 +1328,33 @@ class IamEnforcementFilterTest {
         when(containerRequest.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY)).thenReturn(ProtocolClaim.rest());
 
         newFilter(resourceInfo(ApiGatewayExecuteController.class)).filter(containerRequest);
+
+        verify(containerRequest, never()).abortWith(any());
+    }
+
+    @Test
+    void anUnsignedRequestWithAMethodTheModelDoesNotGiveOnItsPathIsRefused() {
+        ContainerRequestContext containerRequest = restRequest(null, "iot", ServiceProtocol.REST_JSON,
+                IotController.class, null);
+        when(actionRegistry.takesPath("iot", containerRequest)).thenReturn(true);
+
+        newFilter(resourceInfo(IotController.class)).filter(containerRequest);
+
+        ArgumentCaptor<Response> response = ArgumentCaptor.captor();
+        verify(containerRequest).abortWith(response.capture());
+        assertEquals(403, response.getValue().getStatus());
+        assertEquals("MissingAuthenticationTokenException", response.getValue().getHeaderString("x-amzn-ErrorType"));
+    }
+
+    @Test
+    void aRequestAlreadyResolvedToAnAccountIsLeftAloneWhateverItsMethod() {
+        // Floci's own query engine sends the Glue Iceberg REST endpoint the token Floci minted for it.
+        ContainerRequestContext containerRequest = restRequest("Bearer minted-by-floci", "glue",
+                ServiceProtocol.REST_JSON, GlueIcebergController.class, null);
+        lenient().when(actionRegistry.takesPath("glue", containerRequest)).thenReturn(true);
+        when(containerRequest.getProperty(AccountContextFilter.PINNED_ACCOUNT_PROPERTY)).thenReturn("000000000000");
+
+        newFilter(resourceInfo(GlueIcebergController.class)).filter(containerRequest);
 
         verify(containerRequest, never()).abortWith(any());
     }
@@ -1489,7 +1517,7 @@ class IamEnforcementFilterTest {
         when(containerRequest.getHeaderString("Authorization")).thenReturn(authorization);
         when(containerRequest.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY)).thenReturn(ProtocolClaim.rest());
         ServiceDescriptor descriptor = descriptor(scope, protocol, Set.of(scope), controller);
-        when(catalog.byResourceClass(controller)).thenReturn(Optional.of(descriptor));
+        when(catalog.servicesOf(controller)).thenReturn(List.of(descriptor));
         when(catalog.byCredentialScope(scope)).thenReturn(Optional.of(descriptor));
         when(actionRegistry.resolveRoute(scope, containerRequest)).thenReturn(action);
         return containerRequest;

@@ -185,6 +185,10 @@ public class KinesisService implements ResourceProvider {
         enterStatusWindow(stream, "UPDATING", updatingDelayMillis);
     }
 
+    boolean inRegionPartition(AwsArnUtils.Arn arn) {
+        return regionResolver.inRegionPartition(arn);
+    }
+
     public KinesisStream createStream(String streamName, int shardCount, String region) {
         return createStream(streamName, shardCount, null, region);
     }

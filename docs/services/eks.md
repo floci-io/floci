@@ -109,7 +109,7 @@ rejects instance credentials. Obtain fresh IMDS credentials after upgrading so t
 includes the stable role ID.
 
 !!! note "Authentication scope"
-    Non-worker IAM users and ordinary STS sessions retain the existing cluster-admin compatibility behavior. STANDARD entries, access policies, aws-auth ConfigMap, the cluster-creator bootstrap flag and automatic managed-node entries are not enforced by this change. Updating authentication mode and entry tag updates remain unimplemented. Native AL2023 images, bootstrap RBAC/CSR approval, CNI and worker networking are separate requirements for registration and Ready.
+    Non-worker IAM users and ordinary STS sessions retain the existing cluster-admin compatibility behavior on clusters of the account they act in. STANDARD entries, access policies, aws-auth ConfigMap, the cluster-creator bootstrap flag and automatic managed-node entries are not enforced by this change. Updating authentication mode and entry tag updates remain unimplemented. Native AL2023 images, bootstrap RBAC/CSR approval, CNI and worker networking are separate requirements for registration and Ready.
 
 ```bash
 aws --endpoint-url http://localhost:4566 eks create-cluster \
@@ -892,7 +892,7 @@ on, for every client, as public DNS resolves a private endpoint's name on AWS ("
 private IP address from the VPC", [cluster endpoint access](https://docs.aws.amazon.com/eks/latest/userguide/cluster-endpoint.html));
 the API server answers on port 443 of that address, and its certificate names the host. So an instance or a pod in the
 cluster's VPC, or in a VPC peered with it or attached to the same transit gateway whose route table routes to the
-cluster's (see [Traffic between peered VPCs](ec2.md#traffic-between-peered-vpcs) and
+cluster's, or to a transit gateway peered with the cluster's VPC's whose route tables route to it (see [Traffic between peered VPCs](ec2.md#traffic-between-peered-vpcs) and
 [Traffic through a transit gateway](ec2.md#traffic-through-a-transit-gateway)), reaches the API server by the endpoint's name
 when it resolves names through Floci's embedded DNS, as the containers Floci launches do.
 
@@ -909,7 +909,11 @@ when it resolves names through Floci's embedded DNS, as the containers Floci lau
   route tables must carry both ways too, as its router runs them (none while an update reconfigures it): the table associated with the
   instance's VPC's attachment sends the node's address into the cluster's VPC's attachment, and the table associated
   with that attachment sends the instance's address back (so in a hub-and-spoke layout an EC2 instance in the hub
-  VPC gets the private endpoints of the clusters in the spoke VPCs). Both
+  VPC gets the private endpoints of the clusters in the spoke VPCs). An EC2 instance in a VPC of any Region gets it
+  too through two [peered transit gateways](ec2.md#traffic-through-a-transit-gateway): its most specific route to the
+  node goes to the gateway of its VPC, the node's back to the gateway of the cluster's VPC, the two have an
+  `available` peering attachment, and both gateways' route tables, as their routers run them, carry the traffic over
+  it both ways. Both
   sides' routes are the ones their last programming reported it set (from the instance's subnet's route table, and
   from the tables of the cluster's subnets), not what the tables give them: a route the programming skipped, or kept
   as the guest's own, isn't among them. While one is being programmed again after a route table change, after it
@@ -954,7 +958,7 @@ aws eks update-kubeconfig --name my-cluster
 kubectl get nodes
 ```
 
-`aws eks update-kubeconfig` wires `aws eks get-token` into the kubeconfig as an exec credential. The bearer token contains a SigV4-presigned STS `GetCallerIdentity` request. Floci validates its signature and 15-minute token lifetime matching `aws-iam-authenticator` rather than the presigned expiry, then verifies the signed `x-k8s-aws-id` header against the cluster-specific `/_floci/eks/clusters/<cluster-name>/token-webhook` endpoint before resolving the caller identity. Instance-profile sessions require an EC2_LINUX or EC2 access entry as described above; non-worker callers retain the `system:masters` mapping (bound to `cluster-admin`). A long-term access key gets it only on clusters of its own account, so a default-account key is refused on another account's cluster; on the older unscoped webhook path only the default account's keys get it. No `aws-iam-authenticator` is required.
+`aws eks update-kubeconfig` wires `aws eks get-token` into the kubeconfig as an exec credential. The bearer token contains a SigV4-presigned STS `GetCallerIdentity` request. Floci validates its signature and 15-minute token lifetime matching `aws-iam-authenticator` rather than the presigned expiry, then verifies the signed `x-k8s-aws-id` header against the cluster-specific `/_floci/eks/clusters/<cluster-name>/token-webhook` endpoint before resolving the caller identity. Instance-profile sessions require an EC2_LINUX or EC2 access entry as described above; non-worker callers retain the `system:masters` mapping (bound to `cluster-admin`). A caller gets it only on clusters of the account it acts in: a long-term access key's own account, an assumed role's account, whichever account assumed it, or for a session without a role the account it belongs to, the caller's for `GetSessionToken` and the customer's for `GetDelegatedAccessToken`. So a default-account key is refused on another account's cluster, and on the older unscoped webhook path only the default account's callers get it. The usual way to reach another account's cluster is to assume a role of that account. This keeps accounts apart as the rest of Floci does, which is [not a security boundary](../configuration/multi-account.md#long-term-iam-credentials) between clients that do not trust each other. No `aws-iam-authenticator` is required.
 
 Create an IAM access key before using EKS authentication. The public local-development pair `test`/`test` and the seeded deployer's key, whose secret `floci` is public whatever access key ID it was seeded under, are deliberately rejected because the webhook grants cluster-admin access.
 
@@ -997,7 +1001,7 @@ exits more than 3 times within 10 minutes is left stopped, with an error in Floc
 
 #### Clusters survive a restart
 
-With a persistent [storage mode](../configuration/storage.md) (the default), clusters recorded in
+With a [storage mode](../configuration/storage.md) other than the default `memory`, clusters recorded in
 `eks-clusters.json` are **re-latched to their k3s containers when Floci starts**:
 
 - A surviving container (for example after a Docker Desktop / daemon reboot) is adopted and
@@ -1173,7 +1177,10 @@ still run. The image and bootstrap configuration remain responsible for starting
 and authenticating kubelet and providing worker networking.
 
 The capability is opt-in per image, including its aliases. A systemd runtime alone
-does not enable it; omitted or false values keep the simulated behavior.
+does not enable it; omitted or false values keep the simulated behavior. Such an image
+launches only when the operator sets `FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES=true`,
+since its kubelet needs a privileged instance container (see
+[EC2: Instance Execution Model](ec2.md#instance-execution-model)).
 
 ### Differences and limitations
 

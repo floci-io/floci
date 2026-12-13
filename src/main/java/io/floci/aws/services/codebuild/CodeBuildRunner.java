@@ -51,6 +51,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.PathMatcher;
 import java.util.ArrayList;
@@ -388,18 +389,9 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             }
 
             // UPLOAD_ARTIFACTS
-            beginPhase(build, "UPLOAD_ARTIFACTS");
-            build.setCurrentPhase("UPLOAD_ARTIFACTS");
-            try {
-                // Pull the working directory out of the container into the local workspace,
-                // then upload matching files to S3. This works regardless of whether Floci
-                // itself is running inside a container.
-                copyArtifactsFromContainer(containerId, containerSrcDir, workspace);
-                uploadArtifacts(region, build, project, buildspec.artifacts(), workspace);
-                completePhase(build, "UPLOAD_ARTIFACTS", "SUCCEEDED");
-            } catch (Exception e) {
-                LOG.warnv("Artifact upload failed for build {0}: {1}", buildId, e.getMessage());
-                completePhaseWithError(build, "UPLOAD_ARTIFACTS", "FAILED", e.getMessage());
+            if (uploadArtifactsPhase(region, build, project, buildspec.artifacts(), containerId, containerSrcDir,
+                    workspace)) {
+                buildFailed = true;
             }
 
             // FINALIZING
@@ -828,8 +820,34 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
         }
     }
 
-    private void uploadArtifacts(String region, Build build, Project project,
-                                 ParsedArtifacts artifacts, Path workspace) throws IOException {
+    /**
+     * Runs the UPLOAD_ARTIFACTS phase: pulls the container's working directory into the local workspace, then
+     * uploads the files the buildspec names. This works regardless of whether Floci itself runs in a container.
+     * Returns whether the phase failed the build: an artifact path outside the source directory does, while any
+     * other failure only marks the phase.
+     */
+    boolean uploadArtifactsPhase(String region, Build build, Project project, ParsedArtifacts artifacts,
+                                 String containerId, String containerSrcDir, Path workspace) {
+        beginPhase(build, "UPLOAD_ARTIFACTS");
+        build.setCurrentPhase("UPLOAD_ARTIFACTS");
+        try {
+            copyArtifactsFromContainer(containerId, containerSrcDir, workspace);
+            uploadArtifacts(region, build, project, artifacts, workspace);
+            completePhase(build, "UPLOAD_ARTIFACTS", "SUCCEEDED");
+            return false;
+        } catch (InvalidArtifactPathException e) {
+            LOG.warnv("Artifact upload refused for build {0}: {1}", build.getId(), e.getMessage());
+            completePhaseWithError(build, "UPLOAD_ARTIFACTS", "FAILED", "CLIENT_ERROR", e.getMessage());
+            return true;
+        } catch (Exception e) {
+            LOG.warnv("Artifact upload failed for build {0}: {1}", build.getId(), e.getMessage());
+            completePhaseWithError(build, "UPLOAD_ARTIFACTS", "FAILED", e.getMessage());
+            return false;
+        }
+    }
+
+    void uploadArtifacts(String region, Build build, Project project,
+                         ParsedArtifacts artifacts, Path workspace) throws IOException {
         String type = artifacts.type();
         if ("NO_ARTIFACTS".equals(type) && project.getArtifacts() != null) {
             type = project.getArtifacts().getType();
@@ -857,15 +875,17 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             return;
         }
 
-        Path baseDir = workspace;
-        if (artifacts.baseDirectory() != null) {
-            baseDir = workspace.resolve(artifacts.baseDirectory());
-        }
+        // The buildspec reference has base-directory relative to the original build location, and files relative
+        // to it or the base directory, so neither may reach a file of Floci's own outside the copied source.
+        Path root = workspace.toRealPath();
+        Path baseDir = artifacts.baseDirectory() != null
+                ? resolveArtifactPath(root, root, artifacts.baseDirectory())
+                : root;
 
-        List<Path> matchedFiles = collectFiles(baseDir, filePatterns);
+        List<Path> matchedFiles = collectFiles(root, baseDir, artifacts.baseDirectory(), filePatterns);
         if (matchedFiles.isEmpty()) {
-            LOG.warnv("No artifact files matched patterns {0} in {1} for build {2}",
-                    filePatterns, baseDir, build.getId());
+            LOG.warnv("No artifact files matched patterns {0} in base directory {1} for build {2}",
+                    filePatterns, artifacts.baseDirectory(), build.getId());
             return;
         }
 
@@ -893,25 +913,35 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
         }
     }
 
-    private List<Path> collectFiles(Path baseDir, List<String> patterns) throws IOException {
+    private List<Path> collectFiles(Path root, Path baseDir, String baseDirectory, List<String> patterns)
+            throws IOException {
+        // Every entry is checked before anything is looked up, so one naming a path outside the source fails
+        // whether or not the base directory exists or anything matches.
+        for (String pattern : patterns) {
+            if (isGlob(pattern)) {
+                requireGlobInsideSource(root, baseDir, pattern);
+            } else {
+                resolveArtifactPath(root, baseDir, pattern);
+            }
+        }
         List<Path> result = new ArrayList<>();
         if (!Files.exists(baseDir)) {
-            LOG.warnv("Artifact base directory does not exist: {0}", baseDir);
+            LOG.warnv("Artifact base directory does not exist: {0}", baseDirectory);
             return result;
         }
+        requireInsideSource(root, baseDir, baseDirectory);
         for (String pattern : patterns) {
             if ("**/*".equals(pattern) || "**".equals(pattern)) {
                 try (Stream<Path> stream = Files.walk(baseDir)) {
                     stream.filter(Files::isRegularFile).forEach(result::add);
                 }
-            } else if (!pattern.contains("*") && !pattern.contains("?")
-                    && !pattern.contains("{") && !pattern.contains("[")) {
-                // Plain filename — resolve directly instead of using PathMatcher
-                Path direct = baseDir.resolve(pattern);
+            } else if (!isGlob(pattern)) {
+                // Plain filename: resolve directly instead of using PathMatcher.
+                Path direct = resolveArtifactPath(root, baseDir, pattern);
                 if (Files.isRegularFile(direct)) {
                     result.add(direct);
                 } else {
-                    LOG.warnv("Artifact file not found: {0}", direct);
+                    LOG.warnv("Artifact file not found: {0}", pattern);
                 }
             } else {
                 PathMatcher matcher = baseDir.getFileSystem().getPathMatcher("glob:" + pattern);
@@ -922,7 +952,73 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
                 }
             }
         }
+        // A walk does not descend into a linked directory, but a matched file can itself be a link.
+        for (Path file : result) {
+            requireInsideSource(root, file, baseDir.relativize(file).toString());
+        }
         return result;
+    }
+
+    /**
+     * Resolves a buildspec artifact path against {@code base}. An absolute path, or one that normalizes to
+     * somewhere outside {@code root}, the copied source directory, is refused.
+     */
+    static Path resolveArtifactPath(Path root, Path base, String entry) {
+        Path path;
+        try {
+            path = root.getFileSystem().getPath(entry);
+        } catch (InvalidPathException e) {
+            throw new InvalidArtifactPathException("Artifact path " + entry + " is not a valid path");
+        }
+        Path resolved = base.resolve(path).normalize();
+        if (path.isAbsolute() || !resolved.startsWith(root)) {
+            throw outsideSource(entry);
+        }
+        return resolved;
+    }
+
+    private static boolean isGlob(String pattern) {
+        return pattern.contains("*") || pattern.contains("?") || pattern.contains("{") || pattern.contains("[");
+    }
+
+    /**
+     * Refuses a glob that is absolute or climbs out of {@code root}. A glob is matched against paths relative to
+     * {@code base}, so such a glob could only ever match nothing, and the build would succeed without the
+     * artifacts it names. A {@code **} segment can stand for no directory at all, so it counts for none.
+     */
+    static void requireGlobInsideSource(Path root, Path base, String pattern) {
+        if (pattern.startsWith("/")) {
+            throw outsideSource(pattern);
+        }
+        int depth = base.equals(root) ? 0 : root.relativize(base).getNameCount();
+        for (String segment : pattern.split("/")) {
+            if ("..".equals(segment)) {
+                depth--;
+                if (depth < 0) {
+                    throw outsideSource(pattern);
+                }
+            } else if (!segment.isEmpty() && !".".equals(segment) && !segment.contains("**")) {
+                depth++;
+            }
+        }
+    }
+
+    /** Refuses a path whose real location, links followed, is outside {@code root}. */
+    private static void requireInsideSource(Path root, Path path, String entry) throws IOException {
+        if (!path.toRealPath().startsWith(root)) {
+            throw outsideSource(entry);
+        }
+    }
+
+    private static InvalidArtifactPathException outsideSource(String entry) {
+        return new InvalidArtifactPathException("Artifact path " + entry + " is outside the build's source directory");
+    }
+
+    /** A buildspec artifact path that cannot be read from the build's source directory: the caller's error. */
+    static final class InvalidArtifactPathException extends RuntimeException {
+        InvalidArtifactPathException(String message) {
+            super(message);
+        }
     }
 
     private byte[] zipFiles(Path baseDir, List<Path> files, boolean discardPaths) throws IOException {

@@ -1480,7 +1480,27 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     public IamRole createRole(String roleName, String path, String assumeRolePolicyDocument,
                               String description, int maxSessionDuration, Map<String, String> tags,
                               String permissionsBoundaryArn) {
+        return createRole(roleName, path, assumeRolePolicyDocument, description, maxSessionDuration, tags,
+                permissionsBoundaryArn, false);
+    }
+
+    /**
+     * Creates the role. Only {@link #createServiceLinkedRole} makes a {@code serviceLinked} one, under the path and
+     * name prefix CreateRole refuses for any other, with the refusal AWS was recorded answering
+     * ({@link ServiceLinkedRoleRefusals#reserved}).
+     */
+    private IamRole createRole(String roleName, String path, String assumeRolePolicyDocument,
+                               String description, int maxSessionDuration, Map<String, String> tags,
+                               String permissionsBoundaryArn, boolean serviceLinked) {
         validateRoleName(roleName);
+        String normalizedPath = normalizePath(path);
+        if (!serviceLinked) {
+            // The path the role would be stored under, as a caller giving no leading slash would still put it there.
+            ServiceLinkedRoleRefusals.reserved("CreateRole", Map.of("RoleName", roleName, "Path", normalizedPath))
+                    .ifPresent(refusal -> {
+                        throw refusal;
+                    });
+        }
         IamPolicyDocuments.checkTrustPolicy(assumeRolePolicyDocument);
         validateRoleDescription(description);
         if (permissionsBoundaryArn != null) {
@@ -1492,7 +1512,6 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                         "Role with name " + roleName + " already exists.", 409);
             }
             String roleId = "AROA" + randomId(16);
-            String normalizedPath = normalizePath(path);
             String arn = iamArn("role", normalizedPath, roleName);
             IamRole role = new IamRole(roleId, roleName, normalizedPath, arn, assumeRolePolicyDocument);
             role.setDescription(description);
@@ -1709,21 +1728,30 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
      * than after the service the role is linked to, which is what tells a caller what to stop
      * asking for.
      *
-     * <p>The other ten actions this package guards carry no recording of their own and keep
-     * {@link #requireNotServiceLinked}'s sentence, which is this emulator's own: the clause AWS
-     * would write for each of them is not a thing that can be inferred from this one, and some of
-     * those actions may not be refused by AWS at all. {@code docs/services/iam.md} says so rather
-     * than leaving ten invented clauses behind. The same guard also stands on
-     * {@link #replaceRolePolicies}, which no IAM action reaches, so it is not one of the ten.
+     * <p>The other ten actions this package guards answer through {@link #requireNotServiceLinked}:
+     * AWS's own message where its fidelity checks recorded the action's refusal, vendored in
+     * {@link ServiceLinkedRoleRefusals}, and this emulator's own sentence for the rest, as the clause
+     * AWS would write for each of them is not a thing that can be inferred from another, and some of
+     * those actions may not be refused by AWS at all. {@code docs/services/iam.md} says which. The
+     * same guard also stands on {@link #replaceRolePolicies}, which no IAM action reaches, so it is
+     * not one of the ten.
      */
     private static void requireMaxSessionDurationChangeable(IamRole role, String roleName) {
         refuseIfServiceLinked(role, () -> roleName
                 + " is an AWS service linked role, max session duration cannot be changed.");
     }
 
-    private static void requireNotServiceLinked(IamRole role, String roleName) {
-        refuseIfServiceLinked(role, () -> "Role " + roleName + " is a service-linked role for "
-                + linkedServicePrincipal(role) + "; request the change through that service.");
+    /**
+     * Refuses {@code operation} on a service-linked role with the message AWS was recorded answering it with
+     * ({@link ServiceLinkedRoleRefusals}), or, for an operation nothing records, this emulator's own. A null
+     * {@code operation} is a change no IAM action makes.
+     */
+    private static void requireNotServiceLinked(IamRole role, String roleName, String operation) {
+        refuseIfServiceLinked(role, () -> Optional.ofNullable(operation)
+                .flatMap(named -> ServiceLinkedRoleRefusals.message(named, "UnmodifiableEntity",
+                        Map.of("RoleName", roleName)))
+                .orElseGet(() -> "Role " + roleName + " is a service-linked role for "
+                        + linkedServicePrincipal(role) + "; request the change through that service."));
     }
 
     /**
@@ -1761,7 +1789,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             validateRoleName(roleName);
             IamRole role = getRole(roleName);
             requireSameRole(role, roleName, expectedRoleId);
-            requireNotServiceLinked(role, roleName);
+            requireNotServiceLinked(role, roleName, "DeleteRole");
             if (heldByAnInstanceProfile(roleName)) {
                 throw new AwsException("DeleteConflict", MUST_REMOVE_PROFILE_ROLES_FIRST, 409);
             }
@@ -1881,12 +1909,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             throw new AwsException("InvalidInput",
                     "Custom suffix is not allowed for " + awsServiceName, 400);
         }
-        String baseName = ServiceLinkedRoles.roleName(awsServiceName)
-                .orElseThrow(() -> new AwsException("InvalidInput",
-                        "The request must include a valid AWSServiceName, for example "
-                                + "es.amazonaws.com.", 400)); // partition-literal: AWS's own message text
-        String roleName = baseName
-                + (customSuffix == null || customSuffix.isEmpty() ? "" : "_" + customSuffix);
+        String roleName = serviceLinkedRoleName(awsServiceName, customSuffix);
         // AWSServiceName allows 128 characters and a CustomSuffix another 64, but AWS caps
         // RoleName at 64, on every action that takes one and on the Role this action returns,
         // so the two together can name a role AWS could not represent. The name is no longer
@@ -1913,11 +1936,69 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             String trustPolicy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
                     + "\"Principal\":{\"Service\":\"" + principal + "\"},\"Action\":\"sts:AssumeRole\"}]}";
             IamRole role = createRole(roleName, ServiceLinkedRoles.PATH + principal + "/",
-                    trustPolicy, description, 0, Map.of());
+                    trustPolicy, description, 0, Map.of(), null, true);
             role.setServiceLinkedRole(true);
+            role.getAttachedPolicyArns().addAll(serviceLinkedRolePolicyArns(awsServiceName));
             roles.put(roleName, role);
             return role;
         }
+    }
+
+    /**
+     * The service-linked role a service creates for itself when it is first used, as GuardDuty does
+     * when a detector is created: the account's own when it already has one, and a new one when it
+     * has none. Both happen under one lock, so two first uses at once make one role between them.
+     */
+    public IamRole ensureServiceLinkedRole(String awsServiceName, String customSuffix, String description) {
+        synchronized (resourceNameLock) {
+            String principal = ServicePrincipals.canonical(awsServiceName);
+            Optional<IamRole> existing = roles.get(serviceLinkedRoleName(awsServiceName, customSuffix))
+                    .filter(role -> role.isServiceLinkedRole() && linkedServicePrincipal(role).equals(principal));
+            if (existing.isPresent()) {
+                return existing.get();
+            }
+            return createServiceLinkedRole(awsServiceName, customSuffix, description);
+        }
+    }
+
+    /**
+     * Deletes the service-linked role a service made for one of its own resources, as that resource
+     * goes. A role the account has deleted already, or one that is not service-linked, is left as it
+     * is, and the find and the delete share the lock, so a role deleted in between is not an error.
+     */
+    public void deleteServiceLinkedRoleIfPresent(String roleName) {
+        synchronized (resourceNameLock) {
+            if (roles.get(roleName).filter(IamRole::isServiceLinkedRole).isPresent()) {
+                deleteServiceLinkedRole(roleName);
+            }
+        }
+    }
+
+    private static String serviceLinkedRoleName(String awsServiceName, String customSuffix) {
+        String baseName = ServiceLinkedRoles.roleName(awsServiceName)
+                .orElseThrow(() -> new AwsException("InvalidInput",
+                        "The request must include a valid AWSServiceName, for example "
+                                + "es.amazonaws.com.", 400)); // partition-literal: AWS's own message text
+        return baseName + (customSuffix == null || customSuffix.isEmpty() ? "" : "_" + customSuffix);
+    }
+
+    /**
+     * The ARNs of the AWS managed policies a principal's service-linked role starts with: each one
+     * the role table names, as this partition's catalog serves it. A policy the catalog does not
+     * hold is left off rather than attached under an ARN nothing resolves.
+     */
+    private List<String> serviceLinkedRolePolicyArns(String awsServiceName) {
+        String partition = regionResolver.getPartition();
+        Map<String, IamPolicy> catalog = awsManagedPolicies(partition);
+        List<String> arns = new ArrayList<>();
+        for (String pathAndName : ServiceLinkedRoles.policies(awsServiceName)) {
+            IamPolicy policy = catalog.get(
+                    (AwsManagedPolicies.arnPrefix(partition) + pathAndName).toLowerCase(Locale.ROOT));
+            if (policy != null) {
+                arns.add(policy.getArn());
+            }
+        }
+        return arns;
     }
 
     /**
@@ -1929,18 +2010,23 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             throw new AwsException("NoSuchEntity", "The request must include RoleName.", 404);
         }
         validateRoleName(roleName);
-        IamRole role = getRole(roleName);
-        // The path cannot classify a role — CreateRole will put an ordinary one under the
-        // service-role prefix — so only roles minted here are deletable through this action. The
-        // error is NoSuchEntity because that is what this action's published list carries.
-        if (!role.isServiceLinkedRole()) {
-            throw new AwsException("NoSuchEntity",
-                    "There is no service-linked role with name " + roleName + ".", 404);
+        String servicePrincipal;
+        // Under the lock ensureServiceLinkedRole finds or creates under, so a service's first use
+        // and a delete of the same role happen one after the other.
+        synchronized (resourceNameLock) {
+            IamRole role = getRole(roleName);
+            // The path cannot classify a role — CreateRole will put an ordinary one under the
+            // service-role prefix — so only roles minted here are deletable through this action. The
+            // error is NoSuchEntity because that is what this action's published list carries.
+            if (!role.isServiceLinkedRole()) {
+                throw new AwsException("NoSuchEntity",
+                        "There is no service-linked role with name " + roleName + ".", 404);
+            }
+            servicePrincipal = linkedServicePrincipal(role);
+            // Not deleteRole: that action refuses a service-linked role outright, and its
+            // detach-first conflict is not in this action's published error list either.
+            roles.delete(roleName);
         }
-        String servicePrincipal = linkedServicePrincipal(role);
-        // Not deleteRole: that action refuses a service-linked role outright, and its
-        // detach-first conflict is not in this action's published error list either.
-        roles.delete(roleName);
         LOG.infov("Deleted service-linked IAM role: {0}", roleName);
 
         String deletionTaskId = "task" + ServiceLinkedRoles.PATH + servicePrincipal + "/"
@@ -2013,7 +2099,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         validateRoleName(roleName);
         IamPolicyDocuments.checkTrustPolicy(policyDocument);
         IamRole role = getRole(roleName);
-        requireNotServiceLinked(role, roleName);
+        requireNotServiceLinked(role, roleName, "UpdateAssumeRolePolicy");
         role.setAssumeRolePolicyDocument(policyDocument);
         roles.put(roleName, role);
     }
@@ -2758,7 +2844,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         synchronized (resourceNameLock) {
             validateRoleName(roleName);
             IamRole role = getRole(roleName);
-            requireNotServiceLinked(role, roleName);
+            requireNotServiceLinked(role, roleName, "AttachRolePolicy");
             IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
             if (!role.getAttachedPolicyArns().contains(policy.getArn())) {
                 requireAttachableByCaller(policy, SERVICE_ROLE_POLICY_NOT_ATTACHABLE_TO_ROLE);
@@ -2773,7 +2859,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         synchronized (resourceNameLock) {
             validateRoleName(roleName);
             IamRole role = getRole(roleName);
-            requireNotServiceLinked(role, roleName);
+            requireNotServiceLinked(role, roleName, "DetachRolePolicy");
             String canonicalArn = canonicalPolicyArn(policyArn);
             if (!role.getAttachedPolicyArns().remove(canonicalArn)) {
                 throw PolicyNotFound.PLAIN.of(policyArn);
@@ -2798,7 +2884,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             validateRoleName(roleName);
             IamRole role = getRole(roleName);
             requireSameRole(role, roleName, expectedRoleId);
-            requireNotServiceLinked(role, roleName);
+            requireNotServiceLinked(role, roleName, null);
             // These are attachments, so they read with the attach family rather than with the
             // default: a replacement that cannot find one of them is the same answer an attach
             // would have given, which is what the boundary and the counts below already choose.
@@ -2953,7 +3039,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         synchronized (resourceNameLock) {
             validateRoleName(roleName);
             IamRole role = getRole(roleName);
-            requireNotServiceLinked(role, roleName);
+            requireNotServiceLinked(role, roleName, "PutRolePolicy");
             if (heldToBeingAPolicy) {
                 IamPolicyDocuments.checkInlinePolicy(policyDocument);
             }
@@ -3140,7 +3226,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         synchronized (resourceNameLock) {
             validateRoleName(roleName);
             IamRole role = getRole(roleName);
-            requireNotServiceLinked(role, roleName);
+            requireNotServiceLinked(role, roleName, "DeleteRolePolicy");
             if (role.getInlinePolicies().remove(policyName) == null) {
                 throw new AwsException("NoSuchEntity",
                         "The role policy with name " + policyName + " cannot be found.", 404);
@@ -3389,7 +3475,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         synchronized (resourceNameLock) {
             validateRoleName(roleName);
             InstanceProfile profile = getInstanceProfile(instanceProfileName);
-            requireNotServiceLinked(getRole(roleName), roleName);
+            requireNotServiceLinked(getRole(roleName), roleName, "AddRoleToInstanceProfile");
             List<String> roleNames = profile.getRoleNames();
             synchronized (roleNames) {
                 if (!roleNames.contains(roleName)) {
@@ -3417,7 +3503,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             InstanceProfile profile = getInstanceProfile(instanceProfileName);
             // Tolerates an already-deleted role that the profile still lists, so guard only what
             // is still there; what the profile never held is a different case and AWS refuses it.
-            roles.get(roleName).ifPresent(role -> requireNotServiceLinked(role, roleName));
+            roles.get(roleName).ifPresent(role -> requireNotServiceLinked(role, roleName, "RemoveRoleFromInstanceProfile"));
             List<String> roleNames = profile.getRoleNames();
             // Whether the pairing is there and the removal of it are one decision, taken on the
             // monitor the attach path holds, so a concurrent attach cannot land between them.
@@ -7836,7 +7922,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         synchronized (resourceNameLock) {
             IamRole role = getRole(roleName);
             requireSameRole(role, roleName, expectedRoleId);
-            requireNotServiceLinked(role, roleName);
+            requireNotServiceLinked(role, roleName, "PutRolePermissionsBoundary");
             String canonicalArn = requireBoundaryPolicy(permissionsBoundaryArn);
             role.setPermissionsBoundaryArn(canonicalArn);
             roles.put(roleName, role);
@@ -7854,7 +7940,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         synchronized (resourceNameLock) {
             IamRole role = getRole(roleName);
             requireSameRole(role, roleName, expectedRoleId);
-            requireNotServiceLinked(role, roleName);
+            requireNotServiceLinked(role, roleName, "DeleteRolePermissionsBoundary");
             if (role.getPermissionsBoundaryArn() == null) {
                 throw new AwsException("NoSuchEntity",
                         "Role " + roleName + " does not have a permissions boundary.", 404);

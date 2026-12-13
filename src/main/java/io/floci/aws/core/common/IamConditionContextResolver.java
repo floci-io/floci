@@ -136,7 +136,8 @@ public class IamConditionContextResolver {
 
     /**
      * The system clock, not the CDI one: Object Lock's remaining retention days has to count from the
-     * same now as S3Service, which checks retention against {@code Instant.now()}.
+     * same now as S3Service, which checks retention against {@code Instant.now()}, and the days without a KMS key's use
+     * from the same now as KmsService, which records the use with it.
      */
     @Inject
     public IamConditionContextResolver(Instance<DynamoDbFacade> dynamoDbFacade,
@@ -288,10 +289,11 @@ public class IamConditionContextResolver {
      * The condition keys the tables read from the record of the resource {@code resource} names for
      * {@code action}: what the service holding that resource keeps in the member a table asks for, by key, the IAM
      * condition key table's for the action ({@link StoredResourceArns#recorded}) and the request-resource table's for
-     * the resource's type, each value of a list ({@link StoredResourceArns#recordedValues}). Null when the action takes
-     * none, the ARN is of no type a table gives such a key, or the record holds nothing there, which is every resource
-     * a request names before the value is set on it. Read for each ARN on its own, as the stored tags are, and
-     * {@link #withResourceTags} puts them in that ARN's context.
+     * the resource's type, each value of a list ({@link StoredResourceArns#recordedValues}), and the request condition
+     * key table's keys holding the time since a date of the record, of the resource's namespace
+     * ({@link ElapsedConditionKeys}). Null when the action takes none, the ARN is of no type a table gives such a key,
+     * or the record holds nothing there, which is every resource a request names before the value is set on it. Read
+     * for each ARN on its own, as the stored tags are, and {@link #withResourceTags} puts them in that ARN's context.
      */
     public Map<String, List<String>> resourceKeys(String action, String resource) {
         if (!AwsArnUtils.isArn(resource)) {
@@ -300,7 +302,10 @@ public class IamConditionContextResolver {
         String namespace = AwsArnUtils.parse(resource).service();
         Map<String, IamConditionKeys.Resource> keys = IamConditionKeys.resources(action);
         Map<String, String> recordKeys = recordKeys(namespace, resource);
-        StoredResourceArns stored = keys.isEmpty() && recordKeys.isEmpty() ? null : storedResourceArns(namespace);
+        List<ElapsedConditionKeys.Elapsed> elapsed = ElapsedConditionKeys.of(action).stream()
+                .filter(key -> key.key().startsWith(namespace + ":")).toList();
+        StoredResourceArns stored = keys.isEmpty() && recordKeys.isEmpty() && elapsed.isEmpty()
+                ? null : storedResourceArns(namespace);
         if (stored == null) {
             return null;
         }
@@ -318,6 +323,12 @@ public class IamConditionContextResolver {
                 conditions.put(key, values);
             }
         });
+        for (ElapsedConditionKeys.Elapsed key : elapsed) {
+            String value = key.value(stored.recordedValues(resource, key.members()), clock.instant());
+            if (value != null) {
+                conditions.put(key.key(), List.of(value));
+            }
+        }
         return conditions.isEmpty() ? null : conditions;
     }
 
@@ -636,6 +647,39 @@ public class IamConditionContextResolver {
         }
         JsonNode body = PassedRoles.jsonBody(ctx);
         return body != null && body.has(member);
+    }
+
+    /**
+     * The values the request gives the member at {@code member}, spelled as the request condition key table spells it:
+     * {@code ?name} a query parameter, {@code ^Name} a header, {@code /label} the label of the route the request
+     * matches, and a bare name a Query form's parameter or a JSON body's member. A query parameter or a header gives
+     * the one value a handler binding it reads, the first of a repeated parameter, and none when it is blank, as a
+     * handler takes a blank one for none (CodeArtifact's {@code duration}). Empty when the request names none.
+     */
+    public static List<String> requestValues(String credentialScope, String member, ContainerRequestContext ctx) {
+        String name = member.startsWith("?") || member.startsWith("^") || member.startsWith("/")
+                ? member.substring(1) : member;
+        if (member.startsWith("?")) {
+            return bound(ctx.getUriInfo() == null ? null : ctx.getUriInfo().getQueryParameters().getFirst(name));
+        }
+        if (member.startsWith("^")) {
+            return bound(RequestResources.headerValue(ctx, name));
+        }
+        if (member.startsWith("/")) {
+            return Optional.ofNullable(IamActionRegistry.pathLabels(credentialScope, ctx).get(name)).map(List::of)
+                    .orElse(List.of());
+        }
+        String form = formParameters(ctx).get(name);
+        if (form != null) {
+            return List.of(form);
+        }
+        JsonNode body = PassedRoles.jsonBody(ctx);
+        return body == null ? List.of() : memberValues(body, name, false);
+    }
+
+    /** The value a handler binding a parameter reads: none for one absent or blank. */
+    private static List<String> bound(String value) {
+        return value == null || value.isBlank() ? List.of() : List.of(value);
     }
 
     /**

@@ -197,6 +197,23 @@ class JwtSignatureVerifierTest {
         assertTrue(exception.getMessage().contains("must use HTTPS"));
     }
 
+    /** No issuer lives on a link-local or instance metadata address, so allowing private targets opens neither. */
+    @Test
+    void privateNetworkOptInStillRefusesMetadataAddresses() throws Exception {
+        String token = signToken("test-key-1", privateKey);
+
+        for (String metadata : new String[] {"http://169.254.169.254", "https://169.254.170.2",
+                "http://[fd00:ec2::254]", "https://[fe80::1]"}) {
+            JwtSignatureVerifier.JwtVerificationException exception = assertThrows(
+                    JwtSignatureVerifier.JwtVerificationException.class, () -> verifier.verify(token, metadata));
+            assertTrue(exception.getMessage().contains("private or local address"), exception.getMessage());
+        }
+        JwtSignatureVerifier.JwtDnsResolver resolver = new JwtSignatureVerifier.JwtDnsResolver(
+                dnsResolver(host -> new InetAddress[]{InetAddress.ofLiteral("127.0.0.1"),
+                        InetAddress.ofLiteral("169.254.169.254")}), true);
+        assertThrows(UnknownHostException.class, () -> resolver.resolve("issuer.example.com"));
+    }
+
     @Test
     void rejectsMalformedIssuerScheme() throws Exception {
         String token = signToken("test-key-1", privateKey);

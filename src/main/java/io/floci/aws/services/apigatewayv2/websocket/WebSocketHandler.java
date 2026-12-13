@@ -1,12 +1,14 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.ProxyPeerAddresses;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.RequestSourceAddress;
 import io.floci.aws.core.common.WebSocketUpgrades;
 import io.floci.aws.services.apigateway.ApiGatewayExecuteApiHostFilter;
 import io.floci.aws.services.apigateway.ApiGatewayService;
@@ -17,6 +19,7 @@ import io.floci.aws.services.apigatewayv2.model.Integration;
 import io.floci.aws.services.apigatewayv2.model.Route;
 import io.floci.aws.services.apigatewayv2.model.Stage;
 import io.vertx.core.Vertx;
+import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.ServerWebSocket;
 import io.vertx.core.net.HostAndPort;
 import io.vertx.ext.web.Router;
@@ -70,6 +73,7 @@ public class WebSocketHandler {
     private final String baseHostname;
     private final ObjectMapper objectMapper;
     private final Vertx vertx;
+    private final ProxyPeerAddresses proxyPeers;
 
     @Inject
     public WebSocketHandler(ApiGatewayV2Service apiGatewayV2Service,
@@ -82,7 +86,8 @@ public class WebSocketHandler {
                             RegionResolver regionResolver,
                             EmulatorConfig config,
                             ObjectMapper objectMapper,
-                            Vertx vertx) {
+                            Vertx vertx,
+                            ProxyPeerAddresses proxyPeers) {
         this.apiGatewayV2Service = apiGatewayV2Service;
         this.apiGatewayService = apiGatewayService;
         this.connectionManager = connectionManager;
@@ -94,6 +99,7 @@ public class WebSocketHandler {
         this.baseHostname = config.hostname().orElse("localhost");
         this.objectMapper = objectMapper;
         this.vertx = vertx;
+        this.proxyPeers = proxyPeers;
     }
 
     /**
@@ -288,8 +294,7 @@ public class WebSocketHandler {
         long connectedAt = System.currentTimeMillis();
 
         // Extract source IP and user agent from the upgrade request
-        String sourceIp = ctx.request().remoteAddress() != null
-                ? ctx.request().remoteAddress().host() : "127.0.0.1";
+        String sourceIp = sourceIp(ctx.request());
         String userAgent = ctx.request().getHeader("User-Agent");
         boolean secureTransport = ctx.request().isSSL();
 
@@ -348,6 +353,17 @@ public class WebSocketHandler {
             completeUpgrade(ctx, connectionId, apiId, stageName, region,
                     connectedAt, sourceIp, userAgent);
         }
+    }
+
+    /**
+     * The address the upgrade request was made from, as {@link RequestSourceAddress} reads it: with TLS on, the
+     * client Floci's TLS proxy accepted rather than the loopback end of the proxy's own connection. Loopback when the
+     * connection names none, so the authorizer's {@code aws:SourceIp} and the connection's identity keep the address
+     * they had.
+     */
+    private String sourceIp(HttpServerRequest request) {
+        String address = RequestSourceAddress.of(request, proxyPeers);
+        return address != null ? address : "127.0.0.1";
     }
 
     /**

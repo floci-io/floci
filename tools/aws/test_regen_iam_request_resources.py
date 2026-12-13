@@ -2511,7 +2511,7 @@ def test_a_record_key_namespace_reads_each_key_at_the_member_its_vendored_source
         {"key": "svc:entryType", "member": "type"}, {"key": "svc:groups", "member": "groups"},
         {"key": "svc:name", "member": "name"}, {"key": "svc:scope", "member": "scope"},
         {"key": "svc:absent", "member": "absent"}]}), encoding="utf-8")
-    monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {"svc": source})
+    monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {"svc": (source, "keys", "member")})
     monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {"shapes": {
         "AccessEntry": {"type": "structure", "members": {
             "type": {"shape": "String"}, "groups": {"shape": "Strings"}, "name": {"shape": "String"},
@@ -2527,6 +2527,52 @@ def test_a_record_key_namespace_reads_each_key_at_the_member_its_vendored_source
     assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == {"svc": {"access-entry": {
         "svc:entryType": {"member": "type"}, "svc:groups": {"member": "groups"}}}}
     monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {})
+    assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == {}
+
+
+def test_a_record_key_namespace_with_no_shape_named_after_its_type_reads_the_one_output_record_holding_its_members(
+        monkeypatch, tmp_path):
+    source = tmp_path / "properties.json"
+    source.write_text(json.dumps({"properties": [
+        {"key": "svc:KeySpec", "property": "KeySpec"}, {"key": "svc:MultiRegion", "property": "MultiRegion"},
+        {"key": "svc:MultiRegionKeyType", "property": "MultiRegionKeyType"}]}), encoding="utf-8")
+    monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {"svc": (source, "properties", "property")})
+    shapes = {
+        "DescribeKeyResponse": {"type": "structure", "members": {"KeyMetadata": {"shape": "KeyMetadata"}}},
+        "KeyMetadata": {"type": "structure", "members": {
+            "KeySpec": {"shape": "String"}, "MultiRegion": {"shape": "Boolean"},
+            "MultiRegionConfiguration": {"shape": "MultiRegionConfiguration"}}},
+        "MultiRegionConfiguration": {"type": "structure", "members": {"MultiRegionKeyType": {"shape": "String"}}},
+        # A request's structure holding them all is no record of the key.
+        "CreateKeyRequest": {"type": "structure", "members": {
+            "KeySpec": {"shape": "String"}, "MultiRegion": {"shape": "Boolean"},
+            "Configuration": {"shape": "MultiRegionConfiguration"}}},
+        "String": {"type": "string"}, "Boolean": {"type": "boolean"}}
+    operations = {"DescribeKey": {"output": {"shape": "DescribeKeyResponse"}},
+                  "CreateKey": {"input": {"shape": "CreateKeyRequest"}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {"operations": operations, "shapes": shapes}})
+    document = {"Name": "svc", "ConditionKeys": [], "Resources": [
+        {"Name": "key", "ARNFormats": ["arn:${Partition}:svc:${Region}:${Account}:key/${KeyId}"],
+         "ConditionKeys": ["aws:ResourceTag/${TagKey}", "svc:KeySpec", "svc:MultiRegion", "svc:MultiRegionKeyType"]}]}
+    # Each key at its own member of the record, or at the member of the structure the record holds it in.
+    assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == {"svc": {"key": {
+        "svc:KeySpec": {"member": "KeySpec"}, "svc:MultiRegion": {"member": "MultiRegion"},
+        "svc:MultiRegionKeyType": {"member": "MultiRegionConfiguration.MultiRegionKeyType"}}}}
+    # Two output records holding them all, or none once the record drops a member, name no record of the type: the
+    # generation is refused rather than the type's keys dropped.
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {
+        "operations": {**operations, "ReplicateKey": {"output": {"shape": "ReplicaKeyMetadata"}}},
+        "shapes": {**shapes, "ReplicaKeyMetadata": shapes["KeyMetadata"]}}})
+    with pytest.raises(ValueError, match="no one record of svc's key holding KeySpec, MultiRegion"):
+        r.resource_keys([document], Path("."), {"svc": ["svc"]})
+    dropped = {name: dict(member) for name, member in shapes["KeyMetadata"]["members"].items() if name != "KeySpec"}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {
+        "operations": operations,
+        "shapes": {**shapes, "KeyMetadata": {"type": "structure", "members": dropped}}}})
+    with pytest.raises(ValueError, match="properties.json names for svc:KeySpec"):
+        r.resource_keys([document], Path("."), {"svc": ["svc"]})
+    # A type its source names no key for has no record to find.
+    document["Resources"][0]["ConditionKeys"] = ["aws:ResourceTag/${TagKey}"]
     assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == {}
 
 

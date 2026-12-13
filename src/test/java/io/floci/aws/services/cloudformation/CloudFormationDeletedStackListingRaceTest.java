@@ -88,8 +88,7 @@ class CloudFormationDeletedStackListingRaceTest {
 
             List<String> stillRunning = new ArrayList<>();
             try {
-                deleteStack(stackName);
-                CfnStackWaits.awaitStatus(stackId, "DELETE_COMPLETE");
+                CfnStackWaits.deleteStackAndVerifyStatus(stackName, stackId, null);
             } finally {
                 // In a finally so a failing delete stops the pollers on its way out rather than
                 // leaving them spinning, which would bury the failure that caused it.
@@ -135,16 +134,5 @@ class CloudFormationDeletedStackListingRaceTest {
 
         return response.substring(response.indexOf("<StackId>") + "<StackId>".length(),
                 response.indexOf("</StackId>"));
-    }
-
-    private void deleteStack(String stackName) {
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "DeleteStack")
-            .formParam("StackName", stackName)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200);
     }
 }

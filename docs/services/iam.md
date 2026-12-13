@@ -3179,9 +3179,13 @@ ARN is decoded once, as the Go SDK encodes it. An S3 Control route Floci does no
 alike, none outranking the other, as one naming two of S3's sub-resources, runs as whichever its handler picks, so
 it is refused. A `HEAD` that Floci serves with the handler of a `GET`, as it serves every `HEAD` no handler of its
 own takes, is matched as that `GET`, since that operation is the one that runs: Lambda's `GetFunction` route takes
-a `HEAD` of a function. A route
-matching nothing is not checked, and an unsigned request on one is not refused; the other REST services' routes
-are not vendored yet.
+a `HEAD` of a function. A path no model
+gives is not checked, and an unsigned request on one is not refused. A path a service's model gives, sent with a
+method it does not give there, is no operation of the service, so no action covers it: the request is refused with
+`MethodNotAllowedException` (405), in the AWS IoT data plane's words, "The specified combination of HTTP verb and URI
+is not supported" (`MethodNotAllowed` in a REST-XML service's `ErrorResponse`), whatever the caller's policies allow
+and whichever service it is signed for. A method the model gives there only with a query, as S3's `POST` on a bucket,
+where a browser's form is posted too, is one it gives.
 
 An S3 `CreateBucket` is checked as `s3:CreateBucket`, and also needs one action for each header
 that configures the new bucket, as the CreateBucket API reference lists them:
@@ -3264,7 +3268,9 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   in the caller's account, as the `PutBucketEncryption` reference says AWS KMS resolves a default's alias "within
   the requester's account", an upload's in its initiator's and an object's in its owner's. The AWS managed key needs
   neither action, a disabled key is refused, and a key KMS holds nothing under is left to S3, as with IAM
-  enforcement off.
+  enforcement off. Step Functions operations have `forwarded` entries too, from the two tables of its developer guide,
+  and `executionRole` gives what an execution's role needs on the key, from the guide's sentences on it:
+  see [Customer managed keys under IAM enforcement](step-functions.md#customer-managed-keys-under-iam-enforcement).
 - **Object lock:**
   - Object retention and legal hold use their own actions: `s3:GetObjectRetention`,
     `s3:PutObjectRetention`, `s3:GetObjectLegalHold` and `s3:PutObjectLegalHold`.
@@ -3594,6 +3600,11 @@ role each passes:
   its account or partition by an Automation system variable (`{{global:ACCOUNT_ID}}`, `{{global:AWS_PARTITION}}`) is
   checked in the request's own. Floci serves none of the three operations yet, but IAM enforcement checks the role
   before the request reaches them.
+- **Lex V2:** `CreateBot` and `UpdateBot` pass the bot's `roleArn`, `StartTestSetGeneration` its `roleArn`, and
+  `StartImport` the `roleArn` of the bot or test set it imports, all to `lexv2.amazonaws.com`. That role is a service
+  role now that Lex V2 moves bots off service-linked roles ("Support for service-linked roles ends by the end of
+  2026"). Floci serves no Lex V2 operation yet: its routes, the resources and tags each request names and the roles it
+  passes are read ahead of the service, so a Lex V2 request is checked as AWS checks it as soon as Floci serves it.
 
 Launching an instance from a launch template does not check the template's role, as on AWS: the EC2
 user guide warns that a user who can create launch template versions "can potentially update a launch
@@ -3617,8 +3628,8 @@ be granted the PassRole permission." Removing a role from an RDS instance or clu
 adding one is, since the Service Reference lists `iam:PassRole` for both.
 
 Every other operation the Service Reference lists with `iam:PassRole`, in the services Floci serves
-over the JSON and Query protocols and Smithy RPC v2 CBOR and in the REST services whose routes are
-authorized as operations, is checked from a table generated from the Service Reference and
+over the JSON and Query protocols and Smithy RPC v2 CBOR, in the REST services whose routes are
+authorized as operations, and in Lex V2 ahead of its service, is checked from a table generated from the Service Reference and
 botocore's models, every API version botocore ships of each (Lambda's 2014-11-11 `AddEventSource`
 passes the invocation role its `Role` names), `src/main/resources/aws/iam-passed-roles.json`. A
 request member names a role when its name ends in `Role`, `RoleArn` or `RoleName` (or a plural, or
@@ -5018,6 +5029,18 @@ floci populates:
   `DisassociateAccessPolicy` carries its `policyArn` in its path, and `eks:policyArn` is read from that label: the
   generator reads a member of a request's path for the namespaces it grants (`PATH_MEMBER_NAMESPACES`, EKS and S3
   Tables).
+- `kms:KeySpec`, `kms:KeyUsage`, `kms:KeyOrigin`, `kms:MultiRegion` and `kms:MultiRegionKeyType` on every action
+  acting on a key: the key's `KeySpec`, `KeyUsage`, `Origin`, `MultiRegion` and its `MultiRegionConfiguration`'s
+  `MultiRegionKeyType`, read from the key KMS holds, as `DescribeKey` gives them. The Service Reference lists the keys
+  on the `key` resource type, and the
+  [Service Authorization Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_kms.html)
+  row of each names the property it holds "of the AWS KMS key created by or used in the operation", on "any operation
+  that is authorized for a KMS key resource". `tools/aws/fetch_kms_conditions.py` vendors each row's property into
+  `tools/aws/sources/kms-condition-keys.json`, and `tools/aws/regen_iam_request_resources.py` finds it in botocore's
+  record of a key, the one structure an output reaches holding every such property (`KeyMetadata`), giving
+  `resourceKeys` in `iam-request-resources.json` the member each key is read from, a nested one as
+  `MultiRegionConfiguration.MultiRegionKeyType`. A key in one Region has no multi-Region key type, so a `Null` check
+  on `kms:MultiRegionKeyType` matches it.
 - `kms:CallerAccount` and `kms:EncryptionContextKeys`: the caller's account, on every action the Service Reference
   gives the key, and the key of each pair of the encryption context a request carries, read where
   `kms:EncryptionContext:<context-key>` is read, with each pair's key in place of its value. No member is named as
@@ -5060,7 +5083,22 @@ floci populates:
   `kms:EncryptionContext:${EncryptionContextKey}`, whose `EncryptionContext` ReEncrypt's request does not have, is
   read on `kms:ReEncryptFrom` from `SourceEncryptionContext`, "the encryption context to use to decrypt the
   ciphertext", and on `kms:ReEncryptTo` from `DestinationEncryptionContext`, and `kms:EncryptionContextKeys` with
-  it.
+  it. The guide gives `kms:TrailingDaysWithoutKeyUsage`, on `DisableKey` and `ScheduleKeyDeletion`, as "the number
+  of trailing days without cryptographic operations on a KMS key", "always rounded down", by three formulas, each
+  naming the member of the key's record it counts from: "Timestamp of KeyLastUsage" for a key used since tracking
+  started, `KeyCreationDate` for one not used and created on or after the `TrackingStartDate`, and
+  `TrackingStartDate` for one created before it. The fetcher vendors the formulas, and the table carries them as the
+  guide gives them (`elapsedKeys`), with the record botocore gives them in: the output of `GetKeyLastUsage`, the one
+  operation holding each of those members as a timestamp, whose `KeyLastUsage.Timestamp` botocore documents as
+  absent "if the key has not been used since KMS began tracking" and whose `KeyCreationDate` as when the key "was
+  created". The guide's page on a key's last usage
+  ([monitoring-keys-determining-usage](https://docs.aws.amazon.com/kms/latest/developerguide/monitoring-keys-determining-usage.html))
+  lists the operations whose use the record holds ("Only the following successful cryptographic operations are
+  tracked"), which the fetcher vendors whole and the generator checks against the enumeration botocore gives the
+  record's last operation, and says `ReEncrypt` "uses two keys" whose use "is recorded for both keys": the table
+  gives each operation the members of its result naming the keys it records its use on (`recordedBy`), each
+  operation's `KeyId` and `ReEncrypt`'s `SourceKeyId` too. The value is read from the record of the key the action
+  is checked on, at the present time.
 - `eks:accessEntryType`, `eks:clusterName`, `eks:kubernetesGroups`, `eks:principalArn` and `eks:username` on the
   access entry itself: what the entry EKS holds records in the member the vendored rows above name for each key,
   on every operation acting on one (`DescribeAccessEntry`, `UpdateAccessEntry`, `DeleteAccessEntry`,
@@ -5252,7 +5290,9 @@ the shape captured against AWS:
 
 The same filter sees the API Gateway execute path, Lambda function URLs, CloudFront serving, the Cognito
 OIDC endpoints and Floci's own health endpoint, all of which are unsigned by design. No route of a model
-takes any of them, so they still reach the service. These REST requests are not refused either:
+takes any of them, so they still reach the service. A route several services share is refused as any of theirs is:
+GuardDuty and Macie both route `GET /admin`, and Macie and Security Hub `/members`. So is a method a service's
+model does not give on a path it does, as IoT's `PUT /rules/{ruleName}`. These REST requests are not refused:
 
 - An unsigned S3 call reaches S3, which decides an anonymous request from the bucket policy, the ACLs
   and Block Public Access, as AWS does, under IAM enforcement as under `floci.services.s3.enforce-auth`.
@@ -5260,8 +5300,6 @@ takes any of them, so they still reach the service. These REST requests are not 
   action, a `PutBucketTagging`'s tags and a listing's query string among them, so a statement limited
   by one decides an anonymous request as it decides a signed one.
   S3 Control's routes are signed for S3 too, but are refused as above.
-- A route several services share, which only the signing scope tells apart, names no service when
-  unsigned. GuardDuty, Macie and Security Hub all route `/admin`.
 - A token Floci mints for its own Athena query engine is resolved to its account on the Glue Iceberg REST
   endpoint before this check runs, so the engine's requests pass.
 - A bearer token invoking an AgentCore runtime or harness configured with a `customJWTAuthorizer` is
@@ -5334,9 +5372,9 @@ the emulator cannot reason about:
 
 | Case | Behaviour |
 | --- | --- |
-| Unresolvable action | Allowed. An action the registry cannot resolve is not evaluated. The credential is still checked on an RPC call, as in the rows below. A REST request is left alone: a path no model's route takes, such as the API Gateway execute path or a Lambda function URL, is unsigned by design. |
+| Unresolvable action | Allowed. An action the registry cannot resolve is not evaluated. The credential is still checked on an RPC call, as in the rows below. A REST request is left alone: a path no model's route takes, such as the API Gateway execute path or a Lambda function URL, is unsigned by design. One whose path a service's model gives with another method alone is **rejected** with `405 MethodNotAllowedException`: no operation is sent so, and no action covers it. |
 | No `Authorization` header, RPC protocol | **Rejected** with `403 MissingAuthenticationToken`, unless the operation is one AWS itself serves without credentials. |
-| No `Authorization` header, REST protocol | **Rejected** with `403 MissingAuthenticationToken` on a route of a service's model, unless the operation is one AWS itself serves without credentials. Allowed for S3, which decides an anonymous request itself, and on the API Gateway execute path, Lambda function URLs, CloudFront serving and the Cognito OIDC endpoints, which are unsigned by design. |
+| No `Authorization` header, REST protocol | **Rejected** with `403 MissingAuthenticationToken` on a route of a service's model, or a path of one sent with a method it does not give there, unless the operation is one AWS itself serves without credentials. Allowed for S3, which decides an anonymous request itself, and on the API Gateway execute path, Lambda function URLs, CloudFront serving and the Cognito OIDC endpoints, which are unsigned by design. |
 | `sts:GetCallerIdentity` | No policy is evaluated: AWS returns caller identity even when a policy denies it. The credential is still checked: a key that exists nowhere or is inactive, an expired session, or a header with no readable credential is refused as below. |
 | Access key that exists nowhere | **Rejected** with `403`, in each protocol's own vocabulary: `InvalidAccessKeyId` for S3, `InvalidClientTokenId` for Query services, `UnrecognizedClientException` for JSON services. Allowing it would let any string authorize the request. A presigned POST is the exception: its credential is in the form body, so a key that exists nowhere, or a credential that cannot be read, is left to S3's own presigned-POST check, and uploads as an unsigned request would when that check is off. An inactive key or an expired session is refused there as everywhere else. |
 | Inactive access key | **Rejected** the same way: a deactivated key can no longer be used by API calls until it is activated again. |
@@ -5352,13 +5390,36 @@ the emulator cannot reason about:
 service-linked. As on AWS, a role carrying that mark is protected: `AttachRolePolicy`,
 `DetachRolePolicy`, `PutRolePolicy`, `DeleteRolePolicy`, `PutRolePermissionsBoundary`,
 `DeleteRolePermissionsBoundary`, `UpdateAssumeRolePolicy`, `AddRoleToInstanceProfile`,
-`RemoveRoleFromInstanceProfile` and `DeleteRole` all answer `UnmodifiableEntity` and name the
-linked service to go through instead. The description is the one field AWS leaves editable, "from
+`RemoveRoleFromInstanceProfile` and `DeleteRole` all answer `UnmodifiableEntity`, worded as
+[Service-linked role refusals](#service-linked-role-refusals) sets out. The description is the one field AWS leaves editable, "from
 the IAM console, API, or CLI", so `UpdateRoleDescription` goes through on a service-linked role and
 so does an `UpdateRole` carrying only a `Description`; `UpdateRole` answers `UnmodifiableEntity`
 once it carries `MaxSessionDuration`, and then writes neither field. `TagRole` and `UntagRole` are
 allowed, as on AWS. Within the IAM API `DeleteServiceLinkedRole` is the only way to remove such a
 role — the emulator's own `/_floci/state/reset` still clears it along with everything else.
+
+`CreateRole` refuses what AWS reserves for these roles, so an ordinary role cannot pass for one: a
+`Path` beginning with `/aws-service-role` is `InvalidInput` "Paths beginning with
+'/aws-service-role' are reserved for AWS Service Linked Roles", and a `RoleName` beginning with
+`AWSServiceRoleFor` is `InvalidInput` "Role name prefix AWSServiceRoleFor can only be used for AWS
+Service Linked Roles". Both are AWS's own answers, read with the prefix each is about from AWS's
+emulator evaluation suite, whose checks assert them against real AWS, into
+`src/main/resources/iam/service-linked-role-refusals.json` by
+`tools/aws/fetch_iam_slr_refusals.py`. A role a service creates is made under both and is not
+refused.
+
+The new role starts with the AWS managed policy its service attaches, so
+`ListAttachedRolePolicies` on the `ecs.amazonaws.com` role returns
+`/aws-service-role/AmazonECSServiceRolePolicy`, and that policy's `AttachmentCount` counts the
+role until `DeleteServiceLinkedRole` removes it.
+
+Services that create their own role do so in IAM when they are first used, as on AWS, so the role a
+resource reports is one `GetRole` answers for: GuardDuty's when a detector is enabled, on
+`CreateDetector` or `UpdateDetector`, Macie's on `EnableMacie` and in the account
+`EnableOrganizationAdminAccount` designates, Resource Access Manager's on `EnableSharingWithAwsOrganization`, Application Auto
+Scaling's on every `RegisterScalableTarget` of a namespace that has one, and Amazon Connect's on
+`CreateInstance`, one for each instance, which `DeleteInstance` deletes. A role the account already
+has is the one used, and one it deleted is made again on the next use.
 
 Four deviations to be aware of:
 
@@ -5370,7 +5431,12 @@ Four deviations to be aware of:
   its own header where the generator keeps it right, generated by
   `tools/slr/service_linked_roles.py` and gated by `make slr-check`, and
   each row records whether it rests on a recorded create, on a role ARN in AWS's own managed policy
-  documents, or on a cited page of AWS documentation. A principal outside the table still gets the
+  documents, or on the role's page of AWS documentation. Those pages are vendored in
+  `tools/slr/docs.json` by `tools/slr/fetch_slr_docs.py`, which reads each statement AWS words as
+  "The `<role>` service-linked role trusts the following services to assume the role:
+  `<principal>`", and the "Service-linked role ARN reference" table of the Application Auto
+  Scaling User Guide. A page naming a principal for more than one role, or a role for more than
+  one principal, names none of them. A principal outside the table still gets the
   derived name, so reading the name back from the create response is still better than computing
   it, but for a service in the table it now matches AWS.
 - **A `CustomSuffix` is refused for the services AWS is recorded refusing it.** The API Reference
@@ -5386,26 +5452,37 @@ Four deviations to be aware of:
   task id it hands back is already finished and `GetServiceLinkedRoleDeletionStatus` always
   reports `SUCCEEDED`. The `IN_PROGRESS`, `NOT_STARTED` and `FAILED` states never occur, and no
   failure `Reason` is ever returned — a poll loop works, but its failure branch is never taken.
-- **`CreateRole` accepts the `/aws-service-role/` path, which AWS reserves.** AWS rejects that
-  prefix on `CreateRole`; Floci allows it and treats the result as an ordinary role, since the
-  service-linked mark comes from the action that minted the role rather than from its path. Such
-  a role stays fully modifiable, and `DeleteServiceLinkedRole` answers `NoSuchEntity` for it.
+- **Only a service with a recorded create or a documented policy starts with its policy.**
+  Nothing in the API Reference or the Service Authorization Reference pairs a service with the
+  policy its role carries, so the same table takes it from the `ListAttachedRolePolicies` AWS
+  answered right after each recorded create, vendored in `tools/slr/recordings.json`, and
+  otherwise from the role's page of AWS documentation, as GuardDuty's says "The role is configured
+  with the following AWS managed policy, named AmazonGuardDutyServiceRolePolicy." A page gives a
+  role its policy only when the role's sections name exactly one service-role policy the bundled
+  managed policy catalog holds. A service neither covers starts with no attached policy, and a
+  policy the catalog does not hold is left off rather than attached under an ARN `GetPolicy`
+  cannot resolve.
 
 ## Service-linked role refusals
 
-A service-linked role is immutable, and this package refuses eleven actions on one. Only one of
-those refusals is recorded, and it is worded differently from the rest: `UpdateRole` changing
-`MaxSessionDuration` answers `UnmodifiableEntity` 400 with `<roleName> is an AWS service linked
-role, max session duration cannot be changed.`, recorded 2026-10-29, where the clause names the
-change refused rather than the service the role is linked to.
+A service-linked role is immutable, and this package refuses eleven actions on one. Six of those
+refusals are recorded. `UpdateRole` changing `MaxSessionDuration` answers `UnmodifiableEntity` 400
+with `<roleName> is an AWS service linked role, max session duration cannot be changed.`, recorded
+2026-10-29, where the clause names the change refused. `DeleteRole`, `AttachRolePolicy`,
+`PutRolePolicy`, `UpdateAssumeRolePolicy` and `DeleteRolePermissionsBoundary` answer
+`UnmodifiableEntity` 400 with `Cannot perform the operation on the protected role '<roleName>' -
+this role is only modifiable by AWS`, as AWS's emulator evaluation suite asserts against real AWS,
+vendored in `src/main/resources/iam/service-linked-role-refusals.json` by
+`tools/aws/fetch_iam_slr_refusals.py`.
 
-The other ten keep this package's own sentence, `Role <name> is a service-linked role for
-<principal>; request the change through that service.` Nothing records them, the clause AWS would
-write for each cannot be inferred from the one that is recorded, and AWS may not refuse all of them
-this way at all, so inventing ten clauses would put words in AWS's mouth. A recording for any of
-them moves that action alone. The same guard stands on one path no IAM action reaches, the policy
-replacement an IAM Identity Center permission set provisions a role through, which is why ten
-actions carry the sentence where eleven call sites test the mark.
+The other five, `DetachRolePolicy`, `DeleteRolePolicy`, `PutRolePermissionsBoundary`,
+`AddRoleToInstanceProfile` and `RemoveRoleFromInstanceProfile`, keep this package's own sentence,
+`Role <name> is a service-linked role for <principal>; request the change through that service.`
+Nothing records them, and AWS may not refuse all of them this way at all, so giving them a recorded
+sentence would put words in AWS's mouth. A recording for any of them moves that action alone, once
+the fetcher reads the check that holds it. The same guard stands on one path no IAM action reaches, the policy
+replacement an IAM Identity Center permission set provisions a role through, which is no IAM action,
+so the guard the ten share stands at eleven call sites.
 
 The description is not one of the eleven: AWS documents it as editable on any role, and both
 `UpdateRole` carrying only a description and `UpdateRoleDescription` are taken here, with the guard

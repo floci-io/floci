@@ -582,7 +582,7 @@ public class EcrJsonHandler {
 
     private Response handleTagResource(JsonNode request, String region) {
         String resourceArn = JsonNodes.asText(request.path("resourceArn"), null);
-        String repoName = repoNameFromArn(resourceArn);
+        String repoName = service.repositoryNameForArn(resourceArn, region);
         Map<String, String> tags = parseTags(request.path("tags"));
         service.tagResource(repoName, accountFromArn(resourceArn), tags, region);
         return Response.ok(objectMapper.createObjectNode()).build();
@@ -590,7 +590,7 @@ public class EcrJsonHandler {
 
     private Response handleUntagResource(JsonNode request, String region) {
         String resourceArn = JsonNodes.asText(request.path("resourceArn"), null);
-        String repoName = repoNameFromArn(resourceArn);
+        String repoName = service.repositoryNameForArn(resourceArn, region);
         List<String> keys = parseStringList(request.path("tagKeys"));
         service.untagResource(repoName, accountFromArn(resourceArn), keys, region);
         return Response.ok(objectMapper.createObjectNode()).build();
@@ -598,7 +598,7 @@ public class EcrJsonHandler {
 
     private Response handleListTagsForResource(JsonNode request, String region) {
         String resourceArn = JsonNodes.asText(request.path("resourceArn"), null);
-        String repoName = repoNameFromArn(resourceArn);
+        String repoName = service.repositoryNameForArn(resourceArn, region);
         Map<String, String> tags = service.listTagsForResource(repoName, accountFromArn(resourceArn), region);
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -904,12 +904,6 @@ public class EcrJsonHandler {
                 JsonNodes.asText(e.path("imageTag"), null),
                 JsonNodes.asText(e.path("imageDigest"), null))));
         return out;
-    }
-
-    private static String repoNameFromArn(String arn) {
-        if (arn == null) return null;
-        int idx = arn.indexOf(":repository/");
-        return idx < 0 ? null : arn.substring(idx + ":repository/".length());
     }
 
     private static String accountFromArn(String arn) {

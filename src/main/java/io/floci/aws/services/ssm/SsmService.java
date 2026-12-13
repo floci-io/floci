@@ -2340,7 +2340,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
         return !parsed.accountId().isEmpty() && !parsed.accountId().equals(accountId)
                 && parsed.resource().startsWith(DOCUMENT_PREFIX)
-                && parsed.partition().equals(regionResolver.partitionForRegion(parsed.region()))
+                && regionResolver.inRegionPartition(parsed)
                 && AccountAwareStorageBackend.readInAccount(documentStore, parsed.accountId(),
                         regionKey(parsed.region(), parsed.resource().substring(DOCUMENT_PREFIX.length()))).isPresent();
     }

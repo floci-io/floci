@@ -1,8 +1,12 @@
 package io.floci.aws.services.rds.proxy;
 
+import com.github.dockerjava.api.DockerClient;
+import io.floci.aws.core.common.docker.ContainerExec;
+import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.testutil.SigV4TokenTestHelper;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.xml.XmlPath;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.postgresql.Driver;
@@ -30,6 +34,12 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class RdsPostgresMasterRoleIntegrationTest {
     private static final String MASTER = "master";
     private static final String PASSWORD = "Master123!";
+
+    @Inject
+    RdsService rdsService;
+
+    @Inject
+    DockerClient dockerClient;
 
     @Test
     void theMasterIsAnOrdinaryRoleInRdsSuperuserAndKeepsItThroughASnapshot() throws Exception {
@@ -64,6 +74,7 @@ class RdsPostgresMasterRoleIntegrationTest {
                 assertEquals("true", row(sql, "SELECT pg_has_role('dba', 'rds_superuser', 'member')::text"));
                 sql.execute("CREATE ROLE app_user LOGIN");
                 sql.execute("GRANT rds_iam TO app_user");
+                sql.execute("CREATE EXTENSION dblink");
             }
             assertSessionUser(port, login(MASTER, PASSWORD), MASTER);
             assertSessionUser(port, token(port, "app_user"), "app_user");
@@ -82,6 +93,10 @@ class RdsPostgresMasterRoleIntegrationTest {
                 assertEquals("false|rdsadmin|app_rw", row(sql, "SELECT (SELECT rolsuper::text FROM pg_roles "
                         + "WHERE rolname = current_user) || '|' || (SELECT rolname FROM pg_roles WHERE oid = 10) "
                         + "|| '|' || (SELECT tableowner FROM pg_tables WHERE tablename = 'owned')"));
+                assertEquals("dblink", row(sql, "SELECT string_agg(extname, ',') FROM pg_extension "
+                        + "WHERE extname <> 'plpgsql'"));
+                sql.execute("CREATE EXTENSION pg_stat_statements");
+                assertEquals("false", row(sql, "SELECT rolsuper::text FROM pg_roles WHERE rolname = current_user"));
             }
             assertSessionUser(restoredPort, token(restoredPort, "app_user"), "app_user");
         } finally {
@@ -125,6 +140,162 @@ class RdsPostgresMasterRoleIntegrationTest {
         } finally {
             deleteInstance(id);
         }
+    }
+
+    /**
+     * The master installs the extensions RDS supports that PostgreSQL does not mark trusted, in its own database and
+     * in a template0 database another role owns, without becoming a superuser, while a role outside rds_superuser
+     * that may create objects in the database is refused. An IAM member is handed over to its role and may too.
+     */
+    @Test
+    void theMasterCreatesSupportedUntrustedExtensionsWithoutBecomingASuperuser() throws Exception {
+        String id = "master-untrusted-" + Long.toString(System.nanoTime(), 36);
+        try {
+            int port = createPostgresInstance(id, MASTER, PASSWORD, true);
+            try (Connection connection = connect(port, "appdb", login(MASTER, PASSWORD));
+                 Statement sql = connection.createStatement()) {
+                sql.execute("CREATE EXTENSION dblink");
+                sql.execute("CREATE EXTENSION pg_stat_statements");
+                assertEquals("dblink:master:false,pg_stat_statements:master:false", row(sql,
+                        "SELECT string_agg(e.extname || ':' || e.extowner::regrole || ':' || r.rolsuper, ',' "
+                                + "ORDER BY e.extname) FROM pg_extension e JOIN pg_roles r ON r.oid = e.extowner "
+                                + "WHERE e.extname <> 'plpgsql'"));
+                assertEquals("off", row(sql, "SELECT current_setting('is_superuser')"));
+                for (String refused : new String[]{"CREATE ROLE escalated SUPERUSER",
+                        "ALTER SYSTEM SET work_mem = '8MB'", "COPY (SELECT 1) TO PROGRAM 'true'"}) {
+                    SQLException refusal = assertThrows(SQLException.class, () -> sql.execute(refused));
+                    assertEquals("42501", refusal.getSQLState(), refusal.getMessage());
+                }
+                sql.execute("CREATE ROLE migrator");
+                sql.execute("GRANT migrator TO master");
+                sql.execute("CREATE DATABASE core OWNER migrator TEMPLATE template0");
+                sql.execute("REVOKE migrator FROM master");
+                sql.execute("CREATE ROLE writer LOGIN PASSWORD 'Writer123!'");
+                sql.execute("GRANT writer TO master");
+                sql.execute("CREATE DATABASE shared OWNER writer TEMPLATE template0");
+                sql.execute("REVOKE writer FROM master");
+                sql.execute("CREATE ROLE app_user LOGIN");
+                sql.execute("GRANT rds_iam TO app_user");
+                sql.execute("GRANT rds_superuser TO app_user");
+            }
+            try (Connection connection = connect(port, "core", login(MASTER, PASSWORD));
+                 Statement sql = connection.createStatement()) {
+                String privilege = "SELECT has_database_privilege(current_database(), 'CREATE')::text";
+                assertEquals("false", row(sql, privilege));
+                sql.execute("CREATE EXTENSION dblink");
+                sql.execute("CREATE EXTENSION pg_stat_statements");
+                assertEquals("false", row(sql, privilege));
+            }
+            try (Connection connection = connect(port, "shared", login("writer", "Writer123!"));
+                 Statement sql = connection.createStatement()) {
+                sql.execute("CREATE EXTENSION pg_trgm");
+                SQLException refusal = assertThrows(SQLException.class, () -> sql.execute("CREATE EXTENSION dblink"));
+                assertEquals("42501", refusal.getSQLState(), refusal.getMessage());
+                assertEquals("pg_trgm", row(sql, "SELECT string_agg(extname, ',') FROM pg_extension "
+                        + "WHERE extname <> 'plpgsql'"));
+            }
+            try (Connection connection = connect(port, "shared", token(port, "app_user"));
+                 Statement sql = connection.createStatement()) {
+                sql.execute("CREATE EXTENSION dblink");
+                assertEquals("app_user|off", row(sql, "SELECT session_user || '|' || current_setting('is_superuser')"));
+            }
+        } finally {
+            deleteInstance(id);
+        }
+    }
+
+    /**
+     * A database that holds the two older Floci triggers but not the extension guard, as one initialized before
+     * the guard existed does, gets the guard when a role first logs in, so an ordinary role is refused dblink
+     * where the controls are trusted; a database that has all three is left as it is.
+     */
+    @Test
+    void aDatabaseWithOnlyOldTriggersGetsItsExtensionGuardBeforeLogin() throws Exception {
+        String id = "master-guard-" + Long.toString(System.nanoTime(), 36);
+        try {
+            int port = createPostgresInstance(id, MASTER, PASSWORD, false);
+            try (Connection connection = connect(port, "appdb", login(MASTER, PASSWORD));
+                 Statement sql = connection.createStatement()) {
+                sql.execute("CREATE ROLE writer LOGIN PASSWORD 'Writer123!'");
+                sql.execute("GRANT writer TO master");
+                sql.execute("CREATE DATABASE shared OWNER writer TEMPLATE template0");
+                sql.execute("REVOKE writer FROM master");
+            }
+            try (Connection connection = connect(port, "shared", login("writer", "Writer123!"))) {
+                assertEquals("3", guardTriggers(id));
+            }
+            String oid = asSuperuser(id, "shared", "SELECT oid FROM pg_event_trigger "
+                    + "WHERE evtname = 'floci_extension_guard'");
+            try (Connection connection = connect(port, "shared", login("writer", "Writer123!"))) {
+                assertEquals("3", guardTriggers(id));
+            }
+            assertEquals(oid, asSuperuser(id, "shared", "SELECT oid FROM pg_event_trigger "
+                    + "WHERE evtname = 'floci_extension_guard'"));
+
+            asSuperuser(id, "shared", "ALTER EXTENSION plpgsql DROP EVENT TRIGGER floci_extension_guard; "
+                    + "DROP EVENT TRIGGER floci_extension_guard");
+            assertEquals("2", guardTriggers(id));
+
+            try (Connection connection = connect(port, "shared", login("writer", "Writer123!"));
+                 Statement sql = connection.createStatement()) {
+                assertEquals("3", guardTriggers(id));
+                SQLException refusal = assertThrows(SQLException.class, () -> sql.execute("CREATE EXTENSION dblink"));
+                assertEquals("42501", refusal.getSQLState(), refusal.getMessage());
+                assertEquals("0", asSuperuser(id, "shared", "SELECT count(*) FROM pg_extension "
+                        + "WHERE extname = 'dblink'"));
+            }
+        } finally {
+            deleteInstance(id);
+        }
+    }
+
+    /**
+     * An instance that is stopped and started again keeps its data, so the master keeps what it installed and
+     * creates the same extensions in a database made afterwards.
+     */
+    @Test
+    void theMasterStillCreatesUntrustedExtensionsAfterTheInstanceRestarts() throws Exception {
+        String id = "master-restart-" + Long.toString(System.nanoTime(), 36);
+        try {
+            int port = createPostgresInstance(id, MASTER, PASSWORD, false);
+            try (Connection connection = connect(port, "appdb", login(MASTER, PASSWORD));
+                 Statement sql = connection.createStatement()) {
+                sql.execute("CREATE EXTENSION dblink");
+            }
+            rds("StopDBInstance").formParam("DBInstanceIdentifier", id).when().post("/").then().statusCode(200);
+            rds("StartDBInstance").formParam("DBInstanceIdentifier", id).when().post("/").then().statusCode(200);
+            int restartedPort = availablePort(id);
+            try (Connection connection = connect(restartedPort, "appdb", login(MASTER, PASSWORD));
+                 Statement sql = connection.createStatement()) {
+                assertEquals("dblink", row(sql, "SELECT string_agg(extname, ',') FROM pg_extension "
+                        + "WHERE extname <> 'plpgsql'"));
+                sql.execute("CREATE DATABASE fresh TEMPLATE template0");
+            }
+            try (Connection connection = connect(restartedPort, "fresh", login(MASTER, PASSWORD));
+                 Statement sql = connection.createStatement()) {
+                sql.execute("CREATE EXTENSION dblink");
+                sql.execute("CREATE EXTENSION pg_stat_statements");
+                assertEquals("false", row(sql, "SELECT rolsuper::text FROM pg_roles WHERE rolname = current_user"));
+            }
+        } finally {
+            deleteInstance(id);
+        }
+    }
+
+    /** The number of Floci extension triggers in {@code shared}, counted as the bootstrap superuser. */
+    private String guardTriggers(String id) {
+        return asSuperuser(id, "shared", "SELECT count(*) FROM pg_event_trigger "
+                + "WHERE evtname LIKE 'floci_extension_%'");
+    }
+
+    /** Runs {@code sql} in {@code database} as rdsadmin, past the proxy, and returns its unaligned output. */
+    private String asSuperuser(String id, String database, String sql) {
+        String[] psql = {"psql", "-X", "-A", "-t", "-v", "ON_ERROR_STOP=1", "-U", "rdsadmin", "-d", database,
+                "-c", sql};
+        ContainerExec.Result result = ContainerExec.run(dockerClient,
+                rdsService.getDbInstance(id).getContainerId(), psql, 30);
+        assertEquals(0L, result.exitCode(), result.stderr());
+        return result.stdout().trim();
     }
 
     private static String row(Statement sql, String query) throws SQLException {

@@ -1172,3 +1172,81 @@ def test_a_table_reading_a_key_typed_as_a_boolean_from_another_member_is_refused
                                   "codebuild:CreateProject codebuild:vpcConfig.vpcId, "
                                   "codebuild:UpdateFleet codebuild:vpcConfig.vpcId, "
                                   "codebuild:UpdateProject codebuild:vpcConfig.vpcId"]
+
+
+FORMULAS = [{"member": "KeyCreationDate", "used": False, "created": "on or after", "than": "TrackingStartDate"},
+            {"member": "TrackingStartDate", "used": False, "created": "before", "than": "TrackingStartDate"},
+            {"member": "KeyLastUsage.Timestamp", "used": True}]
+TRACKED = {"operations": ["Decrypt", "ReEncrypt"], "twoKeys": {"ReEncrypt": "Recorded for both keys."}}
+
+
+def usage_model() -> dict:
+    """A model in botocore's shape of a record of a key's last usage, and two operations whose use it records."""
+    def output(*members):
+        return {"type": "structure", "members": {member: {"shape": "KeyIdType"} for member in members}}
+    return {"metadata": {"protocol": "json"}, "operations": {
+        "GetKeyLastUsage": {"input": {"shape": "UsageRequest"}, "output": {"shape": "UsageResponse"}},
+        "Decrypt": {"input": {"shape": "UsageRequest"}, "output": {"shape": "DecryptResponse"}},
+        "ReEncrypt": {"input": {"shape": "UsageRequest"}, "output": {"shape": "ReEncryptResponse"}}},
+        "shapes": {
+            "UsageRequest": {"type": "structure", "required": ["KeyId"], "members": {"KeyId": {"shape": "KeyIdType"}}},
+            "UsageResponse": {"type": "structure", "members": {
+                "KeyId": {"shape": "KeyIdType"}, "KeyLastUsage": {"shape": "UsageData"},
+                "TrackingStartDate": {"shape": "DateType", "documentation": "<p>The date tracking began.</p>"},
+                "KeyCreationDate": {"shape": "DateType",
+                                    "documentation": "<p>The date and time when the KMS key was created.</p>"}}},
+            "UsageData": {"type": "structure", "members": {
+                "Operation": {"shape": "Tracked"},
+                "Timestamp": {"shape": "DateType", "documentation": "<p>When the key was last used. Absent if the "
+                                                                    "key has not been used since KMS began tracking."
+                                                                    "</p>"}}},
+            "Tracked": {"type": "string", "enum": ["Decrypt", "ReEncrypt"]},
+            "DecryptResponse": output("KeyId"), "ReEncryptResponse": output("SourceKeyId", "KeyId"),
+            "KeyIdType": {"type": "string"}, "DateType": {"type": "timestamp"}}}
+
+
+def test_a_key_of_the_time_since_a_date_reads_the_one_record_of_every_member_its_formulas_name():
+    import regen_request_condition_keys as r
+    assert r.elapsed_record("kms:TrailingDaysWithoutKeyUsage", FORMULAS, TRACKED, usage_model()) == {
+        "record": "GetKeyLastUsage", "created": "KeyCreationDate",
+        # Each operation the usage page tracks records the keys its output names, ReEncrypt both of its own.
+        "recordedBy": {"Decrypt": ["KeyId"], "ReEncrypt": ["KeyId", "SourceKeyId"]}}
+
+
+def test_a_record_botocore_does_not_document_as_the_usage_page_tracks_it_is_refused():
+    import regen_request_condition_keys as r
+    key = "kms:TrailingDaysWithoutKeyUsage"
+    with pytest.raises(ValueError, match="not one for a resource used"):
+        r.elapsed_record(key, FORMULAS[:2], TRACKED, usage_model())
+    model = usage_model()
+    model["operations"]["DescribeUsage"] = model["operations"]["GetKeyLastUsage"]
+    with pytest.raises(ValueError, match="2 operations give"):
+        r.elapsed_record(key, FORMULAS, TRACKED, model)
+    model = usage_model()
+    model["shapes"]["UsageData"]["members"]["Timestamp"]["documentation"] = "<p>When the key was last used.</p>"
+    with pytest.raises(ValueError, match="absent while the resource is unused"):
+        r.elapsed_record(key, FORMULAS, TRACKED, model)
+    model = usage_model()
+    del model["shapes"]["UsageResponse"]["members"]["KeyCreationDate"]["documentation"]
+    with pytest.raises(ValueError, match="0 members as when the resource was created"):
+        r.elapsed_record(key, FORMULAS, TRACKED, model)
+    with pytest.raises(ValueError, match="no enumeration of the operations"):
+        r.elapsed_record(key, FORMULAS, {**TRACKED, "operations": ["Decrypt"]}, usage_model())
+    model = usage_model()
+    model["shapes"]["ReEncryptResponse"]["members"].pop("SourceKeyId")
+    with pytest.raises(ValueError, match="ReEncrypt's output names 1 keys"):
+        r.elapsed_record(key, FORMULAS, TRACKED, model)
+
+
+def test_the_vendored_table_reads_the_trailing_days_without_key_usage_from_the_last_usage_record():
+    elapsed = json.loads(OUTPUT.read_text())["elapsedKeys"]["kms:TrailingDaysWithoutKeyUsage"]
+    assert elapsed["actions"] == ["kms:DisableKey", "kms:ScheduleKeyDeletion"]
+    assert (elapsed["unit"], elapsed["rounding"], elapsed["record"], elapsed["created"]) == (
+        "day", "down", "GetKeyLastUsage", "KeyCreationDate")
+    assert sorted((formula["used"], formula.get("created"), formula["member"]) for formula in elapsed["formulas"]) == [
+        (False, "before", "TrackingStartDate"), (False, "on or after", "KeyCreationDate"),
+        (True, None, "KeyLastUsage.Timestamp")]
+    assert len(elapsed["recordedBy"]) == 14
+    assert elapsed["recordedBy"]["ReEncrypt"] == ["KeyId", "SourceKeyId"]
+    assert {operation: keys for operation, keys in elapsed["recordedBy"].items() if keys != ["KeyId"]} == {
+        "ReEncrypt": ["KeyId", "SourceKeyId"]}

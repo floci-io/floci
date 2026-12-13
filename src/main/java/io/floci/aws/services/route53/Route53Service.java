@@ -1391,17 +1391,7 @@ public class Route53Service implements Resettable, RequestConditionSpelling {
         if (normalized == null) {
             return null;
         }
-        char[] folded = null;
-        for (int i = 0; i < normalized.length(); i++) {
-            char c = normalized.charAt(i);
-            if (c >= 'A' && c <= 'Z') {
-                if (folded == null) {
-                    folded = normalized.toCharArray();
-                }
-                folded[i] = (char) (c + ('a' - 'A'));
-            }
-        }
-        return folded == null ? normalized : new String(folded);
+        return DomainNames.asciiLowerCase(normalized);
     }
 
     private static boolean recordValuesMatch(List<ResourceRecord> a, List<ResourceRecord> b) {

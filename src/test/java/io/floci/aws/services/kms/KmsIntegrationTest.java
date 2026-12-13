@@ -7,6 +7,7 @@ import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.TestAccounts;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
+import io.restassured.path.json.config.JsonPathConfig;
 import io.restassured.response.Response;
 import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
@@ -19,6 +20,7 @@ import javax.crypto.Cipher;
 import javax.crypto.spec.OAEPParameterSpec;
 import javax.crypto.spec.PSource;
 import javax.crypto.spec.SecretKeySpec;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyFactory;
 import java.security.KeyPair;
@@ -61,6 +63,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class KmsIntegrationTest {
 
     private static final String KMS_CONTENT_TYPE = "application/x-amz-json-1.1";
+    /** Reads JSON numbers as exact decimals rather than floats. */
+    private static final JsonPathConfig EXACT_NUMBERS = new JsonPathConfig(JsonPathConfig.NumberReturnType.BIG_DECIMAL);
 
     @Inject
     KmsService kmsService;
@@ -1176,13 +1180,15 @@ class KmsIntegrationTest {
 
     @Test
     void listAliasesMarkerIsBoundToTheResolvedKeyId() {
-        String keyId = given()
+        JsonPath created = given()
                 .header("X-Amz-Target", "TrentService.CreateKey")
                 .contentType(KMS_CONTENT_TYPE)
                 .body("{}")
                 .when().post("/")
                 .then().statusCode(200)
-                .extract().path("KeyMetadata.KeyId");
+                .extract().jsonPath();
+        String keyId = created.getString("KeyMetadata.KeyId");
+        String keyArn = created.getString("KeyMetadata.Arn");
         String prefix = "alias/bound-" + System.nanoTime() + "-";
         for (int i = 0; i < 3; i++) {
             given()
@@ -1193,9 +1199,10 @@ class KmsIntegrationTest {
                     .then().statusCode(200);
         }
 
-        // A marker minted with the filter as an alias name pages on with the filter as the key id,
-        // and the other way round: the marker names the key the page was filtered by.
-        String[][] pairs = {{prefix + 0, keyId}, {keyId, prefix + 0}};
+        // A marker minted with the filter as the key ARN pages on with the filter as the key id, and the
+        // other way round: the marker names the key the page was filtered by. ListAliases names its key by
+        // key ID or key ARN alone, as botocore documents it, refusing an alias.
+        String[][] pairs = {{keyArn, keyId}, {keyId, keyArn}};
         for (String[] pair : pairs) {
             String marker = given()
                     .header("X-Amz-Target", "TrentService.ListAliases")
@@ -2924,6 +2931,7 @@ class KmsIntegrationTest {
             "ListResourceTags", "UpdateKeyDescription", "GetKeyPolicy", "PutKeyPolicy", "ListKeyPolicies",
             "GetKeyRotationStatus", "EnableKeyRotation", "DisableKeyRotation", "RotateKeyOnDemand", "CreateGrant",
             "ListGrants", "RevokeGrant", "GetParametersForImport", "ImportKeyMaterial", "DeleteImportedKeyMaterial",
+            "GetKeyLastUsage", "ListAliases",
     })
     void keyOnlyOperationsRejectAnAliasBeforeLookingItUp(String operation) {
         String keyArn = createKeyArn("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT");
@@ -2936,6 +2944,158 @@ class KmsIntegrationTest {
                     .body("__type", equalTo("InvalidArnException"))
                     .body("message", equalTo("Key Aliases are not supported for this operation."));
         }
+    }
+
+    /**
+     * A key ARN names the id after its {@code key/} and nothing more, so one with more path before the id names no
+     * key, and neither does a KMS ARN whose resource is the bare id; and only an alias name or a KMS ARN whose
+     * resource is an alias names an alias, so an id that merely carries {@code :alias/} names a key, which is not
+     * found, rather than the alias after it, even where aliases are refused.
+     */
+    @Test
+    void onlyAKeyArnOrAnAliasAsWrittenNamesAKey() {
+        String keyArn = createKeyArn("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT");
+        String keyId = keyArn.substring(keyArn.lastIndexOf('/') + 1);
+        String alias = "alias/written-" + UUID.randomUUID();
+        callKms("CreateAlias", "{\"AliasName\":\"%s\",\"TargetKeyId\":\"%s\"}".formatted(alias, keyId))
+                .then().statusCode(200);
+        String pathed = keyArn.replace(":key/", ":key/x/");
+
+        for (String operation : List.of("DescribeKey", "EnableKey")) {
+            callKms(operation, "{\"KeyId\":\"%s\"}".formatted(pathed))
+                    .then().statusCode(400)
+                    .body("__type", equalTo("NotFoundException"))
+                    .body("message", equalTo("Invalid keyId x/" + keyId));
+            callKms(operation, "{\"KeyId\":\"x:%s\"}".formatted(alias))
+                    .then().statusCode(400)
+                    .body("__type", equalTo("NotFoundException"))
+                    .body("message", equalTo("Invalid keyId 'x:" + alias + "'"));
+        }
+        callKms("Encrypt", "{\"KeyId\":\"%s\",\"Plaintext\":\"AA==\"}".formatted(pathed))
+                .then().statusCode(400)
+                .body("__type", equalTo("NotFoundException"));
+        callKms("DescribeKey", "{\"KeyId\":\"%s\"}".formatted(keyArn.replace(":key/", ":")))
+                .then().statusCode(400)
+                .body("__type", equalTo("NotFoundException"))
+                .body("message", equalTo("Invalid keyId " + keyId));
+        callKms("DescribeKey", "{\"KeyId\":\"%s\"}".formatted(alias))
+                .then().statusCode(200)
+                .body("KeyMetadata.KeyId", equalTo(keyId));
+    }
+
+    /**
+     * ScheduleKeyDeletion takes a PendingWindowInDays of 7 to 30, as the API reference says, and 30 when it is not
+     * given; a value outside the model's range is refused as the model refuses it, and one that is no integer as
+     * Limit is. A refused request leaves the key as it was.
+     */
+    @Test
+    void scheduleKeyDeletionTakesOnlyTheDocumentedWaitingPeriod() {
+        String keyArn = createKeyArn("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT");
+
+        for (String days : List.of("6", "31")) {
+            callKms("ScheduleKeyDeletion", "{\"KeyId\":\"%s\",\"PendingWindowInDays\":%s}".formatted(keyArn, days))
+                    .then().statusCode(400)
+                    .body("__type", equalTo("ValidationException"))
+                    .body("message", equalTo("PendingWindowInDays must be between 7 and 30"));
+        }
+        callKms("ScheduleKeyDeletion", "{\"KeyId\":\"%s\",\"PendingWindowInDays\":0}".formatted(keyArn))
+                .then().statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo("1 validation error detected: Value '0' at 'pendingWindowInDays' failed to "
+                        + "satisfy constraint: Member must have value greater than or equal to 1"));
+        for (String days : List.of("7.5", "\"7\"")) {
+            callKms("ScheduleKeyDeletion", "{\"KeyId\":\"%s\",\"PendingWindowInDays\":%s}".formatted(keyArn, days))
+                    .then().statusCode(400)
+                    .body("__type", equalTo("SerializationException"))
+                    .body("message", equalTo((days.startsWith("\"") ? "STRING_VALUE" : "NUMBER_VALUE")
+                            + " can not be converted to an Integer"));
+        }
+        callKms("DescribeKey", "{\"KeyId\":\"%s\"}".formatted(keyArn))
+                .then().statusCode(200)
+                .body("KeyMetadata.KeyState", equalTo("Enabled"));
+
+        callKms("ScheduleKeyDeletion", "{\"KeyId\":\"%s\",\"PendingWindowInDays\":30}".formatted(keyArn))
+                .then().statusCode(200)
+                .body("PendingWindowInDays", equalTo(30));
+    }
+
+    /**
+     * GetKeyPolicy and PutKeyPolicy take the key policy names the model gives, {@code default} when none is named.
+     * Floci shares no key through RAM, so no key has an {@code AWS_RAM} policy to get, and PutKeyPolicy cannot set it,
+     * as the API reference says; another name is refused as AWS refuses it on PutKeyPolicy.
+     */
+    @Test
+    void keyPolicyNamesAreTheOnesTheModelGives() {
+        String keyArn = createKeyArn("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT");
+        String policy = callKms("GetKeyPolicy", "{\"KeyId\":\"%s\"}".formatted(keyArn))
+                .then().statusCode(200)
+                .body("PolicyName", equalTo("default"))
+                .extract().path("Policy");
+
+        callKms("GetKeyPolicy", "{\"KeyId\":\"%s\",\"PolicyName\":\"default\"}".formatted(keyArn))
+                .then().statusCode(200)
+                .body("PolicyName", equalTo("default"))
+                .body("Policy", equalTo(policy));
+        callKms("GetKeyPolicy", "{\"KeyId\":\"%s\",\"PolicyName\":\"AWS_RAM\"}".formatted(keyArn))
+                .then().statusCode(400)
+                .body("__type", equalTo("NotFoundException"))
+                .body("message", equalTo("No such policy exists"));
+        String named = """
+                {"KeyId":"%s","PolicyName":"%s","Policy":"{\\"Version\\":\\"2012-10-17\\",\\"Statement\\":[]}"}
+                """;
+        for (String operation : List.of("GetKeyPolicy", "PutKeyPolicy")) {
+            callKms(operation, named.formatted(keyArn, "workflow"))
+                    .then().statusCode(400)
+                    .body("__type", equalTo("ValidationException"))
+                    .body("message", equalTo("Invalid policy name"));
+        }
+        callKms("GetKeyPolicy", "{\"KeyId\":\"%s\",\"PolicyName\":5}".formatted(keyArn))
+                .then().statusCode(400)
+                .body("__type", equalTo("SerializationException"))
+                .body("message", equalTo("NUMBER_VALUE can not be converted to a String"));
+        callKms("PutKeyPolicy", named.formatted(keyArn, "AWS_RAM"))
+                .then().statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo("The AWS_RAM policy can only be managed by the RAM service."));
+
+        callKms("GetKeyPolicy", "{\"KeyId\":\"%s\"}".formatted(keyArn))
+                .then().statusCode(200)
+                .body("Policy", equalTo(policy));
+    }
+
+    /**
+     * GetKeyLastUsage answers a key named by its key ID or key ARN with its creation date and the date tracking
+     * started, the same for a key made since, and an empty {@code KeyLastUsage} until the key is used; a successful
+     * use is then its last, with the operation and when. A key the account does not hold is not found.
+     */
+    @Test
+    void getKeyLastUsageAnswersTheKeysLastSuccessfulUse() {
+        String keyArn = createKeyArn("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT");
+        String keyId = keyArn.substring(keyArn.lastIndexOf('/') + 1);
+
+        JsonPath unused = callKms("GetKeyLastUsage", "{\"KeyId\":\"%s\"}".formatted(keyId))
+                .then().statusCode(200)
+                .body("KeyId", equalTo(keyId))
+                .body("KeyLastUsage", equalTo(Map.of()))
+                .extract().jsonPath();
+        long created = unused.getLong("KeyCreationDate");
+        assertEquals(created, unused.getLong("TrackingStartDate"));
+
+        callKms("Encrypt", "{\"KeyId\":\"%s\",\"Plaintext\":\"%s\"}".formatted(keyArn,
+                Base64.getEncoder().encodeToString("used".getBytes(StandardCharsets.UTF_8))))
+                .then().statusCode(200);
+        JsonPath used = callKms("GetKeyLastUsage", "{\"KeyId\":\"%s\"}".formatted(keyArn))
+                .then().statusCode(200)
+                .body("KeyId", equalTo(keyId))
+                .body("KeyLastUsage.Operation", equalTo("Encrypt"))
+                .extract().jsonPath(EXACT_NUMBERS);
+        Number timestamp = used.get("KeyLastUsage.Timestamp");
+        BigDecimal usedAt = new BigDecimal(timestamp.toString());
+        assertTrue(usedAt.compareTo(BigDecimal.valueOf(created)) >= 0, usedAt + " is before " + created);
+
+        callKms("GetKeyLastUsage", "{\"KeyId\":\"%s\"}".formatted(UUID.randomUUID()))
+                .then().statusCode(400)
+                .body("__type", equalTo("NotFoundException"));
     }
 
     @Test

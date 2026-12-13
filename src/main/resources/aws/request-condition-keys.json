@@ -911,7 +911,8 @@
       "kms:RequestAlias"
     ],
     "kms:DisableKey": [
-      "kms:CallerAccount"
+      "kms:CallerAccount",
+      "kms:TrailingDaysWithoutKeyUsage"
     ],
     "kms:DisableKeyRotation": [
       "kms:CallerAccount"
@@ -1054,7 +1055,8 @@
     ],
     "kms:ScheduleKeyDeletion": [
       "kms:CallerAccount",
-      "kms:ScheduleKeyDeletionPendingWindowInDays"
+      "kms:ScheduleKeyDeletionPendingWindowInDays",
+      "kms:TrailingDaysWithoutKeyUsage"
     ],
     "kms:Sign": [
       "kms:CallerAccount",
@@ -2539,6 +2541,9 @@
     ],
     "kms:SigningAlgorithm": [
       "String"
+    ],
+    "kms:TrailingDaysWithoutKeyUsage": [
+      "Numeric"
     ],
     "kms:ValidTo": [
       "Date"
@@ -10082,5 +10087,80 @@
     "kms:ReEncryptTo": [
       "kms:ReEncryptOnSameKey"
     ]
+  },
+  "elapsedKeys": {
+    "kms:TrailingDaysWithoutKeyUsage": {
+      "actions": [
+        "kms:DisableKey",
+        "kms:ScheduleKeyDeletion"
+      ],
+      "unit": "day",
+      "rounding": "down",
+      "formulas": [
+        {
+          "member": "KeyCreationDate",
+          "used": false,
+          "created": "on or after",
+          "than": "TrackingStartDate"
+        },
+        {
+          "member": "TrackingStartDate",
+          "used": false,
+          "created": "before",
+          "than": "TrackingStartDate"
+        },
+        {
+          "member": "KeyLastUsage.Timestamp",
+          "used": true
+        }
+      ],
+      "record": "GetKeyLastUsage",
+      "created": "KeyCreationDate",
+      "recordedBy": {
+        "Decapsulate": [
+          "KeyId"
+        ],
+        "Decrypt": [
+          "KeyId"
+        ],
+        "DeriveSharedSecret": [
+          "KeyId"
+        ],
+        "Encapsulate": [
+          "KeyId"
+        ],
+        "Encrypt": [
+          "KeyId"
+        ],
+        "GenerateDataKey": [
+          "KeyId"
+        ],
+        "GenerateDataKeyPair": [
+          "KeyId"
+        ],
+        "GenerateDataKeyPairWithoutPlaintext": [
+          "KeyId"
+        ],
+        "GenerateDataKeyWithoutPlaintext": [
+          "KeyId"
+        ],
+        "GenerateMac": [
+          "KeyId"
+        ],
+        "ReEncrypt": [
+          "KeyId",
+          "SourceKeyId"
+        ],
+        "Sign": [
+          "KeyId"
+        ],
+        "Verify": [
+          "KeyId"
+        ],
+        "VerifyMac": [
+          "KeyId"
+        ]
+      }
+    }
   }
 }

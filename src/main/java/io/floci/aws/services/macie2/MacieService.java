@@ -3,9 +3,13 @@ package io.floci.aws.services.macie2;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.macie2.model.MacieMember;
 import io.floci.aws.services.macie2.model.MacieState;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -26,19 +30,23 @@ public class MacieService implements Resettable {
 
     private final AccountAwareStorageBackend<MacieState> states;
     private final AccountAwareStorageBackend<MacieMember> members;
+    private final IamService iamService;
 
     @Inject
-    public MacieService(StorageFactory storageFactory) {
+    public MacieService(StorageFactory storageFactory, IamService iamService) {
         this(storageFactory.create("macie2", "macie2-state.json",
                         new TypeReference<Map<String, MacieState>>() {}),
                 storageFactory.create("macie2", "macie2-members.json",
-                        new TypeReference<Map<String, MacieMember>>() {}));
+                        new TypeReference<Map<String, MacieMember>>() {}),
+                iamService);
     }
 
     MacieService(AccountAwareStorageBackend<MacieState> states,
-                 AccountAwareStorageBackend<MacieMember> members) {
+                 AccountAwareStorageBackend<MacieMember> members,
+                 IamService iamService) {
         this.states = states;
         this.members = members;
+        this.iamService = iamService;
     }
 
     public MacieState state(String region) {
@@ -51,6 +59,9 @@ public class MacieService implements Resettable {
         if (state.getAdminAccountId() != null && !state.getAdminAccountId().equals(accountId)) {
             throw conflict("A different Macie administrator account is already configured.");
         }
+        // Designating the administrator enables Macie in its account, which makes the role there, and
+        // first, so a designation that cannot make it saves nothing.
+        RequestScopes.callAs(accountId, this::ensureServiceLinkedRole);
         state.setAdminAccountId(accountId);
         states.put(region, state);
 
@@ -65,8 +76,14 @@ public class MacieService implements Resettable {
         if (state.isEnabled()) {
             throw conflict("Macie is already enabled for this account.");
         }
+        ensureServiceLinkedRole();
         state.setEnabled(true);
         states.put(region, state);
+    }
+
+    /** "When you enable Macie for your AWS account, Macie automatically creates the service-linked role for you." */
+    private IamRole ensureServiceLinkedRole() {
+        return iamService.ensureServiceLinkedRole(ServicePrincipals.of("macie"), null, null);
     }
 
     public MacieState requireSession(String region) {

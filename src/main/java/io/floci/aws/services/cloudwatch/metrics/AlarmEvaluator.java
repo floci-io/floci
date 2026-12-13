@@ -36,7 +36,6 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.LongSupplier;
-import java.util.regex.Pattern;
 
 /**
  * Evaluates every CloudWatch alarm that carries metric-math configuration
@@ -71,8 +70,6 @@ public class AlarmEvaluator {
 
     /** How often the evaluator runs. */
     private static final long TICK_MILLIS = 10_000;
-    /** A percentile ExtendedStatistic, p0 to p100 with up to ten decimal places. */
-    private static final Pattern PERCENTILE = Pattern.compile("p(\\d{1,2}(\\.\\d{1,10})?|100(\\.0{1,10})?)");
     /** How many accounts' PromQL alarms run at once. */
     private static final int PROMQL_THREADS = 4;
     /**
@@ -544,12 +541,10 @@ public class AlarmEvaluator {
 
     /** The percentile an alarm's {@code pNN} ExtendedStatistic names, or null when it has none. */
     private static BigDecimal percentileOf(MetricAlarm alarm) {
-        String statistic = alarm.getExtendedStatistic();
-        if ((alarm.getStatistic() != null && !alarm.getStatistic().isBlank())
-                || statistic == null || !PERCENTILE.matcher(statistic).matches()) {
+        if (alarm.getStatistic() != null && !alarm.getStatistic().isBlank()) {
             return null;
         }
-        return new BigDecimal(statistic.substring(1));
+        return CloudWatchMetricsService.percentileOf(alarm.getExtendedStatistic());
     }
 
     /**

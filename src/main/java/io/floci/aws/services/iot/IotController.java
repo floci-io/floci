@@ -812,8 +812,9 @@ public class IotController {
     }
 
     /**
-     * A rule created by a PUT, which is not AWS's route for CreateTopicRule, so IAM checks no tags for it: it applies
-     * none, whatever its {@code x-amz-tagging} header holds.
+     * A rule created by a PUT, which is not AWS's route for CreateTopicRule, so no IAM action covers it: IAM
+     * enforcement refuses it, and without enforcement it applies no tags, whatever its {@code x-amz-tagging} header
+     * holds.
      */
     @PUT
     @Path("/rules/{ruleName}")

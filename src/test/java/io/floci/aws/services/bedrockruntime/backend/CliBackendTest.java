@@ -69,6 +69,13 @@ class CliBackendTest {
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String MODEL_ID = "test.model-v1";
+    private static final String ANTHROPIC_MODEL_ID = "anthropic.claude-3-haiku-20240307-v1:0";
+    private static final String CLAUDE_PROFILE_ARN =
+            "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/claude1";
+    private static final String ANTHROPIC_BODY = """
+            {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 64,
+             "messages": [{"role": "user", "content": "hi"}]}
+            """;
     /** The deadline of a request a test times out by moving the clock past it, not by waiting. */
     private static final Duration DEADLINE = Duration.ofSeconds(30);
     /** Past the deadline plus the watchdog's grace period, so the watchdog stops the command too. */
@@ -544,12 +551,134 @@ class CliBackendTest {
     }
 
     @Test
-    void invokeModel_isNotSupported() throws IOException {
-        CliBackend backend = backend("exit 0\n");
+    void invokeModel_sendsAConverseRequestAndReturnsAnAnthropicMessagesResponse() throws IOException {
+        Path captured = dir.resolve("stdin.json");
+        CliBackend backend = backend("cat > '" + captured + "'\n" + """
+                echo '{"contentBlockDelta":{"delta":{"text":"Hello"}}}'
+                echo '{"messageStop":{"stopReason":"end_turn"}}'
+                echo '{"metadata":{"usage":{"inputTokens":3,"outputTokens":5}}}'
+                """);
 
-        AwsException error = assertThrows(AwsException.class, () -> backend.invokeModel(MODEL_ID, new byte[0]));
+        JsonNode response = MAPPER.readTree(backend.invokeModel(ANTHROPIC_MODEL_ID, utf8("""
+                {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 64,
+                 "messages": [{"role": "user", "content": "hi"}]}
+                """)));
 
+        JsonNode stdin = MAPPER.readTree(Files.readString(captured));
+        assertEquals("Converse", stdin.path("operation").stringValue());
+        assertEquals(ANTHROPIC_MODEL_ID, stdin.path("modelId").stringValue());
+        assertEquals(MAPPER.readTree("""
+                {"messages": [{"role": "user", "content": [{"text": "hi"}]}], "inferenceConfig": {"maxTokens": 64}}
+                """), stdin.path("request"));
+        assertEquals("message", response.path("type").stringValue());
+        assertEquals("Hello", response.path("content").path(0).path("text").stringValue());
+        assertEquals("end_turn", response.path("stop_reason").stringValue());
+        assertEquals(3, response.path("usage").path("input_tokens").intValue());
+        assertEquals(5, response.path("usage").path("output_tokens").intValue());
+    }
+
+    @Test
+    void invokeModel_resolvesAnApplicationInferenceProfileAndKeepsItsArnAsTheModelId() throws IOException {
+        Path captured = dir.resolve("stdin.json");
+        CliBackend backend = backend("cat > '" + captured + "'\n"
+                + "echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"Hello\"}}}'\n");
+
+        JsonNode response = MAPPER.readTree(backend.invokeModel(CLAUDE_PROFILE_ARN, utf8(ANTHROPIC_BODY)));
+
+        JsonNode stdin = MAPPER.readTree(Files.readString(captured));
+        assertEquals("Converse", stdin.path("operation").stringValue());
+        assertEquals(CLAUDE_PROFILE_ARN, stdin.path("modelId").stringValue());
+        assertEquals("message", response.path("type").stringValue());
+        assertEquals(CLAUDE_PROFILE_ARN, response.path("model").stringValue());
+    }
+
+    @Test
+    void invokeModel_returnsNotFoundForAnUnknownProfileWithoutStartingTheCommand() throws IOException {
+        Path started = dir.resolve("started");
+        CliBackend backend = backend("touch '" + started + "'\n");
+        String unknown = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/missing";
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> backend.invokeModel(unknown, utf8(ANTHROPIC_BODY)));
+
+        assertEquals("ResourceNotFoundException", error.getErrorCode());
+        assertEquals(404, error.getHttpStatus());
+        assertFalse(Files.exists(started));
+        assertEquals(0, backend.runningCommands());
+    }
+
+    @Test
+    void invokeModel_returnsAChatCompletionForAnOpenAiModel() throws IOException {
+        CliBackend backend = backend("""
+                cat > /dev/null
+                echo '{"contentBlockDelta":{"delta":{"text":"Hello"}}}'
+                echo '{"messageStop":{"stopReason":"max_tokens"}}'
+                """);
+
+        JsonNode response = MAPPER.readTree(backend.invokeModel("openai.gpt-oss-20b-1:0", utf8("""
+                {"messages": [{"role": "user", "content": "hi"}], "max_completion_tokens": 1}
+                """)));
+
+        assertEquals("chat.completion", response.path("object").stringValue());
+        assertEquals("Hello", response.path("choices").path(0).path("message").path("content").stringValue());
+        assertEquals("length", response.path("choices").path(0).path("finish_reason").stringValue());
+    }
+
+    @Test
+    void invokeModel_mapsAnErrorEventToTheMatchingHttpError() throws IOException {
+        CliBackend backend = backend("echo '{\"error\":{\"kind\":\"throttling\",\"message\":\"slow down\"}}'\n");
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> backend.invokeModel(ANTHROPIC_MODEL_ID, utf8(ANTHROPIC_BODY)));
+
+        assertEquals("ThrottlingException", error.getErrorCode());
+        assertEquals(429, error.getHttpStatus());
+        assertEquals("slow down", error.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            anthropic.claude-3-haiku-20240307-v1:0 | {"messages": []}
+            anthropic.claude-3-haiku-20240307-v1:0 | {"anthropic_version": "bedrock-2024-01-01", "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]}
+            anthropic.claude-3-haiku-20240307-v1:0 | {"anthropic_version": "", "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]}
+            my-local-model | {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]}
+            anthropic.claude-3-haiku-20240307-v1:0 | {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 10, "messages": [{"role": "user", "content": "hi"}]} {}
+            anthropic.claude-3-haiku-20240307-v1:0 | {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 10, "messages": [{"role": "user", "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "@@@@"}}]}]}
+            anthropic.claude-3-haiku-20240307-v1:0 | {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 10, "tool_choice": {"type": "auto"}, "messages": [{"role": "user", "content": "hi"}]}
+            anthropic.claude-3-haiku-20240307-v1:0 | {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 10, "messages": [{"role": "user", "content": []}]}
+            anthropic.claude-3-haiku-20240307-v1:0 | {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 10, "messages": [{"role": "user", "content": ""}]}
+            anthropic.claude-3-haiku-20240307-v1:0 | {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 10, "messages": [{"role": "user", "content": [{"type": "text", "text": ""}]}]}
+            anthropic.claude-3-haiku-20240307-v1:0 | {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 10, "temperature": 1.5, "messages": [{"role": "user", "content": "hi"}]}
+            openai.gpt-oss-20b-1:0 | {"messages": [{"role": "assistant", "tool_calls": [{"id": "c", "type": "function", "function": {"name": "f", "arguments": "{} {}"}}]}, {"role": "user", "content": "hi"}]}
+            openai.gpt-oss-20b-1:0 | {"messages": [{"role": "user", "content": "hi"}, {"role": "assistant", "content": ""}, {"role": "user", "content": "again"}]}
+            openai.gpt-oss-20b-1:0 | {"temperature": 2.5, "messages": [{"role": "user", "content": "hi"}]}
+            """)
+    void invokeModel_rejectsAMalformedBodyWithoutStartingTheCommand(String modelId, String body) throws IOException {
+        Path started = dir.resolve("started");
+        CliBackend backend = backend("touch '" + started + "'\n");
+
+        AwsException error = assertThrows(AwsException.class, () -> backend.invokeModel(modelId, utf8(body)));
+
+        assertEquals("ValidationException", error.getErrorCode());
         assertEquals(400, error.getHttpStatus());
+        assertFalse(Files.exists(started));
+        assertEquals(0, backend.runningCommands());
+    }
+
+    @Test
+    void invokeModel_timesOutAndStopsTheProcessTreeAsConverseDoes() throws Exception {
+        Path pidFile = dir.resolve("child.pid");
+        CliBackend backend = backend("sleep 60 &\necho $! > '" + pidFile + "'\nwait\n", DEADLINE, () -> false);
+        CompletableFuture<byte[]> call = CompletableFuture.supplyAsync(
+                () -> backend.invokeModel(ANTHROPIC_MODEL_ID, utf8(ANTHROPIC_BODY)), virtualThreads());
+        awaitPid(pidFile);
+
+        advanceClock(DEADLINE);
+        AwsException error = failure(call);
+
+        assertEquals("ModelTimeoutException", error.getErrorCode());
+        assertEquals(408, error.getHttpStatus());
+        assertProcessGone(pidFile);
     }
 
     @Test
@@ -1054,7 +1183,16 @@ class CliBackendTest {
         Files.writeString(command, "#!/bin/sh\n" + script);
         assertTrue(command.toFile().setExecutable(true));
         return new CliBackend(MAPPER, List.of(command.toString()), timeout, cancellation, maxConcurrency,
-                this::nanoTime);
+                this::nanoTime, CliBackendTest::applicationProfileModels);
+    }
+
+    /** Stands in for Floci's control plane: one known profile copying a Claude model, 404 otherwise. */
+    private static List<String> applicationProfileModels(String profileArn) {
+        if (!CLAUDE_PROFILE_ARN.equals(profileArn)) {
+            throw new AwsException("ResourceNotFoundException",
+                    "The inference profile " + profileArn + " was not found.", 404);
+        }
+        return List.of("arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-sonnet-4-5-20250929-v1:0");
     }
 
     /** The backends' clock: the wall clock, moved on by {@link #advanceClock}. */
@@ -1118,6 +1256,10 @@ class CliBackendTest {
 
     private static void awaitNoRunningCommands(CliBackend backend) {
         await("slots released").atMost(Duration.ofSeconds(10)).until(() -> backend.runningCommands() == 0);
+    }
+
+    private static byte[] utf8(String value) {
+        return value.getBytes(StandardCharsets.UTF_8);
     }
 
     private static Executor virtualThreads() {

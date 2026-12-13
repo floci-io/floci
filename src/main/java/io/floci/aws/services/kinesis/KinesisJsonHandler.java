@@ -138,7 +138,11 @@ public class KinesisJsonHandler {
         if (!AwsArnUtils.isArnFor(streamArn, "kinesis", STREAM)) {
             return null;
         }
-        String after = AwsArnUtils.parse(streamArn).resourceAfterType();
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(streamArn);
+        if (!service.inRegionPartition(arn)) {
+            return null;
+        }
+        String after = arn.resourceAfterType();
         int slash = after.indexOf('/');
         String name = slash >= 0 ? after.substring(0, slash) : after;
         return name.isBlank() ? null : name;

@@ -1566,6 +1566,27 @@
       "ListWebFunctions",
       "PassNetworkConnector"
     ],
+    "lex": [
+      "CreateTestSet",
+      "CreateUploadUrl",
+      "GetBotAliases",
+      "GetBots",
+      "GetBuiltinIntent",
+      "GetBuiltinIntents",
+      "GetBuiltinSlotTypes",
+      "GetImport",
+      "GetIntents",
+      "GetMigration",
+      "GetMigrations",
+      "GetSlotTypes",
+      "ListBots",
+      "ListBuiltInIntents",
+      "ListBuiltInSlotTypes",
+      "ListExports",
+      "ListImports",
+      "ListTestExecutions",
+      "ListTestSets"
+    ],
     "macie2": [
       "AcceptInvitation",
       "BatchUpdateAutomatedDiscoveryAccounts",
@@ -2408,6 +2429,24 @@
         }
       ]
     },
+    "codeartifact": {
+      "GetAuthorizationToken": [
+        {
+          "action": "sts:GetServiceBearerToken",
+          "always": true,
+          "anyResource": true,
+          "keys": {
+            "sts:AWSServiceName": {
+              "value": "codeartifact.amazonaws.com"
+            },
+            "sts:DurationSeconds": {
+              "member": "?duration"
+            }
+          },
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
     "s3": {
       "CopyObject": [
         {
@@ -2841,6 +2880,223 @@
             "arn": "object",
             "bucketKeyArn": "bucket",
             "provided": true
+          }
+        }
+      ]
+    },
+    "states": {
+      "CreateActivity": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "states"
+        }
+      ],
+      "CreateStateMachine": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "states"
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "states",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "DescribeExecution": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "states",
+          "unless": {
+            "member": "includedData",
+            "value": "METADATA_ONLY"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "DescribeStateMachine": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "states",
+          "unless": {
+            "member": "includedData",
+            "value": "METADATA_ONLY"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "DescribeStateMachineForExecution": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "states",
+          "unless": {
+            "member": "includedData",
+            "value": "METADATA_ONLY"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "GetActivityTask": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "states",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:activityArn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "GetExecutionHistory": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "states",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "StartSyncExecution": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "states",
+          "unless": {
+            "member": "includedData",
+            "value": "METADATA_ONLY"
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "UpdateStateMachine": [
+        {
+          "action": "kms:DescribeKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "states"
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "states",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        }
+      ]
+    }
+  },
+  "executionRole": {
+    "states": {
+      "Activity Task": [
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:activityArn",
+            "arn": "resource"
+          }
+        },
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:activityArn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "Asynchronous Express": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "Standard": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        },
+        {
+          "action": "kms:GenerateDataKey",
+          "type": "key",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        }
+      ],
+      "Synchronous Express": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "context": {
+            "member": "EncryptionContext",
+            "key": "aws:states:stateMachineArn",
+            "arn": "resource"
           }
         }
       ]

@@ -7,6 +7,7 @@ import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Address;
+import io.floci.aws.services.ec2.model.EgressOnlyInternetGateway;
 import io.floci.aws.services.ec2.model.InternetGateway;
 import io.floci.aws.services.ec2.model.ManagedPrefixList;
 import io.floci.aws.services.ec2.model.NatGateway;
@@ -68,6 +69,7 @@ class Ec2NetworkCfnProvisionerTest {
     private static final String SUBNET_ID = "subnet-0123456789abcdef0";
     private static final String RTB_ID = "rtb-0123456789abcdef0";
     private static final String IGW_ID = "igw-0123456789abcdef0";
+    private static final String EIGW_ID = "eigw-0123456789abcdef0";
     private static final String NAT_ID = "nat-0123456789abcdef0";
     private static final String TGW_ID = "tgw-0123456789abcdef0";
     private static final String ASSOC_ID = "rtbassoc-0123456789abcdef0";
@@ -170,6 +172,30 @@ class Ec2NetworkCfnProvisionerTest {
 
         assertEquals(IGW_ID, r.getPhysicalId());
         assertEquals(Set.of("InternetGatewayId"), r.getAttributes().keySet());
+    }
+
+    @Test
+    void egressOnlyInternetGatewayIsCreatedInItsVpcAndSetsTheSchemasIdAttribute() {
+        EgressOnlyInternetGateway eigw = new EgressOnlyInternetGateway();
+        eigw.setEgressOnlyInternetGatewayId(EIGW_ID);
+        when(ec2.createEgressOnlyInternetGateway(REGION, VPC_ID, null, List.of())).thenReturn(eigw);
+        StackResource r = resource("AWS::EC2::EgressOnlyInternetGateway", "Eigw");
+
+        provisioner.provision(r, mapper.createObjectNode().put("VpcId", VPC_ID), ctx());
+
+        assertEquals(EIGW_ID, r.getPhysicalId());
+        assertEquals(Map.of("Id", EIGW_ID), r.getAttributes());
+    }
+
+    @Test
+    void egressOnlyInternetGatewayWithoutAVpcIdIsRefused() {
+        StackResource r = resource("AWS::EC2::EgressOnlyInternetGateway", "Eigw");
+
+        AwsException e = assertThrows(AwsException.class,
+                () -> provisioner.provision(r, mapper.createObjectNode(), ctx()));
+
+        assertEquals("ValidationError", e.getErrorCode());
+        verify(ec2, never()).createEgressOnlyInternetGateway(any(), any(), any(), any());
     }
 
     @Test
@@ -306,17 +332,22 @@ class Ec2NetworkCfnProvisionerTest {
     void deletesUseEachTypesOwnApiAndTolerateOnlyItsNotFoundCode() {
         provisioner.delete("AWS::EC2::Subnet", SUBNET_ID, REGION);
         provisioner.delete("AWS::EC2::InternetGateway", IGW_ID, REGION);
+        provisioner.delete("AWS::EC2::EgressOnlyInternetGateway", EIGW_ID, REGION);
         provisioner.delete("AWS::EC2::RouteTable", RTB_ID, REGION);
         provisioner.delete("AWS::EC2::NatGateway", NAT_ID, REGION);
         provisioner.delete("AWS::EC2::SubnetRouteTableAssociation", ASSOC_ID, REGION);
         verify(ec2).deleteSubnet(REGION, SUBNET_ID);
         verify(ec2).deleteInternetGateway(REGION, IGW_ID);
+        verify(ec2).deleteEgressOnlyInternetGateway(REGION, EIGW_ID);
         verify(ec2).deleteRouteTable(REGION, RTB_ID);
         verify(ec2).deleteNatGateway(REGION, NAT_ID);
         verify(ec2).disassociateRouteTable(REGION, ASSOC_ID);
 
         doThrow(new AwsException("InvalidSubnetID.NotFound", "gone", 400)).when(ec2).deleteSubnet(REGION, "subnet-gone");
         assertDoesNotThrow(() -> provisioner.delete("AWS::EC2::Subnet", "subnet-gone", REGION));
+        doThrow(new AwsException("InvalidGatewayID.NotFound", "gone", 400))
+                .when(ec2).deleteEgressOnlyInternetGateway(REGION, "eigw-gone");
+        assertDoesNotThrow(() -> provisioner.delete("AWS::EC2::EgressOnlyInternetGateway", "eigw-gone", REGION));
         doThrow(new AwsException("DependencyViolation", "has dependencies", 400)).when(ec2).deleteSubnet(REGION, "subnet-busy");
         AwsException e = assertThrows(AwsException.class, () -> provisioner.delete("AWS::EC2::Subnet", "subnet-busy", REGION));
         assertEquals("DependencyViolation", e.getErrorCode());

@@ -1,13 +1,16 @@
 package io.floci.aws.services.bedrockruntime.backend;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.services.bedrock.BedrockService;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.vertx.ext.web.RoutingContext;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -23,16 +26,17 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 
 /**
- * Answers Converse and ConverseStream by running a developer-configured local command once per
- * request (see {@link CliProtocol} for the stdin/stdout contract). Floci knows nothing about what
+ * Answers Converse, ConverseStream and InvokeModel by running a developer-configured local command
+ * once per request (see {@link CliProtocol} for the stdin/stdout contract). Floci knows nothing about what
  * the command does: it might call a local model, a script, or a CLI that is already signed in.
  * Floci never reads, stores or forwards that command's credentials. At most
  * {@code max-concurrency} commands run at once; further requests wait in order (see {@link CliSlots}).
- * InvokeModel is not supported and fails fast, as with the proxy backend.
+ * InvokeModel reaches the command as a Converse call (see {@link #invokeModel}).
  */
 @ApplicationScoped
 public class CliBackend implements BedrockBackend {
@@ -46,24 +50,33 @@ public class CliBackend implements BedrockBackend {
     private final CliSlots slots;
     private final LongSupplier nanoTime;
     private final Set<CliProcess> active = ConcurrentHashMap.newKeySet();
+    private final Function<String, List<String>> applicationProfileModels;
 
     @Inject
-    public CliBackend(ObjectMapper objectMapper, EmulatorConfig config, CurrentVertxRequest currentRequest) {
+    public CliBackend(ObjectMapper objectMapper, EmulatorConfig config, CurrentVertxRequest currentRequest,
+            BedrockService bedrockService) {
         this(objectMapper, commandLine(config.services().bedrockRuntime().cli()),
                 Duration.ofSeconds(config.services().bedrockRuntime().cli().requestTimeoutSeconds()),
                 () -> callerDisconnected(currentRequest), config.services().bedrockRuntime().cli().maxConcurrency(),
-                System::nanoTime);
+                System::nanoTime, profileArn -> bedrockService.getApplicationInferenceProfile(profileArn,
+                        AwsArnUtils.parse(profileArn).region()).getModels());
     }
 
-    /** {@code nanoTime} is the clock request deadlines are read against. */
+    /**
+     * {@code nanoTime} is the clock request deadlines are read against. {@code applicationProfileModels}
+     * returns the model ARNs an application inference profile copies from, or throws the control
+     * plane's error.
+     */
     CliBackend(ObjectMapper objectMapper, List<String> command, Duration requestTimeout,
-            Supplier<BooleanSupplier> cancellation, int maxConcurrency, LongSupplier nanoTime) {
+            Supplier<BooleanSupplier> cancellation, int maxConcurrency, LongSupplier nanoTime,
+            Function<String, List<String>> applicationProfileModels) {
         this.objectMapper = objectMapper;
         this.command = List.copyOf(command);
         this.requestTimeout = requestTimeout;
         this.cancellation = cancellation;
         this.nanoTime = nanoTime;
         this.slots = new CliSlots(maxConcurrency, nanoTime);
+        this.applicationProfileModels = applicationProfileModels;
     }
 
     static List<String> commandLine(EmulatorConfig.BedrockCliConfig cli) {
@@ -125,10 +138,24 @@ public class CliBackend implements BedrockBackend {
         }
     }
 
+    /**
+     * Answers InvokeModel through {@link #converse}: the body is translated to a Converse request
+     * (see {@link InvokeModelFormat}), so the command receives an ordinary {@code Converse} call and
+     * the concurrency limit, timeout, cancellation and error mapping are those of Converse. The
+     * command receives the model ID from the request path, also for an application inference
+     * profile. A body that cannot be translated, or a model of another family, fails with 400, and an
+     * unknown application inference profile with 404, before any command starts.
+     */
     @Override
     public byte[] invokeModel(String modelId, byte[] body) {
-        throw new AwsException("ValidationException",
-                "InvokeModel is not supported by the bedrock-runtime cli backend; use Converse.", 400);
+        ObjectNode request = InvokeModelFormat.readBody(objectMapper, body);
+        InvokeModelFormat format = InvokeModelFormat.select(modelId, applicationProfileModels);
+        ObjectNode response = converse(modelId, format.toConverseRequest(objectMapper, modelId, request));
+        try {
+            return objectMapper.writeValueAsBytes(format.toInvokeModelResponse(objectMapper, modelId, response));
+        } catch (JacksonException e) {
+            throw new AwsException("InternalServerException", "Failed to serialize the InvokeModel response.", 500);
+        }
     }
 
     @Override

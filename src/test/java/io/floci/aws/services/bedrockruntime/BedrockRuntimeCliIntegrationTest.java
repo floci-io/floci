@@ -14,6 +14,7 @@ import java.io.OutputStream;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.UUID;
 
 import static io.floci.aws.testing.ProcessAssertions.assertProcessGone;
 import static io.restassured.RestAssured.given;
@@ -36,6 +37,11 @@ class BedrockRuntimeCliIntegrationTest {
             "AWS4-HMAC-SHA256 Credential=AKID/20260101/us-east-1/bedrock/aws4_request";
     private static final String REQUEST = """
             {"messages": [{"role": "user", "content": [{"text": "hi"}]}]}
+            """;
+    private static final String CLAUDE_SYSTEM_PROFILE = "us.anthropic.claude-sonnet-4-5-20250929-v1:0";
+    private static final String ANTHROPIC_REQUEST = """
+            {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 64,
+             "messages": [{"role": "user", "content": "hi"}]}
             """;
 
     @Test
@@ -155,16 +161,126 @@ class BedrockRuntimeCliIntegrationTest {
     }
 
     @Test
-    void invokeModel_isNotSupported() {
+    void invokeModel_answersAnAnthropicMessagesBody() {
         given()
             .contentType("application/json")
             .header("Authorization", AUTH_HEADER)
-            .body("{}")
+            .body(ANTHROPIC_REQUEST)
+        .when()
+            .post("/model/anthropic.cli-text/invoke")
+        .then()
+            .statusCode(200)
+            .body("type", equalTo("message"))
+            .body("role", equalTo("assistant"))
+            .body("model", equalTo("anthropic.cli-text"))
+            .body("content[0].type", equalTo("text"))
+            .body("content[0].text", equalTo("Hello from the cli backend"))
+            .body("stop_reason", equalTo("end_turn"))
+            .body("usage.input_tokens", equalTo(3))
+            .body("usage.output_tokens", equalTo(5));
+    }
+
+    @Test
+    void invokeModel_picksTheFormatByModelNotByBody() {
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body(ANTHROPIC_REQUEST)
         .when()
             .post("/model/cli-text/invoke")
         .then()
             .statusCode(400)
             .body("__type", equalTo("ValidationException"));
+    }
+
+    @Test
+    void invokeModel_resolvesAnApplicationInferenceProfileThroughTheControlPlane() {
+        String systemProfileArn = systemProfileArn();
+        String profileArn = given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("""
+                    {"inferenceProfileName": "cli-invoke-%s", "modelSource": {"copyFrom": "%s"}}
+                    """.formatted(UUID.randomUUID(), systemProfileArn))
+        .when()
+            .post("/inference-profiles")
+        .then()
+            .statusCode(201)
+            .extract().path("inferenceProfileArn");
+
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body(ANTHROPIC_REQUEST)
+        .when()
+            .post("/model/" + profileArn + "/invoke")
+        .then()
+            .statusCode(200)
+            .body("type", equalTo("message"))
+            .body("model", equalTo(profileArn))
+            .body("content[0].text", equalTo("Hello from the cli backend"));
+    }
+
+    @Test
+    void invokeModel_returnsNotFoundForAnUnknownApplicationInferenceProfile() {
+        String systemProfileArn = systemProfileArn();
+        String unknown = systemProfileArn.replace(":inference-profile/" + CLAUDE_SYSTEM_PROFILE,
+                ":application-inference-profile/doesnotexist");
+
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body(ANTHROPIC_REQUEST)
+        .when()
+            .post("/model/" + unknown + "/invoke")
+        .then()
+            .statusCode(404)
+            .body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    @Test
+    void invokeModel_answersAnOpenAiChatCompletionsBody() {
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("""
+                    {"messages": [{"role": "user", "content": "hi"}], "max_completion_tokens": 64}
+                    """)
+        .when()
+            .post("/model/openai.cli-text/invoke")
+        .then()
+            .statusCode(200)
+            .body("object", equalTo("chat.completion"))
+            .body("choices[0].message.content", equalTo("Hello from the cli backend"))
+            .body("choices[0].finish_reason", equalTo("stop"))
+            .body("usage.total_tokens", equalTo(8));
+    }
+
+    @Test
+    void invokeModel_mapsAnErrorEventToItsHttpError() {
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body(ANTHROPIC_REQUEST)
+        .when()
+            .post("/model/anthropic.cli-throttled/invoke")
+        .then()
+            .statusCode(429)
+            .body("__type", equalTo("ThrottlingException"));
+    }
+
+    @Test
+    void invokeModel_rejectsABodyOfAnotherFormat() {
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("{\"inputText\": \"hi\"}")
+        .when()
+            .post("/model/amazon.titan-text-express-v1/invoke")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", containsString("Anthropic Claude Messages"));
     }
 
     @Test
@@ -188,6 +304,16 @@ class BedrockRuntimeCliIntegrationTest {
         }
 
         assertProcessGone(ScopedServiceSettingsProfile.BEDROCK_CLI_CHILD_PID_FILE);
+    }
+
+    private static String systemProfileArn() {
+        return given()
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .get("/inference-profiles/" + CLAUDE_SYSTEM_PROFILE)
+        .then()
+            .statusCode(200)
+            .extract().path("inferenceProfileArn");
     }
 
     private static void readUntil(InputStream in, String marker) throws IOException {
