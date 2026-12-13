@@ -2828,6 +2828,13 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         }
     }
 
+    public Runnable attachUserPolicyWithRollback(String userName, String policyArn, String expectedPrincipalId) {
+        return attachPolicyWithRollback(users, userName, policyArn, expectedPrincipalId,
+                () -> getUser(userName),
+                IamUser::getUserId, IamUser::getAttachedPolicyArns, IamUser::getUnresolvedPolicyArns,
+                () -> attachUserPolicy(userName, policyArn), () -> detachUserPolicy(userName, policyArn));
+    }
+
     public void detachUserPolicy(String userName, String policyArn) {
         synchronized (resourceNameLock) {
             IamUser user = getUser(userName);
@@ -2922,6 +2929,13 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         }
     }
 
+    public Runnable attachRolePolicyWithRollback(String roleName, String policyArn, String expectedPrincipalId) {
+        return attachPolicyWithRollback(roles, roleName, policyArn, expectedPrincipalId,
+                () -> getRole(roleName),
+                IamRole::getRoleId, IamRole::getAttachedPolicyArns, IamRole::getUnresolvedPolicyArns,
+                () -> attachRolePolicy(roleName, policyArn), () -> detachRolePolicy(roleName, policyArn));
+    }
+
     public void detachRolePolicy(String roleName, String policyArn) {
         synchronized (resourceNameLock) {
             validateRoleName(roleName);
@@ -2942,6 +2956,56 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                 () -> getRole(roleName),
                 IamRole::getRoleId, IamRole::getAttachedPolicyArns, IamRole::getUnresolvedPolicyArns,
                 () -> detachRolePolicy(roleName, policyArn));
+    }
+
+    private <T> Runnable attachPolicyWithRollback(StorageBackend<String, T> store, String principal,
+                                                  String policyArn, String expectedPrincipalId, Supplier<T> lookup,
+                                                  Function<T, String> identity,
+                                                  Function<T, List<String>> attachments,
+                                                  Function<T, List<String>> unresolved, Runnable attach, Runnable detach) {
+        synchronized (resourceNameLock) {
+            T original = lookup.get();
+            String principalId = identity.apply(original);
+            if (expectedPrincipalId == null || !expectedPrincipalId.equals(principalId)) {
+                throw attachmentRollbackConflict(principal, policyArn);
+            }
+            String account = regionResolver.getAccountId();
+            IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
+            String canonicalArn = policy.getArn();
+            String policyId = policy.getPolicyId();
+            boolean attached = attachments.apply(original).contains(canonicalArn);
+            boolean inert = unresolved.apply(original).contains(canonicalArn);
+            attach.run();
+            if (attached && !inert) {
+                return () -> {};
+            }
+            return () -> {
+                synchronized (resourceNameLock) {
+                    T current = store.get(principal).orElseThrow(() ->
+                            attachmentRollbackConflict(principal, canonicalArn));
+                    IamPolicy currentPolicy = resolvePolicy(canonicalArn).orElse(null);
+                    if (!account.equals(regionResolver.getAccountId())
+                            || !Objects.equals(principalId, identity.apply(current))
+                            || currentPolicy == null || !Objects.equals(policyId, currentPolicy.getPolicyId())) {
+                        throw attachmentRollbackConflict(principal, canonicalArn);
+                    }
+                    if (attachments.apply(current).contains(canonicalArn)) {
+                        if (!attached) {
+                            detach.run();
+                        } else {
+                            boolean active = !unresolved.apply(current).contains(canonicalArn);
+                            if (active) {
+                                unresolved.apply(current).add(canonicalArn);
+                            }
+                            store.put(principal, current);
+                            if (active) {
+                                decrementCustomerManagedPolicyAttachmentCount(canonicalArn);
+                            }
+                        }
+                    }
+                }
+            };
+        }
     }
 
     private <T> Runnable detachPolicyWithRollback(StorageBackend<String, T> store, String principal,

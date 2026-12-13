@@ -131,7 +131,7 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
         LinkedHashSet<String> groupsAddedByThisAttempt = new LinkedHashSet<>();
         LinkedHashSet<String> groupsRemovedByThisAttempt = new LinkedHashSet<>();
         List<String> canonicalPolicyArns = new ArrayList<>();
-        LinkedHashSet<String> attachedByThisAttempt = new LinkedHashSet<>();
+        Map<String, Runnable> attachedByThisAttempt = new LinkedHashMap<>();
         Map<String, Runnable> detachedByThisAttempt = new LinkedHashMap<>();
         LinkedHashSet<String> inlineWrittenByThisAttempt = new LinkedHashSet<>();
         List<InlinePolicyUndo> inlineChanges = new ArrayList<>();
@@ -164,11 +164,10 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
 
             for (String policyArn : managedPolicyArns) {
                 String canonicalArn = iamService.canonicalPolicyArn(policyArn);
-                iamService.attachUserPolicy(resolvedUserName, canonicalArn);
+                Runnable restore = iamService.attachUserPolicyWithRollback(resolvedUserName, canonicalArn,
+                        user.getUserId());
                 canonicalPolicyArns.add(canonicalArn);
-                if (!originalPolicyArns.contains(canonicalArn)) {
-                    attachedByThisAttempt.add(canonicalArn);
-                }
+                attachedByThisAttempt.putIfAbsent(canonicalArn, restore);
             }
 
             Map<String, String> desiredInlinePolicies = new LinkedHashMap<>();
@@ -269,12 +268,12 @@ public class IamUserCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
 
-            List<String> rollbackArns = new ArrayList<>(attachedByThisAttempt);
+            List<String> rollbackArns = new ArrayList<>(attachedByThisAttempt.keySet());
             Collections.reverse(rollbackArns);
             for (String policyArn : rollbackArns) {
-                String cleanupDescription = "detach policy " + policyArn + " from user " + resolvedUserName;
+                String cleanupDescription = "restore policy attachment " + policyArn + " on user " + resolvedUserName;
                 if (!CfnRollback.attemptIamCleanup(failure, cleanupDescription,
-                        () -> iamService.detachUserPolicy(resolvedUserName, policyArn))) {
+                        attachedByThisAttempt.get(policyArn))) {
                     cleanupSucceeded = false;
                 }
             }

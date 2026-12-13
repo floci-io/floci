@@ -254,6 +254,162 @@ class IamAttachmentRollbackTest {
                 evaluator.evaluate(iam.resolveCallerContext(accessKey), null, "s3:GetObject", "*", null));
     }
 
+    @ParameterizedTest
+    @CsvSource({"User, true, false, false", "Role, true, false, false",
+            "User, false, false, false", "Role, false, false, false",
+            "User, true, true, false", "Role, true, true, false",
+            "User, false, true, false", "Role, false, true, false",
+            "User, true, true, true", "Role, true, true, true",
+            "User, false, true, true", "Role, false, true, true"})
+    void failedUpdateRestoresInertAttachmentActivation(String kind, boolean inert, boolean inlineFailure,
+                                                       boolean failWrite) throws Exception {
+        String id = create(kind);
+        String arn = "arn:aws:iam::000000000000:policy/legacy";
+        if (inert) {
+            attachments(kind).add(arn);
+        }
+        String document = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Action\":\"s3:GetObject\",\"Resource\":\"*\"}]}";
+        iam.createPolicy("legacy", "/", null, document, new HashMap<>());
+        if (!inert) {
+            attach(kind, arn);
+        }
+        String accessKey;
+        if ("User".equals(kind)) {
+            accessKey = iam.createAccessKey("principal").getAccessKeyId();
+        } else {
+            accessKey = "ASIAACTIVATIONROLLBACK";
+            iam.registerSession(accessKey, iam.getRole("principal").getArn(), Instant.now().plusSeconds(3600));
+        }
+        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
+        IamPolicyEvaluator.Decision expected = inert ? IamPolicyEvaluator.Decision.DENY
+                : IamPolicyEvaluator.Decision.ALLOW;
+        assertEquals(expected, evaluator.evaluate(iam.resolveCallerContext(accessKey), null, "s3:GetObject", "*", null));
+        StackResource resource = new StackResource();
+        resource.setLogicalId("Principal");
+        resource.setResourceType("AWS::IAM::" + kind);
+        resource.setPhysicalId("principal");
+        resource.setAttributes(new HashMap<>());
+        resource.getAttributes().put("User".equals(kind) ? "__FlociUserId" : "RoleId", id);
+        resource.getAttributes().put("__FlociManagedPolicyArns", arn);
+        CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
+        when(engine.resolve(any())).thenAnswer(call -> ((JsonNode) call.getArgument(0)).asString());
+        when(engine.resolveStringList(any())).thenCallRealMethod();
+        when(engine.resolveNode(any())).thenAnswer(call -> call.getArgument(0));
+        when(engine.resolveJsonAttributeStrict(any())).thenAnswer(call -> call.getArgument(0).toString());
+        ProvisionContext context = new ProvisionContext(engine, "us-east-1", "000000000000", "stack", "principal");
+        String inlineDocument = failWrite ? ",\"PolicyDocument\":" + EMPTY_POLICY_DOCUMENT : "";
+        String ending = inlineFailure
+                ? "\",\"" + arn + "\"],\"Policies\":[{\"PolicyName\":\"broken\"" + inlineDocument + "}]}"
+                : "\",\"" + OTHER + "\"]}";
+        JsonNode props = JacksonConfig.jsonMapper().readTree("{\"" + kind + "Name\":\"principal\","
+                + "\"ManagedPolicyArns\":[\"" + arn + ending);
+        AwsException failure = new AwsException("AccessDenied", "second attachment failed", 403);
+        if (failWrite) {
+            if ("User".equals(kind)) {
+                doThrow(failure).when(iam).putUserPolicyWithRollback("principal", "broken", EMPTY_POLICY_DOCUMENT);
+            } else {
+                doThrow(failure).when(iam).putRolePolicy("principal", "broken", EMPTY_POLICY_DOCUMENT);
+            }
+        } else if (!inlineFailure) {
+            if ("User".equals(kind)) {
+                doThrow(failure).when(iam).attachUserPolicy("principal", OTHER);
+            } else {
+                doThrow(failure).when(iam).attachRolePolicy("principal", OTHER);
+            }
+        }
+        AwsException actual = assertThrows(AwsException.class, () -> {
+            if ("User".equals(kind)) {
+                new IamUserCfnProvisioner(iam).provision(resource, props, context);
+            } else {
+                new IamRoleCfnProvisioner(iam).provision(resource, props, context);
+            }
+        });
+        if (inlineFailure && !failWrite) {
+            assertEquals("ValidationError", actual.getErrorCode());
+        } else {
+            assertEquals(failure, actual);
+        }
+        assertEquals(0, actual.getSuppressed().length);
+        assertEquals(List.of(arn), attachments(kind));
+        assertEquals(expected, evaluator.evaluate(iam.resolveCallerContext(accessKey), null, "s3:GetObject", "*", null));
+        assertEquals(inert ? 0 : 1, iam.getPolicy(arn).getAttachmentCount());
+        assertEquals(inert ? 0 : 1, ("User".equals(kind) ? iam.listAttachedUserPolicies("principal", null)
+                : iam.listAttachedRolePolicies("principal", null)).size());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"User,inert", "Role,inert", "User,new", "Role,new", "User,active", "Role,active"})
+    void capturedActivationRestoresOriginalStateIdempotently(String kind, String state) {
+        String id = create(kind);
+        String arn = "arn:aws:iam::000000000000:policy/customer";
+        if ("inert".equals(state)) {
+            attachments(kind).add(arn);
+        }
+        iam.createPolicy("customer", "/", null, EMPTY_POLICY_DOCUMENT, new HashMap<>());
+        if ("active".equals(state)) {
+            attach(kind, arn);
+        }
+        Runnable restore = attachWithRollback(kind, arn, id);
+        assertEquals(1, iam.getPolicy(arn).getAttachmentCount());
+        restore.run();
+        restore.run();
+        assertEquals("new".equals(state) ? List.of() : List.of(arn), attachments(kind));
+        assertEquals("active".equals(state) ? List.of() : "inert".equals(state) ? List.of(arn) : List.of(),
+                "User".equals(kind) ? iam.getUser("principal").getUnresolvedPolicyArns()
+                        : iam.getRole("principal").getUnresolvedPolicyArns());
+        assertEquals("active".equals(state) ? 1 : 0, iam.getPolicy(arn).getAttachmentCount());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"User", "Role"})
+    void capturedActivationRejectsWrongSelectedIdentityBeforeMutation(String kind) {
+        create(kind);
+        String arn = iam.createPolicy("customer", "/", null, EMPTY_POLICY_DOCUMENT, new HashMap<>()).getArn();
+        assertEquals("ConcurrentModification", assertThrows(AwsException.class,
+                () -> attachWithRollback(kind, arn, "replaced-id")).getErrorCode());
+        assertEquals(List.of(), attachments(kind));
+        assertEquals(0, iam.getPolicy(arn).getAttachmentCount());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"User,account", "Role,account", "User,principal", "Role,principal", "User,policy", "Role,policy"})
+    void capturedActivationCannotCompensateAnotherIdentity(String kind, String replacement) {
+        String id = create(kind);
+        String arn = "arn:aws:iam::000000000000:policy/customer";
+        attachments(kind).add(arn);
+        iam.createPolicy("customer", "/", null, EMPTY_POLICY_DOCUMENT, new HashMap<>());
+        Runnable restore = attachWithRollback(kind, arn, id);
+        if ("account".equals(replacement)) {
+            when(resolver.getAccountId()).thenReturn("111111111111");
+        } else {
+            detach(kind, arn);
+            if ("principal".equals(replacement)) {
+                if ("User".equals(kind)) {
+                    iam.deleteUser("principal");
+                } else {
+                    iam.deleteRole("principal");
+                }
+                create(kind);
+            } else {
+                iam.deletePolicy(arn);
+                iam.createPolicy("customer", "/", null, EMPTY_POLICY_DOCUMENT, new HashMap<>());
+            }
+            attach(kind, arn);
+        }
+        assertEquals("ConcurrentModification", assertThrows(AwsException.class, restore::run).getErrorCode());
+        when(resolver.getAccountId()).thenReturn("000000000000");
+        assertEquals(List.of(arn), attachments(kind));
+        assertEquals(List.of(), "User".equals(kind) ? iam.getUser("principal").getUnresolvedPolicyArns()
+                : iam.getRole("principal").getUnresolvedPolicyArns());
+        assertEquals(1, iam.getPolicy(arn).getAttachmentCount());
+    }
+
+    private Runnable attachWithRollback(String kind, String arn, String id) {
+        return "User".equals(kind) ? iam.attachUserPolicyWithRollback("principal", arn, id)
+                : iam.attachRolePolicyWithRollback("principal", arn, id);
+    }
+
     private String create(String kind) {
         return "User".equals(kind) ? iam.createUser("principal", "/", null).getUserId()
                 : iam.createRole("principal", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null).getRoleId();

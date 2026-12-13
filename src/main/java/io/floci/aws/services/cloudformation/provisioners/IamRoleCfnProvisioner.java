@@ -173,7 +173,7 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
 
         Set<String> originalPolicyArns = new HashSet<>(role.getAttachedPolicyArns());
         List<String> canonicalPolicyArns = new ArrayList<>();
-        LinkedHashSet<String> attachedByThisAttempt = new LinkedHashSet<>();
+        Map<String, Runnable> attachedByThisAttempt = new LinkedHashMap<>();
         Map<String, Runnable> detachedByThisAttempt = new LinkedHashMap<>();
         LinkedHashSet<String> inlineRemovedByThisAttempt = new LinkedHashSet<>();
         // What the inline policies looked like before this attempt, so a partial write can be put
@@ -216,11 +216,10 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
 
             for (String policyArn : managedPolicyArns) {
                 String canonicalArn = iamService.canonicalPolicyArn(policyArn);
-                iamService.attachRolePolicy(resolvedRoleName, canonicalArn);
+                Runnable restore = iamService.attachRolePolicyWithRollback(resolvedRoleName, canonicalArn,
+                        role.getRoleId());
                 canonicalPolicyArns.add(canonicalArn);
-                if (!originalPolicyArns.contains(canonicalArn)) {
-                    attachedByThisAttempt.add(canonicalArn);
-                }
+                attachedByThisAttempt.putIfAbsent(canonicalArn, restore);
             }
 
             // Inline policies run inside the same protected block: a failure here used to leave
@@ -308,12 +307,12 @@ public class IamRoleCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
 
-            List<String> rollbackArns = new ArrayList<>(attachedByThisAttempt);
+            List<String> rollbackArns = new ArrayList<>(attachedByThisAttempt.keySet());
             Collections.reverse(rollbackArns);
             for (String policyArn : rollbackArns) {
-                String cleanupDescription = "detach policy " + policyArn + " from role " + resolvedRoleName;
+                String cleanupDescription = "restore policy attachment " + policyArn + " on role " + resolvedRoleName;
                 if (!CfnRollback.attemptIamCleanup(failure, cleanupDescription,
-                        () -> iamService.detachRolePolicy(resolvedRoleName, policyArn))) {
+                        attachedByThisAttempt.get(policyArn))) {
                     cleanupSucceeded = false;
                 }
             }

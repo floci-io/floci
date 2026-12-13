@@ -265,6 +265,59 @@ class IamServicePersistenceTest {
         verifyRestoredAttachment(kind, true, false, dir);
     }
 
+    @ParameterizedTest
+    @CsvSource({"User,before", "Role,before", "User,after", "Role,after", "User,none", "Role,none"})
+    void activationCompensationRetryPersistsInertState(String kind, String interruption, @TempDir Path dir) {
+        StorageBackend<String, IamUser> userStore = spy(load(dir, "iam-users.json",
+                new TypeReference<Map<String, IamUser>>() {}));
+        StorageBackend<String, IamRole> roleStore = spy(load(dir, "iam-roles.json",
+                new TypeReference<Map<String, IamRole>>() {}));
+        AtomicBoolean interrupt = new AtomicBoolean();
+        if ("before".equals(interruption)) {
+            interruptBeforePut(userStore, interrupt);
+            interruptBeforePut(roleStore, interrupt);
+        } else {
+            interruptAfterPut(userStore, interrupt);
+            interruptAfterPut(roleStore, interrupt);
+        }
+        IamService first = newService(dir, load(dir, "iam-sessions.json",
+                new TypeReference<Map<String, SessionCredential>>() {}), userStore, roleStore);
+        String arn = "arn:aws:iam::000000000000:policy/customer";
+        String id;
+        if ("User".equals(kind)) {
+            IamUser user = first.createUser("principal", "/");
+            id = user.getUserId();
+            user.getAttachedPolicyArns().add(arn);
+        } else {
+            IamRole role = first.createRole("principal", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
+            id = role.getRoleId();
+            role.getAttachedPolicyArns().add(arn);
+        }
+        first.createPolicy("customer", "/", null, EMPTY_POLICY_DOCUMENT, Map.of());
+        Runnable restore = "User".equals(kind) ? first.attachUserPolicyWithRollback("principal", arn, id)
+                : first.attachRolePolicyWithRollback("principal", arn, id);
+        assertEquals(1, newService(dir).getPolicy(arn).getAttachmentCount());
+        if (!"none".equals(interruption)) {
+            interrupt.set(true);
+            assertThrows(IllegalStateException.class, restore::run);
+            assertEquals("after".equals(interruption) ? 0 : 1,
+                    newService(dir).getPolicy(arn).getAttachmentCount());
+        }
+        restore.run();
+        restore.run();
+        IamService restarted = newService(dir);
+        assertEquals(List.of(arn), "User".equals(kind)
+                ? restarted.getUser("principal").getAttachedPolicyArns()
+                : restarted.getRole("principal").getAttachedPolicyArns());
+        assertEquals(List.of(arn), "User".equals(kind)
+                ? restarted.getUser("principal").getUnresolvedPolicyArns()
+                : restarted.getRole("principal").getUnresolvedPolicyArns());
+        assertEquals(0, restarted.getPolicy(arn).getAttachmentCount());
+        assertEquals(List.of(), restarted.listPolicies("Local", null, true));
+        assertEquals(List.of(), "User".equals(kind) ? restarted.listAttachedUserPolicies("principal", null)
+                : restarted.listAttachedRolePolicies("principal", null));
+    }
+
     private void verifyRestoredAttachment(String kind, boolean retry, boolean interrupt, Path dir) {
         StorageBackend<String, IamUser> userStore = spy(load(dir, "iam-users.json",
                 new TypeReference<Map<String, IamUser>>() {}));

@@ -3,12 +3,14 @@ package io.floci.aws.testutil;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.IamService.InlinePolicyChange;
+import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.IamUser;
 
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.lenient;
 
 /** Adapts existing provisioner mocks; real compensation is exercised in the IAM rollback tests. */
@@ -16,6 +18,36 @@ public final class IamInlinePolicyMock {
     private IamInlinePolicyMock() {}
 
     public static void configure(IamService iam) {
+        lenient().when(iam.attachUserPolicyWithRollback(anyString(), anyString(), nullable(String.class)))
+                .thenAnswer(call -> {
+                    String principal = call.getArgument(0);
+                    String arn = call.getArgument(1);
+                    String attached = previous(() -> {
+                        IamUser value = iam.getUser(principal);
+                        return value != null && value.getAttachedPolicyArns().contains(arn) ? arn : null;
+                    });
+                    iam.attachUserPolicy(principal, arn);
+                    return (Runnable) () -> {
+                        if (attached == null) {
+                            iam.detachUserPolicy(principal, arn);
+                        }
+                    };
+                });
+        lenient().when(iam.attachRolePolicyWithRollback(anyString(), anyString(), nullable(String.class)))
+                .thenAnswer(call -> {
+                    String principal = call.getArgument(0);
+                    String arn = call.getArgument(1);
+                    String attached = previous(() -> {
+                        IamRole value = iam.getRole(principal);
+                        return value != null && value.getAttachedPolicyArns().contains(arn) ? arn : null;
+                    });
+                    iam.attachRolePolicy(principal, arn);
+                    return (Runnable) () -> {
+                        if (attached == null) {
+                            iam.detachRolePolicy(principal, arn);
+                        }
+                    };
+                });
         lenient().when(iam.detachUserPolicyWithRollback(anyString(), anyString(), anyString())).thenAnswer(call -> {
             String principal = call.getArgument(0);
             String arn = call.getArgument(1);
