@@ -3,14 +3,17 @@ package io.floci.aws.services.cloudformation;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -83,12 +86,16 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
         assertEquals("0", updated.get("ReceiveMessageWaitTimeSeconds"));
         assertFalse(updated.containsKey("RedriveAllowPolicy"), "a dropped RedriveAllowPolicy is removed");
 
-        cloudFormation(STACK, "DeleteStack", null);
-        await().untilAsserted(() -> given()
-                .contentType("application/x-www-form-urlencoded")
-                .formParam("Action", "GetQueueUrl")
-                .formParam("QueueName", queueUrl.substring(queueUrl.lastIndexOf('/') + 1))
-            .when().post("/").then().statusCode(400));
+        String queueName = queueUrl.substring(queueUrl.lastIndexOf('/') + 1);
+        getQueueUrl(queueName).then().statusCode(200)
+                .body("GetQueueUrlResponse.GetQueueUrlResult.QueueUrl", equalTo(queueUrl));
+
+        CfnStackWaits.deleteStack(STACK, CFN_AUTH);
+
+        Response missingQueue = await("SQS to stop resolving " + queueName).atMost(Duration.ofMinutes(1))
+                .until(() -> getQueueUrl(queueName), response -> response.statusCode() != 200);
+        missingQueue.then().statusCode(400)
+                .body("ErrorResponse.Error.Code", equalTo("AWS.SimpleQueueService.NonExistentQueue"));
     }
 
     @Test
@@ -387,6 +394,14 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
         .when().post("/").then().statusCode(200)
             .body(containsString("<StackStatus>" + expectedStatus + "</StackStatus>"))
             .extract().asString();
+    }
+
+    private static Response getQueueUrl(String queueName) {
+        return given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "GetQueueUrl")
+            .formParam("QueueName", queueName)
+        .when().post("/");
     }
 
     private static Map<String, String> queueAttributes(String queueUrl) {
