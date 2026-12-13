@@ -1,5 +1,6 @@
 package io.floci.aws.services.bedrockruntime;
 
+import io.floci.aws.services.bedrockruntime.backend.InvokeModelStreamEvents;
 import io.floci.aws.testing.ScopedServiceSettingsProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -7,6 +8,7 @@ import io.restassured.RestAssured;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -14,11 +16,13 @@ import java.io.OutputStream;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.List;
 import java.util.UUID;
 
 import static io.floci.aws.testing.ProcessAssertions.assertProcessGone;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
@@ -195,18 +199,7 @@ class BedrockRuntimeCliIntegrationTest {
 
     @Test
     void invokeModel_resolvesAnApplicationInferenceProfileThroughTheControlPlane() {
-        String systemProfileArn = systemProfileArn();
-        String profileArn = given()
-            .contentType("application/json")
-            .header("Authorization", AUTH_HEADER)
-            .body("""
-                    {"inferenceProfileName": "cli-invoke-%s", "modelSource": {"copyFrom": "%s"}}
-                    """.formatted(UUID.randomUUID(), systemProfileArn))
-        .when()
-            .post("/inference-profiles")
-        .then()
-            .statusCode(201)
-            .extract().path("inferenceProfileArn");
+        String profileArn = createClaudeApplicationProfile();
 
         given()
             .contentType("application/json")
@@ -284,26 +277,161 @@ class BedrockRuntimeCliIntegrationTest {
     }
 
     @Test
+    void invokeModelWithResponseStream_streamsAnthropicMessagesEventsInChunks() {
+        byte[] body = given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body(ANTHROPIC_REQUEST)
+        .when()
+            .post("/model/anthropic.cli-text/invoke-with-response-stream")
+        .then()
+            .statusCode(200)
+            .header("Content-Type", containsString("application/vnd.amazon.eventstream"))
+            .header("X-Amzn-Bedrock-Content-Type", equalTo("application/json"))
+            .extract().body().asByteArray();
+
+        List<JsonNode> chunks = InvokeModelStreamEvents.chunks(body);
+        assertThat(InvokeModelStreamEvents.types(chunks), contains("message_start", "content_block_start",
+                "content_block_delta", "content_block_stop", "message_delta", "message_stop"));
+        assertThat(chunks.get(0).path("message").path("model").stringValue(), equalTo("anthropic.cli-text"));
+        assertThat(chunks.get(2).path("delta").path("text").stringValue(), equalTo("Hello from the cli backend"));
+        assertThat(chunks.get(4).path("delta").path("stop_reason").stringValue(), equalTo("end_turn"));
+        assertThat(chunks.get(4).path("usage").path("output_tokens").intValue(), equalTo(5));
+        assertThat(chunks.get(5).path("amazon-bedrock-invocationMetrics").path("inputTokenCount").intValue(),
+                equalTo(3));
+    }
+
+    @Test
+    void invokeModelWithResponseStream_streamsChatCompletionChunksForAnOpenAiModel() {
+        byte[] body = given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("""
+                    {"messages": [{"role": "user", "content": "hi"}], "stream": true}
+                    """)
+        .when()
+            .post("/model/openai.cli-text/invoke-with-response-stream")
+        .then()
+            .statusCode(200)
+            .header("Content-Type", containsString("application/vnd.amazon.eventstream"))
+            .extract().body().asByteArray();
+
+        List<JsonNode> chunks = InvokeModelStreamEvents.chunks(body);
+        assertThat(chunks.get(0).path("object").stringValue(), equalTo("chat.completion.chunk"));
+        assertThat(chunks.get(1).path("choices").path(0).path("delta").path("content").stringValue(),
+                equalTo("Hello from the cli backend"));
+        JsonNode last = chunks.get(chunks.size() - 1);
+        assertThat(last.path("choices").path(0).path("finish_reason").stringValue(), equalTo("stop"));
+        assertThat(last.path("amazon-bedrock-invocationMetrics").path("outputTokenCount").intValue(), equalTo(5));
+    }
+
+    @Test
+    void invokeModelWithResponseStream_resolvesAnApplicationInferenceProfileThroughTheControlPlane() {
+        String profileArn = createClaudeApplicationProfile();
+
+        byte[] body = given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body(ANTHROPIC_REQUEST)
+        .when()
+            .post("/model/" + profileArn + "/invoke-with-response-stream")
+        .then()
+            .statusCode(200)
+            .extract().body().asByteArray();
+
+        List<JsonNode> chunks = InvokeModelStreamEvents.chunks(body);
+        assertThat(chunks.get(0).path("message").path("model").stringValue(), equalTo(profileArn));
+        assertThat(chunks.get(2).path("delta").path("text").stringValue(), equalTo("Hello from the cli backend"));
+    }
+
+    @Test
+    void invokeModelWithResponseStream_returnsAnHttpErrorForAnErrorBeforeTheFirstContent() {
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body(ANTHROPIC_REQUEST)
+        .when()
+            .post("/model/anthropic.cli-throttled/invoke-with-response-stream")
+        .then()
+            .statusCode(429)
+            .body("__type", equalTo("ThrottlingException"));
+    }
+
+    @Test
+    void invokeModelWithResponseStream_rejectsABodyOfAnotherFormat() {
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("{\"inputText\": \"hi\"}")
+        .when()
+            .post("/model/amazon.titan-text-express-v1/invoke-with-response-stream")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", containsString("Anthropic Claude Messages"));
+    }
+
+    @Test
+    void invokeModelWithResponseStream_stopsTheCommandWhenTheCallerDisconnects() throws Exception {
+        Files.createDirectories(ScopedServiceSettingsProfile.BEDROCK_CLI_CHILD_PID_FILE.getParent());
+        Files.deleteIfExists(ScopedServiceSettingsProfile.BEDROCK_CLI_CHILD_PID_FILE);
+
+        try (Socket socket = sendRaw("/model/anthropic.cli-slow/invoke-with-response-stream", ANTHROPIC_REQUEST)) {
+            // The first chunk is written only after the command printed its first content event.
+            readUntil(socket.getInputStream(), "chunk");
+        }
+
+        assertProcessGone(ScopedServiceSettingsProfile.BEDROCK_CLI_CHILD_PID_FILE);
+    }
+
+    @Test
     void converseStream_stopsTheCommandWhenTheCallerDisconnects() throws Exception {
         Files.createDirectories(ScopedServiceSettingsProfile.BEDROCK_CLI_CHILD_PID_FILE.getParent());
         Files.deleteIfExists(ScopedServiceSettingsProfile.BEDROCK_CLI_CHILD_PID_FILE);
-        byte[] body = REQUEST.getBytes(StandardCharsets.UTF_8);
-        String head = "POST /model/cli-slow/converse-stream HTTP/1.1\r\n"
+
+        try (Socket socket = sendRaw("/model/cli-slow/converse-stream", REQUEST)) {
+            readUntil(socket.getInputStream(), "contentBlockDelta");
+        }
+
+        assertProcessGone(ScopedServiceSettingsProfile.BEDROCK_CLI_CHILD_PID_FILE);
+    }
+
+    /** Creates an application inference profile that copies from a Claude system profile, and returns its ARN. */
+    private static String createClaudeApplicationProfile() {
+        String systemProfileArn = systemProfileArn();
+        return given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("""
+                    {"inferenceProfileName": "cli-invoke-%s", "modelSource": {"copyFrom": "%s"}}
+                    """.formatted(UUID.randomUUID(), systemProfileArn))
+        .when()
+            .post("/inference-profiles")
+        .then()
+            .statusCode(201)
+            .extract().path("inferenceProfileArn");
+    }
+
+    /** Sends a POST over a raw socket, so the test can disconnect in the middle of the response. */
+    private static Socket sendRaw(String path, String request) throws IOException {
+        byte[] body = request.getBytes(StandardCharsets.UTF_8);
+        String head = "POST " + path + " HTTP/1.1\r\n"
                 + "Host: 127.0.0.1:" + RestAssured.port + "\r\n"
                 + "Content-Type: application/json\r\n"
                 + "Authorization: " + AUTH_HEADER + "\r\n"
                 + "Content-Length: " + body.length + "\r\n\r\n";
-
-        try (Socket socket = new Socket("127.0.0.1", RestAssured.port)) {
+        Socket socket = new Socket("127.0.0.1", RestAssured.port);
+        try {
             socket.setSoTimeout(10_000);
             OutputStream out = socket.getOutputStream();
             out.write(head.getBytes(StandardCharsets.US_ASCII));
             out.write(body);
             out.flush();
-            readUntil(socket.getInputStream(), "contentBlockDelta");
+            return socket;
+        } catch (IOException e) {
+            socket.close();
+            throw e;
         }
-
-        assertProcessGone(ScopedServiceSettingsProfile.BEDROCK_CLI_CHILD_PID_FILE);
     }
 
     private static String systemProfileArn() {

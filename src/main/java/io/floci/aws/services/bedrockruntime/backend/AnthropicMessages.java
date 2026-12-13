@@ -28,6 +28,7 @@ final class AnthropicMessages {
 
     /** The only version Bedrock accepts for Claude Messages bodies. */
     static final String ANTHROPIC_VERSION = "bedrock-2023-05-31";
+    static final String ID_PREFIX = "msg_bdrk_";
 
     /** The largest {@code top_k} Bedrock documents for Claude. */
     private static final int TOP_K_MAX = 500;
@@ -85,7 +86,7 @@ final class AnthropicMessages {
      */
     static ObjectNode toInvokeModelResponse(ObjectMapper mapper, String modelId, ObjectNode converse) {
         ObjectNode response = mapper.createObjectNode();
-        response.put("id", InvokeModelBodies.responseId("msg_bdrk_"));
+        response.put("id", InvokeModelBodies.responseId(ID_PREFIX));
         response.put("type", "message");
         response.put("role", "assistant");
         response.put("model", modelId);
@@ -93,24 +94,42 @@ final class AnthropicMessages {
         for (JsonNode block : converse.path("output").path("message").path("content")) {
             appendResponseBlock(content, block);
         }
-        response.put("stop_reason", stopReason(converse.path("stopReason").stringValue("end_turn")));
-        JsonNode stopSequence = converse.path("additionalModelResponseFields").path("stop_sequence");
-        if (stopSequence.isString()) {
-            response.set("stop_sequence", stopSequence);
-        } else {
-            response.putNull("stop_sequence");
-        }
-        ObjectNode usage = response.putObject("usage");
-        usage.put("input_tokens", InvokeModelBodies.usageCounter(converse, "inputTokens"));
-        usage.put("output_tokens", InvokeModelBodies.usageCounter(converse, "outputTokens"));
-        usage.put("cache_creation_input_tokens", InvokeModelBodies.usageCounter(converse, "cacheWriteInputTokens"));
-        usage.put("cache_read_input_tokens", InvokeModelBodies.usageCounter(converse, "cacheReadInputTokens"));
+        putStop(response, converse);
+        response.set("usage", usage(mapper, converse));
         return response;
     }
 
     /** The Anthropic {@code stop_reason} for a Converse {@code stopReason}. */
     static String stopReason(String converseStopReason) {
         return STOP_REASONS.getOrDefault(converseStopReason, converseStopReason);
+    }
+
+    /**
+     * Puts {@code stop_reason} and {@code stop_sequence} for {@code converse}, a Converse response or a
+     * ConverseStream {@code messageStop}: both carry {@code stopReason} and
+     * {@code additionalModelResponseFields}.
+     */
+    static void putStop(ObjectNode target, JsonNode converse) {
+        target.put("stop_reason", stopReason(converse.path("stopReason").stringValue("end_turn")));
+        JsonNode stopSequence = converse.path("additionalModelResponseFields").path("stop_sequence");
+        if (stopSequence.isString()) {
+            target.set("stop_sequence", stopSequence);
+        } else {
+            target.putNull("stop_sequence");
+        }
+    }
+
+    /**
+     * The Anthropic {@code usage} for {@code converse}, a Converse response or a ConverseStream
+     * {@code metadata}: both carry {@code usage}.
+     */
+    static ObjectNode usage(ObjectMapper mapper, ObjectNode converse) {
+        ObjectNode usage = mapper.createObjectNode();
+        usage.put("input_tokens", InvokeModelBodies.usageCounter(converse, "inputTokens"));
+        usage.put("output_tokens", InvokeModelBodies.usageCounter(converse, "outputTokens"));
+        usage.put("cache_creation_input_tokens", InvokeModelBodies.usageCounter(converse, "cacheWriteInputTokens"));
+        usage.put("cache_read_input_tokens", InvokeModelBodies.usageCounter(converse, "cacheReadInputTokens"));
+        return usage;
     }
 
     /** {@code top_k} goes to {@code additionalModelRequestFields} unchanged, so its range is checked here. */

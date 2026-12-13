@@ -48,12 +48,15 @@ final class CliProtocol {
             "content_filtered", "guardrail_intervened", "malformed_model_output", "malformed_tool_use",
             "model_context_window_exceeded");
 
+    /** The HTTP error code of a timeout; after the stream starts, the sink names its stream exception. */
+    static final String TIMEOUT_ERROR_CODE = "ModelTimeoutException";
+
     /** HTTP error before the stream starts, and stream exception after it, for each error kind. */
     private static final Map<String, ErrorMapping> ERRORS = Map.of(
             "validation", new ErrorMapping("ValidationException", 400, "validationException"),
             "accessDenied", new ErrorMapping("AccessDeniedException", 403, "modelStreamErrorException"),
             THROTTLING, new ErrorMapping("ThrottlingException", 429, "throttlingException"),
-            "timeout", new ErrorMapping("ModelTimeoutException", 408, "modelStreamErrorException"),
+            "timeout", new ErrorMapping(TIMEOUT_ERROR_CODE, 408, "modelStreamErrorException"),
             "unavailable", new ErrorMapping("ServiceUnavailableException", 503, "serviceUnavailableException"),
             "modelError", new ErrorMapping("ModelErrorException", 424, "modelStreamErrorException"),
             "internal", new ErrorMapping("InternalServerException", 500, "internalServerException"));

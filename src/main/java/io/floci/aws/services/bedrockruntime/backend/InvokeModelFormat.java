@@ -6,6 +6,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.io.OutputStream;
 import java.util.List;
 import java.util.function.Function;
 
@@ -73,11 +74,14 @@ enum InvokeModelFormat {
                 + modelId + " is neither.");
     }
 
-    /** The Converse request the command receives for {@code body}. */
-    ObjectNode toConverseRequest(ObjectMapper mapper, String modelId, ObjectNode body) {
+    /**
+     * The Converse request the command receives for {@code body}, sent with InvokeModelWithResponseStream
+     * when {@code stream} is set and with InvokeModel otherwise.
+     */
+    ObjectNode toConverseRequest(ObjectMapper mapper, String modelId, ObjectNode body, boolean stream) {
         return switch (this) {
             case ANTHROPIC_MESSAGES -> AnthropicMessages.toConverseRequest(mapper, body);
-            case OPENAI_CHAT_COMPLETIONS -> OpenAiChatCompletions.toConverseRequest(mapper, modelId, body);
+            case OPENAI_CHAT_COMPLETIONS -> OpenAiChatCompletions.toConverseRequest(mapper, modelId, body, stream);
         };
     }
 
@@ -86,6 +90,19 @@ enum InvokeModelFormat {
         return switch (this) {
             case ANTHROPIC_MESSAGES -> AnthropicMessages.toInvokeModelResponse(mapper, modelId, converseResponse);
             case OPENAI_CHAT_COMPLETIONS -> OpenAiChatCompletions.toInvokeModelResponse(mapper, modelId, converseResponse);
+        };
+    }
+
+    /**
+     * The sink that writes the InvokeModelWithResponseStream response for {@code body} to {@code out}:
+     * the ConverseStream events of the command's answer as this format's stream events.
+     */
+    CliStreamWriter.Sink streamSink(ObjectMapper mapper, String modelId, ObjectNode body, OutputStream out,
+            long startNanos) {
+        return switch (this) {
+            case ANTHROPIC_MESSAGES -> new AnthropicMessagesStream(mapper, out, modelId, startNanos);
+            case OPENAI_CHAT_COMPLETIONS -> new OpenAiChatCompletionsStream(mapper, out, modelId,
+                    OpenAiChatCompletions.includeUsage(body), startNanos);
         };
     }
 

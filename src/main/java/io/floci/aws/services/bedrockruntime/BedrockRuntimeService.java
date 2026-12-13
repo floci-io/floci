@@ -15,8 +15,8 @@ import java.io.OutputStream;
 import java.util.function.Consumer;
 
 /**
- * Thin orchestration layer for Bedrock Runtime: delegates Converse/InvokeModel to the
- * backend selected by {@code floci.services.bedrock-runtime.backend}.
+ * Thin orchestration layer for Bedrock Runtime: delegates Converse, ConverseStream, InvokeModel and
+ * InvokeModelWithResponseStream to the backend selected by {@code floci.services.bedrock-runtime.backend}.
  */
 @ApplicationScoped
 public class BedrockRuntimeService {
@@ -51,6 +51,10 @@ public class BedrockRuntimeService {
 
     public int countTokens(String modelId, ObjectNode bedrockRequest, ObjectMapper objectMapper) {
         return BedrockTokenCounter.countTokens(bedrockRequest, objectMapper);
+    }
+
+    public Consumer<OutputStream> buildInvokeModelWithResponseStreamResponse(String modelId, byte[] body) {
+        return backend().invokeModelWithResponseStream(modelId, body);
     }
 
     private BedrockBackend backend() {
