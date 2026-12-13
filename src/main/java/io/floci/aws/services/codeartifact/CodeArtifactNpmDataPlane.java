@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.core.common.ServiceConfigAccess;
+import io.floci.aws.core.common.Utf8;
 import io.floci.aws.services.codeartifact.CodeArtifactService.AuthorizationTokenScope;
 import io.vertx.core.Context;
 import io.vertx.core.Vertx;
@@ -29,10 +30,10 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
-import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -225,15 +226,11 @@ public class CodeArtifactNpmDataPlane {
         if (method != HttpMethod.PUT && method != HttpMethod.POST && method != HttpMethod.DELETE) {
             return Optional.empty();
         }
-        String routed = SCOPE_SEPARATOR.matcher(ENCODED_SCOPE_MARK.matcher(rest).replaceFirst("/@"))
-                .replaceFirst("$1%2F");
-        List<String> segments = new ArrayList<>(Arrays.asList(routed.substring(1).split("/", -1)));
-        if (segments.size() > 1 && segments.getLast().isEmpty()) {
-            segments.removeLast();
-        }
-        if (segments.contains("")) {
+        Optional<List<String>> routedSegments = routedSegments(rest);
+        if (routedSegments.isEmpty()) {
             return Optional.empty();
         }
+        List<String> segments = routedSegments.get();
         int size = segments.size();
         if ((size == 4 || size == 5) && segments.get(0).equals("-") && segments.get(1).equalsIgnoreCase("package")
                 && segments.get(3).equalsIgnoreCase("dist-tags")) {
@@ -258,6 +255,26 @@ public class CodeArtifactNpmDataPlane {
         return Optional.empty();
     }
 
+    /**
+     * The path as the pinned Verdaccio routes it ({@code encodeScopePackage}): a {@code /%40} becomes {@code /@}, and
+     * the slash after a scope becomes {@code %2F}, so a scoped package is one segment.
+     */
+    private static String routedPath(String rest) {
+        return SCOPE_SEPARATOR.matcher(ENCODED_SCOPE_MARK.matcher(rest).replaceFirst("/@")).replaceFirst("$1%2F");
+    }
+
+    /**
+     * {@link #routedPath}'s segments, still encoded, without the one trailing slash Express ignores. Empty when a
+     * segment is empty, since no route Floci reads takes one.
+     */
+    private static Optional<List<String>> routedSegments(String rest) {
+        List<String> segments = new ArrayList<>(Arrays.asList(routedPath(rest).substring(1).split("/", -1)));
+        if (segments.size() > 1 && segments.getLast().isEmpty()) {
+            segments.removeLast();
+        }
+        return segments.contains("") ? Optional.empty() : Optional.of(segments);
+    }
+
     /** The package a decoded {@code :package} parameter names, with its scope as the namespace; null for none. */
     private static CodeArtifactPackageAuthorizer.PackageName packageNamed(String segment) {
         return decoded(segment).map(CodeArtifactNpmDataPlane::packageIdentity)
@@ -266,13 +283,30 @@ public class CodeArtifactNpmDataPlane {
                 .orElse(null);
     }
 
-    /** A path segment decoded as Express decodes a parameter, a {@code +} kept; empty where it does not decode. */
-    private static Optional<String> decoded(String segment) {
-        try {
-            return Optional.of(URLDecoder.decode(segment.replace("+", "%2B"), StandardCharsets.UTF_8));
-        } catch (IllegalArgumentException e) {
-            return Optional.empty();
+    /**
+     * A path segment decoded as Express decodes a route parameter ({@code decodeURIComponent}): a {@code +} kept, and
+     * empty where an escape is malformed or the bytes it gives are not UTF-8, which Express answers with 400.
+     */
+    static Optional<String> decoded(String segment) {
+        if (segment.indexOf('%') < 0) {
+            return Optional.of(segment);
         }
+        byte[] raw = segment.getBytes(StandardCharsets.UTF_8);
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream(raw.length);
+        for (int i = 0; i < raw.length; i++) {
+            if (raw[i] != '%') {
+                bytes.write(raw[i]);
+                continue;
+            }
+            int high = i + 2 < raw.length ? Character.digit((char) raw[i + 1], 16) : -1;
+            int low = i + 2 < raw.length ? Character.digit((char) raw[i + 2], 16) : -1;
+            if (high < 0 || low < 0) {
+                return Optional.empty();
+            }
+            bytes.write(high << 4 | low);
+            i += 2;
+        }
+        return Utf8.decodeStrictly(bytes.toByteArray());
     }
 
     /** Serves a request whose token is live for its domain and whose read, where it is one, is allowed. */
@@ -546,10 +580,12 @@ public class CodeArtifactNpmDataPlane {
      * on this emulator's own critical path either.
      */
     private static Optional<PackageIdentity> nativePackumentRequestTarget(HttpMethod method, String rest) {
-        if (method != HttpMethod.GET || rest.length() <= 1 || rest.startsWith("/-") || rest.indexOf('/', 1) >= 0) {
+        if (method != HttpMethod.GET) {
             return Optional.empty();
         }
-        return Optional.of(packageIdentityFromPath(rest));
+        // Verdaccio's GET /:package/:version? with no version, the package decoded as Express decodes the parameter.
+        return routedSegments(rest).filter(segments -> segments.size() == 1 && !segments.get(0).startsWith("-"))
+                .flatMap(segments -> decoded(segments.get(0))).map(CodeArtifactNpmDataPlane::packageIdentity);
     }
 
     /**
@@ -601,18 +637,21 @@ public class CodeArtifactNpmDataPlane {
         if (method != HttpMethod.DELETE) {
             return Optional.empty();
         }
-        int revIndex = rest.indexOf("/-rev/");
-        if (revIndex < 1) {
+        // Verdaccio's DELETE /:package/-rev/*, whose * takes any rest, slashes included; a tarball's
+        // /:package/-/:filename/-rev/:revision removes that one file and is not this.
+        String routed = routedPath(rest);
+        int slash = routed.indexOf('/', 1);
+        if (slash < 2 || !routed.regionMatches(true, slash, "/-rev/", 0, "/-rev/".length())) {
             return Optional.empty();
         }
-        return Optional.of(packageIdentityFromPath(rest.substring(0, revIndex)));
+        return decoded(routed.substring(1, slash)).map(CodeArtifactNpmDataPlane::packageIdentity);
     }
 
     /**
      * A real tarball download ({@code npm install}, or a direct link from Verdaccio's own web UI)
      * is a {@code GET} to {@code <packagePath>/-/<filename>}, the exact shape {@code
-     * VerdaccioSidecarClient}'s own tarball requests already use: detected here the same way
-     * {@link #nativeUnpublishTarget} detects its own {@code /-rev/} marker. The version is not a
+     * VerdaccioSidecarClient}'s own tarball requests already use: detected here by the route
+     * Verdaccio serves it from, the way {@link #nativeUnpublishTarget} detects its own. The version is not a
      * separate path segment the way Maven's GAV or nuget's content route carry it, only embedded
      * in {@code filename} itself, so {@link #blockIfArchived} resolves it for real against
      * Verdaccio's own packument rather than this method guessing it from the filename's own text.
@@ -631,13 +670,18 @@ public class CodeArtifactNpmDataPlane {
         if (method != HttpMethod.GET) {
             return Optional.empty();
         }
-        int marker = rest.indexOf("/-/");
-        if (marker < 1) {
+        // Verdaccio's GET /:package/-/:filename, both parameters decoded as Express decodes them.
+        Optional<List<String>> segments = routedSegments(rest)
+                .filter(routed -> routed.size() == 3 && routed.get(1).equals("-"));
+        if (segments.isEmpty()) {
             return Optional.empty();
         }
-        PackageIdentity identity = packageIdentityFromPath(rest.substring(0, marker));
-        String filename = rest.substring(marker + 3);
-        return Optional.of(new TarballDownloadRequest(identity, filename));
+        Optional<String> packageName = decoded(segments.get().get(0));
+        Optional<String> filename = decoded(segments.get().get(2));
+        if (packageName.isEmpty() || filename.isEmpty()) {
+            return Optional.empty();
+        }
+        return Optional.of(new TarballDownloadRequest(packageIdentity(packageName.get()), filename.get()));
     }
 
     private record TarballDownloadRequest(PackageIdentity identity, String filename) {}
@@ -1148,27 +1192,16 @@ public class CodeArtifactNpmDataPlane {
         return tarballUrl.substring(tarballUrl.lastIndexOf('/') + 1);
     }
 
-    /**
-     * {@code namespace} is the npm scope without its leading {@code @}, or {@code null} for an
-     * unscoped package, the same shape {@link RepositorySidecarManager#fetchPackageVersionAsset}
-     * takes everywhere else. {@code rest} is the package part of a read's, a tarball download's or
-     * an unpublish's path: {@code /<name>} unscoped, or {@code /@scope%2Fname} scoped, with the
-     * scope separator arriving percent-encoded since Netty
-     * leaves a {@code %2F} undecoded in {@link HttpServerRequest#path()}
-     * specifically so it is never confused with a real path separator. The one, targeted decode
-     * here undoes exactly that, and only that: every other npm package-name character is already
-     * unreserved and needs no decoding.
-     */
-    private static PackageIdentity packageIdentityFromPath(String rest) {
-        return packageIdentity(rest.substring(1).replace("%2F", "/").replace("%2f", "/"));
-    }
-
     /** The package a write names, as {@link #packageWrite} decoded it. */
     private static PackageIdentity packageIdentity(CodeArtifactPackageAuthorizer.PackageName named) {
         return new PackageIdentity(named.namespace(), named.name());
     }
 
-    /** A decoded npm package name, {@code @scope/name} or {@code name}, split into its scope and its name. */
+    /**
+     * A decoded npm package name, {@code @scope/name} or {@code name}, split into its scope, without its {@code @},
+     * and its name: the shape {@link RepositorySidecarManager#fetchPackageVersionAsset} takes, the scope {@code null}
+     * for an unscoped package.
+     */
     private static PackageIdentity packageIdentity(String decoded) {
         if (decoded.startsWith("@")) {
             int slash = decoded.indexOf('/');
