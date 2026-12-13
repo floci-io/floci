@@ -17,6 +17,7 @@ import java.util.stream.Collectors;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.emptyOrNullString;
 import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -41,7 +42,7 @@ class CloudFormationSecurityGroupRulesIntegrationTest {
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/ec2/aws4_request";
 
     @Test
-    void inlineAndStandaloneRulesAreApplied() throws InterruptedException {
+    void inlineAndStandaloneRulesAreApplied() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-sgrules-stack-" + suffix;
 
@@ -154,8 +155,8 @@ class CloudFormationSecurityGroupRulesIntegrationTest {
             .formParam("Action", "DeleteStack")
             .formParam("StackName", stackName)
         .when().post("/").then().statusCode(200);
-        assertTrue(awaitStackStatus(stackId, "DELETE_COMPLETE"),
-                "stack did not reach DELETE_COMPLETE");
+        // DescribeStacks requires the unique stack ID once deletion completes.
+        CfnStackWaits.awaitStatus(stackId, "DELETE_COMPLETE", CFN_AUTH);
     }
 
     @Test
@@ -260,7 +261,7 @@ class CloudFormationSecurityGroupRulesIntegrationTest {
     }
 
     @Test
-    void unnamedGroupUpdateKeepsItsIdentityAndAnotherStacksRules() throws InterruptedException {
+    void unnamedGroupUpdateKeepsItsIdentityAndAnotherStacksRules() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "cfn-unnamed-sg-" + suffix;
         String callerStack = "cfn-unnamed-caller-" + suffix;
@@ -299,8 +300,8 @@ class CloudFormationSecurityGroupRulesIntegrationTest {
                 .formParam("Filter.1.Value.1", vpcId)
             .when().post("/").then().statusCode(200).body(containsString("<vpcId>" + vpcId + "</vpcId>"));
             createStack(callerStack, standaloneIngressTemplate(groupId, "10.2.0.0/16"));
-            updateStack(stackName, template.replace("10.1.0.0/16", "10.3.0.0/16"));
-            assertTrue(awaitStackStatus(stackId, "UPDATE_COMPLETE"));
+            String updatedId = updateStack(stackName, template.replace("10.1.0.0/16", "10.3.0.0/16"));
+            assertEquals(stackId, updatedId);
             assertEquals(groupId, output(stackName, "RefId"));
             assertEquals(groupId, output(stackName, "GroupId"));
             String group = describeGroup(groupId);
@@ -347,23 +348,6 @@ class CloudFormationSecurityGroupRulesIntegrationTest {
         CfnStackWaits.deleteStack(name, CFN_AUTH);
     }
 
-    /** A deleted stack is only describable by id, as in AWS; it is retained for a grace period. */
-    private static boolean awaitStackStatus(String stackId, String status) throws InterruptedException {
-        for (int i = 0; i < 100; i++) {
-            String xml = given()
-                .contentType("application/x-www-form-urlencoded")
-                .header("Authorization", CFN_AUTH)
-                .formParam("Action", "DescribeStacks")
-                .formParam("StackName", stackId)
-            .when().post("/").then().extract().asString();
-            if (xml.contains("<StackStatus>" + status + "</StackStatus>")) {
-                return true;
-            }
-            Thread.sleep(50);
-        }
-        return false;
-    }
-
     private static String standaloneIngressTemplate(String groupId, String cidr) {
         return """
                 {
@@ -404,15 +388,19 @@ class CloudFormationSecurityGroupRulesIntegrationTest {
         return between(created, "<StackId>", "</StackId>");
     }
 
-    private static void updateStack(String stackName, String template) {
-        given()
+    private static String updateStack(String stackName, String template) {
+        String stackIdPath = "UpdateStackResponse.UpdateStackResult.StackId";
+        String stackId = given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", CFN_AUTH)
             .formParam("Action", "UpdateStack")
             .formParam("StackName", stackName)
             .formParam("TemplateBody", template)
-        .when().post("/").then().statusCode(200);
-        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE", CFN_AUTH);
+        .when().post("/").then().statusCode(200)
+            .body(stackIdPath, not(emptyOrNullString()))
+            .extract().xmlPath().getString(stackIdPath);
+        CfnStackWaits.awaitStatus(stackId, "UPDATE_COMPLETE", CFN_AUTH);
+        return stackId;
     }
 
     private static String output(String stackName, String key) {
