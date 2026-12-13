@@ -78,6 +78,7 @@ class ContainerLifecycleManagerLinuxOptionsTest {
                 .withDevice("/dev/fuse", "/dev/fuse", "rw")
                 .withShmSizeBytes(256 * MIB)
                 .withTmpfs("/scratch", "noexec,size=64m")
+                .withStorageOpt("size", "1g")
                 .withMemorySwapBytes(1536 * MIB)
                 .withMemorySwappiness(10)
                 .build();
@@ -91,6 +92,7 @@ class ContainerLifecycleManagerLinuxOptionsTest {
         assertArrayEquals(new Device[] {new Device("rw", "/dev/fuse", "/dev/fuse")}, hostConfig.getDevices());
         assertEquals(256 * MIB, hostConfig.getShmSize());
         assertEquals(Map.of("/scratch", "noexec,size=64m"), hostConfig.getTmpFs());
+        assertEquals(Map.of("size", "1g"), hostConfig.getStorageOpt());
         assertEquals(512 * MIB, hostConfig.getMemory());
         assertEquals(1536 * MIB, hostConfig.getMemorySwap());
         assertEquals(10L, hostConfig.getMemorySwappiness());
@@ -109,6 +111,7 @@ class ContainerLifecycleManagerLinuxOptionsTest {
         assertNull(hostConfig.getDevices());
         assertNull(hostConfig.getShmSize());
         assertNull(hostConfig.getTmpFs());
+        assertNull(hostConfig.getStorageOpt());
         assertNull(hostConfig.getMemorySwap());
         assertNull(hostConfig.getMemorySwappiness());
     }
