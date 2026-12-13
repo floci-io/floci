@@ -15,6 +15,7 @@ import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
+import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.testing.TestDockerClients;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -28,6 +29,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 import static org.mockito.Mockito.mock;
@@ -58,6 +60,7 @@ class RdsContainerManagerPostgresTest {
     private String extensionContainerId;
     private String untrustedContainerId;
     private String definerContainerId;
+    private String rotationContainerId;
 
     @BeforeAll
     void setUp() {
@@ -83,6 +86,7 @@ class RdsContainerManagerPostgresTest {
         removeContainer(extensionContainerId);
         removeContainer(untrustedContainerId);
         removeContainer(definerContainerId);
+        removeContainer(rotationContainerId);
         if (dockerClient != null) {
             try {
                 dockerClient.close();
@@ -371,6 +375,33 @@ class RdsContainerManagerPostgresTest {
                 "ERROR:  permission denied to create extension \"dblink\"");
         assertEquals("0", queryPsql(definerContainerId, MASTER_USER, "outsiderdb",
                 "SELECT count(*) FROM pg_extension WHERE extname <> 'plpgsql'").trim());
+    }
+
+    /**
+     * A rotation's statement goes through psql, which runs a backslash command it finds outside a literal. The master
+     * may turn standard_conforming_strings off for its own role, and then a backslash escapes the quote after it.
+     */
+    @Test
+    void aRotationSetsAPasswordWithABackslashExactlyWhenTheRoleTurnsStandardConformingStringsOff() throws Exception {
+        rotationContainerId = startPostgresContainer("floci-test-pg-rotation");
+        waitForPostgresReady(rotationContainerId, MASTER_USER, DB_NAME, 60);
+        execPsql(rotationContainerId, MASTER_USER, "postgres",
+                "ALTER ROLE " + MASTER_USER + " SET standard_conforming_strings = off");
+        String password = "a\\';\\! touch /tmp/escaped #";
+
+        createManager().rotateMasterPassword("floci-test-pg-rotation", rotationContainerId, DatabaseEngine.POSTGRES,
+                MASTER_USER, MASTER_PASSWORD, password);
+
+        assertEquals(1, exec(rotationContainerId, new String[]{"test", "-e", "/tmp/escaped"}, 10).exitCode(),
+                "psql ran the shell command after the password's quote");
+        // Loopback is trusted in the image, so log in over the container's own address, which asks for the password.
+        String addresses = exec(rotationContainerId, new String[]{"hostname", "-i"}, 10).stdout().trim();
+        String[] login = {"psql", "-h", addresses.split("\\s+")[0], "-U", MASTER_USER, "-d", "postgres", "-tAc", "SELECT 1"};
+        ContainerExec.Result rotated = ContainerExec.run(dockerClient, rotationContainerId, login,
+                List.of("PGPASSWORD=" + password), 30);
+        assertEquals(0, rotated.exitCode(), rotated.stderr());
+        assertNotEquals(0, ContainerExec.run(dockerClient, rotationContainerId, login,
+                List.of("PGPASSWORD=" + MASTER_PASSWORD), 30).exitCode(), "The old password still logs in");
     }
 
     private void assertRefused(String user, String sql, String error) {
