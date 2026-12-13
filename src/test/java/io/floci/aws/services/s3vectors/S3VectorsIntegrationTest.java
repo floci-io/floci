@@ -12,6 +12,7 @@ import org.junit.jupiter.api.TestMethodOrder;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
@@ -885,49 +886,84 @@ class S3VectorsIntegrationTest {
     @Test
     @Order(24)
     void listVectorsUsesFiveHundredForOmittedAndExplicitNullMaxResults() {
-        String bucketName = "page-size-vector-bucket";
-        String indexName = "page-size-index";
-        given().contentType(JSON_CONTENT_TYPE)
-            .body(Map.of("vectorBucketName", bucketName))
-        .when().post("/CreateVectorBucket")
-        .then().statusCode(200);
-        given().contentType(JSON_CONTENT_TYPE)
-            .body(Map.of("vectorBucketName", bucketName, "indexName", indexName,
-                    "dimension", 2, "distanceMetric", "cosine", "dataType", "float32"))
-        .when().post("/CreateIndex")
-        .then().statusCode(200);
-
-        List<Map<String, Object>> vectors = new ArrayList<>();
-        for (int i = 0; i < 501; i++) {
-            vectors.add(Map.of("key", "key-%03d".formatted(i),
-                    "data", Map.of("float32", List.of(1.0f, 0.0f))));
-        }
-        for (int start : new int[] {0, 500}) {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucketName = "page-size-vector-bucket-" + suffix;
+        String indexName = "page-size-index-" + suffix;
+        boolean bucketCreated = false;
+        boolean indexCreated = false;
+        Throwable primaryFailure = null;
+        try {
+            given().contentType(JSON_CONTENT_TYPE)
+                .body(Map.of("vectorBucketName", bucketName))
+            .when().post("/CreateVectorBucket")
+            .then().statusCode(200);
+            bucketCreated = true;
             given().contentType(JSON_CONTENT_TYPE)
                 .body(Map.of("vectorBucketName", bucketName, "indexName", indexName,
-                        "vectors", vectors.subList(start, Math.min(start + 500, vectors.size()))))
-            .when().post("/PutVectors")
+                        "dimension", 2, "distanceMetric", "cosine", "dataType", "float32"))
+            .when().post("/CreateIndex")
             .then().statusCode(200);
-        }
+            indexCreated = true;
 
-        for (String maxResultsField : List.of("", ",\"maxResults\":null")) {
-            given().contentType(JSON_CONTENT_TYPE)
-                .body("{\"vectorBucketName\":\"%s\",\"indexName\":\"%s\"%s}"
-                        .formatted(bucketName, indexName, maxResultsField))
-            .when().post("/ListVectors")
-            .then()
-                .statusCode(200)
-                .body("vectors", hasSize(500))
-                .body("nextToken", notNullValue());
-        }
+            List<Map<String, Object>> vectors = new ArrayList<>();
+            for (int i = 0; i < 501; i++) {
+                vectors.add(Map.of("key", "key-%03d".formatted(i),
+                        "data", Map.of("float32", List.of(1.0f, 0.0f))));
+            }
+            for (int start : new int[] {0, 500}) {
+                given().contentType(JSON_CONTENT_TYPE)
+                    .body(Map.of("vectorBucketName", bucketName, "indexName", indexName,
+                            "vectors", vectors.subList(start, Math.min(start + 500, vectors.size()))))
+                .when().post("/PutVectors")
+                .then().statusCode(200);
+            }
 
-        given().contentType(JSON_CONTENT_TYPE)
-            .body(Map.of("vectorBucketName", bucketName, "indexName", indexName))
-        .when().post("/DeleteIndex")
-        .then().statusCode(200);
-        given().contentType(JSON_CONTENT_TYPE)
-            .body(Map.of("vectorBucketName", bucketName))
-        .when().post("/DeleteVectorBucket")
-        .then().statusCode(200);
+            for (String maxResultsField : List.of("", ",\"maxResults\":null")) {
+                given().contentType(JSON_CONTENT_TYPE)
+                    .body("{\"vectorBucketName\":\"%s\",\"indexName\":\"%s\"%s}"
+                            .formatted(bucketName, indexName, maxResultsField))
+                .when().post("/ListVectors")
+                .then()
+                    .statusCode(200)
+                    .body("vectors", hasSize(500))
+                    .body("nextToken", notNullValue());
+            }
+        } catch (RuntimeException | Error e) {
+            primaryFailure = e;
+            throw e;
+        } finally {
+            Throwable cleanupFailure = null;
+            if (indexCreated) {
+                try {
+                    given().contentType(JSON_CONTENT_TYPE)
+                        .body(Map.of("vectorBucketName", bucketName, "indexName", indexName))
+                    .when().post("/DeleteIndex")
+                    .then().statusCode(200);
+                } catch (RuntimeException | Error e) {
+                    cleanupFailure = e;
+                }
+            }
+            if (bucketCreated) {
+                try {
+                    given().contentType(JSON_CONTENT_TYPE)
+                        .body(Map.of("vectorBucketName", bucketName))
+                    .when().post("/DeleteVectorBucket")
+                    .then().statusCode(200);
+                } catch (RuntimeException | Error e) {
+                    if (cleanupFailure == null) {
+                        cleanupFailure = e;
+                    } else {
+                        cleanupFailure.addSuppressed(e);
+                    }
+                }
+            }
+            if (cleanupFailure != null) {
+                if (primaryFailure != null) {
+                    primaryFailure.addSuppressed(cleanupFailure);
+                } else {
+                    throw new AssertionError("S3 Vectors cleanup failed", cleanupFailure);
+                }
+            }
+        }
     }
 }
