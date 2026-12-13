@@ -24,6 +24,9 @@
 | `TagResource` | Add or update tags on a stream or consumer |
 | `UntagResource` | Remove tags from a stream or consumer |
 | `ListTagsForResource` | List tags on a stream or consumer |
+| `PutResourcePolicy` | Attach or replace the resource policy of a stream or consumer |
+| `GetResourcePolicy` | Read the resource policy of a stream or consumer |
+| `DeleteResourcePolicy` | Remove the resource policy of a stream or consumer |
 | `StartStreamEncryption` | Enable KMS encryption |
 | `StopStreamEncryption` | Disable encryption |
 | `SplitShard` | Split a shard into two |
