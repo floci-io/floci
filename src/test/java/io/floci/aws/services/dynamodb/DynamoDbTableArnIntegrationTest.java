@@ -7,6 +7,7 @@ import org.hamcrest.Matcher;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -32,6 +33,10 @@ class DynamoDbTableArnIntegrationTest {
             + "constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]";
     private static final String METRICS_ENUM = "Value 'BAD' at 'returnItemCollectionMetrics' failed to satisfy "
             + "constraint: Member must satisfy enum value set: [SIZE, NONE]";
+    private static final String ODD_VALUE = "{\"S\": \"x\", \"X\": \"y\"}";
+    private static final String ODD = "{\"pk\": " + ODD_VALUE + "}";
+    private static final String KEY_NULL = "Value null at 'key' failed to satisfy constraint: "
+            + "Member must not be null";
     private static final String KINESIS_CONTENT_TYPE = "application/x-amz-json-1.1";
     private static final String AUTH_DDB_EU_WEST_2 =
             "AWS4-HMAC-SHA256 Credential=AKID/20260215/eu-west-2/dynamodb/aws4_request, "
@@ -972,6 +977,218 @@ class DynamoDbTableArnIntegrationTest {
         refused("GetItem", "{\"TableName\": \"" + malformed + "\", \"Key\": " + KEY + "}",
                 errors("Value '" + malformed + "' at 'tableName' failed to satisfy constraint: "
                         + "Invalid subscriber ID"));
+    }
+
+    @Test
+    void getItemWithoutKeyListsTheTableNameFaultThenTheMissingKey() {
+        String tableName = tableName("get-nokey");
+        String own = createTable(tableName);
+        String elsewhere = own.replace(":us-east-1:", ":us-west-2:");
+        String emptyRegion = own.replace(":us-east-1:", "::");
+        String partition = own.replace("arn:aws:", "arn:aws-nowhere:");
+        String dummy = own.replace(":table/", ":dummy/");
+        String malformed = own.replace(":table/", ":table");
+        String shortName = own.substring(0, own.indexOf(":table/")) + ":table/ab";
+        Map<String, String> faults = Map.of(
+                elsewhere, invalid("AWS region", elsewhere),
+                emptyRegion, invalid("AWS region", emptyRegion),
+                partition, invalid("AWS partition", partition),
+                dummy, invalid("resource type", dummy),
+                malformed, formatFault(malformed, "tableName"),
+                shortName, constraintFault(shortName, "tableName",
+                        "Table name of ARN must have length greater than or equal to 3"));
+        for (Map.Entry<String, String> fault : faults.entrySet()) {
+            refused("GetItem", "{\"TableName\": \"" + fault.getKey() + "\"}", errors(fault.getValue(), KEY_NULL));
+        }
+        String regionFault = invalid("AWS region", elsewhere);
+        refused("GetItem", "{\"TableName\": \"" + elsewhere + "\", \"ReturnConsumedCapacity\": \"BAD\"}",
+                errors(regionFault, KEY_NULL, CAPACITY_ENUM));
+        refused("GetItem", "{\"TableName\": \"" + elsewhere + "\", \"ProjectionExpression\": \"a,,b\"}",
+                errors(regionFault, KEY_NULL));
+        refused("GetItem", "{\"TableName\": \"" + elsewhere + "\", \"AttributesToGet\": [\"a\"], "
+                + "\"ProjectionExpression\": \"b\"}", errors(regionFault, KEY_NULL));
+        refused("GetItem", "{\"TableName\": \"" + own + "\"}", errors(KEY_NULL));
+
+        String length = "Member must have length greater than or equal to 3";
+        String pattern = "Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+";
+        Map<String, String[]> names = Map.of(
+                "ab", new String[] {length},
+                "a!", new String[] {length, pattern},
+                "", new String[] {length, pattern},
+                "abc!", new String[] {pattern});
+        for (Map.Entry<String, String[]> name : names.entrySet()) {
+            List<String> violations = new ArrayList<>();
+            for (String rule : name.getValue()) {
+                violations.add(constraintFault(name.getKey(), "tableName", rule));
+            }
+            violations.add(KEY_NULL);
+            refused("GetItem", "{\"TableName\": \"" + name.getKey() + "\"}", errors(violations.toArray(new String[0])));
+        }
+        refused("GetItem", "{}", errors("Value null at 'tableName' failed to satisfy constraint: "
+                + "Member must not be null", KEY_NULL));
+        assertTableEmpty(tableName);
+    }
+
+    @Test
+    void theOlderValidatorRefusesAnotherAccountFirst() {
+        String tableName = tableName("older-account");
+        String own = createTable(tableName);
+        String subscriber = own.replace(":000000000000:", ":12345:");
+        String other = own.replace(":000000000000:", ":111111111111:");
+        for (String table : List.of(subscriber, other,
+                other.replace(":us-east-1:", ":us-west-2:"), subscriber.replace(":table/", ":table"))) {
+            denied("GetItem", "{\"TableName\": \"" + table + "\"}");
+        }
+        denied("PutItem", "{\"TableName\": \"" + other + "\"}");
+        denied("DeleteItem", "{\"TableName\": \"" + other + "\"}");
+        denied("UpdateItem", "{\"TableName\": \"" + other + "\"}");
+        denied("PutItem", "{\"TableName\": \"" + subscriber.replace(":table/", ":table") + "\"}");
+        denied("GetItem", "{\"TableName\": \"" + subscriber + "\", \"ReturnConsumedCapacity\": \"BAD\"}");
+        denied("TransactWriteItems", transact("{\"Put\": {\"TableName\": \"" + subscriber + "\"}}"));
+        denied("TransactGetItems", transact("{\"Get\": {\"TableName\": \"" + other + "\"}}"));
+        for (String table : List.of(subscriber, other)) {
+            for (String extra : List.of("", ", \"ReturnConsumedCapacity\": \"BAD\"")) {
+                for (Map.Entry<String, String> call : oddCalls(table, extra).entrySet()) {
+                    denied(call.getKey(), call.getValue());
+                }
+            }
+        }
+        refused("PutItem", "{\"TableName\": \"" + subscriber.replace("arn:aws:", "arn::") + "\"}",
+                errors("Value null at 'item' failed to satisfy constraint: Member must not be null"));
+        assertTableEmpty(tableName);
+    }
+
+    @Test
+    void anUnknownAttributeValueMemberMakesEveryItemCallAnswerTheTableArnFaultAlone() {
+        String tableName = tableName("odd-arn");
+        String own = createTable(tableName);
+        String elsewhere = own.replace(":us-east-1:", ":us-west-2:");
+        String regionFault = errors(invalid("AWS region", elsewhere));
+        for (Map.Entry<String, String> call : oddCalls(elsewhere, "").entrySet()) {
+            refused(call.getKey(), call.getValue(), regionFault);
+        }
+        String values = ", \"ExpressionAttributeValues\": {\":v\": {\"S\": \"x\"}}";
+        String query = "{\"TableName\": \"" + elsewhere + "\", \"KeyConditionExpression\": \"pk = :v\"";
+        String filter = ", \"AttributeValueList\": [{\"S\": \"x\", \"X\": \"y\"}]";
+        for (String body : List.of(
+                query + values + ", \"ExclusiveStartKey\": " + ODD + "}",
+                query + ", \"KeyConditions\": {\"pk\": {\"ComparisonOperator\": \"EQ\"" + filter + "}}}",
+                query + values + ", \"QueryFilter\": {\"a\": {\"ComparisonOperator\": \"EQ\"" + filter + "}}}")) {
+            refused("Query", body, regionFault);
+        }
+        refused("Scan", "{\"TableName\": \"" + elsewhere + "\", \"ScanFilter\": {\"a\": "
+                + "{\"ComparisonOperator\": \"EQ\"" + filter + "}}}", regionFault);
+
+        String emptyRegion = own.replace(":us-east-1:", "::");
+        String dummy = own.replace(":table/", ":dummy/");
+        String partition = own.replace("arn:aws:", "arn:aws-nowhere:");
+        for (String action : List.of("PutItem", "DeleteItem")) {
+            refused(action, oddCalls(emptyRegion, "").get(action), errors(invalid("AWS region", emptyRegion)));
+            refused(action, oddCalls(partition, "").get(action), errors(invalid("AWS partition", partition)));
+            refused(action, oddCalls(dummy, "").get(action), errors(invalid("resource type", dummy)));
+        }
+        refused("GetItem", "{\"TableName\": \"" + elsewhere + "\", \"Key\": " + ODD
+                + ", \"ReturnConsumedCapacity\": \"BAD\"}", errors(invalid("AWS region", elsewhere), CAPACITY_ENUM));
+
+        String malformed = own.replace(":table/", ":table");
+        String shortName = own.substring(0, own.indexOf(":table/")) + ":table/ab";
+        String shortFault = "Table name of ARN must have length greater than or equal to 3";
+        for (Map.Entry<String, String> call : oddCalls(malformed, "").entrySet()) {
+            refused(call.getKey(), call.getValue(),
+                    errors(formatFault(malformed, tableNameMember(call.getKey()))));
+        }
+        for (Map.Entry<String, String> call : oddCalls(shortName, "").entrySet()) {
+            refused(call.getKey(), call.getValue(),
+                    errors(constraintFault(shortName, tableNameMember(call.getKey()), shortFault)));
+        }
+        refused("GetItem", "{\"TableName\": \"ab\", \"Key\": " + ODD + "}", errors(constraintFault("ab", "tableName",
+                "Member must have length greater than or equal to 3")));
+
+        refused("TransactWriteItems", transact(txPut(tableName, ""), txOddPut(elsewhere)), regionFault);
+        refused("TransactWriteItems", transact(txPut(elsewhere, ""), txOddPut(dummy)),
+                errors(invalid("AWS region", elsewhere), invalid("resource type", dummy)));
+        assertTableEmpty(tableName);
+    }
+
+    @Test
+    void anUnknownAttributeValueMemberLeavesOtherFaultsToAnswerFirstAndAlone() {
+        String tableName = tableName("odd-arn-first");
+        String elsewhere = createTable(tableName).replace(":us-east-1:", ":us-west-2:");
+        String select = "Value 'BAD' at 'select' failed to satisfy constraint: Member must satisfy enum value set: "
+                + "[SPECIFIC_ATTRIBUTES, COUNT, ALL_ATTRIBUTES, ALL_PROJECTED_ATTRIBUTES]";
+        String limit = "Value '0' at 'limit' failed to satisfy constraint: "
+                + "Member must have value greater than or equal to 1";
+        String segments = "Value '0' at 'totalSegments' failed to satisfy constraint: "
+                + "Member must have value greater than or equal to 1";
+        String segment = "Value '-1' at 'segment' failed to satisfy constraint: "
+                + "Member must have value greater than or equal to 0";
+        String capacity = ", \"ReturnConsumedCapacity\": \"BAD\"";
+
+        refused("Query", oddCalls(elsewhere, ", \"Select\": \"BAD\"").get("Query"), errors(select));
+        refused("Query", oddCalls(elsewhere, ", \"Limit\": 0").get("Query"), errors(limit));
+        refused("Query", oddCalls(elsewhere, ", \"Limit\": 0, \"Select\": \"BAD\"" + capacity).get("Query"),
+                errors(select, CAPACITY_ENUM, limit));
+        refused("Scan", oddCalls(elsewhere, ", \"Select\": \"BAD\"").get("Scan"), errors(select));
+        refused("Scan", oddCalls(elsewhere, ", \"Limit\": 0").get("Scan"), errors(limit));
+        refused("Scan", oddCalls(elsewhere, ", \"Segment\": -1, \"TotalSegments\": 0").get("Scan"),
+                errors(segments, segment));
+        refused("Scan", oddCalls(elsewhere, ", \"Segment\": -1, \"TotalSegments\": 0, \"Limit\": 0, "
+                + "\"Select\": \"BAD\"" + capacity).get("Scan"),
+                errors(select, segments, CAPACITY_ENUM, segment, limit));
+        for (Map.Entry<String, String> call : oddCalls(elsewhere, capacity).entrySet()) {
+            if (!"GetItem".equals(call.getKey())) {
+                refused(call.getKey(), call.getValue(), errors(CAPACITY_ENUM));
+            }
+        }
+        refused("TransactWriteItems", oddCalls(elsewhere, ", \"ClientRequestToken\": \"" + "t".repeat(37) + "\"")
+                .get("TransactWriteItems"), errors("Value '" + "t".repeat(37) + "' at 'clientRequestToken' failed to "
+                + "satisfy constraint: Member must have length less than or equal to 36"));
+        refused("TransactWriteItems", transact(txOddPut(elsewhere), "{}"),
+                "Invalid Request: TransactWriteRequest should contain Delete or Put or Update request");
+        assertTableEmpty(tableName);
+    }
+
+    private static Map<String, String> oddCalls(String table, String extra) {
+        String name = "{\"TableName\": \"" + table + "\"";
+        String values = ", \"ExpressionAttributeValues\": {\":v\": " + ODD_VALUE + "}";
+        return Map.of(
+                "GetItem", name + ", \"Key\": " + ODD + extra + "}",
+                "PutItem", name + ", \"Item\": " + ODD + extra + "}",
+                "DeleteItem", name + ", \"Key\": " + ODD + extra + "}",
+                "UpdateItem", name + ", \"Key\": " + ODD + extra + "}",
+                "Query", name + ", \"KeyConditionExpression\": \"pk = :v\"" + values + extra + "}",
+                "Scan", name + ", \"FilterExpression\": \"a = :v\"" + values + extra + "}",
+                "TransactGetItems", "{\"TransactItems\": [{\"Get\": {\"TableName\": \"" + table + "\", \"Key\": "
+                        + ODD + "}}]" + extra + "}",
+                "TransactWriteItems", "{\"TransactItems\": [" + txOddPut(table) + "]" + extra + "}");
+    }
+
+    private static String txOddPut(String table) {
+        return "{\"Put\": {\"TableName\": \"" + table + "\", \"Item\": " + ODD + "}}";
+    }
+
+    private static String tableNameMember(String action) {
+        return switch (action) {
+            case "TransactGetItems" -> "transactItems.1.member.get.tableName";
+            case "TransactWriteItems" -> "transactItems.1.member.put.tableName";
+            default -> "tableName";
+        };
+    }
+
+    private static String invalid(String segment, String arn) {
+        return "Invalid " + segment + " in '" + arn + "'";
+    }
+
+    private static String formatFault(String arn, String member) {
+        return constraintFault(arn, member, DynamoDbTableNamesTest.ARN_FORMAT_CONSTRAINT);
+    }
+
+    private static String constraintFault(String value, String member, String constraint) {
+        return "Value '" + value + "' at '" + member + "' failed to satisfy constraint: " + constraint;
+    }
+
+    private static void denied(String action, String body) {
+        txAnswers(action, body, "AccessDeniedException", equalTo("Access is denied"));
     }
 
     private static void refused(String action, String body, String message) {

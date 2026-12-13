@@ -3810,6 +3810,10 @@ public class DynamoDbService {
         DynamoDbTableNames.requireOneAccount(tableNames, region, regionResolver.getAccountId());
     }
 
+    void requireTableCallAccount(String tableName) {
+        DynamoDbTableNames.requireTableCallAccount(tableName, regionResolver.getAccountId());
+    }
+
     private String canonicalTableName(String region, String tableName) {
         String name = DynamoDbTableNames.resolveWithRegion(tableName, region).name();
         if (DynamoDbTableNames.namesAnotherAccount(tableName, regionResolver.getAccountId())) {

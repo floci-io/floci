@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
@@ -408,6 +409,69 @@ class DynamoDbTableNamesTest {
         String input = "arn:aws:dynamodb:us-west-2:000000000000:table/Orders";
         assertEquals("Value '" + input + "' at '" + member + "' failed to satisfy constraint: Invalid AWS region",
                 DynamoDbTableNames.itemCallArnViolation(input, REGION, member));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            arn:aws:dynamodb:us-east-1:000000000000                 | few segments
+            arn::dynamodb:us-east-1:000000000000:table/Orders       | empty partition
+            arn:aws::us-east-1:000000000000:table/Orders            | empty vendor
+            arn:aws:dynamodb:us-east-1:000000000000:                | empty resource
+            arn:aws:dynamodb:us-east-1:000000000000:table           | no slash
+            arn:aws:dynamodb:us-east-1:000000000000:table/Orders/x  | after the name
+            """)
+    void tableCallArnViolationWordsAFormatFaultAtTheMember(String input, String fault) {
+        assertEquals("Value '" + input + "' at 'key.member' failed to satisfy constraint: " + ARN_FORMAT_CONSTRAINT,
+                DynamoDbTableNames.tableCallArnViolation(input, REGION, "key.member"), fault);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            arn:aws-cn:dynamodb:us-east-1:000000000000:table/Orders | AWS partition
+            arn:aws:s3:us-east-1:000000000000:table/Orders          | vendor code
+            arn:aws:dynamodb:us-west-2:000000000000:table/Orders    | AWS region
+            arn:aws:dynamodb::000000000000:table/Orders             | AWS region
+            arn:aws:dynamodb:us-east-1:000000000000:dummy/Orders    | resource type
+            """)
+    void tableCallArnViolationDoesNotNameTheMemberOfAWrongSegment(String input, String segment) {
+        assertEquals("Invalid " + segment + " in '" + input + "'",
+                DynamoDbTableNames.tableCallArnViolation(input, REGION, "tableName"));
+    }
+
+    @Test
+    void tableCallArnViolationNamesTheNameRuleAtTheMember() {
+        String input = "arn:aws:dynamodb:us-east-1:000000000000:table/ab";
+        assertEquals("Value '" + input + "' at 'tableName' failed to satisfy constraint: "
+                + "Table name of ARN must have length greater than or equal to 3",
+                DynamoDbTableNames.tableCallArnViolation(input, REGION, "tableName"));
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {OWN_TABLE, "arn:aws:dynamodb:us-east-1:12345:table/Orders",
+            "arn:aws:dynamodb:us-east-1:111111111111:table/Orders", "ab", "Orders"})
+    void tableCallArnViolationIgnoresTheAccountAndShortNames(String input) {
+        assertNull(DynamoDbTableNames.tableCallArnViolation(input, REGION, "tableName"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "arn:aws:dynamodb:us-east-1:12345:table/Orders",
+            "arn:aws:dynamodb:us-east-1:111111111111:table/Orders",
+            "arn:aws:dynamodb:us-west-2:12345:table/Orders",
+            "arn:aws:dynamodb:us-east-1:12345:table"})
+    void requireTableCallAccountRefusesAnotherAccount(String input) {
+        AwsException ex = assertThrows(AwsException.class,
+                () -> DynamoDbTableNames.requireTableCallAccount(input, CALLER));
+        assertEquals("AccessDeniedException", ex.getErrorCode());
+        assertEquals("Access is denied", ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {OWN_TABLE, "arn::dynamodb:us-east-1:12345:table/Orders", "ab"})
+    void requireTableCallAccountLetsOtherInputThrough(String input) {
+        DynamoDbTableNames.requireTableCallAccount(input, CALLER);
     }
 
     private static String itemCallViolation(String input) {

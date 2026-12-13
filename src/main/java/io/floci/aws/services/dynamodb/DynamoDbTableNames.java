@@ -70,25 +70,42 @@ public final class DynamoDbTableNames {
     }
 
     public static void requireTableCallArn(String input, String region, String callerAccount) {
+        requireTableCallAccount(input, callerAccount);
+        String violation = tableCallArnViolation(input, region, "tableName");
+        if (violation != null) {
+            throw SmithyValidationErrors.validationException(violation);
+        }
+    }
+
+    /** Table calls and DynamoDB's older item call validator refuse another account before anything else. */
+    public static void requireTableCallAccount(String input, String callerAccount) {
         if (input == null || !AwsArnUtils.looksLikeArn(input)) {
             return;
         }
         AwsArnUtils.Arn arn = parseOrNull(input);
-        if (arn == null || arn.partition().isEmpty() || arn.service().isEmpty() || arn.resource().isEmpty()) {
-            throw SmithyValidationErrors.validationException(arnFormat(input, "tableName"));
+        if (arn != null && !hasEmptyFormatSegment(arn)) {
+            requireSameAccount(arn.accountId(), callerAccount);
         }
-        requireSameAccount(arn.accountId(), callerAccount);
-        if (!hasOneSlash(arn.resource())) {
-            throw SmithyValidationErrors.validationException(arnFormat(input, "tableName"));
+    }
+
+    /** The fault of a table ARN apart from its account, worded as the table calls word it, or {@code null}. */
+    public static String tableCallArnViolation(String input, String region, String member) {
+        if (input == null || !AwsArnUtils.looksLikeArn(input)) {
+            return null;
+        }
+        AwsArnUtils.Arn arn = parseOrNull(input);
+        if (arn == null || hasEmptyFormatSegment(arn) || !hasOneSlash(arn.resource())) {
+            return arnFormat(input, member);
         }
         String segment = invalidSegment(arn, region);
         if (segment != null) {
-            throw SmithyValidationErrors.validationException("Invalid " + segment + " in '" + input + "'");
+            return "Invalid " + segment + " in '" + input + "'";
         }
-        String nameViolation = arnNameViolation(input, arn, "tableName");
-        if (nameViolation != null) {
-            throw SmithyValidationErrors.validationException(nameViolation);
-        }
+        return arnNameViolation(input, arn, member);
+    }
+
+    private static boolean hasEmptyFormatSegment(AwsArnUtils.Arn arn) {
+        return arn.partition().isEmpty() || arn.service().isEmpty() || arn.resource().isEmpty();
     }
 
     public static void requireItemCallArn(String input, String region) {
