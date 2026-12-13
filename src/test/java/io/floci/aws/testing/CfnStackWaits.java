@@ -105,9 +105,7 @@ public final class CfnStackWaits {
         return awaitStatus(stackName, expectedStatus, null, timeout);
     }
 
-    /** Polls DescribeStacks with the caller's authorization and timeout. */
-    public static StackState awaitStatus(String stackName, String expectedStatus, String authorization,
-                                         Duration timeout) {
+    private static StackState awaitStatus(String stackName, String expectedStatus, String authorization, Duration timeout) {
         long deadline = System.currentTimeMillis() + timeout.toMillis();
         StackState last = new StackState(null, "");
         while (System.currentTimeMillis() < deadline) {
