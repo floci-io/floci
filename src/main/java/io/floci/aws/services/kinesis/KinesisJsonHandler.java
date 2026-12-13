@@ -16,6 +16,7 @@ import io.floci.aws.services.kinesis.model.KinesisStream;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -560,9 +561,22 @@ public class KinesisJsonHandler {
     }
 
     private Response handlePutResourcePolicy(JsonNode request, String region) {
-        service.putResourcePolicy(JsonNodes.asText(request.path("ResourceARN"), null),
-                JsonNodes.asText(request.path("Policy"), null), region);
+        String policy = JsonNodes.asText(request.path("Policy"), null);
+        requirePolicyDocument(policy);
+        service.putResourcePolicy(JsonNodes.asText(request.path("ResourceARN"), null), policy, region);
         return Response.ok().build();
+    }
+
+    private void requirePolicyDocument(String policy) {
+        boolean document;
+        try {
+            document = objectMapper.readTree(policy).isObject();
+        } catch (JacksonException e) {
+            document = false;
+        }
+        if (!document) {
+            throw new AwsException("InvalidArgumentException", "Policy must be a JSON policy document.", 400);
+        }
     }
 
     private Response handleGetResourcePolicy(JsonNode request, String region) {

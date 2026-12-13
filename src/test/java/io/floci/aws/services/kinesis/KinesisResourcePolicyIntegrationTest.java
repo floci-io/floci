@@ -7,6 +7,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
+import software.amazon.awssdk.services.kinesis.model.InvalidArgumentException;
 import software.amazon.awssdk.services.kinesis.model.ResourceNotFoundException;
 
 import java.util.UUID;
@@ -59,6 +60,26 @@ class KinesisResourcePolicyIntegrationTest {
         kinesis.putResourcePolicy(request -> request.resourceARN(streamArn).policy(updated));
 
         assertEquals(updated, kinesis.getResourcePolicy(request -> request.resourceARN(streamArn)).policy());
+    }
+
+    @Test
+    void aMalformedPolicyIsRejectedAndKeepsTheStoredOne() {
+        kinesis.putResourcePolicy(request -> request.resourceARN(streamArn).policy(POLICY));
+
+        assertThrows(InvalidArgumentException.class,
+                () -> kinesis.putResourcePolicy(request -> request.resourceARN(streamArn).policy("not-json")));
+
+        assertEquals(POLICY, kinesis.getResourcePolicy(request -> request.resourceARN(streamArn)).policy());
+    }
+
+    @Test
+    void aPutWithoutPolicyIsRejectedAndKeepsTheStoredOne() {
+        kinesis.putResourcePolicy(request -> request.resourceARN(streamArn).policy(POLICY));
+
+        assertThrows(InvalidArgumentException.class,
+                () -> kinesis.putResourcePolicy(request -> request.resourceARN(streamArn)));
+
+        assertEquals(POLICY, kinesis.getResourcePolicy(request -> request.resourceARN(streamArn)).policy());
     }
 
     @Test
