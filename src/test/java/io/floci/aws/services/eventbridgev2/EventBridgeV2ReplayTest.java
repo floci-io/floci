@@ -729,13 +729,36 @@ class EventBridgeV2ReplayTest {
         String arn = subscribe("live", ",\"State\":\"STOPPED\"").getArn();
         put(bus, "one");
 
-        service.replaceSubscriberSettings(arn, json("{\"InvokeConfiguration\":{\"TargetArn\":\"arn:aws:sqs:" + REGION
-                + ":" + ACCOUNT + ":live\",\"RoleArn\":\"" + ROLE + "\"},\"Transformer\":"
-                + "{\"Type\":\"WITH_METADATA\"},\"State\":\"RUNNING\"}"), REGION);
-        settle();
+        replace(arn, ",\"State\":\"RUNNING\"");
 
         assertEquals(1, live.size());
         assertEquals("LIVE", body(live, 0).path("SystemMetadata").path("aws:DeliveryType").asString());
+    }
+
+    @Test
+    void replaceSubscriberSettings_stoppedToRunningWithLatest_skipsTheStoppedPeriod() {
+        String arn = subscribe("live", ",\"State\":\"STOPPED\"").getArn();
+        put(bus, "one");
+
+        replace(arn, ",\"ResumePosition\":\"LATEST\"");
+        put(bus, "two");
+        settle();
+
+        assertEquals(List.of("two"), markers(live));
+    }
+
+    @Test
+    void replaceSubscriberSettings_resumePositionOutsideAStoppedToRunningUpdate_ignored() {
+        String arn = subscribe("live", "").getArn();
+
+        replace(arn, ",\"State\":\"STOPPED\",\"ResumePosition\":\"LATEST\"");
+        put(bus, "one");
+        replace(arn, ",\"State\":\"STOPPED\",\"ResumePosition\":\"LAST_PROCESSED\"");
+        replace(arn, ",\"ResumePosition\":\"LAST_PROCESSED\"");
+        replace(arn, ",\"ResumePosition\":\"LATEST\"");
+
+        assertEquals("RUNNING", service.findSubscriber(arn, REGION).orElseThrow().getState());
+        assertEquals(List.of("one"), markers(live));
     }
 
     @Test
@@ -818,6 +841,13 @@ class EventBridgeV2ReplayTest {
 
     private void update(String arn, String extra) {
         service.updateSubscriber(json("{\"SubscriberArn\":\"" + arn + "\"" + extra + "}"), REGION);
+    }
+
+    private void replace(String arn, String extra) {
+        service.replaceSubscriberSettings(arn, json("{\"InvokeConfiguration\":{\"TargetArn\":\"arn:aws:sqs:" + REGION
+                + ":" + ACCOUNT + ":live\",\"RoleArn\":\"" + ROLE + "\"},\"Transformer\":"
+                + "{\"Type\":\"WITH_METADATA\"}" + extra + "}"), REGION);
+        settle();
     }
 
     private void resume(String arn, String extra) {

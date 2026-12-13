@@ -537,7 +537,8 @@ public class EventBridgeV2Service implements Resettable {
     /**
      * Sets a subscriber's description, target, filters, transformer, delivery settings, state and tags to what the
      * request gives, clearing those it leaves out, as a CloudFormation update of the subscriber's template does.
-     * Its name, bus, type and starting position are its identity and are not read.
+     * Its name, bus, type and starting position are its identity and are not read. Its {@code ResumePosition} applies
+     * only to an update that moves {@code State} from {@code STOPPED} to {@code RUNNING}, as the resource type says.
      */
     public SubscriberV2 replaceSubscriberSettings(String subscriberArn, JsonNode request, String region) {
         return started(replaceSettings(subscriberArn, request, region));
@@ -548,7 +549,8 @@ public class EventBridgeV2Service implements Resettable {
         Map<String, String> tags = readTags(request.get("Tags"));
         refuseReservedTagKeys(tags.keySet());
         requireStoredTagLimit(tags.size());
-        return changeSettings(subscriber, request, region, null);
+        boolean resuming = !RUNNING.equals(subscriber.getState()) && !"STOPPED".equals(text(request, "State"));
+        return changeSettings(subscriber, request, region, resuming ? text(request, "ResumePosition") : null);
     }
 
     /**

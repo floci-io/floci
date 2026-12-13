@@ -515,6 +515,10 @@ or the new subscriber cannot be created, the old subscriber is recreated with it
 settings; a rollback that cannot recreate it fails rather than reporting success. An update rolled back after
 changing a bus or subscriber in place puts back the settings it had.
 
+A subscriber's [`ResumePosition`](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/aws-resource-eventsv2-subscriber.html#cfn-eventsv2-subscriber-resumeposition)
+applies to an in-place update that moves `State` from `STOPPED` to `RUNNING`, as it does on `UpdateSubscriber`. It
+is ignored on create and on any other update, as AWS documents.
+
 With `aws-cdk-lib` 2.272 to 2.273, `CfnSubscriber` lacks its `invokeConfiguration` prop
 ([aws/aws-cdk#38996](https://github.com/aws/aws-cdk/issues/38996)); set it with
 `addPropertyOverride("InvokeConfiguration", {...})`.
