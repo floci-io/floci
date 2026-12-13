@@ -602,7 +602,7 @@ another key later leaves the data on the key it was encrypted with. `DescribeAct
 activity created with one. An execution keeps the key its state machine had when it started.
 
 `includedData: METADATA_ONLY` leaves `input`, `output`, `error` and `cause` out of what `DescribeExecution` and
-`StartSyncExecution` return.
+`StartSyncExecution` return, and `IncludedData` does the same for an `aws-sdk:sfn:startSyncExecution` task.
 
 ## Customer managed keys under IAM enforcement
 
@@ -632,6 +632,16 @@ machine encrypted with: the one it names, else the one it has. An execution reco
 keep its state machine's settings is checked on the key of the version or state machine it ran as that is now, and on
 none once it is gone, as nothing records the key it had.
 
+The caller is not always the signer of a request. Each of these is checked the same way, as the caller of the operation
+it names:
+
+- A task of another state machine: `arn:aws:states:::aws-sdk:sfn:startSyncExecution` needs `kms:Decrypt` on the child's
+  key for the role the task runs as, its `Credentials` role or else the execution's. A refused task fails with
+  `Sfn.KmsAccessDeniedException`.
+- An API Gateway REST or WebSocket `AWS` integration with Step Functions: the role its credentials name or, where a REST
+  API's credentials pass the caller through (`arn:aws:iam::*:user/*`), the signer of the `AWS_IAM` method's request. A
+  REST integration that names no credentials, or passes through a caller nobody signed for, has no caller to check.
+
 The execution's role needs permission on the keys too, whoever starts the execution: "When an execution role calls AWS
 KMS directly, you must grant AWS KMS permissions on the execution role."
 
@@ -649,8 +659,9 @@ refused. A repeated `StartExecution` that returns the running execution starts n
 failed because it had insufficient privileges to run the specified code."
 
 The role is checked when an execution starts and when it schedules an activity's task, so a permission taken away later
-does not fail a running execution. A task that calls Step Functions for another state machine's data, such as a nested
-`.sync` execution, is not checked as the caller of that operation, and a disabled or missing key is not refused.
+does not fail a running execution, and a disabled or missing key is not refused. A nested `.sync` execution's output is
+not checked against the calling role. AWS reads it by polling `DescribeExecution` or from an event, and its guide says
+such a task "may complete properly using events, even when the role lacks the required permissions for polling".
 
 ## Lambda tasks under IAM enforcement
 

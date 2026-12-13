@@ -25,6 +25,7 @@ import static io.floci.aws.testing.StepFunctionsTestClient.STATES_TRUST;
 import static io.floci.aws.testing.StepFunctionsTestClient.allow;
 import static io.floci.aws.testing.StepFunctionsTestClient.policy;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -60,9 +61,7 @@ class StepFunctionsKmsExecutionRoleIamIntegrationTest {
     @BeforeEach
     void createKey() {
         states = new StepFunctionsTestClient(endpoint.getPort(), cleanup);
-        String created = kms("CreateKey", Map.of()).jsonPath().getString("KeyMetadata.Arn");
-        cleanup.register(() -> kms("ScheduleKeyDeletion", Map.of("KeyId", created, "PendingWindowInDays", 7)));
-        key = created;
+        key = states.customerManagedKey(ACCOUNT);
     }
 
     /**
@@ -142,7 +141,7 @@ class StepFunctionsKmsExecutionRoleIamIntegrationTest {
     @Test
     void theKeysOwnPolicyRefusesARoleItsPoliciesAllow() {
         String role = role(allow(key, "kms:Decrypt", "kms:GenerateDataKey"));
-        kms("PutKeyPolicy", Map.of("KeyId", key, "PolicyName", "default", "Policy", policy(List.of(
+        states.kms(ACCOUNT, "PutKeyPolicy", Map.of("KeyId", key, "PolicyName", "default", "Policy", policy(List.of(
                 Map.of("Effect", "Allow", "Principal", Map.of("AWS", "arn:aws:iam::" + ACCOUNT + ":root"),
                         "Action", "kms:*", "Resource", "*"),
                 Map.of("Effect", "Deny", "Principal", Map.of("AWS", role), "Action", "kms:GenerateDataKey",
@@ -211,6 +210,94 @@ class StepFunctionsKmsExecutionRoleIamIntegrationTest {
         assertEquals("StepFunctions.KmsAccessDeniedException", ended.jsonPath().getString("error"));
     }
 
+    /**
+     * A task's role is the caller of the Step Functions API the task names, so it needs what any caller of
+     * StartSyncExecution does on the other state machine's key, through Step Functions, unless it asks for no data.
+     */
+    @Test
+    void aTaskStartingAnotherStateMachineNeedsItsKeyAsTheCaller() throws Exception {
+        String child = encryptedMachine("EXPRESS", role(allow(key, "kms:Decrypt")));
+
+        Response refused = runStartSync(child, "", allow("*", "states:StartSyncExecution"));
+        assertEquals("FAILED", refused.jsonPath().getString("status"));
+        assertEquals("Sfn.KmsAccessDeniedException", refused.jsonPath().getString("error"));
+        assertTrue(refused.jsonPath().getString("cause").contains("is not authorized to perform: kms:Decrypt"
+                + " on resource: " + key), refused.asString());
+
+        Response allowed = runStartSync(child, "", policy(List.of(
+                Map.of("Effect", "Allow", "Action", "states:StartSyncExecution", "Resource", "*"),
+                Map.of("Effect", "Allow", "Action", "kms:Decrypt", "Resource", key, "Condition", Map.of(
+                        "StringEquals", Map.of("kms:ViaService", "states.us-east-1.amazonaws.com",
+                                "kms:EncryptionContext:aws:states:stateMachineArn", child))))));
+        assertEquals("SUCCEEDED", allowed.jsonPath().getString("status"), allowed.asString());
+        assertTrue(allowed.jsonPath().getString("output").contains("\"Output\""), allowed.asString());
+
+        Response metadata = runStartSync(child, ",\"IncludedData\":\"METADATA_ONLY\"",
+                allow("*", "states:StartSyncExecution"));
+        assertEquals("SUCCEEDED", metadata.jsonPath().getString("status"), metadata.asString());
+        String output = metadata.jsonPath().getString("output");
+        assertTrue(output.contains("\"Status\":\"SUCCEEDED\""), output);
+        assertFalse(output.contains("\"Output\"") || output.contains("\"Input\""), output);
+    }
+
+    /** What a failed child ended with is data too: its error and cause stay out of a reply that asks for none. */
+    @Test
+    void aFailedChildsErrorAndCauseAreDataToo() throws Exception {
+        String child = states.createMachine(ACCOUNT, "failing-", """
+                {"StartAt":"Stop","States":{"Stop":{"Type":"Fail","Error":"SecretError","Cause":"secret cause"}}}""",
+                "EXPRESS", role(allow("*", "kms:Decrypt")));
+        String startSync = allow("*", "states:StartSyncExecution");
+
+        String all = runStartSync(child, "", startSync).jsonPath().getString("output");
+        assertTrue(all.contains("\"Error\":\"SecretError\"") && all.contains("\"Cause\":\"secret cause\""), all);
+
+        String metadata = runStartSync(child, ",\"IncludedData\":\"METADATA_ONLY\"", startSync)
+                .jsonPath().getString("output");
+        assertTrue(metadata.contains("\"Status\":\"FAILED\""), metadata);
+        assertFalse(metadata.contains("\"Error\"") || metadata.contains("\"Cause\""), metadata);
+    }
+
+    /** An AWS managed key lets its account use it through its own service, which Step Functions is not. */
+    @Test
+    void aTaskNeedsPermissionOnAnAwsManagedKeyToo() throws Exception {
+        key = "alias/aws/sqs";
+        String child = encryptedMachine("EXPRESS", role(allow("*", "kms:Decrypt")));
+
+        Response refused = runStartSync(child, "", allow("*", "states:StartSyncExecution"));
+
+        assertEquals("Sfn.KmsAccessDeniedException", refused.jsonPath().getString("error"), refused.asString());
+    }
+
+    /** The role a task's {@code Credentials} name makes the call in place of the execution's. */
+    @Test
+    void aTasksCredentialsRoleIsTheCaller() throws Exception {
+        String child = encryptedMachine("EXPRESS", role(allow(key, "kms:Decrypt")));
+        String executionRole = role(allow("*", "sts:AssumeRole", "states:StartSyncExecution", "kms:Decrypt"));
+        String taskRole = states.role(ACCOUNT, "kms-task-", StepFunctionsTestClient.trusting(executionRole),
+                allow("*", "states:StartSyncExecution"));
+
+        Response refused = states.terminal(ACCOUNT, states.start(ACCOUNT, states.createMachine(ACCOUNT, "parent-",
+                startSync(child, "", ",\"Credentials\":{\"RoleArn\":\"" + taskRole + "\"}"), "STANDARD",
+                executionRole), "{}"), SECONDS);
+
+        assertEquals("Sfn.KmsAccessDeniedException", refused.jsonPath().getString("error"), refused.asString());
+        assertTrue(refused.jsonPath().getString("cause").contains("assumed-role/"
+                + taskRole.substring(taskRole.lastIndexOf('/') + 1)), refused.asString());
+    }
+
+    private Response runStartSync(String child, String parameters, String policy) throws Exception {
+        String parent = states.createMachine(ACCOUNT, "parent-", startSync(child, parameters, ""), "STANDARD",
+                role(policy));
+        return states.terminal(ACCOUNT, states.start(ACCOUNT, parent, "{}"), SECONDS);
+    }
+
+    private static String startSync(String child, String parameters, String fields) {
+        return """
+                {"StartAt":"Run","States":{"Run":{"Type":"Task","End":true%s,
+                 "Resource":"arn:aws:states:::aws-sdk:sfn:startSyncExecution",
+                 "Parameters":{"StateMachineArn":"%s","Input":"{}"%s}}}}""".formatted(fields, child, parameters);
+    }
+
     private Response start(String operation, String machine) {
         return states.request(ACCOUNT, operation, Map.of("stateMachineArn", machine, "input", "{}"));
     }
@@ -222,8 +309,7 @@ class StepFunctionsKmsExecutionRoleIamIntegrationTest {
     }
 
     private void encrypt(String machine) {
-        states.request(ACCOUNT, "UpdateStateMachine", Map.of("stateMachineArn", machine, "definition", DEFINITION,
-                "encryptionConfiguration", encryptedWithKey())).then().statusCode(200);
+        states.encrypt(ACCOUNT, machine, DEFINITION, key);
     }
 
     private String activity() {
@@ -246,12 +332,5 @@ class StepFunctionsKmsExecutionRoleIamIntegrationTest {
     private String allowIf(String operator, Map<String, String> conditions) {
         return policy(List.of(Map.of("Effect", "Allow", "Action", List.of("kms:Decrypt", "kms:GenerateDataKey"),
                 "Resource", key, "Condition", Map.of(operator, conditions))));
-    }
-
-    private Response kms(String operation, Map<String, ?> body) {
-        Response response = states.json(ACCOUNT, "kms", "TrentService." + operation, "application/x-amz-json-1.1",
-                body);
-        response.then().statusCode(200);
-        return response;
     }
 }

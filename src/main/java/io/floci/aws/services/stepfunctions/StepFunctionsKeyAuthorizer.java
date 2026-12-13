@@ -13,6 +13,7 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
+import java.util.Optional;
 
 /**
  * Checks the requests made to KMS for data encrypted with a customer managed key: those Step Functions makes as the
@@ -65,7 +66,27 @@ public class StepFunctionsKeyAuthorizer {
      *         refuse one of the actions
      */
     void authorize(String operation, JsonNode request, String authorization, EncryptionKey key) {
-        if (authorization == null || !iamEnforcementFilter.enforces()) {
+        if (authorization == null) {
+            return;
+        }
+        authorizeCaller(operation, request, key, (use, resource, kmsRequest) -> iamEnforcementFilter.forwardedRefusal(
+                authorization, use, key.keyId(), resource.accountId(), resource.region(), kmsRequest));
+    }
+
+    /**
+     * As {@link #authorize}, for a caller no request is signed by: the role {@code roleArn}, which another service
+     * calls {@code operation} as, such as an API Gateway integration's credentials or the role of a task.
+     *
+     * @throws AwsException {@code KmsAccessDeniedException} with KMS's message when the role's policies or the key's
+     *         refuse one of the actions, or the role does not exist
+     */
+    void authorizeCallingRole(String operation, JsonNode request, String roleArn, EncryptionKey key) {
+        authorizeCaller(operation, request, key, (use, resource, kmsRequest) -> roleAccess.forwardedRefusal(
+                roleArn, use, key.keyId(), resource.accountId(), resource.region(), kmsRequest));
+    }
+
+    private void authorizeCaller(String operation, JsonNode request, EncryptionKey key, CallerDecision decision) {
+        if (!iamEnforcementFilter.enforces()) {
             return;
         }
         AwsArnUtils.Arn resource = AwsArnUtils.parse(key.resourceArn());
@@ -73,11 +94,16 @@ public class StepFunctionsKeyAuthorizer {
             if (!use.madeFor(request)) {
                 continue;
             }
-            iamEnforcementFilter.forwardedRefusal(authorization, use, key.keyId(), resource.accountId(),
-                    resource.region(), kmsRequest(use.context(), key)).ifPresent(refusal -> {
-                        throw refused(refusal);
-                    });
+            decision.refusal(use, resource, kmsRequest(use.context(), key)).ifPresent(refusal -> {
+                throw refused(refusal);
+            });
         }
+    }
+
+    /** Why a caller may not have one of the requests it needs made to KMS, or nothing. */
+    @FunctionalInterface
+    private interface CallerDecision {
+        Optional<String> refusal(IamAuthorizedActions.Forwarded use, AwsArnUtils.Arn resource, ObjectNode kmsRequest);
     }
 
     /**

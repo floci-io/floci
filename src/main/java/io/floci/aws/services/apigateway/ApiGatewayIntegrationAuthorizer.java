@@ -144,7 +144,7 @@ public class ApiGatewayIntegrationAuthorizer {
     }
 
     /** Whether the credentials are {@code arn:<partition>:iam::*:user/*}, the caller's identity and not a role. */
-    private static boolean passesCallerThrough(String credentials) {
+    static boolean passesCallerThrough(String credentials) {
         if (!AwsArnUtils.isArnFor(credentials, "iam")) {
             return false;
         }

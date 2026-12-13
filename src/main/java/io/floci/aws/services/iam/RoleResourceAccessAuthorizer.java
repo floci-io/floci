@@ -23,6 +23,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Function;
 
 /**
  * Decides whether a role may perform an action on a resource, the way a service that calls another as that role is
@@ -114,17 +115,37 @@ public class RoleResourceAccessAuthorizer {
      */
     public Optional<String> namedResourceRefusal(String roleArn, String action, String type, String name,
                                                  String account, String region, JsonNode request) {
+        return heldResourceRefusal(roleArn, action, type, name, account, region, target -> {
+            Map<String, List<String>> carried = request == null ? null
+                    : conditionContext.jsonRequestConditions(action, request);
+            return conditionContext.withResourceContext(carried == null ? Map.of() : carried, action, target);
+        });
+    }
+
+    /**
+     * Returns why the request {@code use} gives may not be made for {@code roleArn}, whose own request a service is
+     * serving, on the resource the service holds under {@code name} in the account and Region given, or nothing when
+     * it may: what {@link io.floci.aws.core.common.IamEnforcementFilter#forwardedRefusal} decides for the signer of a
+     * request, with the same condition keys, for a role no request is signed by. An AWS managed key is decided as any
+     * other: its policy lets its account use it through the one service it belongs to, and no caller of this method is
+     * that service.
+     *
+     * @param request the JSON body of the forwarded request, or null for one whose body no condition key reads
+     */
+    public Optional<String> forwardedRefusal(String roleArn, IamAuthorizedActions.Forwarded use, String name,
+                                             String account, String region, JsonNode request) {
+        return heldResourceRefusal(roleArn, use.action(), use.type(), name, account, region,
+                target -> conditionContext.forwardedConditions(use, target, region,
+                        AwsArnUtils.parse(target).partition(), request));
+    }
+
+    /** {@link #refusal} on the resource of {@code type} the action's service holds under {@code name}, if any. */
+    private Optional<String> heldResourceRefusal(String roleArn, String action, String type, String name,
+                                                 String account, String region,
+                                                 Function<String, Map<String, List<String>>> conditions) {
         StoredResourceArns service = resourceArns.storedResourceArns(action.substring(0, action.indexOf(':')));
-        if (service == null) {
-            return Optional.empty();
-        }
-        return service.findInAccount(type, List.of(name), account, region)
-                .flatMap(target -> {
-                    Map<String, List<String>> carried = request == null ? null
-                            : conditionContext.jsonRequestConditions(action, request);
-                    return refusal(roleArn, action, target, region, conditionContext.withResourceContext(
-                            carried == null ? Map.of() : carried, action, target));
-                });
+        return service == null ? Optional.empty() : service.findInAccount(type, List.of(name), account, region)
+                .flatMap(target -> refusal(roleArn, action, target, region, conditions.apply(target)));
     }
 
     /**
@@ -145,9 +166,12 @@ public class RoleResourceAccessAuthorizer {
         }
         // The role is evaluated as itself, under the ARN IAM holds for it, whichever form names it.
         String invokingRoleArn = invokingRole.get().getArn();
-        Map<String, List<String>> serviceContext = new LinkedHashMap<>(conditionKeys);
-        serviceContext.put("aws:PrincipalArn", List.of(invokingRoleArn));
         String sessionArn = sessionArn(invokingRoleArn);
+        Map<String, List<String>> serviceContext = new LinkedHashMap<>(conditionKeys);
+        // A session of the role is "a principal using an IAM role with attached tags", which carries them as
+        // aws:PrincipalTag, and a service that assumes the role passes no session tags.
+        new IamService.CallerArns(sessionArn, invokingRoleArn, null, null, null, false, invokingRole.get().getTags())
+                .putPrincipalKeys(serviceContext);
         return principalRefusal(iamService.resolvePrincipalContext(invokingRoleArn), invokingRoleArn,
                 RequestPrincipal.roleSession(sessionArn, invokingRoleArn), sessionArn, action, resourceArn,
                 requestedRegion, serviceContext);

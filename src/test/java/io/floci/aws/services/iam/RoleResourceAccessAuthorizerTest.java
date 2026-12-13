@@ -163,6 +163,18 @@ class RoleResourceAccessAuthorizerTest {
         assertThat(refusal, containsString("with an explicit deny"));
     }
 
+    /** The role's tags reach its policies as {@code aws:PrincipalTag}, as they do for a session of the role. */
+    @Test
+    void theRolesTagsAreItsPrincipalTags() {
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(CallerContext.of(List.of("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"lambda:InvokeFunction","Resource":"*",
+                  "Condition":{"StringEquals":{"aws:PrincipalTag/team":"blue"}}}]}""")));
+
+        assertThat(authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of()).isPresent(), equalTo(true));
+        iamService.findRole(ACCOUNT, "exec").orElseThrow().setTags(Map.of("team", "blue"));
+        assertThat(authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of()), equalTo(Optional.empty()));
+    }
+
     @Test
     void aRequestForAnOperationTheTablesDoNotReadIsRefused() {
         ObjectNode invoke = JacksonConfig.jsonMapper().createObjectNode().put("FunctionName", OWN_FUNCTION);

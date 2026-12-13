@@ -1003,8 +1003,14 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         throw new AwsException("ExecutionAlreadyExists", "Execution already exists: " + arn, 400);
     }
 
-    public Execution startSyncExecution(String stateMachineArn, String name, String input, String region) {
-        return startSyncExecution(stateMachineArn, name, input, region, UNCHECKED_KEY);
+    /**
+     * Runs an express state machine for {@code request}, which a task of another execution makes as the role
+     * {@code roleArn}: the role needs what the operation's caller needs on the state machine's customer managed key.
+     */
+    Execution startSyncExecutionAsRole(String stateMachineArn, String name, String input, String region,
+                                       JsonNode request, String roleArn) {
+        return startSyncExecution(stateMachineArn, name, input, region,
+                key -> keyAuthorizer.authorizeCallingRole("StartSyncExecution", request, roleArn, key));
     }
 
     /**

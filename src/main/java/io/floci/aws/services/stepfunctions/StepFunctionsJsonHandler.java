@@ -60,7 +60,7 @@ public class StepFunctionsJsonHandler {
     }
 
     public Response handle(String action, JsonNode request, String region) {
-        return handle(action, request, region, null);
+        return handle(action, request, region, (String) null);
     }
 
     /**
@@ -69,7 +69,19 @@ public class StepFunctionsJsonHandler {
      *                      where the operation reads or writes its data; null for a call no credential signs
      */
     public Response handle(String action, JsonNode request, String region, String authorization) {
-        Consumer<EncryptionKey> keyCheck = key -> keyAuthorizer.authorize(action, request, authorization, key);
+        return handle(action, request, region, key -> keyAuthorizer.authorize(action, request, authorization, key));
+    }
+
+    /**
+     * As {@link #handle(String, JsonNode, String, String)}, for an operation another service calls as the role
+     * {@code roleArn}, whose access to the key is checked in place of a signer's.
+     */
+    public Response handleAsRole(String action, JsonNode request, String region, String roleArn) {
+        return handle(action, request, region,
+                key -> keyAuthorizer.authorizeCallingRole(action, request, roleArn, key));
+    }
+
+    private Response handle(String action, JsonNode request, String region, Consumer<EncryptionKey> keyCheck) {
         return switch (action) {
             case "CreateStateMachine" -> handleCreateStateMachine(request, region, keyCheck);
             case "UpdateStateMachine" -> handleUpdateStateMachine(request, keyCheck);
@@ -302,7 +314,7 @@ public class StepFunctionsJsonHandler {
         return Response.ok(response).build();
     }
 
-    private static boolean metadataOnly(JsonNode request) {
+    static boolean metadataOnly(JsonNode request) {
         String includedData = optionalText(request, "includedData");
         if (includedData != null
                 && !"ALL_DATA".equals(includedData)
