@@ -4886,9 +4886,10 @@ public class ApiGatewayExecuteController {
 
     /**
      * True when every segment before any greedy parameter matches: a literal matches itself, a
-     * {@code {param}} any one segment. A greedy resource then needs a non-empty remainder, except
-     * the root {@code /{proxy+}}, which also serves {@code /}; any other resource needs no more
-     * segments.
+     * {@code {param}} any one segment. A greedy resource then needs a non-empty remainder, the root
+     * {@code /{proxy+}} too: AWS answers {@code /} from the root resource's own methods only, and with
+     * none refuses it as {@code Missing Authentication Token} (measured, us-east-1). Any other resource
+     * needs no more segments.
      */
     private static boolean pathMatches(String resourcePath, String[] rParts) {
         String[] fixed = fixedSegments(resourcePath);
@@ -4901,8 +4902,7 @@ public class ApiGatewayExecuteController {
                 return false;
             }
         }
-        return !greedy || fixed.length == 1
-                || !String.join("/", Arrays.copyOfRange(rParts, fixed.length, rParts.length)).isEmpty();
+        return !greedy || !String.join("/", Arrays.copyOfRange(rParts, fixed.length, rParts.length)).isEmpty();
     }
 
     private static int compareSpecificity(ApiGatewayResource a, ApiGatewayResource b) {

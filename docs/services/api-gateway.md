@@ -636,7 +636,9 @@ A `MOCK` integration renders its request template and uses the `statusCode` it p
 A greedy resource captures only the path segments after its parent. For example,
 `/api/v1/auth/signup/{proxy+}` captures `checkpoint/status` from
 `/api/v1/auth/signup/checkpoint/status`, so an integration URI ending in
-`/api/v1/auth/signup/{proxy}` forwards the prefix once. Greedy parameter names other
+`/api/v1/auth/signup/{proxy}` forwards the prefix once. It needs at least one, so a root
+`/{proxy+}` does not serve `/`: only a method on the root resource does, and without one `/` is
+answered `403 Missing Authentication Token`, as on AWS. Greedy parameter names other
 than `proxy` are supported, including in `integration.request.path.*` mappings.
 
 A greedy resource may sit below ordinary path parameters: `/catalog/{kind}/{name+}` serves
