@@ -610,7 +610,7 @@ public class ApiGatewayExecuteController {
                     matched, stage, integration, headers, uriInfo, body, authorizerResult, resolvedApiKey,
                     iamIdentity);
             case "AWS" -> invokeAwsIntegration(scope, region, httpMethod, path, stageName,
-                    matched, integration, headers, uriInfo, body, authorizerResult, iamIdentity);
+                    matched, integration, headers, uriInfo, body, authorizerResult, iamIdentity, verifiedCredential);
             case "HTTP_PROXY" -> invokeHttpProxy(scope, apiId, httpMethod, path, stageName,
                     matched, integration, headers, uriInfo, body, authorizerResult, iamIdentity);
             case "HTTP" -> invokeHttpIntegration(scope, region, apiId, httpMethod, path, proxy, stageName,
@@ -2011,7 +2011,8 @@ public class ApiGatewayExecuteController {
                                           Integration integration, HttpHeaders headers,
                                           UriInfo uriInfo, byte[] body,
                                           AuthorizerResult authorizerResult,
-                                          ExecuteApiSigV4Authorizer.CallerIdentity iamIdentity) {
+                                          ExecuteApiSigV4Authorizer.CallerIdentity iamIdentity,
+                                          String verifiedCredential) {
         AwsServiceRouter.IntegrationTarget target = serviceRouter.parseIntegrationUri(integration.getUri());
         if (target == null) {
             return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500,
@@ -2133,7 +2134,9 @@ public class ApiGatewayExecuteController {
                 serviceResponse = serviceRouter.invokeQuery(target.service(), formParams, region);
             } else {
                 JsonNode requestJson = objectMapper.readTree(transformedBody);
-                serviceResponse = serviceRouter.invoke(target.service(), target.action(), requestJson, region);
+                IntegrationCaller caller = IntegrationCaller.of(StageVariables.substitute(integration.getCredentials(),
+                        scope.stage().getVariables()), verifiedCredential);
+                serviceResponse = serviceRouter.invoke(target.service(), target.action(), requestJson, region, caller);
             }
         } catch (AwsException e) {
             serviceStatus = e.getHttpStatus();
@@ -3173,8 +3176,10 @@ public class ApiGatewayExecuteController {
                 serviceRegion = hostRegion;
             }
             ObjectNode actionRequest = awsServiceIntegrationMapper.actionRequest(subtype, parameters);
+            // An HTTP API's credentialsArn is stored and not enforced, and no invocable subtype calls a service that
+            // checks its caller.
             Response serviceResponse = serviceRouter.invoke(subtype.service(), subtype.action(), actionRequest,
-                    serviceRegion);
+                    serviceRegion, IntegrationCaller.NOBODY);
             Object entity = serviceResponse.getEntity();
             if (serviceResponse.getStatus() >= 300) {
                 String code = entity instanceof AwsErrorResponse error ? error.type() : "InternalFailure";

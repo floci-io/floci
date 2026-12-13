@@ -148,14 +148,19 @@ public class AwsServiceRouter {
      * @param action      the action name (e.g., "StartExecution", "PutItem")
      * @param requestBody the JSON request body
      * @param region      the AWS region
+     * @param caller      who the integration calls the service as, which Step Functions checks on the customer
+     *                    managed key of the data it reads or writes
      * @return the service response
      */
-    public Response invoke(String service, String action, JsonNode requestBody, String region) {
+    public Response invoke(String service, String action, JsonNode requestBody, String region,
+                           IntegrationCaller caller) {
         LOG.debugv("AWS integration dispatch: {0}:{1} in {2}", service, action, region);
 
         try {
             return switch (service) {
-                case "states" -> stepFunctionsHandler.handle(action, requestBody, region);
+                case "states" -> caller.roleArn() == null
+                        ? stepFunctionsHandler.handle(action, requestBody, region, caller.authorization())
+                        : stepFunctionsHandler.handleAsRole(action, requestBody, region, caller.roleArn());
                 case "dynamodb" -> dynamoDbHandler.handle(action, requestBody, region);
                 case "sqs" -> sqsHandler.handle(action, requestBody, region);
                 case "sns" -> snsHandler.handle(action, requestBody, region);

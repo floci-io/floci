@@ -1741,7 +1741,8 @@ public class AslExecutor {
         // AWS SDK service integrations: Step Functions
         if (integration.isSdkService("sfn")) {
             String region = regionResolver.regionOf(sm.getStateMachineArn());
-            return invokeAwsSdkSfn(integration, input, region);
+            return invokeAwsSdkSfn(integration, input, region,
+                    credentialsRoleArn == null ? sm.getRoleArn() : credentialsRoleArn);
         }
 
         // AWS SDK service integrations: EventBridge Scheduler
@@ -1907,11 +1908,14 @@ public class AslExecutor {
      * own API and returns its raw response, which is what separates
      * {@code aws-sdk:sfn:startExecution} from the optimized {@code states:startExecution}
      * handled by {@link #invokeNestedStateMachine}.
+     *
+     * @param callerRoleArn the role the task calls the API as: its {@code Credentials} role, else the execution's
      */
-    private JsonNode invokeAwsSdkSfn(StatesIntegration integration, JsonNode input, String region) throws Exception {
+    private JsonNode invokeAwsSdkSfn(StatesIntegration integration, JsonNode input, String region,
+                                     String callerRoleArn) throws Exception {
         return switch (integration.api()) {
             case "startExecution" -> invokeAwsSdkSfnStartExecution(input, region);
-            case "startSyncExecution" -> invokeAwsSdkSfnStartSyncExecution(input, region);
+            case "startSyncExecution" -> invokeAwsSdkSfnStartSyncExecution(input, region, callerRoleArn);
             case "sendTaskSuccess" -> invokeAwsSdkSfnSendTaskSuccess(input);
             case "sendTaskFailure" -> invokeAwsSdkSfnSendTaskFailure(input);
             case "describeMapRun" -> invokeAwsSdkSfnDescribeMapRun(input);
@@ -2194,18 +2198,23 @@ public class AslExecutor {
      * called. It differs from the optimized {@code states:startExecution.sync} integration in three
      * ways: the child must be EXPRESS, the response envelope is the SDK's StartSyncExecution
      * response rather than the DescribeExecution one, and a child execution that fails is reported
-     * through {@code Status} rather than failing the calling task.
+     * through {@code Status} rather than failing the calling task. {@code IncludedData} of
+     * {@code METADATA_ONLY} leaves the child's data out, as the API does.
      */
-    private JsonNode invokeAwsSdkSfnStartSyncExecution(JsonNode input, String region) throws Exception {
+    private JsonNode invokeAwsSdkSfnStartSyncExecution(JsonNode input, String region, String callerRoleArn)
+            throws Exception {
         String smArn = JsonNodes.asText(input.path("StateMachineArn"), null);
         if (smArn == null || smArn.isBlank()) {
             throw new FailStateException("Sfn.InvalidArnException",
                     "StateMachineArn is required for StartSyncExecution");
         }
+        JsonNode request = recaseKeys(objectMapper, input, false);
+        boolean metadataOnly;
         Execution exec;
         try {
-            exec = sfnService.get().startSyncExecution(smArn, JsonNodes.asText(input.path("Name"), null),
-                    sdkPayload(input.path("Input")), region);
+            metadataOnly = StepFunctionsJsonHandler.metadataOnly(request);
+            exec = sfnService.get().startSyncExecutionAsRole(smArn, JsonNodes.asText(input.path("Name"), null),
+                    sdkPayload(input.path("Input")), region, request, callerRoleArn);
         } catch (AwsException e) {
             throw new FailStateException(sdkExceptionName("Sfn", e.getErrorCode()), e.getMessage());
         }
@@ -2218,6 +2227,9 @@ public class AslExecutor {
         envelope.put("StartDate", sdkTimestamp(exec.getStartDate()));
         if (exec.getStopDate() != null) {
             envelope.put("StopDate", sdkTimestamp(exec.getStopDate()));
+        }
+        if (metadataOnly) {
+            return envelope;
         }
         if (exec.getInput() != null) {
             envelope.put("Input", exec.getInput());

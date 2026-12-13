@@ -7,6 +7,7 @@ import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.iam.IamActionRegistry;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.IamUser;
@@ -1162,6 +1163,30 @@ public class IamConditionContextResolver {
         Map<String, String> forwarded = IamGlobalConditionKeys.forwardedCallValues();
         return !forwarded.isEmpty() && forwarded.entrySet().stream()
                 .allMatch(value -> List.of(value.getValue()).equals(conditions.get(value.getKey())));
+    }
+
+    /**
+     * The condition keys of the request {@code use} gives, which a service makes on {@code target} for its caller:
+     * those its body carries, the ones every such call holds ({@link #putForwardedCallValues}), the service it comes
+     * through under the key the table names for it, and those the resource gives it ({@link #withResourceContext}).
+     *
+     * @param partition the partition of the caller, whose service endpoint the request comes through
+     * @param request   the JSON body of the forwarded request, or null for one whose body no condition key reads
+     */
+    public Map<String, List<String>> forwardedConditions(IamAuthorizedActions.Forwarded use, String target,
+                                                         String region, String partition, JsonNode request) {
+        Map<String, List<String>> context = new HashMap<>();
+        Map<String, List<String>> carried = request == null ? null : jsonRequestConditions(use.action(), request);
+        if (carried != null) {
+            context.putAll(carried);
+        }
+        putForwardedCallValues(context);
+        if (use.viaService() != null) {
+            AwsPartition endpoints = AwsPartitions.find(partition)
+                    .orElseGet(() -> AwsPartitions.forRegionOrCommercial(region));
+            context.put(use.viaService(), List.of(endpoints.regionalHostname(use.endpoint(), region)));
+        }
+        return withResourceContext(context, use.action(), target);
     }
 
     /**

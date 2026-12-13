@@ -10,6 +10,7 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.SsrfProtection;
 import io.floci.aws.services.apigateway.ApiGatewayIntegrationAuthorizer;
 import io.floci.aws.services.apigateway.AwsServiceRouter;
+import io.floci.aws.services.apigateway.IntegrationCaller;
 import io.floci.aws.services.apigateway.StageVariables;
 import io.floci.aws.services.apigateway.VtlTemplateEngine;
 import io.floci.aws.services.apigatewayv2.model.Integration;
@@ -411,8 +412,11 @@ public class WebSocketIntegrationInvoker {
             JsonNode request = readServiceRequest(body, service, target.action());
             requireServiceAccess(integration, service, target.action(), request, region, apiRegion, routeKey,
                     eventJson, stageVariables);
+            // A frame is signed by nobody, so credentials that pass the caller through name none.
+            IntegrationCaller caller = IntegrationCaller.of(
+                    substituteStageVariables(integration.getCredentialsArn(), stageVariables), null);
             response = RequestScopes.callAsService(null, region,
-                    () -> serviceRouter.invoke(service, target.action(), request, region));
+                    () -> serviceRouter.invoke(service, target.action(), request, region, caller));
         }
 
         String responseBody = responseText(response);

@@ -1882,19 +1882,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     /** The condition keys a forwarded request on {@code target} carries ({@link #authorizeForwarded}). */
     private Map<String, List<String>> forwardedContext(IamAuthorizedActions.Forwarded use, String target,
                                                        String region, JsonNode request) {
-        Map<String, List<String>> context = new HashMap<>();
-        Map<String, List<String>> carried = request == null ? null
-                : conditionContextResolver.jsonRequestConditions(use.action(), request);
-        if (carried != null) {
-            context.putAll(carried);
-        }
-        IamConditionContextResolver.putForwardedCallValues(context);
-        if (use.viaService() != null) {
-            AwsPartition partition = AwsPartitions.find(requestPartition())
-                    .orElseGet(() -> AwsPartitions.forRegionOrCommercial(region));
-            context.put(use.viaService(), List.of(partition.regionalHostname(use.endpoint(), region)));
-        }
-        return conditionContextResolver.withResourceContext(context, use.action(), target);
+        return conditionContextResolver.forwardedConditions(use, target, region, requestPartition(), request);
     }
 
     /**
