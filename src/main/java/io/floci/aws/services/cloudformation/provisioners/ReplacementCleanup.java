@@ -376,7 +376,7 @@ public final class ReplacementCleanup {
      * the next committed update or the stack delete removes it instead of nothing ever trying
      * again. Never retainable: a failed update created it.
      */
-    static void recordOrphan(StackResource r, String physicalId, String resourceType, String region) {
+    public static void recordOrphan(StackResource r, String physicalId, String resourceType, String region) {
         ObjectNode cleanup = readOrEmpty(r);
         if (region != null) {
             cleanup.put("region", region);

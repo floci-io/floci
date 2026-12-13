@@ -27,6 +27,7 @@ import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
 import io.floci.aws.services.cloudformation.provisioners.PropertyChanges;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext;
+import io.floci.aws.services.cloudformation.provisioners.ReplacementCleanup;
 import io.floci.aws.services.cloudformation.provisioners.UpdateCleanupResult;
 import io.floci.aws.services.cloudformation.provisioners.WaitConditionCfnProvisioner;
 import io.floci.aws.services.s3.S3Service;
@@ -4265,6 +4266,7 @@ public class CloudFormationService implements ResourceProvider {
                 dispatcher.delete(result, region);
             } catch (RuntimeException e) {
                 failure.addSuppressed(e);
+                ReplacementCleanup.recordOrphan(resource, result.getPhysicalId(), type, region);
             }
             throw failure;
         }

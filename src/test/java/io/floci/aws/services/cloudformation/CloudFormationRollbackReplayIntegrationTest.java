@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 
@@ -116,15 +117,24 @@ class CloudFormationRollbackReplayIntegrationTest {
         }
     }
 
-    @Test
-    void rollbackFailsWhenTheOriginalWasDeletedAfterItsUpdate() {
+    @ParameterizedTest(name = "delete of the new object fails: {0}")
+    @ValueSource(booleans = {false, true})
+    void rollbackFailsWhenTheOriginalWasDeletedAfterItsUpdate(boolean newObjectDeleteFails) {
         String stackName = "rollback-gone-" + Long.toString(System.nanoTime(), 36);
         Object[] row = resources().findFirst().orElseThrow().get();
         AtomicBoolean deleted = new AtomicBoolean();
+        AtomicBoolean deleteFailed = new AtomicBoolean();
+        doAnswer(call -> {
+            if (newObjectDeleteFails && deleted.get() && deleteFailed.compareAndSet(false, true)) {
+                throw new IllegalStateException("delete of the new object fails once");
+            }
+            return call.callRealMethod();
+        }).when(cloudFrontService).deleteCachePolicy(anyString(), any());
         doAnswer(call -> {
             Object updated = call.callRealMethod();
-            if (deleted.compareAndSet(false, true)) {
+            if (!deleted.get()) {
                 cloudFrontService.deleteCachePolicy(call.getArgument(0), ((CachePolicy) updated).getEtag());
+                deleted.set(true);
             }
             return updated;
         }).when(cloudFrontService).updateCachePolicy(anyString(), anyString(), any());
@@ -137,11 +147,12 @@ class CloudFormationRollbackReplayIntegrationTest {
                 CfnStackWaits.StackState result = CfnStackWaits.awaitTerminal(stackName);
                 assertTrue(deleted.get(), "The original was deleted after its update");
                 assertEquals("UPDATE_ROLLBACK_FAILED", result.status(), "Rollback to a deleted original");
-                assertTrue(cloudFrontService.listCachePolicies(null, 1000).stream()
-                        .noneMatch(policy -> stackName.equals(policy.getName())), "The replayed policy is deleted again");
+                assertEquals(newObjectDeleteFails, deleteFailed.get(), "The delete of the new object failed once");
             } finally {
                 CfnStackWaits.deleteStack(cfn, stackName);
             }
+            assertTrue(cloudFrontService.listCachePolicies(null, 1000).stream()
+                    .noneMatch(policy -> stackName.equals(policy.getName())), "No policy of the stack is left");
         }
     }
 
