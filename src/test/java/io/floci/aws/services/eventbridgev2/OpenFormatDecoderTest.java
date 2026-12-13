@@ -9,6 +9,7 @@ import io.floci.aws.services.glue.schemaregistry.model.Schema;
 import io.floci.aws.services.glue.schemaregistry.model.SchemaVersion;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import tools.jackson.databind.JsonNode;
@@ -417,6 +418,180 @@ class OpenFormatDecoderTest {
         read(other, AVRO, validAvro());
 
         verifyNoInteractions(glue);
+    }
+
+    @Test
+    void decodedTextOverTheLimitFailsTheRequest() {
+        register("AVRO", "{\"type\":\"record\",\"name\":\"R\",\"fields\":[{\"name\":\"b\",\"type\":\"bytes\"}]}");
+        byte[] body = concat(zigzag(200_000), new byte[200_000]);
+
+        assertOverTheLimit(() -> read(GLUE_REGISTRY, AVRO, wire((byte) 0, body)));
+    }
+
+    @Test
+    void decodedTextMayReachTheLimitAsOnAws() {
+        register("AVRO", "{\"type\":\"record\",\"name\":\"A\",\"fields\":[{\"name\":\"a\","
+                + "\"type\":{\"type\":\"array\",\"items\":\"null\"}}]}");
+
+        assertEquals(1_048_573, read(GLUE_REGISTRY, AVRO, wire((byte) 0, concat(zigzag(174_761), zigzag(0)))).size());
+        assertOverTheLimit(() -> read(GLUE_REGISTRY, AVRO, wire((byte) 0, concat(zigzag(174_762), zigzag(0)))));
+    }
+
+    @Test
+    void anArrayOfNullsPastTheLimitFailsTheRequest() {
+        register("AVRO", "{\"type\":\"array\",\"items\":\"null\"}");
+
+        assertOverTheLimit(() -> read(GLUE_REGISTRY, AVRO, wire((byte) 0, concat(zigzag(2_000_000), zigzag(0)))));
+    }
+
+    @Test
+    void anArrayOfNullsPastAvroItsOwnLimitDoesNotConform() {
+        register("AVRO", "{\"type\":\"array\",\"items\":\"null\"}");
+
+        assertEquals("Avro payload does not conform to schema",
+                read(GLUE_REGISTRY, AVRO, wire((byte) 0, zigzag(1 << 30))).refusal());
+    }
+
+    @Test
+    void aMapClaimingAHugeBlockThenEndingDoesNotConform() {
+        register("AVRO", "{\"type\":\"map\",\"values\":\"string\"}");
+
+        assertEquals("Avro payload does not conform to schema",
+                read(GLUE_REGISTRY, AVRO, wire((byte) 0, zigzag(1 << 30))).refusal());
+    }
+
+    @Test
+    void anArrayOfRecordsOfManyNullFieldsFailsTheRequest() {
+        StringBuilder fields = new StringBuilder();
+        for (int i = 0; i < 100; i++) {
+            fields.append(i == 0 ? "" : ",").append("{\"name\":\"f").append(i).append("\",\"type\":\"null\"}");
+        }
+        register("AVRO", "{\"type\":\"array\",\"items\":{\"type\":\"record\",\"name\":\"R\",\"fields\":["
+                + fields + "]}}");
+        byte[] body = concat(zigzag(300_000), zigzag(0));
+
+        assertOverTheLimit(() -> read(GLUE_REGISTRY, AVRO, wire((byte) 0, body)));
+    }
+
+    @Test
+    void aRecordWhoseRequiredFieldIsItsOwnTypeIsTooDeeplyNested() {
+        register("AVRO", "{\"type\":\"record\",\"name\":\"N\",\"fields\":[{\"name\":\"n\",\"type\":\"N\"}]}");
+
+        assertEquals("Avro payload is too deeply nested to decode",
+                read(GLUE_REGISTRY, AVRO, validAvro()).refusal());
+    }
+
+    @Test
+    void anOptionalSelfReferenceNested100000LevelsIsTooDeeplyNested() {
+        register("AVRO", "{\"type\":\"record\",\"name\":\"N\",\"fields\":[{\"name\":\"n\","
+                + "\"type\":[\"null\",\"N\"]}]}");
+        byte[] body = new byte[100_001];
+        Arrays.fill(body, 0, 100_000, (byte) 2);
+
+        RawEvents.Entry read = read(GLUE_REGISTRY, AVRO, wire((byte) 0, body));
+
+        assertEquals("Avro payload is too deeply nested to decode", read.refusal());
+        assertEquals(body.length + 18, read.size());
+    }
+
+    @Test
+    void aNestingOf498ArrayLevelsDecodesAndOneMoreExceedsTheJsonDepth() {
+        register("AVRO", "{\"type\":\"record\",\"name\":\"T\",\"fields\":[{\"name\":\"c\","
+                + "\"type\":{\"type\":\"array\",\"items\":\"T\"}}]}");
+
+        assertNull(read(GLUE_REGISTRY, AVRO, wire((byte) 0, nestedArrays(498))).refusal());
+        assertEquals("Data exceeds the maximum supported JSON nesting depth of 999",
+                read(GLUE_REGISTRY, AVRO, wire((byte) 0, nestedArrays(499))).refusal());
+    }
+
+    @Test
+    void aProtobufNestingOf100LevelsDecodesAndOneMoreDoesNotConform() {
+        register("PROTOBUF", "syntax = \"proto3\";\nmessage N {\n  N n = 1;\n}\n");
+
+        assertNull(read(GLUE_REGISTRY, PROTOBUF, wire((byte) 0, nestedMessages(100))).refusal());
+        assertEquals("Protobuf payload does not conform to schema",
+                read(GLUE_REGISTRY, PROTOBUF, wire((byte) 0, nestedMessages(101))).refusal());
+    }
+
+    @Test
+    void protobufItemsAtDefaultValuesPastTheLimitFailTheRequest() {
+        register("PROTOBUF", "syntax = \"proto3\";\nmessage Item {\n  int32 a = 1;\n  int32 b = 2;\n  int32 c = 3;\n"
+                + "  string d = 4;\n  string e = 5;\n  bool f = 6;\n}\nmessage Parent {\n  repeated Item items = 1;\n}\n");
+        byte[] body = new byte[1 + 2 * 30_000];
+        body[0] = 1;
+        for (int i = 0; i < 30_000; i++) {
+            body[1 + 2 * i] = 0x0a;
+        }
+
+        assertOverTheLimit(() -> read(GLUE_REGISTRY, PROTOBUF, wire((byte) 0, body)));
+    }
+
+    @Test
+    void theSizeOfADecodedEntryIsTheUtf8LengthOfItsText() {
+        register("AVRO", "\"string\"");
+
+        RawEvents.Entry read = read(GLUE_REGISTRY, AVRO, wire((byte) 0, new byte[] {4, (byte) 0xc3, (byte) 0xa9}));
+
+        assertEquals("\"\u00e9\"", read.rawData());
+        assertEquals(4, read.size());
+    }
+
+    @Test
+    void aMalformedWireFormatIsNotCountedAndAMissingSchemaCountsItsBytes() {
+        assertEquals(RawEvents.NOT_COUNTED, read(GLUE_REGISTRY, AVRO, new byte[3]).size());
+        byte[] data = validAvro();
+
+        assertEquals(data.length, read(GLUE_REGISTRY, AVRO, data).size());
+    }
+
+    private static void assertOverTheLimit(Executable read) {
+        AwsException e = assertThrows(AwsException.class, read);
+
+        assertEquals("InvalidInputException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals("Total size of the entries in the request is over the limit.", e.getMessage());
+    }
+
+    private static byte[] zigzag(long value) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        long rest = (value << 1) ^ (value >> 63);
+        while ((rest & ~0x7fL) != 0) {
+            out.write((int) ((rest & 0x7f) | 0x80));
+            rest >>>= 7;
+        }
+        out.write((int) rest);
+        return out.toByteArray();
+    }
+
+    private static byte[] concat(byte[] first, byte[] second) {
+        byte[] joined = Arrays.copyOf(first, first.length + second.length);
+        System.arraycopy(second, 0, joined, first.length, second.length);
+        return joined;
+    }
+
+    private static byte[] nestedArrays(int levels) {
+        byte[] body = new byte[2 * levels + 1];
+        Arrays.fill(body, 0, levels, (byte) 2);
+        return body;
+    }
+
+    private static byte[] nestedMessages(int levels) {
+        byte[] message = new byte[0];
+        for (int i = 0; i < levels; i++) {
+            message = concat(concat(new byte[] {0x0a}, varint(message.length)), message);
+        }
+        return concat(new byte[] {0}, message);
+    }
+
+    private static byte[] varint(int length) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        int rest = length;
+        while (rest > 0x7f) {
+            out.write((rest & 0x7f) | 0x80);
+            rest >>>= 7;
+        }
+        out.write(rest);
+        return out.toByteArray();
     }
 
     private void enforce() {

@@ -1940,6 +1940,56 @@ class EventBridgeV2ServiceTest {
     }
 
     @Test
+    void putRawEventsRefusesTwoDecodedEntriesOf600000BytesAndAcceptsOne() {
+        String bus = busWithSubscriber("orders");
+        service.putRawEvents(rawRequest(bus, ",\"SchemaRegistryConfiguration\":{\"RegistryUri\":\"arn:aws:glue:us-east-1:000000000000:registry/r\"}",
+                RawEntries.of(new byte[] {1}, "application/avro")), REGION, RawEntries.decodedOf(600_000));
+
+        AwsException e = assertThrows(AwsException.class, () -> service.putRawEvents(rawRequest(bus,
+                ",\"SchemaRegistryConfiguration\":{\"RegistryUri\":\"arn:aws:glue:us-east-1:000000000000:registry/r\"}",
+                RawEntries.of(new byte[] {1}, "application/avro"),
+                RawEntries.of(new byte[] {1}, "application/avro")), REGION, RawEntries.decodedOf(600_000)));
+
+        assertEquals("InvalidInputException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals("Total size of the entries in the request is over the limit.", e.getMessage());
+    }
+
+    @Test
+    void putRawEventsAcceptsADecodedEntryOf1048576BytesAndRefusesItWithAMetadataPair() {
+        String bus = busWithSubscriber("orders");
+        String registry = ",\"SchemaRegistryConfiguration\":{\"RegistryUri\":\"arn:aws:glue:us-east-1:000000000000:registry/r\"}";
+        service.putRawEvents(rawRequest(bus, registry, RawEntries.of(new byte[] {1}, "application/avro")), REGION,
+                RawEntries.decodedOf(1_048_576));
+
+        AwsException e = assertThrows(AwsException.class, () -> service.putRawEvents(rawRequest(bus, registry,
+                RawEntries.of(new byte[] {1}, "application/avro").<ObjectNode>set("Metadata", json("{\"k\":\"v\"}"))),
+                REGION, RawEntries.decodedOf(1_048_576)));
+
+        assertEquals("Total size of the entries in the request is over the limit.", e.getMessage());
+    }
+
+    @Test
+    void putRawEventsAddsTheRawSizeOfACountedRefusalAndNothingForAnotherRefusal() {
+        String bus = busWithSubscriber("orders");
+        String registry = ",\"SchemaRegistryConfiguration\":{\"RegistryUri\":\"arn:aws:glue:us-east-1:000000000000:registry/r\"}";
+        RawEvents.OpenFormat notCounted = (r, type, data) -> data.length == 1
+                ? RawEvents.Entry.refused("not counted") : RawEntries.decodedOf(1_048_576).read(r, type, data);
+        RawEvents.OpenFormat counted = (r, type, data) -> data.length == 1
+                ? RawEvents.Entry.refusedCounted("counted", 1) : RawEntries.decodedOf(1_048_576).read(r, type, data);
+        ObjectNode decoded = RawEntries.of(new byte[] {1, 2}, "application/avro");
+        ObjectNode refused = RawEntries.of(new byte[] {1}, "application/avro");
+
+        List<EventBridgeV2Service.PutEventsResult> results = service.putRawEvents(
+                rawRequest(bus, registry, decoded, refused), REGION, notCounted);
+
+        assertEquals("ValidationError", results.get(1).errorCode());
+        AwsException e = assertThrows(AwsException.class, () -> service.putRawEvents(
+                rawRequest(bus, registry, decoded, refused), REGION, counted));
+        assertEquals("Total size of the entries in the request is over the limit.", e.getMessage());
+    }
+
+    @Test
     void putRawEventsCountsRefusedEntriesAndMetadataInTheTotalBeforeLookingTheBusUp() {
         AwsException e = assertThrows(AwsException.class, () -> service.putRawEvents(rawRequest(MISSING_BUS, "",
                 RawEntries.of(new byte[1_048_576], "application/xml"),

@@ -25,9 +25,10 @@ final class RawEvents {
     static final String JSON = "application/json";
     static final int MAX_TOTAL_BYTES = 1_048_576;
 
-    private static final String AVRO = "application/avro";
-    private static final String PROTOBUF = "application/protobuf";
-    private static final int MAX_JSON_DEPTH = 999;
+    static final String AVRO = "application/avro";
+    static final String PROTOBUF = "application/protobuf";
+    static final long NOT_COUNTED = -1;
+    static final int MAX_JSON_DEPTH = 999;
 
     private RawEvents() {
     }
@@ -35,12 +36,17 @@ final class RawEvents {
     /**
      * An entry read as far as it is accepted: {@code refusal} is the {@code ValidationError} message when it is
      * refused, and otherwise {@code data} is the element filters read and {@code rawData} the text a {@code RAW}
-     * delivery passes on.
+     * delivery passes on. {@code size} is what the total checked after reading counts for its data, or
+     * {@link #NOT_COUNTED}.
      */
-    record Entry(String refusal, JsonNode data, String rawData, String schemaId, String registryType) {
+    record Entry(String refusal, JsonNode data, String rawData, String schemaId, String registryType, long size) {
 
         static Entry refused(String message) {
-            return new Entry(message, null, null, null, null);
+            return new Entry(message, null, null, null, null, NOT_COUNTED);
+        }
+
+        static Entry refusedCounted(String message, long size) {
+            return new Entry(message, null, null, null, null, size);
         }
     }
 
@@ -70,7 +76,7 @@ final class RawEvents {
     private static Entry readBytes(byte[] bytes) {
         String text = Base64.getEncoder().encodeToString(bytes);
         return new Entry(null, bytes.length == 0 ? NullNode.getInstance() : StringNode.valueOf(text), text,
-                null, null);
+                null, null, bytes.length);
     }
 
     private static Entry readJson(byte[] bytes) {
@@ -85,14 +91,14 @@ final class RawEvents {
         if (value.isEmpty()) {
             return Entry.refused("Data is not valid JSON but contentType is " + JSON);
         }
-        return new Entry(null, value.get(), text.get(), null, null);
+        return new Entry(null, value.get(), text.get(), null, null, bytes.length);
     }
 
     /**
      * Whether the first value of the text nests deeper than AWS reads, found while its tokens are walked, so a value
      * that is never closed counts too. Text that breaks before it gets that deep does not.
      */
-    private static boolean exceedsDepth(String text) {
+    static boolean exceedsDepth(String text) {
         int depth = 0;
         try (JsonParser parser = WebhookEvents.strictParser(text)) {
             for (JsonToken token = parser.nextToken(); token != null; token = parser.nextToken()) {
@@ -126,7 +132,11 @@ final class RawEvents {
     }
 
     static long size(byte[] data, Map<String, String> metadata) {
-        long size = data.length;
+        return data.length + metadataSize(metadata);
+    }
+
+    static long metadataSize(Map<String, String> metadata) {
+        long size = 0;
         for (Map.Entry<String, String> field : metadata.entrySet()) {
             size += field.getKey().getBytes(StandardCharsets.UTF_8).length
                     + field.getValue().getBytes(StandardCharsets.UTF_8).length;
@@ -142,7 +152,7 @@ final class RawEvents {
     }
 
     /** The metadata in the order AWS delivers it, that of a default hash map. */
-    private static Map<String, String> metadata(JsonNode entry) {
+    static Map<String, String> metadata(JsonNode entry) {
         Map<String, String> copied = new HashMap<>();
         for (Map.Entry<String, JsonNode> field : entry.path("Metadata").properties()) {
             copied.put(field.getKey(), JsonNodes.asText(field.getValue()));

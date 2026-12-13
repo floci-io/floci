@@ -11,7 +11,12 @@ final class RawEntries {
 
     static final RawEvents.OpenFormat OPEN_FORMAT = (registry, contentType, data) -> registry.isMissingNode()
             ? RawEvents.Entry.refused("No registry")
-            : new RawEvents.Entry(null, StringNode.valueOf("decoded"), "\"decoded\"", "version-1", "Glue");
+            : new RawEvents.Entry(null, StringNode.valueOf("decoded"), "\"decoded\"", "version-1", "Glue", 9);
+
+    static RawEvents.OpenFormat decodedOf(long size) {
+        return (registry, contentType, data) -> new RawEvents.Entry(null, StringNode.valueOf("decoded"),
+                "\"decoded\"", "version-1", "Glue", size);
+    }
 
     private RawEntries() {
     }

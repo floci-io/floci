@@ -223,7 +223,7 @@ class RawEventsTest {
     @Test
     void aDecodedEntrysSystemMetadataHasTheSchemaKeysAfterTheIngestionTime() {
         ObjectNode entry = entry(new byte[] {1}, "application/avro", null);
-        RawEvents.Entry read = new RawEvents.Entry(null, StringNode.valueOf("x"), "\"x\"", "id-1", "Glue");
+        RawEvents.Entry read = new RawEvents.Entry(null, StringNode.valueOf("x"), "\"x\"", "id-1", "Glue", 3);
 
         PublishedEvent event = RawEvents.event(read, entry, new EventIds("g", "d"),
                 Instant.parse("2026-12-07T00:00:00Z"), "e", "1000");

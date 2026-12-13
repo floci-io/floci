@@ -1039,15 +1039,26 @@ public class EventBridgeV2Service implements Resettable {
         String eventBusArn = text(request, "EventBusArn");
         checkOwnBus(eventBusArn, region);
         JsonNode entries = request.path("Entries");
+        long rawSize = 0;
+        for (JsonNode entry : entries) {
+            rawSize += RawEvents.size(entry);
+        }
+        requireTotalSize(rawSize);
+        List<RawEvents.Entry> reads = new ArrayList<>();
         long totalSize = 0;
         for (JsonNode entry : entries) {
-            totalSize += RawEvents.size(entry);
+            RawEvents.Entry read = RawEvents.read(request, entry, openFormat);
+            reads.add(read);
+            if (read.size() != RawEvents.NOT_COUNTED) {
+                totalSize += read.size() + RawEvents.metadataSize(RawEvents.metadata(entry));
+            }
         }
         requireTotalSize(totalSize);
         boolean contentBased = contentBasedDeduplication(request);
         List<Draft> drafts = new ArrayList<>();
-        for (JsonNode entry : entries) {
-            RawEvents.Entry read = RawEvents.read(request, entry, openFormat);
+        for (int i = 0; i < reads.size(); i++) {
+            JsonNode entry = entries.get(i);
+            RawEvents.Entry read = reads.get(i);
             if (read.refusal() != null) {
                 drafts.add(Draft.refused("ValidationError", read.refusal()));
                 continue;

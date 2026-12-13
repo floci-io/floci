@@ -202,10 +202,17 @@ An entry that cannot be read fails alone with `ValidationError` and AWS's messag
 | `Schema not found in registry: <id>` | No schema version has the id |
 | `Content type <content type> does not match the registered schema format` | The schema is of the other format |
 | `Avro payload does not conform to schema` | The Avro record does not read with the schema |
-| `Protobuf payload does not conform to schema` | The message index or the Protobuf record does not read with the schema |
+| `Avro payload is too deeply nested to decode` | Reading the Avro record overflows the stack. AWS gives it at a depth that varies, from about 700 records |
+| `Protobuf payload does not conform to schema` | The message index or the Protobuf record does not read with the schema, or it nests more than 100 messages |
+| `Data exceeds the maximum supported JSON nesting depth of 999` | The decoded text nests deeper than 999 |
 
 A compressed record that inflates to more than 1,048,576 bytes fails the whole request with `InvalidInputException`,
 as on AWS. A record that does not inflate to its end still fails alone with `Malformed payload`.
+
+Once every entry is read, a second total is checked as on AWS: the decoded text of each Avro and Protobuf entry, the
+`Data` of each other entry, and the `Metadata` of all of them. Over 1,048,576 bytes it fails the whole request with
+`InvalidInputException`. An entry refused for its content type, its JSON, its wire format or its compression does
+not count. An Avro or Protobuf entry refused at the schema lookup or later counts its `Data`.
 
 ### Delivery
 
@@ -298,7 +305,8 @@ as on AWS. A record that does not inflate to its end still fails alone with `Mal
 - Each event arrives on the target bus as a new event with its own `aws:EventId`, `aws:IngestionTime` and sequence
   number, and that bus's subscribers filter it as usual. Its data is what the transformer gives: the event data
   unchanged with `RAW`, the `WITH_METADATA` object, or the `JSONATA` result. A string result is read as JSON.
-  The event keeps its `ContentType`. With `RAW` it also keeps `aws:Source` and `aws:DetailType`.
+  The event keeps its `ContentType`, except that an Avro or Protobuf event goes on as `application/json` without
+  `aws:SchemaId` and `aws:RegistryType`, as on AWS. With `RAW` it also keeps `aws:Source` and `aws:DetailType`.
 - The events one publish makes for the subscriber go to the target bus in batches of up to `MaxBatchSize`, 100
   when not set. A batch is also split so that the data it forwards stays within 95% of 1048576 bytes. The
   metadata does not count there, and an octet-stream event counts its own bytes, not their Base64 text. A batch

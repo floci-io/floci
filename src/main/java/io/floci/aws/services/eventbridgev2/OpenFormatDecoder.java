@@ -19,6 +19,7 @@ import org.apache.avro.generic.GenericData;
 import org.apache.avro.generic.GenericDatumReader;
 import org.apache.avro.io.Decoder;
 import org.apache.avro.io.DecoderFactory;
+import org.apache.avro.io.ResolvingDecoder;
 import org.jboss.logging.Logger;
 import tools.jackson.databind.JsonNode;
 
@@ -30,6 +31,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -43,7 +45,6 @@ import java.util.zip.Inflater;
 @ApplicationScoped
 public class OpenFormatDecoder {
     private static final Logger LOG = Logger.getLogger(OpenFormatDecoder.class);
-    private static final String AVRO = "application/avro";
     private static final String GLUE_REGISTRY = "Glue";
     private static final int HEADER_LENGTH = 18;
     private static final byte VERSION = 3;
@@ -82,23 +83,40 @@ public class OpenFormatDecoder {
         List<String> resources = found.map(f -> List.of(f.schema().getRegistryArn(), f.version().getSchemaArn()))
                 .orElse(List.of("*"));
         if (authorization != null && iamEnforcementFilter.enforces() && !mayRead(resources, authorization)) {
-            return RawEvents.Entry.refused("Access denied to schema registry for schema: " + schemaId);
+            return RawEvents.Entry.refusedCounted("Access denied to schema registry for schema: " + schemaId,
+                    data.length);
         }
         if (found.isEmpty()) {
-            return RawEvents.Entry.refused("Schema not found in registry: " + schemaId);
+            return RawEvents.Entry.refusedCounted("Schema not found in registry: " + schemaId, data.length);
         }
-        boolean avro = AVRO.equals(contentType);
+        boolean avro = RawEvents.AVRO.equals(contentType);
         if (!found.get().version().getDataFormat().equals(avro ? "AVRO" : "PROTOBUF")) {
-            return RawEvents.Entry.refused("Content type " + contentType
-                    + " does not match the registered schema format");
+            return RawEvents.Entry.refusedCounted("Content type " + contentType
+                    + " does not match the registered schema format", data.length);
         }
         String definition = found.get().version().getSchemaDefinition();
-        Optional<String> text = avro ? decodeAvro(definition, body) : decodeProtobuf(definition, body);
-        Optional<JsonNode> value = text.flatMap(WebhookEvents::parseText);
-        if (value.isEmpty()) {
-            return RawEvents.Entry.refused((avro ? "Avro" : "Protobuf") + " payload does not conform to schema");
+        Decoded decoded = avro ? decodeAvro(definition, body) : decodeProtobuf(definition, body);
+        if (decoded.refusal() != null) {
+            return RawEvents.Entry.refusedCounted(decoded.refusal(), data.length);
         }
-        return new RawEvents.Entry(null, value.get(), text.get(), schemaId, GLUE_REGISTRY);
+        String text = decoded.text();
+        int textSize = text.getBytes(StandardCharsets.UTF_8).length;
+        if (textSize > RawEvents.MAX_TOTAL_BYTES) {
+            throw RawEvents.overTheSizeLimit();
+        }
+        if (RawEvents.exceedsDepth(text)) {
+            return RawEvents.Entry.refusedCounted("Data exceeds the maximum supported JSON nesting depth of "
+                    + RawEvents.MAX_JSON_DEPTH, data.length);
+        }
+        Optional<JsonNode> value = WebhookEvents.parseText(text);
+        if (value.isEmpty()) {
+            return RawEvents.Entry.refusedCounted(nonConforming(avro), data.length);
+        }
+        return new RawEvents.Entry(null, value.get(), text, schemaId, GLUE_REGISTRY, textSize);
+    }
+
+    private static String nonConforming(boolean avro) {
+        return (avro ? "Avro" : "Protobuf") + " payload does not conform to schema";
     }
 
     private static String registryRefusal(JsonNode registry, String contentType, String region) {
@@ -160,18 +178,34 @@ public class OpenFormatDecoder {
         }
     }
 
-    private static Optional<String> decodeAvro(String definition, byte[] body) {
-        try {
-            Schema schema = new Schema.Parser().parse(definition);
-            Object datum = new AwsOrderReader(schema).read(null, DecoderFactory.get().binaryDecoder(body, null));
-            return Optional.of(GenericData.get().toString(datum));
-        } catch (IOException | RuntimeException e) {
-            LOG.debugv("An Avro payload does not read with its schema: {0}", e.toString());
-            return Optional.empty();
+    private record Decoded(String text, String refusal) {
+
+        static Decoded of(String text) {
+            return new Decoded(text, null);
+        }
+
+        static Decoded refused(String refusal) {
+            return new Decoded(null, refusal);
         }
     }
 
-    private static Optional<String> decodeProtobuf(String definition, byte[] body) {
+    private static Decoded decodeAvro(String definition, byte[] body) {
+        try {
+            Schema schema = new Schema.Parser().parse(definition);
+            BoundedData data = new BoundedData();
+            Object datum = new AwsOrderReader(schema, data).read(null, DecoderFactory.get().binaryDecoder(body, null));
+            return Decoded.of(data.toString(datum));
+        } catch (AwsException e) {
+            throw e;
+        } catch (StackOverflowError e) {
+            return Decoded.refused("Avro payload is too deeply nested to decode");
+        } catch (IOException | RuntimeException e) {
+            LOG.debugv(e, "An Avro payload does not read with its schema: {0}", e.toString());
+            return Decoded.refused(nonConforming(true));
+        }
+    }
+
+    private static Decoded decodeProtobuf(String definition, byte[] body) {
         try {
             Descriptors.FileDescriptor file = FileDescriptorUtils.protoFileToFileDescriptor(
                     ProtoParser.Companion.parse(FileDescriptorUtils.DEFAULT_LOCATION, definition));
@@ -182,14 +216,18 @@ public class OpenFormatDecoder {
             int index = input.readUInt32();
             if (index < 0 || index >= messages.size()) {
                 LOG.debugv("A Protobuf payload names message {0} of the {1} its schema has", index, messages.size());
-                return Optional.empty();
+                return Decoded.refused(nonConforming(false));
             }
             DynamicMessage message = DynamicMessage.parseFrom(messages.get(index), input);
-            return Optional.of(JsonFormat.printer().includingDefaultValueFields().preservingProtoFieldNames()
-                    .omittingInsignificantWhitespace().print(message));
+            BoundedAppendable out = new BoundedAppendable();
+            JsonFormat.printer().includingDefaultValueFields().preservingProtoFieldNames()
+                    .omittingInsignificantWhitespace().appendTo(message, out);
+            return Decoded.of(out.toString());
+        } catch (AwsException e) {
+            throw e;
         } catch (IOException | RuntimeException | Descriptors.DescriptorValidationException e) {
-            LOG.debugv("A Protobuf payload does not read with its schema: {0}", e.toString());
-            return Optional.empty();
+            LOG.debugv(e, "A Protobuf payload does not read with its schema: {0}", e.toString());
+            return Decoded.refused(nonConforming(false));
         }
     }
 
@@ -198,22 +236,80 @@ public class OpenFormatDecoder {
         message.getNestedTypes().forEach(nested -> collect(nested, into));
     }
 
-    private static final class AwsOrderReader extends GenericDatumReader<Object> {
+    private static final class BoundedAppendable implements Appendable {
+        private final StringBuilder text = new StringBuilder();
 
-        AwsOrderReader(Schema schema) {
-            super(schema, schema, withoutFastReader());
+        @Override
+        public Appendable append(CharSequence sequence) {
+            text.append(sequence);
+            return checked();
         }
 
-        // Avro's fast reader ignores the overrides below.
-        private static GenericData withoutFastReader() {
-            GenericData data = new GenericData();
-            data.setFastReaderEnabled(false);
-            return data;
+        @Override
+        public Appendable append(CharSequence sequence, int start, int end) {
+            text.append(sequence, start, end);
+            return checked();
+        }
+
+        @Override
+        public Appendable append(char c) {
+            text.append(c);
+            return checked();
+        }
+
+        private Appendable checked() {
+            if (text.length() > RawEvents.MAX_TOTAL_BYTES) {
+                throw RawEvents.overTheSizeLimit();
+            }
+            return this;
+        }
+
+        @Override
+        public String toString() {
+            return text.toString();
+        }
+    }
+
+    private static final class BoundedData extends GenericData {
+
+        // Avro's fast reader ignores the overrides of AwsOrderReader.
+        BoundedData() {
+            setFastReaderEnabled(false);
+        }
+
+        @Override
+        protected void toString(Object datum, StringBuilder buffer, IdentityHashMap<Object, Object> seen) {
+            if (buffer.length() > RawEvents.MAX_TOTAL_BYTES) {
+                throw RawEvents.overTheSizeLimit();
+            }
+            super.toString(datum, buffer, seen);
+        }
+    }
+
+    private static final class AwsOrderReader extends GenericDatumReader<Object> {
+        private long values;
+
+        AwsOrderReader(Schema schema, GenericData data) {
+            super(schema, schema, data);
+        }
+
+        @Override
+        protected Object readWithoutConversion(Object old, Schema expected, ResolvingDecoder in)
+                throws IOException {
+            if (expected.getType() != Schema.Type.UNION && ++values > RawEvents.MAX_TOTAL_BYTES) {
+                throw RawEvents.overTheSizeLimit();
+            }
+            return super.readWithoutConversion(old, expected, in);
+        }
+
+        @Override
+        protected Object newArray(Object old, int size, Schema schema) {
+            return super.newArray(old, Math.min(size, RawEvents.MAX_TOTAL_BYTES), schema);
         }
 
         @Override
         protected Object newMap(Object old, int size) {
-            return new HashMap<>(size);
+            return new HashMap<>(Math.min(size, RawEvents.MAX_TOTAL_BYTES));
         }
 
         @Override
