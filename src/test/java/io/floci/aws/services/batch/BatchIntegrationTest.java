@@ -551,6 +551,63 @@ class BatchIntegrationTest {
     }
 
     @Test
+    void listJobsArrayAndMultiNodeSelectorsUseSpecificReason() {
+        Response response = givenJson("{\"arrayJobId\":\"array-id\",\"multiNodeJobId\":\"node-id\"}")
+        .when()
+            .post("/v1/listjobs");
+        response.then().statusCode(400)
+                .body("__type", equalTo("ClientException"));
+        String requestId = response.header("x-amzn-RequestId");
+        assertTrue(requestId != null && !requestId.isBlank());
+        assertEquals(requestId, response.header("x-amz-request-id"));
+        assertEquals("Error executing request, Exception : "
+                        + "Array job id and multinode job id cannot both be set., RequestId: " + requestId,
+                response.jsonPath().getString("message"));
+    }
+
+    @Test
+    void listJobsQueueAndAnotherSelectorKeepExclusiveReason() {
+        for (String otherSelector : List.of("arrayJobId", "multiNodeJobId")) {
+            Response response = givenJson("{\"jobQueue\":\"queue\",\"%s\":\"job-id\"}"
+                    .formatted(otherSelector))
+            .when()
+                .post("/v1/listjobs");
+            response.then().statusCode(400)
+                    .body("__type", equalTo("ClientException"));
+            String requestId = response.header("x-amzn-RequestId");
+            assertTrue(requestId != null && !requestId.isBlank());
+            assertEquals(requestId, response.header("x-amz-request-id"));
+            assertEquals("Error executing request, Exception : "
+                            + "Exactly one of jobQueue, arrayJobId, or multiNodeJobId is required, RequestId: "
+                            + requestId, response.jsonPath().getString("message"));
+        }
+    }
+
+    @Test
+    void listJobsMalformedJsonUsesBatchErrorEnvelopeAndRequestId() {
+        Response response = givenJson("{\"jobQueue\":")
+        .when()
+            .post("/v1/listjobs");
+        response.then().statusCode(400)
+                .body("__type", equalTo("ClientException"));
+        String requestId = response.header("x-amzn-RequestId");
+        assertTrue(requestId != null && !requestId.isBlank());
+        assertEquals(requestId, response.header("x-amz-request-id"));
+        assertEquals("Error executing request, Exception : Malformed JSON request body., RequestId: " + requestId,
+                response.jsonPath().getString("message"));
+    }
+
+    @Test
+    void otherBatchMalformedJsonKeepsUnwrappedError() {
+        Response response = givenJson("{\"jobs\":")
+        .when()
+            .post("/v1/describejobs");
+        response.then().statusCode(400)
+                .body("__type", equalTo("ClientException"))
+                .body("message", equalTo("Malformed JSON request body."));
+    }
+
+    @Test
     void updateAndDeleteJobQueueSupportsTeardownFlow() {
         String suffix = uniqueSuffix();
         String queueName = "teardown-queue-" + suffix;

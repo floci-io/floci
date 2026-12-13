@@ -146,51 +146,55 @@ public class BatchController {
     @POST
     @Path("/v1/listjobs")
     public Response listJobs(@Context HttpHeaders headers, String body) {
-        return handle(headers, body, (request, region) -> {
-            try {
-                return Response.ok(service.listJobs(request)).build();
-            } catch (AwsException e) {
-                if (!"ClientException".equals(e.getErrorCode())) {
-                    throw e;
-                }
-                return listJobsError(e.getHttpStatus(), e.getErrorCode(), e.getMessage());
-            }
-        });
+        return handle(headers, body, (request, region) ->
+                Response.ok(service.listJobs(request)).build(), true);
     }
 
     private Response handle(HttpHeaders headers, String body, Handler handler) {
+        return handle(headers, body, handler, false);
+    }
+
+    private Response handle(HttpHeaders headers, String body, Handler handler, boolean listJobs) {
         try {
             JsonNode request = body == null || body.isBlank()
                     ? objectMapper.createObjectNode()
                     : objectMapper.readTree(body);
             return handler.handle(request, regionResolver.resolveRegion(headers));
         } catch (AwsException e) {
-            return error(e.getHttpStatus(), e.getErrorCode(), e.getMessage());
+            return renderError(e.getHttpStatus(), e.getErrorCode(), e.getMessage(), listJobs);
         } catch (JacksonException e) {
-            return error(400, "ClientException", "Malformed JSON request body.");
+            return renderError(400, "ClientException", "Malformed JSON request body.", listJobs);
         } catch (Exception e) {
             LOG.error("Error processing AWS Batch request", e);
             return error(500, "ServerException", e.getMessage());
         }
     }
 
+    private static Response renderError(int status, String code, String message, boolean listJobs) {
+        return listJobs && "ClientException".equals(code)
+                ? listJobsError(status, code, message)
+                : error(status, code, message);
+    }
+
     private static Response error(int status, String code, String message) {
-        return Response.status(status)
+        return error(status, code, message, null);
+    }
+
+    private static Response error(int status, String code, String message, String requestId) {
+        Response.ResponseBuilder response = Response.status(status)
                 .type(MediaType.APPLICATION_JSON)
                 .header("X-Amzn-Errortype", code)
-                .entity(new AwsErrorResponse(code, message))
-                .build();
+                .entity(new AwsErrorResponse(code, message));
+        if (requestId != null) {
+            response.header("x-amzn-RequestId", requestId);
+        }
+        return response.build();
     }
 
     private static Response listJobsError(int status, String code, String reason) {
         String requestId = UUID.randomUUID().toString();
-        return Response.status(status)
-                .type(MediaType.APPLICATION_JSON)
-                .header("X-Amzn-Errortype", code)
-                .header("x-amzn-RequestId", requestId)
-                .entity(new AwsErrorResponse(code,
-                        "Error executing request, Exception : %s, RequestId: %s".formatted(reason, requestId)))
-                .build();
+        return error(status, code,
+                "Error executing request, Exception : %s, RequestId: %s".formatted(reason, requestId), requestId);
     }
 
     @FunctionalInterface

@@ -914,6 +914,9 @@ public class BatchService {
         if (selectorCount == 0) {
             throw client("Job queue name is required.");
         }
+        if (arrayJobId != null && multiNodeJobId != null && jobQueueRef == null) {
+            throw client("Array job id and multinode job id cannot both be set.");
+        }
         if (selectorCount != 1) {
             throw client("Exactly one of jobQueue, arrayJobId, or multiNodeJobId is required");
         }
