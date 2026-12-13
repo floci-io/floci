@@ -32,8 +32,16 @@ def source() -> dict:
             "aws:UserAgent": {"section": "Properties of the request", "always": "This key is always included ...",
                               "fromHeader": {"sentence": "... provided by the caller in an HTTP header ..."}},
         },
-        "principalValues": {"anonymousCaller": {"values": {
-            "aws:username": "(not present)", "aws:userid": "anonymous", "aws:PrincipalType": "Anonymous"}}},
+        "principalValues": {
+            "rows": [
+                {"principal": "IAM user", "values": {"aws:username": "IAM-user-name", "aws:userid": "unique ID",
+                                                     "aws:PrincipalType": "User"}},
+                {"principal": "Assumed role", "values": {"aws:username": "(not present)",
+                                                         "aws:userid": "role-id:caller-specified-role-name where ...",
+                                                         "aws:PrincipalType": "AssumedRole"}},
+            ],
+            "anonymousCaller": {"values": {
+                "aws:username": "(not present)", "aws:userid": "anonymous", "aws:PrincipalType": "Anonymous"}}},
         "headerKeys": [{"key": "aws:UserAgent", "header": "User-Agent", "sentence": "If you match ...",
                         "headerSentence": "This release changes the driver User-Agent header ..."}],
         "calledInResourceRegion": {"s3": {"page": "https://docs.aws.amazon.com/s3.html", "sentence": "... 301 ..."}},
@@ -74,6 +82,23 @@ def test_each_key_takes_what_its_entry_says_gives_its_value():
 def test_a_source_that_contradicts_itself_is_refused(change, message):
     changed = source()
     change(changed)
+    with pytest.raises(ValueError, match=message):
+        r.build(changed, "generator")
+
+
+def test_each_principal_takes_the_type_its_row_gives():
+    assert r.build(source(), "generator")["principalTypes"] == {"Assumed role": "AssumedRole", "IAM user": "User"}
+
+
+@pytest.mark.parametrize("change, message", [
+    (lambda rows: rows[0]["values"].pop("aws:PrincipalType"), "gives 'IAM user' no aws:PrincipalType"),
+    (lambda rows: rows[0]["values"].update({"aws:PrincipalType": "(not present)"}), "no aws:PrincipalType"),
+    (lambda rows: rows.append({"principal": "IAM user", "values": {"aws:PrincipalType": "Account"}}),
+     "gives 'IAM user' both 'User' and 'Account'"),
+])
+def test_a_principal_without_one_type_is_refused(change, message):
+    changed = source()
+    change(changed["principalValues"]["rows"])
     with pytest.raises(ValueError, match=message):
         r.build(changed, "generator")
 

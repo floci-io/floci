@@ -8,7 +8,7 @@
       "https://docs.aws.amazon.com/AmazonS3/latest/userguide/VirtualHosting.html"
     ],
     "generator": "tools/aws/regen_iam_global_condition_keys.py",
-    "note": "Every AWS global condition key the IAM user guide describes. `always` marks one always included in the request context; `anonymous` says whether anonymous requests include it, where the guide says; `anonymousValue` is its value for one; `redactedOnServiceCalls` marks one a call a service makes on a caller's behalf has redacted; `header` is the HTTP header the caller provides it in; `valueFrom` is what the request gives its value, the requester's IP address, whether it was sent using TLS or the Region called; `forwardedCallValue` and `directCallValue` are its value on a call a service makes with forward access sessions and on one the principal makes directly. `calledInResourceRegion` names the services that serve a resource only in its own Region."
+    "note": "Every AWS global condition key the IAM user guide describes. `always` marks one always included in the request context; `anonymous` says whether anonymous requests include it, where the guide says; `anonymousValue` is its value for one; `redactedOnServiceCalls` marks one a call a service makes on a caller's behalf has redacted; `header` is the HTTP header the caller provides it in; `valueFrom` is what the request gives its value, the requester's IP address, whether it was sent using TLS or the Region called; `forwardedCallValue` and `directCallValue` are its value on a call a service makes with forward access sessions and on one the principal makes directly. `principalTypes` is the aws:PrincipalType the principal key values table gives each principal, named as its row names it. `calledInResourceRegion` names the services that serve a resource only in its own Region."
   },
   "keys": {
     "aws:AssumedRoot": {
@@ -398,6 +398,16 @@
       "type": "ARN",
       "valueType": "Single-valued"
     }
+  },
+  "principalTypes": {
+    "AWS STS federated user principal": "FederatedUser",
+    "AWS account root user": "Account",
+    "Anonymous caller (Amazon SQS, Amazon SNS, and Amazon S3 only)": "Anonymous",
+    "Assumed role": "AssumedRole",
+    "IAM user": "User",
+    "OIDC federated principal For information about policy keys that are available when you use web identity federation, see Available keys for AWS OIDC federation.": "AssumedRole",
+    "Role assigned to an Amazon EC2 instance": "AssumedRole",
+    "SAML federated principal For information about policy keys that are available when you use SAML federation, see Uniquely identifying users in SAML-based federation.": "AssumedRole"
   },
   "calledInResourceRegion": [
     "s3"

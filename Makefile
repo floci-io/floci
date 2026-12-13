@@ -97,9 +97,10 @@
 # tools/aws/fetch_public_access_trusted_keys.py vendors, and what AWS was measured to accept beyond
 # them, by tools/aws/regen_public_access_trusted_keys.py (make public-access-trusted-keys-sync).
 # src/main/resources/aws/iam-global-condition-keys.json, every AWS global condition key and what the
-# IAM user guide says of when a request carries it, is generated from the guide's global condition keys
-# page and principal key values table, which tools/aws/fetch_iam_global_condition_keys.py vendors, by
-# tools/aws/regen_iam_global_condition_keys.py (make iam-global-condition-keys-sync).
+# IAM user guide says of when a request carries it, and the aws:PrincipalType of each principal, is
+# generated from the guide's global condition keys page and principal key values table, which
+# tools/aws/fetch_iam_global_condition_keys.py vendors, by tools/aws/regen_iam_global_condition_keys.py
+# (make iam-global-condition-keys-sync).
 # src/main/resources/aws/iot-policy-variables.json, the policy variables AWS IoT Core gives a connection
 # and where the connection carries each, is generated from the IoT developer guide's pages, which
 # tools/aws/fetch_iot_policy_variables.py vendors, and botocore's IoT model by

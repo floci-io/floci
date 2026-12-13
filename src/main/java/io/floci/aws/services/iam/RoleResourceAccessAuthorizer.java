@@ -180,13 +180,27 @@ public class RoleResourceAccessAuthorizer {
         String invokingRoleArn = invokingRole.get().getArn();
         String sessionArn = sessionArn(invokingRoleArn);
         Map<String, List<String>> serviceContext = new LinkedHashMap<>(conditionKeys);
-        // A session of the role is "a principal using an IAM role with attached tags", which carries them as
-        // aws:PrincipalTag, and a service that assumes the role passes no session tags.
-        new IamService.CallerArns(sessionArn, invokingRoleArn, null, null, null, false, invokingRole.get().getTags())
-                .putPrincipalKeys(serviceContext);
+        serviceSession(invokingRole.get()).putPrincipalKeys(serviceContext);
         return principalRefusal(iamService.resolvePrincipalContext(invokingRoleArn), invokingRoleArn,
                 RequestPrincipal.roleSession(sessionArn, invokingRoleArn), sessionArn, action, resourceArn,
                 requestedRegion, serviceContext, request);
+    }
+
+    /**
+     * The session of {@code role} a service makes a request as, with the principal keys such a session carries. It is
+     * "a principal using an IAM role with attached tags", which carries them as {@code aws:PrincipalTag}, and a service
+     * that assumes the role passes no session tags. To the principal key values it is an {@code AssumedRole} whose
+     * {@code aws:userid} is role-id:caller-specified-role-name, the name being the service's own, which
+     * {@link #sessionArn} leaves out, so a role IAM holds no id for has no {@code aws:userid}. The organization of the
+     * role's account names it as it names any caller.
+     */
+    public IamService.CallerArns serviceSession(IamRole role) {
+        String roleArn = role.getArn();
+        String roleId = role.getRoleId();
+        return new IamService.CallerArns(sessionArn(roleArn), roleArn, IamService.CallerArns.TYPE_ASSUMED_ROLE,
+                roleId == null || roleId.isBlank() ? null : roleId + ":", null, false, role.getTags())
+                .withOrganization(iamService.organizationContextOf(AwsArnUtils.parse(roleArn).accountId())
+                        .orElse(null));
     }
 
     /**
