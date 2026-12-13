@@ -5975,38 +5975,25 @@ class EksClusterManagerTest {
         }
 
         @Test
-        void theServiceAccountIsReadAsKubectlPrintsIt() {
-            doReturn(new ContainerExec.Result(0L, "{\"kind\":\"ServiceAccount\"}", "a warning", false)).when(manager)
+        void theServiceAccountsAreReadAsKubectlPrintsThem() {
+            doReturn(new ContainerExec.Result(0L, "{\"kind\":\"List\"}", "a warning", false)).when(manager)
                     .execInContainerSeparatingStderr(anyString(), any(), anyInt());
 
-            assertEquals(EksClusterManager.ServiceAccountRead.found("{\"kind\":\"ServiceAccount\"}"),
-                    manager.serviceAccount(cluster, "payments", "checkout", 2));
+            assertEquals(EksClusterManager.ServiceAccountRead.found("{\"kind\":\"List\"}"),
+                    manager.serviceAccounts(cluster, 30));
             verify(manager).execInContainerSeparatingStderr("server-1", new String[]{"kubectl",
-                    "--request-timeout=2s", "get", "serviceaccount", "checkout", "--namespace", "payments",
-                    "--output", "json"}, 2);
+                    "--request-timeout=30s", "get", "serviceaccounts", "--all-namespaces", "--output", "json"}, 30);
         }
 
-        @Test
-        void aServiceAccountThatDoesNotExistIsAbsent() {
-            doReturn(new ContainerExec.Result(1L, "",
-                    "Error from server (NotFound): serviceaccounts \"checkout\" not found", false)).when(manager)
-                    .execInContainerSeparatingStderr(anyString(), any(), anyInt());
-
-            assertEquals(EksClusterManager.ServiceAccountRead.absent(),
-                    manager.serviceAccount(cluster, "payments", "checkout", 2));
-        }
-
-        /** A failed read says nothing about the service account, so it is not taken for an absent one. */
+        /** A failed read says nothing about the service accounts, so it is not taken for a cluster with none. */
         @Test
         void aReadThatFailsOrTimesOutFails() {
             doReturn(new ContainerExec.Result(1L, "", "Unable to connect to the server", false),
                     new ContainerExec.Result(-1L, "{", "", true)).when(manager)
                     .execInContainerSeparatingStderr(anyString(), any(), anyInt());
 
-            assertEquals(EksClusterManager.ServiceAccountRead.failed(),
-                    manager.serviceAccount(cluster, "payments", "checkout", 2));
-            assertEquals(EksClusterManager.ServiceAccountRead.failed(),
-                    manager.serviceAccount(cluster, "payments", "checkout", 2));
+            assertEquals(EksClusterManager.ServiceAccountRead.failed(), manager.serviceAccounts(cluster, 30));
+            assertEquals(EksClusterManager.ServiceAccountRead.failed(), manager.serviceAccounts(cluster, 30));
         }
 
         @Test
@@ -6014,16 +6001,14 @@ class EksClusterManagerTest {
             doThrow(new IllegalStateException("container gone")).when(manager)
                     .execInContainerSeparatingStderr(anyString(), any(), anyInt());
 
-            assertEquals(EksClusterManager.ServiceAccountRead.failed(),
-                    manager.serviceAccount(cluster, "payments", "checkout", 2));
+            assertEquals(EksClusterManager.ServiceAccountRead.failed(), manager.serviceAccounts(cluster, 30));
         }
 
         @Test
         void aClusterWithNoContainerIsNotAsked() {
             cluster.setContainerId(null);
 
-            assertEquals(EksClusterManager.ServiceAccountRead.absent(),
-                    manager.serviceAccount(cluster, "payments", "checkout", 2));
+            assertEquals(EksClusterManager.ServiceAccountRead.absent(), manager.serviceAccounts(cluster, 30));
             verify(manager, never()).execInContainerSeparatingStderr(any(), any(), anyInt());
         }
     }
