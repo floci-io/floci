@@ -9,8 +9,6 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 
-import java.time.Duration;
-
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoAction;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoJson;
 import static io.floci.aws.testing.RestAssuredJsonUtils.awsAction;
@@ -675,7 +673,7 @@ class CognitoCfnIntegrationTest {
     }
 
     private static void awaitStackStatus(String stack, String expectedStatus) {
-        CfnStackWaits.awaitStatus(stack, expectedStatus, CFN_AUTH, Duration.ofSeconds(5));
+        CfnStackWaits.awaitStatus(stack, expectedStatus, CFN_AUTH);
     }
 
     private static void cloudFormation(String stack, String action, String templateBody) {

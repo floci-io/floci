@@ -14,7 +14,6 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -371,7 +370,7 @@ class CloudFormationEventBusIntegrationTest {
     }
 
     private static void awaitStackStatus(String stackName, String expectedStatus) {
-        CfnStackWaits.awaitStatus(stackName, expectedStatus, CFN_AUTH, Duration.ofSeconds(5));
+        CfnStackWaits.awaitStatus(stackName, expectedStatus, CFN_AUTH);
     }
 
     @Test

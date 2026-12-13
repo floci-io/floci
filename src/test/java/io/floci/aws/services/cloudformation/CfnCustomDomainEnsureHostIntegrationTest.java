@@ -9,6 +9,7 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
@@ -25,6 +26,7 @@ class CfnCustomDomainEnsureHostIntegrationTest {
 
     private static final String CFN_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260905/us-east-1/cloudformation/aws4_request";
+    private static final Duration STACK_TIMEOUT = Duration.ofSeconds(20);
     private static final String STACK = "custom-domain-ensure-host-cfn-it";
     private static final String SUFFIX = ".ensure-host-cfn-it.localhost.floci.io";
     private static final String API_DOMAIN = "api" + SUFFIX;
@@ -87,7 +89,7 @@ class CfnCustomDomainEnsureHostIntegrationTest {
     @Test
     void stackRegistersEveryCustomDomainAndAReplacementButNotAnInPlaceUpdateOrTheDelete() {
         cloudFormation("CreateStack", Map.of("ApiDomainName", API_DOMAIN));
-        CfnStackWaits.awaitStatus(STACK, "CREATE_COMPLETE", CFN_AUTH);
+        CfnStackWaits.awaitStatus(STACK, "CREATE_COMPLETE", CFN_AUTH, STACK_TIMEOUT);
 
         verify(certificateManager).ensureHost(API_DOMAIN);
         verify(certificateManager).ensureHost(IOT_DOMAIN);
@@ -95,12 +97,12 @@ class CfnCustomDomainEnsureHostIntegrationTest {
         verifyNoMoreInteractions(certificateManager);
 
         cloudFormation("UpdateStack", Map.of("ApiDomainName", API_DOMAIN, "IotStatus", "DISABLED"));
-        CfnStackWaits.awaitStatus(STACK, "UPDATE_COMPLETE", CFN_AUTH);
+        CfnStackWaits.awaitStatus(STACK, "UPDATE_COMPLETE", CFN_AUTH, STACK_TIMEOUT);
 
         verifyNoMoreInteractions(certificateManager);
 
         cloudFormation("UpdateStack", Map.of("ApiDomainName", RENAMED_API_DOMAIN, "IotStatus", "DISABLED"));
-        CfnStackWaits.awaitStatus(STACK, "UPDATE_COMPLETE", CFN_AUTH);
+        CfnStackWaits.awaitStatus(STACK, "UPDATE_COMPLETE", CFN_AUTH, STACK_TIMEOUT);
 
         verify(certificateManager).ensureHost(RENAMED_API_DOMAIN);
         verifyNoMoreInteractions(certificateManager);
