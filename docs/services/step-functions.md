@@ -629,9 +629,18 @@ needs to be encrypted"; a task's output goes into the execution's history, which
 applied to the State Machine". Each refusal carries KMS's message, and `KmsInvalidStateException` the key's state as
 `kmsKeyState` (`DISABLED`, `PENDING_DELETION` or `PENDING_IMPORT`), none for a key KMS holds nothing under.
 
-A running execution goes on when its key is disabled or scheduled for deletion, and still schedules its activity
-tasks. When the parent of a `.sync` task ends first, Step Functions stops the child whatever state the child's key is
-in: no caller asks for that stop.
+A running execution asks KMS for a data key again once the one it has has been used for the key's
+`kmsDataKeyReusePeriodSeconds`, 300 unless the configuration names another: "Maximum duration that Step Functions will
+reuse data keys. When the period expires, Step Functions will call GenerateDataKey." Floci asks before the next state
+the execution enters, in any branch or Map iteration, and before it records its output, so an execution whose key was
+disabled or scheduled for deletion meanwhile fails there, as does one whose role has lost the permission
+([below](#customer-managed-keys-under-iam-enforcement)). A state in progress, a `Wait` among them, runs to its end
+first, and a branch that finds the key due while another asks for it waits for the answer. The guide names no error
+for this: Floci fails the execution with `States.Runtime`, "An execution failed due to some exception that it couldn't
+process", which no `Retry`, `Catch` or Map failure tolerance takes, with the refusal's message as the cause.
+An activity's task under a key KMS refuses is not scheduled, and its `ActivityScheduleFailed` event fails the execution
+with `States.Runtime` too. When the parent of a `.sync` task ends first, Step Functions stops the child whatever state
+the child's key is in: no caller asks for that stop.
 
 ## Customer managed keys under IAM enforcement
 
@@ -687,8 +696,10 @@ a nested execution, EventBridge, EventBridge Scheduler or EventBridge Pipes make
 refused. A repeated `StartExecution` that returns the running execution starts nothing, so it needs no permission. The guide names no error for a refused activity task: Floci fails it with `States.Permissions`, "A Task state
 failed because it had insufficient privileges to run the specified code."
 
-The role is checked when an execution starts and when it schedules an activity's task, so a permission taken away later
-does not fail a running execution. A nested `.sync` execution's output is
+The role is checked when an execution starts, each time it asks for a data key again ([above](#keys-kms-does-not-use)),
+and when it schedules an activity's task. The guide: "Adding kms:ViaService condition to an execution role can prevent
+a new execution from starting or cause a running execution to fail." A permission taken away from a running
+execution's role fails it with `States.Runtime` at that next request. A nested `.sync` execution's output is
 not checked against the calling role. AWS reads it by polling `DescribeExecution` or from an event, and its guide says
 such a task "may complete properly using events, even when the role lacks the required permissions for polling".
 

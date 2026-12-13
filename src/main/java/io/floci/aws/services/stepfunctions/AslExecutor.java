@@ -556,7 +556,20 @@ public class AslExecutor {
     public void executeAsync(StateMachine sm, Execution exec, List<HistoryEvent> history,
                              MockedTestCase mockedTestCase,
                              BiConsumer<Execution, List<HistoryEvent>> onUpdate) {
+        executeAsync(sm, exec, history, mockedTestCase, DataKeyRenewal.NONE, onUpdate);
+    }
+
+    /**
+     * Variant of {@link #executeAsync(StateMachine, Execution, List, MockedTestCase, BiConsumer)} for an execution
+     * whose start asked KMS for a data key, which it asks for again as {@code dataKey} says.
+     */
+    public void executeAsync(StateMachine sm, Execution exec, List<HistoryEvent> history,
+                             MockedTestCase mockedTestCase, DataKeyRenewal dataKey,
+                             BiConsumer<Execution, List<HistoryEvent>> onUpdate) {
         registerMocks(exec, mockedTestCase);
+        // The start was granted its data key just before handing the execution over, so a worker
+        // that starts late still asks again once the period has passed since then.
+        long dataKeyGrantedAtNanos = nanoTime.getAsLong();
         // An Express execution has the same maximum execution time however it was started; a
         // Standard one is allowed a year, which the emulator does not enforce.
         long maxExecutionDeadlineNanos = "EXPRESS".equals(sm.getType())
@@ -564,8 +577,8 @@ public class AslExecutor {
                 : Long.MAX_VALUE;
         executor.submit(() -> {
             try {
-                runUnderExecutionAccount(sm,
-                        () -> doExecute(sm, exec, history, onUpdate, maxExecutionDeadlineNanos));
+                runUnderExecutionAccount(sm, () -> doExecute(sm, exec, history, dataKey, dataKeyGrantedAtNanos,
+                        onUpdate, maxExecutionDeadlineNanos));
             } catch (RuntimeException | Error e) {
                 // submit() parks whatever the task throws in a Future nobody reads, so without this
                 // the worker dies silently. doExecute has already published the terminal status by
@@ -590,13 +603,24 @@ public class AslExecutor {
     public void executeSync(StateMachine sm, Execution exec, List<HistoryEvent> history,
                             MockedTestCase mockedTestCase,
                             BiConsumer<Execution, List<HistoryEvent>> onUpdate) {
+        executeSync(sm, exec, history, mockedTestCase, DataKeyRenewal.NONE, onUpdate);
+    }
+
+    /**
+     * Variant of {@link #executeSync(StateMachine, Execution, List, MockedTestCase, BiConsumer)} for an execution
+     * whose start asked KMS for a data key, which it asks for again as {@code dataKey} says.
+     */
+    public void executeSync(StateMachine sm, Execution exec, List<HistoryEvent> history,
+                            MockedTestCase mockedTestCase, DataKeyRenewal dataKey,
+                            BiConsumer<Execution, List<HistoryEvent>> onUpdate) {
         registerMocks(exec, mockedTestCase);
+        long dataKeyGrantedAtNanos = nanoTime.getAsLong();
         // The execution itself ends at this deadline, as it does at its TimeoutSeconds, so it runs
         // no further state once the caller has been answered TIMED_OUT.
         long maxExecutionDeadlineNanos = nanoTime.getAsLong() + expressMaxExecutionTime.toNanos();
         try {
-            Future<?> f = executor.submit(() -> runUnderExecutionAccount(sm,
-                    () -> doExecute(sm, exec, history, onUpdate, maxExecutionDeadlineNanos)));
+            Future<?> f = executor.submit(() -> runUnderExecutionAccount(sm, () -> doExecute(sm, exec, history,
+                    dataKey, dataKeyGrantedAtNanos, onUpdate, maxExecutionDeadlineNanos)));
             f.get(maxExecutionDeadlineNanos - nanoTime.getAsLong(), TimeUnit.NANOSECONDS);
         } catch (TimeoutException e) {
             answerTimedOutUnlessEnded(exec, history, onUpdate);
@@ -664,9 +688,10 @@ public class AslExecutor {
         return RequestScopes.callAsChecked(accountId == null || accountId.isBlank() ? null : accountId, region, body);
     }
 
-    private void doExecute(StateMachine sm, Execution exec, List<HistoryEvent> history,
-                           BiConsumer<Execution, List<HistoryEvent>> onUpdate, long maxExecutionDeadlineNanos) {
-        HistoryChain chain = HistoryChain.of(history);
+    private void doExecute(StateMachine sm, Execution exec, List<HistoryEvent> history, DataKeyRenewal dataKey,
+                           long dataKeyGrantedAtNanos, BiConsumer<Execution, List<HistoryEvent>> onUpdate,
+                           long maxExecutionDeadlineNanos) {
+        HistoryChain chain = HistoryChain.of(history, dataKey, dataKeyGrantedAtNanos);
         long executionDeadlineNanos = maxExecutionDeadlineNanos;
         try {
             JsonNode definition = objectMapper.readTree(sm.getDefinition());
@@ -719,6 +744,14 @@ public class AslExecutor {
             if (nanoTime.getAsLong() >= executionDeadlineNanos) {
                 throw new ExecutionTimedOutException();
             }
+            // The execution's output is recorded with the data key too.
+            try {
+                renewDataKey(chain);
+            } catch (FailStateException e) {
+                failExecution(exec, chain, e);
+                onUpdate.accept(exec, history);
+                return;
+            }
 
             succeedExecution(exec, chain, currentInput);
             onUpdate.accept(exec, history);
@@ -760,6 +793,7 @@ public class AslExecutor {
     private StateResult runState(HistoryChain chain, String name, JsonNode stateDef, JsonNode input,
                                  StateMachine sm, String topLevelQueryLanguage, JsonNode context,
                                  ObjectNode variables, long executionDeadlineNanos) throws Exception {
+        renewDataKey(chain);
         String type = JsonNodes.asText(stateDef.path("Type"));
         long enteredEventId = chain.publishStateEntered(type, stateEnteredEventType(type),
                 Map.of("name", name, "input", input.toString(), "inputDetails", Map.of("truncated", false)));
@@ -769,6 +803,21 @@ public class AslExecutor {
         } finally {
             // A state that ends by throwing publishes no Exited event, so the chain leaves it here.
             chain.leaveState();
+        }
+    }
+
+    /**
+     * Asks for the execution's data key again when it falls due, before the state's input is recorded with it. A
+     * refusal fails the execution with {@code States.Runtime}, which no Retry, Catch or Map failure tolerance takes:
+     * the guide says a running execution fails once its key is disabled, and names no error for it, and
+     * {@code States.Runtime} is the one it gives as "An execution failed due to some exception that it couldn't
+     * process".
+     */
+    private void renewDataKey(HistoryChain chain) {
+        try {
+            chain.renewDataKeyIfDue(nanoTime.getAsLong());
+        } catch (AwsException e) {
+            throw FailStateException.keyRefused(e);
         }
     }
 
@@ -1784,7 +1833,7 @@ public class AslExecutor {
             try {
                 sfnService.get().enqueueActivityTask(resource, taskToken, inputStr, roleArn);
             } catch (AwsException e) {
-                throw new ActivityNotScheduledException(e.getMessage());
+                throw new ActivityNotScheduledException(e);
             }
             return NullNode.getInstance(); // caller blocks via token future
         }
@@ -3607,7 +3656,7 @@ public class AslExecutor {
         FailedChild[] failedByIndex = hasResultWriter ? new FailedChild[childCount] : null;
         ArrayList<HistoryChain> iterationChains = new ArrayList<>(childCount);
         for (int i = 0; i < childCount; i++) {
-            iterationChains.add(distributed ? HistoryChain.ofChildExecution() : chain.fork());
+            iterationChains.add(distributed ? chain.childExecution() : chain.fork());
         }
 
         IntFunction<Callable<JsonNode>> makeTask = (i) -> () -> {
@@ -3652,8 +3701,9 @@ public class AslExecutor {
                 failedExecutions.incrementAndGet();
                 boolean recordFailed = iterationStarted && !distributed && !e.isRuntimeError();
                 // A failure that ends the Map records its MapIterationFailed only once the other
-                // iterations have been cut, since AWS records what it cut first.
-                if (!tolerated.declared()) {
+                // iterations have been cut, since AWS records what it cut first. A refused key is the
+                // execution's, not the item's, so no tolerance takes it.
+                if (!tolerated.declared() || e.isKeyRefusal()) {
                     throw new IterationFailure(i, e, recordFailed);
                 }
                 if (failedSoFar > tolerated.threshold()) {
@@ -6829,14 +6879,19 @@ public class AslExecutor {
     }
 
     /**
-     * An activity's task its execution role may not encrypt for the activity's workers. The guide names no error for
-     * it; {@code States.Permissions} is "A Task state failed because it had insufficient privileges to run the
-     * specified code."
+     * An activity's task that cannot be encrypted for the activity's workers. The guide names no error for either
+     * refusal. An execution role that may not use the key fails with {@code States.Permissions}, "A Task state failed
+     * because it had insufficient privileges to run the specified code." A key KMS refuses fails the execution, as the
+     * guide says of a disabled key, with {@code States.Runtime}, which no Retry, Catch or Map failure tolerance takes.
      */
     private static final class ActivityNotScheduledException extends FailStateException {
 
-        private ActivityNotScheduledException(String cause) {
-            super("States.Permissions", cause);
+        private ActivityNotScheduledException(AwsException refusal) {
+            this(refusal, "KmsInvalidStateException".equals(refusal.getErrorCode()));
+        }
+
+        private ActivityNotScheduledException(AwsException refusal, boolean keyRefused) {
+            super(keyRefused ? "States.Runtime" : "States.Permissions", refusal.getMessage(), false, null, keyRefused);
         }
     }
 
@@ -6848,6 +6903,8 @@ public class AslExecutor {
         /** The field of the failed JSONata expression, as the cause names it. */
         final String location;
         private final boolean causeFinal;
+        /** A refusal of the execution's key, which fails the execution whatever Map failure tolerance it is in. */
+        private final boolean keyRefused;
 
         FailStateException(String error, String cause) {
             this(error, cause, false);
@@ -6861,16 +6918,34 @@ public class AslExecutor {
             this(error, cause, false, location);
         }
 
+        private FailStateException(String error, String cause, boolean causeFinal, String location) {
+            this(error, cause, causeFinal, location, false);
+        }
+
         /**
          * A Fail state's Cause and a cause a resource answered with are final. AWS prefixes every
          * other cause with the state name, once, at the innermost state.
          */
-        private FailStateException(String error, String cause, boolean causeFinal, String location) {
+        private FailStateException(String error, String cause, boolean causeFinal, String location,
+                                   boolean keyRefused) {
             super(error + ": " + cause);
             this.error = error;
             this.cause = cause;
             this.causeFinal = causeFinal;
             this.location = location;
+            this.keyRefused = keyRefused;
+        }
+
+        /**
+         * KMS or IAM refusing a key the execution's data is encrypted with: {@code States.Runtime}, with the refusal's
+         * message as the cause.
+         */
+        static FailStateException keyRefused(AwsException refusal) {
+            return new FailStateException("States.Runtime", refusal.getMessage(), false, null, true);
+        }
+
+        boolean isKeyRefusal() {
+            return keyRefused;
         }
 
         boolean hasFinalCause() {
@@ -6887,14 +6962,14 @@ public class AslExecutor {
                 return this;
             }
             return new FailStateException(error,
-                    ATTRIBUTION_PREFIX.formatted(stateName, enteredEventId) + cause, true, location);
+                    ATTRIBUTION_PREFIX.formatted(stateName, enteredEventId) + cause, true, location, keyRefused);
         }
 
         FailStateException withFinalCause() {
             if (hasFinalCause()) {
                 return this;
             }
-            return new FailStateException(error, cause, true, location);
+            return new FailStateException(error, cause, true, location, keyRefused);
         }
 
         /**

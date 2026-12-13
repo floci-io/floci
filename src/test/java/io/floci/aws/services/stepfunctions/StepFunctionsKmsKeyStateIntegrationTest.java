@@ -16,9 +16,12 @@ import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.kms.model.KeySpec;
 import software.amazon.awssdk.services.kms.model.KeyUsageType;
 import software.amazon.awssdk.services.sfn.SfnClient;
+import software.amazon.awssdk.services.sfn.model.DescribeExecutionResponse;
 import software.amazon.awssdk.services.sfn.model.EncryptionConfiguration;
 import software.amazon.awssdk.services.sfn.model.EncryptionType;
 import software.amazon.awssdk.services.sfn.model.ExecutionStatus;
+import software.amazon.awssdk.services.sfn.model.HistoryEvent;
+import software.amazon.awssdk.services.sfn.model.HistoryEventType;
 import software.amazon.awssdk.services.sfn.model.IncludedData;
 import software.amazon.awssdk.services.sfn.model.InvalidEncryptionConfigurationException;
 import software.amazon.awssdk.services.sfn.model.KmsInvalidStateException;
@@ -26,6 +29,7 @@ import software.amazon.awssdk.services.sfn.model.KmsKeyState;
 import software.amazon.awssdk.services.sfn.model.StateMachineType;
 
 import java.net.URI;
+import java.util.List;
 import java.util.UUID;
 
 import static org.awaitility.Awaitility.await;
@@ -206,6 +210,64 @@ class StepFunctionsKmsKeyStateIntegrationTest {
 
         assertInvalidState(() -> sfn.getActivityTask(request -> request.activityArn(activity)),
                 KmsKeyState.DISABLED, key + " is disabled.");
+    }
+
+    /**
+     * A task of an activity whose key KMS refuses fails the execution, as the guide says of a disabled key, with
+     * {@code States.Runtime}, which the Catch on {@code States.ALL} does not take.
+     */
+    @Test
+    void aTaskOfAnActivityUnderADisabledKeyFailsTheExecution() {
+        String execution = startUnderADisabledActivityKey("""
+                {"StartAt":"Work","States":{
+                  "Work":{"Type":"Task","Resource":"%s","TimeoutSeconds":60,"End":true,
+                    "Catch":[{"ErrorEquals":["States.ALL"],"Next":"Caught"}]},
+                  "Caught":{"Type":"Pass","End":true}}}""");
+
+        String cause = assertFailedWithRuntime(execution);
+        assertTrue(cause.startsWith(key + " is disabled. (Service: Kms, Status Code: 400"), cause);
+        List<HistoryEvent> events = sfn.getExecutionHistory(request -> request.executionArn(execution)).events();
+        assertEquals("States.Runtime", events.stream()
+                .filter(event -> event.type() == HistoryEventType.ACTIVITY_SCHEDULE_FAILED).findFirst().orElseThrow()
+                .activityScheduleFailedEventDetails().error());
+        assertTrue(events.stream().noneMatch(event -> event.type() == HistoryEventType.PASS_STATE_ENTERED),
+                events.toString());
+    }
+
+    /** The refused key is the execution's to fail on, not an item's, so no failure tolerance of a Map takes it. */
+    @Test
+    void aDistributedMapDoesNotTolerateAnActivityUnderADisabledKey() {
+        String execution = startUnderADisabledActivityKey("""
+                {"StartAt":"Each","States":{
+                  "Each":{"Type":"Map","ItemsPath":"$.items","ToleratedFailurePercentage":100,"Next":"After",
+                    "ItemProcessor":{"ProcessorConfig":{"Mode":"DISTRIBUTED","ExecutionType":"STANDARD"},
+                      "StartAt":"Work","States":{
+                        "Work":{"Type":"Task","Resource":"%s","TimeoutSeconds":60,"End":true}}}},
+                  "After":{"Type":"Pass","End":true}}}""");
+
+        String cause = assertFailedWithRuntime(execution);
+        assertTrue(cause.contains(key + " is disabled. (Service: Kms, Status Code: 400"), cause);
+        List<HistoryEvent> events = sfn.getExecutionHistory(request -> request.executionArn(execution)).events();
+        assertTrue(events.stream().noneMatch(event -> event.type() == HistoryEventType.PASS_STATE_ENTERED),
+                events.toString());
+    }
+
+    /** Starts {@code definition}, its activity's ARN in place of %s, once the activity's key is disabled. */
+    private String startUnderADisabledActivityKey(String definition) {
+        String activity = createActivity(key);
+        String machine = createMachine(null, StateMachineType.STANDARD, definition.formatted(activity));
+        kms.disableKey(request -> request.keyId(key));
+        return sfn.startExecution(request -> request.stateMachineArn(machine).input("{\"items\":[1]}"))
+                .executionArn();
+    }
+
+    /** The execution's cause, once it has failed with {@code States.Runtime}. */
+    private String assertFailedWithRuntime(String execution) {
+        DescribeExecutionResponse ended = await().until(() -> sfn.describeExecution(request -> request
+                .executionArn(execution)), described -> described.status() != ExecutionStatus.RUNNING);
+        assertEquals(ExecutionStatus.FAILED, ended.status());
+        assertEquals("States.Runtime", ended.error());
+        return ended.cause();
     }
 
     private String newKey(KeySpec spec) {

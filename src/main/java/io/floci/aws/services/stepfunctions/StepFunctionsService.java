@@ -65,6 +65,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
     private static final Logger LOG = Logger.getLogger(StepFunctionsService.class);
     private static final int HISTORY_PERSIST_CHECKPOINT = 100;
+    private static final int DEFAULT_DATA_KEY_REUSE_SECONDS = 300;
     private static final Duration LIST_EXECUTIONS_TOKEN_LIFETIME = Duration.ofHours(24);
 
     private final StorageBackend<String, StateMachine> stateMachineStore;
@@ -926,11 +927,9 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         if (repeated.isPresent()) {
             return repeated.get();
         }
-        encryptionKey(sm).ifPresent(key -> {
-            keyAuthorizer.authorizeRole(sm.getRoleArn(),
-                    express ? RoleUse.ASYNCHRONOUS_EXPRESS : RoleUse.STANDARD, key);
-            keyAuthorizer.requireUsable("StartExecution", key);
-        });
+        DataKeyRenewal dataKey = dataKeyRenewal(sm,
+                express ? RoleUse.ASYNCHRONOUS_EXPRESS : RoleUse.STANDARD, "StartExecution");
+        dataKey.request().run();
 
         Execution exec;
         ExecutionHistory history;
@@ -975,7 +974,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         // The executor appends to this same history, so the cache entry put above is already the
         // finished history by the time this runs. The worker also lands here after StopExecution
         // aborted it; that ABORTED event is StopExecution's to emit, so it is not emitted twice.
-        aslExecutor.executeAsync(sm, exec, history, mockedTestCase, (updatedExec, updatedHistory) -> {
+        aslExecutor.executeAsync(sm, exec, history, mockedTestCase, dataKey, (updatedExec, updatedHistory) -> {
             executionStore.put(updatedExec.getExecutionArn(), updatedExec);
             LOG.infov("Execution {0} completed with status {1}", updatedExec.getExecutionArn(), updatedExec.getStatus());
             if (!express && !"ABORTED".equals(updatedExec.getStatus())) {
@@ -1038,11 +1037,9 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             throw new AwsException("StateMachineTypeNotSupported",
                     "StartSyncExecution is only supported for EXPRESS state machines", 400);
         }
-        encryptionKey(sm).ifPresent(key -> {
-            keyCheck.accept(key);
-            keyAuthorizer.authorizeRole(sm.getRoleArn(), RoleUse.SYNCHRONOUS_EXPRESS, key);
-            keyAuthorizer.requireUsable("StartSyncExecution", key);
-        });
+        DataKeyRenewal dataKey = dataKeyRenewal(sm, RoleUse.SYNCHRONOUS_EXPRESS, "StartSyncExecution");
+        encryptionKey(sm).ifPresent(keyCheck);
+        dataKey.request().run();
 
         String execName = (name != null && !name.isBlank()) ? name : UUID.randomUUID().toString();
         // Real AWS express execution ARN format: express:<smName>:<startDate>:<execName>
@@ -1072,7 +1069,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                                      "inputDetails", Map.of("truncated", false)));
         history.add(startEvent);
 
-        aslExecutor.executeSync(sm, exec, history, (updatedExec, updatedHistory) -> {
+        aslExecutor.executeSync(sm, exec, history, null, dataKey, (updatedExec, updatedHistory) -> {
             LOG.infov("Sync execution {0} completed with status {1}", updatedExec.getExecutionArn(), updatedExec.getStatus());
         });
 
@@ -1225,6 +1222,36 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         QualifiedStateMachineArn qualifiedArn = parseQualifiedStateMachineArn(arn);
         return EncryptionKey.of(stateMachine.getEncryptionConfiguration(),
                 qualifiedArn == null ? arn : qualifiedArn.baseArn());
+    }
+
+    /**
+     * The data key an execution of {@code stateMachine} asks KMS for as {@code use}: first as its start,
+     * {@code operation}, then again each time the key's reuse period has passed. Each request checks the role and the
+     * key the execution started with, whatever the state machine is updated to meanwhile.
+     */
+    private DataKeyRenewal dataKeyRenewal(StateMachine stateMachine, RoleUse use, String operation) {
+        String roleArn = stateMachine.getRoleArn();
+        return encryptionKey(stateMachine).map(key -> new DataKeyRenewal(
+                dataKeyReusePeriod(stateMachine.getEncryptionConfiguration()),
+                () -> requireRoleUse(roleArn, use, key, operation))).orElse(DataKeyRenewal.NONE);
+    }
+
+    /**
+     * Checks the execution role {@code roleArn} for what {@code use} needs on {@code key}, then that KMS uses the key,
+     * refusing {@code operation} otherwise.
+     */
+    private void requireRoleUse(String roleArn, RoleUse use, EncryptionKey key, String operation) {
+        keyAuthorizer.authorizeRole(roleArn, use, key);
+        keyAuthorizer.requireUsable(operation, key);
+    }
+
+    /**
+     * The {@code kmsDataKeyReusePeriodSeconds} of {@code configuration}. The guide: "The value can range from 60-900
+     * seconds. Default is 300 seconds."
+     */
+    private static Duration dataKeyReusePeriod(JsonNode configuration) {
+        return Duration.ofSeconds(JsonNodes.asInt(configuration.path("kmsDataKeyReusePeriodSeconds"),
+                DEFAULT_DATA_KEY_REUSE_SECONDS));
     }
 
     /** The customer managed key {@code execution}'s data is encrypted with: its state machine's when it started. */
@@ -1662,14 +1689,15 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     }
 
     /**
-     * Schedules a task of an execution run as {@code roleArn} for the activity's workers, once the role is checked on
-     * the customer managed key the activity is encrypted with.
+     * Schedules a task of an execution run as {@code roleArn} for the activity's workers, once the role and KMS are
+     * checked on the customer managed key the activity is encrypted with.
      *
-     * @throws AwsException {@code KmsAccessDeniedException} when the role may not use the key; nothing is scheduled
+     * @throws AwsException {@code KmsAccessDeniedException} when the role may not use the key, and
+     *         {@code KmsInvalidStateException} when KMS does not use it; nothing is scheduled
      */
     void enqueueActivityTask(String activityArn, String taskToken, String input, String roleArn) {
         enqueueActivityTask(activityArn, taskToken, input,
-                key -> keyAuthorizer.authorizeRole(roleArn, RoleUse.ACTIVITY_TASK, key));
+                key -> requireRoleUse(roleArn, RoleUse.ACTIVITY_TASK, key, "ScheduleActivityTask"));
     }
 
     /** The check runs outside the lock, and again where the activity was made again under another key meanwhile. */
