@@ -91,6 +91,31 @@ class RoleResourceAccessAuthorizerTest {
         assertThat(refusal.orElseThrow(), containsString("with an explicit deny in a resource-based policy"));
     }
 
+    /** A refusal a session's policy alone makes names the session policy, not a permissions boundary. */
+    @Test
+    void aSessionPolicyThatAllowsTheActionNotIsTheRefusalsReason() {
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(new CallerContext(List.of(INVOKE_ANYTHING),
+                """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}""",
+                null));
+
+        Optional<String> refusal = authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of());
+
+        assertThat(refusal.orElseThrow(), containsString("because no session policy allows the " + ACTION));
+    }
+
+    @Test
+    void anExplicitDenyInASessionPolicyIsTheRefusalsReason() {
+        when(iamService.resolvePrincipalContext(anyString())).thenReturn(new CallerContext(List.of(INVOKE_ANYTHING),
+                """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Deny","Action":"lambda:*","Resource":"*"}]}""",
+                null));
+
+        Optional<String> refusal = authorizer.refusal(ROLE, ACTION, OWN_FUNCTION, "us-east-1", Map.of());
+
+        assertThat(refusal.orElseThrow(), containsString("with an explicit deny in a session policy"));
+    }
+
     @Test
     void aRoleThatDoesNotExistIsRefused() {
         String missing = "arn:aws:iam::" + ACCOUNT + ":role/gone";

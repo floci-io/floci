@@ -3234,6 +3234,16 @@
       "shortTerm": "SHORT_TERM"
     }
   },
+  "packageEndpoints": {
+    "codeartifact": {
+      "read": [
+        {
+          "action": "codeartifact:ReadFromRepository",
+          "resourceType": "repository"
+        }
+      ]
+    }
+  },
   "scopeNamespaces": {
     "IoTSecuredTunneling": "iot",
     "a2i-runtime.sagemaker": "sagemaker",

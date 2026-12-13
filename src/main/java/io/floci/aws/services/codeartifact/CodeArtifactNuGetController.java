@@ -75,23 +75,27 @@ public class CodeArtifactNuGetController {
     private final CodeArtifactNuGetExternalConnectionImporter externalConnectionImporter;
     private final CodeArtifactNuGetUpstreamRepositoryImporter upstreamRepositoryImporter;
     private final HttpClient httpClient;
+    private final CodeArtifactPackageAuthorizer packageAuthorizer;
 
     @Inject
     public CodeArtifactNuGetController(CodeArtifactService service, BagetterSidecarClient bagetter,
             CodeArtifactNuGetExternalConnectionImporter externalConnectionImporter,
-            CodeArtifactNuGetUpstreamRepositoryImporter upstreamRepositoryImporter) {
+            CodeArtifactNuGetUpstreamRepositoryImporter upstreamRepositoryImporter,
+            CodeArtifactPackageAuthorizer packageAuthorizer) {
         this(service, bagetter, externalConnectionImporter, upstreamRepositoryImporter,
-                HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build());
+                HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build(), packageAuthorizer);
     }
 
     CodeArtifactNuGetController(CodeArtifactService service, BagetterSidecarClient bagetter,
             CodeArtifactNuGetExternalConnectionImporter externalConnectionImporter,
-            CodeArtifactNuGetUpstreamRepositoryImporter upstreamRepositoryImporter, HttpClient httpClient) {
+            CodeArtifactNuGetUpstreamRepositoryImporter upstreamRepositoryImporter, HttpClient httpClient,
+            CodeArtifactPackageAuthorizer packageAuthorizer) {
         this.service = service;
         this.bagetter = bagetter;
         this.externalConnectionImporter = externalConnectionImporter;
         this.upstreamRepositoryImporter = upstreamRepositoryImporter;
         this.httpClient = httpClient;
+        this.packageAuthorizer = packageAuthorizer;
     }
 
     private record RepositoryHandle(String repoId, String baseUrl, String publicBaseUrl, String region,
@@ -103,7 +107,7 @@ public class CodeArtifactNuGetController {
     @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     public Response serviceIndex(@Context HttpHeaders headers, @PathParam("domain") String domain,
                                   @PathParam("repository") String repository) {
-        RepositoryHandle handle = requireRepository(headers, domain, repository);
+        RepositoryHandle handle = requireRepository(headers, domain, repository, true);
         try {
             return serviceIndexWithLease(handle);
         } finally {
@@ -134,7 +138,7 @@ public class CodeArtifactNuGetController {
     @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     public Response packageVersions(@Context HttpHeaders headers, @PathParam("domain") String domain,
                                      @PathParam("repository") String repository, @PathParam("id") String id) {
-        RepositoryHandle handle = requireRepository(headers, domain, repository);
+        RepositoryHandle handle = requireRepository(headers, domain, repository, true);
         try {
             return proxyGet(handle.baseUrl(), "/v3/package/" + SidecarUriUtils.encodeSegment(id) + "/index.json",
                     MediaType.APPLICATION_JSON);
@@ -158,7 +162,7 @@ public class CodeArtifactNuGetController {
     public Response packageContent(@Context HttpHeaders headers, @PathParam("domain") String domain,
                                     @PathParam("repository") String repository, @PathParam("id") String id,
                                     @PathParam("version") String version, @PathParam("filename") String filename) {
-        RepositoryHandle handle = requireRepository(headers, domain, repository);
+        RepositoryHandle handle = requireRepository(headers, domain, repository, true);
         // The .nupkg branch below hands back a Response whose body is only drained later, when
         // JAX-RS writes the deferred StreamingOutput: this flag lets that branch defer releasing
         // the lease until that real drain happens (via StreamingResponses.closingWith), instead of
@@ -235,7 +239,7 @@ public class CodeArtifactNuGetController {
     @Consumes(MediaType.WILDCARD)
     public Response push(@Context HttpHeaders headers, @PathParam("domain") String domain,
                           @PathParam("repository") String repository, InputStream body) {
-        RepositoryHandle handle = requireRepository(headers, domain, repository);
+        RepositoryHandle handle = requireRepository(headers, domain, repository, false);
 
         try {
             return pushWithLease(headers, domain, repository, body, handle);
@@ -542,10 +546,14 @@ public class CodeArtifactNuGetController {
         return StreamingResponses.streamingResponse(body, stream -> builder.entity(stream).build());
     }
 
-    private RepositoryHandle requireRepository(HttpHeaders headers, String domain, String repository) {
+    /** The repository's handle, its read checked first when {@code read}; 401 for no live token. */
+    private RepositoryHandle requireRepository(HttpHeaders headers, String domain, String repository, boolean read) {
         String token = CodeArtifactTokenExtractor.extractToken(headers);
         AuthorizationTokenScope scope = service.resolveAuthorizationToken(token, domain)
                 .orElseThrow(() -> new NotAuthorizedException("Basic realm=\"floci-codeartifact\""));
+        if (read) {
+            packageAuthorizer.requireRead(scope, domain, repository);
+        }
         String repoId;
         try {
             repoId = service.resolveContainerIdAndBeginUse("nuget", scope.region(), domain, scope.owner(),

@@ -27,9 +27,10 @@ import java.util.Optional;
 /**
  * Decides whether a role may perform an action on a resource, the way a service that calls another as that role is
  * judged: the role's identity policies, permissions boundary and its account's service control policies, together
- * with the resource's own policy. Within one account, the role's policies or the resource's policy can allow the
- * call; across accounts, both have to (IAM User Guide, cross-account policy evaluation logic). An explicit Deny in
- * any of them refuses it. A refusal carries the access denied message AWS words for the policy that refused.
+ * with the resource's own policy. A caller who was issued a token, a CodeArtifact authorization token, is judged so
+ * on each use of it ({@link #creatorRefusal}). Within one account, the role's policies or the resource's policy can
+ * allow the call; across accounts, both have to (IAM User Guide, cross-account policy evaluation logic). An explicit
+ * Deny in any of them refuses it. A refusal carries the access denied message AWS words for the policy that refused.
  *
  * <p>Whether IAM is enforced at all is the caller's decision; this class always evaluates.
  */
@@ -144,9 +145,52 @@ public class RoleResourceAccessAuthorizer {
         }
         // The role is evaluated as itself, under the ARN IAM holds for it, whichever form names it.
         String invokingRoleArn = invokingRole.get().getArn();
-        CallerContext role = iamService.resolvePrincipalContext(invokingRoleArn);
-        AwsArnUtils.Arn roleId = AwsArnUtils.parse(invokingRoleArn);
-        List<List<String>> scpLevels = scpLevels(roleId.accountId());
+        Map<String, List<String>> serviceContext = new LinkedHashMap<>(conditionKeys);
+        serviceContext.put("aws:PrincipalArn", List.of(invokingRoleArn));
+        String sessionArn = sessionArn(invokingRoleArn);
+        return principalRefusal(iamService.resolvePrincipalContext(invokingRoleArn), invokingRoleArn,
+                RequestPrincipal.roleSession(sessionArn, invokingRoleArn), sessionArn, action, resourceArn,
+                requestedRegion, serviceContext);
+    }
+
+    /**
+     * Returns why the caller who was issued a token ({@code creator}) may not use it to perform {@code action} on
+     * {@code resourceArn}, or nothing when it may: decided as {@link #refusal} decides a role's call, on the caller as
+     * IAM holds it now ({@link IamService#tokenCreatorNow}), its policies, principal keys and its account's service
+     * control policies, beside the resource's own policy. A caller IAM no longer holds is refused before any policy is
+     * read, as the CodeArtifact user guide revokes a token: "modify the user's policy to deny access, or delete the IAM
+     * user". A caller enforcement lets act unchecked is not decided.
+     */
+    public Optional<String> creatorRefusal(TokenCreator creator, String action, String resourceArn,
+                                           String requestedRegion, Map<String, List<String>> conditionKeys) {
+        if (creator.isUnchecked()) {
+            return Optional.empty();
+        }
+        Optional<IamService.TokenCreatorNow> now = iamService.tokenCreatorNow(creator);
+        if (now.isEmpty()) {
+            return Optional.of(AccessDeniedMessages.notAuthorized(creator.caller().callerArn(), action, resourceArn,
+                    PolicyType.IDENTITY_BASED_POLICY.noAllow(action)));
+        }
+        IamService.CallerArns caller = now.get().caller();
+        Map<String, List<String>> serviceContext = new LinkedHashMap<>(conditionKeys);
+        caller.putPrincipalKeys(serviceContext);
+        return principalRefusal(now.get().context(), caller.principalArn(), RequestPrincipal.caller(caller),
+                caller.callerArn(), action, resourceArn, requestedRegion, serviceContext);
+    }
+
+    /**
+     * Why {@code principal}, the identity of {@code principalArn} that {@code requestPrincipal} is to a resource policy
+     * and {@code callerArn} to an access denied message, may not perform {@code action} on {@code resourceArn}, or
+     * nothing when it may: its policies and its account's service control policies together with the resource's own
+     * policy, with the global condition keys added to {@code serviceContext}.
+     */
+    private Optional<String> principalRefusal(CallerContext principal, String principalArn,
+                                              RequestPrincipal requestPrincipal, String callerArn, String action,
+                                              String resourceArn, String requestedRegion,
+                                              Map<String, List<String>> serviceContext) {
+        AwsArnUtils.Arn resource = ANY_RESOURCE.equals(resourceArn) ? null : AwsArnUtils.parse(resourceArn);
+        String principalAccount = AwsArnUtils.parse(principalArn).accountId();
+        List<List<String>> scpLevels = scpLevels(principalAccount);
 
         List<ResourcePolicy> policies = resource == null ? List.of()
                 : ResourcePolicyProviders.policiesFor(resourcePolicies, resource.service(), action, resourceArn);
@@ -155,22 +199,19 @@ public class RoleResourceAccessAuthorizer {
                 .map(ResourcePolicy::policyDocument)
                 .filter(document -> document != null && !document.isBlank())
                 .toList();
-        Map<String, List<String>> serviceContext = new LinkedHashMap<>(conditionKeys);
-        serviceContext.put("aws:PrincipalArn", List.of(invokingRoleArn));
         Map<String, List<String>> context = IamConditionContextResolver.withGlobalContext(
-                serviceContext, resourceArn, requestedRegion, roleId.accountId(), ownerAccount, action);
+                serviceContext, resourceArn, requestedRegion, principalAccount, ownerAccount, action);
 
-        RequestPrincipal session = RequestPrincipal.roleSession(sessionArn(invokingRoleArn), invokingRoleArn);
         ResourcePolicyDecision resourcePolicy = evaluator.evaluateResourcePolicyFor(
-                documents.isEmpty() ? null : documents, session, action, resourceArn, context);
-        ResourceAccountRelationship relationship = relationship(roleId.accountId(), ownerAccount);
+                documents.isEmpty() ? null : documents, requestPrincipal, action, resourceArn, context);
+        ResourceAccountRelationship relationship = relationship(principalAccount, ownerAccount);
         Decision decision = evaluator.evaluateResolvedResourcePolicy(
-                role.withScpLevels(scpLevels), resourcePolicy, relationship, action, resourceArn, context);
+                principal.withScpLevels(scpLevels), resourcePolicy, relationship, action, resourceArn, context);
         if (decision == Decision.ALLOW) {
             return Optional.empty();
         }
-        return Optional.of(denied(invokingRoleArn, action, resourceArn, reason(role, scpLevels, action, resourceArn,
-                context, relationship, ResourceGrant.of(resourcePolicy))));
+        return Optional.of(AccessDeniedMessages.notAuthorized(callerArn, action, resourceArn, reason(principal,
+                scpLevels, action, resourceArn, context, relationship, ResourceGrant.of(resourcePolicy))));
     }
 
     /**
@@ -205,7 +246,7 @@ public class RoleResourceAccessAuthorizer {
      * The context that ends the access denied message (IAM User Guide, "Access denied error message
      * examples"): the first policy type that refuses the call, explicit denials before implicit ones,
      * each in the order AWS evaluates the types: service control policies, the resource's policy,
-     * identity-based policies, then the permissions boundary.
+     * identity-based policies, the permissions boundary, then a session's policy.
      */
     public String reason(CallerContext role, List<List<String>> scpLevels, String action, String resource,
                          Map<String, List<String>> context, ResourceAccountRelationship relationship,
@@ -218,6 +259,9 @@ public class RoleResourceAccessAuthorizer {
         SimulationDecision boundary = role.boundaryPolicyDocument() == null
                 ? SimulationDecision.ALLOWED
                 : simulate(List.of(role.boundaryPolicyDocument()), action, resource, context);
+        SimulationDecision session = role.sessionPolicyDocument() == null
+                ? SimulationDecision.ALLOWED
+                : simulate(List.of(role.sessionPolicyDocument()), action, resource, context);
         boolean crossAccount = relationship == ResourceAccountRelationship.CROSS_ACCOUNT;
 
         if (scps.contains(SimulationDecision.EXPLICIT_DENY)) {
@@ -232,6 +276,9 @@ public class RoleResourceAccessAuthorizer {
         if (boundary == SimulationDecision.EXPLICIT_DENY) {
             return PolicyType.PERMISSIONS_BOUNDARY.explicitDeny();
         }
+        if (session == SimulationDecision.EXPLICIT_DENY) {
+            return PolicyType.SESSION_POLICY.explicitDeny();
+        }
         if (scps.contains(SimulationDecision.IMPLICIT_DENY)) {
             return PolicyType.SERVICE_CONTROL_POLICY.noAllow(action);
         }
@@ -240,6 +287,9 @@ public class RoleResourceAccessAuthorizer {
         }
         if (identity != SimulationDecision.ALLOWED && (crossAccount || !grant.sufficient())) {
             return PolicyType.IDENTITY_BASED_POLICY.noAllow(action);
+        }
+        if (boundary == SimulationDecision.ALLOWED && session != SimulationDecision.ALLOWED) {
+            return PolicyType.SESSION_POLICY.noAllow(action);
         }
         return PolicyType.PERMISSIONS_BOUNDARY.noAllow(action);
     }

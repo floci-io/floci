@@ -42,6 +42,16 @@ def connect(namespace: str, formats: dict[str, str]) -> dict:
 
 
 # ElastiCache's and MemoryDB's Connect, which an IAM authentication token's connection is checked for.
+# CodeArtifact's action for a package manager's reads, on the repository, and the repository's ARN format, beside the
+# token operation the vendored guides say needs an action of STS.
+CODEARTIFACT_READ = {"Name": "codeartifact", "Operations": [{"Name": "GetAuthorizationToken"}], "Actions": [
+    {"Name": "GetAuthorizationToken", "Resources": [{"Name": "domain"}]},
+    {"Name": "ReadFromRepository", "Resources": [{"Name": "repository"}]}], "Resources": [
+    {"Name": "repository",
+     "ARNFormats": ["arn:${Partition}:codeartifact:${Region}:${Account}:repository/${DomainName}/${RepositoryName}"]}]}
+# STS's action GetAuthorizationToken needs beside its own, with its condition keys.
+STS_BEARER = {"Name": "sts", "Operations": [], "Actions": [
+    {"Name": "GetServiceBearerToken", "ActionConditionKeys": ["sts:AWSServiceName", "sts:DurationSeconds"]}]}
 EC_CONNECT = connect("elasticache", {
     "replicationgroup": "arn:${Partition}:elasticache:${Region}:${Account}:replicationgroup:${ReplicationGroupId}",
     "serverlesscache": "arn:${Partition}:elasticache:${Region}:${Account}:serverlesscache:${ServerlessCacheName}",
@@ -91,6 +101,8 @@ ANCHOR_SERVICES = [
     DSQL_CONNECT,
     BEDROCK_BEARER,
     MANTLE_BEARER,
+    CODEARTIFACT_READ,
+    STS_BEARER,
 ]
 
 
@@ -814,8 +826,10 @@ def test_the_action_the_page_names_and_the_reference_lists_is_the_operations_com
     assert r.companions([STS], SOURCE_IDENTITY, STS_REQUESTS) == {"sts": {"AssumeRole": [
         {"action": "sts:SetSourceIdentity", "member": "SourceIdentity", "carried": "aws:SourceIdentity",
          "callerPolicyWhenChained": True}]}}
-    document = r.build([STS, *ANCHOR_SERVICES], "a test", [], source_identity=SOURCE_IDENTITY,
-                       requests=STS_REQUESTS)
+    # One STS document, with the anchors' action of STS beside AssumeRole's.
+    sts = {**STS, "Actions": STS["Actions"] + STS_BEARER["Actions"]}
+    document = r.build([sts, *(service for service in ANCHOR_SERVICES if service["Name"] != "sts")], "a test", [],
+                       source_identity=SOURCE_IDENTITY, requests=STS_REQUESTS)
     assert document["companions"]["sts"]["AssumeRole"][0]["action"] == "sts:SetSourceIdentity"
     assert r.validate(document, []) == []
 
@@ -1144,8 +1158,6 @@ def test_a_malformed_always_companion_is_rejected(companion):
 # the reference lists for it and no resource type.
 CODEARTIFACT_TOKEN = {"Name": "codeartifact", "Operations": [{"Name": "GetAuthorizationToken"}],
                       "Actions": [{"Name": "GetAuthorizationToken", "Resources": [{"Name": "domain"}]}]}
-STS_BEARER = {"Name": "sts", "Operations": [], "Actions": [
-    {"Name": "GetServiceBearerToken", "ActionConditionKeys": ["sts:AWSServiceName", "sts:DurationSeconds"]}]}
 # GetAuthorizationToken's request members, as the request carries them.
 TOKEN_PLACEMENTS = {"codeartifact": {"GetAuthorizationToken": {
     "domain": "?domain", "domainOwner": "?domain-owner", "durationSeconds": "?duration"}}}
@@ -2225,3 +2237,82 @@ def test_a_malformed_s3_companion_is_rejected(companion):
     document = anchored()
     document["companions"] = {"s3": {"PutObject": [companion]}}
     assert any("companions s3:PutObject" in problem for problem in r.validate(document, []))
+
+
+# --------------------------------------------------------------------------- #
+# The actions a package manager's requests to a repository's endpoint are checked for
+# --------------------------------------------------------------------------- #
+
+REFERENCE_PAGE = "https://docs.aws.amazon.com/codeartifact/latest/ug/auth-and-access-control-permissions-reference.html"
+REPOSITORY_ROW_ARN = "arn:aws:codeartifact:region-ID:account-ID:repository/my_domain/my_repo"
+
+
+def reference(*rows: dict) -> dict:
+    """A vendored permissions reference giving `rows`, the read row unless given."""
+    return {"_source": {"pages": ["copy", "policies", REFERENCE_PAGE]}, "permissionsReference": list(rows) or [
+        {"operation": "CopyPackageVersions", "lead": "To copy package versions:",
+         "permissions": [{"action": "codeartifact:ReadFromRepository",
+                          "sentences": ["Required on the source repository."]}],
+         "resources": [REPOSITORY_ROW_ARN]},
+        {"operation": "ReadFromRepository",
+         "permissions": [{"action": "codeartifact:ReadFromRepository",
+                          "sentences": ["Required to read from a repository using a package manager client."]}],
+         "resources": [REPOSITORY_ROW_ARN]}]}
+
+
+def test_a_package_managers_reads_are_checked_for_the_action_the_reference_says_on_its_one_resource_type():
+    assert r.package_endpoints([CODEARTIFACT_READ], reference()) == {"codeartifact": {"read": [
+        {"action": "codeartifact:ReadFromRepository", "resourceType": "repository"}]}}
+
+
+def test_a_reference_of_other_namespaces_gives_no_package_endpoint():
+    assert r.package_endpoints([STS_BEARER], reference()) == {}
+
+
+def test_the_vendored_permissions_are_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_codeartifact_permissions(tmp_path / "codeartifact-permissions.json")
+
+
+@pytest.mark.parametrize("documents, source, message", [
+    ([CODEARTIFACT_READ], reference({"operation": "ReadFromRepository", "permissions": [
+        {"action": "codeartifact:ReadFromRepository", "sentences": ["Required to read packages."]}],
+        "resources": [REPOSITORY_ROW_ARN]}), "says no action is required to read"),
+    ([{**CODEARTIFACT_READ, "Actions": []}], reference(), "does not list"),
+    ([{**CODEARTIFACT_READ, "Actions": [{"Name": "ReadFromRepository", "Resources": []}]}], reference(),
+     "0 resource types"),
+    ([{**CODEARTIFACT_READ, "Actions": [{"Name": "ReadFromRepository",
+                                         "Resources": [{"Name": "repository"}, {"Name": "domain"}]}]}],
+     reference(), "2 resource types"),
+    ([{**CODEARTIFACT_READ, "Resources": [{"Name": "repository", "ARNFormats": [
+        "arn:${Partition}:codeartifact:${Region}:${Account}:repo/${DomainName}/${RepositoryName}"]}]}],
+     reference(), "do not name"),
+    # The same prefix, with a segment the guide's resource does not carry.
+    ([{**CODEARTIFACT_READ, "Resources": [{"Name": "repository", "ARNFormats": [
+        "arn:${Partition}:codeartifact:${Region}:${Account}:repository/${DomainName}/${RepositoryName}/${Format}"]}]}],
+     reference(), "do not name"),
+    ([{**CODEARTIFACT_READ, "Resources": []}], reference(), "do not name"),
+])
+def test_a_package_endpoint_the_pages_no_longer_say_one_thing_of_fails_the_generation(documents, source, message):
+    with pytest.raises(ValueError, match=message):
+        r.package_endpoints(documents, source)
+
+
+@pytest.mark.parametrize("endpoints", [
+    None,
+    {},
+    {"codeartifact": {}},
+    {"codeartifact": {"read": []}},
+    {"codeartifact": {"read": [{"action": "codeartifact:ReadFromRepository"}]}},
+    {"codeartifact": {"read": [{"action": "sts:GetServiceBearerToken", "resourceType": "repository"}]}},
+    {"codeartifact": {"read": [{"action": "codeartifact:ReadFromRepository", "resourceType": ""}]}},
+    {"codeartifact": {"read": [{"action": "codeartifact:ReadFromRepository", "resourceType": "repository"}] * 2}},
+    {"codeartifact": {"read": [{"action": "codeartifact:ReadFromRepository", "resourceType": "repository"}],
+                      "publish": []}},
+    {"sts": {"read": [{"action": "sts:Read", "resourceType": "x"}]},
+     "codeartifact": {"read": [{"action": "codeartifact:ReadFromRepository", "resourceType": "repository"}]}},
+])
+def test_a_malformed_package_endpoint_section_is_rejected(endpoints):
+    document = anchored()
+    document["packageEndpoints"] = endpoints
+    assert any(problem.startswith("packageEndpoints is not") for problem in r.validate(document, []))

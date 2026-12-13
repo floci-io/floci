@@ -23,9 +23,21 @@ ${PackageName}`, leaves to the request:
 
     https://docs.aws.amazon.com/codeartifact/latest/ug/repo-policies.html
 
+Its permissions reference gives, for each operation, the actions it needs, each with the sentences saying what it is
+required for, and the resources they are checked on. Some actions are no operation of botocore's, as a package
+manager's requests to a repository's endpoint are no API call:
+
+    | ReadFromRepository | codeartifact:ReadFromRepository                                           | ...repository/... |
+    |                    | Required to read from a repository using a package manager client.        |                   |
+
+    https://docs.aws.amazon.com/codeartifact/latest/ug/auth-and-access-control-permissions-reference.html
+
 This script copies each sentence of the first kind as it stands, with the operation its command calls and each
-permission it names and the resource it names it on, and each example ARN of the second page with the paragraph it
-follows. Nothing in the output is written by hand, and the generator reads it against botocore's requests.
+permission it names and the resource it names it on, each example ARN of the second page with the paragraph it
+follows, and each row of the third page: its operation, each action with the sentences saying what it is required for
+(and the sentence leading them, where one does), and each resource's ARN as the page writes it. Nothing in the output
+is written by hand: tools/aws/regen_iam_request_resources.py reads the first two against botocore's requests, and
+tools/aws/regen_iam_authorized_actions.py reads the third against the Service Reference's actions.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_codeartifact_permissions.py           # rewrite the vendored file from the pages
@@ -44,6 +56,7 @@ from pathlib import Path
 
 COPY_PAGE = "https://docs.aws.amazon.com/codeartifact/latest/ug/copy-package.html"
 POLICIES_PAGE = "https://docs.aws.amazon.com/codeartifact/latest/ug/repo-policies.html"
+REFERENCE_PAGE = "https://docs.aws.amazon.com/codeartifact/latest/ug/auth-and-access-control-permissions-reference.html"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/codeartifact-permissions.json"
 
@@ -53,6 +66,11 @@ CALLER_RE = re.compile(r"^The user calling (?P<command>[a-z]+(?:-[a-z]+)+) must 
 CLAUSE_RE = re.compile(r"^the (?P<action>[A-Z][A-Za-z]+) permission on the (?P<resource>[a-z]+(?: [a-z]+)*)$")
 # A paragraph saying the code block after it is the ARN of something.
 ARN_LEAD_RE = re.compile(r"\bthe following is the ARN for\b")
+# The permissions reference's table of operations: its header row names the operations, their actions and resources.
+REFERENCE_HEADER_RE = re.compile(r"<th>\s*AWS CodeArtifact API operations\s*</th>")
+# A paragraph naming one action and nothing else, of any namespace: GetAuthorizationToken's row names
+# sts:GetServiceBearerToken beside codeartifact:GetAuthorizationToken.
+ACTION_RE = re.compile(r"^[a-z0-9][a-z0-9-]*:[A-Z][A-Za-z]+$")
 # A paragraph and the code block right after it.
 EXAMPLE_RE = re.compile(r"<p>(?P<lead>(?:(?!</p>).)*?)</p>\s*<pre[^>]*>(?P<code>.*?)</pre>", re.S)
 
@@ -105,19 +123,60 @@ def read_arn_examples(page: str) -> list[dict]:
     return found
 
 
-def build(copy_page: str, policies_page: str) -> dict:
+def read_permissions_reference(page: str) -> list[dict]:
+    """Each row of the permissions reference's table of operations: the operation, each action it names with the
+    sentences after it saying what it is required for, the sentence leading them where one does, and each resource's
+    ARN as the page writes it. A row naming no action or no resource, or a sentence before its first action that is
+    not the one lead, is refused as a layout change rather than read short."""
+    tables = [table for table in re.findall(r"<table[^>]*>.*?</table>", page, re.S) if REFERENCE_HEADER_RE.search(table)]
+    if len(tables) != 1:
+        raise ValueError(f"{REFERENCE_PAGE} has {len(tables)} tables of operations, not one: its layout changed")
+    found = []
+    for row in re.findall(r"<tr>(.*?)</tr>", tables[0], re.S):
+        cells = re.findall(r"<td[^>]*>(.*?)</td>", row, re.S)
+        if not cells:
+            continue
+        if len(cells) != 3:
+            raise ValueError(f"{REFERENCE_PAGE} has a row of {len(cells)} cells, not an operation, its actions and "
+                             f"its resources: its layout changed")
+        operation = text(cells[0])
+        lead, permissions = [], []
+        for paragraph in re.findall(r"<p>(.*?)</p>", cells[1], re.S):
+            said = text(paragraph)
+            if ACTION_RE.match(said):
+                permissions.append({"action": said, "sentences": []})
+            elif permissions:
+                permissions[-1]["sentences"].append(said)
+            else:
+                lead.append(said)
+        # A cell giving one ARN may give it bare, with no paragraph around it.
+        resources = [code(paragraph) for paragraph in re.findall(r"<p>(.*?)</p>", cells[2], re.S)
+                     or ([cells[2]] if text(cells[2]) else [])]
+        if not permissions or not resources or len(lead) > 1:
+            raise ValueError(f"{REFERENCE_PAGE} gives {operation} {len(permissions)} actions, {len(resources)} "
+                             f"resources and {len(lead)} leading sentences: its layout changed")
+        found.append({"operation": operation, **({"lead": lead[0]} if lead else {}), "permissions": permissions,
+                      "resources": resources})
+    if not found:
+        raise ValueError(f"{REFERENCE_PAGE} lists no operation: its layout changed")
+    return found
+
+
+def build(copy_page: str, policies_page: str, reference_page: str) -> dict:
     return {
         "_source": {
-            "pages": [COPY_PAGE, POLICIES_PAGE],
+            "pages": [COPY_PAGE, POLICIES_PAGE, REFERENCE_PAGE],
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "Each sentence of the copy page giving the permissions a command is checked as, copied as it "
                     "stands, with the operation its command calls and each permission it names and the resource it "
-                    "names it on; and each example ARN of the repository policies page with the paragraph it "
-                    "follows.",
+                    "names it on; each example ARN of the repository policies page with the paragraph it follows; and "
+                    "each row of the permissions reference, its operation, each action with the sentences saying what "
+                    "it is required for, and each resource's ARN as the page writes it.",
         },
         "callerPermissions": read_caller_permissions(copy_page),
         "arnExamples": read_arn_examples(policies_page),
+        "permissionsReference": read_permissions_reference(reference_page),
     }
 
 
@@ -127,14 +186,14 @@ def fetch_url(url: str) -> str:
         return response.read().decode("utf-8")
 
 
-def fetch_all(fetch=fetch_url) -> tuple[str, str]:
-    """The copy page and the repository policies page."""
-    return fetch(COPY_PAGE), fetch(POLICIES_PAGE)
+def fetch_all(fetch=fetch_url) -> tuple[str, str, str]:
+    """The copy page, the repository policies page and the permissions reference."""
+    return fetch(COPY_PAGE), fetch(POLICIES_PAGE), fetch(REFERENCE_PAGE)
 
 
-def stale(vendored: dict, copy_page: str, policies_page: str) -> bool:
+def stale(vendored: dict, copy_page: str, policies_page: str, reference_page: str) -> bool:
     """Whether the pages now give something other than the vendored file, its date aside."""
-    built = build(copy_page, policies_page)
+    built = build(copy_page, policies_page, reference_page)
     return any(vendored.get(key) != built[key] for key in built if key != "_source")
 
 
@@ -150,16 +209,17 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
     if args.verify:
         vendored = json.loads(OUTPUT.read_text(encoding="utf-8"))
         if stale(vendored, *pages):
-            print(f"error: {OUTPUT.relative_to(REPO_ROOT)} no longer says what {COPY_PAGE} and {POLICIES_PAGE} do: "
-                  f"run tools/aws/fetch_codeartifact_permissions.py and then make iam-request-resources-sync",
-                  file=sys.stderr)
+            print(f"error: {OUTPUT.relative_to(REPO_ROOT)} no longer says what {COPY_PAGE}, {POLICIES_PAGE} and "
+                  f"{REFERENCE_PAGE} do: run tools/aws/fetch_codeartifact_permissions.py and then make "
+                  f"iam-request-resources-sync iam-authorized-actions-sync", file=sys.stderr)
             return 1
-        print(f"{OUTPUT.relative_to(REPO_ROOT)} matches {COPY_PAGE} and {POLICIES_PAGE}")
+        print(f"{OUTPUT.relative_to(REPO_ROOT)} matches {COPY_PAGE}, {POLICIES_PAGE} and {REFERENCE_PAGE}")
         return 0
     built = build(*pages)
     OUTPUT.write_text(json.dumps(built, indent=2) + "\n", encoding="utf-8")
     print(f"wrote {OUTPUT.relative_to(REPO_ROOT)} ({len(built['callerPermissions'])} operations' permissions, "
-          f"{len(built['arnExamples'])} example ARNs)")
+          f"{len(built['arnExamples'])} example ARNs, {len(built['permissionsReference'])} operations of the "
+          f"permissions reference)")
     return 0
 
 

@@ -33,6 +33,7 @@ import io.floci.aws.services.iam.ResourcePolicyProvider;
 import io.floci.aws.services.iam.ResourcePolicyProviders;
 import io.floci.aws.services.iam.ScpProvider;
 import io.floci.aws.services.iam.StsCloudTrailEvents;
+import io.floci.aws.services.iam.TokenCreator;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.s3.S3CloudTrailEvents;
 import io.floci.aws.services.s3.S3CloudTrailFilter;
@@ -154,13 +155,6 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
      * endpoints are: "Requests must be signed with AWS Signature Version 4 using monitoring as the service name".
      */
     private static final Set<Class<?>> SIGV4_ONLY = Set.of(OtlpMetricsController.class, PromQlController.class);
-
-    /**
-     * Implicit identity policy for the account-root principal: full access, bounded only by SCPs.
-     * The account root is not a registered IAM identity, so it has no stored identity policy.
-     */
-    private static final String ROOT_ALLOW_ALL =
-            "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}]}";
 
     private final EmulatorConfig config;
     private final AccountResolver accountResolver;
@@ -498,7 +492,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             if (scpLevels == null) {
                 return; // account root with no ceiling → nothing to enforce
             }
-            caller = CallerContext.of(List.of(ROOT_ALLOW_ALL));
+            caller = CallerContext.accountRoot();
             accountRootPrincipal = true;
         }
         if (scpLevels != null) {
@@ -1632,6 +1626,29 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
+     * The caller signing {@code authorizationHeader}, as a token issued for its request stands for it later
+     * ({@link TokenCreator}): the account root for an account's root key, which acts as the root does in
+     * {@link #filter}, and otherwise the identity IAM resolves the key to ({@link IamService#tokenCreator}). The legacy
+     * key, which {@link #filter} lets act unchecked, gives {@link TokenCreator#unchecked()}. Empty for a header naming
+     * no credential IAM knows, which {@link #filter} has refused before the request's handler runs.
+     */
+    public Optional<TokenCreator> signedCaller(String authorizationHeader) {
+        String signedCredential = signedCredential(authorizationHeader);
+        String akid = signedCredential == null ? null : accountResolver.extractAccessKeyId(signedCredential);
+        if (akid == null) {
+            return Optional.empty();
+        }
+        if (LEGACY_ACCESS_KEY_ID.equals(akid)) {
+            return Optional.of(TokenCreator.unchecked());
+        }
+        String accountId = resolveCredentialAccountId(akid, signedCredential);
+        if (akid.equals(accountId)) {
+            return Optional.of(new TokenCreator(accountRootArns(accountId), accountId, null));
+        }
+        return iamService.tokenCreator(akid, clock.instant());
+    }
+
+    /**
      * The header's one {@code Credential} parameter as the signature verifier parses it, alone behind its algorithm, or
      * null for a header that carries none or names it twice.
      */
@@ -2177,7 +2194,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             if (!akid.equals(accountId) || (scpLevels == null && !accountRootChecked)) {
                 return null;
             }
-            caller = CallerContext.of(List.of(ROOT_ALLOW_ALL));
+            caller = CallerContext.accountRoot();
             accountRootPrincipal = true;
         }
         if (scpLevels != null) {

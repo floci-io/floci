@@ -127,7 +127,7 @@ class CodeArtifactPypiControllerTest {
 
         HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
         controller = new CodeArtifactPypiController(service, pypiserver, externalConnectionImporter,
-                upstreamRepositoryImporter, httpClient);
+                upstreamRepositoryImporter, httpClient, mock(CodeArtifactPackageAuthorizer.class));
     }
 
     @AfterEach
@@ -144,7 +144,8 @@ class CodeArtifactPypiControllerTest {
             exchange.close();
         });
         CodeArtifactPypiController defaultController = new CodeArtifactPypiController(
-                service, pypiserver, externalConnectionImporter, upstreamRepositoryImporter);
+                service, pypiserver, externalConnectionImporter, upstreamRepositoryImporter,
+                mock(CodeArtifactPackageAuthorizer.class));
 
         try (Response response = defaultController.packageIndex(
                 headers("Bearer token"), DOMAIN, REPOSITORY, "demo")) {

@@ -324,6 +324,15 @@ carries `sts:AWSServiceName` as `codeartifact.amazonaws.com`, the value the guid
 policies grant the action under, and `sts:DurationSeconds` as the `duration` the request asks for, so a policy limiting
 the lifetime of a token refuses a longer one. A request asking for no duration carries no `sts:DurationSeconds`.
 
+A token stands for the caller it was issued to. Each read a package manager makes with it, on the `maven`, `npm`,
+`pypi`, `nuget`, and `cargo` endpoints, needs `codeartifact:ReadFromRepository` on the repository, as the user guide's
+permissions reference says: "Required to read from a repository using a package manager client". The read is decided
+on the policies IAM holds for that caller when the read is made, beside the repository's and the domain's own
+policies and the account's service control policies, so a token is revoked the way the guide says: "you must modify
+the user's policy to deny access, or delete the IAM user". A token issued in a role session goes on being decided on
+the role's policies and the session's own policy after the session ends. A read the caller is not allowed gets a 403
+carrying the access denied message; a missing, invalid, expired, or wrong-domain token still gets its 401 first.
+
 ## AWS-compatible failures
 
 Domain and repository names, tags, pagination, duplicate names, missing upstreams, policy-revision
@@ -450,10 +459,12 @@ state.
   id) survives a restart the same way any other Floci state does under persistent storage mode; the
   artifacts and packages themselves do not, so the first request after a restart re-provisions
   empty storage and returns 404 for anything published before the restart.
-- **`GetAuthorizationToken` tokens are not revocable and are not tied to any IAM identity.** Real
-  CodeArtifact tokens are scoped to the calling principal's permissions; Floci's are scoped only to
-  the domain named in the request; anyone who obtains one keeps the same domain-scoped access for
-  its full lifetime.
+- **`GetAuthorizationToken` tokens are tied to the caller's permissions only for reads, and only
+  under IAM enforcement.** Real CodeArtifact checks every request a token makes against the calling
+  principal's permissions. Floci checks a package manager's reads that way under IAM enforcement
+  (see [IAM enforcement](#iam-enforcement)), but not yet its publishes or npm dist-tag changes, and
+  with enforcement off a token is scoped only to the domain named in the request, so anyone who
+  obtains one keeps the same domain-scoped access for its full lifetime.
 - **The Maven, npm, pypi, and nuget sidecar containers have no authentication of their own, and
   anything else sharing their Docker network can reach them directly on their container port.**
   Real CodeArtifact's token check happens once, at Floci's own proxy layer

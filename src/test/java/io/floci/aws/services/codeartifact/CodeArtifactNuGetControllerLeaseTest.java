@@ -60,7 +60,8 @@ class CodeArtifactNuGetControllerLeaseTest {
         HttpClient http = mock(HttpClient.class);
         controller = new CodeArtifactNuGetController(service, bagetter,
                 mock(CodeArtifactNuGetExternalConnectionImporter.class),
-                mock(CodeArtifactNuGetUpstreamRepositoryImporter.class), http);
+                mock(CodeArtifactNuGetUpstreamRepositoryImporter.class), http,
+                mock(CodeArtifactPackageAuthorizer.class));
         headers = mock(HttpHeaders.class);
         when(headers.getHeaderString(HttpHeaders.AUTHORIZATION)).thenReturn("Bearer token");
         when(service.resolveAuthorizationToken("token", DOMAIN))
@@ -84,7 +85,8 @@ class CodeArtifactNuGetControllerLeaseTest {
         HttpClient http = mock(HttpClient.class);
         controller = new CodeArtifactNuGetController(service, bagetter,
                 mock(CodeArtifactNuGetExternalConnectionImporter.class),
-                mock(CodeArtifactNuGetUpstreamRepositoryImporter.class), http);
+                mock(CodeArtifactNuGetUpstreamRepositoryImporter.class), http,
+                mock(CodeArtifactPackageAuthorizer.class));
         @SuppressWarnings("unchecked")
         HttpResponse<byte[]> reply = mock(HttpResponse.class);
         when(reply.statusCode()).thenReturn(404);
@@ -114,7 +116,8 @@ class CodeArtifactNuGetControllerLeaseTest {
         HttpClient http = mock(HttpClient.class);
         controller = new CodeArtifactNuGetController(service, bagetter,
                 mock(CodeArtifactNuGetExternalConnectionImporter.class),
-                mock(CodeArtifactNuGetUpstreamRepositoryImporter.class), http);
+                mock(CodeArtifactNuGetUpstreamRepositoryImporter.class), http,
+                mock(CodeArtifactPackageAuthorizer.class));
         when(bagetter.packageVersionExists(REPO_ID, DOMAIN, REPOSITORY, null, "pkg", "1.0.0")).thenReturn(true);
         byte[] nupkgBytes = "nupkg-bytes".getBytes(StandardCharsets.UTF_8);
         @SuppressWarnings("unchecked")

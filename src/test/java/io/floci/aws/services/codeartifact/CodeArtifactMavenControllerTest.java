@@ -65,7 +65,7 @@ class CodeArtifactMavenControllerTest {
         externalConnectionImporter = mock(CodeArtifactMavenExternalConnectionImporter.class);
         upstreamRepositoryImporter = mock(CodeArtifactMavenUpstreamRepositoryImporter.class);
         controller = new CodeArtifactMavenController(service, reposilite, externalConnectionImporter,
-                upstreamRepositoryImporter);
+                upstreamRepositoryImporter, mock(CodeArtifactPackageAuthorizer.class));
         headers = mock(HttpHeaders.class);
         when(headers.getHeaderString(HttpHeaders.AUTHORIZATION)).thenReturn("Bearer some-token");
         when(service.resolveAuthorizationToken("some-token", DOMAIN))
