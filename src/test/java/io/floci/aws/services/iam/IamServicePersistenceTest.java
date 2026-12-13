@@ -1,6 +1,7 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.Totp;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -22,6 +23,8 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -378,6 +381,162 @@ class IamServicePersistenceTest {
         }).when(store).put(any(), any());
     }
 
+    @ParameterizedTest
+    @CsvSource({"User", "Role", "Group"})
+    void unresolvedReferenceStaysInertAfterReloadUntilExplicitAttach(String kind, @TempDir Path dir) {
+        IamService first = newService(dir);
+        String arn = "arn:aws:iam::000000000000:policy/legacy";
+        List<String> references = switch (kind) {
+            case "User" -> first.createUser("principal", "/").getAttachedPolicyArns();
+            case "Role" -> first.createRole("principal", "/", EMPTY_POLICY_DOCUMENT,
+                    null, 3600, null).getAttachedPolicyArns();
+            default -> first.createGroup("principal", "/").getAttachedPolicyArns();
+        };
+        references.add(arn);
+        first.createPolicy("legacy", "/", null, EMPTY_POLICY_DOCUMENT, Map.of());
+        IamService restarted = newService(dir);
+        assertEquals(0, restarted.getPolicy(arn).getAttachmentCount());
+        assertEquals(List.of(), restarted.listPolicies("Local", null, true));
+        List<String> inert = switch (kind) {
+            case "User" -> restarted.getUser("principal").getUnresolvedPolicyArns();
+            case "Role" -> restarted.getRole("principal").getUnresolvedPolicyArns();
+            default -> restarted.getGroup("principal").getUnresolvedPolicyArns();
+        };
+        assertEquals(List.of(arn), inert);
+        if ("User".equals(kind)) {
+            restarted.attachUserPolicy("principal", arn);
+        } else if ("Role".equals(kind)) {
+            restarted.attachRolePolicy("principal", arn);
+        } else {
+            restarted.attachGroupPolicy("principal", arn);
+        }
+        IamService activated = newService(dir);
+        assertEquals(1, activated.getPolicy(arn).getAttachmentCount());
+        assertEquals(List.of(arn), activated.listPolicies("Local", null, true).stream()
+                .map(IamPolicy::getArn).toList());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"User, true", "Role, true", "Group, true",
+            "User, false", "Role, false", "Group, false"})
+    void policyCreationRetryPersistsInertReferences(String kind, boolean interrupt, @TempDir Path dir) {
+        StorageBackend<String, IamUser> userStore = spy(load(dir, "iam-users.json", new TypeReference<>() {}));
+        StorageBackend<String, IamRole> roleStore = spy(load(dir, "iam-roles.json", new TypeReference<>() {}));
+        StorageBackend<String, IamGroup> groupStore = spy(load(dir, "iam-groups.json", new TypeReference<>() {}));
+        AtomicBoolean rejectWrite = new AtomicBoolean();
+        interruptBeforePut(userStore, rejectWrite);
+        interruptBeforePut(roleStore, rejectWrite);
+        interruptBeforePut(groupStore, rejectWrite);
+        IamService first = newService(dir, load(dir, "iam-sessions.json", new TypeReference<>() {}),
+                userStore, roleStore, groupStore);
+        String arn = "arn:aws:iam::000000000000:policy/legacy";
+        String accessKey;
+        if ("Role".equals(kind)) {
+            IamRole role = first.createRole("principal", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
+            role.getAttachedPolicyArns().add(arn);
+            roleStore.put("principal", role);
+            accessKey = "ASIAINERTREFERENCE";
+            first.registerSession(accessKey, role.getArn(), Instant.now().plusSeconds(3600));
+        } else {
+            IamUser user = first.createUser("principal", "/");
+            accessKey = first.createAccessKey("principal").getAccessKeyId();
+            if ("Group".equals(kind)) {
+                IamGroup group = first.createGroup("group", "/");
+                first.addUserToGroup("group", "principal");
+                group.getAttachedPolicyArns().add(arn);
+                groupStore.put("group", group);
+            } else {
+                user.getAttachedPolicyArns().add(arn);
+                userStore.put("principal", user);
+            }
+        }
+        String document = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Action\":\"s3:GetObject\",\"Resource\":\"*\"}]}";
+        if (interrupt) {
+            rejectWrite.set(true);
+            assertEquals("before durable marker write", assertThrows(IllegalStateException.class,
+                    () -> first.createPolicy("legacy", "/", null, document, Map.of())).getMessage());
+            assertEquals("NoSuchEntity", assertThrows(AwsException.class, () -> first.getPolicy(arn)).getErrorCode());
+            assertEquals("NoSuchEntity", assertThrows(AwsException.class,
+                    () -> newService(dir).getPolicy(arn)).getErrorCode());
+        }
+        first.createPolicy("legacy", "/", null, document, Map.of());
+        IamService restarted = newService(dir);
+        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
+        assertAll(
+                () -> assertEquals(0, restarted.getPolicy(arn).getAttachmentCount()),
+                () -> assertTrue(restarted.listPolicies("Local", null, true).isEmpty()),
+                () -> assertEquals(IamPolicyEvaluator.Decision.DENY,
+                        evaluator.evaluate(restarted.resolveCallerContext(accessKey), null, "s3:GetObject", "*", null)));
+        if ("User".equals(kind)) {
+            restarted.attachUserPolicy("principal", arn);
+        } else if ("Role".equals(kind)) {
+            restarted.attachRolePolicy("principal", arn);
+        } else {
+            restarted.attachGroupPolicy("group", arn);
+        }
+        IamService activated = newService(dir);
+        assertEquals(1, activated.getPolicy(arn).getAttachmentCount());
+        assertEquals(IamPolicyEvaluator.Decision.ALLOW,
+                evaluator.evaluate(activated.resolveCallerContext(accessKey), null, "s3:GetObject", "*", null));
+    }
+
+    private <T> void interruptBeforePut(StorageBackend<String, T> store, AtomicBoolean interrupt) {
+        doAnswer(call -> {
+            if (interrupt.getAndSet(false)) {
+                throw new IllegalStateException("before durable marker write");
+            }
+            return call.callRealMethod();
+        }).when(store).put(any(), any());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"User,true", "User,false", "Role,true", "Role,false", "Group,true", "Group,false"})
+    void legacyPrincipalWithoutMarkersPreservesActiveAndMissingReferences(String kind, boolean policyExists,
+                                                                          @TempDir Path dir) throws IOException {
+        IamService first = newService(dir);
+        String arn = "arn:aws:iam::000000000000:policy/legacy-metadata";
+        if (policyExists) {
+            first.createPolicy("legacy-metadata", "/", null, EMPTY_POLICY_DOCUMENT, Map.of());
+        }
+        switch (kind) {
+            case "User" -> first.createUser("principal", "/");
+            case "Role" -> first.createRole("principal", "/", EMPTY_POLICY_DOCUMENT, null, 3600, null);
+            default -> first.createGroup("principal", "/");
+        }
+        String file = switch (kind) {
+            case "User" -> "iam-users.json";
+            case "Role" -> "iam-roles.json";
+            default -> "iam-groups.json";
+        };
+        Path path = dir.resolve(file);
+        JsonNode stored = JacksonConfig.jsonMapper().readTree(Files.readString(path));
+        assertEquals(1, stored.size());
+        for (JsonNode node : stored) {
+            ObjectNode principal = (ObjectNode) node;
+            principal.remove("unresolvedPolicyArns");
+            principal.putArray("attachedPolicyArns").add(arn);
+        }
+        Files.writeString(path, JacksonConfig.jsonMapper().writeValueAsString(stored));
+
+        IamService restarted = newService(dir);
+        List<String> unresolved = switch (kind) {
+            case "User" -> restarted.getUser("principal").getUnresolvedPolicyArns();
+            case "Role" -> restarted.getRole("principal").getUnresolvedPolicyArns();
+            default -> restarted.getGroup("principal").getUnresolvedPolicyArns();
+        };
+        assertEquals(List.of(), unresolved);
+        if (!policyExists) {
+            restarted.createPolicy("legacy-metadata", "/", null, EMPTY_POLICY_DOCUMENT, Map.of());
+        }
+        assertEquals(policyExists ? 1 : 0, restarted.getPolicy(arn).getAttachmentCount());
+        assertEquals(policyExists ? List.of() : List.of(arn), unresolved);
+        IamService reloaded = newService(dir);
+        assertEquals(policyExists ? 1 : 0, reloaded.getPolicy(arn).getAttachmentCount());
+        assertEquals(policyExists ? List.of(arn) : List.of(),
+                reloaded.listPolicies("Local", null, true).stream().map(IamPolicy::getArn).toList());
+    }
+
     private IamService newService(Path dir) {
         return newService(dir, load(dir, "iam-sessions.json",
                 new TypeReference<Map<String, SessionCredential>>() {}));
@@ -392,9 +551,17 @@ class IamServicePersistenceTest {
     private IamService newService(Path dir, StorageBackend<String, SessionCredential> sessionStore,
                                   StorageBackend<String, IamUser> userStore,
                                   StorageBackend<String, IamRole> roleStore) {
+        return newService(dir, sessionStore, userStore, roleStore,
+                load(dir, "iam-groups.json", new TypeReference<Map<String, IamGroup>>() {}));
+    }
+
+    private IamService newService(Path dir, StorageBackend<String, SessionCredential> sessionStore,
+                                  StorageBackend<String, IamUser> userStore,
+                                  StorageBackend<String, IamRole> roleStore,
+                                  StorageBackend<String, IamGroup> groupStore) {
         return new IamService(
                 userStore,
-                load(dir, "iam-groups.json", new TypeReference<Map<String, IamGroup>>() {}),
+                groupStore,
                 roleStore,
                 load(dir, "iam-policies.json", new TypeReference<Map<String, IamPolicy>>() {}),
                 load(dir, "iam-access-keys.json", new TypeReference<Map<String, AccessKey>>() {}),

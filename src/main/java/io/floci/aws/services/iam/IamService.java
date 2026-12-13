@@ -2187,10 +2187,42 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             String policyId = "ANPA" + randomId(16);
             IamPolicy policy = new IamPolicy(policyId, policyName, normalizedPath, arn, description, document);
             if (tags != null) policy.getTags().putAll(tags);
+            preserveUnresolvedPolicyReferences(arn);
             policies.put(arn, policy);
             LOG.infov("Created IAM policy: {0}", arn);
             return policy;
         }
+    }
+
+    private void preserveUnresolvedPolicyReferences(String policyArn) {
+        for (IamUser user : users.scan(k -> true)) {
+            if (user.getAttachedPolicyArns().contains(policyArn)) {
+                if (!user.getUnresolvedPolicyArns().contains(policyArn)) {
+                    user.getUnresolvedPolicyArns().add(policyArn);
+                }
+                users.put(user.getUserName(), user);
+            }
+        }
+        for (IamGroup group : groups.scan(k -> true)) {
+            if (group.getAttachedPolicyArns().contains(policyArn)) {
+                if (!group.getUnresolvedPolicyArns().contains(policyArn)) {
+                    group.getUnresolvedPolicyArns().add(policyArn);
+                }
+                groups.put(group.getGroupName(), group);
+            }
+        }
+        for (IamRole role : roles.scan(k -> true)) {
+            if (role.getAttachedPolicyArns().contains(policyArn)) {
+                if (!role.getUnresolvedPolicyArns().contains(policyArn)) {
+                    role.getUnresolvedPolicyArns().add(policyArn);
+                }
+                roles.put(role.getRoleName(), role);
+            }
+        }
+    }
+
+    private static List<String> activePolicyArns(List<String> attached, List<String> unresolved) {
+        return attached.stream().filter(arn -> !unresolved.contains(arn)).toList();
     }
 
     /** Resolves known policy identity without attachment counts, retaining an unresolved ARN as given. */
@@ -2329,9 +2361,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
 
     private Map<String, Integer> policyAttachmentCounts() {
         Map<String, Integer> counts = new LinkedHashMap<>();
-        users.scan(k -> true).forEach(user -> tallyPolicyAttachments(user.getAttachedPolicyArns(), counts));
-        groups.scan(k -> true).forEach(group -> tallyPolicyAttachments(group.getAttachedPolicyArns(), counts));
-        roles.scan(k -> true).forEach(role -> tallyPolicyAttachments(role.getAttachedPolicyArns(), counts));
+        users.scan(k -> true).forEach(user -> tallyPolicyAttachments(activePolicyArns(user.getAttachedPolicyArns(),
+                user.getUnresolvedPolicyArns()), counts));
+        groups.scan(k -> true).forEach(group -> tallyPolicyAttachments(activePolicyArns(group.getAttachedPolicyArns(),
+                group.getUnresolvedPolicyArns()), counts));
+        roles.scan(k -> true).forEach(role -> tallyPolicyAttachments(activePolicyArns(role.getAttachedPolicyArns(),
+                role.getUnresolvedPolicyArns()), counts));
         return counts;
     }
 
@@ -2493,13 +2528,16 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     public PolicyEntities listEntitiesForPolicy(String policyArn) {
         String canonicalArn = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE).getArn();
         List<IamRole> attachedRoles = roles.scan(k -> true).stream()
-                .filter(r -> r.getAttachedPolicyArns().contains(canonicalArn))
+                .filter(r -> r.getAttachedPolicyArns().contains(canonicalArn)
+                        && !r.getUnresolvedPolicyArns().contains(canonicalArn))
                 .toList();
         List<IamUser> attachedUsers = users.scan(k -> true).stream()
-                .filter(u -> u.getAttachedPolicyArns().contains(canonicalArn))
+                .filter(u -> u.getAttachedPolicyArns().contains(canonicalArn)
+                        && !u.getUnresolvedPolicyArns().contains(canonicalArn))
                 .toList();
         List<IamGroup> attachedGroups = groups.scan(k -> true).stream()
-                .filter(g -> g.getAttachedPolicyArns().contains(canonicalArn))
+                .filter(g -> g.getAttachedPolicyArns().contains(canonicalArn)
+                        && !g.getUnresolvedPolicyArns().contains(canonicalArn))
                 .toList();
         return new PolicyEntities(attachedRoles, attachedUsers, attachedGroups);
     }
@@ -2777,9 +2815,13 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         synchronized (resourceNameLock) {
             IamUser user = getUser(userName);
             IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
-            if (!user.getAttachedPolicyArns().contains(policy.getArn())) {
+            if (!user.getAttachedPolicyArns().contains(policy.getArn())
+                    || user.getUnresolvedPolicyArns().contains(policy.getArn())) {
                 requireAttachableByCaller(policy, SERVICE_ROLE_POLICY_NOT_ATTACHABLE);
-                user.getAttachedPolicyArns().add(policy.getArn());
+                if (!user.getAttachedPolicyArns().contains(policy.getArn())) {
+                    user.getAttachedPolicyArns().add(policy.getArn());
+                }
+                user.getUnresolvedPolicyArns().remove(policy.getArn());
                 users.put(userName, user);
                 incrementCustomerManagedPolicyAttachmentCount(policy);
             }
@@ -2793,6 +2835,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             if (!user.getAttachedPolicyArns().remove(canonicalArn)) {
                 throw PolicyNotFound.PLAIN.of(policyArn);
             }
+            user.getUnresolvedPolicyArns().remove(canonicalArn);
             users.put(userName, user);
             decrementCustomerManagedPolicyAttachmentCount(canonicalArn);
         }
@@ -2802,12 +2845,13 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     public Runnable detachUserPolicyWithRollback(String userName, String policyArn, String expectedPrincipalId) {
         return detachPolicyWithRollback(users, userName, policyArn, expectedPrincipalId,
                 () -> getUser(userName),
-                IamUser::getUserId, IamUser::getAttachedPolicyArns,
+                IamUser::getUserId, IamUser::getAttachedPolicyArns, IamUser::getUnresolvedPolicyArns,
                 () -> detachUserPolicy(userName, policyArn));
     }
 
     public List<IamPolicy> listAttachedUserPolicies(String userName, String pathPrefix) {
-        return getUser(userName).getAttachedPolicyArns().stream()
+        IamUser user = getUser(userName);
+        return activePolicyArns(user.getAttachedPolicyArns(), user.getUnresolvedPolicyArns()).stream()
                 .flatMap(arn -> resolvePolicy(arn).stream())
                 .filter(p -> pathPrefix == null || p.getPath().startsWith(pathPrefix))
                 .toList();
@@ -2818,28 +2862,38 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     // =========================================================================
 
     public void attachGroupPolicy(String groupName, String policyArn) {
-        IamGroup group = getGroup(groupName);
-        IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
-        if (!group.getAttachedPolicyArns().contains(policy.getArn())) {
-            requireAttachableByCaller(policy, SERVICE_ROLE_POLICY_NOT_ATTACHABLE);
-            group.getAttachedPolicyArns().add(policy.getArn());
-            groups.put(groupName, group);
-            incrementCustomerManagedPolicyAttachmentCount(policy);
+        synchronized (resourceNameLock) {
+            IamGroup group = getGroup(groupName);
+            IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
+            if (!group.getAttachedPolicyArns().contains(policy.getArn())
+                    || group.getUnresolvedPolicyArns().contains(policy.getArn())) {
+                requireAttachableByCaller(policy, SERVICE_ROLE_POLICY_NOT_ATTACHABLE);
+                if (!group.getAttachedPolicyArns().contains(policy.getArn())) {
+                    group.getAttachedPolicyArns().add(policy.getArn());
+                }
+                group.getUnresolvedPolicyArns().remove(policy.getArn());
+                groups.put(groupName, group);
+                incrementCustomerManagedPolicyAttachmentCount(policy);
+            }
         }
     }
 
     public void detachGroupPolicy(String groupName, String policyArn) {
-        IamGroup group = getGroup(groupName);
-        String canonicalArn = canonicalPolicyArn(policyArn);
-        if (!group.getAttachedPolicyArns().remove(canonicalArn)) {
-            throw PolicyNotFound.PLAIN.of(policyArn);
+        synchronized (resourceNameLock) {
+            IamGroup group = getGroup(groupName);
+            String canonicalArn = canonicalPolicyArn(policyArn);
+            if (!group.getAttachedPolicyArns().remove(canonicalArn)) {
+                throw PolicyNotFound.PLAIN.of(policyArn);
+            }
+            group.getUnresolvedPolicyArns().remove(canonicalArn);
+            groups.put(groupName, group);
+            decrementCustomerManagedPolicyAttachmentCount(canonicalArn);
         }
-        groups.put(groupName, group);
-        decrementCustomerManagedPolicyAttachmentCount(canonicalArn);
     }
 
     public List<IamPolicy> listAttachedGroupPolicies(String groupName, String pathPrefix) {
-        return getGroup(groupName).getAttachedPolicyArns().stream()
+        IamGroup group = getGroup(groupName);
+        return activePolicyArns(group.getAttachedPolicyArns(), group.getUnresolvedPolicyArns()).stream()
                 .flatMap(arn -> resolvePolicy(arn).stream())
                 .filter(p -> pathPrefix == null || p.getPath().startsWith(pathPrefix))
                 .toList();
@@ -2855,9 +2909,13 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             IamRole role = getRole(roleName);
             requireNotServiceLinked(role, roleName, "AttachRolePolicy");
             IamPolicy policy = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE);
-            if (!role.getAttachedPolicyArns().contains(policy.getArn())) {
+            if (!role.getAttachedPolicyArns().contains(policy.getArn())
+                    || role.getUnresolvedPolicyArns().contains(policy.getArn())) {
                 requireAttachableByCaller(policy, SERVICE_ROLE_POLICY_NOT_ATTACHABLE_TO_ROLE);
-                role.getAttachedPolicyArns().add(policy.getArn());
+                if (!role.getAttachedPolicyArns().contains(policy.getArn())) {
+                    role.getAttachedPolicyArns().add(policy.getArn());
+                }
+                role.getUnresolvedPolicyArns().remove(policy.getArn());
                 roles.put(roleName, role);
                 incrementCustomerManagedPolicyAttachmentCount(policy);
             }
@@ -2873,6 +2931,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             if (!role.getAttachedPolicyArns().remove(canonicalArn)) {
                 throw PolicyNotFound.PLAIN.of(policyArn);
             }
+            role.getUnresolvedPolicyArns().remove(canonicalArn);
             roles.put(roleName, role);
             decrementCustomerManagedPolicyAttachmentCount(canonicalArn);
         }
@@ -2881,14 +2940,15 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
     public Runnable detachRolePolicyWithRollback(String roleName, String policyArn, String expectedPrincipalId) {
         return detachPolicyWithRollback(roles, roleName, policyArn, expectedPrincipalId,
                 () -> getRole(roleName),
-                IamRole::getRoleId, IamRole::getAttachedPolicyArns,
+                IamRole::getRoleId, IamRole::getAttachedPolicyArns, IamRole::getUnresolvedPolicyArns,
                 () -> detachRolePolicy(roleName, policyArn));
     }
 
     private <T> Runnable detachPolicyWithRollback(StorageBackend<String, T> store, String principal,
                                                   String policyArn, String expectedPrincipalId, Supplier<T> lookup,
                                                   Function<T, String> identity,
-                                                  Function<T, List<String>> attachments, Runnable detach) {
+                                                  Function<T, List<String>> attachments,
+                                                  Function<T, List<String>> unresolved, Runnable detach) {
         synchronized (resourceNameLock) {
             T original = lookup.get();
             String principalId = identity.apply(original);
@@ -2899,6 +2959,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             IamPolicy policy = resolvePolicy(policyArn).orElse(null);
             String canonicalArn = policy == null ? policyArn : policy.getArn();
             String policyId = policy == null ? null : policy.getPolicyId();
+            boolean inert = policy == null || unresolved.apply(original).contains(canonicalArn);
             detach.run();
             return () -> {
                 synchronized (resourceNameLock) {
@@ -2914,8 +2975,11 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
                     List<String> currentAttachments = attachments.apply(current);
                     if (!currentAttachments.contains(canonicalArn)) {
                         currentAttachments.add(canonicalArn);
+                        if (inert && !unresolved.apply(current).contains(canonicalArn)) {
+                            unresolved.apply(current).add(canonicalArn);
+                        }
                         store.put(principal, current);
-                        if (currentPolicy != null) {
+                        if (currentPolicy != null && !inert) {
                             incrementCustomerManagedPolicyAttachmentCount(currentPolicy);
                         }
                     }
@@ -2932,7 +2996,8 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
 
     public List<IamPolicy> listAttachedRolePolicies(String roleName, String pathPrefix) {
         validateRoleName(roleName);
-        return getRole(roleName).getAttachedPolicyArns().stream()
+        IamRole role = getRole(roleName);
+        return activePolicyArns(role.getAttachedPolicyArns(), role.getUnresolvedPolicyArns()).stream()
                 .flatMap(arn -> resolvePolicy(arn).stream())
                 .filter(p -> pathPrefix == null || p.getPath().startsWith(pathPrefix))
                 .toList();
@@ -2977,6 +3042,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             changedInline.addAll(checkedInline.keySet());
             changedInline.forEach(name -> invalidateInlinePolicyOwner("Role", role.getRoleId(), name));
             role.setAttachedPolicyArns(desired);
+            role.getUnresolvedPolicyArns().clear();
             role.setInlinePolicies(checkedInline);
             role.setPermissionsBoundaryArn(boundaryArn);
             if (maxSessionDuration > 0) {
@@ -8316,18 +8382,21 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
 
     /** The user's inline and managed policies, then each group's. */
     private List<HeldPolicy> userPolicies(IamUser user) {
-        List<HeldPolicy> held = inlineThenManaged(user.getInlinePolicies(), user.getAttachedPolicyArns(),
+        List<HeldPolicy> held = inlineThenManaged(user.getInlinePolicies(),
+                        activePolicyArns(user.getAttachedPolicyArns(), user.getUnresolvedPolicyArns()),
                 "user", user.getUserName());
         for (String groupName : user.getGroupNames()) {
             groups.get(groupName).ifPresent(group ->
-                    held.addAll(inlineThenManaged(group.getInlinePolicies(), group.getAttachedPolicyArns(),
+                    held.addAll(inlineThenManaged(group.getInlinePolicies(),
+                        activePolicyArns(group.getAttachedPolicyArns(), group.getUnresolvedPolicyArns()),
                             "group", group.getGroupName())));
         }
         return held;
     }
 
     private List<HeldPolicy> rolePolicies(IamRole role) {
-        return inlineThenManaged(role.getInlinePolicies(), role.getAttachedPolicyArns(),
+        return inlineThenManaged(role.getInlinePolicies(),
+                        activePolicyArns(role.getAttachedPolicyArns(), role.getUnresolvedPolicyArns()),
                 "role", role.getRoleName());
     }
 
@@ -8509,14 +8578,17 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         Set<String> referencedAwsManagedArns = new LinkedHashSet<>();
 
         for (IamUser user : allUsers) {
-            tallyAttachments(user.getAttachedPolicyArns(), attachmentCounts, referencedAwsManagedArns);
+            tallyAttachments(activePolicyArns(user.getAttachedPolicyArns(), user.getUnresolvedPolicyArns()),
+                    attachmentCounts, referencedAwsManagedArns);
             tallyBoundaryUsage(user.getPermissionsBoundaryArn(), boundaryUsageCounts, referencedAwsManagedArns);
         }
         for (IamGroup group : allGroups) {
-            tallyAttachments(group.getAttachedPolicyArns(), attachmentCounts, referencedAwsManagedArns);
+            tallyAttachments(activePolicyArns(group.getAttachedPolicyArns(), group.getUnresolvedPolicyArns()),
+                    attachmentCounts, referencedAwsManagedArns);
         }
         for (IamRole role : allRoles) {
-            tallyAttachments(role.getAttachedPolicyArns(), attachmentCounts, referencedAwsManagedArns);
+            tallyAttachments(activePolicyArns(role.getAttachedPolicyArns(), role.getUnresolvedPolicyArns()),
+                    attachmentCounts, referencedAwsManagedArns);
             tallyBoundaryUsage(role.getPermissionsBoundaryArn(), boundaryUsageCounts, referencedAwsManagedArns);
         }
 

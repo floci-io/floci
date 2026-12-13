@@ -22,6 +22,7 @@ public class IamUser {
     private Map<String, String> tags = new ConcurrentHashMap<>();
     private List<String> groupNames = new CopyOnWriteArrayList<>();
     private List<String> attachedPolicyArns = new CopyOnWriteArrayList<>();
+    private List<String> unresolvedPolicyArns = new CopyOnWriteArrayList<>();
     private Map<String, String> inlinePolicies = new ConcurrentHashMap<>();
     private String permissionsBoundaryArn;
 
@@ -61,6 +62,11 @@ public class IamUser {
     public List<String> getGroupNames() { return groupNames; }
     public void setGroupNames(List<String> groupNames) {
         this.groupNames = new CopyOnWriteArrayList<>(groupNames);
+    }
+
+    public List<String> getUnresolvedPolicyArns() { return unresolvedPolicyArns; }
+    public void setUnresolvedPolicyArns(List<String> unresolvedPolicyArns) {
+        this.unresolvedPolicyArns = new CopyOnWriteArrayList<>(unresolvedPolicyArns);
     }
 
     public List<String> getAttachedPolicyArns() { return attachedPolicyArns; }

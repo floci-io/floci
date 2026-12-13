@@ -14,6 +14,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 
+import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 
@@ -206,6 +207,51 @@ class IamAttachmentRollbackTest {
         assertEquals("ConcurrentModification", failure.getErrorCode());
         assertEquals(List.of(arn), attachments(kind));
         assertEquals(1, iam.getPolicy(arn).getAttachmentCount());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"User, true", "Role, true", "User, false", "Role, false"})
+    void unresolvedReferenceMustNotGrantLaterCreatedPolicy(String kind, boolean compensate) {
+        create(kind);
+        String arn = "arn:aws:iam::000000000000:policy/legacy";
+        attachments(kind).add(arn);
+        String accessKey;
+        if ("User".equals(kind)) {
+            accessKey = iam.createAccessKey("principal").getAccessKeyId();
+        } else {
+            accessKey = "ASIALEGACYREFERENCE";
+            iam.registerSession(accessKey, iam.getRole("principal").getArn(),
+                    Instant.now().plusSeconds(3600));
+        }
+        IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
+        assertEquals(IamPolicyEvaluator.Decision.DENY,
+                evaluator.evaluate(iam.resolveCallerContext(accessKey), null, "s3:GetObject", "*", null));
+        if (compensate) {
+            Runnable restore = detach(kind, arn);
+            restore.run();
+        }
+        assertEquals(List.of(arn), attachments(kind));
+        assertEquals(IamPolicyEvaluator.Decision.DENY,
+                evaluator.evaluate(iam.resolveCallerContext(accessKey), null, "s3:GetObject", "*", null));
+        String document = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+                + "\"Action\":\"s3:GetObject\",\"Resource\":\"*\"}]}";
+        assertEquals(arn, iam.createPolicy("legacy", "/", null, document, new HashMap<>()).getArn());
+        assertEquals(IamPolicyEvaluator.Decision.DENY,
+                evaluator.evaluate(iam.resolveCallerContext(accessKey), null, "s3:GetObject", "*", null),
+                "A later policy must not gain a grant through an unresolved legacy reference; compensation="
+                        + compensate);
+        assertEquals(0, iam.getPolicy(arn).getAttachmentCount());
+        assertEquals(List.of(), iam.listPolicies("Local", null, true));
+        assertEquals(0, iam.listEntitiesForPolicy(arn).users().size());
+        assertEquals(0, iam.listEntitiesForPolicy(arn).roles().size());
+        assertEquals(List.of(), "User".equals(kind) ? iam.listAttachedUserPolicies("principal", null)
+                : iam.listAttachedRolePolicies("principal", null));
+        attach(kind, arn);
+        attach(kind, arn);
+        assertEquals(List.of(arn), attachments(kind));
+        assertEquals(1, iam.getPolicy(arn).getAttachmentCount());
+        assertEquals(IamPolicyEvaluator.Decision.ALLOW,
+                evaluator.evaluate(iam.resolveCallerContext(accessKey), null, "s3:GetObject", "*", null));
     }
 
     private String create(String kind) {

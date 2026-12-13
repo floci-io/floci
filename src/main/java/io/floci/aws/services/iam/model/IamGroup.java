@@ -20,6 +20,7 @@ public class IamGroup {
     private Instant createDate;
     private List<String> userNames = new CopyOnWriteArrayList<>();
     private List<String> attachedPolicyArns = new CopyOnWriteArrayList<>();
+    private List<String> unresolvedPolicyArns = new CopyOnWriteArrayList<>();
     private Map<String, String> inlinePolicies = new ConcurrentHashMap<>();
 
     public IamGroup() {}
@@ -50,6 +51,11 @@ public class IamGroup {
     public List<String> getUserNames() { return userNames; }
     public void setUserNames(List<String> userNames) {
         this.userNames = new CopyOnWriteArrayList<>(userNames);
+    }
+
+    public List<String> getUnresolvedPolicyArns() { return unresolvedPolicyArns; }
+    public void setUnresolvedPolicyArns(List<String> unresolvedPolicyArns) {
+        this.unresolvedPolicyArns = new CopyOnWriteArrayList<>(unresolvedPolicyArns);
     }
 
     public List<String> getAttachedPolicyArns() { return attachedPolicyArns; }

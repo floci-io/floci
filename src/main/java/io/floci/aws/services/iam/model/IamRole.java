@@ -23,6 +23,7 @@ public class IamRole {
     private Instant createDate;
     private Map<String, String> tags = new ConcurrentHashMap<>();
     private List<String> attachedPolicyArns = new CopyOnWriteArrayList<>();
+    private List<String> unresolvedPolicyArns = new CopyOnWriteArrayList<>();
     private Map<String, String> inlinePolicies = new ConcurrentHashMap<>();
     private String permissionsBoundaryArn;
     /** Set only by CreateServiceLinkedRole; the path alone cannot classify a role. */
@@ -67,6 +68,11 @@ public class IamRole {
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) {
         this.tags = new ConcurrentHashMap<>(tags);
+    }
+
+    public List<String> getUnresolvedPolicyArns() { return unresolvedPolicyArns; }
+    public void setUnresolvedPolicyArns(List<String> unresolvedPolicyArns) {
+        this.unresolvedPolicyArns = new CopyOnWriteArrayList<>(unresolvedPolicyArns);
     }
 
     public List<String> getAttachedPolicyArns() { return attachedPolicyArns; }
