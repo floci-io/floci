@@ -8009,11 +8009,11 @@ class CloudFormationIntegrationTest {
             .statusCode(200)
             .body("clusters", Matchers.empty());
 
-        // Task definition is deregistered (INACTIVE)
+        // Task definition is deregistered (INACTIVE); a family alone names only an ACTIVE revision
         given()
             .header("X-Amz-Target", ECS_TARGET_PREFIX + "DescribeTaskDefinition")
             .contentType(ECS_CONTENT_TYPE)
-            .body("{\"taskDefinition\": \"cfn-ecs-delete-taskdef\"}")
+            .body("{\"taskDefinition\": \"cfn-ecs-delete-taskdef:1\"}")
         .when()
             .post("/")
         .then()

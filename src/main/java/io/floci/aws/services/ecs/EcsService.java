@@ -6709,7 +6709,11 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return td;
     }
 
-    /** The task definition {@code ref} names, a family, a {@code family:revision} or an ARN; null when there is none. */
+    /**
+     * The task definition {@code ref} names, null when there is none. A {@code family:revision} or an ARN with its
+     * revision names that revision; a family alone or an ARN without its revision names the family's latest
+     * {@code ACTIVE} revision.
+     */
     private TaskDefinition findTaskDefinition(String ref, String region) {
         if (ref == null || ref.isBlank()) {
             return null;
@@ -6721,15 +6725,15 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                         || (d.getFamily() + ":" + d.getRevision()).equals(ref))
                 .findFirst().orElse(null);
         if (td != null) { return td; }
-        int latest = latestRevision(region, ref);
-        if (latest > 0) {
-            td = taskDefinitions.get(taskDefinitionKey(region, ref, latest));
-            if (td != null) { return td; }
-            td = taskDefinitionsIn(region)
-                    .filter(d -> ref.equals(d.getFamily()) && d.getRevision() == latest)
-                    .findFirst().orElse(null);
-        }
-        return td;
+        return taskDefinitionsIn(region)
+                .filter(d -> STATUS_ACTIVE.equals(d.getStatus()) && namesFamilyOf(ref, d))
+                .max(Comparator.comparingInt(TaskDefinition::getRevision))
+                .orElse(null);
+    }
+
+    /** True when {@code ref} is the family of {@code td}, by name or as its ARN without the revision. */
+    private static boolean namesFamilyOf(String ref, TaskDefinition td) {
+        return ref.equals(td.getFamily()) || (ref + ":" + td.getRevision()).equals(td.getTaskDefinitionArn());
     }
 
     /** The ARN of the definition {@code ref} names, the revision a task started from it runs. Reads only. */
