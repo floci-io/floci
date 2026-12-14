@@ -345,7 +345,7 @@ client = boto3.client(
     aws_access_key_id="test",
     aws_secret_access_key="test",
     # Above Floci's request timeout, and no retry that would start the command again.
-    config=Config(read_timeout=330, retries={"max_attempts": 1}),
+    config=Config(read_timeout=330, retries={"total_max_attempts": 1}),
 )
 response = client.invoke_model(
     modelId="us.anthropic.claude-sonnet-5-5",
