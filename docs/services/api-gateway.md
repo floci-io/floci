@@ -389,7 +389,9 @@ partition has no edge-optimized endpoints.
 `GetDomainName` returns the `domainNameArn`, the `endpointConfiguration`, its `certificateArn`, the
 `regionalCertificateArn` of a `REGIONAL` domain, and the `tags`. Tags are managed through `TagResource`, `UntagResource` and `GetTags` on
 `arn:aws:apigateway:<region>::/domainnames/<domain>`. A second mapping on a base path that
-already has one is a `ConflictException`. A `PRIVATE` endpoint type is refused: private custom
+already has one is a `ConflictException`. While a base path mapping, or an API mapping made through the v2
+API, names a REST API's stage, `DeleteStage` refuses that stage and `DeleteRestApi` refuses the API with a
+`BadRequestException` naming one such domain, the first by name, as AWS does; nothing is deleted. A `PRIVATE` endpoint type is refused: private custom
 domains are not emulated. Mutual TLS, ownership verification certificates, routing modes and
 endpoint access modes are accepted and ignored.
 

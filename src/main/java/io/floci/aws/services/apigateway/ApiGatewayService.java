@@ -552,7 +552,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     public synchronized void deleteRestApi(String region, String apiId) {
         getRestApi(region, apiId);
-        apiStore.delete(apiKey(region, apiId));
+        synchronized (domainNameLock) {
+            requireUnmapped(region, apiId, null);
+            apiStore.delete(apiKey(region, apiId));
+        }
         // Simple cascade: delete resources for this API
         String prefix = region + "::" + apiId + "::";
         resourceStore.keys().stream().filter(k -> k.startsWith(prefix)).forEach(resourceStore::delete);
@@ -1525,7 +1528,37 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     public synchronized void deleteStage(String region, String apiId, String stageName) {
         getStage(region, apiId, stageName);
-        stageStore.delete(stageKey(region, apiId, stageName));
+        synchronized (domainNameLock) {
+            requireUnmapped(region, apiId, stageName);
+            stageStore.delete(stageKey(region, apiId, stageName));
+        }
+    }
+
+    /**
+     * Refuses to delete a REST API, or one of its stages, that a base path or API mapping of a custom
+     * domain still names, as AWS refuses it (measured, us-east-1): the message names one domain, the
+     * first by name, however many map it. Nothing is deleted, the API's mappings included. A mapping
+     * to an HTTP or WebSocket API that shares the id is not this API's; one stored without a type is.
+     * The caller holds {@code domainNameLock} through the delete, and every mapping write checks its
+     * target under it, so a mapping cannot be made to what is being deleted.
+     *
+     * @param stageName the stage being deleted, or null when the whole API is
+     */
+    private void requireUnmapped(String region, String apiId, String stageName) {
+        getDomainNames(region).stream()
+                .map(CustomDomain::getDomainName)
+                .sorted()
+                .filter(domain -> basePathMappingsByStoredPath(region, domain).values().stream()
+                        .anyMatch(mapping -> apiId.equals(mapping.getRestApiId())
+                                && (mapping.getApiType() == null || REST_API_TYPE.equals(mapping.getApiType()))
+                                && (stageName == null || stageName.equals(mapping.getStage()))))
+                .findFirst()
+                .ifPresent(domain -> {
+                    String kind = stageName == null ? "RestApi" : "stage";
+                    throw new AwsException("BadRequestException", "Deleting " + kind + " "
+                            + (stageName == null ? apiId : stageName) + " failed. Please remove all base path "
+                            + "mappings related to the " + kind + " in your domains: " + domain, 400);
+                });
     }
 
     // ──────────────────────────── Authorizers ────────────────────────────
@@ -3314,9 +3347,11 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     }
 
     public BasePathMapping createBasePathMapping(String region, String domainName, Map<String, Object> request) {
-        getDomainName(region, domainName);
-        requireRestApiTarget(region, (String) request.get("restApiId"), (String) request.get("stage"));
-        return createBasePathMapping(region, domainName, request, REST_API_TYPE, Set.of());
+        synchronized (domainNameLock) {
+            getDomainName(region, domainName);
+            requireRestApiTarget(region, (String) request.get("restApiId"), (String) request.get("stage"));
+            return createBasePathMapping(region, domainName, request, REST_API_TYPE, Set.of());
+        }
     }
 
     private BasePathMapping createBasePathMapping(String region, String domainName, Map<String, Object> request,
@@ -3689,9 +3724,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         // A mapping to an API or stage that does not exist would route nowhere, so AWS refuses it
         // rather than answering 201 with something unusable.
         requireValidApiMappingKey(apiMappingKey, false);
-        MappingTarget target = requireMappingTarget(region, apiId, stage);
-        String basePath = canonicalBasePath(apiMappingKey);
         synchronized (domainNameLock) {
+            MappingTarget target = requireMappingTarget(region, apiId, stage);
+            String basePath = canonicalBasePath(apiMappingKey);
             requireMappingAllowed(getDomainName(region, domainName), basePath, target.apiType());
             requireApiMappingKeyFree(region, domainName, basePath);
 
@@ -3731,9 +3766,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     public StoredMapping updateApiMapping(String region, String domainName, String apiMappingId,
                                           String apiMappingKey, String apiId, String stage) {
         requireValidApiMappingKey(apiMappingKey, true);
-        MappingTarget target = requireMappingTarget(region, apiId, stage);
-        String basePath = canonicalBasePath(apiMappingKey);
         synchronized (domainNameLock) {
+            MappingTarget target = requireMappingTarget(region, apiId, stage);
+            String basePath = canonicalBasePath(apiMappingKey);
             CustomDomain domain = getDomainName(region, domainName);
             StoredMapping found = getApiMapping(region, domainName, apiMappingId);
             requireMappingAllowed(domain, basePath, target.apiType());
