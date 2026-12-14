@@ -34,6 +34,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static io.floci.aws.testing.CfnStackWaits.awaitStackDeleted;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
@@ -87,15 +88,6 @@ class CloudFormationIntegrationTest {
         clock.reset();
     }
 
-    /**
-     * DeleteStack answers before the stack is gone: the deletion runs on an executor. Waits until
-     * DescribeStacks reports DELETE_COMPLETE or no longer knows the stack, and fails on DELETE_FAILED
-     * or after ten seconds, so a test can assert on the deleted resources afterwards.
-     */
-    private static void awaitStackDeleted(String stackNameOrArn) {
-        awaitStackStatus(stackNameOrArn, "DELETE_COMPLETE");
-    }
-
     private static void awaitStackStatus(String stackNameOrArn, String expectedStatus) {
         long deadline = System.currentTimeMillis() + 10_000;
         String statusXml = "";
@@ -108,13 +100,7 @@ class CloudFormationIntegrationTest {
                 .post("/")
             .then()
                 .extract().body().asString();
-            if ("DELETE_COMPLETE".equals(expectedStatus)) {
-                assertThat(statusXml, not(containsString("<StackStatus>DELETE_FAILED</StackStatus>")));
-                if (statusXml.contains("<StackStatus>DELETE_COMPLETE</StackStatus>")
-                        || statusXml.contains("does not exist")) {
-                    return;
-                }
-            } else if (statusXml.contains("<StackStatus>" + expectedStatus + "</StackStatus>")) {
+            if (statusXml.contains("<StackStatus>" + expectedStatus + "</StackStatus>")) {
                 return;
             }
             try {
