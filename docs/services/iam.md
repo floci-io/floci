@@ -4472,6 +4472,16 @@ trust policy and the value it sits in matches nothing.
   equals **any** of them; a negated operator (`StringNotEquals`, `ArnNotLike`, `NotIpAddress`,
   …) matches only if the request value differs from **all** of them. This is what makes
   `ForAllValues:StringNotEquals` on `dynamodb:Attributes` a usable deny-list.
+- Condition key names match without regard to letter case, but a request can carry one key in
+  two spellings with different values, as KMS keeps the encryption context pairs `Stage` and
+  `stage` apart. The [IAM User Guide](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html)
+  says such a condition "matches a resource tag key named either TagKey1 or tagkey1, but not
+  both", without saying which. Floci reads the request as allowed only where it would be
+  whichever spelling is compared: an `Allow` statement's condition must hold for every
+  spelling, and a `Deny` statement's applies where a single spelling meets every comparison
+  of the key, across all the statement's operators, in whatever order the request sends them.
+  Trust policies are read the same way. This is Floci's reading, which AWS's
+  documentation does not settle.
 
 #### Condition keys floci populates
 

@@ -18,6 +18,7 @@ import tools.jackson.databind.ObjectMapper;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.List;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
@@ -481,6 +482,49 @@ class KmsKeyArnEnforcementIntegrationTest {
 
     private static String encryptBody(String keyId) {
         return "{\"KeyId\": \"" + keyId + "\", \"Plaintext\": \"" + PLAINTEXT + "\"}";
+    }
+
+    /**
+     * Encryption context keys that differ only in letter case are two pairs to KMS and one key to a policy, as the
+     * developer guide says the condition key "is not case sensitive". A request is allowed only where it is whichever
+     * pair the policy reads: an Allow on {@code kms:EncryptionContext:Stage} holds where both pairs match it, a Deny
+     * applies where either does, in whichever order the request sends them.
+     */
+    @Test
+    void anEncryptionContextKeySpelledTwoWaysIsAllowedOnlyWhereEverySpellingIs() {
+        String keyArn = createKey();
+        Session allowedStages = assumeRoleWith("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"kms:Encrypt","Resource":"%s",
+                   "Condition":{"StringEquals":{"kms:EncryptionContext:Stage":["Production","Shared"]}}}]}"""
+                .formatted(keyArn));
+        Session deniedStage = assumeRoleWith("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"kms:Encrypt","Resource":"%s"},
+                  {"Effect":"Deny","Action":"kms:Encrypt","Resource":"%s",
+                   "Condition":{"StringEquals":{"kms:EncryptionContext:Stage":"Restricted"}}}]}"""
+                .formatted(keyArn, keyArn));
+
+        for (String pairs : List.of("\"Stage\": \"Production\", \"stage\": \"Test\"",
+                "\"stage\": \"Test\", \"Stage\": \"Production\"")) {
+            keyCall(allowedStages, "Encrypt", encryptWith(keyArn, pairs))
+                    .then().statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        }
+        keyCall(allowedStages, "Encrypt", encryptWith(keyArn, "\"Stage\": \"Production\", \"stage\": \"Shared\""))
+                .then().statusCode(200).body("KeyId", equalTo(keyArn));
+        for (String pairs : List.of("\"Stage\": \"Restricted\", \"stage\": \"Open\"",
+                "\"stage\": \"Open\", \"Stage\": \"Restricted\"")) {
+            keyCall(deniedStage, "Encrypt", encryptWith(keyArn, pairs))
+                    .then().statusCode(400).body("__type", equalTo("AccessDeniedException"));
+        }
+        keyCall(deniedStage, "Encrypt", encryptWith(keyArn, "\"Stage\": \"Open\", \"stage\": \"Shared\""))
+                .then().statusCode(200).body("KeyId", equalTo(keyArn));
+    }
+
+    /** An Encrypt request on {@code keyId} whose encryption context holds {@code pairs}, a JSON object's members. */
+    private static String encryptWith(String keyId, String pairs) {
+        return "{\"KeyId\": \"" + keyId + "\", \"Plaintext\": \"" + PLAINTEXT + "\", \"EncryptionContext\": {"
+                + pairs + "}}";
     }
 
     /**

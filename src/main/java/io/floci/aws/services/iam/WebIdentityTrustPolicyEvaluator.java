@@ -126,7 +126,7 @@ public class WebIdentityTrustPolicyEvaluator {
         if (!matchesFederatedPrincipal(stmt.get("Principal"), oidcProviderArn)) {
             return Match.NO_MATCH;
         }
-        if (!policyEvaluator.conditionMatches(stmt.get("Condition"), context, version)) {
+        if (!policyEvaluator.conditionMatches(stmt, context, version)) {
             return Match.NO_MATCH;
         }
         return TrustPolicyStatements.denies(stmt) ? Match.DENY : Match.ALLOW;
