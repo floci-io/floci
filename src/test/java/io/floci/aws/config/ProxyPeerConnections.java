@@ -12,12 +12,16 @@ import java.net.Socket;
  */
 public final class ProxyPeerConnections {
 
+    /** The port of the client {@link #connect} registers, as Floci's TLS proxy records the client's own port. */
+    public static final int CLIENT_PORT = 40000;
+
     private ProxyPeerConnections() {
     }
 
     /**
-     * Opens a loopback connection to {@code port} as Floci's TLS proxy opens one for {@code client}, registered in
-     * {@code peers} for that connection, or a direct one when {@code client} is null. The socket reads with a
+     * Opens a loopback connection to {@code port} as Floci's TLS proxy opens one for {@code client} at
+     * {@link #CLIENT_PORT}, registered in {@code peers} for that connection, or a direct one when {@code client} is
+     * null. The socket reads with a
      * 60 second timeout.
      */
     public static Connection connect(ProxyPeerAddresses peers, int port, String client) throws IOException {
@@ -29,7 +33,7 @@ public final class ProxyPeerConnections {
                 unregister = ProxyPeerRegistrations.register(peers,
                         SocketAddress.inetSocketAddress(socket.getLocalPort(), "127.0.0.1"),
                         SocketAddress.inetSocketAddress(port, "127.0.0.1"),
-                        SocketAddress.inetSocketAddress(40000, client));
+                        SocketAddress.inetSocketAddress(CLIENT_PORT, client));
             }
             socket.connect(new InetSocketAddress("127.0.0.1", port), 5000);
             socket.setSoTimeout(60000);

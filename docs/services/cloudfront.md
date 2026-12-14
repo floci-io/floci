@@ -468,7 +468,7 @@ These operations store what they are given and return it, so code that manages t
   cookie before the origin is contacted. Signed URL parameters take precedence over signed cookies.
   Canned and custom policies support SHA-1 or SHA-256 signatures with RSA-2048 or ECDSA P-256 public
   keys. Custom policies enforce resource wildcards, expiration, optional activation time, and
-  IPv4 CIDR restrictions. Canned resources compare literally, including query strings. Exact custom
+  IPv4 CIDR restrictions on the viewer address described below. Canned resources compare literally, including query strings. Exact custom
   resources can include one raw query delimiter. As a conservative limitation, other custom
   resources containing a raw `?` fail closed because the character is ambiguous with CloudFront's
   one-character wildcard; custom query-string wildcards are therefore not supported. Invalid or
@@ -529,6 +529,10 @@ These operations store what they are given and return it, so code that manages t
   `CloudFront-Viewer-Http-Version` are generated when a policy names them, or when an `allExcept`
   header behavior does not exclude them (AWS documents Managed-AllViewerExceptHostHeader as adding
   them). Device-type, geolocation, TLS, JA3/JA4 and header-order headers are not generated.
+- The viewer address that `X-Forwarded-For` ends in, that `CloudFront-Viewer-Address` carries with its
+  port, and that a signed URL's or cookie's `AWS:SourceIp` condition matches is that of the connection the viewer
+  request arrived on. With [TLS](../configuration/tls.md) on, it is the client Floci's TLS proxy
+  accepted, not the proxy's own loopback connection. A viewer's own `X-Forwarded-For` doesn't change it.
 - The eight AWS managed origin request policies are available by their AWS IDs through
   `GetOriginRequestPolicy` and `ListOriginRequestPolicies` (`Type` is `managed` or `custom`), and
   cannot be updated or deleted. The seven AWS managed cache policies with published settings

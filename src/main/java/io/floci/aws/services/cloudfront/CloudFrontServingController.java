@@ -5,6 +5,7 @@ import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.RequestHost;
+import io.floci.aws.core.common.RequestSourceAddress;
 import io.floci.aws.core.common.auth.SigV4SignedRequest;
 import io.floci.aws.services.apigateway.ApiGatewayExecuteApiHostFilter;
 import io.floci.aws.services.apigateway.ApiGatewayService;
@@ -424,15 +425,11 @@ public class CloudFrontServingController {
         Map<String, String> cookies = parseCookies(request.getHeader("Cookie"));
         String resourceUrl =
                 buildResourceUrl(distribution, request, rawViewerPath);
-        String sourceIp = request.remoteAddress() != null
-                ? request.remoteAddress().hostAddress()
-                : null;
-
         return CloudFrontSignatureVerifier.verify(
                 resourceUrl,
                 query,
                 cookies,
-                sourceIp,
+                RequestSourceAddress.of(request),
                 keyPairId -> service.trustedPublicKeyPem(
                         keyPairId, trustedKeyGroups),
                 java.time.Instant.now());
@@ -592,10 +589,10 @@ public class CloudFrontServingController {
             headers.add(new CloudFrontOriginRequestBuilder.Header(header.getKey(), header.getValue()));
         }
         String appQuery = stripCloudFrontSigningParams(request.query());
-        SocketAddress client = request.remoteAddress();
+        SocketAddress client = RequestSourceAddress.socketAddressOf(request);
         return new CloudFrontOriginRequestBuilder.ViewerRequest(method, headers,
                 appQuery.isEmpty() ? null : appQuery,
-                client != null ? client.hostAddress() : null,
+                client != null ? client.host() : null,
                 client != null ? client.port() : -1,
                 viewerScheme, httpVersion(request.version()));
     }
