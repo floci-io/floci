@@ -105,6 +105,7 @@ public class NativeDynamoDbStreamsJsonHandler {
         if (tableCreating) {
             description.put("StreamStatus", "ENABLING");
             description.putArray("Shards");
+            description.putNull("LastEvaluatedShardId");
         }
         response.set("StreamDescription", description);
         return Response.ok(response).build();

@@ -228,7 +228,6 @@ public class NativeDynamoDbJsonHandler {
         throwValidationErrors(createTableViolations(request));
         TableDefinition table = createTableFromSpec(request, tableName, "", region,
                 dynamoDbService.apiCreateStatus());
-        dynamoDbService.startCreatingWindow(table, region);
 
         ObjectNode tableNode = tableToNode(table);
         reportRequestedWarmThroughput(tableNode, request);
@@ -241,6 +240,7 @@ public class NativeDynamoDbJsonHandler {
         }
         ObjectNode response = objectMapper.createObjectNode();
         response.set("TableDescription", tableNode);
+        dynamoDbService.startCreatingWindow(table, region);
         return Response.ok(response).build();
     }
 
@@ -2362,11 +2362,16 @@ public class NativeDynamoDbJsonHandler {
                 throughput, newAttrDefs, gsiCreates, gsiDeletes, gsiThroughputUpdates, vectorCreates, vectorDeletes,
                 addRegions, removeRegions, updateRegions, settings,
                 parseWarmThroughput(request.path("WarmThroughput"))), region);
+        ObjectNode tableNode;
         if (startsWindow) {
-            table = dynamoDbService.startUpdatingWindow(table, region);
+            // The window's timer takes this lock too, so it cannot end the window before the answer is built.
+            synchronized (dynamoDbService.tableControlLock(table.getTableName(), region)) {
+                table = dynamoDbService.startUpdatingWindow(table, region);
+                tableNode = tableToNode(table);
+            }
+        } else {
+            tableNode = tableToNode(table);
         }
-
-        ObjectNode tableNode = tableToNode(table);
         markWarmThroughputUpdating(tableNode, request);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("TableDescription", tableNode);

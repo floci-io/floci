@@ -76,6 +76,7 @@ public class NativeDynamoDbBackend implements DynamoDbBackend {
     @Override
     public void beforeReset() {
         ttlService.pause();
+        dynamoDbService.cancelTableStateWindows();
     }
 
     @Override

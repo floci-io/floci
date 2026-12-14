@@ -17,8 +17,12 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -103,6 +107,19 @@ class DynamoDbTableStateWindowTest {
                 "ProvisionedThroughput": {"ReadCapacityUnits": 5, "WriteCapacityUnits": 5}}]
             """;
 
+    private static final String VECTOR_TABLE = """
+            {"TableName": "Vec", "BillingMode": "PAY_PER_REQUEST",
+             "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
+             "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}],
+             "VectorIndexes": [{"IndexName": "vix", "VectorAttribute": {"AttributeName": "embedding"},
+               "Dimensions": 3, "DistanceFunction": "COSINE", "Projection": {"ProjectionType": "KEYS_ONLY"}}]}
+            """;
+
+    private static String search(String indexName) {
+        return "{\"TableName\": \"Vec\", \"IndexName\": \"" + indexName
+                + "\", \"SearchVector\": [{\"N\": \"1\"}, {\"N\": \"0\"}, {\"N\": \"0\"}], \"TopK\": 1}";
+    }
+
     private static String named(String name) {
         return "{\"TableName\": \"" + name + "\"}";
     }
@@ -155,13 +172,7 @@ class DynamoDbTableStateWindowTest {
     void createTable_creatingWindow_reportsVectorIndexCreatingUntilTheTableIsActive() {
         service.useTableStateWindows(SHORT_WINDOW, 0, 0);
 
-        JsonNode created = call("CreateTable", """
-                {"TableName": "Vec", "BillingMode": "PAY_PER_REQUEST",
-                 "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
-                 "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}],
-                 "VectorIndexes": [{"IndexName": "vix", "VectorAttribute": {"AttributeName": "embedding"},
-                   "Dimensions": 3, "DistanceFunction": "COSINE", "Projection": {"ProjectionType": "KEYS_ONLY"}}]}
-                """).path("TableDescription");
+        JsonNode created = call("CreateTable", VECTOR_TABLE).path("TableDescription");
         JsonNode index = created.path("VectorIndexes").get(0);
         assertThat(index.path("IndexStatus").asText(), is("CREATING"));
         assertThat(index.has("Backfilling"), is(false));
@@ -557,5 +568,121 @@ class DynamoDbTableStateWindowTest {
         call("DeleteTable", named("Stuck"));
 
         assertThat(service.findTable("Stuck", REGION).isPresent(), is(false));
+    }
+
+    @Test
+    void createTable_creatingWindow_storesTheTableCreatingFromTheFirstWrite() throws Exception {
+        List<String> stored = new ArrayList<>();
+        InMemoryStorage<String, TableDefinition> tables = new InMemoryStorage<>() {
+            @Override
+            public synchronized void put(String key, TableDefinition table) {
+                stored.add(table.getTableStatus());
+                super.put(key, table);
+            }
+        };
+        DynamoDbStreamService streams = new DynamoDbStreamService(mapper, new InMemoryStorage<>());
+        DynamoDbService recording = new DynamoDbService(tables, new InMemoryStorage<>(),
+                new RegionResolver(REGION, "000000000000"), streams, null);
+        recording.useTableStateWindows(LONG_WINDOW, 0, 0);
+
+        new NativeDynamoDbJsonHandler(recording, streams, null, mapper)
+                .handle("CreateTable", json(createRequest("Tbl", "")), REGION);
+
+        assertThat(stored.get(0), is("CREATING"));
+    }
+
+    @Test
+    void deleteTable_deletingWindow_keepsTheNameUntilAFailedRemovalIsFinished() throws Exception {
+        AtomicBoolean failNext = new AtomicBoolean(true);
+        InMemoryStorage<String, Map<String, JsonNode>> items = new InMemoryStorage<>() {
+            @Override
+            public synchronized void delete(String key) {
+                if (failNext.getAndSet(false)) {
+                    throw new IllegalStateException("write failed");
+                }
+                super.delete(key);
+            }
+        };
+        DynamoDbStreamService streams = new DynamoDbStreamService(mapper, new InMemoryStorage<>());
+        DynamoDbService failing = new DynamoDbService(new InMemoryStorage<>(), items,
+                new RegionResolver(REGION, "000000000000"), streams, null);
+        failing.useTableStateWindows(0, SHORT_WINDOW, 0);
+        NativeDynamoDbJsonHandler failingHandler = new NativeDynamoDbJsonHandler(failing, streams, null, mapper);
+        failingHandler.handle("CreateTable", json(createRequest("Tbl", "")), REGION);
+        failingHandler.handle("DeleteTable", json(named("Tbl")), REGION);
+
+        await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(25)).until(() -> !failNext.get());
+
+        assertThat(failing.describeTable("Tbl", REGION).getTableStatus(), is("DELETING"));
+        AwsException exists = assertThrows(AwsException.class,
+                () -> failingHandler.handle("CreateTable", json(createRequest("Tbl", "")), REGION));
+        assertThat(exists.getMessage(), is("Table already exists: Tbl"));
+        failingHandler.handle("DeleteTable", json(named("Tbl")), REGION);
+        assertThat(failing.findTable("Tbl", REGION).isPresent(), is(false));
+    }
+
+    @Test
+    void searchVectors_creatingWindow_answersNotFoundEvenForAnUnknownIndex() {
+        service.useTableStateWindows(LONG_WINDOW, 0, 0);
+        call("CreateTable", VECTOR_TABLE);
+
+        assertThat(refused("SearchVectors", search("vix")).getMessage(), is("Requested resource not found"));
+        assertThat(refused("SearchVectors", search("nope")).getMessage(), is("Requested resource not found"));
+    }
+
+    @Test
+    void searchVectors_deletingWindow_stillSearches() {
+        service.useTableStateWindows(0, LONG_WINDOW, 0);
+        call("CreateTable", VECTOR_TABLE);
+        call("DeleteTable", named("Vec"));
+
+        assertThat(call("SearchVectors", search("vix")).path("SearchResults").size(), is(0));
+    }
+
+    @Test
+    void tinyWindows_stillAnswerCreatingAndUpdating() {
+        service.useTableStateWindows(1, 0, 1);
+
+        assertThat(call("CreateTable", createRequest("Tbl", "")).path("TableDescription").path("TableStatus")
+                .asText(), is("CREATING"));
+        awaitStatus("Tbl", "ACTIVE");
+        assertThat(call("UpdateTable", """
+                {"TableName": "Tbl", "ProvisionedThroughput": {"ReadCapacityUnits": 6, "WriteCapacityUnits": 6}}
+                """).path("TableDescription").path("TableStatus").asText(), is("UPDATING"));
+    }
+
+    @Test
+    void describeStream_creatingWindow_leavesNoShardCursorOnAStreamOfSeveralShards() throws Exception {
+        DynamoDbStreamService streams = new DynamoDbStreamService(mapper, new InMemoryStorage<>(),
+                new DynamoDbStreamService.Settings(2, null, false, false), Clock.systemUTC());
+        DynamoDbService sharded = new DynamoDbService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver(REGION, "000000000000"), streams, null);
+        sharded.useTableStateWindows(LONG_WINDOW, 0, 0);
+        JsonNode created = mapper.convertValue(new NativeDynamoDbJsonHandler(sharded, streams, null, mapper)
+                .handle("CreateTable", json(createRequest("Tbl", """
+                        , "StreamSpecification": {"StreamEnabled": true, "StreamViewType": "KEYS_ONLY"}
+                        """)), REGION).getEntity(), JsonNode.class);
+        String streamArn = created.path("TableDescription").path("LatestStreamArn").asText();
+
+        JsonNode described = mapper.convertValue(new NativeDynamoDbStreamsJsonHandler(streams, sharded,
+                new RegionResolver(REGION, "000000000000"), mapper).handle("DescribeStream",
+                json("{\"StreamArn\": \"" + streamArn + "\", \"Limit\": 1}"), REGION).getEntity(), JsonNode.class)
+                .path("StreamDescription");
+
+        assertThat(described.path("Shards").size(), is(0));
+        assertThat(described.path("LastEvaluatedShardId").isNull(), is(true));
+    }
+
+    @Test
+    void cancelTableStateWindows_leavesTheTableInItsState() {
+        service.useTableStateWindows(SHORT_WINDOW, 0, 0);
+        call("CreateTable", createRequest("Tbl", ""));
+        service.cancelTableStateWindows();
+        service.useTableStateWindows(600, 0, 0);
+        call("CreateTable", createRequest("Probe", ""));
+
+        awaitStatus("Probe", "ACTIVE");
+
+        assertThat(statusOf("Tbl"), is("CREATING"));
     }
 }
