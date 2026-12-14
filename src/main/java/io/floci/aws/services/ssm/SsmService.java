@@ -407,7 +407,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         // AWS never moves an Advanced parameter back to Standard behind an overwrite that omits the tier
         // or asks for Intelligent-Tiering.
         parameter.setTier(tier != null ? tier : existing != null ? tierOf(existing) : "Standard");
-        parameter.setArn(regionResolver.buildArn("ssm", region, parameterResource(name)));
+        parameter.setArn(parameterArn(name, region));
         parameter.setEncryptedValue(encryptedValueOf(parameter, region));
         parameter.setLastModifiedDate(Instant.now());
         parameter.setLastModifiedUser(lastModifiedUser);
@@ -440,14 +440,24 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         }
         try {
             byte[] ciphertext = kmsService.encrypt(parameter.getKeyId(),
-                    parameter.getValue().getBytes(StandardCharsets.UTF_8),
-                    Map.of("PARAMETER_ARN", parameter.getArn()), region);
+                    parameter.getValue().getBytes(StandardCharsets.UTF_8), encryptionContext(parameter.getArn()),
+                    region);
             return Base64.getEncoder().encodeToString(ciphertext);
         } catch (AwsException e) {
             LOG.warnv("Storing SecureString {0} without a ciphertext: KMS cannot encrypt under {1}: {2}",
                     parameter.getArn(), parameter.getKeyId(), e.getMessage());
             return null;
         }
+    }
+
+    /** The encryption context AWS encrypts and decrypts the SecureString values of a parameter with. */
+    static Map<String, String> encryptionContext(String parameterArn) {
+        return Map.of("PARAMETER_ARN", parameterArn);
+    }
+
+    /** The ARN of the caller's parameter {@code name} in {@code region}. */
+    String parameterArn(String name, String region) {
+        return regionResolver.buildArn("ssm", region, parameterResource(name));
     }
 
     /** AWS's form is {@code parameter/<name>} whether or not the name starts with a slash. */

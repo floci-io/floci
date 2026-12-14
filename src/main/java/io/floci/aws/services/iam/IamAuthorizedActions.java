@@ -6,6 +6,8 @@ import io.floci.aws.core.common.VendoredResources;
 import jakarta.ws.rs.core.MultivaluedMap;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -119,15 +121,16 @@ public final class IamAuthorizedActions {
      * on a resource of {@code type}, and takes its namespace's {@code viaService} key, where the file gives one, naming
      * the service's {@code endpoint}. With {@code source}, it acts on what the source a copy reads holds rather than on
      * what the copy writes: a CopyObject's {@code kms:Decrypt} on the key its source is encrypted with. The request
-     * carries {@code context}, where the file gives one, and is not made for an operation's request {@code unless}
-     * leaves it out for, where the file gives that.
+     * carries {@code context}, where the file gives one, is not made for an operation's request {@code unless}
+     * leaves it out for, and is made only for one {@code when} gives, where the file gives those.
      */
     public record Forwarded(String action, String type, String viaService, String endpoint, boolean source,
-                            ForwardedUnless unless, ForwardedContext context) {
+                            ForwardedUnless unless, ForwardedWhen when, ForwardedContext context) {
 
         /** Whether the operation's own request {@code request} has its service make this one. */
         public boolean madeFor(JsonNode request) {
-            return unless == null || !unless.value().equals(JsonNodes.asText(request.path(unless.member()), null));
+            return (unless == null || !unless.value().equals(JsonNodes.asText(request.path(unless.member()), null)))
+                    && (when == null || when.holds(request));
         }
     }
 
@@ -137,6 +140,18 @@ public final class IamAuthorizedActions {
      * an option (METADATA_ONLY) to return only metadata, removing the requirement for AWS KMS permissions".
      */
     public record ForwardedUnless(String member, String value) {
+    }
+
+    /**
+     * What a forwarded request is made for alone: the operation's own request giving its boolean {@code member} the
+     * value {@code value}, read as a handler reads a boolean member ({@link JsonNodes#asBoolean}), an absent one as
+     * false. Parameter Store asks KMS to decrypt only "When you use WithDecryption".
+     */
+    public record ForwardedWhen(String member, boolean value) {
+
+        boolean holds(JsonNode request) {
+            return JsonNodes.asBoolean(request.path(member), false) == value;
+        }
     }
 
     /**
@@ -154,6 +169,13 @@ public final class IamAuthorizedActions {
         /** The ARN the pair holds for an object written with an S3 Bucket Key or without one. */
         public String arn(boolean bucketKey) {
             return bucketKey ? bucketKeyArn : arn;
+        }
+
+        /** The body of the request sent with this context: {@code member} holding the one pair, of {@code arn}. */
+        public ObjectNode request(String arn) {
+            ObjectNode request = JsonNodeFactory.instance.objectNode();
+            request.putObject(member).put(key, arn);
+            return request;
         }
     }
 
@@ -874,6 +896,19 @@ public final class IamAuthorizedActions {
                 JsonNodes.asBoolean(context.path("provided"), false));
     }
 
+    /** What a forwarded request is made for alone; null where the file gives nothing. */
+    private static ForwardedWhen forwardedWhen(JsonNode when) {
+        if (when.isMissingNode()) {
+            return null;
+        }
+        String member = JsonNodes.asText(when.path("member"), null);
+        if (member == null || !when.path("value").isBoolean()) {
+            throw new IllegalStateException(RESOURCE_NAME + " makes a forwarded request only for " + when
+                    + ", which is not a boolean member and its value");
+        }
+        return new ForwardedWhen(member, when.path("value").booleanValue());
+    }
+
     /** What leaves a forwarded request out; null where the file gives nothing. */
     private static ForwardedUnless forwardedUnless(JsonNode unless) {
         if (unless.isMissingNode()) {
@@ -908,7 +943,7 @@ public final class IamAuthorizedActions {
                 }
                 uses.add(new Forwarded(action, type, viaService, endpoint,
                         JsonNodes.asBoolean(use.path("source"), false), forwardedUnless(use.path("unless")),
-                        forwardedContext(use.path("context"))));
+                        forwardedWhen(use.path("when")), forwardedContext(use.path("context"))));
             }
             found.put(namespace.getKey() + ":" + operation.getKey(), List.copyOf(uses));
         }));

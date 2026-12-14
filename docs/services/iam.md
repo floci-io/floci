@@ -3292,7 +3292,11 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   in the caller's account, as the `PutBucketEncryption` reference says AWS KMS resolves a default's alias "within
   the requester's account", an upload's in its initiator's and an object's in its owner's. The AWS managed key needs
   neither action, a disabled key is refused, and a key KMS holds nothing under is left to S3, as with IAM
-  enforcement off. Step Functions operations have `forwarded` entries too, from the two tables of its developer guide,
+  enforcement off. Parameter Store's four reads have one each for `kms:Decrypt`, which applies only to a request
+  whose `WithDecryption` is true ("When you use WithDecryption, Parameter Store calls the AWS KMS Decrypt operation
+  on your behalf"), the operations botocore gives that member, with the parameter's ARN as the encryption context
+  under `PARAMETER_ARN`: see [Parameter Types](ssm.md#parameter-types). Step Functions operations have `forwarded`
+  entries too, from the two tables of its developer guide,
   and `executionRole` gives what an execution's role needs on the key, from the guide's sentences on it:
   see [Customer managed keys under IAM enforcement](step-functions.md#customer-managed-keys-under-iam-enforcement).
 - **Object lock:**

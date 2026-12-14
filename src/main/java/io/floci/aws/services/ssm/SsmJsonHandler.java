@@ -62,11 +62,13 @@ public class SsmJsonHandler {
     private final IamService iamService;
     private final RegionResolver regionResolver;
     private final RequestContext requestContext;
+    private final SsmSecureStringReads secureStrings;
 
     @Inject
     public SsmJsonHandler(SsmService ssmService, SsmCommandService commandService, ObjectMapper objectMapper,
                           IamEnforcementFilter iamEnforcementFilter, SsmSessionJsonHandler sessionHandler,
-                          IamService iamService, RegionResolver regionResolver, RequestContext requestContext) {
+                          IamService iamService, RegionResolver regionResolver, RequestContext requestContext,
+                          SsmSecureStringReads secureStrings) {
         this.ssmService = ssmService;
         this.commandService = commandService;
         this.sessionHandler = sessionHandler;
@@ -75,6 +77,7 @@ public class SsmJsonHandler {
         this.iamService = iamService;
         this.regionResolver = regionResolver;
         this.requestContext = requestContext;
+        this.secureStrings = secureStrings;
     }
 
     public Response handle(String action, JsonNode request, String region, String authorization, URI baseUri) {
@@ -83,10 +86,10 @@ public class SsmJsonHandler {
             case "PutParameter" -> handlePutParameter(request, region);
             case "GetParameter" -> handleGetParameter(request, region, authorization);
             case "GetParameters" -> handleGetParameters(request, region, authorization);
-            case "GetParametersByPath" -> handleGetParametersByPath(request, region);
+            case "GetParametersByPath" -> handleGetParametersByPath(request, region, authorization);
             case "DeleteParameter" -> handleDeleteParameter(request, region);
             case "DeleteParameters" -> handleDeleteParameters(request, region);
-            case "GetParameterHistory" -> handleGetParameterHistory(request, region);
+            case "GetParameterHistory" -> handleGetParameterHistory(request, region, authorization);
             case "DescribeParameters" -> handleDescribeParameters(request, region);
             case "LabelParameterVersion" -> handleLabelParameterVersion(request, region);
             case "UnlabelParameterVersion" -> handleUnlabelParameterVersion(request, region);
@@ -191,9 +194,10 @@ public class SsmJsonHandler {
         authorizeSecretReads(List.of(name), withDecryption, region, authorization);
         Parameter param = ssmService.getParameter(name, withDecryption, region);
         authorizeSecretValues(List.of(param), authorization);
+        String value = answeredValue("GetParameter", request, authorization, param, region);
 
         ObjectNode response = objectMapper.createObjectNode();
-        response.set("Parameter", parameterToNode(param, withDecryption));
+        response.set("Parameter", parameterToNode(param, value));
         return Response.ok(response).build();
     }
 
@@ -224,14 +228,27 @@ public class SsmJsonHandler {
         boolean withDecryption = JsonNodes.asBoolean(request.path("WithDecryption"), false);
         authorizeSecretReads(names, withDecryption, region, authorization);
 
-        List<Parameter> params = ssmService.getParameters(names, withDecryption, region);
-        authorizeSecretValues(params, authorization);
+        List<Parameter> found = ssmService.getParameters(names, withDecryption, region);
+        authorizeSecretValues(found, authorization);
+        Map<Parameter, String> values = new LinkedHashMap<>();
+        for (Parameter p : found) {
+            try {
+                values.put(p, answeredValue("GetParameters", request, authorization, p, region));
+            } catch (AwsException e) {
+                // The Systems Manager user guide: "A SecureString whose KMS key is disabled or deleted is listed in
+                // InvalidParameters instead". Left out, it is listed among the invalid parameters.
+                if (!"InvalidKeyId".equals(e.getErrorCode())) {
+                    throw e;
+                }
+            }
+        }
+        List<Parameter> params = List.copyOf(values.keySet());
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode parametersArray = objectMapper.createArrayNode();
         List<Parameter> orderedParameters = params.stream().sorted(Comparator.comparing(Parameter::getName)).toList();
         for (Parameter p : orderedParameters) {
-            parametersArray.add(parameterToNode(p, withDecryption));
+            parametersArray.add(parameterToNode(p, values.get(p)));
         }
         response.set("Parameters", parametersArray);
         response.set("InvalidParameters", invalidParameterNames(names,
@@ -298,14 +315,13 @@ public class SsmJsonHandler {
         }
     }
 
-    private Response handleGetParametersByPath(JsonNode request, String region) {
+    private Response handleGetParametersByPath(JsonNode request, String region, String authorization) {
         if (!request.path("Path").isString()) {
             throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull("path"));
         }
         PageRequest pageRequest = pageRequest(request, GET_PARAMETERS_BY_PATH_MAX_RESULTS);
         String path = normalizeParameterPath(JsonNodes.asText(request.path("Path")), region);
         boolean recursive = JsonNodes.asBoolean(request.path("Recursive"), false);
-        boolean withDecryption = JsonNodes.asBoolean(request.path("WithDecryption"), false);
 
         List<ParameterStringFilter> filters = parameterFilters(request);
         List<Parameter> params = ssmService.getParametersByPath(path, recursive, filters, region);
@@ -321,7 +337,8 @@ public class SsmJsonHandler {
                 GET_PARAMETERS_BY_PATH_TOKEN + ssmService.accountId() + ":" + region + ":" + recursive + ":"
                         + (path.endsWith("/") ? path : path + "/") + (labeledVersions ? ":labels" : ""));
         for (Parameter p : page.items()) {
-            parametersArray.add(parameterToNode(p, withDecryption));
+            parametersArray.add(parameterToNode(p,
+                    answeredValue("GetParametersByPath", request, authorization, p, region)));
         }
         response.set("Parameters", parametersArray);
         putNextToken(response, page);
@@ -360,10 +377,9 @@ public class SsmJsonHandler {
         return invalidNames;
     }
 
-    private Response handleGetParameterHistory(JsonNode request, String region) {
+    private Response handleGetParameterHistory(JsonNode request, String region, String authorization) {
         PageRequest pageRequest = pageRequest(request, GET_PARAMETER_HISTORY_MAX_RESULTS);
         String name = normalizeParameterName(JsonNodes.asText(request.path("Name")), region);
-        boolean withDecryption = JsonNodes.asBoolean(request.path("WithDecryption"), false);
         List<ParameterHistory> history = ssmService.getParameterHistory(name, region);
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -376,7 +392,9 @@ public class SsmJsonHandler {
             ObjectNode node = objectMapper.createObjectNode();
             node.put("Name", h.getName());
             node.put("Version", h.getVersion());
-            node.put("Value", responseValue(withDecryption, h.getValue(), h.getEncryptedValue()));
+            node.put("Value", answeredValue("GetParameterHistory", request, authorization,
+                    SsmSecureStringReads.Stored.of(h, ssmService.parameterArn(h.getName(), region)).orElse(null),
+                    h.getValue(), h.getEncryptedValue(), region));
             node.put("Type", h.getType());
             if (h.getKeyId() != null) {
                 node.put("KeyId", h.getKeyId());
@@ -1428,15 +1446,38 @@ public class SsmJsonHandler {
     }
 
     /** A SecureString read without decryption answers the ciphertext PutParameter stored, as AWS does. */
-    private static String responseValue(boolean withDecryption, String value, String encryptedValue) {
-        return withDecryption || encryptedValue == null ? value : encryptedValue;
+    private static String undecryptedValue(String value, String encryptedValue) {
+        return encryptedValue == null ? value : encryptedValue;
     }
 
-    private ObjectNode parameterToNode(Parameter p, boolean withDecryption) {
+    /** {@code p}'s value as {@code operation}'s request answers it ({@link #answeredValue}). */
+    private String answeredValue(String operation, JsonNode request, String authorization, Parameter p,
+                                 String region) {
+        return answeredValue(operation, request, authorization, SsmSecureStringReads.Stored.of(p).orElse(null),
+                p.getValue(), p.getEncryptedValue(), region);
+    }
+
+    /**
+     * The value {@code operation}'s request answers for one holding {@code value}, stored encrypted as
+     * {@code encryptedValue}, and as {@code stored} where it is a SecureString, null where it is not: its ciphertext
+     * where the request does not decrypt ({@link #undecryptedValue}), else its plaintext, a SecureString's as Parameter
+     * Store gets it from KMS ({@link SsmSecureStringReads#plaintext}).
+     */
+    private String answeredValue(String operation, JsonNode request, String authorization,
+                                 SsmSecureStringReads.Stored stored, String value, String encryptedValue,
+                                 String region) {
+        if (!JsonNodes.asBoolean(request.path("WithDecryption"), false)) {
+            return undecryptedValue(value, encryptedValue);
+        }
+        return stored == null ? value : secureStrings.plaintext(operation, request, authorization, stored, region);
+    }
+
+    /** {@code p} as a read answers it, with {@code value}, its plaintext or its ciphertext, where it has one. */
+    private ObjectNode parameterToNode(Parameter p, String value) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("Name", p.getName());
-        if (p.getValue() != null) {
-            node.put("Value", responseValue(withDecryption, p.getValue(), p.getEncryptedValue()));
+        if (value != null) {
+            node.put("Value", value);
         }
         node.put("Type", p.getType());
         node.put("Version", p.getVersion());
