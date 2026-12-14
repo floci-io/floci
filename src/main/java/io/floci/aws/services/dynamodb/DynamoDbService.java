@@ -187,9 +187,22 @@ public class DynamoDbService {
     private final List<PendingWindow> suspendedWindows = new ArrayList<>();
     private final TableStateWindows tableStateWindows;
 
-    /** The milliseconds the API keeps a table CREATING, DELETING and UPDATING. */
-    record TableStateWindows(long creatingMs, long deletingMs, long updatingMs) {
+    /** The milliseconds the API keeps a table CREATING, DELETING and UPDATING, and the timer that ends them. */
+    record TableStateWindows(long creatingMs, long deletingMs, long updatingMs, WindowTimer timer) {
         static final TableStateWindows NONE = new TableStateWindows(0, 0, 0);
+
+        TableStateWindows(long creatingMs, long deletingMs, long updatingMs) {
+            this(creatingMs, deletingMs, updatingMs, WindowTimer.DELAYED);
+        }
+    }
+
+    /** Runs a table state transition once its window is over. */
+    @FunctionalInterface
+    interface WindowTimer {
+        WindowTimer DELAYED = (delayMs, task) -> CompletableFuture.delayedExecutor(delayMs, TimeUnit.MILLISECONDS,
+                command -> Thread.ofVirtual().start(command)).execute(task);
+
+        void schedule(long delayMs, Runnable task);
     }
 
     static final long MAX_DYNAMODB_LIST_INDEX = 4_294_967_294L;
@@ -1323,8 +1336,7 @@ public class DynamoDbService {
         PendingWindow window = new PendingWindow(regionResolver.getAccountId(), canonicalTableName, region, tableId,
                 transition);
         pendingWindows.put(key, window);
-        CompletableFuture.delayedExecutor(delayMs, TimeUnit.MILLISECONDS,
-                command -> Thread.ofVirtual().start(command)).execute(() ->
+        tableStateWindows.timer().schedule(delayMs, () ->
                 RequestScopes.runAs(window.accountId, () -> {
                     synchronized (tableControlLock(canonicalTableName, region)) {
                         synchronized (pendingWindows) {
