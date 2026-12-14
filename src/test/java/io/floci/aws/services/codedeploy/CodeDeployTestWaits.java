@@ -12,7 +12,7 @@ import static org.hamcrest.Matchers.oneOf;
 
 final class CodeDeployTestWaits {
 
-    private static final Matcher<Response> TERMINAL_DEPLOYMENT =
+    static final Matcher<Response> TERMINAL_DEPLOYMENT =
             new FeatureMatcher<>(oneOf("Succeeded", "Failed", "Stopped"), "a deployment with status", "status") {
                 @Override
                 protected String featureValueOf(Response response) {
