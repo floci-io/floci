@@ -2221,6 +2221,9 @@ public class EcsContainerManager implements DnsClientVpcSource {
         }
         if (launchType == LaunchType.FARGATE || launchType == LaunchType.EC2) {
             envMap.put("AWS_EXECUTION_ENV", "AWS_ECS_" + launchType.name());
+        } else if (launchType == null) {
+            LOG.debugv("Skipping the AWS_EXECUTION_ENV default for container {0} because its task has no launch type",
+                    def.getName());
         }
         if (vendingTaskRoleCredentials) {
             // The SDK credential chain reads the environment before the container-credentials

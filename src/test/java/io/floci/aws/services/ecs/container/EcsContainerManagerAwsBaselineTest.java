@@ -138,18 +138,18 @@ class EcsContainerManagerAwsBaselineTest {
     @ParameterizedTest
     @CsvSource({"FARGATE, AWS_ECS_FARGATE", "EC2, AWS_ECS_EC2"})
     void injectsExecutionEnvironmentForTaskLaunchType(LaunchType launchType, String expected) {
-        TaskDefinition taskDef = new TaskDefinition();
-        taskDef.setFamily("test-family");
-        taskDef.setContainerDefinitions(List.of(containerDef("app", "app:latest", List.of())));
-        EcsTask task = new EcsTask();
-        task.setTaskArn("arn:aws:ecs:us-east-1:000000000000:task/test-cluster/abc123");
-        task.setLaunchType(launchType);
+        assertEquals(List.of("AWS_EXECUTION_ENV=" + expected), executionEnvEntries(launchType, List.of()));
+    }
 
-        manager.startTask(task, taskDef, null, "us-east-1");
+    @Test
+    void omitsExecutionEnvironmentWhenLaunchTypeIsMissing() {
+        assertEquals(List.of(), executionEnvEntries(null, List.of()));
+    }
 
-        ArgumentCaptor<List<String>> env = ArgumentCaptor.captor();
-        verify(builder).withEnv(env.capture());
-        assertTrue(env.getValue().contains("AWS_EXECUTION_ENV=" + expected));
+    @Test
+    void taskDefinitionOverridesExecutionEnvironment() {
+        List<KeyValuePair> environment = List.of(new KeyValuePair("AWS_EXECUTION_ENV", "custom"));
+        assertEquals(List.of("AWS_EXECUTION_ENV=custom"), executionEnvEntries(LaunchType.FARGATE, environment));
     }
 
     @Test
@@ -239,6 +239,23 @@ class EcsContainerManagerAwsBaselineTest {
         assertEquals("PENDING", task.getLastStatus());
         assertEquals("STOPPED", task.getDesiredStatus());
         assertNull(task.getStartedAt());
+    }
+
+    private List<String> executionEnvEntries(LaunchType launchType, List<KeyValuePair> environment) {
+        TaskDefinition taskDef = new TaskDefinition();
+        taskDef.setFamily("test-family");
+        taskDef.setContainerDefinitions(List.of(containerDef("app", "app:latest", environment)));
+        EcsTask task = new EcsTask();
+        task.setTaskArn("arn:aws:ecs:us-east-1:000000000000:task/test-cluster/abc123");
+        task.setLaunchType(launchType);
+
+        manager.startTask(task, taskDef, null, "us-east-1");
+
+        ArgumentCaptor<List<String>> env = ArgumentCaptor.captor();
+        verify(builder).withEnv(env.capture());
+        return env.getValue().stream()
+                .filter(entry -> entry.startsWith("AWS_EXECUTION_ENV="))
+                .toList();
     }
 
     private static ContainerDefinition containerDef(String name, String image, List<KeyValuePair> env) {
