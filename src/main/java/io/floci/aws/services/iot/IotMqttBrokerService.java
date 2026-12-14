@@ -504,9 +504,8 @@ public class IotMqttBrokerService implements Resettable {
      * connection. The plaintext listener stays open to every client except one that names a custom
      * authorizer, see {@link #authorizeCustom}. A WebSocket client that names none goes through the
      * default authorizer unless its upgrade carries a SigV4 signature, which is not verified.
-     * Before these checks on either listener, the broker refuses a will with QoS above 1, a
-     * wildcard in its topic or Will Retain set on a topic starting with {@code $aws/}. MQTT 5
-     * gets AWS's reason code and MQTT 3.1.1 closes without a CONNACK.
+     * Both listeners check the will's QoS, topic and retain flag before authorization. On refusal
+     * the broker returns AWS's reason code on MQTT 5 and closes without a CONNACK on MQTT 3.1.1.
      */
     void handleEndpoint(MqttEndpoint endpoint, boolean verifyDevice) {
         long connectNanos = nanoTime.getAsLong();
@@ -730,8 +729,14 @@ public class IotMqttBrokerService implements Resettable {
         if (topic.contains("#") || topic.contains("+")) {
             return Refusal.NOT_AUTHORIZED;
         }
-        if (will.isWillRetain() && topic.startsWith("$aws/")) {
-            return Refusal.RETAIN_ON_RESERVED_TOPIC;
+        if (topic.startsWith("$")) {
+            if (will.isWillRetain()) {
+                return Refusal.RETAIN_ON_RESERVED_TOPIC;
+            }
+            // AWS IoT Core accepts a will on a reserved topic only under $aws/things/ and $aws/rules/.
+            if (!topic.startsWith("$aws/things/") && !topic.startsWith("$aws/rules/")) {
+                return Refusal.RESERVED_TOPIC;
+            }
         }
         return null;
     }
@@ -1209,6 +1214,9 @@ public class IotMqttBrokerService implements Resettable {
         long publishedNanos = nanoTime.getAsLong();
         long admitted = ruleState.get();
         vertx.runOnContext(ignored -> {
+            if ((admitted & (RULES_RESETTING | RULES_STOPPED)) != 0 || ruleState.get() != admitted) {
+                return;
+            }
             String topic = will.getWillTopic();
             byte[] payload = will.getWillMessageBytes();
             // The Device Shadow service ignores a will, but subscribers and topic rules still receive it.
@@ -1382,7 +1390,8 @@ public class IotMqttBrokerService implements Resettable {
         QOS_2_NOT_SUPPORTED(MqttConnectReturnCode.CONNECTION_REFUSED_QOS_NOT_SUPPORTED, "QOS 2 is not supported"),
         MALFORMED_PACKET(MqttConnectReturnCode.CONNECTION_REFUSED_MALFORMED_PACKET, "Packet is malformed"),
         RETAIN_ON_RESERVED_TOPIC(MqttConnectReturnCode.CONNECTION_REFUSED_UNSPECIFIED_ERROR,
-                "The retain parameter can't be true when publishing to a reserved topic.");
+                "The retain parameter can't be true when publishing to a reserved topic."),
+        RESERVED_TOPIC(MqttConnectReturnCode.CONNECTION_REFUSED_TOPIC_NAME_INVALID, "Topic can't start with $");
 
         private final MqttConnectReturnCode code;
         private final String text;

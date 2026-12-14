@@ -1101,9 +1101,12 @@ class IotMqttBrokerServiceTest {
             assertInvalidWillRefused(0, topic, false, MqttConnectReturnCode.CONNECTION_REFUSED_NOT_AUTHORIZED_5,
                     "Client is not authenticated/authorized to send the message");
         }
-        assertInvalidWillRefused(1, "$aws/things/device/shadow/update", true,
-                MqttConnectReturnCode.CONNECTION_REFUSED_UNSPECIFIED_ERROR,
-                "The retain parameter can't be true when publishing to a reserved topic.");
+        for (String topic : List.of("$aws/things/device/shadow/update", "$other/x")) {
+            assertInvalidWillRefused(1, topic, true, MqttConnectReturnCode.CONNECTION_REFUSED_UNSPECIFIED_ERROR,
+                    "The retain parameter can't be true when publishing to a reserved topic.");
+        }
+        assertInvalidWillRefused(1, "$aws/events/presence/connected/x", false,
+                MqttConnectReturnCode.CONNECTION_REFUSED_TOPIC_NAME_INVALID, "Topic can't start with $");
         MqttEndpoint mqtt3 = persistentEndpoint("will-mqtt3");
         when(mqtt3.will()).thenReturn(new MqttWill(true, "devices/status", Buffer.buffer("offline"),
                 2, false, MqttProperties.NO_PROPERTIES));
@@ -2431,6 +2434,29 @@ class IotMqttBrokerServiceTest {
 
         broker.ruleWorker.executeBlocking(() -> null, false).toCompletionStage().toCompletableFuture().get(10, TimeUnit.SECONDS);
         assertTrue(waitingRan.get(), "the evaluation waiting at the lone afterReset() still ran");
+    }
+
+    @Test
+    void aRetainedWillQueuedBeforeAResetLeavesNoRetainedMessage() throws Exception {
+        serveIotWithRuleWriting(mock(DynamoDbItemAccess.class));
+        MqttEndpoint device = mqtt5Endpoint("reset-will", 0);
+        when(device.will()).thenReturn(new MqttWill(true, "devices/reset/status", Buffer.buffer("offline"),
+                1, true, MqttProperties.NO_PROPERTIES));
+        broker.handleEndpoint(device, false);
+        Context context = vertx.getOrCreateContext();
+        AtomicBoolean disconnected = new AtomicBoolean();
+        CountDownLatch drained = new CountDownLatch(1);
+
+        context.runOnContext(ignored -> {
+            disconnected.set(broker.disconnectClient("reset-will", false));
+            broker.beforeReset();
+            broker.afterReset();
+            context.runOnContext(queued -> drained.countDown());
+        });
+
+        assertTrue(drained.await(10, TimeUnit.SECONDS), "the queued will callback ran");
+        assertTrue(disconnected.get(), "DeleteConnection ended the session");
+        assertTrue(iotService.get().listRetainedMessages(null, null).items().isEmpty());
     }
 
     /**
