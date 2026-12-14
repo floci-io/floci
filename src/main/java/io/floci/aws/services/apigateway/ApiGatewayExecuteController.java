@@ -651,8 +651,7 @@ public class ApiGatewayExecuteController {
             return null;
         }
         return resourcePolicy.refusal(buildMethodArn(region, apiId, stageName, httpMethod, path),
-                signed ? AccountResolver.SIGV4_SCHEME + " Credential=" + verifiedCredential : null,
-                routeContext.sourceIp());
+                signed ? AccountResolver.SIGV4_SCHEME + " Credential=" + verifiedCredential : null);
     }
 
     /**
@@ -1267,7 +1266,7 @@ public class ApiGatewayExecuteController {
             }
             String methodArn = buildMethodArn(region, apiId, stageName, httpMethod, requestPath);
             Map<String, List<String>> conditions = AuthorizerPolicyEvaluator.requestConditions(
-                    routeContext.sourceIp(), isSecureTransport(uriInfo));
+                    routeContext.connection(isSecureTransport(uriInfo)));
             if (!restLambdaAuthorizer.permits(verified, methodArn, conditions)) {
                 return authorizerError(scope, GatewayResponseType.ACCESS_DENIED, 403);
             }
@@ -3825,7 +3824,7 @@ public class ApiGatewayExecuteController {
 
             String methodArn = buildMethodArn(region, apiId, stageName, httpMethod, path);
             if (!authorizerPolicyEvaluator.permits(policyDocument, methodArn,
-                    routeContext.sourceIp(), isSecureTransport(uriInfo))) {
+                    routeContext.connection(isSecureTransport(uriInfo)))) {
                 return new RequestAuthorizerResult(Response.status(403)
                         .entity(jsonMessage("User is not authorized to access this resource"))
                         .type(MediaType.APPLICATION_JSON).build(), null);
