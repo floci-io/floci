@@ -7029,17 +7029,22 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * Tells the volume manager, which tears down after this, which container each attached volume's instance runs in,
-     * so it keeps the loop devices of those still running. An inventory that fails, such as a node's attachments
-     * changing while it is read, is not reported: the manager then keeps every loop device rather than release ones
-     * still in use.
+     * so it keeps the loop devices of those still running. A cluster's own node is left out unless EKS keeps its
+     * clusters running on shutdown: EKS removes it only after this teardown, so it still runs here, but it does not
+     * outlive the shutdown, and its loop devices are released with the rest. An inventory that fails, such as a node's
+     * attachments changing while it is read, is not reported: the manager then keeps every loop device rather than
+     * release ones still in use.
      */
     private void reportAttachedVolumesForShutdown() {
+        boolean clustersKeepRunning = config.services().eks().keepRunningOnShutdown();
         Map<String, String> volumeContainers = new HashMap<>();
         try {
             for (BlockDeviceAttachment attachment : blockDeviceAttachments()) {
-                if (attachment.instance().getDockerContainerId() != null) {
-                    volumeContainers.put(attachment.volume().getVolumeId(), attachment.instance().getDockerContainerId());
+                Instance inst = attachment.instance();
+                if (inst.getDockerContainerId() == null || (inst.isClusterNodeCopy() && !clustersKeepRunning)) {
+                    continue;
                 }
+                volumeContainers.put(attachment.volume().getVolumeId(), inst.getDockerContainerId());
             }
         } catch (RuntimeException e) {
             LOG.warnv("Could not list the attached EC2 volumes on shutdown, so every loop device is kept: {0}",

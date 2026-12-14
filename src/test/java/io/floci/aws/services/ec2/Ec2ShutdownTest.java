@@ -126,6 +126,31 @@ class Ec2ShutdownTest {
     }
 
     /**
+     * Without EKS keeping its clusters running, a cluster's own node does not outlive the shutdown (EKS removes it
+     * after this teardown), so its volumes are not reported and their loop devices are released with the rest.
+     */
+    @Test
+    void shutdownLeavesOutAClustersNodeWhenEksDoesntKeepItsClustersRunning() throws Exception {
+        Ec2VolumeBlockDeviceManager volumeManager = mock(Ec2VolumeBlockDeviceManager.class);
+        Instance copy = instance("i-copy", InstanceState.running(), "c-copy");
+        copy.setClusterNodeCopy(true);
+        EmulatorConfig config = config(dir, false, true);
+        seed(config, OTHER_ACCOUNT, copy);
+        seedVolumes(config, OTHER_ACCOUNT, attachedVolume("vol-copy", "i-copy", "/dev/xvdf"),
+                attachedVolume("vol-cluster", "i-cluster", "/dev/xvdf"));
+        Ec2Service service = service(false, mock(Ec2ContainerManager.class), volumeManager);
+        ClusterNodeInstanceProvider nodes = mock(ClusterNodeInstanceProvider.class);
+        when(nodes.findInstance(OTHER_ACCOUNT, REGION, "i-cluster"))
+                .thenReturn(Optional.of(instance("i-cluster", InstanceState.running(), "c-cluster")));
+        service.setClusterNodeInstanceProvider(nodes);
+
+        service.beginShutdown();
+        service.stopManagedContainers();
+
+        verify(volumeManager).attachedAtShutdown(Map.of("vol-node", "c-node", "vol-plain", "c-plain"));
+    }
+
+    /**
      * EC2's stored copy of a cluster node keeps the container the node had when the copy was stored; the node its
      * cluster serves now, which may have been replaced since, gives the container reported.
      */
