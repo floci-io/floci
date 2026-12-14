@@ -50,12 +50,11 @@ class S3TablesIcebergIamIntegrationTest {
             send(signer, "GET", "/iceberg/v1/config?warehouse=" + encoded(bucket), null).then()
                     .statusCode(403)
                     .contentType("application/json")
-                    .header("x-amzn-ErrorType", "IrcForbiddenResponse:http://internal.amazon.com/coral/"
-                            + "com.amazon.s3tablebuckets.irc/")
+                    .header("x-amzn-ErrorType", nullValue())
                     .body("size()", equalTo(1))
                     .body("error.size()", equalTo(3))
                     .body("error.code", equalTo(403))
-                    .body("error.type", equalTo("forbidden"))
+                    .body("error.type", equalTo("AccessDeniedException"))
                     .body("error.message", containsString("not authorized to perform: s3tables:GetTableBucket"))
                     .body("error.message", containsString("on resource: " + bucket));
             send(signer, "GET", "/buckets/" + encoded(bucket), null).then().statusCode(403)

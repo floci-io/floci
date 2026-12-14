@@ -172,13 +172,6 @@ DOCUMENTED: dict[str, dict] = {
                     "events": "CloudTrail EventName"},
         "members": fetch_s3tables_iceberg_rest_members.OUTPUT,
         "translations": fetch_s3tables_iceberg_rest_translations.OUTPUT,
-        # The AWS page has no denial response definition. Wire observation in floci-io/floci#11025.
-        "accessDenied": {
-            "status": 403,
-            "errorWrapperMember": "error",
-            "errorType": "forbidden",
-            "errorTypeHeader": "IrcForbiddenResponse:http://internal.amazon.com/coral/com.amazon.s3tablebuckets.irc/",
-        },
     },
 }
 
@@ -373,10 +366,10 @@ def definition_ref(lines: list[str], index: int | None, kind: str) -> str | None
     return None
 
 
-def forbidden_response(definition: str, line: int, link: str) -> str:
+def forbidden_response(lines: list[str], operation_line: int | None, link: str) -> str:
     """The response component the operation whose method key is on the line answers a 403 with."""
-    lines = definition.split("\n")
-    name = definition_ref(lines, definition_path(lines, line - 1, "responses", "403"), "responses")
+    status = definition_path(lines, operation_line, "responses", "403") if operation_line is not None else None
+    name = definition_ref(lines, status, "responses")
     if name is None:
         raise SystemExit(f"error: {link} answers no 403 with a response component")
     return name
@@ -570,7 +563,7 @@ def build_documented(spec: dict, fetch=fetch_url, inputs=None) -> dict:
             definitions[raw] = fetch(raw)
         refs.add(ref)
         method, defined = defined_route(definitions[raw], line, row["Open API definition"])
-        response = forbidden_response(definitions[raw], line, row["Open API definition"])
+        response = forbidden_response(definitions[raw].split("\n"), line - 1, row["Open API definition"])
         if response not in refusals:
             refusals[response] = access_denied(definitions[raw], response, row["Open API definition"])
         page_method, route, prefix, differs = documented_route(row.get("REST path", ""), defined)
@@ -801,6 +794,7 @@ def build_tabulated(spec: dict, fetch=fetch_url, inputs=None) -> dict:
     url = SERVICE_REFERENCE.format(scope)
     reference = json.loads(fetch(url))
     operations: dict[str, dict] = {}
+    refusals = set()
     for row in rows:
         name = row[columns["operation"]]
         actions = [action.strip() for action in row[columns["actions"]].split(",")]
@@ -813,6 +807,8 @@ def build_tabulated(spec: dict, fetch=fetch_url, inputs=None) -> dict:
             raise SystemExit(f"error: {name} on {spec['page']}: {row[columns['path']]!r} is no route "
                              f"{definition} defines")
         method, path = match.groups()
+        operation_line = definition_path(lines, -1, "paths", path, method.lower())
+        refusals.add(forbidden_response(lines, operation_line, f"{method} {path} in {definition}"))
         operation = actions[0].split(":", 1)[1]
         members = inputs(scope, operation) if inputs is not None else set()
         route = {"requestUri": root + path,
@@ -834,14 +830,18 @@ def build_tabulated(spec: dict, fetch=fetch_url, inputs=None) -> dict:
     if translations:
         raise SystemExit(f"error: {spec['translations']} translates {sorted(translations)}, which "
                          f"{spec['page']} lists no route of")
+    if len(refusals) != 1:
+        raise SystemExit(f"error: {spec['page']} lists operations answering a 403 with more than one response "
+                         f"{sorted(refusals)}")
+    response, = refusals
     return {
         "credentialScope": scope,
         "apiVersion": ref,
         "documented": {"page": spec["page"], "definitions": [definition], "reference": url,
                        "members": str(Path(spec["members"]).relative_to(REPO_ROOT)),
                        "translations": str(Path(spec["translations"]).relative_to(REPO_ROOT)),
-                       "retrieved": date.today().isoformat(),
-                       **({"accessDenied": spec["accessDenied"]} if "accessDenied" in spec else {})},
+                       "accessDenied": access_denied(text, response, definition),
+                       "retrieved": date.today().isoformat()},
         "operations": dict(sorted(operations.items())),
     }
 
@@ -1127,9 +1127,6 @@ def build(models: dict[str, dict], provenance: str, documented: dict[str, dict] 
     for name, model in (documented or {}).items():
         if name in routes:
             raise SystemExit(f"error: {name} is both a botocore model and a documented endpoint")
-        refusal = DOCUMENTED.get(name, {}).get("accessDenied")
-        if refusal is not None:
-            model = {**model, "documented": {**model["documented"], "accessDenied": refusal}}
         routes[name] = model
     routes = dict(sorted(routes.items()))
     with_conditions(routes, models)

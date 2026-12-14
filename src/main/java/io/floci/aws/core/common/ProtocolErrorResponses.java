@@ -74,21 +74,12 @@ public final class ProtocolErrorResponses {
      * them in {@code error}.
      */
     public static Response wrappedJson(String errorWrapperMember, String code, String message, int status) {
-        return wrappedJson(errorWrapperMember, code, message, status, null);
-    }
-
-    public static Response wrappedJson(String errorWrapperMember, String code, String message, int status,
-                                       String errorTypeHeader) {
         Map<String, Object> error = new LinkedHashMap<>();
         error.put("message", message);
         error.put("type", code);
         error.put("code", status);
-        Response.ResponseBuilder response = Response.status(status).type(MediaType.APPLICATION_JSON)
-                .entity(Map.of(errorWrapperMember, error));
-        if (errorTypeHeader != null) {
-            response.header("x-amzn-ErrorType", errorTypeHeader);
-        }
-        return response.build();
+        return Response.status(status).type(MediaType.APPLICATION_JSON)
+                .entity(Map.of(errorWrapperMember, error)).build();
     }
 
     /**

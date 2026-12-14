@@ -240,20 +240,16 @@ class IamRestRoutesTest {
         IamRestRoutes refusing = routes(ROUTES.replace("\"svc\": {\"credentialScope\": \"svc\",",
                 "\"svc\": {\"credentialScope\": \"svc\", \"documented\": {\"page\": \"https://docs.example/svc\", "
                         + "\"accessDenied\": {\"status\": 403, \"errorWrapperMember\": \"error\"}},"));
-        assertEquals(Optional.of(new DocumentedAccessDenied(403, "error", "AccessDeniedException", null)),
-                refusing.documentedAccessDenied("svc"));
+        assertEquals(Optional.of(new DocumentedAccessDenied(403, "error")), refusing.documentedAccessDenied("svc"));
         IamRestRoutes silent = routes(ROUTES.replace("\"svc\": {\"credentialScope\": \"svc\",",
                 "\"svc\": {\"credentialScope\": \"svc\", \"documented\": {\"page\": \"https://docs.example/svc\"},"));
         assertEquals(Optional.empty(), silent.documentedAccessDenied("svc"));
 
-        assertEquals(Optional.of(new DocumentedAccessDenied(403, "error", "AccessDeniedException", null)),
+        assertEquals(Optional.of(new DocumentedAccessDenied(403, "error")),
                 IamRestRoutes.vendored().documentedAccessDenied("glue-iceberg-rest"));
 
         for (String invalid : List.of("{\"status\": 200, \"errorWrapperMember\": \"error\"}",
-                "{\"status\": 403, \"errorWrapperMember\": \"\"}",
-                "{\"status\": \"403\", \"errorWrapperMember\": \"error\"}",
-                "{\"status\": 403, \"errorWrapperMember\": \"error\", \"errorType\": \" \"}",
-                "{\"status\": 403, \"errorWrapperMember\": \"error\", \"errorTypeHeader\": 123}")) {
+                "{\"status\": 403, \"errorWrapperMember\": \"\"}", "{\"status\": \"403\", \"errorWrapperMember\": \"error\"}")) {
             assertThrows(IllegalStateException.class, () -> routes(ROUTES.replace(
                     "\"svc\": {\"credentialScope\": \"svc\",", "\"svc\": {\"credentialScope\": \"svc\", \"documented\": "
                             + "{\"page\": \"https://docs.example/svc\", \"accessDenied\": " + invalid + "},")));

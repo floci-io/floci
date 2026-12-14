@@ -1044,6 +1044,7 @@ S3TABLES_DEFINITION = "\n".join([
     "  /v1/config:",
     "    get:",
     "      operationId: getConfig",
+    *FORBIDDEN,
     "      parameters:",
     "        - name: warehouse",
     "          in: query",
@@ -1052,36 +1053,44 @@ S3TABLES_DEFINITION = "\n".join([
     *shared("prefix"),
     "    get:",
     "      operationId: listNamespaces",
+    *FORBIDDEN,
     "    post:",
     "      operationId: createNamespace",
+    *FORBIDDEN,
     *body("CreateNamespaceRequest"),
     "  /v1/{prefix}/namespaces/{namespace}:",
     *shared("prefix", "namespace"),
     "    get:",
     "      operationId: loadNamespaceMetadata",
+    *FORBIDDEN,
     "    delete:",
     "      operationId: dropNamespace",
+    *FORBIDDEN,
     "  /v1/{prefix}/namespaces/{namespace}/tables:",
     *shared("prefix", "namespace"),
     "    post:",
     "      operationId: createTable",
+    *FORBIDDEN,
     *body("CreateTableRequest"),
     "  /v1/{prefix}/namespaces/{namespace}/tables/{table}:",
     *shared("prefix", "namespace", "table"),
     "    get:",
     "      operationId: loadTable",
+    *FORBIDDEN,
     "    post:",
     "      operationId: updateTable",
+    *FORBIDDEN,
     *body("CommitTableRequest"),
     "    head:",
     "      operationId: tableExists",
+    *FORBIDDEN,
     "  /v1/{prefix}/tables/rename:",
     *shared("prefix"),
     "    post:",
     "      operationId: renameTable",
+    *FORBIDDEN,
     *body("RenameTableRequest"),
-    "components:",
-    "  schemas:",
+    *COMPONENTS,
     "    Namespace:",
     "      type: array",
     "      items:",
@@ -1461,9 +1470,8 @@ def test_evidence_the_specification_does_not_bear_out_is_refused(s3tables, reque
 
 
 def test_verify_compares_a_listed_endpoint_with_its_page(monkeypatch, s3tables):
-    refusal = {"status": 403, "errorWrapperMember": "error", "errorType": "forbidden",
-               "errorTypeHeader": "ExampleForbiddenResponse"}
-    monkeypatch.setattr(r, "DOCUMENTED", {"s3tables-iceberg-rest": {**s3tables, "accessDenied": refusal}})
+    monkeypatch.setattr(r, "DOCUMENTED", {"s3tables-iceberg-rest": s3tables})
+    refusal = {"status": 403, "response": "ForbiddenResponse", "errorWrapperMember": "error"}
     sources = {S3TABLES_PAGE: LISTED, S3TABLES_RAW: S3TABLES_DEFINITION, S3TABLES_REFERENCE: REFERENCE}
     vendored = r.carried_documented(r.render(r.build({}, "test", {
         "s3tables-iceberg-rest": r.build_documented(s3tables, fetcher(sources), inputs)})))
@@ -1473,6 +1481,9 @@ def test_verify_compares_a_listed_endpoint_with_its_page(monkeypatch, s3tables):
     assert r.verify_documented(vendored, fetcher(dict(sources, **{S3TABLES_PAGE: moved})), inputs) == 1
     retyped = reference(PutTableData=["TableBucket"], GetTableData=["Table"])
     assert r.verify_documented(vendored, fetcher(dict(sources, **{S3TABLES_REFERENCE: retyped})), inputs) == 1
+    missing_403 = S3TABLES_DEFINITION.replace("\n".join(FORBIDDEN) + "\n", "", 1)
+    with pytest.raises(SystemExit, match="GET /v1/config .*answers no 403"):
+        r.build_documented(s3tables, fetcher({**sources, S3TABLES_RAW: missing_403}), inputs)
 
 
 def test_a_definition_gives_each_route_its_query_parameters_and_its_labels_parameters():
