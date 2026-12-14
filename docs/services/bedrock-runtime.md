@@ -74,7 +74,7 @@ stalls, the proxy closes it and returns the known model error without body detai
 
 ## CLI Backend
 
-The `cli` backend answers `Converse` and `ConverseStream` by running a command you choose, once per request, and reading its answer from standard output. The command can be anything that speaks the protocol below: a script around a local model, or an adapter around a command-line assistant you are already signed in to. Floci has no code for any particular tool.
+The `cli` backend answers `Converse`, `ConverseStream`, `InvokeModel` and `InvokeModelWithResponseStream` by running a command you choose, once per request, and reading its answer from standard output. The command can be anything that speaks the protocol below: a script around a local model, or an adapter around a command-line assistant you are already signed in to. Floci has no code for any particular tool.
 
 Use it for local development, with Floci running on your own machine as a native binary, a JAR, or in dev mode. The command always runs where Floci runs: when Floci runs in a container (Docker, floci-cli, Testcontainers, Helm), the command runs inside that container, so you need an image with the command and the CLI it calls installed and signed in. The official image has neither, so Floci fails at startup there with a note that the command must be installed in the container.
 
@@ -317,7 +317,48 @@ else:
     print(json.dumps({"contentBlockDelta": {"delta": {"text": output}}}))
 ```
 
-For conversations with history, system prompts and streaming, [agent-cli-adapters](https://github.com/maxkuo-gc/agent-cli-adapters) is a ready-made command for both Claude Code and Codex.
+### Example: agent-cli-adapters
+
+[agent-cli-adapters](https://github.com/maxkuo-gc/agent-cli-adapters) is a ready-made command for both Claude Code and Codex that keeps the conversation history and system prompt and streams the answer. Install a binary from its releases, sign in to the CLI once (`claude auth login` or `codex login`), and point Floci at it:
+
+```bash
+export FLOCI_SERVICES_BEDROCK_RUNTIME_BACKEND=cli
+export FLOCI_SERVICES_BEDROCK_RUNTIME_CLI_COMMAND=/usr/local/bin/agent-cli-adapters
+export FLOCI_SERVICES_BEDROCK_RUNTIME_CLI_ARGS=claude,--model,sonnet
+# Codex: export FLOCI_SERVICES_BEDROCK_RUNTIME_CLI_ARGS=codex,--model,gpt-6-sol
+```
+
+`--model` answers every request with that CLI model, so an application keeps the Bedrock model IDs it already sends. Without it, the adapter maps each model ID to a CLI model name, as its README describes.
+
+Floci translates `InvokeModel` bodies to Converse before running the command, so the same command answers all four operations: Anthropic Claude Messages bodies with `claude`, and OpenAI Chat Completions bodies on an `openai.*` model ID with `codex`.
+
+```python
+import json
+
+import boto3
+from botocore.config import Config
+
+client = boto3.client(
+    "bedrock-runtime",
+    endpoint_url="http://localhost:4566",
+    region_name="us-east-1",
+    aws_access_key_id="test",
+    aws_secret_access_key="test",
+    # Above Floci's request timeout, and no retry that would start the command again.
+    config=Config(read_timeout=330, retries={"max_attempts": 1}),
+)
+response = client.invoke_model(
+    modelId="us.anthropic.claude-sonnet-5-5",
+    body=json.dumps({
+        "anthropic_version": "bedrock-2023-05-31",
+        "max_tokens": 200,
+        "messages": [{"role": "user", "content": "Say hi in one word."}],
+    }),
+)
+print(json.loads(response["body"].read())["content"][0]["text"])
+```
+
+The adapter answers text only: it returns `ValidationException` for tools, images, documents, structured output and extended thinking. To run Floci in a container, its repository has a Dockerfile that adds the adapter and both CLIs to a Floci image.
 
 ## Examples
 
