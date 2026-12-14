@@ -11,6 +11,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import tools.jackson.databind.JsonNode;
@@ -45,6 +46,7 @@ class ApiGatewayMockAuthorizerIntegrationTest {
     LambdaService lambdaService;
 
     private String apiId;
+    private String rootId;
     private String methodPath;
 
     @BeforeEach
@@ -52,13 +54,9 @@ class ApiGatewayMockAuthorizerIntegrationTest {
         apiId = given().contentType(ContentType.JSON)
                 .body(Map.of("name", "mock-authorizer-vtl"))
                 .post("/restapis").then().statusCode(201).extract().path("id");
-        String rootId = given().get("/restapis/" + apiId + "/resources")
+        rootId = given().get("/restapis/" + apiId + "/resources")
                 .then().statusCode(200).extract().path("item[0].id");
-        String resourceId = given().contentType(ContentType.JSON)
-                .body(Map.of("pathPart", "claims"))
-                .post("/restapis/" + apiId + "/resources/" + rootId)
-                .then().statusCode(201).extract().path("id");
-        methodPath = "/restapis/" + apiId + "/resources/" + resourceId + "/methods/GET";
+        methodPath = methodPathOf(createResource(rootId, "claims"));
     }
 
     @AfterEach
@@ -120,27 +118,42 @@ class ApiGatewayMockAuthorizerIntegrationTest {
                 eq(InvocationType.RequestResponse));
     }
 
-    @Test
-    void requestAuthorizerEventCarriesAGreedyResourcesVariable() throws Exception {
-        String rootId = given().get("/restapis/" + apiId + "/resources")
-                .then().statusCode(200).extract().path("item.find { it.path == '/' }.id");
-        String greedyId = given().contentType(ContentType.JSON).body(Map.of("pathPart", "{proxy+}"))
-                .post("/restapis/" + apiId + "/resources/" + rootId)
-                .then().statusCode(201).extract().path("id");
-        methodPath = "/restapis/" + apiId + "/resources/" + greedyId + "/methods/GET";
+    @ParameterizedTest
+    @CsvSource({
+            "{proxy+}, /orders/a/b, {\"proxy\":\"orders/a/b\"}",
+            "files/{key+}, /files/x/y.txt, {\"key\":\"x/y.txt\"}"
+    })
+    void requestAuthorizerEventCarriesAGreedyResourcesVariable(String resourcePath, String requestPath,
+                                                               String expectedPathParameters) throws Exception {
+        String resourceId = rootId;
+        for (String pathPart : resourcePath.split("/")) {
+            resourceId = createResource(resourceId, pathPart);
+        }
+        methodPath = methodPathOf(resourceId);
         configureAuthorizer("REQUEST", "Allow");
         configureMock("{\"statusCode\":201}", "{}");
 
         given().header("Authorization", "Bearer allowed")
-                .get("/execute-api/" + apiId + "/test/orders/a/b")
+                .get("/execute-api/" + apiId + "/test" + requestPath)
                 .then().statusCode(201);
 
-        // AWS sends the greedy variable, as the proxy event does: {"proxy":"orders/a/b"}, measured.
+        // AWS sends the greedy variable, as the proxy event does, measured on both resources.
         ArgumentCaptor<byte[]> event = ArgumentCaptor.forClass(byte[].class);
         verify(lambdaService).invokeTarget(eq("us-east-1"), eq(FUNCTION_ARN), event.capture(),
                 eq(InvocationType.RequestResponse));
         JsonNode pathParameters = JacksonConfig.jsonMapper().readTree(event.getValue()).path("pathParameters");
-        assertEquals("{\"proxy\":\"orders/a/b\"}", pathParameters.toString());
+        assertEquals(expectedPathParameters, pathParameters.toString());
+    }
+
+    private String createResource(String parentId, String pathPart) {
+        return given().contentType(ContentType.JSON)
+                .body(Map.of("pathPart", pathPart))
+                .post("/restapis/" + apiId + "/resources/" + parentId)
+                .then().statusCode(201).extract().path("id");
+    }
+
+    private String methodPathOf(String resourceId) {
+        return "/restapis/" + apiId + "/resources/" + resourceId + "/methods/GET";
     }
 
     private void configureAuthorizer(String type, String effect) throws Exception {
