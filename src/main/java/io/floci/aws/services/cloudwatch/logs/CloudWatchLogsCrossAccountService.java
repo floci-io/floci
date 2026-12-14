@@ -221,6 +221,33 @@ public class CloudWatchLogsCrossAccountService {
         return result;
     }
 
+    public synchronized void deleteAccountPolicy(String policyName, String policyType, boolean dryRun,
+                                                 String region) {
+        if (policyName == null || policyName.isBlank()) {
+            throw invalid("policyName is required.");
+        }
+        if (policyType == null || !POLICY_TYPES.contains(policyType)) {
+            throw invalid("policyType is required and must be valid.");
+        }
+        if (dryRun) {
+            throw invalid("dryRun is valid only for RETENTION_POLICY.");
+        }
+        String key = policyKey(region, policyType, policyName);
+        if (accountPolicies.get(key).isEmpty()) {
+            throw new AwsException("ResourceNotFoundException", deleteNotFoundMessage(policyType), 400);
+        }
+        accountPolicies.delete(key);
+    }
+
+    private static String deleteNotFoundMessage(String policyType) {
+        // AWS answers these two types with its own wording, the data protection one misspelled as sent.
+        return switch (policyType) {
+            case "FIELD_INDEX_POLICY" -> "Specified resource does not exist!";
+            case "DATA_PROTECTION_POLICY" -> "Specified resource does not exists!";
+            default -> "The specified account policy does not exist.";
+        };
+    }
+
     private void validatePolicyQuota(String region, String type, String policyName, String selectionCriteria) {
         List<AccountPolicy> others = accountPolicies.scan(key -> key.startsWith(region + "::" + type + "::")).stream()
                 .filter(policy -> !policyName.equals(policy.getPolicyName()))

@@ -213,13 +213,52 @@ class StsRegisteredOidcProviderIntegrationTest {
         assertEquals("The web identity token issuer is not trusted.", error.awsErrorDetails().errorMessage());
     }
 
+    /**
+     * A token naming no key ({@code kid}) is verified with the one signing key the issuer publishes, which the
+     * verifier gives for a null key id; the IAM User Guide names no {@code kid} rule.
+     */
     @Test
-    void tokenWithoutAKeyIdIsRefusedAsAnInvalidToken() throws Exception {
+    void tokenWithoutAKeyIdIsVerifiedWithTheIssuersOneKey() throws Exception {
+        when(issuerKeys.signingKey(issuer, null)).thenReturn(Optional.of(publicKey));
+
+        assertEquals(SUBJECT, assume(token(issuer, "sts.amazonaws.com", privateKey, null))
+                .subjectFromWebIdentityToken());
+    }
+
+    /**
+     * A token whose {@code kid} is no key id names a key no issuer publishes, so it is refused as a key Floci cannot
+     * find even where the issuer's one key would verify a token naming none.
+     */
+    @Test
+    void tokenWhoseKeyIdIsNoKeyIdIsRefused() throws Exception {
+        when(issuerKeys.signingKey(issuer, null)).thenReturn(Optional.of(publicKey));
+
+        for (JsonNode keyId : List.of(objectMapper.createObjectNode(), objectMapper.createArrayNode(),
+                StringNode.valueOf(""))) {
+            StsException error = assertThrows(StsException.class, () -> assume(tokenNamingKeyId(issuer,
+                    "sts.amazonaws.com", privateKey, keyId, objectMapper.createObjectNode())));
+
+            assertEquals("InvalidIdentityToken", error.awsErrorDetails().errorCode());
+            assertEquals("Couldn't retrieve verification key from your identity provider, please reference "
+                    + "AssumeRoleWithWebIdentity documentation for requirements",
+                    error.awsErrorDetails().errorMessage());
+        }
+        assertEquals(SUBJECT, assume(tokenNamingKeyId(issuer, "sts.amazonaws.com", privateKey, NullNode.getInstance(),
+                objectMapper.createObjectNode())).subjectFromWebIdentityToken());
+    }
+
+    /** Where the issuer publishes no one key the token could only mean, it is refused as a key it cannot find. */
+    @Test
+    void tokenWithoutAKeyIdIsRefusedWhenTheIssuerPublishesSeveralKeys() throws Exception {
+        when(issuerKeys.signingKey(issuer, null)).thenReturn(Optional.empty());
+
         StsException error = assertThrows(StsException.class,
                 () -> assume(token(issuer, "sts.amazonaws.com", privateKey, null)));
 
         assertEquals("InvalidIdentityToken", error.awsErrorDetails().errorCode());
         assertEquals(400, error.statusCode());
+        assertEquals("Couldn't retrieve verification key from your identity provider, please reference "
+                + "AssumeRoleWithWebIdentity documentation for requirements", error.awsErrorDetails().errorMessage());
     }
 
     @Test
@@ -677,11 +716,18 @@ class StsRegisteredOidcProviderIntegrationTest {
     /** A token as the others, its payload carrying {@code claims} beside the standard ones. */
     private String token(String tokenIssuer, String audience, RSAPrivateKey signingKey, String keyId,
                          ObjectNode claims) throws GeneralSecurityException {
+        return tokenNamingKeyId(tokenIssuer, audience, signingKey, keyId == null ? null : StringNode.valueOf(keyId),
+                claims);
+    }
+
+    /** A token as the others, its header giving {@code keyId} as its {@code kid}, whatever JSON it is, or none. */
+    private String tokenNamingKeyId(String tokenIssuer, String audience, RSAPrivateKey signingKey, JsonNode keyId,
+                                    ObjectNode claims) throws GeneralSecurityException {
         ObjectNode header = objectMapper.createObjectNode();
         header.put("alg", "RS256");
         header.put("typ", "JWT");
         if (keyId != null) {
-            header.put("kid", keyId);
+            header.set("kid", keyId);
         }
         ObjectNode payload = objectMapper.createObjectNode();
         payload.put("iss", tokenIssuer);

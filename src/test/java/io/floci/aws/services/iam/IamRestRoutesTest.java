@@ -193,6 +193,44 @@ class IamRestRoutesTest {
     }
 
     /**
+     * A documented model's routes may spell the value a label carries otherwise than the member it locates there holds
+     * it: Glue's Iceberg REST endpoint spells a catalog ID's {@code /} as {@code :}, the {@code :} after an account it
+     * leads with as it is, and a request naming no catalog ID as {@code :}, which carries no value at all.
+     */
+    @Test
+    void aDocumentedModelsLabelIsReadAsItsMemberHoldsIt() {
+        IamRestRoutes vendored = IamRestRoutes.vendored();
+        String tables = "/namespaces/db/tables/t";
+        assertEquals(Map.of("namespace", "db", "table", "t"),
+                vendored.match("glue", "GET", "/iceberg/v1/catalogs/:" + tables, null).orElseThrow().labels());
+        assertEquals("s3tablescatalog/bucket", vendored.match("glue", "GET",
+                "/iceberg/v1/catalogs/s3tablescatalog:bucket" + tables, null).orElseThrow().labels().get("catalog"));
+        assertEquals("123456789012:rmscatalog1/db1", vendored.match("glue", "GET",
+                "/iceberg/v1/catalogs/123456789012:rmscatalog1:db1" + tables, null).orElseThrow().labels()
+                .get("catalog"));
+        assertEquals("111122223333", vendored.match("glue", "GET", "/iceberg/v1/catalogs/111122223333" + tables, null)
+                .orElseThrow().labels().get("catalog"));
+        // A model spelling none gives its labels as the path does.
+        assertEquals(Map.of("ThingName", "a.b~c"), routes.match("svc", "GET", "/things/a.b~c", null).orElseThrow()
+                .labels());
+
+        String spelled = "\"svc\": {\"credentialScope\": \"svc\", "
+                + "\"documented\": {\"page\": \"https://docs.example/svc\", \"spelled\": %s},";
+        IamRestRoutes swapped = routes(ROUTES.replace("\"svc\": {\"credentialScope\": \"svc\",",
+                spelled.formatted("{\"ThingName\": {\"absent\": \"-\", \"path\": {\".\": \"~\", \"~\": \".\"}}}")));
+        assertEquals(Map.of("ThingName", "a~b.c"), swapped.match("svc", "GET", "/things/a.b~c", null).orElseThrow()
+                .labels());
+        assertEquals(Map.of(), swapped.match("svc", "GET", "/things/-", null).orElseThrow().labels());
+        for (String invalid : List.of("[]", "{\"name\": {\"path\": {}}}",
+                "{\"name\": {\"absent\": \"\", \"path\": {}}}",
+                "{\"name\": {\"absent\": \":\", \"path\": {\"/\": \"::\"}}}",
+                "{\"name\": {\"absent\": \":\", \"path\": {\"/\": \":\", \".\": \":\"}}}")) {
+            assertThrows(IllegalStateException.class, () -> routes(ROUTES.replace(
+                    "\"svc\": {\"credentialScope\": \"svc\",", spelled.formatted(invalid))), invalid);
+        }
+    }
+
+    /**
      * A documented model's block says how a request its routes take is refused, as its definition answers a 403:
      * Glue's Iceberg REST endpoint in Apache Iceberg's error, held in {@code error}. A model whose block says nothing
      * refuses in its protocol's own error.

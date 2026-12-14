@@ -26,6 +26,35 @@ bundle Floci gives the containers it launches (see [TLS](../configuration/tls.md
 authorizer on a Floci user pool verifies its tokens, as one on a Cognito user pool does on AWS. Its
 address is still a private one, so it also needs `FLOCI_SECURITY_ALLOW_PRIVATE_JWT_TARGETS=true`.
 
+## JWT signing keys
+
+The consumers the network policy covers choose the key a token is verified with from the issuer's
+JWKS the same way. A key the set declares for another purpose verifies nothing: one whose `use` is
+not `sig`, whose `key_ops` lists no `verify`, or whose `alg` is not `RS256` (RFC 7517, sections 4.2
+to 4.4). A key that declares none of these may verify a token. Where several keys share a `kid`,
+the last that may verify a token is the one it names.
+
+An HTTP API JWT authorizer takes only a token whose `kid` names a key, as the HTTP API guide requires:
+"The token must have a header claim that matches the key in the jwks_uri that signed the token." An
+AppSync OIDC provider does the same, its guide requiring the JWKS "to contain JSON fields of kty and
+kid". The guides for `AssumeRoleWithWebIdentity` and for the JWT Bearer grant's trusted token issuers
+name no `kid` rule. For those two, Floci reads a token without a `kid` (or with a null one) as
+OpenID Connect Core 1.0 allows one: it is verified with the issuer's key when the key set holds
+exactly one key, and refused when it holds several of any kind, since the specification requires a
+`kid` "If there are multiple keys in the referenced JWK Set document". A `kid` that is no key id,
+such as an object or an empty string, names no key the issuer publishes, so its token is refused.
+
+The key set is cached for 10 minutes and fetched again when a token names a `kid` the cached set
+does not publish, the sign of a rotated key that OpenID Connect Core 1.0 (section 10.1.1) gives: "The
+verifier knows to go back to the jwks_uri location to re-retrieve the keys when it sees an unfamiliar
+kid value." A token naming no key, or naming a key the set publishes for another purpose, gives no
+such sign, so it is checked against the cached set.
+
+Floci does not compare the discovery document's `issuer` with the configured issuer URL. Every
+consumer except AppSync's OIDC-only mode already requires the token's `iss` to equal that URL. A Floci
+Cognito user pool's discovery document names the issuer from Floci's base URL, so the comparison
+would refuse that pool's tokens wherever it is reached under another host name.
+
 ## Integration target addresses
 
 REST API `HTTP` and `HTTP_PROXY` integrations, HTTP API `HTTP_PROXY` integrations and WebSocket API
@@ -474,12 +503,14 @@ Who the caller is depends on the method's `authorizationType`:
 | `NONE` | Anonymous, even when the request is signed | The API's policy alone, through a statement whose `Principal` is `"*"` |
 | `CUSTOM`, `COGNITO_USER_POOLS` | Not checked against the policy | The authorizer decides |
 
-The request carries the caller's address as `aws:SourceIp`, and a signed caller's principal keys
+The request carries the keys its connection gives every IAM check: the caller's address as
+`aws:SourceIp`, whether it was sent over TLS as `aws:SecureTransport`, and `aws:UserAgent` and
+`aws:referer` from the headers that carry them. It also carries a signed caller's principal keys
 such as `aws:PrincipalArn`, which is the role's ARN for a role session. With
 [TLS](../configuration/tls.md) on, the address is that of the client Floci's TLS proxy accepted,
 not the proxy's own loopback connection; a request whose connection names no address carries no
-`aws:SourceIp`. `aws:SecureTransport`, `aws:SourceVpc` and `aws:SourceVpce` are not set, so a
-statement conditioned on one of them sees a request without that key.
+`aws:SourceIp`. `aws:SourceVpc` and `aws:SourceVpce` are not set, so a statement conditioned on
+one of them sees a request without that key.
 
 A `PRIVATE` REST API's policy is evaluated like any other API's: the check depends on the method's
 `authorizationType`, on the API having a policy and on IAM enforcement, not on the endpoint type.
@@ -656,6 +687,8 @@ Passthrough keeps repeated values repeated, in both directions: `?tag=a&tag=b` r
 - **Request** — the body is the rendered `requestTemplates` entry selected by the incoming `Content-Type` (falling back to the type without its charset), subject to `passthroughBehavior` (`NEVER` and `WHEN_NO_TEMPLATES` return `415`). Only headers and query parameters named by `integration.request.*` mappings are forwarded; unmapped inbound headers are **not** passed through — that passthrough is `HTTP_PROXY`'s job.
 - **Response** — the backend's reply runs through the method's integration responses. As in AWS, `selectionPattern` is matched against the backend's **HTTP status code** (for `AWS`/Lambda integrations it is matched against the error message instead), so `"5\\d{2}"` on a `502` integration response remaps any backend `5xx` to `502`. The matched response's `responseTemplates` render the body, `responseParameters` map `integration.response.header.*` (case-insensitively) or `integration.response.body.<jsonpath>` onto `method.response.header.*`, and `$context.responseOverride` assignments take precedence. With no integration responses configured, the backend's status and body are relayed as-is.
 
+A response header whose value would hold CR, LF, NUL or any other control character besides tab is left out of the response, as is one whose name is not a valid header name. That covers values from integration and MOCK `responseParameters`, `$context.responseOverride.header` assignments, a Lambda proxy result's `headers`, `multiValueHeaders` and `cookies`, and gateway response `gatewayresponse.header.*` mappings, which can copy the caller's query string or body. The rest of the response is sent as usual, and Floci logs a warning naming the header but not its value. A `Content-Type` chosen this way, or taken from a gateway response template's media type, falls back to the one Floci would otherwise send, and to `application/json` when that one cannot be sent either.
+
 ### Resource Method Introspection
 
 `GetResources` and `GetResource` return the configured HTTP method names in `resourceMethods`,
@@ -719,15 +752,26 @@ in that map, return `BadRequestException` rather than silently discarding or cha
 | `contentHandling` | `CONVERT_TO_TEXT` base64-encodes a binary request for mapping templates; `CONVERT_TO_BINARY` base64-decodes a text request before sending it |
 | `connectionType` / `connectionId` | `VPC_LINK` requires `connectionId` to name an existing, available VPC link; an unknown link yields `502` |
 | `cacheNamespace` / `cacheKeyParameters` | Form the response cache key (see below) |
-| `credentials` | Persisted and returned. With IAM enforcement on, a Lambda integration calls as this role: it must exist in the API's account, trust `apigateway.amazonaws.com` and be allowed `lambda:InvokeFunction`, by its own policies together with the function policy, or the call answers `500`. `arn:aws:iam::*:user/*` names the caller rather than a role, and a request carries a caller only once one was authenticated: on an `AWS_IAM` method whose signature was verified the call is not checked, and on any other method nothing stands behind the value, so the function policy decides as it does for an integration with no `credentials` |
+| `credentials` | Persisted and returned. With IAM enforcement on, an `AWS` or `AWS_PROXY` integration calls as this role: it must exist in the API's account and trust `apigateway.amazonaws.com`, or the call answers `500`. A Lambda integration's role must also be allowed `lambda:InvokeFunction`, by its own policies together with the function policy, or the call answers `500`; a call to another service is checked as described below. `arn:aws:iam::*:user/*` names the caller rather than a role, and a request carries a caller only once one was authenticated: on an `AWS_IAM` method whose signature was verified the call is not checked, and on any other method nothing stands behind the value, so the target's resource policy decides as it does for an integration with no `credentials` |
 
 Integration responses additionally accept `contentHandling`, applied as an output conversion after response templates.
 
 An `AWS` integration with another service calls it as a `path/` URI's query-protocol form (SQS and SNS) or an
-`action/` URI's JSON request. Under IAM enforcement only a Lambda call is checked: a call to another service is
-made whatever `credentials` names, and no resource policy is consulted, unlike a WebSocket route's service call. The
-exception is data Step Functions encrypts with a customer managed key, which the role needs permission on
-([Customer managed keys under IAM enforcement](step-functions.md#customer-managed-keys-under-iam-enforcement)).
+`action/` URI's JSON request. Under IAM enforcement the call is checked as the same request made directly, as a
+WebSocket route's service call is: its action, in the service's IAM namespace (`cloudwatch` for `monitoring`), on
+what the request names, `iam:PassRole` on a role it passes, and the tagging action on tags it creates. With
+`credentials` the role's policies decide together with the target's resource policy. Without them, or with the
+caller-passthrough value on a method nobody signed, the target's resource policy decides alone, for the request's
+execute-api ARN (`arn:aws:execute-api:<region>:<account>:<api-id>/<stage>/<METHOD>/<path>`, in the API's Region). A
+role API Gateway cannot assume answers `500` "Internal server error", as for Lambda. A call the role or the resource
+policy does not allow is answered by the service as it answers a request it does not authorize, such as SQS's
+`AccessDenied` or SNS's `AuthorizationError` for a query request and `AccessDeniedException` for a JSON one, and
+that answer goes through the integration responses by its status, as AWS's [SQS integration
+troubleshooting](https://repost.aws/knowledge-center/api-gateway-rest-api-sqs-errors) describes the `AccessDenied`
+an execution role without `sqs:SendMessage` gets. An operation the IAM tables do not read is refused the same way,
+since nothing says what it acts on. Data Step Functions encrypts with a customer managed key also needs the caller's
+permission on the key ([Customer managed keys under IAM
+enforcement](step-functions.md#customer-managed-keys-under-iam-enforcement)).
 
 With IAM enforcement on, an `AWS_PROXY` or `AWS` Lambda integration with no `credentials` invokes the function only when its function policy allows `apigateway.amazonaws.com` to, for the request's execute-api ARN when the statement names a `SourceArn` (`arn:aws:execute-api:<region>:<account>:<api-id>/<stage>/<METHOD>/<path>`). `<path>` is the concrete request path such as `items/42`, not the resource path template `items/{id}`, so a grant for `.../GET/items/42` covers that call, and a greedy `{proxy+}` resource is checked against the full path it matched. `<region>` is the function's Region, taken from the function ARN in the integration URI, and the API's Region when that ARN names none; it differs from the API's for a cross-Region integration, as [Lambda's guide for API Gateway](https://docs.aws.amazon.com/lambda/latest/dg/services-apigateway.html) specifies. The Lambda authorizer `methodArn` keeps the API's Region. For an `ANY` method, `<METHOD>` is the request's verb, as in a Lambda authorizer's `methodArn`; this was not measured on AWS. A refused call is answered with `500` and `{"message": "Internal server error"}`, shaped by an `API_CONFIGURATION_ERROR` or `DEFAULT_5XX` gateway response when one is set, and the function is not invoked. A call to a function that does not exist is refused the same way; with enforcement off it is still answered with `404`. See [Function policies under IAM enforcement](lambda.md#function-policies-under-iam-enforcement). An integration with `credentials` invokes as that role instead, as the `credentials` row above describes; `${stageVariables.<name>}` in the role ARN is resolved from the stage, and the role's policies see the function's Region as `aws:RequestedRegion`. REST Lambda authorizers and HTTP API integrations are not checked yet; WebSocket Lambda authorizers and WebSocket Lambda and SQS integrations are, as described under [WebSocket Data-Plane](#websocket-data-plane).
 
@@ -1200,9 +1244,11 @@ and actions and resources may be strings or arrays with wildcards. No matching A
 returns 403; a malformed policy returns 500. HTTP API simple responses continue to
 use `isAuthorized` instead of an IAM policy.
 
-Conditions can test `aws:SourceIp` (IPv4 and IPv6 CIDR ranges), `aws:SecureTransport` and
-`aws:CurrentTime`. The source IP is the connection's transport address, so a
-caller-supplied `X-Forwarded-For` header does not override it. An empty `Condition`
+Conditions can test the keys the request's connection gives every IAM check, `aws:SourceIp`
+(IPv4 and IPv6 CIDR ranges), `aws:SecureTransport`, and `aws:UserAgent` and `aws:referer` from
+the headers that carry them, as well as `aws:CurrentTime` and `aws:EpochTime`. The source IP is
+the connection's transport address, so a caller-supplied `X-Forwarded-For` header does not
+override it. An empty `Condition`
 object places no condition on its statement, as in IAM.
 
 ### HTTP API private integrations
@@ -1324,7 +1370,7 @@ ws://localhost:4566/ws/{apiId}/{stageName}
 | AWS_PROXY integration (Lambda) | ✅ |
 | AWS integration (Lambda with VTL templates) | ✅ |
 | AWS integration (AWS service, such as `sns:action/Publish` or `sqs:path`, with VTL templates) | ✅ |
-| Integration `requestParameters` (headers and query string, on AWS service integrations) | ✅ |
+| Integration `requestParameters` (headers and query string, on AWS service and `HTTP_PROXY` integrations) | ✅ |
 | HTTP_PROXY integration | ✅ |
 | HTTP integration (with VTL templates) | ✅ |
 | MOCK integration | ✅ |
@@ -1372,7 +1418,7 @@ DELETE /execute-api/{apiId}/{stageName}/@connections/{connectionId}  — Disconn
   - A call that fails, such as one IAM refuses, fails the route: a message route answers `Internal server error` and `$connect` refuses the upgrade. The failure is logged once, with the route and the connection.
   - A service's answer of `400` or more is logged and goes through the response template its status selects, as an `HTTP` integration's does, so a two-way route can shape the error; on `$connect` it refuses the upgrade.
   - With IAM enforcement on, an integration without `credentialsArn` needs the target's resource policy, such as a queue or topic policy, to allow `apigateway.amazonaws.com`, with the route's execute-api ARN as `aws:SourceArn`. One with `credentialsArn` calls as that role, which must exist in the API's account, trust `apigateway.amazonaws.com` and be allowed the action by its own policies together with the resource policy; `${stageVariables.<name>}` in the role ARN is resolved from the stage, and the role's policies see the service's Region as `aws:RequestedRegion`. Either way, the checks are the ones the same request made directly needs, in the service's IAM namespace (`cloudwatch` for the `monitoring` endpoint): the action on the resources it acts on, such as the topic `TopicArn` names for `Publish` or the queue `QueueName` names for `GetQueueUrl`, `iam:PassRole` on a role it passes, such as a `PutTargets` target's `RoleArn`, and the tagging action for tags a create carries, such as `sns:TagResource` for `CreateTopic`. Each is evaluated with the condition keys its resource gives a direct request, such as the topic's tags as `aws:ResourceTag/<key>`. An operation AWS checks by its parts, such as DynamoDB's `TransactWriteItems`, is checked as its own action, and one the IAM tables do not read is refused. A refused call fails the route with `Internal server error`. A query request is read by its top-level parameters, so its list members (`Tags.member.N.Key`) are not. `arn:aws:iam::*:user/*`, the caller's identity, names no role an integration can call as, since no AWS principal signs a WebSocket frame, so an integration with it is decided by the resource policy alone.
-- **Request parameters**: an AWS service integration applies its `requestParameters` the REST API way. `integration.request.header.<name>` sets a request header and `integration.request.querystring.<name>` a query string parameter, from a static `'value'`, `context.<name>` (the route's request context, as `$context` reads it, on `$connect` and `$disconnect` too), `stageVariables.<name>`, `route.request.header.<name>` (matched regardless of case) or `route.request.querystring.<name>` (the handshake's, so on `$connect` only), or `route.request.body.<JSONPath>` (the message). Any other source, and one that resolves to nothing, leaves the parameter unset. A Lambda `AWS` or `AWS_PROXY` integration, an `HTTP` one and an `HTTP_PROXY` one store `requestParameters` without applying them.
+- **Request parameters**: AWS service integrations and `HTTP_PROXY` integrations apply their `requestParameters` the REST API way. `integration.request.header.<name>` sets a request header and `integration.request.querystring.<name>` a query string parameter, from a static `'value'`, `context.<name>` (the route's request context, as `$context` reads it, on `$connect` and `$disconnect` too), `stageVariables.<name>`, `route.request.header.<name>` (matched regardless of case) or `route.request.querystring.<name>` (the handshake's, so on `$connect` only), or `route.request.body.<JSONPath>` (the message). Any other source, and one that resolves to nothing, leaves the parameter unset (and on `HTTP_PROXY`, a `context.*` header mapping that resolves to nothing strips any client-supplied header of the same name). An `HTTP_PROXY` integration sends an empty body on `$connect` and `$disconnect`, the raw WebSocket message payload on message routes, forwards upgrade query parameters and non-hop-by-hop headers on `$connect`, and propagates backend `4xx`/`5xx` rejection status codes and `2xx` upgrade response headers. A Lambda `AWS` or `AWS_PROXY` integration and an `HTTP` integration store `requestParameters` without applying them.
 - **Idle timeout**: 10 minutes (matching AWS default). Not configurable per-API.
 - **Max connection duration**: 2 hours (matching AWS). Connections are closed automatically.
 - **Payload size limit**: 128 KB per frame (matching AWS). Oversized messages receive an error frame.

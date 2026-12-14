@@ -7,7 +7,6 @@ import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
@@ -38,7 +37,6 @@ class ExecuteApiResourcePolicyTest {
     private static final String ROLE_SESSION = "arn:aws:sts::" + ACCOUNT + ":assumed-role/role-b/session";
     private static final String VERIFIED_CALLER = "AWS4-HMAC-SHA256 Credential=ASIAROLEB/20261002/" + REGION
             + "/execute-api/aws4_request";
-    private static final Map<String, List<String>> CONDITIONS = Map.of("aws:SourceIp", List.of("203.0.113.9"));
 
     private IamEnforcementFilter enforcement;
     private ApiGatewayService apiGatewayService;
@@ -56,7 +54,7 @@ class ExecuteApiResourcePolicyTest {
     @Test
     void aSignedCallerThePoliciesRefuseIsNamedWithTheAccountOfTheMethodArnMasked() {
         String reason = "with an explicit deny in a resource-based policy";
-        when(enforcement.signedCallerRefusal(VERIFIED_CALLER, INVOKE, METHOD_ARN, CONDITIONS))
+        when(enforcement.signedCallerRefusal(VERIFIED_CALLER, INVOKE, METHOD_ARN, Map.of()))
                 .thenReturn(Optional.of(new CallerRefusal(ROLE_SESSION, reason, "unused")));
 
         assertEquals("User: " + ROLE_SESSION + " is not authorized to perform: execute-api:Invoke on resource: "
@@ -65,7 +63,7 @@ class ExecuteApiResourcePolicyTest {
 
     @Test
     void aSignedCallerThePoliciesAllowIsNotRefused() {
-        when(enforcement.signedCallerRefusal(VERIFIED_CALLER, INVOKE, METHOD_ARN, CONDITIONS))
+        when(enforcement.signedCallerRefusal(VERIFIED_CALLER, INVOKE, METHOD_ARN, Map.of()))
                 .thenReturn(Optional.empty());
 
         assertNull(refusal(VERIFIED_CALLER));
@@ -75,7 +73,7 @@ class ExecuteApiResourcePolicyTest {
     @Test
     void theCallerCheckedIsTheVerifiedOneAlone() {
         when(enforcement.signedCallerRefusal(any(), any(), any(), any())).thenReturn(Optional.empty());
-        when(enforcement.signedCallerRefusal(VERIFIED_CALLER, INVOKE, METHOD_ARN, CONDITIONS))
+        when(enforcement.signedCallerRefusal(VERIFIED_CALLER, INVOKE, METHOD_ARN, Map.of()))
                 .thenReturn(Optional.of(new CallerRefusal(ROLE_SESSION, null, "unused")));
 
         assertEquals("User: " + ROLE_SESSION + " is not authorized to perform: execute-api:Invoke on resource: "
@@ -101,7 +99,7 @@ class ExecuteApiResourcePolicyTest {
 
     @Test
     void anAnonymousCallerThePolicyAllowsIsNotRefused() {
-        when(enforcement.anonymousCallerDecision(INVOKE, METHOD_ARN, CONDITIONS))
+        when(enforcement.anonymousCallerDecision(INVOKE, METHOD_ARN, Map.of()))
                 .thenReturn(ResourcePolicyDecision.ALLOW);
 
         assertNull(refusal(null));
@@ -110,7 +108,7 @@ class ExecuteApiResourcePolicyTest {
 
     @Test
     void anAnonymousCallerThePolicyDeniesIsToldOfTheExplicitDeny() {
-        when(enforcement.anonymousCallerDecision(INVOKE, METHOD_ARN, CONDITIONS))
+        when(enforcement.anonymousCallerDecision(INVOKE, METHOD_ARN, Map.of()))
                 .thenReturn(ResourcePolicyDecision.EXPLICIT_DENY);
 
         assertEquals("User: anonymous is not authorized to perform: execute-api:Invoke on resource: " + MASKED_ARN
@@ -119,7 +117,7 @@ class ExecuteApiResourcePolicyTest {
 
     @Test
     void anAnonymousCallerThePolicyDoesNotAllowIsToldNoPolicyAllowsIt() {
-        when(enforcement.anonymousCallerDecision(INVOKE, METHOD_ARN, CONDITIONS))
+        when(enforcement.anonymousCallerDecision(INVOKE, METHOD_ARN, Map.of()))
                 .thenReturn(ResourcePolicyDecision.NEUTRAL);
 
         assertEquals("User: anonymous is not authorized to perform: execute-api:Invoke on resource: " + MASKED_ARN
@@ -151,30 +149,33 @@ class ExecuteApiResourcePolicyTest {
     void theMaskedArnKeepsThePartitionOfTheMethodArn() {
         String methodArn = "arn:aws-cn:execute-api:cn-north-1:" + ACCOUNT + ":" + API + "/v1/GET/open";
         when(apiGatewayService.findRestApiPolicy(ACCOUNT, "cn-north-1", API)).thenReturn(Optional.of("{}"));
-        when(enforcement.anonymousCallerDecision(INVOKE, methodArn, CONDITIONS))
+        when(enforcement.anonymousCallerDecision(INVOKE, methodArn, Map.of()))
                 .thenReturn(ResourcePolicyDecision.EXPLICIT_DENY);
 
         assertEquals("User: anonymous is not authorized to perform: execute-api:Invoke on resource: "
                         + "arn:aws-cn:execute-api:cn-north-1:********3333:" + API + "/v1/GET/open"
                         + " with an explicit deny in a resource-based policy",
-                resourcePolicy.refusal(methodArn, null, "203.0.113.9"));
+                resourcePolicy.refusal(methodArn, null));
     }
 
-    /** A request whose connection names no address has no {@code aws:SourceIp}: loopback does not stand in. */
+    /**
+     * The check names no condition key of its own: the filter gives it the keys of the request's connection from the
+     * generated global condition keys table, as it does every check.
+     */
     @Test
-    void aCallerWithoutAnAddressIsCheckedWithoutASourceIp() {
+    void theCheckNamesNoConditionKeyOfItsOwn() {
         when(enforcement.signedCallerRefusal(VERIFIED_CALLER, INVOKE, METHOD_ARN, Map.of()))
                 .thenReturn(Optional.empty());
         when(enforcement.anonymousCallerDecision(INVOKE, METHOD_ARN, Map.of()))
                 .thenReturn(ResourcePolicyDecision.ALLOW);
 
-        assertNull(resourcePolicy.refusal(METHOD_ARN, VERIFIED_CALLER, null));
-        assertNull(resourcePolicy.refusal(METHOD_ARN, null, null));
+        assertNull(resourcePolicy.refusal(METHOD_ARN, VERIFIED_CALLER));
+        assertNull(resourcePolicy.refusal(METHOD_ARN, null));
         verify(enforcement).signedCallerRefusal(VERIFIED_CALLER, INVOKE, METHOD_ARN, Map.of());
         verify(enforcement).anonymousCallerDecision(INVOKE, METHOD_ARN, Map.of());
     }
 
     private String refusal(String verifiedCaller) {
-        return resourcePolicy.refusal(METHOD_ARN, verifiedCaller, "203.0.113.9");
+        return resourcePolicy.refusal(METHOD_ARN, verifiedCaller);
     }
 }

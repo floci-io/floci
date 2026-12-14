@@ -68,6 +68,16 @@ is the namesake client's (`namesake_by_model`: S3's GetBucketLifecycleConfigurat
 `MEASURED_VERSIONED` give what the Service Authorization Reference's actions table does, quoted
 with its link.
 
+A request setting a precondition S3 checks against the object it replaces or deletes needs an action beside its
+operation's own, which the S3 user guide's pages on conditional writes and conditional deletes say, copied unchanged
+into tools/aws/sources/s3-conditional-requests.json by tools/aws/fetch_s3_conditional_requests.py (`preconditions`):
+"To perform conditional writes with an HTTP If-Match header you must have the s3:PutObject and s3:GetObject
+permissions", so PutObject, CopyObject and CompleteMultipartUpload with If-Match need s3:GetObject, as DeleteObject
+does with an ETag (If-Match:* needing s3:DeleteObject alone) and DeleteObjects for each entry with one in its ETag
+element, each on a request carrying what botocore says the operation's request requires (CompleteMultipartUpload
+its uploadId). DeleteObjects names its versions in its entries, not its query, so the guide's choice for it is made
+entry by entry: s3:DeleteObject, or s3:DeleteObjectVersion for an entry naming a VersionId (`perEntry`).
+
 Where the reference lists several actions for an operation of the Bedrock Runtime and none of its own name, the
 operation's page in the Amazon Bedrock API reference says which one it is checked as, copied unchanged into
 tools/aws/sources/bedrock-runtime-required-actions.json by tools/aws/fetch_bedrock_runtime_required_actions.py
@@ -293,6 +303,9 @@ S3_API_PERMISSIONS = REPO_ROOT / "tools/aws/sources/s3-api-permissions.json"
 # What the S3 user guide says S3 sends AWS KMS as an object's encryption context, as
 # tools/aws/fetch_s3_encryption_context.py copies it.
 S3_ENCRYPTION_CONTEXT = REPO_ROOT / "tools/aws/sources/s3-encryption-context.json"
+# What the S3 user guide says a conditional request needs beside its operation's own action, and where a request
+# deleting several objects carries its precondition, as tools/aws/fetch_s3_conditional_requests.py copies them.
+S3_CONDITIONAL_REQUESTS = REPO_ROOT / "tools/aws/sources/s3-conditional-requests.json"
 # The words the guide calls what it sends ("the object ARN is used as the encryption context"), which name the member of
 # the KMS request carrying it joined in camel case.
 CONTEXT_NAMED_RE = re.compile(r"is used as the (?P<named>[a-z]+(?: [a-z]+)*)\.$")
@@ -718,6 +731,15 @@ def spellings(documents: list[dict]) -> dict[str, dict[str, str]]:
     return {namespace: dict(sorted(operations.items())) for namespace, operations in sorted(found.items())}
 
 
+def _merged_namespaces(*sources: dict[str, dict]) -> dict[str, dict]:
+    """The namespaces of each source given, the operations of one several give together."""
+    merged: dict[str, dict] = {}
+    for source in sources:
+        for namespace, operations in source.items():
+            merged.setdefault(namespace, {}).update(operations)
+    return {namespace: dict(sorted(operations.items())) for namespace, operations in sorted(merged.items())}
+
+
 def _merged_by_model(*sources: dict) -> dict:
     merged: dict = {}
     for source in sources:
@@ -943,6 +965,12 @@ def load_s3_api_permissions(source: Path = S3_API_PERMISSIONS) -> dict | None:
     """The vendored S3 API reference's sentences on what requests need and responses return only with a permission,
     none when the file is missing."""
     return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
+
+
+def load_s3_conditional_requests(source: Path = S3_CONDITIONAL_REQUESTS) -> dict:
+    """The vendored S3 user guide's sentences on what a conditional request needs. The file is required: without it
+    a conditional write or delete would need nothing beside its operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
 
 
 def merged_sources(key: str, *sources: dict | None) -> dict | None:
@@ -1995,6 +2023,153 @@ def per_entry_actions(documents: list[dict], required: dict | None) -> dict[str,
     return {namespace: dict(sorted(operations.items())) for namespace, operations in sorted(found.items())}
 
 
+def s3_body_members(data: Path | None = None) -> dict[str, list[tuple[str, str]]]:
+    """The members of each S3 operation's request body in botocore's model, as `Outer.List[].Member` paths with the
+    shape each holds, as the request resources generator reads a body (`_body_members`), from the botocore
+    `regen_rest_routes` reads unless `data` names one."""
+    from regen_iam_request_resources import _body_members
+    model = load_model(latest_model_dir(data or resolve_botocore_data(None)[0], "s3"))
+    return {operation: _body_members(model, spec["input"]["shape"])
+            for operation, spec in model["operations"].items() if "input" in spec}
+
+
+def s3_required_members(data: Path | None = None) -> dict[str, dict[str, list[str]]]:
+    """The query parameters and headers of the members each S3 operation's request requires in botocore's model, as
+    the REST routes generator reads them (`required_members`), from the botocore `regen_rest_routes` reads unless
+    `data` names one."""
+    from regen_rest_routes import required_members
+    model = load_model(latest_model_dir(data or resolve_botocore_data(None)[0], "s3"))
+    return {operation: required_members(model, operation) for operation in model["operations"]}
+
+
+def _checked_as(namespace: str, operation: str, renamed: dict[str, dict[str, str]],
+                choices: dict[str, dict]) -> set[str]:
+    """The actions an operation is checked as: both sides of its version choice (`choices`), else the one the file
+    renames it to (`renamed`), else its own name."""
+    choice = choices.get(operation)
+    if choice is not None:
+        return {choice["without"].lower(), choice["with"].lower()}
+    return {renamed.get(namespace, {}).get(operation, f"{namespace}:{operation}").lower()}
+
+
+def preconditions(documents: list[dict], source: dict | None, page: dict | None,
+                  renamed: dict[str, dict[str, str]], headers: dict[str, dict[str, str | None]] | None = None,
+                  bodies: dict[str, list[tuple[str, str]]] | None = None,
+                  requires: dict[str, dict[str, list[str]]] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The actions a request setting a precondition needs beside its operation's own, from the S3 user guide's pages on
+    conditional requests (`source`, `load_s3_conditional_requests`): for each operation a sentence's header and value
+    are listed for, each of the sentence's actions the operation is not checked as ("To perform conditional writes with
+    an HTTP If-Match header you must have the s3:PutObject and s3:GetObject permissions": PutObject, checked as
+    s3:PutObject, needs s3:GetObject). The operation is checked as its version choice's actions (the S3 user guide's,
+    `page`, `s3_version_choices`), the one the file renames it to (`renamed`) or its own name, one of which the sentence
+    must name.
+
+    Each is read where the request carries the header: botocore's member sent in it (`headers`, `request_members`), or,
+    for an operation the page says carries its precondition in an element of each entry of its body, that member of
+    botocore's list (`bodies`, `s3_body_members`), whose path names the entries (`Delete.Objects`). A sentence naming
+    the header with no value, or with the object's `ETag`, takes every value but those the header's other sentences
+    for the operation name (`except`): "To perform conditional deletes with If-Match:*, you must have s3:DeleteObject
+    permissions", so an If-Match of `*` needs no s3:GetObject. Each carries the query parameters and headers of the
+    members botocore says the operation's request requires (`requires`, `s3_required_members`), as a route several
+    operations share is told apart by: a request carrying none of them is not the operation, as a POST naming no upload
+    completes none. An operation checked as none of a sentence's actions, carrying its header nowhere, or needing more
+    with a value named alone, fails the generation, as do references including S3's with no pages to read."""
+    if not any(document.get("Name") == "s3" for document in documents):
+        return {}
+    if not source:
+        raise ValueError("the S3 user guide's pages on conditional requests are not vendored, so a conditional request "
+                         "would need nothing beside its operation's own action")
+    headers = request_members("s3") if headers is None else headers
+    bodies = s3_body_members() if bodies is None else bodies
+    requires = s3_required_members() if requires is None else requires
+    listed = {f"{document['Name']}:{action['Name']}".lower(): f"{document['Name']}:{action['Name']}"
+              for document in documents for action in document.get("Actions") or [] if isinstance(action, dict)}
+    choices = s3_version_choices(page or {})
+    elements = {entry["operation"]: entry["element"] for entry in source.get("elements", [])}
+    found: dict[str, dict[str, list[dict]]] = {}
+    for condition in source["conditions"]:
+        namespaces = {action.split(":", 1)[0] for action in condition["actions"]}
+        if namespaces != {"s3"}:
+            raise ValueError(f"the S3 user guide's sentence names actions outside s3: {condition['sentence']}")
+        for operation in condition["operations"]:
+            own = _checked_as("s3", operation, renamed, choices)
+            if not own & {action.lower() for action in condition["actions"]}:
+                raise ValueError(f"s3:{operation} is checked as {sorted(own)}, none of what the S3 user guide's "
+                                 f"sentence names: {condition['sentence']}")
+            needed = [action for action in condition["actions"] if action.lower() not in own]
+            if not needed:
+                continue
+            value = condition.get("value")
+            if value not in (None, "ETag"):
+                raise ValueError(f"s3:{operation} needs {needed} for {condition['header']} {value} alone, which the "
+                                 f"file cannot say: {condition['sentence']}")
+            unknown = [action for action in needed if action.lower() not in listed]
+            if unknown:
+                raise ValueError(f"the S3 user guide names {unknown}, which the reference does not list")
+            exempt = sorted({other["value"] for other in source["conditions"]
+                             if other["header"] == condition["header"] and operation in other["operations"]
+                             and other.get("value") not in (None, "ETag")})
+            sent = [(member, header) for member, header in headers.get(operation, {}).items()
+                    if header and header.lower() == condition["header"].lower()]
+            if len(sent) == 1:
+                carried = {"member": sent[0][0], "header": sent[0][1]}
+            elif operation in elements:
+                paths = [path for path, _ in bodies.get(operation, []) if path.endswith("[]." + elements[operation])]
+                if len(paths) != 1:
+                    raise ValueError(f"botocore gives s3:{operation} {len(paths)} entries' {elements[operation]}, "
+                                     f"which the S3 user guide says it carries its precondition in")
+                entries, member = paths[0].rsplit("[].", 1)
+                carried = {"member": member, "entries": entries}
+            else:
+                raise ValueError(f"botocore gives s3:{operation} no {condition['header']} header nor an element the "
+                                 f"S3 user guide names: {condition['sentence']}")
+            required = requires.get(operation) or {}
+            for action in needed:
+                found.setdefault("s3", {}).setdefault(operation, []).append(
+                    {"action": listed[action.lower()], **carried, **({"except": exempt} if exempt else {}),
+                     **({"requires": required} if required else {})})
+    return {namespace: dict(sorted(operations.items())) for namespace, operations in sorted(found.items())}
+
+
+def s3_per_entry(documents: list[dict], page: dict | None, versioned: dict[str, dict[str, dict]],
+                 bodies: dict[str, list[tuple[str, str]]] | None = None) -> dict[str, dict[str, list[dict]]]:
+    """The action an S3 operation needs on each entry of its body, for one the S3 user guide gives a version choice
+    (`page`, `s3_version_choices`) that its request names in each entry rather than in its query (`versioned`):
+    DeleteObjects names each object it deletes, with its version, in `Delete.Objects[]`, so each entry is
+    s3:DeleteObject, or s3:DeleteObjectVersion where it names a `VersionId`. The entry's member is the one of
+    botocore's list named as the choice's parameter (`bodies`, `s3_body_members`), and the type the one of the action's
+    whose name and `Key` name the shape of the entry's key (`ObjectKey`, an object), as the request resources
+    generator reads such a body (`body_only_identifiers`). An entry with no such key, or one naming several types,
+    fails the generation."""
+    if not any(document.get("Name") == "s3" for document in documents):
+        return {}
+    from regen_iam_request_resources import stem
+    bodies = s3_body_members() if bodies is None else bodies
+    types = {action["Name"]: [resource["Name"] for resource in action.get("Resources") or []]
+             for document in documents if document.get("Name") == "s3" for action in document.get("Actions") or []}
+    found: dict[str, dict[str, list[dict]]] = {}
+    for operation, choice in s3_version_choices(page or {}).items():
+        if operation in versioned.get("s3", {}):
+            continue
+        paths = bodies.get(operation, [])
+        named = [path for path, _ in paths if "[]." in path
+                 and path.rsplit("[].", 1)[1].lower() == choice["parameter"].lower()]
+        if not named:
+            continue
+        if len(named) != 1:
+            raise ValueError(f"botocore gives s3:{operation} {len(named)} entries naming {choice['parameter']}")
+        entries, member = named[0].rsplit("[].", 1)
+        keys = [shape for path, shape in paths if path.startswith(entries + "[].")
+                and "." not in path[len(entries) + 3:]]
+        kinds = [kind for kind in types.get(choice["without"].split(":", 1)[1], [])
+                 if any(stem(shape) == stem(kind) + "key" for shape in keys)]
+        if len(kinds) != 1:
+            raise ValueError(f"s3:{operation}'s entries name {len(kinds)} types of {choice['without']} by their key")
+        found.setdefault("s3", {})[operation] = [
+            {"action": choice["without"], "type": kinds[0], "versioned": {"member": member, "with": choice["with"]}}]
+    return found
+
+
 def _session_tag_companions(documents: list[dict], page: dict | None) -> dict[str, dict[str, list[dict]]]:
     """The session tag companions of `companions`: an operation the page names the attribute or claim of needs the
     page's action where the reference's action of the operation's name takes a key of the page's request key, and
@@ -2053,6 +2228,7 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         query = s3_query_parameters()
     renamed = with_endpoint_operations(authorized_actions(documents, page, models, query), documents,
                                        load_endpoint_permissions())
+    sections = vendored_sections(documents, page, models, query, renamed)
     return {
         "_source": {
             "generator": "tools/aws/regen_iam_authorized_actions.py",
@@ -2063,11 +2239,13 @@ def build(documents: list[dict], provenance: str, routed: list[str],
         "authorizedActions": renamed,
         "actionsWithoutResourceTypes": actions_without_resource_types(documents, routed),
         "authorizedByMethod": authorized_by_method(documents, methods or {}, renamed),
-        **vendored_sections(documents, page, models, query, renamed),
+        **sections,
         "companions": companions(documents, source_identity, requests, session_tags, merged_sources(
             "required", load_required_permissions(), load_s3_api_permissions()), load_endpoint_permissions(), page,
             load_required_together_permissions()),
-        "perEntry": per_entry_actions(documents, load_required_permissions()),
+        "perEntry": _merged_namespaces(per_entry_actions(documents, load_required_permissions()),
+                                       s3_per_entry(documents, page, sections["versioned"])),
+        "preconditions": preconditions(documents, load_s3_conditional_requests(), page, renamed),
         "returnedOnlyIf": returned_only_if(documents, merged_sources(
             "returnedOnlyIf", load_response_permissions(), load_s3_api_permissions()), page=page),
         "conditionallyRequired": conditionally_required(documents, page),
@@ -2108,6 +2286,16 @@ def _forwarded_unless_holds(unless) -> bool:
 
 def render(document: dict) -> str:
     return json.dumps(document, indent=2) + "\n"
+
+
+def _valid_requires(requires: object) -> bool:
+    """Whether `requires` names, as `required_members` does, the query parameters and headers a request must carry, at
+    least one of either."""
+    names = {"query": re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$"), "headers": HEADER_NAME_RE}
+    return isinstance(requires, dict) and bool(requires) and set(requires) <= set(names) and all(
+        isinstance(listed, list) and listed and all(isinstance(name, str) and names[kind].match(name)
+                                                    for name in listed)
+        for kind, listed in requires.items())
 
 
 def validate(document: dict, routed: list[str], methods: dict[str, dict[str, list[str]]] | None = None) -> list[str]:
@@ -2190,10 +2378,32 @@ def _section_problems(document: dict) -> list[str]:
     for namespace, operations in (document.get("perEntry") or {}).items():
         for operation, needed in (operations.items() if isinstance(operations, dict) else []):
             for each in (needed if isinstance(needed, list) else [None]):
-                if not isinstance(each, dict) or set(each) != {"action", "type"} \
-                        or not action_of(namespace, each.get("action")) or not NAME_RE.match(str(each.get("type"))):
+                version = each.get("versioned") if isinstance(each, dict) else None
+                if not isinstance(each, dict) or set(each) - {"versioned"} != {"action", "type"} \
+                        or not action_of(namespace, each.get("action")) or not NAME_RE.match(str(each.get("type"))) \
+                        or "versioned" in each and (not isinstance(version, dict)
+                                                    or set(version) != {"member", "with"}
+                                                    or not NAME_RE.match(str(version.get("member")))
+                                                    or not action_of(namespace, version.get("with"))):
                     problems.append(f"perEntry {namespace}:{operation} is not an action of {namespace} and a "
-                                    f"resource type")
+                                    f"resource type, with the entry's member choosing another action of it")
+    for namespace, operations in (document.get("preconditions") or {}).items():
+        for operation, needed in (operations.items() if isinstance(operations, dict) else []):
+            for each in (needed if isinstance(needed, list) else [None]):
+                carried = set(each) - {"action", "member", "except", "requires"} if isinstance(each, dict) else set()
+                if not isinstance(each, dict) or not {"action", "member"} <= set(each) \
+                        or carried not in ({"header"}, {"entries"}) or not action_of(namespace, each.get("action")) \
+                        or not NAME_RE.match(str(each.get("member"))) \
+                        or "header" in each and not re.fullmatch(r"[A-Za-z0-9-]+", str(each["header"])) \
+                        or "entries" in each and not re.fullmatch(r"[A-Z][A-Za-z0-9]*(?:\.[A-Z][A-Za-z0-9]*)*",
+                                                                  str(each["entries"])) \
+                        or "except" in each and (not isinstance(each["except"], list) or not each["except"]
+                                                 or not all(isinstance(value, str) and value
+                                                            for value in each["except"])) \
+                        or "requires" in each and not _valid_requires(each["requires"]):
+                    problems.append(f"preconditions {namespace}:{operation} is not an action of {namespace} with the "
+                                    f"member carrying the precondition, in a header or in each entry, the values "
+                                    f"needing none, and what the operation's request requires")
     for namespace, operations in (document.get("returnedOnlyIf") or {}).items():
         for operation, gated in (operations.items() if isinstance(operations, dict) else []):
             for gate in (gated if isinstance(gated, list) else [None]):
@@ -2735,6 +2945,14 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"error: {REQUIRED_TOGETHER_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the "
                           f"user guides do (run tools/aws/fetch_required_together_permissions.py)", file=sys.stderr)
                     return 1
+            conditional_requests = load_s3_conditional_requests()
+            if args.source_dir is None:
+                import fetch_s3_conditional_requests
+                if fetch_s3_conditional_requests.stale(conditional_requests,
+                                                       *fetch_s3_conditional_requests.fetch_all()):
+                    print(f"error: {S3_CONDITIONAL_REQUESTS.relative_to(REPO_ROOT)} no longer says what the S3 user "
+                          f"guide does (run tools/aws/fetch_s3_conditional_requests.py)", file=sys.stderr)
+                    return 1
             models = _routes(args.routes)["models"]
             query = s3_query_parameters()
             upstream = with_endpoint_operations(authorized_actions(documents, page, models, query), documents,
@@ -2750,11 +2968,14 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: could not read the Service Reference ({e})", file=sys.stderr)
             return 2
         untrue, added = verify_against(vendored, upstream)
-        sections = {**vendored_sections(documents, page, models, query, upstream),
+        named = vendored_sections(documents, page, models, query, upstream)
+        sections = {**named,
                     "companions": companions(documents, source_identity, None, session_tags, merged_sources(
                         "required", load_required_permissions(), s3_api_permissions), endpoint_permissions, page,
                         together_permissions),
-                    "perEntry": per_entry_actions(documents, load_required_permissions()),
+                    "perEntry": _merged_namespaces(per_entry_actions(documents, load_required_permissions()),
+                                                   s3_per_entry(documents, page, named["versioned"])),
+                    "preconditions": preconditions(documents, conditional_requests, page, upstream),
                     "returnedOnlyIf": returned_only_if(documents, merged_sources(
                         "returnedOnlyIf", load_response_permissions(), s3_api_permissions), page=page),
                     "conditionallyRequired": conditionally_required(documents, page),

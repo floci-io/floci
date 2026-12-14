@@ -2244,6 +2244,187 @@ def test_a_malformed_s3_companion_is_rejected(companion):
 
 
 # --------------------------------------------------------------------------- #
+# What a conditional request needs beside its operation's own action, and a delete's action on each entry
+# --------------------------------------------------------------------------- #
+
+WRITES_PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-writes.html"
+DELETES_PAGE = "https://docs.aws.amazon.com/AmazonS3/latest/userguide/conditional-deletes.html"
+WRITES = ["PutObject", "CompleteMultipartUpload", "CopyObject"]
+CONDITIONAL_REQUESTS = {
+    "conditions": [
+        {"page": WRITES_PAGE, "header": "If-None-Match", "actions": ["s3:PutObject"], "operations": WRITES,
+         "sentence": "To perform conditional writes with the HTTP If-None-Match header you must have the s3:PutObject "
+                     "permission."},
+        {"page": WRITES_PAGE, "header": "If-Match", "actions": ["s3:PutObject", "s3:GetObject"], "operations": WRITES,
+         "sentence": "To perform conditional writes with an HTTP If-Match header you must have the s3:PutObject and "
+                     "s3:GetObject permissions."},
+        {"page": DELETES_PAGE, "header": "If-Match", "value": "ETag", "actions": ["s3:DeleteObject", "s3:GetObject"],
+         "operations": ["DeleteObject", "DeleteObjects"],
+         "sentence": "To perform conditional deletes with the If-Match header with the ETag value, you must have the "
+                     "s3:DeleteObject and s3:GetObject permissions."},
+        {"page": DELETES_PAGE, "header": "If-Match", "value": "*", "actions": ["s3:DeleteObject"],
+         "operations": ["DeleteObject", "DeleteObjects"],
+         "sentence": "To perform conditional deletes with If-Match:*, you must have s3:DeleteObject permissions."}],
+    "elements": [{"page": DELETES_PAGE, "operation": "DeleteObjects", "element": "ETag", "sentences": [
+        "For conditionally deleting multiple objects using the DeleteObjects operation, you must provide the ETag "
+        "value in the ETag element of the object in the XML request body."]}],
+}
+DELETE_SENTENCES = {
+    "s3:DeleteObject": "Required if you want to remove an object without specifying versionId in the request.",
+    "s3:DeleteObjectVersion": "Required if you want to remove a specific version of an object by specifying "
+                              "versionId in the request.",
+}
+DELETES = {"section": "Object operations and permissions",
+           "either": {"actions": ["s3:DeleteObject", "s3:DeleteObjectVersion"], "sentences": DELETE_SENTENCES}}
+CONDITIONAL_PAGE = {**S3_PAGE, "DeleteObject": DELETES, "DeleteObjects": DELETES}
+CONDITIONAL_DOCUMENT = {
+    "Name": "s3",
+    "Actions": [{"Name": "PutObject"}, {"Name": "GetObject"}, {"Name": "GetObjectVersion"},
+                {"Name": "DeleteObject", "Resources": [{"Name": "accesspointobject"}, {"Name": "object"}]},
+                {"Name": "DeleteObjectVersion", "Resources": [{"Name": "accesspointobject"}, {"Name": "object"}]}],
+    "Operations": [],
+}
+CONDITIONAL_RENAMED = {"s3": {"CompleteMultipartUpload": "s3:PutObject", "CopyObject": "s3:PutObject"}}
+CONDITIONAL_HEADERS = {
+    **{operation: {"Bucket": None, "Key": None, "IfMatch": "If-Match", "IfNoneMatch": "If-None-Match"}
+       for operation in WRITES},
+    "DeleteObject": {"Bucket": None, "Key": None, "IfMatch": "If-Match", "VersionId": None},
+    "DeleteObjects": {"Bucket": None, "Delete": None},
+}
+DELETE_ENTRIES = [("Delete", "Delete"), ("Delete.Objects", "ObjectIdentifierList"),
+                  ("Delete.Objects[].Key", "ObjectKey"), ("Delete.Objects[].VersionId", "ObjectVersionId"),
+                  ("Delete.Objects[].ETag", "ETag"), ("Delete.Quiet", "Quiet")]
+CONDITIONAL_BODIES = {"DeleteObjects": DELETE_ENTRIES, "GetObject": []}
+CONDITIONAL_REQUIRES = {"CompleteMultipartUpload": {"query": ["uploadId"]},
+                        "CopyObject": {"headers": ["x-amz-copy-source"]}, "PutObject": {}}
+
+
+def conditional_preconditions(source=CONDITIONAL_REQUESTS, renamed=None, headers=None, bodies=None, actions=None):
+    document = {**CONDITIONAL_DOCUMENT, "Actions": actions or CONDITIONAL_DOCUMENT["Actions"]}
+    return r.preconditions([document], source, CONDITIONAL_PAGE, CONDITIONAL_RENAMED if renamed is None else renamed,
+                           CONDITIONAL_HEADERS if headers is None else headers,
+                           CONDITIONAL_BODIES if bodies is None else bodies, CONDITIONAL_REQUIRES)
+
+
+def test_a_conditional_request_needs_each_action_its_sentence_names_beside_the_one_its_operation_is_checked_as():
+    # If-None-Match and If-Match:* name only the operation's own action, so they need nothing beside it; an ETag the
+    # header's sentence for `*` names takes every value but that one. Each carries what botocore says the operation's
+    # request requires, none where it requires nothing beside its path and body.
+    write = {"action": "s3:GetObject", "member": "IfMatch", "header": "If-Match"}
+    assert conditional_preconditions() == {"s3": {
+        "CompleteMultipartUpload": [{**write, "requires": {"query": ["uploadId"]}}],
+        "CopyObject": [{**write, "requires": {"headers": ["x-amz-copy-source"]}}],
+        "DeleteObject": [{**write, "except": ["*"]}],
+        "DeleteObjects": [{"action": "s3:GetObject", "member": "ETag", "entries": "Delete.Objects", "except": ["*"]}],
+        "PutObject": [write]}}
+
+
+def test_what_each_s3_request_requires_is_read_from_botocores_s3_model(tmp_path):
+    directory = tmp_path / "s3" / "2006-03-01"
+    directory.mkdir(parents=True)
+    (directory / "service-2.json").write_text(json.dumps({
+        "operations": {"CompleteMultipartUpload": {"input": {"shape": "CompleteMultipartUploadRequest"}},
+                       "PutObject": {"input": {"shape": "PutObjectRequest"}}},
+        "shapes": {"CompleteMultipartUploadRequest": {"required": ["Bucket", "Key", "UploadId"], "members": {
+                       "Bucket": {"location": "uri", "locationName": "Bucket"},
+                       "Key": {"location": "uri", "locationName": "Key"},
+                       "UploadId": {"location": "querystring", "locationName": "uploadId"},
+                       "IfMatch": {"location": "header", "locationName": "If-Match"}}},
+                   "PutObjectRequest": {"required": ["Bucket", "Key"], "members": {
+                       "Bucket": {"location": "uri", "locationName": "Bucket"},
+                       "Key": {"location": "uri", "locationName": "Key"}}}}}), encoding="utf-8")
+    assert r.s3_required_members(tmp_path) == {"CompleteMultipartUpload": {"query": ["uploadId"]}, "PutObject": {}}
+
+
+@pytest.mark.parametrize("change", [
+    # CopyObject checked as an action neither sentence names.
+    {"renamed": {"s3": {"CompleteMultipartUpload": "s3:PutObject", "CopyObject": "s3:GetObject"}}},
+    # A PutObject request botocore sends no If-Match header in.
+    {"headers": {**CONDITIONAL_HEADERS, "PutObject": {"Bucket": None, "Key": None}}},
+    # DeleteObjects' entries naming no ETag.
+    {"bodies": {"DeleteObjects": [path for path in DELETE_ENTRIES if path[0] != "Delete.Objects[].ETag"]}},
+    # An action the reference does not list.
+    {"actions": [action for action in CONDITIONAL_DOCUMENT["Actions"] if action["Name"] != "GetObject"]},
+    # A value named alone needing more than the operation's own action, which the file cannot say.
+    {"source": {**CONDITIONAL_REQUESTS, "conditions": [
+        {**CONDITIONAL_REQUESTS["conditions"][3], "actions": ["s3:DeleteObject", "s3:GetObject"]}]}},
+])
+def test_a_conditional_request_the_sources_do_not_settle_fails_the_generation(change):
+    with pytest.raises(ValueError):
+        conditional_preconditions(**change)
+
+
+def test_a_reference_set_without_s3_gives_no_preconditions():
+    assert r.preconditions([service("sqs", {})], CONDITIONAL_REQUESTS, CONDITIONAL_PAGE, {}, {}, {}, {}) == {}
+
+
+def test_s3_with_no_conditional_request_pages_fails_the_generation():
+    # Without the pages a conditional request would need nothing beside its own action.
+    with pytest.raises(ValueError):
+        r.preconditions([CONDITIONAL_DOCUMENT], None, CONDITIONAL_PAGE, {}, {}, {}, {})
+
+
+def test_the_vendored_conditional_request_pages_are_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_s3_conditional_requests(tmp_path / "missing.json")
+
+
+def test_a_delete_naming_its_versions_in_each_entry_is_checked_entry_by_entry_by_its_version_choice():
+    versioned = {"s3": {"GetObject": {"parameter": "versionId", "without": "s3:GetObject",
+                                      "with": "s3:GetObjectVersion"}}}
+    assert r.s3_per_entry([CONDITIONAL_DOCUMENT], CONDITIONAL_PAGE, versioned, CONDITIONAL_BODIES) == {"s3": {
+        "DeleteObjects": [{"action": "s3:DeleteObject", "type": "object",
+                           "versioned": {"member": "VersionId", "with": "s3:DeleteObjectVersion"}}]}}
+    # An entry whose key names none of the action's types.
+    unkeyed = {"DeleteObjects": [path for path in DELETE_ENTRIES if path[0] != "Delete.Objects[].Key"]}
+    with pytest.raises(ValueError):
+        r.s3_per_entry([CONDITIONAL_DOCUMENT], CONDITIONAL_PAGE, versioned, unkeyed)
+
+
+def test_a_built_document_carries_the_preconditions_and_per_entry_version_choice_and_validates():
+    document = anchored()
+    document["preconditions"] = conditional_preconditions()
+    document["perEntry"] = {**document["perEntry"], **r.s3_per_entry(
+        [CONDITIONAL_DOCUMENT], CONDITIONAL_PAGE, {}, CONDITIONAL_BODIES)}
+    assert r.validate(document, []) == []
+
+
+@pytest.mark.parametrize("precondition", [
+    {"action": "s3:GetObject", "header": "If-Match"},
+    {"action": "s3:GetObject", "member": "IfMatch"},
+    {"action": "s3:GetObject", "member": "IfMatch", "header": "If-Match", "entries": "Delete.Objects"},
+    {"action": "s3:GetObject", "member": "IfMatch", "header": "If Match"},
+    {"action": "s3:GetObject", "member": "ETag", "entries": "Delete.Objects[]"},
+    {"action": "s3:GetObject", "member": "IfMatch", "header": "If-Match", "except": []},
+    {"action": "s3:GetObject", "member": "IfMatch", "header": "If-Match", "except": "*"},
+    {"action": "kms:Decrypt", "member": "IfMatch", "header": "If-Match"},
+    {"action": "s3:GetObject", "member": "IfMatch", "header": "If-Match", "requires": {}},
+    {"action": "s3:GetObject", "member": "IfMatch", "header": "If-Match", "requires": ["uploadId"]},
+    {"action": "s3:GetObject", "member": "IfMatch", "header": "If-Match", "requires": {"query": []}},
+    {"action": "s3:GetObject", "member": "IfMatch", "header": "If-Match", "requires": {"query": ["upload id"]}},
+    {"action": "s3:GetObject", "member": "IfMatch", "header": "If-Match", "requires": {"headers": ["copy source"]}},
+    {"action": "s3:GetObject", "member": "IfMatch", "header": "If-Match", "requires": {"body": ["Delete"]}},
+])
+def test_a_malformed_precondition_is_rejected(precondition):
+    document = anchored()
+    document["preconditions"] = {"s3": {"DeleteObject": [precondition]}}
+    assert any("preconditions s3:DeleteObject" in problem for problem in r.validate(document, []))
+
+
+@pytest.mark.parametrize("versioned", [
+    "s3:DeleteObjectVersion",
+    {"member": "VersionId"},
+    {"member": "VersionId", "with": "kms:Decrypt"},
+    {"member": "Version Id", "with": "s3:DeleteObjectVersion"},
+])
+def test_a_malformed_per_entry_version_choice_is_rejected(versioned):
+    document = anchored()
+    document["perEntry"] = {"s3": {"DeleteObjects": [{"action": "s3:DeleteObject", "type": "object",
+                                                       "versioned": versioned}]}}
+    assert any("perEntry s3:DeleteObjects" in problem for problem in r.validate(document, []))
+
+
+# --------------------------------------------------------------------------- #
 # The actions a package manager's requests to a repository's endpoint are checked for
 # --------------------------------------------------------------------------- #
 

@@ -96,6 +96,7 @@ public class CloudWatchMetricsService implements Resettable {
     /** The most StateReasonData can hold, in Unicode code points as SetAlarmState's length check counts them. */
     private static final int MAX_STATE_REASON_DATA = 4000;
     private static final int LIST_METRICS_PAGE_SIZE = 500;
+    private static final int DESCRIBE_ALARMS_PAGE_SIZE = 50;
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapperBuilder()
             .changeDefaultPropertyInclusion(incl -> incl.withContentInclusion(JsonInclude.Include.NON_NULL).withValueInclusion(JsonInclude.Include.NON_NULL))
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
@@ -1017,8 +1018,9 @@ public class CloudWatchMetricsService implements Resettable {
                               String stateValue, String actionPrefix, String childrenOfAlarmName,
                               String parentsOfAlarmName) {}
 
-    /** The metric and composite alarms a DescribeAlarms request lists. */
-    public record DescribedAlarms(List<MetricAlarm> metricAlarms, List<CompositeAlarm> compositeAlarms) {}
+    /** The metric and composite alarms one DescribeAlarms page lists, and the token of the next page, if any. */
+    public record DescribedAlarms(List<MetricAlarm> metricAlarms, List<CompositeAlarm> compositeAlarms,
+                                  String nextToken) {}
 
     /**
      * The alarms a DescribeAlarms request lists: the kinds {@code AlarmTypes} names, metric alarms when it
@@ -1026,10 +1028,38 @@ public class CloudWatchMetricsService implements Resettable {
      * insufficient-data action may start with. {@code ChildrenOfAlarmName} lists instead the alarms a
      * composite alarm's rule names, and {@code ParentsOfAlarmName} the composite alarms whose rules name the
      * alarm; neither lists the alarm it names, and either one is refused with any other member except
-     * {@code MaxRecords} and {@code NextToken}.
+     * {@code MaxRecords} and {@code NextToken}. The alarms of every kind come back together in name order, at
+     * most {@code maxRecords} of them, 50 when it is null. AWS never refuses a DescribeAlarms {@code NextToken}: one it
+     * did not issue lists the first page, as does a token Floci issued for a request with other filters here.
      */
-    public DescribedAlarms describeAlarms(AlarmFilter filter, String region) {
-        validate(filter);
+    public DescribedAlarms describeAlarms(AlarmFilter filter, Integer maxRecords, String nextToken, String region) {
+        validate(filter, maxRecords);
+        String namespace = "describe-alarms-" + Digests.sha256Hex(alarmFilterScope(filter, region));
+        String token = nextToken != null && Pagination.tokenStartsWith(nextToken, namespace + ":") ? nextToken : null;
+        PaginatedResult<Alarm> page = Pagination.paginate(describedAlarms(filter, region), Alarm::getAlarmName,
+                maxRecords == null ? DESCRIBE_ALARMS_PAGE_SIZE : maxRecords, token, namespace,
+                invalid -> new AwsException("InvalidNextToken", "Invalid NextToken : " + invalid, 400));
+        List<Alarm> alarms = page.items();
+        return new DescribedAlarms(
+                alarms.stream().filter(MetricAlarm.class::isInstance).map(MetricAlarm.class::cast).toList(),
+                alarms.stream().filter(CompositeAlarm.class::isInstance).map(CompositeAlarm.class::cast).toList(),
+                page.nextToken());
+    }
+
+    /** The filters a DescribeAlarms token is minted for, with nulls, strings and list entries kept apart. */
+    private static String alarmFilterScope(AlarmFilter filter, String region) {
+        ArrayNode scope = MAPPER.createArrayNode().add(region);
+        ArrayNode names = scope.addArray();
+        filter.alarmNames().forEach(names::add);
+        scope.add(filter.alarmNamePrefix());
+        ArrayNode types = scope.addArray();
+        filter.alarmTypes().forEach(types::add);
+        scope.add(filter.stateValue()).add(filter.actionPrefix()).add(filter.childrenOfAlarmName())
+                .add(filter.parentsOfAlarmName());
+        return scope.toString();
+    }
+
+    private List<Alarm> describedAlarms(AlarmFilter filter, String region) {
         if (filter.childrenOfAlarmName() != null) {
             return childrenOf(filter.childrenOfAlarmName(), region);
         }
@@ -1038,21 +1068,21 @@ public class CloudWatchMetricsService implements Resettable {
         }
         List<String> types = filter.alarmTypes().isEmpty() ? List.of("MetricAlarm") : filter.alarmTypes();
         String actionPrefix = filter.actionPrefix();
-        return byKind(matchingAlarms(filter.alarmNames(), filter.alarmNamePrefix(), region).stream()
+        return matchingAlarms(filter.alarmNames(), filter.alarmNamePrefix(), region).stream()
                 .filter(alarm -> types.contains(alarm.getAlarmType()))
                 .filter(alarm -> filter.stateValue() == null || filter.stateValue().equals(alarm.getStateValue()))
                 .filter(alarm -> actionPrefix == null || Stream.of(alarm.getAlarmActions(), alarm.getOkActions(),
                         alarm.getInsufficientDataActions()).flatMap(List::stream)
                         .anyMatch(action -> action.startsWith(actionPrefix)))
-                .toList());
+                .toList();
     }
 
     /**
      * Refuses an {@code AlarmTypes}, {@code ChildrenOfAlarmName}, {@code ParentsOfAlarmName}, {@code StateValue}
-     * or {@code ActionPrefix} outside its modeled shape, all reported together as Smithy does, and then
-     * ChildrenOfAlarmName or ParentsOfAlarmName given with another filter.
+     * or {@code ActionPrefix} outside its modeled shape, and a {@code MaxRecords} outside 1 to 100, all reported
+     * together as Smithy does, and then ChildrenOfAlarmName or ParentsOfAlarmName given with another filter.
      */
-    private static void validate(AlarmFilter filter) {
+    private static void validate(AlarmFilter filter, Integer maxRecords) {
         List<String> violations = Stream.of(
                 ALARM_TYPES.containsAll(filter.alarmTypes()) ? null
                         : SmithyValidationErrors.notAllInEnum(filter.alarmTypes(), "alarmTypes", ALARM_TYPES),
@@ -1063,7 +1093,8 @@ public class CloudWatchMetricsService implements Resettable {
                 filter.stateValue() == null || STATE_VALUES.contains(filter.stateValue()) ? null
                         : SmithyValidationErrors.notInEnum(filter.stateValue(), "stateValue", STATE_VALUES),
                 filter.actionPrefix() == null ? null
-                        : SmithyValidationErrors.lengthOutOfRange("actionPrefix", filter.actionPrefix(), 1, 1024))
+                        : SmithyValidationErrors.lengthOutOfRange("actionPrefix", filter.actionPrefix(), 1, 1024),
+                maxRecords == null ? null : SmithyValidationErrors.outOfRange("maxRecords", maxRecords, 1, 100))
                 .filter(Objects::nonNull).toList();
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.validationError(violations);
@@ -1080,29 +1111,23 @@ public class CloudWatchMetricsService implements Resettable {
     }
 
     /** The alarms a composite alarm's rule names, by name or ARN; none for a metric alarm or a missing one. */
-    private DescribedAlarms childrenOf(String name, String region) {
+    private List<Alarm> childrenOf(String name, String region) {
         if (!(alarmStore.get(region + "::" + name).orElse(null) instanceof CompositeAlarm parent)) {
-            return new DescribedAlarms(List.of(), List.of());
+            return List.of();
         }
         Set<String> children = alarmReferences(parent, region);
-        return byKind(alarmStore.scan(k -> k.startsWith(region + "::")).stream()
+        return alarmStore.scan(k -> k.startsWith(region + "::")).stream()
                 .filter(alarm -> !alarm.getAlarmName().equals(name) && children.contains(alarm.getAlarmArn()))
-                .toList());
+                .toList();
     }
 
     /** The composite alarms whose rules name the alarm, by name or ARN, whether or not it still exists. */
-    private DescribedAlarms parentsOf(String name, String region) {
+    private List<Alarm> parentsOf(String name, String region) {
         String arn = regionResolver.buildArn("cloudwatch", region, "alarm:" + name);
-        return byKind(alarmStore.scan(k -> k.startsWith(region + "::")).stream()
+        return alarmStore.scan(k -> k.startsWith(region + "::")).stream()
                 .filter(alarm -> alarm instanceof CompositeAlarm composite && !composite.getAlarmName().equals(name)
                         && alarmReferences(composite, region).contains(arn))
-                .toList());
-    }
-
-    private static DescribedAlarms byKind(List<Alarm> alarms) {
-        return new DescribedAlarms(
-                alarms.stream().filter(MetricAlarm.class::isInstance).map(MetricAlarm.class::cast).toList(),
-                alarms.stream().filter(CompositeAlarm.class::isInstance).map(CompositeAlarm.class::cast).toList());
+                .toList();
     }
 
     public List<CompositeAlarm> describeCompositeAlarms(List<String> names, String prefix, String region) {

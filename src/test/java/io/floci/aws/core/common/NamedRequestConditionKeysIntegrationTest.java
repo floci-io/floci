@@ -184,6 +184,37 @@ class NamedRequestConditionKeysIntegrationTest {
     }
 
     /**
+     * A CreateKey making a multi-Region key holds {@code kms:MultiRegionKeyType} as {@code PRIMARY}, the type of the key
+     * it makes, and one making a key in one Region holds none: the KMS developer guide's page on creating multi-Region
+     * primary keys says the key can "allow or deny permission to create multi-Region primary keys", made by a CreateKey
+     * whose MultiRegion is True, and its sample of {@code create-key --multi-region} answers PRIMARY. The member's own
+     * value, {@code true}, is not the key's.
+     */
+    @Test
+    void aKmsCreateKeyMakingAMultiRegionKeyHoldsItsPrimaryKeyType() {
+        UserCredentials byPrimary = deniedWhen("kms:CreateKey",
+                "{\"StringEquals\":{\"kms:MultiRegionKeyType\":\"PRIMARY\"}}");
+        UserCredentials byFlag = deniedWhen("kms:CreateKey", "{\"StringEquals\":{\"kms:MultiRegionKeyType\":\"true\"}}");
+        UserCredentials byNone = deniedWhen("kms:CreateKey", "{\"Null\":{\"kms:MultiRegionKeyType\":\"true\"}}");
+        try (KmsClient admin = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint);
+             KmsClient primaryCaller = kms(byPrimary);
+             KmsClient flagCaller = kms(byFlag);
+             KmsClient noneCaller = kms(byNone)) {
+            List<String> created = new ArrayList<>();
+            try {
+                denied(() -> primaryCaller.createKey(r -> r.multiRegion(true)));
+                created.add(primaryCaller.createKey(r -> r.multiRegion(false)).keyMetadata().keyId());
+                created.add(primaryCaller.createKey(r -> r.description("one Region")).keyMetadata().keyId());
+                created.add(flagCaller.createKey(r -> r.multiRegion(true)).keyMetadata().keyId());
+                denied(() -> noneCaller.createKey(r -> r.multiRegion(false)));
+                created.add(noneCaller.createKey(r -> r.multiRegion(true)).keyMetadata().keyId());
+            } finally {
+                scheduleDeletion(admin, created);
+            }
+        }
+    }
+
+    /**
      * A key holding an ARN takes no name a member also accepts: {@code ecs:cluster} is given a cluster's ARN, and a
      * request naming the cluster by its name gives it no value, so a condition matching the name matches nothing.
      */
@@ -532,6 +563,88 @@ class NamedRequestConditionKeysIntegrationTest {
                 for (String keyId : created) {
                     admin.scheduleKeyDeletion(r -> r.keyId(keyId).pendingWindowInDays(7));
                 }
+            }
+        }
+    }
+
+    /**
+     * {@code kms:ResourceAliases} holds the name of each alias associated with the key an operation acts on, however
+     * the request names the key, as the KMS developer guide says ("It does not matter whether or how the KMS key is
+     * identified in the request"): a deny on an alias refuses the operation on the key it points at, named by its ID,
+     * and serves it on a key holding another alias; once the alias is moved, the deny follows it to its new key.
+     */
+    @Test
+    void aKmsKeysAliasesAreReadFromItsRecordOnTheOperationsActingOnIt() {
+        String denied = "alias/named-keys-denied-" + suffix();
+        String other = "alias/named-keys-other-" + suffix();
+        UserCredentials user = deniedWhen("kms:DescribeKey",
+                "{\"ForAnyValue:StringEquals\":{\"kms:ResourceAliases\":\"" + denied + "\"}}");
+        List<String> created = new ArrayList<>();
+        List<String> aliases = new ArrayList<>();
+        try (KmsClient admin = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint);
+             KmsClient caller = kms(user)) {
+            try {
+                String aliased = admin.createKey(r -> r.description("aliased")).keyMetadata().keyId();
+                created.add(aliased);
+                String unaliased = admin.createKey(r -> r.description("unaliased")).keyMetadata().keyId();
+                created.add(unaliased);
+                admin.createAlias(r -> r.aliasName(denied).targetKeyId(aliased));
+                aliases.add(denied);
+                admin.createAlias(r -> r.aliasName(other).targetKeyId(unaliased));
+                aliases.add(other);
+
+                denied(() -> caller.describeKey(r -> r.keyId(aliased)));
+                caller.describeKey(r -> r.keyId(unaliased));
+
+                admin.updateAlias(r -> r.aliasName(denied).targetKeyId(unaliased));
+                caller.describeKey(r -> r.keyId(aliased));
+                denied(() -> caller.describeKey(r -> r.keyId(unaliased)));
+            } finally {
+                // Only the aliases made are deleted, so a setup failing before one does not hide its own error.
+                aliases.forEach(alias -> admin.deleteAlias(r -> r.aliasName(alias)));
+                scheduleDeletion(admin, created);
+            }
+        }
+    }
+
+    /**
+     * A key policy gives {@code kms:ResourceAliases} no value: the KMS developer guide lists it for "IAM policies
+     * only", so a key policy denying the caller on the key's alias leaves the request to its identity policies, while
+     * its deny on {@code kms:KeySpec}, which key policies read, refuses it.
+     */
+    @Test
+    void aKmsKeyPolicyReadsNoResourceAliases() {
+        String alias = "alias/named-keys-policy-" + suffix();
+        String name = "named-keys-" + suffix();
+        String authorization = auth(ACCOUNT, "iam");
+        UserCredentials user = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), authorization, name);
+        EnforcementFixtures.putUserPolicy(endpoint.getPort(), authorization, name, "named-keys", """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"}]}""");
+        String keyPolicy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                "Principal":{"AWS":"arn:aws:iam::%s:root"},"Action":"kms:*","Resource":"*"},
+                {"Effect":"Deny","Principal":{"AWS":"arn:aws:iam::%s:user/%s"},"Action":"kms:DescribeKey",
+                "Resource":"*","Condition":%s}]}""";
+        List<String> created = new ArrayList<>();
+        List<String> aliases = new ArrayList<>();
+        try (KmsClient admin = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint);
+             KmsClient caller = kms(user)) {
+            try {
+                String byAlias = admin.createKey(r -> r.policy(keyPolicy.formatted(ACCOUNT, ACCOUNT, name,
+                        "{\"ForAnyValue:StringEquals\":{\"kms:ResourceAliases\":\"" + alias + "\"}}")))
+                        .keyMetadata().keyId();
+                created.add(byAlias);
+                String bySpec = admin.createKey(r -> r.policy(keyPolicy.formatted(ACCOUNT, ACCOUNT, name,
+                        "{\"StringEquals\":{\"kms:KeySpec\":\"SYMMETRIC_DEFAULT\"}}"))).keyMetadata().keyId();
+                created.add(bySpec);
+                admin.createAlias(r -> r.aliasName(alias).targetKeyId(byAlias));
+                aliases.add(alias);
+
+                caller.describeKey(r -> r.keyId(byAlias));
+                denied(() -> caller.describeKey(r -> r.keyId(bySpec)));
+            } finally {
+                aliases.forEach(made -> admin.deleteAlias(r -> r.aliasName(made)));
+                scheduleDeletion(admin, created);
             }
         }
     }

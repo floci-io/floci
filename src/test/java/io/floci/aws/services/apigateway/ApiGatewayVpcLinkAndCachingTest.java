@@ -16,6 +16,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static io.floci.aws.services.apigateway.ApiGatewayMethodParameters.methodDeclaring;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.equalTo;
@@ -101,7 +102,8 @@ class ApiGatewayVpcLinkAndCachingTest {
                 .when().post("/restapis/" + apiId + "/resources/" + rootId)
                 .then().statusCode(201).extract().path("id");
 
-        given().contentType(ContentType.JSON).body("{\"authorizationType\":\"NONE\"}")
+        given().contentType(ContentType.JSON)
+                .body(methodDeclaring("NONE", List.of("method.request.querystring.tenant")))
                 .when().put("/restapis/" + apiId + "/resources/" + resourceId + "/methods/GET")
                 .then().statusCode(201);
 
@@ -303,6 +305,22 @@ class ApiGatewayVpcLinkAndCachingTest {
         given().when().get("/execute-api/" + apiId + "/test/widget?tenant=a").then().statusCode(200);
         given().when().get("/execute-api/" + apiId + "/test/widget?tenant=a").then().statusCode(200);
         // A different value for a declared cache key parameter is a different entry.
+        given().when().get("/execute-api/" + apiId + "/test/widget?tenant=b").then().statusCode(200);
+
+        assertEquals(2, backendHits.get(), "tenant=a should be cached, tenant=b should miss");
+    }
+
+    @Test
+    void aMappedIntegrationParameterKeySeparatesEntriesByTheValueItMaps() {
+        backendHits.set(0);
+        String apiId = createApi("cache-mapped-key",
+                ",\"requestParameters\":{\"integration.request.querystring.t\":\"method.request.querystring.tenant\"}"
+                        + ",\"cacheKeyParameters\":[\"integration.request.querystring.t\"]",
+                ",\"cacheClusterEnabled\":true");
+        enableMethodCaching(apiId, 300);
+
+        given().when().get("/execute-api/" + apiId + "/test/widget?tenant=a").then().statusCode(200);
+        given().when().get("/execute-api/" + apiId + "/test/widget?tenant=a").then().statusCode(200);
         given().when().get("/execute-api/" + apiId + "/test/widget?tenant=b").then().statusCode(200);
 
         assertEquals(2, backendHits.get(), "tenant=a should be cached, tenant=b should miss");

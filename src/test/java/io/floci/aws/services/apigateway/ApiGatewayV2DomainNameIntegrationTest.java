@@ -278,10 +278,10 @@ class ApiGatewayV2DomainNameIntegrationTest {
             .statusCode(201);
 
         // The v1 call maps only REST APIs.
-        String restApiId = createRestApi("root-spelling-api");
+        String restApiId = createRestApi("root-spelling-api", "prod");
         given()
             .contentType(ContentType.JSON)
-            .body("{\"restApiId\":\"%s\",\"stage\":\"$default\",\"basePath\":\"\"}".formatted(restApiId))
+            .body("{\"restApiId\":\"%s\",\"stage\":\"prod\",\"basePath\":\"\"}".formatted(restApiId))
         .when()
             .post("/domainnames/" + otherDomain + "/basepathmappings")
         .then()
@@ -444,14 +444,7 @@ class ApiGatewayV2DomainNameIntegrationTest {
     @Order(11)
     void aRestApiCanBeMappedUnderAKeyWithSeveralLevels() {
         // AWS takes a REST API here too: the v2 API is how a REST API gets a multi-level mapping.
-        String restApiId = createRestApi("v2-mapped-rest-api");
-        given()
-            .contentType(ContentType.JSON)
-            .body("{\"stageName\":\"prod\"}")
-        .when()
-            .post("/restapis/" + restApiId + "/deployments")
-        .then()
-            .statusCode(201);
+        String restApiId = createRestApi("v2-mapped-rest-api", "prod");
         given()
             .contentType(ContentType.JSON)
             .body("""

@@ -794,13 +794,33 @@ policy.
 | Action | Description |
 |--------|-------------|
 | CreateAccessKey | Creates access-key credentials for a user. |
-| GetAccessKeyLastUsed | Returns the stored last-used metadata for an access key. |
+| GetAccessKeyLastUsed | Returns when an access key was last used, with the service and Region of that request. |
 | ListAccessKeys | Lists access keys for a user. |
 | UpdateAccessKey | Updates an access key's status. |
 | DeleteAccessKey | Deletes an access key from a user. |
 
 `UserName` is optional on `UpdateAccessKey`, `ListAccessKeys` and `DeleteAccessKey`: it defaults to
 the user resolved from the signing access key, the same fallback `GetUser` uses.
+
+A request Floci accepts as signed with an active access key is recorded as the key's last use: the
+time, the Region the request was signed for, and the namespace of the service of the IAM action it
+is authorized as (`sqs`, `s3`, `sts`). The use is recorded before IAM enforcement decides the
+request, so a call the caller's policies refuse still counts, and a request whose signature does not
+verify (with `FLOCI_AUTH_VALIDATE_SIGNATURES=true`), or signed with an inactive key, does not. As
+the credential report documents, "When an access key is used more than once in a 15-minute span,
+only the first use is recorded", and `GetAccessKeyLastUsed` answers the same recorded use. Temporary
+credentials, the `test` credential and an account-root key are not IAM access keys and record
+nothing; nor do the API Gateway execute and AppSync GraphQL endpoints, which verify their signatures
+after the request filters. A presigned request a viewer sends to a CloudFront distribution is
+recorded when the distribution forwards it to S3, which verifies it, not when the viewer sends it.
+A browser's CORS preflight is no use either: it carries the `X-Amz-Credential` of the presigned
+URL it asks about, but is signed with nothing, and is answered
+from the bucket's CORS configuration. A browser POST upload names its key in its form, which S3
+reads after the request filters, so S3 records the use itself, with the service `s3` and the Region
+of the form's `x-amz-credential`: once the form's signature verifies when signatures are checked,
+and whenever the form names a key when they are not. With signatures checked, IAM decides a form
+before its signature is checked, so an upload the uploader's policies refuse is not recorded. The
+last use is stored with the key, and goes with it when the key is deleted.
 
 `Status` takes any of the three values `statusType` publishes, `Active`, `Inactive` and `Expired`,
 which is what the reference's Valid Values line on `UpdateAccessKey` lists, and it is held to that
@@ -1456,11 +1476,11 @@ rather than written by hand, so a recording either way moves it in the generated
 | GenerateOrganizationsAccessReport | Starts a report of the services the SCPs along an Organizations entity path leave reachable, and returns its job ID. |
 | GetOrganizationsAccessReport | Returns the job's status and its report. |
 
-Floci does not record service access. Nothing populates a principal's usage history, and
-`GetAccessKeyLastUsed` already answers with AWS's documented "never used" shape rather than
-inventing one. That shape is what these actions reproduce: AWS lists every service an entity could
-reach through its permissions policies, and for a service with no access attempt it leaves
-`LastAuthenticated` and `TotalAuthenticatedEntities` null rather than dropping the service. So
+Floci does not record service access. Nothing populates a principal's usage history (an access key's
+last use, which `GetAccessKeyLastUsed` answers, is not one), so these actions reproduce what AWS
+answers for an entity with no recorded access: AWS lists every service an entity could reach through
+its permissions policies, and for a service with no access attempt it leaves `LastAuthenticated` and
+`TotalAuthenticatedEntities` null rather than dropping the service. So
 `GetServiceLastAccessedDetails` returns a real, policy-derived `ServicesLastAccessed` list in which
 every entry is that "no attempt" shape. The missing piece is the usage timestamps, not the list.
 
@@ -1800,12 +1820,16 @@ that returns a policy document (`GetPolicyVersion`, `GetRolePolicy`, and so on),
 URL-encode either.
 
 The credential report holds the 23 columns AWS documents, always led by a `<root_account>` row.
+A user's access keys fill the `access_key_1_*` and `access_key_2_*` columns in the order they were
+created, two created at the same instant by key ID.
 Floci does not model root account credentials at all (`GetAccountSummary`'s
 `AccountPasswordPresent`/`AccountAccessKeysPresent` are always zero for the same reason), so that
 row is placeholder values throughout, including its `mfa_active`, which reports on root rather
 than on any IAM user's device. X.509 signing certificates are not modeled, so every `cert_*` column
-is always `FALSE`/`N/A`; access key last-used tracking (date, region, service) is not modeled, so
-those three columns are always `N/A` too. `mfa_active` on a user row is real, and is `TRUE` once
+is always `FALSE`/`N/A`. The access key `last_used_date`, `last_used_region` and `last_used_service`
+columns are the key's last use, recorded as `GetAccessKeyLastUsed` answers it (see Access Keys), and
+`N/A` for a key never used; the region is `N/A` for a use of S3, which the User Guide gives as a
+service that "is not Region-specific". `mfa_active` on a user row is real, and is `TRUE` once
 the user has a device enabled. `password_last_used` is likewise not tracked, so it is always `no_information`.
 `password_last_changed` reflects an `UpdateLoginProfile` password change, not just
 `CreateLoginProfile`. `additional_credentials_info` is Floci's own wording, since AWS does not
@@ -4052,7 +4076,7 @@ When `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED` is active, Floci also queries regi
 - EventBridge event bus policies, the statements `PutPermission` adds, take part the same way for a call on the bus; see [EventBridge](eventbridge.md#event-bus-policies-under-iam-enforcement).
 - A role's trust policy takes part the same way for `sts:AssumeRole` on the role, with the role as its resource: a trust policy names no `Resource`. It is not consulted for IAM actions on the role, such as `iam:GetRole` or `iam:PassRole`. See [STS trust policy enforcement](sts.md#trust-policy-enforcement).
 - An API Gateway REST API's resource policy takes part for a call to one of the API's methods on the execute path, as `execute-api:Invoke` on the method's ARN: for the signing caller of an `AWS_IAM` method, and for the anonymous caller of a `NONE` method. It is not consulted for the management calls on the API. See [API Gateway](api-gateway.md#resource-policies).
-- A call an AWS service makes to another service's resource on its own behalf, such as SES publishing an event or a notification to an SNS topic, has no IAM principal, so the target's resource policy decides it alone and has to allow the calling service, through `{"Service": "<service>.amazonaws.com"}` or `{"AWS": "*"}`. A target with no policy refuses it. Its request context holds `aws:PrincipalIsAWSService` (`true`), `aws:PrincipalServiceName` and `aws:PrincipalServiceNamesList`, `aws:SourceArn` and `aws:SourceAccount` for the resource whose configuration triggered the call, `aws:ResourceAccount` and `aws:RequestedRegion`, and none of the keys that describe an IAM principal. A publish to an SNS topic from SES also carries `aws:SourceOwner`, the key the SNS Developer Guide lists SES among the services setting, which is what the default topic policy checks, so that policy admits SES acting for the topic owner's account and no other. SES, Lambda when it reads the code of a Web Function revision from S3, API Gateway REST API Lambda integrations when they invoke a function, and API Gateway WebSocket SQS integrations without `credentialsArn`, are the services checked this way so far; see [SES IAM enforcement](ses.md#iam-enforcement), [Lambda Web Functions](lambda-web-functions.md#emulation-behavior) and [Function policies under IAM enforcement](lambda.md#function-policies-under-iam-enforcement).
+- A call an AWS service makes to another service's resource on its own behalf, such as SES publishing an event or a notification to an SNS topic, has no IAM principal, so the target's resource policy decides it alone and has to allow the calling service, through `{"Service": "<service>.amazonaws.com"}` or `{"AWS": "*"}`. A target with no policy refuses it. Its request context holds `aws:PrincipalIsAWSService` (`true`), `aws:PrincipalServiceName` and `aws:PrincipalServiceNamesList`, `aws:SourceArn` and `aws:SourceAccount` for the resource whose configuration triggered the call, `aws:ResourceAccount` and `aws:RequestedRegion`, and none of the keys that describe an IAM principal. A publish to an SNS topic from SES also carries `aws:SourceOwner`, the key the SNS Developer Guide lists SES among the services setting, which is what the default topic policy checks, so that policy admits SES acting for the topic owner's account and no other. SES, Lambda when it reads the code of a Web Function revision from S3, API Gateway REST API Lambda integrations when they invoke a function, and API Gateway REST and WebSocket `AWS` service integrations without credentials, are the services checked this way so far; see [SES IAM enforcement](ses.md#iam-enforcement), [Lambda Web Functions](lambda-web-functions.md#emulation-behavior), [Function policies under IAM enforcement](lambda.md#function-policies-under-iam-enforcement) and [API Gateway integration settings](api-gateway.md#integration-settings).
 
 ### Service control policies (SCPs)
 
@@ -4736,8 +4760,9 @@ floci populates:
   organization the caller's account belongs to, asked of Organizations when it is deployed and
   written beside the keys above by the same writer, so every context a request is evaluated
   against sees them, including the callers a service builds for itself rather than resolving from
-  a credential: the trust caller a state machine's execution role is checked as, the account-root
-  principal a site falls back to, and the principals a trust policy is asked about on behalf of an
+  a credential: the trust caller a state machine's execution role is checked as, a role a service
+  makes a request as, the account-root principal a site falls back to, and the principals a trust
+  policy is asked about on behalf of an
   account. All three are "included in the request context only if the principal is a
   member of an organization", so a caller whose account is in none carries none of them and a
   condition on one matches nothing. The path ends at the organizational unit holding the account,
@@ -4757,19 +4782,23 @@ floci populates:
   calling session passes down, which are its own tags from then on. A role a service makes a request
   as, such as a task's execution role or an API Gateway integration's credentials, carries its own
   tags, the service passing no session tags.
-- `aws:PrincipalType` and `aws:userid`: resolved from the same lookup as `aws:PrincipalArn`, so
-  they always describe the same credential. The values follow the user guide's principal key
-  values list: `Account` with the account id for the account-root principal and for a session
-  token it minted, `User` with the user's own id for an IAM user access key and for a session
-  token that user minted, `FederatedUser` with `account:name` for a `GetFederationToken` session,
-  and `AssumedRole` with `role-id:session-name` for a role session, which for a role assigned to
-  an EC2 instance is `role-id:instance-id`. The guide renders the role-session type both as
-  `AssumedRole` and as "Assumed role"; floci uses the unspaced form, which is the one that fits
-  the vocabulary of every other value in that list and the one AWS publishes machine-side. The
-  guide's fifth value, `Anonymous`, is the one S3 gives an unsigned request it decides from the
-  bucket policy, with `aws:userid` `anonymous` and `aws:PrincipalAccount` `anonymous`, the values
-  the generated `iam-global-condition-keys.json` gives an anonymous request from the guide's
-  principal key values and its `aws:PrincipalAccount` entry.
+- `aws:PrincipalType` and `aws:userid`: resolved from the same lookup as `aws:PrincipalArn`, so they
+  always describe the same credential. The values follow the user guide's principal key values list:
+  `Account` with the account id for the account-root principal and for a session token it minted,
+  `User` with the user's own id for an IAM user access key and for a session token that user minted,
+  `FederatedUser` with `account:name` for a `GetFederationToken` session, and `AssumedRole` with
+  `role-id:session-name` for a role session, which for a role assigned to an EC2 instance is
+  `role-id:instance-id`. A role a service makes a request as, such as a task's execution role or an
+  API Gateway integration's credentials, is an `AssumedRole` too, with `role-id:` and no session
+  name: the guide leaves the name to "the calling process (such as an application or service)", and
+  floci's session ARN for that call, `assumed-role/<role-name>`, carries none, so a condition on
+  `role-id:*` matches while one naming a session does not. Each type is the one the table's
+  `aws:PrincipalType` column gives the principal's row, generated into
+  `iam-global-condition-keys.json`. The guide's fifth value, `Anonymous`, is the one S3 gives an
+  unsigned request it decides from the bucket policy, with `aws:userid` `anonymous` and
+  `aws:PrincipalAccount` `anonymous`, the values the generated `iam-global-condition-keys.json`
+  gives an anonymous request from the guide's principal key values and its `aws:PrincipalAccount`
+  entry.
 - `aws:username`: the IAM user's name, and **only** for an IAM user, whether it signed with its
   own access key or with a session token it minted. The guide is explicit that it is "always
   included in the request context for IAM users" while "anonymous requests and requests that are
@@ -5043,6 +5072,27 @@ floci populates:
   `resourceKeys` in `iam-request-resources.json` the member each key is read from, a nested one as
   `MultiRegionConfiguration.MultiRegionKeyType`. A key in one Region has no multi-Region key type, so a `Null` check
   on `kms:MultiRegionKeyType` matches it.
+- `kms:MultiRegionKeyType` on `CreateKey`, which makes the key: `PRIMARY` where the request's `MultiRegion` is `true`,
+  none otherwise. The
+  [developer guide's page on creating multi-Region primary keys](https://docs.aws.amazon.com/kms/latest/developerguide/create-primary-keys.html)
+  says the key allows or denies "permission to create multi-Region primary keys", that `CreateKey` makes one with
+  "the MultiRegion parameter with a value of True", and gives a sample of `aws kms create-key --multi-region`
+  answering `"MultiRegionKeyType": "PRIMARY"`. `tools/aws/fetch_kms_conditions.py` vendors the key, the operation,
+  the parameter, its value and the sample's answer for the key's property, refusing a sample of another command, and
+  `tools/aws/regen_request_condition_keys.py` gives `request-condition-keys.json` the member and, in `memberValues`,
+  the value the key takes for the member's value as the request is read (`true`).
+- `kms:ResourceAliases` on the same actions: the name of each alias pointing at the key, as `ListAliases` answers for
+  its key ID, in its `Aliases`' `AliasName`. The row of the key reads "based on aliases associated with the AWS KMS
+  key", and the
+  [developer guide](https://docs.aws.amazon.com/kms/latest/developerguide/conditions-kms.html#conditions-kms-resource-aliases)
+  says a policy names each by its alias name. `tools/aws/fetch_kms_conditions.py` vendors both into
+  `associations`, and `tools/aws/regen_iam_request_resources.py` reads the key at the member named as the kind and
+  what of each the key holds (`AliasName`), of the entries of the one list an operation answers whose request holds
+  a member botocore documents as listing "only aliases that are associated with the specified KMS key"
+  (`ListAliases`' `KeyId`), giving it in `resourceKeys` as `Aliases.AliasName`. A key with no alias has none. The
+  fetcher also vendors the policy type the guide's table of each key gives it on "KMS key resource operations":
+  "Key policies and IAM policies" for the key's properties, "IAM policies only" for `kms:ResourceAliases`, which the
+  generator marks `identityPoliciesOnly`. A resource policy, here the key policy, is evaluated without such a key.
 - `kms:CallerAccount` and `kms:EncryptionContextKeys`: the caller's account, on every action the Service Reference
   gives the key, and the key of each pair of the encryption context a request carries, read where
   `kms:EncryptionContext:<context-key>` is read, with each pair's key in place of its value. No member is named as
@@ -5156,9 +5206,9 @@ trust policy `sts:AssumeRole` reads, which sees the caller through the same writ
 keyed on `aws:userid`, `aws:PrincipalType` or `aws:username` therefore matches the calling user or
 session, and a value the caller carries wins over one the request supplied. A credential that
 resolves to no IAM identity is the account root stand-in, which carries the account id as its
-`aws:userid` and `Account` as its `aws:PrincipalType`. One caller carries no `aws:userid`: the role
-Step Functions assumes for a task, which is a session and says so with `AssumedRole`, but is minted
-without a session name, and a session's `aws:userid` is `role-id:session-name`.
+`aws:userid` and `Account` as its `aws:PrincipalType`. The role Step Functions assumes a task's
+role as is the session every service's call as a role is checked as, `AssumedRole` with the role's
+id and no session name as its `aws:userid`.
 
 Transactions check each item as `PutItem`, `UpdateItem`, `DeleteItem`, `GetItem`, or
 `ConditionCheckItem` before executing the request. Each item uses its own table, leading key

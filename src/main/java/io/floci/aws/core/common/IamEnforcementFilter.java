@@ -734,31 +734,23 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             }
         }
 
-        // A PutObject carrying If-Match compares against the object it replaces, and S3 authorizes
-        // that read as s3:GetObject, WITHOUT the object's tags in the request context. Measured
-        // against real AWS: under a GetObject allow conditioned on s3:ExistingObjectTag the
-        // conditional write is AccessDenied, under a GetObject allow scoped by prefix alone it
-        // succeeds, and with no GetObject at all it is denied. If-None-Match needs no such
-        // permission. The user guide's conditional writes page lists PutObject, CopyObject and
-        // CompleteMultipartUpload as the operations that take If-Match; CreateMultipartUpload and
-        // UploadPart, also checked as s3:PutObject, ignore it, so it adds nothing to them.
-        if ("s3:PutObject".equals(action) && evaluatesIfMatch(ctx) && ctx.getHeaderString("If-Match") != null
-                && abortIfDenied(ctx, caller, principal, "s3:GetObject", action, credentialScope, checkedOn,
-                        withoutObjectTags(targetContexts), region, accountId, akid)) {
-            return;
-        }
-        // A DeleteObject conditioned on an ETag reveals whether the object still has it, and the
-        // conditional-deletes guide requires s3:GetObject for it; If-Match: * (existence only)
-        // needs just the delete. A delete naming a version, checked as s3:DeleteObjectVersion, is
-        // checked the same way: the guide says the condition is evaluated against the current
-        // version only, so the read is of that one, s3:GetObject. The read is checked the way the
-        // PutObject case above is.
-        if (("s3:DeleteObject".equals(action) || "s3:DeleteObjectVersion".equals(action))
-                && isPlainDeleteObject(ctx)
-                && isETagCondition(ctx.getHeaderString("If-Match"))
-                && abortIfDenied(ctx, caller, principal, "s3:GetObject", action, credentialScope, checkedOn,
-                        withoutObjectTags(targetContexts), region, accountId, akid)) {
-            return;
+        // A request setting a precondition in a header compares against the object it replaces or
+        // deletes, and needs the action the S3 user guide names for that read beside its own
+        // (IamAuthorizedActions#headerPreconditionActions): a PutObject, CopyObject or CompleteMultipartUpload
+        // carrying If-Match, or a DeleteObject carrying an ETag in it, needs s3:GetObject; If-None-Match
+        // and If-Match: * need nothing more, nor does a request lacking what botocore says the operation
+        // requires (a POST naming no upload). A delete naming a version needs it too: the guide says the
+        // condition is evaluated against the current version only. S3 authorizes that read WITHOUT the
+        // object's tags in the request context. Measured against real AWS for a PutObject: under a
+        // GetObject allow conditioned on s3:ExistingObjectTag the conditional write is AccessDenied,
+        // under a GetObject allow scoped by prefix alone it succeeds, and with no GetObject at all it is
+        // denied.
+        for (String needed : IamAuthorizedActions.headerPreconditionActions(resolvedOperation.operation(),
+                ctx::getHeaderString, name -> ctx.getUriInfo().getQueryParameters().containsKey(name))) {
+            if (abortIfDenied(ctx, caller, principal, needed, action, credentialScope, checkedOn,
+                    withoutObjectTags(targetContexts), region, accountId, akid)) {
+                return;
+            }
         }
         // A retention change or a delete that overrides governance-mode retention takes
         // s3:BypassGovernanceRetention as well, which the user guide's permissions table marks
@@ -800,11 +792,6 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         }
     }
 
-    // The DELETE subresources S3Controller.deleteObject routes away from DeleteObject (?uploadId= is
-    // AbortMultipartUpload). Everything else, including the x-id and X-Amz-* parameters SDKs and
-    // presigned URLs add, is a DeleteObject.
-    private static final Set<String> NON_DELETE_OBJECT_SUBRESOURCES = Set.of("uploadId", "tagging", "annotation");
-
     private static final String BYPASS_GOVERNANCE_RETENTION = "s3:BypassGovernanceRetention";
 
     private static String accountPolicyTypeAction(String action, JsonNode body) {
@@ -832,18 +819,6 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         };
     }
 
-    // PutObject and CopyObject are any PUT S3Controller does not run as UploadPart or UploadPartCopy,
-    // which name both an uploadId and a partNumber; CompleteMultipartUpload is a POST naming its
-    // upload, without ?uploads.
-    private static boolean evaluatesIfMatch(ContainerRequestContext ctx) {
-        MultivaluedMap<String, String> params = ctx.getUriInfo().getQueryParameters();
-        boolean namesUpload = params.containsKey("uploadId");
-        if ("PUT".equalsIgnoreCase(ctx.getMethod())) {
-            return !(namesUpload && params.containsKey("partNumber"));
-        }
-        return "POST".equalsIgnoreCase(ctx.getMethod()) && namesUpload && !params.containsKey("uploads");
-    }
-
     private boolean isScratchTransfer(ContainerRequestContext ctx, String credentialScope, String action,
                                       List<String> resources, String akid, CallerArns callerArns) {
         if (!"s3".equals(credentialScope) || akid == null || callerArns == null
@@ -865,20 +840,6 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             }
         }
         return false;
-    }
-
-    private static boolean isPlainDeleteObject(ContainerRequestContext ctx) {
-        return "DELETE".equalsIgnoreCase(ctx.getMethod())
-                && ctx.getUriInfo().getQueryParameters().keySet().stream()
-                        .noneMatch(NON_DELETE_OBJECT_SUBRESOURCES::contains);
-    }
-
-    private static boolean isETagCondition(String ifMatch) {
-        if (ifMatch == null) {
-            return false;
-        }
-        String value = ifMatch.trim();
-        return !value.equals("*") && !value.equals("\"*\"");
     }
 
     /**
@@ -2569,6 +2530,17 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                                                  String resourceArn, WireProtocol protocol, boolean restXml) {
         return accessDeniedResponse(credentialScope, requestMediaType, resourceArn, protocol, restXml,
                 accessDeniedMessage(action));
+    }
+
+    /**
+     * The answer the service of {@code credentialScope} gives a request in {@code protocol} its caller may not make,
+     * with {@code message}, as {@link #filter} answers one: what an API Gateway integration gets back from a service
+     * it calls as a role that may not make the call.
+     */
+    public static Response accessDeniedAnswer(String credentialScope, WireProtocol protocol, String message) {
+        MediaType mediaType = protocol == WireProtocol.AWS_QUERY
+                ? MediaType.APPLICATION_FORM_URLENCODED_TYPE : MediaType.APPLICATION_JSON_TYPE;
+        return accessDeniedResponse(credentialScope, mediaType, null, protocol, false, message);
     }
 
     private static Response accessDeniedResponse(String credentialScope, MediaType requestMediaType,

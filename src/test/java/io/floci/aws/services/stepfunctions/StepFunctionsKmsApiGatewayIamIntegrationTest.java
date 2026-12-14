@@ -144,9 +144,14 @@ class StepFunctionsKmsApiGatewayIamIntegrationTest {
                 "kms:EncryptionContext:aws:states:stateMachineArn", machine));
     }
 
+    /**
+     * {@code states:StartSyncExecution}, the call the integration makes, and {@code kms:Decrypt} on the key under
+     * {@code conditions}.
+     */
     private String decryptIf(Map<String, String> conditions) {
-        return policy(List.of(Map.of("Effect", "Allow", "Action", "kms:Decrypt", "Resource", key,
-                "Condition", Map.of("StringEquals", conditions))));
+        return policy(List.of(Map.of("Effect", "Allow", "Action", "states:StartSyncExecution", "Resource", "*"),
+                Map.of("Effect", "Allow", "Action", "kms:Decrypt", "Resource", key,
+                        "Condition", Map.of("StringEquals", conditions))));
     }
 
     private String callerRole(String policy) {

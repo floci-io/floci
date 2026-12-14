@@ -2045,7 +2045,7 @@ public class DynamoDbService {
             Set<String> seenKeys = new HashSet<>();
             for (JsonNode writeRequest : entry.getValue()) {
                 String itemKey;
-                if (writeRequest.has("PutRequest")) {
+                if (writeRequest.hasNonNull("PutRequest")) {
                     JsonNode item = writeRequest.get("PutRequest").get("Item");
                     if (item == null) {
                         throw new AwsException("ValidationException", "Item is required for PutRequest", 400);
@@ -2054,7 +2054,7 @@ public class DynamoDbService {
                     DynamoDbItemSize.validateSize(normalizedItem);
                     itemKey = buildItemKey(table, normalizedItem, KeySurface.BATCH_WRITE);
                     validateIndexKeyTypes(table, normalizedItem, false);
-                } else if (writeRequest.has("DeleteRequest")) {
+                } else if (writeRequest.hasNonNull("DeleteRequest")) {
                     JsonNode key = writeRequest.get("DeleteRequest").get("Key");
                     if (key == null) {
                         throw new AwsException("ValidationException", "Key is required for DeleteRequest", 400);
@@ -2087,11 +2087,11 @@ public class DynamoDbService {
                 String tableName = canonicalTableName(region, entry.getKey());
                 String storageKey = regionKey(region, tableName);
                 for (JsonNode writeRequest : entry.getValue()) {
-                    if (writeRequest.has("PutRequest")) {
+                    if (writeRequest.hasNonNull("PutRequest")) {
                         JsonNode item = writeRequest.get("PutRequest").get("Item");
                         putItemInternal(tableName, item, null, null, null, region, "NONE", persistEachItem);
                         affectedStorageKeys.add(storageKey);
-                    } else if (writeRequest.has("DeleteRequest")) {
+                    } else if (writeRequest.hasNonNull("DeleteRequest")) {
                         JsonNode key = writeRequest.get("DeleteRequest").get("Key");
                         deleteItemInternal(tableName, key, null, null, null, region, "NONE", persistEachItem);
                         affectedStorageKeys.add(storageKey);
@@ -3808,6 +3808,10 @@ public class DynamoDbService {
 
     void requireOneAccount(Collection<String> tableNames, String region) {
         DynamoDbTableNames.requireOneAccount(tableNames, region, regionResolver.getAccountId());
+    }
+
+    void requireTableCallAccount(String tableName) {
+        DynamoDbTableNames.requireTableCallAccount(tableName, regionResolver.getAccountId());
     }
 
     private String canonicalTableName(String region, String tableName) {

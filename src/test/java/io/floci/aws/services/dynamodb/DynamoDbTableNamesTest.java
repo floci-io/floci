@@ -4,10 +4,12 @@ import io.floci.aws.core.common.AwsException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.NullSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -24,6 +26,15 @@ class DynamoDbTableNamesTest {
             + "where Resource name must have length less than or equal to 255, "
             + "Resource name must have length greater than or equal to 3, "
             + "Resource name must satisfy regular expression pattern: [a-zA-Z0-9_.-]+";
+    private static final Map<String, String> ITEM_CALL_CONSTRAINTS = Map.of(
+            "format", ARN_FORMAT_CONSTRAINT,
+            "partition", "Invalid AWS partition",
+            "vendor", "Invalid vendor code",
+            "region", "Invalid AWS region",
+            "type", "Invalid resource type",
+            "short", "Table name of ARN must have length greater than or equal to 3",
+            "pattern", "Table name of ARN must satisfy regular expression pattern: [a-zA-Z0-9_.-]+",
+            "subscriber", "Invalid subscriber ID");
 
     @ParameterizedTest
     @CsvSource({
@@ -328,6 +339,146 @@ class DynamoDbTableNamesTest {
         DynamoDbTableNames.requireTableCallArn(null, REGION, CALLER);
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            arn:                                                         | format
+            arn:aws:dynamodb:us-east-1:000000000000                      | format
+            arn::dynamodb:us-east-1:000000000000:table/Orders            | format
+            arn:aws::us-east-1:000000000000:table/Orders                 | format
+            arn:aws:dynamodb::000000000000:table/Orders                  | format
+            arn:aws:dynamodb:us-east-1:000000000000:                     | format
+            arn:aws:dynamodb:us-east-1:000000000000:table                | format
+            arn:aws:dynamodb:us-east-1:000000000000:table/x/y            | format
+            arn:aws:dynamodb:us-east-1:000000000000:table/Orders/index/gsi1 | format
+            arn:aws-nowhere:dynamodb:us-east-1:000000000000:table/Orders | partition
+            arn:aws-cn:dynamodb:us-east-1:000000000000:table/Orders      | partition
+            arn:AWS:dynamodb:us-east-1:000000000000:table/Orders         | partition
+            arn:aws:s3:us-east-1:000000000000:table/Orders               | vendor
+            arn:aws:DynamoDB:us-east-1:000000000000:table/Orders         | vendor
+            arn:aws:dynamodb:us-west-2:000000000000:table/Orders         | region
+            arn:aws:dynamodb:US-EAST-1:000000000000:table/Orders         | region
+            arn:aws:dynamodb:us-east-1:000000000000:dummy/Orders         | type
+            arn:aws:dynamodb:us-east-1:000000000000:index/Orders         | type
+            arn:aws:dynamodb:us-east-1:000000000000:Table/Orders         | type
+            arn:aws:dynamodb:us-east-1:000000000000:/Orders              | type
+            arn:aws:dynamodb:us-east-1:000000000000:table/ab             | short
+            arn:aws:dynamodb:us-east-1:000000000000:table/               | short
+            arn:aws:dynamodb:us-east-1:000000000000:table/a*b            | pattern
+            arn:aws:dynamodb:us-east-1:000000000000:table/Orders:x       | pattern
+            arn:aws:dynamodb:us-east-1:12345:table/Orders                | subscriber
+            arn:aws:dynamodb:us-east-1::table/Orders                     | subscriber
+            arn:aws:dynamodb:us-east-1:abcdefghijkl:table/Orders         | subscriber
+            arn:aws:dynamodb:us-east-1:0000000000000:table/Orders        | subscriber
+            """)
+    void itemCallArnViolationNamesTheFault(String input, String fault) {
+        assertEquals(constraintMessage(input, ITEM_CALL_CONSTRAINTS.get(fault)), itemCallViolation(input));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            arn:aws-nowhere:dynamodb:us-east-1:000000000000:table        | format
+            arn:aws::us-west-2:000000000000:table/Orders                 | format
+            arn:aws:s3:us-west-2:000000000000:table/Orders               | vendor
+            arn:aws:dynamodb::000000000000:dummy/Orders                  | format
+            arn:aws:dynamodb:us-east-1:12345:dummy/Orders                | type
+            arn:aws:dynamodb:us-east-1:12345:table/ab                    | short
+            arn:aws:s3:us-east-1:12345:table/Orders                      | vendor
+            arn:aws-nowhere:dynamodb:us-east-1:12345:table/Orders        | partition
+            arn:aws:dynamodb:us-west-2:000000000000:table/ab             | region
+            arn:aws:dynamodb:us-west-2:12345:table/Orders                | region
+            arn:aws:dynamodb:us-east-1:000000000000:dummy/ab             | type
+            arn:aws:dynamodb:us-east-1:000000000000:dummy/Orders/x       | format
+            arn:aws:dynamodb:us-east-1:111111111111:dummy/Orders         | type
+            arn::dynamodb:us-east-1:111111111111:table/Orders            | format
+            """)
+    void itemCallArnViolationAnswersTheFirstFaultOfMeasuredPairs(String input, String fault) {
+        assertEquals(constraintMessage(input, ITEM_CALL_CONSTRAINTS.get(fault)), itemCallViolation(input));
+    }
+
+    @Test
+    void itemCallArnViolationReportsNothingForANameTheCallersArnOrAnotherAccount() {
+        assertNull(itemCallViolation("Orders"));
+        assertNull(itemCallViolation(null));
+        assertNull(itemCallViolation(OWN_TABLE));
+        assertNull(itemCallViolation("arn:aws:dynamodb:us-east-1:111111111111:table/Orders"));
+    }
+
+    @Test
+    void itemCallArnViolationNamesTheMemberItIsGiven() {
+        String member = "transactItems.2.member.conditionCheck.tableName";
+        String input = "arn:aws:dynamodb:us-west-2:000000000000:table/Orders";
+        assertEquals("Value '" + input + "' at '" + member + "' failed to satisfy constraint: Invalid AWS region",
+                DynamoDbTableNames.itemCallArnViolation(input, REGION, member));
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            arn:aws:dynamodb:us-east-1:000000000000                 | few segments
+            arn::dynamodb:us-east-1:000000000000:table/Orders       | empty partition
+            arn:aws::us-east-1:000000000000:table/Orders            | empty vendor
+            arn:aws:dynamodb:us-east-1:000000000000:                | empty resource
+            arn:aws:dynamodb:us-east-1:000000000000:table           | no slash
+            arn:aws:dynamodb:us-east-1:000000000000:table/Orders/x  | after the name
+            """)
+    void tableCallArnViolationWordsAFormatFaultAtTheMember(String input, String fault) {
+        assertEquals("Value '" + input + "' at 'key.member' failed to satisfy constraint: " + ARN_FORMAT_CONSTRAINT,
+                DynamoDbTableNames.tableCallArnViolation(input, REGION, "key.member"), fault);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', textBlock = """
+            arn:aws-cn:dynamodb:us-east-1:000000000000:table/Orders | AWS partition
+            arn:aws:s3:us-east-1:000000000000:table/Orders          | vendor code
+            arn:aws:dynamodb:us-west-2:000000000000:table/Orders    | AWS region
+            arn:aws:dynamodb::000000000000:table/Orders             | AWS region
+            arn:aws:dynamodb:us-east-1:000000000000:dummy/Orders    | resource type
+            """)
+    void tableCallArnViolationDoesNotNameTheMemberOfAWrongSegment(String input, String segment) {
+        assertEquals("Invalid " + segment + " in '" + input + "'",
+                DynamoDbTableNames.tableCallArnViolation(input, REGION, "tableName"));
+    }
+
+    @Test
+    void tableCallArnViolationNamesTheNameRuleAtTheMember() {
+        String input = "arn:aws:dynamodb:us-east-1:000000000000:table/ab";
+        assertEquals("Value '" + input + "' at 'tableName' failed to satisfy constraint: "
+                + "Table name of ARN must have length greater than or equal to 3",
+                DynamoDbTableNames.tableCallArnViolation(input, REGION, "tableName"));
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {OWN_TABLE, "arn:aws:dynamodb:us-east-1:12345:table/Orders",
+            "arn:aws:dynamodb:us-east-1:111111111111:table/Orders", "ab", "Orders"})
+    void tableCallArnViolationIgnoresTheAccountAndShortNames(String input) {
+        assertNull(DynamoDbTableNames.tableCallArnViolation(input, REGION, "tableName"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "arn:aws:dynamodb:us-east-1:12345:table/Orders",
+            "arn:aws:dynamodb:us-east-1:111111111111:table/Orders",
+            "arn:aws:dynamodb:us-west-2:12345:table/Orders",
+            "arn:aws:dynamodb:us-east-1:12345:table"})
+    void requireTableCallAccountRefusesAnotherAccount(String input) {
+        AwsException ex = assertThrows(AwsException.class,
+                () -> DynamoDbTableNames.requireTableCallAccount(input, CALLER));
+        assertEquals("AccessDeniedException", ex.getErrorCode());
+        assertEquals("Access is denied", ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @NullSource
+    @ValueSource(strings = {OWN_TABLE, "arn::dynamodb:us-east-1:12345:table/Orders", "ab"})
+    void requireTableCallAccountLetsOtherInputThrough(String input) {
+        DynamoDbTableNames.requireTableCallAccount(input, CALLER);
+    }
+
+    private static String itemCallViolation(String input) {
+        String violation = DynamoDbTableNames.itemCallArnViolation(input, REGION, "tableName");
+        return violation == null ? null : "1 validation error detected: " + violation;
+    }
+
     private static void assertRefused(String input, String code, String message) {
         AwsException ex = assertThrows(AwsException.class,
                 () -> DynamoDbTableNames.requireTableCallArn(input, REGION, CALLER));
@@ -412,7 +563,7 @@ class DynamoDbTableNamesTest {
         assertEquals(nameErrors(name, tableCall), assertThrows(AwsException.class,
                 () -> DynamoDbTableNames.requireShortName(name)).getMessage());
         assertEquals(nameErrors(name, itemCall), assertThrows(AwsException.class,
-                () -> DynamoDbTableNames.resolveForItemCall(name)).getMessage());
+                () -> DynamoDbTableNames.requireItemCallName(name)).getMessage());
     }
 
     @Test
@@ -421,7 +572,7 @@ class DynamoDbTableNamesTest {
         assertEquals(nameErrors(name, "long, pattern"), assertThrows(AwsException.class,
                 () -> DynamoDbTableNames.resolve(name)).getMessage());
         assertEquals(nameErrors(name, "pattern"), assertThrows(AwsException.class,
-                () -> DynamoDbTableNames.resolveForItemCall(name)).getMessage());
+                () -> DynamoDbTableNames.requireItemCallName(name)).getMessage());
     }
 
     @ParameterizedTest
@@ -435,7 +586,7 @@ class DynamoDbTableNamesTest {
                 + "' at 'tableName' failed to satisfy constraint: Table name of ARN must " + rule;
         assertEquals(expected, assertThrows(AwsException.class, () -> DynamoDbTableNames.resolve(arn)).getMessage());
         assertEquals(expected, assertThrows(AwsException.class,
-                () -> DynamoDbTableNames.resolveForItemCall(arn)).getMessage());
+                () -> DynamoDbTableNames.requireItemCallArn(arn, "eu-west-2")).getMessage());
     }
 
     @Test
@@ -443,7 +594,7 @@ class DynamoDbTableNamesTest {
         String arn = "arn:aws:dynamodb:eu-west-2:123456789012:table/" + "😀".repeat(128);
         assertEquals("1 validation error detected: Value '" + arn + "' at 'tableName' failed to satisfy constraint: "
                 + "Table name of ARN must have length less than or equal to 255", assertThrows(AwsException.class,
-                () -> DynamoDbTableNames.resolveForItemCall(arn)).getMessage());
+                () -> DynamoDbTableNames.requireItemCallArn(arn, "eu-west-2")).getMessage());
     }
 
     static String nameErrors(String name, String problems) {

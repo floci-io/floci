@@ -17,11 +17,14 @@ import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.CookieHeaders;
+import io.floci.aws.core.common.HttpHeaderFields;
+import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.LambdaFunctionErrors;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ResteasyRequests;
+import io.floci.aws.core.common.WireProtocol;
 import io.floci.aws.core.common.auth.SigV4AuthorizationHeader;
 import io.floci.aws.services.apigateway.model.ApiGatewayResource;
 import io.floci.aws.services.apigateway.model.ApiKey;
@@ -648,8 +651,7 @@ public class ApiGatewayExecuteController {
             return null;
         }
         return resourcePolicy.refusal(buildMethodArn(region, apiId, stageName, httpMethod, path),
-                signed ? AccountResolver.SIGV4_SCHEME + " Credential=" + verifiedCredential : null,
-                routeContext.sourceIp());
+                signed ? AccountResolver.SIGV4_SCHEME + " Credential=" + verifiedCredential : null);
     }
 
     /**
@@ -838,7 +840,8 @@ public class ApiGatewayExecuteController {
      * when the stage has a cache cluster <em>and</em> the method — or the wildcard entry — enables
      * caching. The key is the integration's {@code cacheNamespace} plus the values of its
      * {@code cacheKeyParameters}, so two requests differing only in an uncached parameter share an
-     * entry, which is exactly the behaviour that surprises people in production.
+     * entry, which is exactly the behaviour that surprises people in production. A key naming an
+     * integration request parameter takes the value of the method request parameter it maps.
      *
      * <p>Nothing identifying the resource goes into the key beyond the namespace itself. AWS
      * documents {@code cacheNamespace} as shareable across resources precisely so those resources
@@ -855,9 +858,11 @@ public class ApiGatewayExecuteController {
         StringBuilder key = new StringBuilder();
         key.append(integration.getCacheNamespace() != null
                 ? integration.getCacheNamespace() : resource.getId());
+        Map<String, String> mappings = integration.getRequestParameters();
         for (String param : integration.getCacheKeyParameters()) {
+            String source = mappings == null ? param : mappings.getOrDefault(param, param);
             key.append('|').append(param).append('=')
-                    .append(cacheKeyParameterValue(param, headers, uriInfo, resource.getPath(), path));
+                    .append(cacheKeyParameterValue(source, headers, uriInfo, resource.getPath(), path));
         }
         return key.toString();
     }
@@ -1261,7 +1266,7 @@ public class ApiGatewayExecuteController {
             }
             String methodArn = buildMethodArn(region, apiId, stageName, httpMethod, requestPath);
             Map<String, List<String>> conditions = AuthorizerPolicyEvaluator.requestConditions(
-                    routeContext.sourceIp(), isSecureTransport(uriInfo));
+                    routeContext.connection(isSecureTransport(uriInfo)));
             if (!restLambdaAuthorizer.permits(verified, methodArn, conditions)) {
                 return authorizerError(scope, GatewayResponseType.ACCESS_DENIED, 403);
             }
@@ -1604,6 +1609,27 @@ public class ApiGatewayExecuteController {
     }
 
     /**
+     * Why API Gateway may not make this request's call to {@code service}, as
+     * {@link ApiGatewayIntegrationAuthorizer#serviceCallRefusal} decides it, or nothing when it may. The source ARN
+     * names the API, the stage, the request verb and the concrete request path in the API's Region, and the
+     * integration's credentials have the stage's variables resolved. A request without an action is left for the
+     * dispatch to refuse.
+     */
+    private Optional<ApiGatewayIntegrationAuthorizer.ServiceCallRefusal> serviceCallRefusal(
+            GatewayResponseScope scope, Integration integration, String service, String action, JsonNode request,
+            String region, String stageName, String httpMethod, String requestPath,
+            ExecuteApiSigV4Authorizer.CallerIdentity iamIdentity) {
+        if (integrationAuthorizer == null || action == null || action.isBlank()) {
+            return Optional.empty();
+        }
+        String sourceArn = buildMethodArn(region, scope.apiId(), stageName, httpMethod, requestPath);
+        String credentials = StageVariables.substitute(integration.getCredentials(),
+                scope.stage() == null ? null : scope.stage().getVariables());
+        return integrationAuthorizer.serviceCallRefusal(credentials, service, action, request, region, sourceArn,
+                AwsArnUtils.parse(sourceArn).accountId(), iamIdentity != null);
+    }
+
+    /**
      * Extracts function name from integration URI like
      * {@code arn:aws:apigateway:...:lambda:path/2015-03-31/functions/{fnArn}/invocations}.
      * Delegates to {@link LambdaArnUtils#extractFunctionReferenceFromUri(String)}.
@@ -1888,9 +1914,9 @@ public class ApiGatewayExecuteController {
             if (bodyNode != null && !bodyNode.isNull()) {
                 String bodyStr = JsonNodes.asText(bodyNode);
                 byte[] bytes = base64 ? Base64.getDecoder().decode(bodyStr) : bodyStr.getBytes();
-                String ct = findHeaderIgnoreCase(multiHeaders, "Content-Type")
-                        .or(() -> findHeaderIgnoreCase(respHeaders, "Content-Type"))
-                        .orElse(httpApi ? HTTP_API_DEFAULT_CONTENT_TYPE : MediaType.APPLICATION_JSON);
+                String ct = responseContentType(findHeaderIgnoreCase(multiHeaders, "Content-Type").orElse(null),
+                        findHeaderIgnoreCase(respHeaders, "Content-Type").orElse(null),
+                        httpApi ? HTTP_API_DEFAULT_CONTENT_TYPE : MediaType.APPLICATION_JSON);
                 builder.entity(bytes).type(ct);
             }
             return builder.build();
@@ -1943,6 +1969,25 @@ public class ApiGatewayExecuteController {
         }
         int code = Integer.parseInt(text);
         return code >= 100 && code <= 599 ? code : null;
+    }
+
+    /**
+     * The first of {@code candidates}, given in order of precedence, that is set and holds no control
+     * character, or {@code application/json} when none does. A Content-Type holding one is left out
+     * of the response by {@code ResponseHeaderFieldFilter}, which would leave the response with no
+     * Content-Type at all. The warning names no value, since the one skipped may hold a line break.
+     */
+    static String responseContentType(String... candidates) {
+        for (String candidate : candidates) {
+            if (candidate == null) {
+                continue;
+            }
+            if (HttpHeaderFields.isValidValue(candidate)) {
+                return candidate;
+            }
+            LOG.warn("execute-api: passing over a Content-Type that holds a control character");
+        }
+        return MediaType.APPLICATION_JSON;
     }
 
     /**
@@ -2117,26 +2162,44 @@ public class ApiGatewayExecuteController {
                 serviceResponse = Response.status(lambdaStatus)
                         .entity(lambdaResponseBody)
                         .type(MediaType.APPLICATION_JSON).build();
-            } else if (target.action() == null) {
-                MultivaluedMap<String, String> formParams = AwsServiceRouter.parseFormUrlEncoded(transformedBody);
-
-                if ("sqs".equals(target.service()) && target.path() != null) {
-                    formParams.computeIfAbsent("QueueUrl", (_) -> {
-                        String resourcePath = target.path();
-                        int indexOfLastSlash = resourcePath.lastIndexOf('/');
-                        String queueName = indexOfLastSlash >= 0 && indexOfLastSlash < resourcePath.length() - 1
-                                ? resourcePath.substring(indexOfLastSlash + 1) : resourcePath;
-
-                        return Collections.singletonList(queueName);
-                    });
-                }
-
-                serviceResponse = serviceRouter.invokeQuery(target.service(), formParams, region);
             } else {
-                JsonNode requestJson = objectMapper.readTree(transformedBody);
-                IntegrationCaller caller = IntegrationCaller.of(StageVariables.substitute(integration.getCredentials(),
-                        scope.stage().getVariables()), verifiedCredential);
-                serviceResponse = serviceRouter.invoke(target.service(), target.action(), requestJson, region, caller);
+                boolean query = target.action() == null;
+                MultivaluedMap<String, String> formParams = null;
+                JsonNode requestJson;
+                if (query) {
+                    formParams = AwsServiceRouter.parseFormUrlEncoded(transformedBody);
+                    if ("sqs".equals(target.service()) && target.path() != null) {
+                        formParams.computeIfAbsent("QueueUrl", (_) -> {
+                            String resourcePath = target.path();
+                            int indexOfLastSlash = resourcePath.lastIndexOf('/');
+                            String queueName = indexOfLastSlash >= 0 && indexOfLastSlash < resourcePath.length() - 1
+                                    ? resourcePath.substring(indexOfLastSlash + 1) : resourcePath;
+
+                            return Collections.singletonList(queueName);
+                        });
+                    }
+                    requestJson = AwsServiceRouter.queryRequestMembers(formParams);
+                } else {
+                    requestJson = objectMapper.readTree(transformedBody);
+                }
+                Optional<ApiGatewayIntegrationAuthorizer.ServiceCallRefusal> refusal = serviceCallRefusal(scope,
+                        integration, target.service(), query ? formParams.getFirst("Action") : target.action(),
+                        requestJson, region, stageName, httpMethod, path, iamIdentity);
+                if (refusal.isPresent() && refusal.get().roleNotAssumable()) {
+                    return gatewayResponse(scope, GatewayResponseType.API_CONFIGURATION_ERROR, 500,
+                            "Internal server error");
+                }
+                if (refusal.isPresent()) {
+                    serviceResponse = IamEnforcementFilter.accessDeniedAnswer(target.service(),
+                            query ? WireProtocol.AWS_QUERY : WireProtocol.AWS_JSON_1_1, refusal.get().reason());
+                } else if (query) {
+                    serviceResponse = serviceRouter.invokeQuery(target.service(), formParams, region);
+                } else {
+                    IntegrationCaller caller = IntegrationCaller.of(StageVariables.substitute(
+                            integration.getCredentials(), scope.stage().getVariables()), verifiedCredential);
+                    serviceResponse = serviceRouter.invoke(target.service(), target.action(), requestJson, region,
+                            caller);
+                }
             }
         } catch (AwsException e) {
             serviceStatus = e.getHttpStatus();
@@ -2156,14 +2219,16 @@ public class ApiGatewayExecuteController {
             serviceStatus = serviceResponse.getStatus();
             backendStatusMatchString = Integer.toString(serviceStatus);
             Object entity = serviceResponse.getEntity();
-            if (entity instanceof JsonNode jsonNode) {
+            if (entity instanceof String text) {
+                responseBodyStr = text;
+            } else if (entity != null) {
+                // A JSON node or an error record is written as the service writes it on the wire.
                 try {
-                    responseBodyStr = objectMapper.writeValueAsString(jsonNode);
+                    responseBodyStr = objectMapper.writeValueAsString(entity);
                 } catch (Exception e) {
+                    LOG.debugv(e, "Could not write the {0} answer as JSON", target.service());
                     responseBodyStr = entity.toString();
                 }
-            } else if (entity != null) {
-                responseBodyStr = entity.toString();
             } else {
                 responseBodyStr = "{}";
             }
@@ -2398,7 +2463,7 @@ public class ApiGatewayExecuteController {
             }
         }
 
-        rb.type(contentType != null ? contentType : defaultContentType);
+        rb.type(responseContentType(contentType, defaultContentType));
         return rb.build();
     }
 
@@ -3759,7 +3824,7 @@ public class ApiGatewayExecuteController {
 
             String methodArn = buildMethodArn(region, apiId, stageName, httpMethod, path);
             if (!authorizerPolicyEvaluator.permits(policyDocument, methodArn,
-                    routeContext.sourceIp(), isSecureTransport(uriInfo))) {
+                    routeContext.connection(isSecureTransport(uriInfo)))) {
                 return new RequestAuthorizerResult(Response.status(403)
                         .entity(jsonMessage("User is not authorized to access this resource"))
                         .type(MediaType.APPLICATION_JSON).build(), null);
@@ -4482,7 +4547,7 @@ public class ApiGatewayExecuteController {
         Map<String, String> templates = configured.getResponseTemplates();
         if (!templates.isEmpty()) {
             String selected = selectGatewayResponseTemplate(templates, scope.headers());
-            contentType = selected;
+            contentType = responseContentType(selected);
             VtlTemplateEngine.VtlContext vtlCtx = new VtlTemplateEngine.VtlContext(
                     scope.body() != null && scope.body().length > 0
                             ? new String(scope.body(), StandardCharsets.UTF_8) : null,
@@ -4511,7 +4576,7 @@ public class ApiGatewayExecuteController {
                 continue;
             }
             if (HttpHeaders.CONTENT_TYPE.equalsIgnoreCase(headerName)) {
-                contentType = headerValue;
+                contentType = responseContentType(headerValue, contentType);
             } else {
                 rb.header(headerName, headerValue);
             }
@@ -4832,7 +4897,7 @@ public class ApiGatewayExecuteController {
             return false;
         }
         for (int i = 0; i < fixed.length; i++) {
-            if (!isPathParameter(fixed[i]) && !fixed[i].equals(rParts[i])) {
+            if (!ResourcePaths.isPathParameter(fixed[i]) && !fixed[i].equals(rParts[i])) {
                 return false;
             }
         }
@@ -4848,7 +4913,7 @@ public class ApiGatewayExecuteController {
             order = Integer.compare(fb.length, fa.length);
         }
         for (int i = 0; order == 0 && i < fa.length; i++) {
-            order = Boolean.compare(isPathParameter(fa[i]), isPathParameter(fb[i]));
+            order = Boolean.compare(ResourcePaths.isPathParameter(fa[i]), ResourcePaths.isPathParameter(fb[i]));
         }
         return order;
     }
@@ -4860,22 +4925,7 @@ public class ApiGatewayExecuteController {
     }
 
     private static long literalCount(String[] segments) {
-        return Arrays.stream(segments).filter(s -> !isPathParameter(s)).count();
-    }
-
-    private static boolean isPathParameter(String segment) {
-        return segment.startsWith("{") && segment.endsWith("}");
-    }
-
-    /**
-     * True for a greedy path segment: {@code {proxy+}}, {@code {rest+}}, any {@code {name+}}.
-     *
-     * <p>AWS does not reserve the name: "you can use any string for the greedy path parameter
-     * name", so the segment is recognised by its trailing {@code +} rather than by the
-     * conventional {@code proxy} spelling. {@code {+}} is not greedy: the name must be present.
-     */
-    private static boolean isGreedySegment(String segment) {
-        return segment.length() > 3 && segment.startsWith("{") && segment.endsWith("+}");
+        return Arrays.stream(segments).filter(s -> !ResourcePaths.isPathParameter(s)).count();
     }
 
     /**
@@ -4894,7 +4944,7 @@ public class ApiGatewayExecuteController {
         if (resourcePath == null) return null;
         int lastSlash = resourcePath.lastIndexOf('/');
         if (lastSlash < 0) return null;
-        if (!isGreedySegment(resourcePath.substring(lastSlash + 1))) return null;
+        if (!ResourcePaths.isGreedySegment(resourcePath.substring(lastSlash + 1))) return null;
         return resourcePath.substring(0, lastSlash + 1);
     }
 
@@ -4952,7 +5002,7 @@ public class ApiGatewayExecuteController {
         if (greedy ? rParts.length < tParts.length : tParts.length != rParts.length) return params;
         for (int i = 0; i < tParts.length; i++) {
             String t = tParts[i];
-            if (t.startsWith("{") && t.endsWith("}")) {
+            if (ResourcePaths.isPathParameter(t)) {
                 String name = t.substring(1, t.length() - 1);
                 if (!name.endsWith("+")) { // skip {proxy+}
                     params.put(name, rParts[i]);

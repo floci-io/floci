@@ -894,7 +894,7 @@ public class BatchService {
             throw client("jobs is required");
         }
         if (ids.size() > DESCRIBE_JOBS_LIMIT) {
-            throw client("DescribeJobs accepts at most 100 job IDs");
+            throw client("Maximum number of jobs supported is  100 .");
         }
         ArrayNode list = objectMapper.createArrayNode();
         for (String id : ids) {
@@ -911,6 +911,12 @@ public class BatchService {
         String multiNodeJobId = textOrNull(request, "multiNodeJobId");
         int selectorCount = (jobQueueRef != null ? 1 : 0) + (arrayJobId != null ? 1 : 0)
                 + (multiNodeJobId != null ? 1 : 0);
+        if (selectorCount == 0) {
+            throw client("Job queue name is required.");
+        }
+        if (arrayJobId != null && multiNodeJobId != null && jobQueueRef == null) {
+            throw client("Array job id and multinode job id cannot both be set.");
+        }
         if (selectorCount != 1) {
             throw client("Exactly one of jobQueue, arrayJobId, or multiNodeJobId is required");
         }

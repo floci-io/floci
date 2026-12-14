@@ -293,6 +293,32 @@ class IamConditionContextResolverTest {
     }
 
     /**
+     * A key the table gives its own value for a value of its member takes that value, and nothing for another: a
+     * CreateKey whose MultiRegion is true holds {@code kms:MultiRegionKeyType} as {@code PRIMARY}, as the KMS developer
+     * guide's page on creating multi-Region primary keys answers, beside {@code kms:MultiRegion} as {@code true}, and
+     * one whose MultiRegion is false or absent holds no type. A value its caller carries is taken the same way.
+     */
+    @Test
+    void aKeyTakesTheValueTheTableGivesForItsMembersValue() {
+        ContainerRequestContext request = mock(ContainerRequestContext.class);
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("{\"MultiRegion\":true}"));
+        Map<String, List<String>> primary = resolver.resolve("kms", "kms:CreateKey", request);
+        assertEquals(List.of("PRIMARY"), primary.get("kms:MultiRegionKeyType"));
+        assertEquals(List.of("true"), primary.get("kms:MultiRegion"));
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("{\"MultiRegion\":false}"));
+        Map<String, List<String>> single = resolver.resolve("kms", "kms:CreateKey", request);
+        assertNull(single.get("kms:MultiRegionKeyType"));
+        assertEquals(List.of("false"), single.get("kms:MultiRegion"));
+        when(request.getProperty("floci.bufferedJsonBody")).thenReturn(json("{\"Description\":\"one Region\"}"));
+        Map<String, List<String>> none = resolver.resolve("kms", "kms:CreateKey", request);
+        assertTrue(none == null || !none.containsKey("kms:MultiRegionKeyType"));
+        assertEquals(Map.of("kms:MultiRegion", List.of("true"), "kms:MultiRegionKeyType", List.of("PRIMARY")),
+                IamConditionContextResolver.withCarriedMember(Map.of(), "kms:CreateKey", "MultiRegion", "true"));
+        assertEquals(Map.of("kms:MultiRegion", List.of("false")),
+                IamConditionContextResolver.withCarriedMember(Map.of(), "kms:CreateKey", "MultiRegion", "false"));
+    }
+
+    /**
      * Each part of a ReEncrypt reads its own side of the request: {@code kms:ReEncryptFrom} the alias its source key
      * is named by, its source algorithm, {@code SYMMETRIC_DEFAULT} where it names none, and its source encryption
      * context, {@code kms:ReEncryptTo} its destination's; and each takes {@code kms:ReEncryptOnSameKey} from the keys

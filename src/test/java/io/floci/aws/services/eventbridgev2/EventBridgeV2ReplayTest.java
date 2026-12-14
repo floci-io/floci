@@ -160,7 +160,7 @@ class EventBridgeV2ReplayTest {
         request.put("EventBusArn", bus);
         request.putArray("Entries").add(RawEntries.of("{\"n\":1.50}".getBytes(StandardCharsets.UTF_8),
                 "application/json"));
-        service.putRawEvents(request, REGION);
+        service.putRawEvents(request, REGION, RawEntries.OPEN_FORMAT);
 
         subscribe("replayer", pit(HORIZON));
 

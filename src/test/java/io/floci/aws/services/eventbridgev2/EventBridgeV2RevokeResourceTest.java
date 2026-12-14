@@ -91,7 +91,7 @@ class EventBridgeV2RevokeResourceTest {
         webhooks = fixture.webhooks;
         clock = fixture.clock;
         bus = fixture.bus;
-        handler = new EventBridgeV2Handler(service, MAPPER);
+        handler = new EventBridgeV2Handler(service, MAPPER, mock(OpenFormatDecoder.class));
     }
 
     // ──────────────────────────── Order of checks ────────────────────────────
@@ -104,7 +104,7 @@ class EventBridgeV2RevokeResourceTest {
         assertEquals(source.getArn(), revoke(source.getArn()));
         assertEquals(subscriber.getArn(), revoke(subscriber.getArn()));
         ObjectNode answer = (ObjectNode) handler.handle("RevokeResource", json("{\"Arn\":\"" + source.getArn() + "\"}"),
-                REGION).getEntity();
+                REGION, null).getEntity();
         assertEquals(Set.of("Arn"), fieldNames(answer));
         assertEquals(source.getArn(), answer.get("Arn").stringValue());
     }
@@ -726,12 +726,12 @@ class EventBridgeV2RevokeResourceTest {
 
     private JsonNode describe(EventSourceV2 source) {
         return (JsonNode) handler.handle("DescribeEventSource", json("{\"EventSourceArn\":\"" + source.getArn()
-                + "\"}"), REGION).getEntity();
+                + "\"}"), REGION, null).getEntity();
     }
 
     private JsonNode describeSubscriber(SubscriberV2 subscriber) {
         return (JsonNode) handler.handle("DescribeSubscriber", json("{\"SubscriberArn\":\"" + subscriber.getArn()
-                + "\"}"), REGION).getEntity();
+                + "\"}"), REGION, null).getEntity();
     }
 
     private JsonNode list(String request) {
@@ -739,7 +739,7 @@ class EventBridgeV2RevokeResourceTest {
     }
 
     private JsonNode handlerList(String operation, String request) {
-        return (JsonNode) handler.handle(operation, json(request), REGION).getEntity();
+        return (JsonNode) handler.handle(operation, json(request), REGION, null).getEntity();
     }
 
     private String rotation(EventSourceV2 source, String credential) {
@@ -764,7 +764,7 @@ class EventBridgeV2RevokeResourceTest {
     }
 
     private void assertAnswer(int status, String code, String message, String operation, String request) {
-        AwsException e = assertThrows(AwsException.class, () -> handler.handle(operation, json(request), REGION));
+        AwsException e = assertThrows(AwsException.class, () -> handler.handle(operation, json(request), REGION, null));
         assertEquals(status, e.getHttpStatus());
         assertEquals(code, e.getErrorCode());
         assertEquals(message, e.getMessage());

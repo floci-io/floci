@@ -38,6 +38,11 @@ def test_each_action_keeps_its_resource_type_cells_as_they_stand():
         "CreateCacheCluster": ["cluster", "parametergroup*"]}
 
 
+def test_a_page_whose_service_prefix_has_a_hyphen_is_read_the_same_way():
+    assert f.read_actions("page", PAGE.replace("list_identitystore-", "list_kafka-cluster-")) == f.read_actions(
+        "page", PAGE)
+
+
 def test_a_page_whose_layout_changed_is_refused():
     with pytest.raises(ValueError, match="no table headed"):
         f.read_actions("page", "<html><body>" + OPERATIONS + "</body></html>")

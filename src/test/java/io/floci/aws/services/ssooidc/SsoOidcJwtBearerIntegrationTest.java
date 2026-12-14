@@ -107,6 +107,19 @@ class SsoOidcJwtBearerIntegrationTest {
                 .body("awsAdditionalDetails.identityContext", not(blankOrNullString()));
     }
 
+    /**
+     * The trusted token issuer requirements name no {@code kid}, and OpenID Connect Core 1.0 asks for one only where
+     * the issuer publishes several keys, so an assertion naming none is verified with the one key the issuer publishes.
+     * The named assertion first refreshes any key set cached for an earlier issuer on the same port.
+     */
+    @Test
+    void anAssertionNamingNoKeyIsVerifiedWithTheOneKeyTheIssuerPublishes() throws Exception {
+        exchange(issuer.sign(claims().toString())).statusCode(200);
+
+        exchange(issuer.signNamingNoKey(claims().toString())).statusCode(200)
+                .body("accessToken", matchesPattern("[0-9a-f]{64}"));
+    }
+
     @Test
     void anAssertionWhoseClaimsWereChangedAfterSigningIsRefused() throws Exception {
         String[] signed = issuer.sign(claims().toString()).split("\\.");
@@ -125,7 +138,7 @@ class SsoOidcJwtBearerIntegrationTest {
 
     @Test
     void anAssertionAnotherKeySignedIsRefusedWhicheverKeyItNames() throws Exception {
-        for (String kid : new String[] {issuer.keyId(), "a-key-the-issuer-does-not-publish"}) {
+        for (String kid : new String[] {issuer.keyId(), "a-key-the-issuer-does-not-publish", null}) {
             refused(exchange(LocalOidcIssuer.sign(claims().toString(), kid, LocalOidcIssuer.rsaKeys().getPrivate())),
                     NOT_AUTHORIZED);
         }

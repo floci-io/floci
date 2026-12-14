@@ -20,9 +20,6 @@ import java.io.File;
 import java.io.InputStream;
 import java.io.Writer;
 import java.net.URLDecoder;
-import java.nio.ByteBuffer;
-import java.nio.charset.CharacterCodingException;
-import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -410,33 +407,14 @@ public class RequestLogFilter implements ContainerRequestFilter, ContainerRespon
          */
         static Body bytes(byte[] bytes) {
             byte[] capped = bytes.length <= MAX_BODY_BYTES ? bytes : Arrays.copyOf(bytes, MAX_BODY_BYTES);
-            String text = Utf8.decodeStrictly(capped);
-            return text != null
-                    ? new Body(text, null, bytes.length)
-                    : new Body(Base64.getEncoder().encodeToString(capped), "base64", bytes.length);
+            return Utf8.decodeStrictly(capped)
+                    .map(text -> new Body(text, null, bytes.length))
+                    .orElseGet(() -> new Body(Base64.getEncoder().encodeToString(capped), "base64", bytes.length));
         }
 
         /** A placeholder standing in for a body that was not captured. */
         static Body placeholder(String marker, int originalSize) {
             return new Body(marker, null, originalSize);
-        }
-    }
-
-    /** Strict UTF-8 decoding, which refuses rather than replaces bytes that are not valid UTF-8. */
-    static final class Utf8 {
-        private Utf8() {
-        }
-
-        static String decodeStrictly(byte[] bytes) {
-            try {
-                return StandardCharsets.UTF_8.newDecoder()
-                        .onMalformedInput(CodingErrorAction.REPORT)
-                        .onUnmappableCharacter(CodingErrorAction.REPORT)
-                        .decode(ByteBuffer.wrap(bytes))
-                        .toString();
-            } catch (CharacterCodingException e) {
-                return null;
-            }
         }
     }
 

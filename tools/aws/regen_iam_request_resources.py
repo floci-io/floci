@@ -145,7 +145,10 @@ structure of the type's shape that begins with the key's name, whose members fil
 a peering connection's `AccepterVpcInfo`, its `VpcId`, `Region` and owning account). A namespace `RECORD_KEY_SOURCES`
 grants gives its types' keys at the member its vendored key source names (an EKS access entry's `eks:username`, its
 `username`; a KMS key's `kms:MultiRegionKeyType`, its `KeyMetadata`'s `MultiRegionConfiguration.MultiRegionKeyType`),
-the record's value as it stands, each of a list. `madeResourceKeys` gives a create
+the record's value as it stands, each of a list; one `ASSOCIATION_KEY_SOURCES` grants also gives the keys holding what
+is associated with the resource at the member of the list its service answers for it (a KMS key's
+`kms:ResourceAliases`, ListAliases' `Aliases.AliasName`), with `identityPoliciesOnly` where the source says identity
+policies alone read it. `madeResourceKeys` gives a create
 the keys the reference lists on the resource it makes, read from its request: the request parameter that AWS's own
 sample of the operation (`SAMPLE_SOURCES`) answers with in that structure's member, and the parameter named as another
 member of it with the same word before it (`PeerRegion` beside `PeerVpcId` and `PeerOwnerId`).
@@ -401,6 +404,7 @@ import fetch_eks_access_entry_principals
 import fetch_eks_conditions
 import fetch_ec2_id_examples
 import fetch_ec2_request_samples
+import fetch_glue_catalog_arns
 import fetch_iam_identifiers
 import fetch_kms_api_permissions
 import fetch_kms_conditions
@@ -429,6 +433,7 @@ from regen_partitions import load_model as load_json_file
 from regen_partitions import resolve_botocore_data
 from regen_query_services import VERSION_MARK, client_of, latest_model_dir
 from regen_rest_routes import MODELS as REST_CLIENTS
+from regen_rest_routes import catalog_id_members
 from regen_rest_routes import scopes as rest_scopes
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -716,6 +721,28 @@ ARN_FORMAT_FETCHERS = {
     "dms": fetch_dms_arn_formats,
 }
 
+# ---------------------------------------------------------------------------------------------------------------------
+# CATALOG_SOURCES: the namespaces whose requests name the catalog of nested catalogs a resource is in, and the vendored
+# pages that say how its ARN names that catalog.
+#
+# Granted for AWS Glue. Its Developer Guide gives each Data Catalog resource's ARN with an example, a database and a
+# table of a nested catalog under the catalog's path (`catalog/s3tablescatalog/amzn-s3-demo-bucket1`,
+# `database/s3tablescatalog/amzn-s3-demo-bucket1/nsdb1`); its page on the Iceberg REST endpoint styles a catalog ID
+# (`accountId:catalog1/catalog2`, and `accountID` for an account's default catalog); and its page on adding databases
+# and tables to the S3 Tables catalog passes one to the AWS CLI
+# (`--catalog-id "account-id:s3tablescatalog/my-catalog"`).
+# tools/aws/fetch_glue_catalog_arns.py vendors them as they stand; `catalog_reading` joins them to botocore's requests
+# and the Service Reference's formats, and `with_catalog` gives the rows it reads a `catalog`. Nothing about a catalog
+# is stated here.
+# ---------------------------------------------------------------------------------------------------------------------
+CATALOG_SOURCES: dict[str, Path] = {
+    "glue": fetch_glue_catalog_arns.OUTPUT,
+}
+# The script that writes each namespace's catalog source, whose pages `verify_sources` reads it against.
+CATALOG_FETCHERS = {
+    "glue": fetch_glue_catalog_arns,
+}
+
 # TAG_INHERITANCE_SOURCES: the namespaces whose resources inherit the tags of a parent, and the vendored page that says
 # which parents. Granted for API Gateway and S3. API Gateway's Developer Guide says that in its V1 API "child resources
 # inherit the tags that are set on parent resources", naming RestApi, DomainName and UsagePlan as the parents, and that
@@ -778,6 +805,24 @@ STRUCTURE_KEYS = ("ec2",)
 # ---------------------------------------------------------------------------------------------------------------------
 RECORD_KEY_SOURCES = {"eks": (fetch_eks_conditions.OUTPUT, "keys", "member"),
                       "kms": (fetch_kms_conditions.OUTPUT, "properties", "property")}
+# ---------------------------------------------------------------------------------------------------------------------
+# ASSOCIATION_KEY_SOURCES: namespaces of `RECORD_KEY_SOURCES` whose resource types also have keys holding the things of
+# a kind associated with the resource (`associated_keys`), each read from the namespace's vendored source (the file and
+# its list of entries): the kind's plural as the key's row names it, the kind, and what of each the key holds, as the
+# key's section of the guide says a policy names it by. The key's value is that member of the entries of the one list
+# an operation answers whose request holds a member botocore documents as listing "only <plural> that are associated
+# with the specified" resource. Granted for KMS, whose key the Service Reference gives `kms:ResourceAliases`, whose row
+# reads "based on aliases associated with the AWS KMS key" and whose section of the guide "use an alias name"
+# (tools/aws/fetch_kms_conditions.py), which ListAliases answers for its `KeyId`, "Lists only aliases that are
+# associated with the specified KMS key", in its `Aliases`' `AliasName`.
+# ---------------------------------------------------------------------------------------------------------------------
+ASSOCIATION_KEY_SOURCES = {"kms": (fetch_kms_conditions.OUTPUT, "associations")}
+# The policy types a record or association key source gives a key on the operations acting on its resource
+# (`policyType`, the KMS developer guide's table of each key): read by the resource's own policy and by identity
+# policies, or by identity policies alone ("IAM policies only", `kms:ResourceAliases`, which the resource's policy, a
+# KMS key policy, does not read: `policy_scope`).
+BOTH_POLICIES_RE = re.compile(r"^Key policies and IAM policies$")
+IDENTITY_POLICIES_RE = re.compile(r"^IAM policies only$")
 # A member documented as an account's id: "The ID of the Amazon Web Services account that owns the VPC."
 ACCOUNT_ID_DOC_RE = re.compile(r"^the id of the (?:amazon web services |aws )?account\b")
 
@@ -1180,11 +1225,13 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
         key_types = {key["Name"]: key.get("Types", []) for key in document.get("ConditionKeys", [])}
         shapes = {}
         outputs: set[str] = set()
+        operations = {}
         for key, model in load_models(data, set(namespaces[namespace])).items():
             # A resource's keys are what its service holds for it now, which its client's latest API version gives.
             if key == client_of(key):
                 shapes.update(model["shapes"])
                 outputs |= output_structures(model)
+                operations.update(model.get("operations", {}))
         formats = {resource["Name"]: resource["ARNFormats"][0] for resource in document.get("Resources", [])
                    if resource.get("ARNFormats")}
         by_shape_name = {_shape_name(kind).lower(): kind for kind in formats}
@@ -1192,6 +1239,8 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
         for resource in document.get("Resources", []):
             if namespace in RECORD_KEY_SOURCES:
                 keys = recorded_keys(namespace, resource["Name"], resource.get("ConditionKeys", []), shapes, outputs)
+                keys.update(associated_keys(namespace, resource.get("ConditionKeys", []), shapes, operations))
+                keys = dict(sorted(keys.items()))
                 if keys:
                     found[resource["Name"]] = keys
                 continue
@@ -1234,7 +1283,8 @@ def recorded_keys(namespace: str, kind: str, condition_keys: list[str], shapes: 
     refused, so a botocore model that drops a member, or gives a second record holding them all, loses none of its
     keys unseen."""
     path, entries, field = RECORD_KEY_SOURCES[namespace]
-    named = {entry["key"]: entry[field] for entry in json.loads(path.read_text(encoding="utf-8"))[entries]}
+    given = {entry["key"]: entry for entry in json.loads(path.read_text(encoding="utf-8"))[entries]}
+    named = {key: entry[field] for key, entry in given.items()}
     wanted = [key for key in condition_keys if key in named]
     record = record_of(kind, [named[key] for key in wanted], shapes, outputs)
     if record is None:
@@ -1252,8 +1302,57 @@ def recorded_keys(namespace: str, kind: str, condition_keys: list[str], shapes: 
         if held.get("type") == "list":
             held = shapes.get(held["member"]["shape"], {})
         if held.get("type") in SCALAR_SHAPES:
-            keys[key] = {"member": member[0]}
+            keys[key] = {"member": member[0], **policy_scope(given[key], path)}
     return dict(sorted(keys.items()))
+
+
+def policy_scope(entry: dict, source: Path) -> dict:
+    """`{"identityPoliciesOnly": True}` for a key its vendored entry gives "IAM policies only" on the operations acting
+    on its resource, which the resource's own policy does not read; nothing for one both read, or one its entry gives
+    no policy type. Another policy type is refused, so a page reworded changes no key's reading unseen."""
+    policy = entry.get("policyType")
+    if policy is None or BOTH_POLICIES_RE.match(policy):
+        return {}
+    if IDENTITY_POLICIES_RE.match(policy):
+        return {"identityPoliciesOnly": True}
+    raise ValueError(f"{source.name} gives {entry['key']} the policy type {policy!r}, which names neither both "
+                     f"policies nor identity policies alone")
+
+
+def associated_keys(namespace: str, condition_keys: list[str], shapes: dict, operations: dict) -> dict[str, dict]:
+    """The keys of a resource type of an `ASSOCIATION_KEY_SOURCES` namespace its vendored source says hold the things
+    of a kind associated with the resource, each `{"member": "<list>.<member>"}` by key: the member named as the kind
+    and what of each the key holds (`AliasName`), of the entries of the one list an operation answers whose request
+    holds a member botocore documents as listing "only <plural> that are associated with the specified" resource
+    (ListAliases' `Aliases`, for its `KeyId`). A key the type lists with no such operation, or more than one, is
+    refused, so a botocore model that drops or doubles the listing loses no key unseen."""
+    if namespace not in ASSOCIATION_KEY_SOURCES:
+        return {}
+    path, entries = ASSOCIATION_KEY_SOURCES[namespace]
+    keys = {}
+    for entry in json.loads(path.read_text(encoding="utf-8"))[entries]:
+        if entry["key"] not in condition_keys:
+            continue
+        member = entry["kind"].title() + entry["held"].title()
+        listing = re.compile(rf"\bonly {re.escape(entry['plural'])} that are associated with the specified\b")
+        found = []
+        for name, operation in sorted(operations.items()):
+            request = shapes.get(operation.get("input", {}).get("shape"), {})
+            if not any(listing.search(_lead(spec.get("documentation")))
+                       for spec in request.get("members", {}).values()):
+                continue
+            answer = shapes.get(operation.get("output", {}).get("shape"), {})
+            for listed, spec in answer.get("members", {}).items():
+                held = shapes.get(spec["shape"], {})
+                if held.get("type") == "list" \
+                        and member in shapes.get(held["member"]["shape"], {}).get("members", {}):
+                    found.append(f"{listed}.{member}")
+        if len(found) != 1:
+            raise ValueError(f"botocore answers {len(found)} lists of {member} for a request of only "
+                             f"{entry['plural']} associated with the specified resource, not one, which "
+                             f"{path.name} names for {entry['key']}")
+        keys[entry["key"]] = {"member": found[0], **policy_scope(entry, path)}
+    return keys
 
 
 def record_of(kind: str, members: list[str], shapes: dict, outputs: set[str]) -> dict | None:
@@ -3316,6 +3415,109 @@ def structure_account_members(models: dict[str, dict], operation: str, types: li
             for shape in structures:
                 found.setdefault(kind, set()).update(name for name in accounts if name in shape.get("members", {}))
     return {kind: next(iter(names)) for kind, names in sorted(found.items()) if len(names) == 1}
+
+
+@functools.lru_cache(maxsize=None)
+def _catalog_source(path: str) -> dict:
+    return json.loads(Path(path).read_text(encoding="utf-8"))
+
+
+def catalog_reading(namespace: str, formats: dict[str, str], models: dict[str, dict]) -> dict | None:
+    """How the namespace's requests name the catalog a resource is in, from its catalog source (`CATALOG_SOURCES`): the
+    shape of the member of botocore's request the AWS CLI's commands pass a catalog ID to (`catalog_id_members`), the
+    variable a nested catalog's path goes before and the types it does in (`catalog_placement`), and the types an
+    account alone names; none for a namespace granted no source. Commands passing it to members of two shapes are
+    refused."""
+    path = CATALOG_SOURCES.get(namespace)
+    if path is None:
+        return None
+    source = _catalog_source(str(path))
+    operations = sorted({operation for model in models.values() for operation in model["operations"]})
+    named = catalog_id_members(source, operations, lambda operation: _request_shapes(models, operation), path.name)
+    shapes = {_request_shapes(models, operation)[member] for operation, member in named.items()}
+    if len(shapes) != 1:
+        raise ValueError(f"{path.name} passes a catalog ID to members of the shapes {sorted(shapes)}, not one")
+    variable, nested, accounts = catalog_placement(tuple(row["example"] for row in source["arns"]),
+                                                   tuple(sorted(formats.items())), path.name)
+    return {"shape": shapes.pop(), "variable": variable, "nested": nested, "accounts": accounts}
+
+
+def _catalog_pattern(written: str, nested: str | None = None, under: str = "") -> re.Pattern:
+    """A format as a pattern of the ARNs it gives: its partition, Region and account each anything but a colon, and
+    its own variables anything, or, with `nested`, that variable `under` a path and a name after it and each other one
+    a name, which holds no slash."""
+    parts = []
+    for piece in re.split(r"(\$\{\w+})", written):
+        variable = VARIABLE_RE.fullmatch(piece)
+        if variable is None:
+            parts.append(re.escape(piece))
+        elif variable.group(1) in KNOWN_VARIABLES:
+            parts.append("[^:]+")
+        elif nested is None:
+            parts.append("(.+)")
+        else:
+            parts.append(re.escape(under) + "/[^/]+" if variable.group(1) == nested else "[^/]+")
+    return re.compile("".join(parts))
+
+
+@functools.lru_cache(maxsize=None)
+def catalog_placement(examples: tuple[str, ...], formats: tuple, where: str) -> tuple[str, tuple[str, ...],
+                                                                                    tuple[str, ...]]:
+    """Where a nested catalog's path goes in the namespace's ARNs, from the source's examples: the variable an example
+    of a resource of one type has the path of a catalog before, which another example gives as the ARN of a type of
+    one variable, that variable the path (`catalog/<path>`, and `database/<path>/<db>`, `table/<path>/<db>/<t>`); the
+    types of those examples; and the types of no variable of their own an example gives the ARN of, which an account
+    alone names. A catalog of the type it is under is no resource under it, and a type whose resources an example puts
+    under another's holds no catalog (a database's `nscatalog/dbcatalog/schemadb` is no catalog's path). Examples
+    placing paths before more than one variable, or none, are refused."""
+    kinds = dict(formats)
+    own = {kind: [name for name in VARIABLE_RE.findall(written) if name not in KNOWN_VARIABLES]
+           for kind, written in kinds.items()}
+    catalogs = {(kind, matched.group(1)) for kind, written in kinds.items() if len(own[kind]) == 1
+                for example in examples for matched in [_catalog_pattern(written).fullmatch(example)] if matched}
+    while True:
+        placed = {(kind, variable) for catalog, under in catalogs for kind, written in kinds.items()
+                  if kind != catalog for variable in own[kind] for example in examples
+                  if _catalog_pattern(written, variable, under).fullmatch(example)}
+        held = {(catalog, under) for catalog, under in catalogs if catalog not in {kind for kind, _ in placed}}
+        if held == catalogs:
+            break
+        catalogs = held
+    variables = {variable for _, variable in placed}
+    if len(variables) != 1:
+        raise ValueError(f"{where} places a nested catalog's path before the variables {sorted(variables)}, not one")
+    accounts = tuple(sorted(kind for kind, written in kinds.items() if not own[kind]
+                            and any(_catalog_pattern(written).fullmatch(example) for example in examples)))
+    return variables.pop(), tuple(sorted({kind for kind, _ in placed})), accounts
+
+
+# The keys of a row a catalog member does not read with: each reads the resource otherwise.
+CATALOG_UNREAD = ("find", "account", "path", "renames", "default", "partialArn")
+
+
+def with_catalog(resources: list[dict], reading: dict | None, shapes: dict[str, str]) -> list[dict]:
+    """The resources, each of a type a nested catalog's path goes in (`catalog_reading`) filling the variable it goes
+    before, and each of a type an account alone names filling none, reading the catalog it is in from the request's
+    top-level member of the shape the AWS CLI passes a catalog ID to (`catalog`: that member, and the variable); as
+    they are where the request has no such member or the namespace no catalog source. A request with two is refused."""
+    if reading is None:
+        return resources
+    members = [member for member, shape in shapes.items() if shape == reading["shape"]]
+    if len(members) > 1:
+        raise ValueError(f"a request names a catalog in each of {members}")
+    if not members:
+        return resources
+    read = []
+    for resource in resources:
+        if "fill" not in resource or set(resource) & set(CATALOG_UNREAD):
+            read.append(resource)
+        elif resource["type"] in reading["nested"] and reading["variable"] in resource["fill"]:
+            read.append(dict(resource, catalog={"member": members[0], "variable": reading["variable"]}))
+        elif resource["type"] in reading["accounts"] and not resource["fill"]:
+            read.append(dict(resource, catalog={"member": members[0]}))
+        else:
+            read.append(resource)
+    return read
 
 
 def with_structure_account(resources: list[dict], formats: dict[str, str], accounts: dict[str, str]) -> list[dict]:
@@ -5848,6 +6050,8 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
                  if resource.get("account") in owner_accounts and resource.get("fill") and not resource.get("find")
                  else resource for resource in resources]
     resources = with_structure_account(resources, formats, structure_account_members(models, name, types))
+    resources = with_catalog(resources, catalog_reading(operation.split(":", 1)[0], formats, models),
+                             _request_shapes(models, name))
     resources = with_structure_names(resources, formats, structure_name_fields(models, name, types))
     resources = with_nested_type_selectors(resources, types, formats, nested_type_selectors(models, name, types))
     resources = with_change_lists(resources, types, formats, members)
@@ -7182,7 +7386,9 @@ def validate(document: dict) -> list[str]:
                 kind not in formats.get(namespace, {}) or not isinstance(keys, dict) or not keys
                 or list(keys) != sorted(keys) or any(
                     not re.fullmatch(rf"{re.escape(namespace)}:[A-Za-z0-9]+", key) or not isinstance(spec, dict)
-                    or set(spec) - {"member", "arn", "fill"} or not isinstance(spec.get("member"), str)
+                    or set(spec) - {"member", "arn", "fill", "identityPoliciesOnly"}
+                    or not isinstance(spec.get("member"), str)
+                    or spec.get("identityPoliciesOnly", True) is not True
                     or ("arn" in spec and spec["arn"] not in formats.get(namespace, {}))
                     or ("fill" in spec and (namespace not in STRUCTURE_KEYS or "arn" not in spec
                                             or not _fills_format(spec["fill"], formats[namespace][spec["arn"]])))
@@ -7379,7 +7585,7 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
                                                                                        "fixed", "made", "find", "endpoint",
                                                                                        "default", "whenDefault", "unlessDefault",
                                                                                        "defaults", "partialArn", "path",
-                                                                                       "renames"}):
+                                                                                       "renames", "catalog"}):
         return [f"{operation} names {resource!r}, which is neither an ARN member nor a type's variables"]
     if "accountOnly" in resource and (resource["accountOnly"] is not True or not resource.get("account")
                                        or not resource.get("fill") or resource.get("find")):
@@ -7460,6 +7666,15 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
                     f"filling its variable"]
     if "renames" in resource and "path" not in resource:
         return [f"{operation} renames {kinds[0]} with no member naming its path"]
+    catalog = resource.get("catalog")
+    if catalog is not None and (not isinstance(catalog, dict) or not set(catalog) <= {"member", "variable"}
+                                or not isinstance(catalog.get("member"), str) or not PATH_RE.match(catalog["member"])
+                                or catalog["member"].endswith("[]") or "${Account}" not in formats[kinds[0]]
+                                or set(resource) & set(CATALOG_UNREAD)
+                                or ("variable" in catalog) != bool(fill)
+                                or ("variable" in catalog and catalog["variable"] not in fill)):
+        return [f"{operation} reads the catalog {kinds[0]} is in from {catalog!r}, which is no member and a variable "
+                f"it fills, or no member for a type it fills none of, or beside members reading it otherwise"]
     if resource.get("partialArn", True) is not True or ("partialArn" in resource and not fill):
         return [f"{operation} reads {kinds[0]} from a partial ARN {resource.get('partialArn')!r}, which is not true for a "
                 f"type filled by its members"]
@@ -7793,9 +8008,9 @@ def main(argv: list[str] | None = None) -> int:
             untrue += verify_statements(document, documents)
             untrue += verify_path_sources()
             untrue += verify_sources({**PERMISSION_SOURCES, **ID_EXAMPLE_SOURCES, **ARN_FORMAT_SOURCES,
-                                      **TAG_INHERITANCE_SOURCES},
+                                      **TAG_INHERITANCE_SOURCES, **CATALOG_SOURCES},
                                      {**PERMISSION_FETCHERS, **ID_EXAMPLE_FETCHERS, **ARN_FORMAT_FETCHERS,
-                                      **TAG_INHERITANCE_FETCHERS})
+                                      **TAG_INHERITANCE_FETCHERS, **CATALOG_FETCHERS})
             # Keyed by namespace like the sources above, and EC2 has both, so verified apart.
             untrue += verify_sources(SAMPLE_SOURCES, SAMPLE_FETCHERS)
             # A call of its own: DMS has an ARN format source too, which one dict of both would lose.

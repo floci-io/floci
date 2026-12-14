@@ -30,12 +30,14 @@ import java.util.UUID;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
 class EventBridgeV2DeliveryRoleIntegrationTest {
 
     private static final String ACCOUNT = "000000000000";
+    private static final String UNIVERSAL_TARGET = "arn:aws:events:::aws-sdk:sqs:sendMessage";
 
     private static IamClient iam;
     private static SqsClient sqs;
@@ -94,6 +96,50 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
         assertEquals("ACCESS_DENIED", record.path("errorCode").asString());
         assertEquals(EventBridgeV2DeliveryFixture.accessDeniedMessage(scenario.targetArn()),
                 record.path("errorMessage").asString());
+        assertEquals(List.of(), sqs.receiveMessage(r -> r.queueUrl(scenario.targetUrl())).messages());
+    }
+
+    @Test
+    void universalTarget_roleThatMayWriteToTheQueue_deliversTheMessage() {
+        Scenario scenario = start(true, true);
+
+        put(scenario);
+
+        assertEquals("sent", receive(scenario.targetUrl()).getFirst().body());
+    }
+
+    @Test
+    void universalTarget_roleThatMayOnlyWriteToTheDeadLetterQueue_leavesACustomerValidationRecord() {
+        Scenario scenario = start(false, true);
+
+        put(scenario);
+
+        JsonNode record = body(receive(scenario.deadUrl()).getFirst());
+        String requestId = record.at("/failedMessages/0/targetRequestId").asString();
+        assertEquals("CUSTOMER_VALIDATION", record.path("errorCode").asString());
+        assertEquals(UNIVERSAL_TARGET, record.path("targetArn").asString());
+        assertTrue(record.path("errorMessage").asString().matches("User: arn:aws:sts::" + ACCOUNT
+                + ":assumed-role/" + scenario.roleName() + "/AssumedByEventBridge\\.[A-Za-z0-9_-]{43} is not "
+                + "authorized to perform: sqs:sendmessage on resource: " + scenario.targetArn() + " because no "
+                + "identity-based policy allows the sqs:sendmessage action\\. \\(Service: Sqs, Status Code: 403, "
+                + "Request ID: " + requestId + "\\) \\(SDK Attempt Count: 1\\)"), record.toString());
+        assertEquals(List.of(), sqs.receiveMessage(r -> r.queueUrl(scenario.targetUrl())).messages());
+    }
+
+    @Test
+    void universalTarget_queuePolicyThatDeniesTheRole_namesTheResourceBasedPolicy() {
+        Scenario scenario = start(true, true);
+        setQueuePolicy(scenario, "Deny", "{\"AWS\":\"" + scenario.roleArn() + "\"}");
+
+        put(scenario);
+
+        JsonNode record = body(receive(scenario.deadUrl()).getFirst());
+        assertEquals("CUSTOMER_VALIDATION", record.path("errorCode").asString());
+        assertTrue(record.path("errorMessage").asString().matches("User: arn:aws:sts::" + ACCOUNT
+                + ":assumed-role/" + scenario.roleName() + "/AssumedByEventBridge\\.[A-Za-z0-9_-]{43} is not "
+                + "authorized to perform: sqs:sendmessage on resource: " + scenario.targetArn() + " with an "
+                + "explicit deny in a resource-based policy\\. \\(Service: Sqs, Status Code: 403, Request ID: "
+                + "[0-9a-f-]{36}\\) \\(SDK Attempt Count: 1\\)"), record.toString());
         assertEquals(List.of(), sqs.receiveMessage(r -> r.queueUrl(scenario.targetUrl())).messages());
     }
 
@@ -250,6 +296,10 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
     }
 
     private Scenario start(boolean allowTarget) {
+        return start(allowTarget, false);
+    }
+
+    private Scenario start(boolean allowTarget, boolean universal) {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String targetUrl = queue(sqs, "v2-role-target-" + suffix);
         String deadUrl = queue(sqs, "v2-role-dead-" + suffix);
@@ -263,10 +313,19 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
                 + resources + "]}]}"));
         cleanup.register(() -> iam.deleteRolePolicy(r -> r.roleName(roleName).policyName("send")));
         String bus = bus(events, "v2-role-" + suffix);
-        String subscriberArn = events.createSubscriber(r -> r.name("role-" + suffix).eventBusArn(bus)
-                .invokeConfiguration(invoke -> invoke.targetArn(targetArn).roleArn(roleArn))
-                .retryPolicy(policy -> policy.maxRetryAttempts(0))
-                .onFailureConfiguration(failure -> failure.arn(deadArn))).subscriberArn();
+        String subscriberArn = events.createSubscriber(r -> {
+            r.name("role-" + suffix).eventBusArn(bus)
+                    .retryPolicy(policy -> policy.maxRetryAttempts(0))
+                    .onFailureConfiguration(failure -> failure.arn(deadArn));
+            if (universal) {
+                r.invokeConfiguration(invoke -> invoke.targetArn(UNIVERSAL_TARGET).roleArn(roleArn)
+                                .universalTargetParameters(parameters -> parameters.input("{\"QueueUrl\":\""
+                                        + targetUrl + "\",\"MessageBody\":\"sent\"}")))
+                        .batchConfiguration(batch -> batch.maxBatchSize(1).maxBatchWindowInSeconds(0));
+            } else {
+                r.invokeConfiguration(invoke -> invoke.targetArn(targetArn).roleArn(roleArn));
+            }
+        }).subscriberArn();
         cleanup.register(() -> events.deleteSubscriber(r -> r.subscriberArn(subscriberArn)));
         iam.updateAssumeRolePolicy(r -> r.roleName(roleName).policyDocument(trust(subscriberArn)));
         return new Scenario(targetUrl, targetArn, deadUrl, roleName, roleArn, bus);
@@ -312,8 +371,13 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
     }
 
     private static void setQueuePolicy(Scenario scenario, String principal) {
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":" + principal
-                + ",\"Action\":\"sqs:SendMessage\",\"Resource\":\"" + scenario.targetArn() + "\"}]}";
+        setQueuePolicy(scenario, "Allow", principal);
+    }
+
+    private static void setQueuePolicy(Scenario scenario, String effect, String principal) {
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"" + effect
+                + "\",\"Principal\":" + principal + ",\"Action\":\"sqs:SendMessage\",\"Resource\":\""
+                + scenario.targetArn() + "\"}]}";
         sqs.setQueueAttributes(r -> r.queueUrl(scenario.targetUrl())
                 .attributes(Map.of(QueueAttributeName.POLICY, policy)));
     }

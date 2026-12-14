@@ -76,8 +76,7 @@ public class KmsResourcePolicyProvider implements ResourcePolicyProvider {
             return Optional.empty();
         }
         Optional<AwsArnUtils.Arn> key = ResourcePolicyProvider.regionalArn(resourceArn, "kms");
-        List<String> called = IamConditionContextResolver.conditionValues(context, "aws:RequestedRegion");
-        String region = key.map(AwsArnUtils.Arn::region).orElse(called.isEmpty() ? null : called.getFirst());
+        String region = key.map(AwsArnUtils.Arn::region).orElse(IamConditionContextResolver.regionCalled(context));
         if (region == null) {
             return Optional.empty();
         }

@@ -103,6 +103,9 @@ class S3ObjectOperationsIamEnforcementIntegrationTest {
                 .extract().xmlPath().getString("InitiateMultipartUploadResult.UploadId");
         cleanup.register(() -> f.admin().queryParam("uploadId", another).when().delete(f.path("a/big")));
         denied(f.complete(upload, etag), "s3:GetObject");
+        // A POST naming no upload completes none, so its If-Match compares nothing: S3Controller
+        // refuses it as no operation rather than the read being denied.
+        f.user().header("If-Match", etag).body("").when().post(f.path("a/big")).then().statusCode(400);
 
         f.policy(f.allow("s3:PutObject", "s3:GetObject"));
         f.complete(upload, etag).statusCode(200);

@@ -8,6 +8,7 @@ import com.github.dockerjava.api.model.HealthCheck;
 import com.github.dockerjava.api.model.LogConfig;
 import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.MountType;
+import com.github.dockerjava.api.model.Ulimit;
 import com.github.dockerjava.api.model.Volume;
 import com.github.dockerjava.api.model.VolumesFrom;
 import io.floci.aws.config.EmulatorConfig;
@@ -261,8 +262,10 @@ public class ContainerBuilder {
         private final List<Device> devices = new ArrayList<>();
         private Long shmSizeBytes;
         private final Map<String, String> tmpfs = new HashMap<>();
+        private final Map<String, String> storageOpts = new HashMap<>();
         private Long memorySwapBytes;
         private Long memorySwappiness;
+        private final List<Ulimit> ulimits = new ArrayList<>();
         private boolean javaTrustStore;
         private String dnsName;
         private final List<String> joinedNetworks = new ArrayList<>();
@@ -855,6 +858,14 @@ public class ContainerBuilder {
         }
 
         /**
+         * Sets a storage driver option for the container's writable layer ({@code --storage-opt}).
+         */
+        public Builder withStorageOpt(String key, String value) {
+            this.storageOpts.put(key, value);
+            return this;
+        }
+
+        /**
          * Caps memory plus swap ({@code --memory-swap}); a value equal to the memory limit means
          * the container does not swap.
          */
@@ -868,6 +879,14 @@ public class ContainerBuilder {
          */
         public Builder withMemorySwappiness(long memorySwappiness) {
             this.memorySwappiness = memorySwappiness;
+            return this;
+        }
+
+        /**
+         * Sets a resource limit ({@code --ulimit name=soft:hard}), {@code -1} meaning unlimited.
+         */
+        public Builder withUlimit(String name, long softLimit, long hardLimit) {
+            this.ulimits.add(new Ulimit(name, softLimit, hardLimit));
             return this;
         }
 
@@ -969,7 +988,8 @@ public class ContainerBuilder {
                     Map.copyOf(portBindingHostIps),
                     init,
                     new LinuxOptions(List.copyOf(capAdd), List.copyOf(capDrop), List.copyOf(devices),
-                            shmSizeBytes, Map.copyOf(tmpfs), memorySwapBytes, memorySwappiness),
+                            shmSizeBytes, Map.copyOf(tmpfs), Map.copyOf(storageOpts),
+                            memorySwapBytes, memorySwappiness, List.copyOf(ulimits)),
                     javaTrustStore,
                     dnsName,
                     List.copyOf(joinedNetworks),

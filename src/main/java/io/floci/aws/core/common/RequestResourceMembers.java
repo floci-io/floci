@@ -96,7 +96,12 @@ final class RequestResourceMembers {
     /** The keys of a resource whose format's variables members fill, or its service finds by them. */
     private static final Set<String> FILL_KEYS = Set.of("type", "fill", "when", "unless", "arnOf", "account", "accountOnly", "fixed",
             "made", "find", "endpoint", "default", "whenDefault", "unlessDefault", "defaults", "partialArn", "path",
-            "renames");
+            "renames", "catalog");
+    /** The keys of a resource's {@code catalog}. */
+    private static final Set<String> CATALOG_KEYS = Set.of("member", "variable");
+    /** The keys of a resource a catalog member does not read with: each reads it otherwise. */
+    private static final List<String> CATALOG_UNREAD = List.of("find", "account", "path", "renames", "default",
+            "partialArn");
     /** The keys a resource whose one variable is a name after its path does not take: it is read no other way. */
     private static final List<String> PATHED_ONLY = List.of("find", "default", "when", "unless", "partialArn");
     /** The keys of a resource named through a member naming another of its service's own: it is read no other way. */
@@ -298,7 +303,8 @@ final class RequestResourceMembers {
      * gives, {@code when} the request leaves out the members that would name another. Each resource names the
      * {@code apis} it is read for, each a protocol botocore gives a client of the operation with its API version
      * ({@code query/2010-12-01}): one some of the operation's clients read applies to the requests of their APIs alone
-     * (SES v1's {@code SourceArn}, which no v2 request has); none for every request.
+     * (SES v1's {@code SourceArn}, which no v2 request has); none for every request. A resource in a {@code catalog}
+     * of nested catalogs is in the one its member names ({@link Catalog}).
      */
     record Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,
                     Map<String, List<String>> unless, Map<String, String> arnOf, Member account,
@@ -306,7 +312,19 @@ final class RequestResourceMembers {
                     boolean byDefault, Map<String, String> whenDefault, Map<String, String> unlessDefault,
                     Map<String, String> defaults, boolean partialArn, Member statement, String verb,
                     Map<String, String> names, Member path, Member renames, boolean signer, List<String> apis,
-                    boolean accountOnly) {
+                    boolean accountOnly, Catalog catalog) {
+        Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,
+                 Map<String, List<String>> unless, Map<String, String> arnOf, Member account,
+                 Map<String, String> fixed, boolean made, List<Member> find, String endpoint, Member through,
+                 boolean byDefault, Map<String, String> whenDefault, Map<String, String> unlessDefault,
+                 Map<String, String> defaults, boolean partialArn, Member statement, String verb,
+                 Map<String, String> names, Member path, Member renames, boolean signer, List<String> apis,
+                 boolean accountOnly) {
+            this(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through, byDefault,
+                    whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames, signer,
+                    apis, accountOnly, null);
+        }
+
         Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,
                  Map<String, List<String>> unless, Map<String, String> arnOf, Member account,
                  Map<String, String> fixed, boolean made, List<Member> find, String endpoint, Member through,
@@ -333,21 +351,28 @@ final class RequestResourceMembers {
         Resource withTypes(List<String> kinds) {
             return new Resource(List.copyOf(kinds), arn, fill, when, unless, arnOf, account, fixed, made, find,
                     endpoint, through, byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb,
-                    names, path, renames, signer, apis, accountOnly);
+                    names, path, renames, signer, apis, accountOnly, catalog);
         }
 
         /** A documented owner account names only that account's resource. */
         Resource withAccountOnly(boolean only) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, apis, only);
+                    signer, apis, only, catalog);
         }
 
         /** This resource, read for those APIs alone. */
         Resource withApis(List<String> read) {
             return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
                     byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
-                    signer, List.copyOf(read), accountOnly);
+                    signer, List.copyOf(read), accountOnly, catalog);
+        }
+
+        /** This resource, in the catalog that one names. */
+        Resource withCatalog(Catalog in) {
+            return new Resource(types, arn, fill, when, unless, arnOf, account, fixed, made, find, endpoint, through,
+                    byDefault, whenDefault, unlessDefault, defaults, partialArn, statement, verb, names, path, renames,
+                    signer, apis, accountOnly, in);
         }
 
         Resource(List<String> types, Member arn, Map<String, Member> fill, Map<String, List<String>> when,
@@ -408,6 +433,17 @@ final class RequestResourceMembers {
     }
 
     /**
+     * The catalog of nested catalogs a resource is in, as the request's {@code member} names it by its catalog ID:
+     * {@code [<account>:]<path>}, a leading account's id the account the resource is in, else the caller's, and the
+     * path of nested catalogs going before the value of the {@code variable} of its type's format,
+     * {@code <path>/<value>} (Glue's {@code CatalogId} of {@code s3tablescatalog/<bucket>} puts a database at
+     * {@code database/s3tablescatalog/<bucket>/<name>}); a resource of a type with no {@code variable} is named by the
+     * account alone, which an ID of an account alone names the default catalog of.
+     */
+    record Catalog(Member member, String variable) {
+    }
+
+    /**
      * A resource a create makes under a parent its action acts on, from a member holding the parent's ARN: the
      * parent's resource with its leading type word {@code parentWord} replaced by {@code childWord} and an open
      * id appended after {@code infix} ({@code listener/app/<lb>/<id>/*} under {@code loadbalancer/app/...}, infix
@@ -428,8 +464,10 @@ final class RequestResourceMembers {
      * with a {@code fill} names a structure member instead ({@code ec2:AccepterVpc}, a peering connection's
      * {@code AccepterVpcInfo}), whose fields give the {@code arn} type's ARN, by the variable each fills
      * ({@code Account} its {@code OwnerId}, {@code Region} its {@code Region}, {@code VpcId} its {@code VpcId}).
+     * A key {@code identityPoliciesOnly} is read by identity policies alone, not by the resource's own policy
+     * ({@code kms:ResourceAliases}, which the KMS developer guide gives "IAM policies only").
      */
-    record ResourceKey(String member, String arn, Map<String, String> fill) {
+    record ResourceKey(String member, String arn, Map<String, String> fill, boolean identityPoliciesOnly) {
     }
 
     /**
@@ -1097,14 +1135,16 @@ final class RequestResourceMembers {
                 type.getValue().properties().forEach(key -> {
                     String member = JsonNodes.asText(key.getValue().path("member"), "");
                     JsonNode arn = key.getValue().path("arn");
+                    JsonNode identityOnly = key.getValue().path("identityPoliciesOnly");
                     if (!key.getKey().startsWith(namespace.getKey() + ":") || member.isEmpty()
-                            || !arn.isMissingNode() && !known.containsKey(JsonNodes.asText(arn, ""))) {
+                            || !arn.isMissingNode() && !known.containsKey(JsonNodes.asText(arn, ""))
+                            || !identityOnly.isMissingNode() && !identityOnly.isBoolean()) {
                         throw new IllegalStateException(RESOURCE_NAME + " has malformed resource keys");
                     }
                     Map<String, String> fill = keyFill(key.getValue().path("fill"),
                             arn.isMissingNode() ? null : known.get(JsonNodes.asText(arn)));
                     keys.put(key.getKey(), new ResourceKey(member, arn.isMissingNode() ? null : JsonNodes.asText(arn),
-                            fill));
+                            fill, identityOnly.asBoolean(false)));
                 });
                 types.put(type.getKey(), Map.copyOf(keys));
             });
@@ -1373,7 +1413,33 @@ final class RequestResourceMembers {
         return new Resource(List.of(type), null, Map.copyOf(fill), when, unless, Map.copyOf(arnOf), account,
                 Map.copyOf(fixed), made, List.copyOf(find), endpoint, null, byDefault, whenDefault, unlessDefault,
                 defaults(operation, type, resource.path("defaults"), fill, formats), partialArn, null, null, Map.of(),
-                path, renames, false).withAccountOnly(accountOnly);
+                path, renames, false).withAccountOnly(accountOnly)
+                .withCatalog(catalog(operation, type, resource, fill, format));
+    }
+
+    /**
+     * The catalog a resource is in, as its {@code catalog} names it: a member of one value, and the variable of its
+     * type's format it fills that the catalog's path goes before, or none for a type it fills none of; none when it
+     * names none.
+     */
+    private static Catalog catalog(String operation, String type, JsonNode resource, Map<String, Member> fill,
+                                   ArnFormat format) {
+        if (!resource.has("catalog")) {
+            return null;
+        }
+        JsonNode catalog = resource.path("catalog");
+        String named = catalog.path("member").isString() ? JsonNodes.asText(catalog.path("member"), "") : "";
+        Member member = named.isEmpty() ? null : member(operation, named);
+        String variable = catalog.has("variable") ? JsonNodes.asText(catalog.path("variable"), "") : null;
+        if (member == null || member.list() || member.map() || !format.format().contains("${Account}")
+                || catalog.properties().stream().map(Map.Entry::getKey).anyMatch(key -> !CATALOG_KEYS.contains(key))
+                || (variable == null ? !fill.isEmpty() : !fill.containsKey(variable))
+                || CATALOG_UNREAD.stream().anyMatch(resource::has)) {
+            throw new IllegalStateException(RESOURCE_NAME + " reads the catalog " + type + " is in for " + operation
+                    + " from " + catalog + ", no member of one value beside a variable it fills, or none for a type "
+                    + "it fills none of, or beside members reading it otherwise");
+        }
+        return new Catalog(member, variable);
     }
 
     /** The user who signs a request, of one of {@code types}, {@code when} the request gives those members' values. */

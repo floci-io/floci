@@ -129,6 +129,11 @@ public class CodeArtifactService implements Resettable {
      * than {@link #UPDATE_EXPECTED_STATUSES} by exactly {@code Disposed} itself. */
     private static final Set<String> DISPOSE_EXPECTED_STATUSES =
             Set.of("Published", "Unlisted", "Archived", "Unfinished", "Disposed");
+    /** The statuses whose versions a package manager's own version list leaves out. The user guide's packages
+     * overview says an {@code Unlisted} version "is not included in the list of versions returned to package
+     * managers", an {@code Archived} one "will not be included in the list of versions returned to package
+     * managers", and a {@code Disposed} one "doesn't appear in listings". */
+    private static final Set<String> LEFT_OFF_PACKAGE_MANAGER_LISTS = Set.of("Unlisted", "Archived", "Disposed");
 
     /** The real {@code PackageGroupOriginRestrictionType} wire enum, in the order every
      * restrictions map this service returns iterates them. */
@@ -2819,6 +2824,24 @@ public class CodeArtifactService implements Resettable {
             }
         }
         return result;
+    }
+
+    /**
+     * The versions of one container-backed package that the version list a package manager reads leaves out,
+     * keyed as {@link #containerBackedOverridesForPackage} keys them: those whose status is in {@link
+     * #LEFT_OFF_PACKAGE_MANAGER_LISTS}. An {@code Unlisted} one stays downloadable all the same; only the list
+     * leaves it out. Empty for a package no status change has touched, an in-memory read only.
+     */
+    public Set<String> containerBackedVersionsLeftOffPackageLists(String owner, String region, String domain,
+            String repository, String format, String namespace, String packageName) {
+        Set<String> leftOut = new HashSet<>();
+        containerBackedOverridesForPackage(owner, region, domain, repository, format, namespace, packageName)
+                .forEach((version, override) -> {
+                    if (LEFT_OFF_PACKAGE_MANAGER_LISTS.contains(override.status())) {
+                        leftOut.add(version);
+                    }
+                });
+        return leftOut;
     }
 
     /**

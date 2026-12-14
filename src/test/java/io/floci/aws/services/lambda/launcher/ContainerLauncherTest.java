@@ -148,6 +148,11 @@ class ContainerLauncherTest {
         when(lambda.dockerNetwork()).thenReturn(Optional.empty());
         lenient().when(lambda.extraHosts()).thenReturn(Optional.empty());
         lenient().when(lambda.awsConfigPath()).thenReturn(Optional.empty());
+        // The hot-reload directories the tests below mount, checked again at every launch.
+        EmulatorConfig.LambdaServiceConfig.HotReload hotReload = mock(EmulatorConfig.LambdaServiceConfig.HotReload.class);
+        lenient().when(lambda.hotReload()).thenReturn(hotReload);
+        lenient().when(hotReload.enabled()).thenReturn(true);
+        lenient().when(hotReload.allowedPaths()).thenReturn(Optional.of(List.of("/home/ci/code", tempDir.toString())));
         when(config.docker()).thenReturn(docker);
         when(docker.logMaxSize()).thenReturn("10m");
         when(docker.logMaxFile()).thenReturn("3");
@@ -955,6 +960,7 @@ class ContainerLauncherTest {
         when(config.services().lambda().dockerFlags()).thenReturn(Optional.of(
                 "--env NODE_EXTRA_CA_CERTS=/opt/certs/root.pem "
                         + "--volume /tmp/certs:/opt/certs:ro --add-host api.local:host-gateway "
+                        + "--tmpfs /tmp:rw,exec,size=512m --tmpfs /scratch --storage-opt size=1g "
                         + "--dns 1.1.1.1 --label purpose=debug --network lambda-net "
                         + "--user 1000:1000 --privileged --publish 127.0.0.1:5050:5050"));
         Path codePath = Files.createDirectory(tempDir.resolve("flags-code"));
@@ -969,6 +975,8 @@ class ContainerLauncherTest {
 
         ContainerSpec spec = captureRealContainerSpec();
         assertTrue(spec.env().contains("NODE_EXTRA_CA_CERTS=/opt/certs/root.pem"));
+        assertEquals(Map.of("/tmp", "rw,exec,size=512m", "/scratch", ""), spec.linuxOptions().tmpfs());
+        assertEquals(Map.of("size", "1g"), spec.linuxOptions().storageOpts());
         assertEquals("lambda-net", spec.networkMode());
         assertEquals("1000:1000", spec.user());
         assertTrue(spec.privileged());
@@ -999,6 +1007,16 @@ class ContainerLauncherTest {
         ContainerSpec spec = captureRealContainerSpec();
         assertEquals("172.18.0.4", spec.dnsServers().getFirst());
         assertTrue(spec.env().contains("AWS_ENDPOINT_URL=http://localhost.floci.io:4566"));
+    }
+
+    @Test
+    void launchFunction_rejectsBlankTmpfsTarget() {
+        when(config.services().lambda().dockerFlags()).thenReturn(Optional.of("--tmpfs :size=512m"));
+
+        IllegalArgumentException exception = assertThrows(IllegalArgumentException.class,
+                () -> launcher.launch(imageFunction()));
+
+        assertTrue(exception.getMessage().contains("tmpfs target"));
     }
 
     @Test

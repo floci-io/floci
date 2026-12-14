@@ -918,6 +918,124 @@ def test_a_glue_translation_the_specification_or_botocore_do_not_bear_out_is_ref
         build_glue(glue, **changed)
 
 
+# The Glue Developer Guide's catalog path parameter rows and AWS CLI commands, as fetch_glue_catalog_arns.py vendors
+# them: the examples spell a nested catalog's `/` as `:`, keep the `:` after an account, and give `:` for no catalog
+# ID.
+CATALOG_IDS = {
+    "catalogIds": [
+        {"catalogId": "not required", "prefix": ":", "exampleRoute": "GET /v1/catalogs/:/namespaces"},
+        {"catalogId": "accountID", "prefix": "accountID", "exampleRoute": "GET /v1/catalogs/111122223333/namespaces"},
+        {"catalogId": "catalog1/catalog2", "prefix": "catalog1/catalog2",
+         "exampleRoute": "GET /v1/catalogs/rmscatalog1:db1/namespaces"},
+        {"catalogId": "accountId:catalog1/catalog2", "prefix": "accountId:catalog1/catalog2",
+         "exampleRoute": "GET /v1/catalogs/123456789012:rmscatalog1:db1/namespaces"},
+    ],
+    "commands": [
+        {"command": "create-database", "parameters": {"--region": "region",
+                                                      "--catalog-id": "account-id:s3tablescatalog/my-catalog",
+                                                      "--database-input": '{"Name": "my-database"}'}},
+        {"command": "create-table", "parameters": {"--region": "region",
+                                                   "--catalog-id": "account-id:s3tablescatalog/my-catalog",
+                                                   "--database-name": "my-database"}},
+    ],
+}
+
+
+def with_catalog_ids(spec: dict, source: dict = CATALOG_IDS) -> dict:
+    path = Path(spec["translations"]).parent / "glue-catalog-arns.json"
+    path.write_text(json.dumps(source), encoding="utf-8")
+    return {**spec, "catalogIds": path}
+
+
+def test_each_glue_route_naming_a_catalog_locates_the_member_the_cli_passes_a_catalog_id_to_there(glue):
+    model = build_glue(with_catalog_ids(glue))
+    located = {operation: [(route.get("located") or {}).get("CatalogId")
+                           for route in [entry, *entry.get("alternatives", [])]]
+               for operation, entry in model["operations"].items()}
+
+    # Every route of an operation whose request takes CatalogId names it at {catalog}; the config route names none.
+    assert located == {"CreateDatabase": ["{catalog}"], "CreateTable": ["{catalog}"], "DeleteDatabase": ["{catalog}"],
+                       "GetCatalog": [None], "GetDatabase": ["{catalog}", "{catalog}"],
+                       "GetTable": ["{catalog}", "{catalog}"]}
+    # Its members stay where the translations put them, and the route's path comes before them.
+    assert model["operations"]["GetTable"]["located"] == {"CatalogId": "{catalog}", "DatabaseName": "{namespace}",
+                                                          "Name": "{table}"}
+    assert list(model["operations"]["GetDatabase"]) == ["method", "requestUri", "located", "alternatives"]
+    # A request naming none gives `:`; a catalog path's `/` is spelt `:`, the `:` after an account as it is.
+    assert model["documented"]["spelled"] == {"catalog": {"absent": ":", "path": {"/": ":"}}}
+    assert model["documented"]["catalogIds"] == "glue-catalog-arns.json"
+
+
+def test_an_endpoint_with_no_catalog_ids_names_no_catalog(glue):
+    model = build_glue(glue)
+    assert "spelled" not in model["documented"] and "catalogIds" not in model["documented"]
+    assert all("CatalogId" not in (route.get("located") or {}) for entry in model["operations"].values()
+               for route in [entry, *entry.get("alternatives", [])])
+
+
+def rows(**changed: str) -> dict:
+    """The catalog ID rows with the example routes given in place of theirs, by the row's catalog ID style."""
+    return {**CATALOG_IDS, "catalogIds": [{**row, "exampleRoute": changed.get(row["catalogId"], row["exampleRoute"])}
+                                          for row in CATALOG_IDS["catalogIds"]]}
+
+
+@pytest.mark.parametrize("source, refusal", [
+    # A nested catalog's `/` spelt two ways.
+    (rows(**{"catalog1/catalog2": "GET /v1/catalogs/rmscatalog1.db1/namespaces"}), "another number of catalogs"),
+    (rows(**{"accountId:catalog1/catalog2": "GET /v1/catalogs/123456789012:rmscatalog1/db1/namespaces"}),
+     "not at one label of a route"),
+    # The `:` after an account spelt otherwise.
+    (rows(**{"accountId:catalog1/catalog2": "GET /v1/catalogs/123456789012/rmscatalog1:db1/namespaces"}),
+     "not at one label of a route"),
+    # An example route at no route of the endpoint.
+    (rows(**{"accountID": "GET /v1/warehouses/111122223333/namespaces"}), "not at one label of a route"),
+    # No row for a request naming no catalog ID.
+    ({**CATALOG_IDS, "catalogIds": CATALOG_IDS["catalogIds"][1:]}, "as a request naming none"),
+])
+def test_catalog_id_rows_the_routes_do_not_bear_out_are_refused(glue, source, refusal):
+    with pytest.raises(SystemExit, match=refusal):
+        build_glue(with_catalog_ids(glue, source))
+
+
+def test_a_catalog_path_spelling_no_route_could_be_read_back_from_is_refused():
+    routes = {"GetDatabase": {"method": "GET", "requestUri": "/iceberg/v1/catalogs/{catalog}/namespaces"}}
+    assert r.catalog_id_spelling(CATALOG_IDS, routes, "src") == ("catalog", {"absent": ":", "path": {"/": ":"}})
+    # The `:` after an account is no path's: kept, it spells nothing. Between two catalogs, `:` and `/` alike would
+    # read back as one.
+    alike = {**CATALOG_IDS, "catalogIds": [*CATALOG_IDS["catalogIds"], {
+        "catalogId": "catalog1:catalog2", "exampleRoute": "GET /v1/catalogs/rmscatalog1:db1/namespaces"}]}
+    with pytest.raises(SystemExit, match="spells a separator of a catalog's path two ways, or two alike"):
+        r.catalog_id_spelling(alike, routes, "src")
+
+
+def test_the_parameter_a_command_passes_a_catalog_id_to_is_the_one_styled_as_one():
+    assert r.catalog_id_parameters(CATALOG_IDS, "src") == [("create-database", "--catalog-id"),
+                                                           ("create-table", "--catalog-id")]
+    # A command passing none is left out; one passing two, or a source of none, is refused.
+    none = {**CATALOG_IDS, "commands": [{"command": "get-tables", "parameters": {"--database-name": "db"}},
+                                        CATALOG_IDS["commands"][0]]}
+    assert r.catalog_id_parameters(none, "src") == [("create-database", "--catalog-id")]
+    two = {**CATALOG_IDS, "commands": [{"command": "create-database", "parameters": {
+        "--catalog-id": "account-id:s3tablescatalog/my-catalog", "--parent": "account-id:s3tablescatalog/other"}}]}
+    with pytest.raises(SystemExit, match="a catalog ID in each of"):
+        r.catalog_id_parameters(two, "src")
+    with pytest.raises(SystemExit, match="no AWS CLI command passing a catalog ID"):
+        r.catalog_id_parameters({**CATALOG_IDS, "commands": none["commands"][:1]}, "src")
+
+
+def test_a_cli_name_is_the_botocore_name_its_hyphens_and_case_aside():
+    assert r.cli_named("create-table", ["CreateTable", "CreateTableOptimizer"]) == "CreateTable"
+    assert r.cli_named("--catalog-id", ["CatalogId", "DatabaseName"]) == "CatalogId"
+    assert r.cli_named("--catalog-id", ["CatalogID"]) == "CatalogID"
+    assert r.cli_named("--catalog-id", ["Catalog"]) is None
+    members = {"CreateDatabase": {"DatabaseInput"}, "CreateTable": {"CatalogId"}}
+    with pytest.raises(SystemExit, match="which botocore's request of CreateDatabase does not take"):
+        r.catalog_id_members(CATALOG_IDS, ["CreateDatabase", "CreateTable"], members.get, "src")
+    assert r.catalog_id_members(CATALOG_IDS, ["CreateTable"], members.get, "src") == {"CreateTable": "CatalogId"}
+    with pytest.raises(SystemExit, match="with no command of"):
+        r.catalog_id_members(CATALOG_IDS, ["GetTable"], members.get, "src")
+
+
 # The specification S3 Tables' page links, as Apache Iceberg's names its paths' labels: each path names the entries of
 # its labels once, for all its operations, and GetConfig declares its `warehouse` query parameter in place. A commit
 # names its table as a TableIdentifier, which a rename holds twice, and a namespace is a Namespace wherever it is.

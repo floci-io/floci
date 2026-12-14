@@ -190,7 +190,7 @@ class IotMqttBrokerServiceTest {
     private final Instance<IotService> iotService = mock(Instance.class);
     private final IotCustomAuthorizer customAuthorizer = mock(IotCustomAuthorizer.class);
     private final IotPublishEventRecorder recorder = new IotPublishEventRecorder();
-    /** The broker's clock, which a keep-alive test moves forward instead of sleeping. */
+    /** The broker's clock, which a test moves forward instead of sleeping. */
     private final AtomicLong nanoTime = new AtomicLong();
     private int plainPort;
     private int tlsPort;
@@ -1019,6 +1019,117 @@ class IotMqttBrokerServiceTest {
         verify(resuming).publish(eq(topic), eq(Buffer.buffer("stored")), eq(MqttQoS.AT_LEAST_ONCE),
                 eq(false), eq(false), anyInt(), any(MqttProperties.class));
         verify(resuming).publish(eq(topic), eq(Buffer.buffer("live")), eq(MqttQoS.AT_LEAST_ONCE),
+                eq(false), eq(false), anyInt(), any(MqttProperties.class));
+    }
+
+    @Test
+    void aStoredMessageIsDeliveredOnlyBeforeItsExpiry() throws Exception {
+        startBrokerRecordingPublishes();
+        String topic = "devices/expiry/commands";
+        for (MqttEndpoint device : List.of(persistentEndpoint("at-publish"), persistentEndpoint("at-one-second"),
+                mqtt5Endpoint("before-expiry", 120), persistentEndpoint("at-expiry"))) {
+            broker.handleEndpoint(device, false);
+            subscribeQos1(device, topic);
+            broker.disconnectClient(device.clientIdentifier(), false);
+        }
+        MqttEndpoint publisher = mqtt5Endpoint("publisher", 0);
+        broker.handleEndpoint(publisher, false);
+        ArgumentCaptor<Handler<MqttPublishMessage>> publish = handlerCaptor();
+        verify(publisher).publishHandler(publish.capture());
+        MqttProperties properties = new MqttProperties();
+        properties.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value(), 60));
+        MqttProperties.UserProperty userProperty = new MqttProperties.UserProperty("seg", "1");
+        properties.add(userProperty);
+        publish.getValue().handle(MqttPublishMessage.create(1, MqttQoS.AT_LEAST_ONCE, false, false,
+                topic, Buffer.buffer("stored"), properties));
+
+        MqttProperties zeroInterval = new MqttProperties();
+        zeroInterval.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value(), 0));
+        publish.getValue().handle(MqttPublishMessage.create(2, MqttQoS.AT_LEAST_ONCE, false, false,
+                topic, Buffer.buffer("zero"), zeroInterval));
+        publish.getValue().handle(MqttPublishMessage.create(3, MqttQoS.AT_LEAST_ONCE, false, false,
+                topic, Buffer.buffer("kept"), MqttProperties.NO_PROPERTIES));
+
+        MqttEndpoint atPublish = persistentEndpoint("at-publish");
+        broker.handleEndpoint(atPublish, false);
+        verify(atPublish).publish(eq(topic), eq(Buffer.buffer("zero")), eq(MqttQoS.AT_LEAST_ONCE),
+                eq(false), eq(false), anyInt(), any(MqttProperties.class));
+
+        nanoTime.addAndGet(Duration.ofMillis(999).toNanos());
+        MqttEndpoint atOneSecond = persistentEndpoint("at-one-second");
+        doAnswer(invocation -> {
+            nanoTime.addAndGet(Duration.ofMillis(1).toNanos());
+            return null;
+        }).when(atOneSecond).publish(eq(topic), eq(Buffer.buffer("stored")), eq(MqttQoS.AT_LEAST_ONCE),
+                eq(false), eq(false), anyInt(), any(MqttProperties.class));
+        broker.handleEndpoint(atOneSecond, false);
+        verify(atOneSecond).publish(eq(topic), eq(Buffer.buffer("stored")), eq(MqttQoS.AT_LEAST_ONCE),
+                eq(false), eq(false), anyInt(), any(MqttProperties.class));
+
+        nanoTime.addAndGet(Duration.ofSeconds(58).toNanos());
+        MqttEndpoint before = mqtt5Endpoint("before-expiry", 120);
+        broker.handleEndpoint(before, false);
+        ArgumentCaptor<MqttProperties> delivered = ArgumentCaptor.forClass(MqttProperties.class);
+        verify(before).publish(eq(topic), eq(Buffer.buffer("stored")), eq(MqttQoS.AT_LEAST_ONCE),
+                eq(false), eq(false), anyInt(), delivered.capture());
+        assertNull(delivered.getValue().getProperty(
+                MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value()));
+        assertEquals(List.of(userProperty), delivered.getValue().getProperties(
+                MqttProperties.MqttPropertyType.USER_PROPERTY.value()));
+
+        nanoTime.addAndGet(Duration.ofSeconds(1).toNanos());
+        MqttEndpoint atExpiry = persistentEndpoint("at-expiry");
+        broker.handleEndpoint(atExpiry, false);
+        verify(atExpiry).accept(eq(true), any(MqttProperties.class));
+        for (MqttEndpoint device : List.of(atOneSecond, before, atExpiry)) {
+            verify(device, never()).publish(eq(topic), eq(Buffer.buffer("zero")), any(), anyBoolean(), anyBoolean(),
+                    anyInt(), any(MqttProperties.class));
+        }
+        for (MqttEndpoint device : List.of(atPublish, atOneSecond, before, atExpiry)) {
+            verify(device).publish(eq(topic), eq(Buffer.buffer("kept")), eq(MqttQoS.AT_LEAST_ONCE),
+                    eq(false), eq(false), anyInt(), any(MqttProperties.class));
+        }
+        verify(atExpiry, never()).publish(eq(topic), eq(Buffer.buffer("stored")), any(), anyBoolean(), anyBoolean(),
+                anyInt(), any(MqttProperties.class));
+    }
+
+    @Test
+    void aStoredMessageExpiresFromReceiptEvenWhenPublishingTakesTime() {
+        String topic = "devices/receipt/commands";
+        IotService service = mock(IotService.class);
+        when(iotService.get()).thenReturn(service);
+        when(service.listRetainedMessages(null, null)).thenReturn(new IotService.Page<>(List.of(), null));
+        doAnswer(invocation -> {
+            nanoTime.addAndGet(Duration.ofMillis(5).toNanos());
+            return null;
+        }).when(service).publish(eq(topic), any(), anyBoolean(), eq(1), isNull(), eq("publisher"), any());
+
+        MqttEndpoint device = persistentEndpoint("receipt");
+        broker.handleEndpoint(device, false);
+        subscribeQos1(device, topic);
+        broker.disconnectClient("receipt", false);
+
+        MqttEndpoint publisher = mqtt5Endpoint("publisher", 0);
+        broker.handleEndpoint(publisher, false);
+        ArgumentCaptor<Handler<MqttPublishMessage>> publish = handlerCaptor();
+        verify(publisher).publishHandler(publish.capture());
+        MqttProperties properties = new MqttProperties();
+        properties.add(new MqttProperties.IntegerProperty(
+                MqttProperties.MqttPropertyType.PUBLICATION_EXPIRY_INTERVAL.value(), 1));
+        publish.getValue().handle(MqttPublishMessage.create(1, MqttQoS.AT_LEAST_ONCE, false, false,
+                topic, Buffer.buffer("expired"), properties));
+        broker.publish(topic, "kept".getBytes(StandardCharsets.UTF_8), 1);
+
+        nanoTime.addAndGet(Duration.ofMillis(995).toNanos());
+        MqttEndpoint resumed = persistentEndpoint("receipt");
+        broker.handleEndpoint(resumed, false);
+
+        verify(resumed).accept(eq(true), any(MqttProperties.class));
+        verify(resumed, never()).publish(eq(topic), eq(Buffer.buffer("expired")), any(), anyBoolean(),
+                anyBoolean(), anyInt(), any(MqttProperties.class));
+        verify(resumed).publish(eq(topic), eq(Buffer.buffer("kept")), eq(MqttQoS.AT_LEAST_ONCE),
                 eq(false), eq(false), anyInt(), any(MqttProperties.class));
     }
 

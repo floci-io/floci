@@ -24,6 +24,7 @@ import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.iam.model.SessionCreds;
+import io.floci.aws.services.lambda.HotReloadPathPolicy;
 import io.floci.aws.services.lambda.LambdaLayerService;
 import io.floci.aws.services.lambda.LambdaLogDestinations;
 import io.floci.aws.services.lambda.model.ContainerState;
@@ -214,8 +215,10 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         LOG.infov("Launching container for function: {0}", fn.getFunctionName());
 
         // For Zip functions, verify code exists before allocating any resources.
-        // Hot-reload functions use a bind-mount; the Docker daemon validates the path at start.
+        // Hot-reload functions use a bind-mount: the path is checked against the hot-reload
+        // allow-list in force now, and the Docker daemon checks that it exists at start.
         // Image functions carry an imageUri rather than a local path.
+        String hotReloadMount = fn.isHotReload() ? HotReloadPathPolicy.launchPath(config, fn) : null;
         if (!fn.isHotReload() && !"Image".equals(fn.getPackageType())) {
             if (fn.getCodeLocalPath() == null) {
                 // A null path used to skip validation entirely, which made the one state that
@@ -357,8 +360,8 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         // directly into this container (small code). Decided once here so both the spec (below)
         // and the create->start copy block agree.
         boolean useCodeVolume = false;
-        if (fn.isHotReload()) {
-            specBuilder.withReadOnlyBind(fn.getHotReloadHostPath(), TASK_DIR);
+        if (hotReloadMount != null) {
+            specBuilder.withReadOnlyBind(hotReloadMount, TASK_DIR);
         } else if (fn.getCodeLocalPath() != null) {
             useCodeVolume = shouldUseCodeVolume(Path.of(fn.getCodeLocalPath()));
             if (useCodeVolume) {
@@ -640,6 +643,14 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
                 throw new IllegalArgumentException("Invalid Lambda Docker volume mode: " + volume);
             }
         }
+        for (String mount : flags.tmpfs()) {
+            String[] parts = mount.split(":", 2);
+            if (parts[0].isBlank()) {
+                throw new IllegalArgumentException("Invalid Lambda Docker tmpfs target: " + mount);
+            }
+            builder.withTmpfs(parts[0], parts.length == 2 ? parts[1] : "");
+        }
+        flags.storageOpts().forEach(builder::withStorageOpt);
         for (String publishedPort : flags.publishedPorts()) {
             String[] parts = publishedPort.split(":", -1);
             String hostIp = parts.length == 3 ? parts[0] : null;

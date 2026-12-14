@@ -51,7 +51,7 @@ arn-slice	src/main/java/io/floci/aws/services/cloudformation/provisioners/CloudF
 arn-slice	src/main/java/io/floci/aws/services/cloudformation/provisioners/EventsCfnProvisioner.java	2
 arn-slice	src/main/java/io/floci/aws/services/cloudfront/CloudFrontService.java	1
 arn-slice	src/main/java/io/floci/aws/services/cloudhsmv2/CloudHsmV2Service.java	2
-arn-slice	src/main/java/io/floci/aws/services/cloudtrail/CloudTrailService.java	2
+arn-slice	src/main/java/io/floci/aws/services/cloudtrail/CloudTrailService.java	1
 arn-slice	src/main/java/io/floci/aws/services/dynamodb/DynamoDbService.java	1
 arn-slice	src/main/java/io/floci/aws/services/ec2/Ec2Service.java	1
 arn-slice	src/main/java/io/floci/aws/services/ecs/EcsService.java	3

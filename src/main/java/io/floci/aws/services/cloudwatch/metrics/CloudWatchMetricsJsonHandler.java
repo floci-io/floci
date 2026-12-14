@@ -57,9 +57,8 @@ public class CloudWatchMetricsJsonHandler {
     /**
      * The operations served through the console's {@code CloudWatchVersion20130116.} target, each
      * with the request members accepted there: some of the ones this handler honours. ListMetrics
-     * honours {@code NextToken}; DescribeAlarms' {@code MaxRecords} and {@code NextToken} still
-     * change nothing because every alarm comes back at once. DescribeAlarms' {@code StateValue},
-     * {@code ActionPrefix}, {@code ChildrenOfAlarmName} and {@code ParentsOfAlarmName}
+     * and DescribeAlarms page with {@code NextToken}, DescribeAlarms with {@code MaxRecords} too.
+     * DescribeAlarms' {@code StateValue}, {@code ActionPrefix}, {@code ChildrenOfAlarmName} and {@code ParentsOfAlarmName}
      * stay refused here until the console's API is known to give them the same shapes.
      */
     private static final Map<String, Set<String>> CONSOLE_TARGET_OPERATIONS = Map.of(
@@ -480,7 +479,9 @@ public class CloudWatchMetricsJsonHandler {
         CloudWatchMetricsService.DescribedAlarms alarms = metricsService.describeAlarms(
                 new CloudWatchMetricsService.AlarmFilter(alarmNames, prefix, types,
                         JsonNodes.asText(request.path("StateValue"), null), JsonNodes.asText(request.path("ActionPrefix"), null),
-                        childrenOf, parentsOf), region);
+                        childrenOf, parentsOf),
+                Pagination.parseMaxResults(request, "MaxRecords", "MalformedInput"),
+                Pagination.parseNextToken(request, "NextToken", "MalformedInput"), region);
         boolean related = childrenOf != null || parentsOf != null;
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -504,6 +505,9 @@ public class CloudWatchMetricsJsonHandler {
             }
         }
         response.putArray("LogAlarms");
+        if (alarms.nextToken() != null) {
+            response.put("NextToken", alarms.nextToken());
+        }
         return Response.ok(response).build();
     }
 

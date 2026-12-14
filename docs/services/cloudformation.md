@@ -11,6 +11,11 @@ can feed list properties or a conditional `Fn::If` branch. `Fn::Select` and
 that choose between mapped Availability Zones and `Fn::GetAZs`. AWS documents
 both value types in the [Mappings syntax](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/mappings-section-structure.html).
 
+A fourth `{"DefaultValue": ...}` argument is returned when the top-level or second-level
+key is not in the mapping, with or without the `AWS::LanguageExtensions` transform. The
+default may be a string, a list or another intrinsic function, as described in the
+[Fn::FindInMap reference](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/intrinsic-function-reference-findinmap.html).
+
 ## IAM role session duration
 
 `AWS::IAM::Role` applies `MaxSessionDuration` on creation and update, including
@@ -1332,9 +1337,10 @@ claiming a nested deployment rollback Floci does not implement yet.
 ## Failed update rollbacks
 
 When an update fails, Floci rolls back the resources it changed. A resource whose rollback fails
-is left `UPDATE_FAILED`, and the stack settles in `UPDATE_ROLLBACK_FAILED`. As on AWS, `UpdateStack`
-and an `UPDATE` change set are then refused with `ValidationError` (`Stack:<arn> is in
-UPDATE_ROLLBACK_FAILED state and can not be updated.`). Two ways out remain:
+is left `UPDATE_FAILED`, and the stack settles in `UPDATE_ROLLBACK_FAILED`. That includes a replaced
+Kinesis stream or Auto Scaling group whose original was deleted outside the stack: the replacement
+stays. As on AWS, `UpdateStack` and an `UPDATE` change set are then refused with `ValidationError`
+(`Stack:<arn> is in UPDATE_ROLLBACK_FAILED state and can not be updated.`). Two ways out remain:
 
 - `DeleteStack` deletes the stack and its resources, the `UPDATE_FAILED` ones included (see
   [Deletion Policies](#deletion-policies)).
@@ -1345,9 +1351,21 @@ UPDATE_ROLLBACK_FAILED state and can not be updated.`). Two ways out remain:
   `UPDATE_ROLLBACK_FAILED`, and can be passed in `ResourcesToSkip`. `ResourcesToSkip` names
   `UPDATE_FAILED` resources to report as `UPDATE_COMPLETE` with the reason `Resource skipped
   during UpdateRollback`, without rolling them back; a skipped resource keeps the state its failed
-  update and rollback left it in. Once every other resource rolled back, the stack reaches
-  `UPDATE_ROLLBACK_COMPLETE` with the template, parameters and outputs from before the failed
-  update, and takes updates again.
+  update and rollback left it in. A replacement whose delete failed before the skip is deleted by the
+  next successful update, also when that update removes the resource. Once every other resource
+  rolled back, the stack reaches `UPDATE_ROLLBACK_COMPLETE` with the template, parameters and
+  outputs from before the failed update, and takes updates again.
+
+`src/main/resources/cloudformation/rollback-policy.tsv` records for each type with a provisioner whether Floci
+may restore an update made in place by provisioning the previous template's properties again. `replay`: it does
+when the type's own rollback did not restore the resource, unless those properties read a value that can have
+changed since (`Fn::ImportValue`, `Fn::GetStackOutput` or a dynamic reference). When the original was deleted
+outside the stack and this would create another one under a new id, that one is deleted again and the resource's
+rollback fails. `own`: the type's own rollback
+restores it, for the changes that rollback covers. `none:<reason>`: the previous properties would not restore
+it, for that reason. `unchecked:<reason>`: not decided yet, so they are not provisioned again. A resource that
+nothing restores is left `UPDATE_FAILED`. A nested stack is not in the table. A new type needs a row, and
+`CfnSchemaCoverageTest` fails without it.
 
 An `AWS::Route53::RecordSetGroup` whose zone-change rollback cannot delete the records it wrote into
 the new zone first points back at its old records, so the group already matches the template the

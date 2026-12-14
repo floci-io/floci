@@ -1390,6 +1390,29 @@ class AutoScalingServiceTest {
     }
 
     @Test
+    void deleteAutoScalingGroupPreservesHooksAndPoliciesInOtherRegions() {
+        String name = "test-asg";
+        String otherRegion = "us-west-2";
+        service.createAutoScalingGroup(otherRegion, name, null, "lt-original", null, "1", null,
+                0, 3, 0, 300, List.of("us-west-2a"), List.of(), List.of(), List.of(), "EC2", 0,
+                List.of("Default"), Map.of(), Map.of(), AsgOptionalFields.none());
+        for (String region : List.of(REGION, otherRegion)) {
+            service.putLifecycleHook(region, name, region, "autoscaling:EC2_INSTANCE_LAUNCHING",
+                    null, null, null, 300, "CONTINUE");
+            service.putScalingPolicy(region, name, region, "SimpleScaling", "ChangeInCapacity", 1, 0, null, null);
+        }
+        service.deleteAutoScalingGroup(REGION, name, true);
+
+        assertAll(
+                () -> assertEquals(List.of(otherRegion), service.describeLifecycleHooks(otherRegion, name, List.of())
+                        .stream().map(hook -> hook.getLifecycleHookName()).toList(),
+                        "Lifecycle hook for the group in us-west-2"),
+                () -> assertEquals(1, service.describePolicies(otherRegion, name, List.of()).size(),
+                        "Scaling policy for the group in us-west-2"),
+                () -> assertTrue(service.describePolicies(REGION, name, List.of()).isEmpty()));
+    }
+
+    @Test
     void deleteAutoScalingGroupAlsoRemovesItsScheduledActionsAndWarmPool() {
         service.putScheduledUpdateGroupAction(REGION, "test-asg", "morning",
                 null, null, "0 7 * * 1-5", null, 0, 1, 1);

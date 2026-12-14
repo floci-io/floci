@@ -2576,6 +2576,82 @@ def test_a_record_key_namespace_with_no_shape_named_after_its_type_reads_the_one
     assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == {}
 
 
+def test_a_key_of_what_is_associated_with_a_resource_reads_the_list_an_operation_answers_for_it(monkeypatch,
+                                                                                                    tmp_path):
+    properties = tmp_path / "properties.json"
+    properties.write_text(json.dumps({
+        "properties": [{"key": "svc:KeySpec", "property": "KeySpec", "policyType": "Key policies and IAM policies"},
+                       {"key": "svc:MultiRegionKeyType", "property": "MultiRegionKeyType"}],
+        "associations": [{"key": "svc:ResourceAliases", "plural": "aliases", "kind": "alias", "held": "name",
+                          "policyType": "IAM policies only"}]}), encoding="utf-8")
+    monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {"svc": (properties, "properties", "property")})
+    monkeypatch.setattr(r, "ASSOCIATION_KEY_SOURCES", {"svc": (properties, "associations")})
+    listing = "<p>Lists only aliases that are associated with the specified KMS key. Enter a KMS key.</p>"
+    shapes = {
+        "DescribeKeyResponse": {"type": "structure", "members": {"KeyMetadata": {"shape": "KeyMetadata"}}},
+        "KeyMetadata": {"type": "structure", "members": {
+            "KeySpec": {"shape": "String"}, "MultiRegionConfiguration": {"shape": "MultiRegionConfiguration"}}},
+        "MultiRegionConfiguration": {"type": "structure", "members": {"MultiRegionKeyType": {"shape": "String"}}},
+        "ListAliasesRequest": {"type": "structure", "members": {
+            "KeyId": {"shape": "String", "documentation": listing}, "Limit": {"shape": "Integer"}}},
+        "ListAliasesResponse": {"type": "structure", "members": {
+            "Aliases": {"shape": "AliasList"}, "NextMarker": {"shape": "String"}}},
+        "AliasList": {"type": "list", "member": {"shape": "AliasListEntry"}},
+        "AliasListEntry": {"type": "structure", "members": {
+            "AliasName": {"shape": "String"}, "AliasArn": {"shape": "String"}, "TargetKeyId": {"shape": "String"}}},
+        # Another listing of aliases, for no one key, is not the key's.
+        "ListAllAliasesRequest": {"type": "structure", "members": {
+            "Prefix": {"shape": "String", "documentation": "<p>Lists only aliases that begin with the prefix.</p>"}}},
+        "String": {"type": "string"}, "Integer": {"type": "integer"}}
+    operations = {"DescribeKey": {"output": {"shape": "DescribeKeyResponse"}},
+                  "ListAliases": {"input": {"shape": "ListAliasesRequest"}, "output": {"shape": "ListAliasesResponse"}},
+                  "ListAllAliases": {"input": {"shape": "ListAllAliasesRequest"},
+                                     "output": {"shape": "ListAliasesResponse"}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {"operations": operations, "shapes": shapes}})
+    document = {"Name": "svc", "ConditionKeys": [], "Resources": [
+        {"Name": "key", "ARNFormats": ["arn:${Partition}:svc:${Region}:${Account}:key/${KeyId}"],
+         "ConditionKeys": ["aws:ResourceTag/${TagKey}", "svc:KeySpec", "svc:MultiRegionKeyType",
+                           "svc:ResourceAliases"]}]}
+    held = {"svc:KeySpec": {"member": "KeySpec"},
+            "svc:MultiRegionKeyType": {"member": "MultiRegionConfiguration.MultiRegionKeyType"}}
+    # The key holds the member named as the kind and what of each it holds, of the entries of the list answered for
+    # the resource, beside the keys its record holds; one its source gives "IAM policies only" is marked as read by
+    # identity policies alone, and one read by both policies, or given no policy type, is not.
+    assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == {"svc": {"key": {
+        **held, "svc:ResourceAliases": {"member": "Aliases.AliasName", "identityPoliciesOnly": True}}}}
+    # A namespace not granted, or a type not listing the key, has no such key.
+    monkeypatch.setattr(r, "ASSOCIATION_KEY_SOURCES", {})
+    assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == {"svc": {"key": held}}
+    monkeypatch.setattr(r, "ASSOCIATION_KEY_SOURCES", {"svc": (properties, "associations")})
+    listed = dict(document, Resources=[dict(document["Resources"][0],
+                                            ConditionKeys=["svc:KeySpec", "svc:MultiRegionKeyType"])])
+    assert r.resource_keys([listed], Path("."), {"svc": ["svc"]}) == {"svc": {"key": held}}
+    # No listing documented as being of the resource's, or two, is refused rather than the key dropped.
+    reworded = {**shapes, "ListAliasesRequest": {"type": "structure", "members": {
+        "KeyId": {"shape": "String", "documentation": "<p>Lists aliases of a KMS key.</p>"}}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {"operations": operations,
+                                                                         "shapes": reworded}})
+    with pytest.raises(ValueError, match="answers 0 lists of AliasName .* properties.json names for "
+                                         "svc:ResourceAliases"):
+        r.resource_keys([document], Path("."), {"svc": ["svc"]})
+    # A policy type naming neither both policies nor identity policies alone is refused.
+    for entries, reworded_type in (("associations", "Key policies only"), ("properties", "Some policies")):
+        changed = json.loads(properties.read_text(encoding="utf-8"))
+        changed[entries][0]["policyType"] = reworded_type
+        properties.write_text(json.dumps(changed), encoding="utf-8")
+        monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {"operations": operations,
+                                                                             "shapes": shapes}})
+        with pytest.raises(ValueError, match=f"the policy type '{reworded_type}', which names neither"):
+            r.resource_keys([document], Path("."), {"svc": ["svc"]})
+        changed[entries][0]["policyType"] = ("IAM policies only" if entries == "associations"
+                                             else "Key policies and IAM policies")
+        properties.write_text(json.dumps(changed), encoding="utf-8")
+    doubled = {**operations, "ListKeyAliases": operations["ListAliases"]}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {"operations": doubled, "shapes": shapes}})
+    with pytest.raises(ValueError, match="answers 2 lists of AliasName"):
+        r.resource_keys([document], Path("."), {"svc": ["svc"]})
+
+
 def test_a_principal_page_s_member_is_read_where_the_request_holds_its_data_type_s_shape(monkeypatch, tmp_path):
     source = tmp_path / "principals.json"
     entry = {"type": "access-entry", "shape": "AccessEntry", "member": "principalArn",
@@ -5620,3 +5696,120 @@ def test_a_mapped_create_acting_on_other_types_makes_what_the_create_it_is_autho
     assert derived == entry
     assert derived["makes"] == document["operations"]["quicksight:CreateTopic"]["makes"] == [
         {"type": "topic", "fill": {"ResourceId": "TopicId"}}]
+
+
+# A namespace whose resources are in catalogs of nested catalogs, with the Glue Developer Guide's examples of Data
+# Catalog ARNs as tools/aws/fetch_glue_catalog_arns.py vendors them: a nested catalog's database and table under its
+# path, and a catalog registered with Lake Formation whose database is two names that a table's ARN also holds.
+CATALOG_FORMATS = {
+    "rootcatalog": "arn:${Partition}:svc:${Region}:${Account}:catalog",
+    "catalog": "arn:${Partition}:svc:${Region}:${Account}:catalog/${CatalogName}",
+    "database": "arn:${Partition}:svc:${Region}:${Account}:database/${DatabaseName}",
+    "table": "arn:${Partition}:svc:${Region}:${Account}:table/${DatabaseName}/${TableName}",
+    "function": "arn:${Partition}:svc:${Region}:${Account}:userDefinedFunction/${DatabaseName}/${FunctionName}",
+}
+CATALOG_EXAMPLES = (
+    "arn:aws:svc:us-east-1:123456789012:catalog",
+    "arn:aws:svc:us-east-1:123456789012:database/db1",
+    "arn:aws:svc:us-east-1:123456789012:table/db1/tbl1",
+    "arn:aws:svc:us-east-1:123456789012:catalog/s3tablescatalog",
+    "arn:aws:svc:us-east-1:123456789012:catalog/s3tablescatalog/bucket1",
+    "arn:aws:svc:us-east-1:123456789012:database/s3tablescatalog/bucket1/nsdb1",
+    "arn:aws:svc:us-east-1:123456789012:table/s3tablescatalog/bucket1/nsdb1/s3tbl1",
+    "arn:aws:svc:us-east-1:123456789012:catalog/bucket1",
+    "arn:aws:svc:us-east-1:123456789012:database/bucket1/nsdb1",
+    "arn:aws:svc:svc:us-east-1:123456789012:catalog/linkcontainer-example",
+)
+CATALOG_SOURCE = {
+    "arns": [{"example": example} for example in CATALOG_EXAMPLES],
+    "catalogIds": [{"catalogId": "not required"}, {"catalogId": "accountID"}, {"catalogId": "catalog1/catalog2"},
+                   {"catalogId": "accountId:catalog1/catalog2"}],
+    "commands": [
+        {"command": "create-database", "parameters": {"--region": "region",
+                                                      "--catalog-id": "account-id:s3tablescatalog/my-catalog"}},
+        {"command": "create-table", "parameters": {"--catalog-id": "account-id:s3tablescatalog/my-catalog",
+                                                   "--database-name": "my-database"}},
+    ],
+}
+
+
+def catalog_models(**shapes: str) -> dict[str, dict]:
+    """A model of the operations the commands are, each taking its catalog ID as a `CatalogIdString` unless given."""
+    built = model({"CreateDatabase": {"CatalogId": shapes.get("CreateDatabase", "CatalogIdString"),
+                                      "DatabaseInput": "String"},
+                   "CreateTable": {"CatalogId": shapes.get("CreateTable", "CatalogIdString"),
+                                   "DatabaseName": "String"},
+                   "GetThings": {"CatalogID": "CatalogIdString", "DatabaseName": "String"}})
+    built["shapes"]["CatalogIdString"] = {"type": "string"}
+    return {"svc": built}
+
+
+def test_a_nested_catalogs_path_goes_before_the_variable_the_examples_put_it_before():
+    # The database and table examples under a catalog's put its path before DatabaseName; the root catalog's example
+    # is named by the account alone. A database's two names are no catalog's path, though a table's ARN holds them,
+    # and an example of no format names nothing.
+    assert r.catalog_placement(CATALOG_EXAMPLES, tuple(sorted(CATALOG_FORMATS.items())), "src") == (
+        "DatabaseName", ("database", "table"), ("rootcatalog",))
+    # Examples putting a path before two variables, or before none, are refused.
+    two = (*CATALOG_EXAMPLES, "arn:aws:svc:us-east-1:123456789012:table/db1/s3tablescatalog/bucket1/t")
+    with pytest.raises(ValueError, match=r"before the variables \['DatabaseName', 'TableName'], not one"):
+        r.catalog_placement(two, tuple(sorted(CATALOG_FORMATS.items())), "src")
+    with pytest.raises(ValueError, match=r"before the variables \[], not one"):
+        r.catalog_placement(CATALOG_EXAMPLES[:3], tuple(sorted(CATALOG_FORMATS.items())), "src")
+
+
+def test_a_namespace_granted_a_catalog_source_reads_the_member_the_cli_passes_a_catalog_id_to(tmp_path, monkeypatch):
+    source = tmp_path / "glue-catalog-arns.json"
+    source.write_text(json.dumps(CATALOG_SOURCE), encoding="utf-8")
+    monkeypatch.setattr(r, "CATALOG_SOURCES", {"svc": source})
+    assert r.catalog_reading("other", CATALOG_FORMATS, catalog_models()) is None
+    reading = r.catalog_reading("svc", CATALOG_FORMATS, catalog_models())
+    assert reading == {"shape": "CatalogIdString", "variable": "DatabaseName", "nested": ("database", "table"),
+                       "accounts": ("rootcatalog",)}
+    # Commands passing it to members of two shapes are refused.
+    with pytest.raises(ValueError, match=r"members of the shapes \['CatalogIdString', 'String'], not one"):
+        r.catalog_reading("svc", CATALOG_FORMATS, catalog_models(CreateTable="String"))
+
+    rows = [{"type": "database", "fill": {"DatabaseName": "DatabaseName"}},
+            {"type": "rootcatalog", "fill": {}},
+            {"type": "table", "fill": {"DatabaseName": "DatabaseName", "TableName": "Name"}, "made": True},
+            {"type": "catalog", "fill": {}, "find": ["CatalogID"]},
+            {"type": "function", "fill": {"DatabaseName": "DatabaseName", "FunctionName": "FunctionName"}},
+            {"type": "database", "fill": {"DatabaseName": "DatabaseName"}, "account": "AccountId"},
+            {"types": ["catalog", "database"], "arn": "ResourceArn"}]
+    # Each row of a type the path goes in reads the request's member of the shape the CLI passes, whatever its name;
+    # the root catalog's reads the account alone. A found catalog, a type no example puts under one, a row whose
+    # account a member of its own gives, and an ARN member are read as they were.
+    read = r.with_catalog(rows, reading, {"CatalogID": "CatalogIdString", "DatabaseName": "String"})
+    assert [row.get("catalog") for row in read] == [
+        {"member": "CatalogID", "variable": "DatabaseName"}, {"member": "CatalogID"},
+        {"member": "CatalogID", "variable": "DatabaseName"}, None, None, None, None]
+    assert r.with_catalog(rows, reading, {"DatabaseName": "String"}) == rows
+    assert r.with_catalog(rows, None, {"CatalogID": "CatalogIdString"}) == rows
+    with pytest.raises(ValueError, match="names a catalog in each of"):
+        r.with_catalog(rows, reading, {"CatalogId": "CatalogIdString", "ParentCatalogId": "CatalogIdString"})
+    # Read whole, a request's rows of those types name the catalog they are in.
+    whole = r.read_resources("svc:GetThings", ["database", "rootcatalog"], CATALOG_FORMATS, catalog_models())
+    assert {row["type"]: row.get("catalog") for row in whole if "type" in row} == {
+        "database": {"member": "CatalogID", "variable": "DatabaseName"}, "rootcatalog": {"member": "CatalogID"}}
+
+
+@pytest.mark.parametrize("resource, problem", [
+    ({"type": "database", "fill": {"DatabaseName": "DatabaseName"},
+      "catalog": {"member": "CatalogId", "variable": "DatabaseName"}}, None),
+    ({"type": "rootcatalog", "fill": {}, "catalog": {"member": "CatalogId"}}, None),
+    # The variable is one the row fills, and a row filling none names none.
+    ({"type": "database", "fill": {"DatabaseName": "DatabaseName"}, "catalog": {"member": "CatalogId"}}, "no member"),
+    ({"type": "table", "fill": {"DatabaseName": "DatabaseName"},
+      "catalog": {"member": "CatalogId", "variable": "TableName"}}, "no member"),
+    ({"type": "rootcatalog", "fill": {}, "catalog": {"member": "CatalogId", "variable": "DatabaseName"}},
+     "no member"),
+    # A member of one value, beside no member reading the resource otherwise.
+    ({"type": "rootcatalog", "fill": {}, "catalog": {"member": "CatalogIds[]"}}, "no member"),
+    ({"type": "rootcatalog", "fill": {}, "catalog": {"member": "CatalogId", "path": "x"}}, "no member"),
+    ({"type": "database", "fill": {"DatabaseName": "DatabaseName"}, "account": "AccountId",
+      "catalog": {"member": "CatalogId", "variable": "DatabaseName"}}, "no member"),
+])
+def test_a_catalog_names_one_member_and_a_variable_its_row_fills(resource, problem):
+    problems = r._resource_problems("svc:GetThings", resource, set(CATALOG_FORMATS), CATALOG_FORMATS)
+    assert problems == [] if problem is None else problem in problems[0]

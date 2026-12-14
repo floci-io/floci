@@ -21,6 +21,14 @@ public record RequestConnection(String sourceIp, boolean secure, Map<String, Str
 
     /** The connection {@code request} arrived on. */
     public static RequestConnection of(HttpServerRequest request) {
+        return new RequestConnection(RequestSourceAddress.of(request), request.isSSL(), headerKeys(request));
+    }
+
+    /**
+     * The value of each key the IAM user guide says the caller provides in an HTTP header ({@link
+     * IamGlobalConditionKeys#headers}), for each of those headers {@code request} carries.
+     */
+    public static Map<String, String> headerKeys(HttpServerRequest request) {
         Map<String, String> headerKeys = new LinkedHashMap<>();
         IamGlobalConditionKeys.headers().forEach((key, header) -> {
             String value = request.getHeader(header);
@@ -28,7 +36,7 @@ public record RequestConnection(String sourceIp, boolean secure, Map<String, Str
                 headerKeys.put(key, value);
             }
         });
-        return new RequestConnection(RequestSourceAddress.of(request), request.isSSL(), Map.copyOf(headerKeys));
+        return Map.copyOf(headerKeys);
     }
 
     /**

@@ -27,6 +27,7 @@ import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
 import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
 import io.floci.aws.services.cloudformation.provisioners.PropertyChanges;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext;
+import io.floci.aws.services.cloudformation.provisioners.ReplacementCleanup;
 import io.floci.aws.services.cloudformation.provisioners.UpdateCleanupResult;
 import io.floci.aws.services.cloudformation.provisioners.WaitConditionCfnProvisioner;
 import io.floci.aws.services.s3.S3Service;
@@ -3569,9 +3570,14 @@ public class CloudFormationService implements ResourceProvider {
                 // whose delete failed is tried once more after the replacement cleanup, as an entity
                 // a replacement displaced can still use it: an old load balancer on a subnet the same
                 // update removed.
+                List<StackResource> removed = removedOrConditionFalseResources(stack, resources, conditions, region);
                 List<StackResource> retried = deleteRemovedOrConditionFalseResources(
                         stack, resources, conditions, region);
-                List<UpdateCleanupFailure> displacedFailures = finishCommittedResourceCleanup(stack, region);
+                // A resource now gone from the stack can still owe a delete a skipped rollback left,
+                // whatever its DeletionPolicy says about its own entity. It shares the rounds of the
+                // others, as what it owes can still use what they owe.
+                removed.removeAll(stack.getResources().values());
+                List<UpdateCleanupFailure> displacedFailures = finishCommittedResourceCleanup(stack, region, removed);
                 List<UpdateCleanupFailure> cleanupFailures = new ArrayList<>();
                 for (StackResource resource : retried) {
                     UpdateCleanupFailure failure = deleteRemovedResource(stack, resource, region, true);
@@ -3806,12 +3812,8 @@ public class CloudFormationService implements ResourceProvider {
                 && Objects.equals(stack.getStackId(), event.getPhysicalResourceId());
     }
 
-    private List<UpdateCleanupFailure> finishCommittedResourceCleanup(Stack stack, String region) {
-        return finishCommittedResourceCleanup(stack, region, false);
-    }
-
-    private List<UpdateCleanupFailure> finishCommittedResourceCleanup(Stack stack, String region, boolean deleting) {
-        List<UpdateCleanupFailure> failures = new ArrayList<>();
+    private List<UpdateCleanupFailure> finishCommittedResourceCleanup(Stack stack, String region,
+                                                                      List<StackResource> removed) {
         // Dependents go before what they depend on, as when the stack is deleted: a displaced
         // listener has to go before the displaced target group it still forwards to, or that
         // delete fails ResourceInUse three times and leaves the group behind. The template's
@@ -3819,9 +3821,24 @@ public class CloudFormationService implements ResourceProvider {
         // depend on it, so reversing the map would delete it first.
         List<StackResource> resources = resourcesInCreationOrder(stack, region);
         Collections.reverse(resources);
+        resources.addAll(removed);
+        return finishCommittedResourceCleanup(stack, resources, removed::contains);
+    }
+
+    /**
+     * Walks {@code resources} in the order given, one attempt per resource in each round: a delete that
+     * failed is retried only after every other resource has had its attempt, so a displaced target
+     * group can go once the listener that forwarded to it is gone. {@code deleting} tells a resource
+     * that leaves with its stack or its template from one whose update committed.
+     */
+    private List<UpdateCleanupFailure> finishCommittedResourceCleanup(Stack stack, List<StackResource> resources,
+                                                                      Predicate<StackResource> deleting) {
+        Map<StackResource, String> announced = new HashMap<>();
+        Map<StackResource, UpdateCleanupFailure> failed = new HashMap<>();
         for (StackResource resource : resources) {
             String cleanupPhysicalId = dispatcher.updateCleanupPhysicalId(resource);
             if (cleanupPhysicalId != null) {
+                announced.put(resource, cleanupPhysicalId);
                 addEvent(
                         stack,
                         resource.getLogicalId(),
@@ -3830,11 +3847,16 @@ public class CloudFormationService implements ResourceProvider {
                         "DELETE_IN_PROGRESS",
                         null);
             }
-            while (true) {
-                UpdateCleanupResult result = deleting ? dispatcher.completeDeleteCleanup(resource)
+        }
+        List<StackResource> pending = new ArrayList<>(resources);
+        while (!pending.isEmpty()) {
+            for (StackResource resource : List.copyOf(pending)) {
+                String cleanupPhysicalId = announced.get(resource);
+                UpdateCleanupResult result = deleting.test(resource) ? dispatcher.completeDeleteCleanup(resource)
                         : dispatcher.completeUpdate(resource);
                 if (!result.applicable()) {
-                    break;
+                    pending.remove(resource);
+                    continue;
                 }
                 if (result.complete()) {
                     if (cleanupPhysicalId != null) {
@@ -3846,12 +3868,13 @@ public class CloudFormationService implements ResourceProvider {
                                 "DELETE_COMPLETE",
                                 null);
                     }
-                    if (deleting) {
+                    if (deleting.test(resource)) {
                         dispatcher.clearDeleteCleanup(resource);
                     } else {
                         dispatcher.clearUpdate(resource);
                     }
-                    break;
+                    pending.remove(resource);
+                    continue;
                 }
                 if (result.attempts() < 3) {
                     continue;
@@ -3860,7 +3883,7 @@ public class CloudFormationService implements ResourceProvider {
                 String reason = result.failureReason() != null
                         ? result.failureReason()
                         : "Resource deletion failed during update cleanup";
-                failures.add(new UpdateCleanupFailure(
+                failed.put(resource, new UpdateCleanupFailure(
                         resource.getLogicalId(), result.previousPhysicalId(), reason));
                 addEvent(
                         stack,
@@ -3869,12 +3892,19 @@ public class CloudFormationService implements ResourceProvider {
                         resource.getResourceType(),
                         "DELETE_FAILED",
                         reason);
-                if (deleting) {
+                if (deleting.test(resource)) {
                     dispatcher.clearDeleteCleanup(resource);
                 } else {
                     dispatcher.clearUpdate(resource);
                 }
-                break;
+                pending.remove(resource);
+            }
+        }
+        List<UpdateCleanupFailure> failures = new ArrayList<>();
+        for (StackResource resource : resources) {
+            UpdateCleanupFailure failure = failed.get(resource);
+            if (failure != null) {
+                failures.add(failure);
             }
         }
         return failures;
@@ -4255,9 +4285,21 @@ public class CloudFormationService implements ResourceProvider {
         if ("CREATE_FAILED".equals(result.getStatus())) {
             throw new IllegalStateException(result.getStatusReason());
         }
+        String priorId = previous.getPhysicalId();
+        if (priorId != null && !priorId.equals(result.getPhysicalId())) {
+            // The original is gone, and the provisioner created a new object under a new id that the
+            // stack does not know. AWS fails the rollback here, so the new object goes again.
+            IllegalStateException failure = new IllegalStateException("Could not roll back to " + priorId
+                    + ": it no longer exists, and the replay created " + result.getPhysicalId() + " instead");
+            try {
+                dispatcher.delete(result, region);
+            } catch (RuntimeException e) {
+                failure.addSuppressed(e);
+                ReplacementCleanup.recordOrphan(resource, result.getPhysicalId(), type, region);
+            }
+            throw failure;
+        }
         resource.setAttributes(result.getAttributes());
-        resource.setDeletionPolicy(previous.getDeletionPolicy());
-        resource.setUpdateReplacePolicy(previous.getUpdateReplacePolicy());
         return true;
     }
 
@@ -4270,16 +4312,17 @@ public class CloudFormationService implements ResourceProvider {
             Map<String, StackResource> previousResources,
             Set<String> attemptedResourceIds,
             String region, RollbackDeployment deployment, Function<StackResource, String> failureReason) {
-        // Dependents first, in the template's order rather than the map's, as the update cleanup
-        // walks it: a resource the update added sits after the resources that depend on it, so
-        // reversing the map would delete a subnet the update moved a load balancer onto before the
-        // load balancer is moved back, and EC2 refuses that delete.
-        List<StackResource> resources = resourcesInCreationOrder(stack, region);
-        Collections.reverse(resources);
+        // The reverse of the order the update provisioned them in, which is also how the owed ids are
+        // stored for a retry. Not the template's order: both branches of an Fn::If count there, so it
+        // can differ. A resource the update added was provisioned before its dependents, so a load
+        // balancer is moved back before the subnet the update moved it onto is deleted.
+        List<String> walkOrder = new ArrayList<>(attemptedResourceIds);
+        Collections.reverse(walkOrder);
         List<String> failures = new ArrayList<>();
         List<String> removedResources = new ArrayList<>();
-        for (StackResource resource : resources) {
-            if (!attemptedResourceIds.contains(resource.getLogicalId())) {
+        for (String attemptedId : walkOrder) {
+            StackResource resource = stack.getResources().get(attemptedId);
+            if (resource == null) {
                 continue;
             }
             try {
@@ -4317,6 +4360,8 @@ public class CloudFormationService implements ResourceProvider {
                     boolean recoveredPendingUpdate = dispatcher.requiresUpdateRecovery(previous);
                     resource.setStatus(recoveredPendingUpdate || restoredByPreviousProperties ? "UPDATE_COMPLETE" : previous.getStatus());
                     resource.setStatusReason(recoveredPendingUpdate ? null : previous.getStatusReason());
+                    resource.setDeletionPolicy(previous.getDeletionPolicy());
+                    resource.setUpdateReplacePolicy(previous.getUpdateReplacePolicy());
                     restoreTemplateUses(resource, previous);
                     addEvent(stack, resource.getLogicalId(), resource.getPhysicalId(),
                             resource.getResourceType(), "UPDATE_COMPLETE",
@@ -4341,6 +4386,8 @@ public class CloudFormationService implements ResourceProvider {
             }
         }
         removedResources.forEach(stack.getResources()::remove);
+        // Back to update order, as the ids are stored on the stack.
+        Collections.reverse(failures);
         return failures;
     }
 
@@ -4717,17 +4764,7 @@ public class CloudFormationService implements ResourceProvider {
         }
 
         List<StackResource> failed = new ArrayList<>();
-        List<StackResource> ordered = resourcesInCreationOrder(stack, region);
-        Collections.reverse(ordered);
-        for (StackResource resource : ordered) {
-            JsonNode resDef = resources.get(resource.getLogicalId());
-            if (resDef != null) {
-                String condition = JsonNodes.asText(resDef.path("Condition"), null);
-                if (condition == null || conditions.getOrDefault(condition, false)) {
-                    continue;
-                }
-            }
-
+        for (StackResource resource : removedOrConditionFalseResources(stack, resources, conditions, region)) {
             if (resource.getPhysicalId() == null || skipRetainedResource(stack, resource, false)) {
                 stack.getResources().remove(resource.getLogicalId());
                 continue;
@@ -4741,6 +4778,25 @@ public class CloudFormationService implements ResourceProvider {
         }
 
         return failed;
+    }
+
+    /** The resources the template no longer names or whose condition is now false, dependents first. */
+    private List<StackResource> removedOrConditionFalseResources(Stack stack, JsonNode resources,
+                                                                 Map<String, Boolean> conditions, String region) {
+        if (!resources.isObject()) {
+            return new ArrayList<>();
+        }
+        List<StackResource> ordered = resourcesInCreationOrder(stack, region);
+        Collections.reverse(ordered);
+        ordered.removeIf(resource -> {
+            JsonNode resDef = resources.get(resource.getLogicalId());
+            if (resDef == null) {
+                return false;
+            }
+            String condition = JsonNodes.asText(resDef.path("Condition"), null);
+            return condition == null || conditions.getOrDefault(condition, false);
+        });
+        return ordered;
     }
 
     /**
@@ -5207,7 +5263,7 @@ public class CloudFormationService implements ResourceProvider {
             // last update left in place. An entity displaced by a replacement whose cleanup phase
             // never ended is named only by the cleanup the resource still carries, so the stack
             // deletes that one too: nothing else ever will.
-            for (UpdateCleanupFailure displacedFailure : finishCommittedResourceCleanup(stack, region, true)) {
+            for (UpdateCleanupFailure displacedFailure : finishCommittedResourceCleanup(stack, resources, resource -> true)) {
                 failedResources.add(displacedFailure.logicalId());
             }
             for (StackResource resource : resources) {

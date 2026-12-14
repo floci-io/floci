@@ -66,7 +66,6 @@ import java.nio.CharBuffer;
 import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -4319,14 +4318,14 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
             return;
         }
         if ("hot-reload".equals(s3Bucket)) {
-            hotReloadHostPath(s3Key);
+            HotReloadPathPolicy.dockerHostPath(config, s3Key);
             return;
         }
         fetchCode(s3Bucket, s3Key, () -> s3Service.headObject(s3Bucket, s3Key));
     }
 
     private void applyHotReload(LambdaFunction fn, String hostPath) {
-        String resolvedHostPath = hotReloadHostPath(hostPath);
+        String resolvedHostPath = HotReloadPathPolicy.dockerHostPath(config, hostPath);
         fn.setHotReloadHostPath(resolvedHostPath);
         fn.setCodeLocalPath(null);
         fn.setS3Bucket(null);
@@ -4334,79 +4333,6 @@ public class LambdaService implements ResourceProvider, VpcDependencyProvider {
         fn.setCodeSizeBytes(0);
         fn.setCodeSha256("");
         LOG.infov("Hot-reload configured for function {0}: bind-mounting {1}", fn.getFunctionName(), resolvedHostPath);
-    }
-
-    /** The Docker host path a hot-reload {@code S3Key} mounts, once hot reload is on and the path may be mounted. */
-    private String hotReloadHostPath(String hostPath) {
-        if (config == null || !config.services().lambda().hotReload().enabled()) {
-            throw new AwsException("InvalidParameterValueException",
-                    "Hot-reload is disabled. Set FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ENABLED=true to enable it.", 400);
-        }
-        if (hostPath == null || !hostPath.startsWith("/")) {
-            throw new AwsException("InvalidParameterValueException",
-                    "Hot-reload S3Key must be an absolute path on the Docker host, got: " + hostPath, 400);
-        }
-        if (hostPath.contains(":")) {
-            throw new AwsException("InvalidParameterValueException",
-                    "Hot-reload S3Key must not contain ':', got: " + hostPath, 400);
-        }
-        Path normalized;
-        try {
-            normalized = Path.of(hostPath).normalize();
-        } catch (InvalidPathException e) {
-            throw new AwsException("InvalidParameterValueException",
-                    "Hot-reload S3Key is not a valid path: " + hostPath, 400);
-        }
-        config.services().lambda().hotReload().allowedPaths().ifPresent(allowed -> {
-            if (allowed.stream().noneMatch(prefix -> isUnderHotReloadPrefix(normalized, prefix))) {
-                throw new AwsException("InvalidParameterValueException",
-                        "Path '" + hostPath + "' is not under an allowed hot-reload mount prefix.", 400);
-            }
-        });
-        if (config.services().lambda().hotReload().allowedPaths().isEmpty() && reachesDockerSocketDirectory(normalized)) {
-            throw new AwsException("InvalidParameterValueException",
-                    "Path '" + hostPath + "' can expose the Docker socket. Set "
-                            + "FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ALLOWED_PATHS to mount it.", 400);
-        }
-        return toDockerHostPath(normalized);
-    }
-
-    /**
-     * Docker on the host expects a POSIX path, whatever separator the JVM running Floci uses.
-     * Public because the CloudFormation provisioner keys its hot-reload identity on the same form,
-     * so change detection agrees with what {@link #applyHotReload} stored.
-     */
-    public static String toDockerHostPath(Path normalized) {
-        StringBuilder path = new StringBuilder();
-        for (Path name : normalized) {
-            path.append('/').append(name);
-        }
-        return path.length() == 0 ? "/" : path.toString();
-    }
-
-    /**
-     * True for the host root, {@code /var}, and anything in {@code /run} or {@code /var/run}, where the
-     * Docker socket lives. {@code /proc} counts too: {@code /proc/1/root/var/run} is a different string
-     * for the same directory, and no code directory lives there either.
-     */
-    static boolean reachesDockerSocketDirectory(Path normalized) {
-        return normalized.getNameCount() == 0
-                || normalized.equals(Path.of("/var"))
-                || normalized.startsWith(Path.of("/run"))
-                || normalized.startsWith(Path.of("/var/run"))
-                || normalized.startsWith(Path.of("/proc"));
-    }
-
-    private static boolean isUnderHotReloadPrefix(Path normalizedPath, String prefix) {
-        if (prefix == null || prefix.isBlank()) {
-            return false;
-        }
-        try {
-            return normalizedPath.startsWith(Path.of(prefix).normalize());
-        } catch (InvalidPathException ignored) {
-            // A malformed prefix can never contain a path, so it does not allow anything.
-            return false;
-        }
     }
 
     // ──────────────────────────── Permissions (Policy) ────────────────────────────

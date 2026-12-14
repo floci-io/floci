@@ -89,6 +89,36 @@ was created on or after, or before, the date it compares the creation with (`sin
 request condition key table; with the operations the page on a key's last usage lists as those whose use is tracked,
 and each it says uses two keys, recording its use for both (`tracked`).
 
+And for a key whose row says it holds what is "associated with the AWS KMS key" an operation is authorized for, the
+kind of thing it names, and what of each the key holds, which the key's section of the guide says a policy names it by
+(`associations`):
+
+    kms:ResourceAliases  Filters access to specified AWS KMS operations based on aliases associated with the AWS KMS
+    key
+
+    To specify the alias in this policy condition, use an alias name, such as alias/project-alpha, or an alias name
+    pattern, such as alias/*test*. You cannot specify an alias ARN in the value of this condition key.
+
+The guide's page on creating a kind of KMS key names the key that allows or denies creating it, the operation and the
+value of the parameter that create it, and AWS's sample of that request with the KMS key it answers:
+
+    You can use the kms:MultiRegionKeyType condition key to allow or deny permission to create multi-Region primary
+    keys. [...] To create a multi-Region primary key, use the CreateKey operation. Use the MultiRegion parameter with a
+    value of True. [...] $ aws kms create-key --multi-region { "KeyMetadata": { [...] "MultiRegionConfiguration": {
+    "MultiRegionKeyType": "PRIMARY", [...]
+
+    https://docs.aws.amazon.com/kms/latest/developerguide/create-primary-keys.html
+
+For a key whose row says it holds a property of the KMS key an operation creates, it reads that the key holds the value
+the sample answers for that property on a request giving that parameter that value (`given`, `value`), with the
+operation and the parameter (`operations`, `member`): `kms:MultiRegionKeyType` is PRIMARY on a CreateKey whose
+MultiRegion is True. The sample's command has to be the operation's, giving the parameter as a flag, and its answer one
+value of the property.
+
+A key read from the KMS key an operation acts on, a property or what is associated with it, also keeps the policy type
+its section's table gives it on "KMS key resource operations" (`policyType`): "Key policies and IAM policies" for a
+property, "IAM policies only" for `kms:ResourceAliases`. A table gives one type for all its operations, or one for each.
+
 Each entry keeps the sentences it is read from. Nothing in the output is written by hand;
 regen_request_condition_keys.py reads it.
 
@@ -98,6 +128,8 @@ Run from anywhere in the repo:
 """
 from __future__ import annotations
 
+import html
+import json
 import re
 import sys
 from datetime import datetime, timezone
@@ -109,12 +141,13 @@ from fetch_eks_conditions import fetch_url, key_rows, text
 PAGE = "https://docs.aws.amazon.com/service-authorization/latest/reference/list_kms.html"
 GUIDE = "https://docs.aws.amazon.com/kms/latest/developerguide/conditions-kms.html"
 USAGE = "https://docs.aws.amazon.com/kms/latest/developerguide/monitoring-keys-determining-usage.html"
+CREATE_PRIMARY = "https://docs.aws.amazon.com/kms/latest/developerguide/create-primary-keys.html"
 # The pages, in the order `stale` takes them.
-PAGES = (PAGE, GUIDE, USAGE)
+PAGES = (PAGE, GUIDE, USAGE, CREATE_PRIMARY)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/kms-condition-keys.json"
 # What --verify compares, the file's date aside.
-FIELDS = ("keys", "rows", "properties")
+FIELDS = ("keys", "rows", "properties", "associations")
 
 KEY_RE = re.compile(r"^kms:\S+$")
 # The section of the page holding its table of condition keys, after the tables of its actions and resource types.
@@ -126,6 +159,12 @@ PROPERTY_RE = re.compile(r"\bbased on the (?P<property>[A-Z]\w+) property of the
 ANY_KEY_RE = re.compile(r"\bany operation that is authorized for a KMS key\b")
 # A row naming a property of the key at all, which PROPERTY_RE must then read whole.
 PROPERTY_MENTION_RE = re.compile(r"\bproperty of the AWS KMS key\b")
+# A row giving its key the things of a kind associated with the key an operation is authorized for, and a row naming
+# such things at all, which ASSOCIATED_RE must then read whole.
+ASSOCIATED_RE = re.compile(r"\bbased on (?P<plural>[a-z]+) associated with the AWS KMS key\b")
+ASSOCIATED_MENTION_RE = re.compile(r"\bassociated with the AWS KMS key\b")
+# Where the key's section of the guide says what of each such thing a policy names it by: "use an alias name".
+HELD_RE = re.compile(r"^To specify the (?P<kind>[a-z]+) in this policy condition, use an? (?P=kind) (?P<held>[a-z]+)\b")
 KEYS_ONLY_RE = re.compile(r"\bevaluates only the key in each key-value (?P<pair>[a-z]+(?: [a-z]+)*) pair\b")
 KEY_AND_VALUE = r"\bevaluates the key and value in each key-value {pair} pair\b"
 
@@ -133,6 +172,17 @@ KEY_AND_VALUE = r"\bevaluates the key and value in each key-value {pair} pair\b"
 GUIDE_SECTION_RE = re.compile(r'<h2 id="conditions-kms-[^"]*">(?P<key>[^<]*)</h2>(?P<body>.*?)(?=<h2 |\Z)', re.S)
 TABLE_RE = re.compile(r"<table.*?</table>", re.S)
 OPERATION_RE = re.compile(r"^[A-Z][A-Za-z]+$")
+# The operations of a table every operation authorized for a KMS key stands for.
+RESOURCE_OPERATIONS = "KMS key resource operations"
+# The page on creating a kind of KMS key: the key allowing or denying it, and the operation and parameter value making
+# it.
+PERMIT_CREATE_RE = re.compile(r"\bYou can use the (?P<key>kms:\w+) condition key to allow or deny permission to create "
+                              r"(?P<kind>[\w-]+(?: [\w-]+)*) keys\.$")
+CREATE_WITH_RE = re.compile(r"^To create an? (?P<kind>[\w-]+(?: [\w-]+)*) key, use the (?P<operation>[A-Z]\w+) "
+                            r"operation\.$")
+PARAMETER_VALUE_RE = re.compile(r"^Use the (?P<member>[A-Z]\w+) parameter with a value of (?P<given>\w+)\.$")
+MAIN_BODY_RE = re.compile(r'<h1 class="topictitle".*?(?=<div class="prev-next"|\Z)', re.S)
+SAMPLE_RE = re.compile(r"<pre[^>]*>(?P<sample>.*?)</pre>", re.S)
 # Where a section names the parameter its key reads.
 VALUE_OF_RE = re.compile(r"\bbased on the value of the (?P<member>[A-Z]\w+) parameter\b")
 SPECIFY_IN_RE = re.compile(r"\blimit the values that principals can specify in the (?P<member>[A-Z]\w+) parameter of "
@@ -208,6 +258,47 @@ def guide_sections(page: str) -> list[tuple[str, list[str], list[str]]]:
     if not found:
         raise ValueError(f"{GUIDE} has no section of a condition key: its layout changed")
     return found
+
+
+def cell_items(cell: str) -> list[str]:
+    """The items of a cell of a key's table: each paragraph, or the cell's text where it has none."""
+    items = [text(paragraph) for paragraph in re.findall(r"<p>(.*?)</p>", cell, re.S)]
+    return items or ([text(cell)] if text(cell) else [])
+
+
+def policy_types(page: str) -> dict[str, dict[str, str]]:
+    """Each key's policy type on each of the operations its section's table gives, by key: one type for all of them, or
+    one for each, in order. A table giving another number of types is refused."""
+    found = {}
+    for section in GUIDE_SECTION_RE.finditer(page):
+        key = text(section.group("key"))
+        table = TABLE_RE.search(section.group("body"))
+        if not KEY_RE.match(key) or table is None:
+            continue
+        rows = re.findall(r"<tr>(.*?)</tr>", table.group(0), re.S)
+        cells = re.findall(r"<td[^>]*>(.*?)</td>", rows[-1], re.S) if rows else []
+        if len(cells) != 5:
+            continue
+        operations, types = cell_items(cells[3]), cell_items(cells[4])
+        if len(types) == 1:
+            types = types * len(operations)
+        if len(types) != len(operations):
+            raise ValueError(f"{GUIDE} gives {key} {len(types)} policy types for {len(operations)} operations: its "
+                             f"layout changed")
+        found[key] = dict(zip(operations, types))
+    return found
+
+
+def with_policy_type(entries: list[dict], types: dict[str, dict[str, str]]) -> list[dict]:
+    """Each entry with the policy type its key's section gives it on KMS key resource operations; a key whose section
+    gives it none there is refused."""
+    for entry in entries:
+        policy = types.get(entry["key"], {}).get(RESOURCE_OPERATIONS)
+        if policy is None:
+            raise ValueError(f"{GUIDE} gives {entry['key']} no policy type on {RESOURCE_OPERATIONS}: its layout "
+                             f"changed")
+        entry["policyType"] = policy
+    return entries
 
 
 def named_operations(sentence: str, operations: list[str]) -> list[str]:
@@ -349,14 +440,23 @@ def build(fetch) -> dict:
         raise ValueError(f"{PAGE} gives no key the key of each pair another key holds: its wording changed")
     properties = key_properties(rows)
     given = {entry["key"] for entry in keys}
-    for key, operations, said in guide_sections(fetch(GUIDE)):
+    guide_page = fetch(GUIDE)
+    sections = guide_sections(guide_page)
+    types = policy_types(guide_page)
+    properties = with_policy_type(properties, types)
+    associations = with_policy_type(key_associations(rows, sections), types)
+    for key, operations, said in sections:
         entry = guide_entry(key, operations, said)
         if entry is not None and key not in given:
             keys.append(entry)
+    created = created_entry(fetch(CREATE_PRIMARY), properties)
+    if created["key"] in {entry["key"] for entry in keys}:
+        raise ValueError(f"{CREATE_PRIMARY} and {GUIDE} both say what {created['key']} reads: their wording changed")
+    keys.append(created)
     for entry in keys:
         if "since" in entry:
             entry["tracked"] = tracked(fetch(USAGE))
-    for kind in ("prefix", "names", "default", "always", "same", "since"):
+    for kind in ("prefix", "names", "default", "always", "same", "since", "given"):
         if not any(kind in entry for entry in keys):
             raise ValueError(f"{GUIDE} gives no key a {kind}: its wording changed")
     return {
@@ -368,13 +468,18 @@ def build(fetch) -> dict:
                     "says it holds the caller's account, or the key of each pair another key's row says it holds "
                     "the key and value of, with that key, and each key whose section of the guide names the "
                     "parameter it reads, the resources it compares, or the dates it counts the time since, with "
-                    "the operations the page on a key's last usage tracks, and the sentences it is read from; and "
+                    "the operations the page on a key's last usage tracks, and the sentences it is read from; "
                     "each key whose row says it holds a property of the KMS key an operation uses, with the "
-                    "property.",
+                    "property; and each key whose row says it holds what is associated with the KMS key, with the "
+                    "kind of thing and what of each its section of the guide says a policy names it by; each of "
+                    "those two with the policy type its section's table gives it on KMS key resource operations; "
+                    "and the key the page on creating a kind of KMS key says allows creating it, with the "
+                    "operation, the parameter value and the value AWS's sample answers for the key's property.",
         },
         "keys": sorted(keys, key=lambda entry: entry["key"]),
         "rows": [{"key": key, "row": row} for key, row in sorted(rows)],
         "properties": properties,
+        "associations": associations,
     }
 
 
@@ -399,17 +504,113 @@ def key_properties(rows: list[tuple[str, str]]) -> list[dict]:
     return sorted(properties, key=lambda entry: entry["key"])
 
 
-def stale(vendored: dict, page: str, guide: str, usage: str) -> bool:
+def key_associations(rows: list[tuple[str, str]], sections: list[tuple[str, list[str], list[str]]]) -> list[dict]:
+    """Each key whose row says it holds the things of a kind associated with the KMS key an operation is authorized
+    for (`plural`, "aliases"), with the kind its section of the guide names (`kind`, "alias") and what of each it says a
+    policy names it by (`held`, "name"), the row and that sentence. A row naming such things in other words, or whose
+    key's section does not say once what of each a policy names, is refused, so a page reworded loses no key unseen."""
+    said = {key: sentences_of for key, _, sentences_of in sections}
+    associations = []
+    for key, row in rows:
+        found = ASSOCIATED_RE.search(row)
+        if found is None:
+            if ASSOCIATED_MENTION_RE.search(row):
+                raise ValueError(f"{PAGE} gives {key} what is associated with the AWS KMS key in words it does not "
+                                 f"read: its wording changed")
+            continue
+        held = [(sentence, match) for sentence in said.get(key, []) for match in [HELD_RE.search(sentence)]
+                if match is not None]
+        plural = found.group("plural")
+        if len(held) != 1 or plural not in (held[0][1].group("kind") + "s", held[0][1].group("kind") + "es"):
+            raise ValueError(f"{GUIDE} does not say once what of each of the {plural} {key} holds a policy names: its "
+                             f"wording changed")
+        sentence, match = held[0]
+        associations.append({"key": key, "plural": plural, "kind": match.group("kind"), "held": match.group("held"),
+                             "row": row, "sentence": sentence})
+    if not associations:
+        raise ValueError(f"{PAGE} gives no key what is associated with the AWS KMS key: its wording changed")
+    return sorted(associations, key=lambda entry: entry["key"])
+
+
+def kebab(name: str) -> str:
+    """A name of botocore's as the AWS CLI spells it: `CreateKey` is `create-key`, `MultiRegion` `multi-region`."""
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "-", name).lower()
+
+
+def created_entry(page: str, properties: list[dict]) -> dict:
+    """What the page on creating a kind of KMS key says its key holds on the request creating it: the key the page says
+    allows or denies creating that kind, which a row has to give a property of the KMS key an operation creates
+    (`properties`), the operation and the value of the parameter the page says create it, and the value the property
+    has in the answer to AWS's sample of that request, a command of the operation giving the parameter as a flag. A
+    page saying any of it in other words, or a sample of another request or answering the property other than once, is
+    refused."""
+    body = MAIN_BODY_RE.search(page)
+    if body is None:
+        raise ValueError(f"{CREATE_PRIMARY} has no body: its layout changed")
+    page = re.sub(r"<(script|style)\b.*?</\1>", " ", body.group(0), flags=re.S)
+    said = sentences(page)
+    permits = [match for sentence in said for match in [PERMIT_CREATE_RE.search(sentence)] if match is not None]
+    creates = [(index, match) for index, sentence in enumerate(said)
+               for match in [CREATE_WITH_RE.match(sentence)] if match is not None]
+    if len(permits) != 1 or len(creates) != 1 or permits[0].group("kind") != creates[0][1].group("kind") \
+            or creates[0][0] + 1 >= len(said):
+        raise ValueError(f"{CREATE_PRIMARY} does not say once which key allows creating a kind of KMS key and which "
+                         f"operation creates it: its wording changed")
+    permit, (index, create) = permits[0], creates[0]
+    parameter = PARAMETER_VALUE_RE.match(said[index + 1])
+    if parameter is None:
+        raise ValueError(f"{CREATE_PRIMARY} does not give the parameter creating a {create.group('kind')} key: its "
+                         f"wording changed")
+    key, operation, member = permit.group("key"), create.group("operation"), parameter.group("member")
+    held = [entry["property"] for entry in properties if entry["key"] == key]
+    if not held:
+        raise ValueError(f"{PAGE} gives {key} no property of the KMS key an operation creates: its wording changed")
+    command = f"aws kms {kebab(operation)} --{kebab(member)}"
+    values = []
+    for sample in SAMPLE_RE.finditer(page):
+        lines = html.unescape(re.sub(r"<[^>]+>", "", sample.group("sample"))).strip().split("\n", 1)
+        if lines[0].removeprefix("$ ").strip() != command or len(lines) != 2:
+            continue
+        values += _values_of(json.loads(lines[1], object_pairs_hook=_unrepeated), held[0])
+    if len(values) != 1 or not isinstance(values[0], str):
+        raise ValueError(f"{CREATE_PRIMARY} has no one sample of {command} answering the {held[0]} of the key it "
+                         f"creates: its layout changed")
+    return {"key": key, "member": member, "operations": [operation], "given": parameter.group("given"),
+            "value": values[0], "sentence": permit.string, "createSentence": f"{create.string} {parameter.string}",
+            "command": command}
+
+
+def _unrepeated(pairs: list[tuple[str, object]]) -> dict:
+    """A JSON object of a sample, refused where it names a member twice, which a decoder would keep only the last of."""
+    names = [name for name, _ in pairs]
+    if len(set(names)) != len(names):
+        raise ValueError(f"{CREATE_PRIMARY} has a sample naming a member twice in one object: its layout changed")
+    return dict(pairs)
+
+
+def _values_of(node, name: str) -> list:
+    """Every value of a member `name` at any depth of a JSON answer."""
+    if isinstance(node, dict):
+        return [value for member, child in node.items()
+                for value in ([child] if member == name else []) + _values_of(child, name)]
+    if isinstance(node, list):
+        return [value for child in node for value in _values_of(child, name)]
+    return []
+
+
+def stale(vendored: dict, page: str, guide: str, usage: str, create_primary: str) -> bool:
     """Whether the pages now give something other than the vendored file, its date aside."""
-    return vendored_sources.stale(vendored, build({PAGE: page, GUIDE: guide, USAGE: usage}.__getitem__), FIELDS)
+    return vendored_sources.stale(vendored, build({PAGE: page, GUIDE: guide, USAGE: usage,
+                                                   CREATE_PRIMARY: create_primary}.__getitem__), FIELDS)
 
 
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
     return vendored_sources.run(argv, __doc__, __file__, OUTPUT, PAGES, FIELDS, fetch, build,
-                                "the Service Authorization Reference and two pages of the KMS developer guide",
+                                "the Service Authorization Reference and three pages of the KMS developer guide",
                                 "request-condition-keys-sync",
                                 lambda built: f"{len(built['keys'])} keys, {len(built['rows'])} rows")
 
 
 if __name__ == "__main__":
     sys.exit(main())
+

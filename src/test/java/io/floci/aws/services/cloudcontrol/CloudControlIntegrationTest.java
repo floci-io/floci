@@ -3,11 +3,12 @@ package io.floci.aws.services.cloudcontrol;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AppSyncRequests;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CloudControlWaits;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.restassured.parsing.Parser;
-import io.restassured.specification.RequestSpecification;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
@@ -17,7 +18,6 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.List;
-import java.util.Set;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
@@ -31,12 +31,12 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class CloudControlIntegrationTest {
 
-    private static final Set<String> TERMINAL_STATUSES = Set.of("SUCCESS", "FAILED", "CANCEL_COMPLETE");
     private static final Duration CREATE_TIMEOUT = Duration.ofSeconds(2);
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String EC2_AUTH =
@@ -151,7 +151,7 @@ class CloudControlIntegrationTest {
         String desiredState = MAPPER.createObjectNode().put("LogGroupName", "cloudcontrol-missing-group").toString();
         String token = startCreate("AWS::Logs::LogStream", desiredState, contentType, ACCOUNT_A_AUTH);
 
-        JsonNode progress = awaitCreateProgress(token, contentType, ACCOUNT_A_AUTH);
+        JsonNode progress = CloudControlWaits.awaitCreateProgress(token, contentType, ACCOUNT_A_AUTH, CREATE_TIMEOUT);
 
         assertEquals("FAILED", progress.path("OperationStatus").asString(), progress::toString);
         assertThat(progress.path("StatusMessage").asString(), containsString("log group does not exist"));
@@ -172,7 +172,7 @@ class CloudControlIntegrationTest {
             iam.createRole(r -> r.roleName(role).assumeRolePolicyDocument(TRUST_POLICY));
             try {
                 String token = startCreate(type, desired, ct, ACCOUNT_A_AUTH);
-                JsonNode failed = awaitCreateProgress(token, ct, ACCOUNT_A_AUTH);
+                JsonNode failed = CloudControlWaits.awaitCreateProgress(token, ct, ACCOUNT_A_AUTH, CREATE_TIMEOUT);
                 assertEquals("FAILED", failed.path("OperationStatus").asString(), failed::toString);
                 String identifier = failed.path("Identifier").asString();
                 assertEquals(policy, identifier, failed::toString);
@@ -400,34 +400,10 @@ class CloudControlIntegrationTest {
     }
 
     private String awaitIdentifier(String token, String ct, String auth) {
-        JsonNode progress = awaitCreateProgress(token, ct, auth);
+        JsonNode progress = CloudControlWaits.awaitCreateProgress(token, ct, auth, CREATE_TIMEOUT);
         assertEquals("SUCCESS", progress.path("OperationStatus").asString(), progress::toString);
         assertTrue(progress.path("Identifier").isString(), progress::toString);
         return progress.path("Identifier").asString();
-    }
-
-    private JsonNode awaitCreateProgress(String token, String contentType, String auth) {
-        JsonNode progress = await("Cloud Control create " + token)
-                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(50)).atMost(CREATE_TIMEOUT)
-                .until(() -> requestProgress(token, contentType, auth),
-                        event -> TERMINAL_STATUSES.contains(event.path("OperationStatus").asString("")));
-        assertEquals(token, progress.path("RequestToken").asString(), progress::toString);
-        return progress;
-    }
-
-    private JsonNode requestProgress(String token, String contentType, String auth) {
-        int timeoutMillis = Math.toIntExact(CREATE_TIMEOUT.toMillis());
-        RequestSpecification request = given()
-                .config(config().encoderConfig(encoderConfig().encodeContentTypeAs(contentType, TEXT))
-                        .httpClient(httpClientConfig().setParam("http.connection.timeout", timeoutMillis)
-                                .setParam("http.socket.timeout", timeoutMillis)))
-                .contentType(contentType).header("X-Amz-Target", "CloudApiService.GetResourceRequestStatus");
-        if (auth != null) {
-            request.header("Authorization", auth);
-        }
-        String body = request.body(MAPPER.createObjectNode().put("RequestToken", token).toString())
-                .when().post("/").then().statusCode(200).extract().asString();
-        return MAPPER.readTree(body).path("ProgressEvent");
     }
 
     @Test
@@ -436,54 +412,58 @@ class CloudControlIntegrationTest {
         // an instance has to carry what only the running resource knows — its addresses and the
         // subnet it landed in. A caller that provisions through Cloud Control and reads back has
         // no other route to them.
-        String instanceId = given()
-                .formParam("Action", "RunInstances")
-                .formParam("ImageId", "ami-0abcdef1234567890")
-                .formParam("InstanceType", "t3.micro")
-                .formParam("MinCount", "1")
-                .formParam("MaxCount", "1")
-                .header("Authorization", EC2_AUTH)
-                .when().post("/")
-                .then().statusCode(200)
-                .extract().path("RunInstancesResponse.instancesSet.item.instanceId");
-
-        assertListed("AWS::EC2::Instance", instanceId, "InstanceType");
-
-        // Terminated rather than left running: Ec2IntegrationTest's DescribeNetworkInterfaces
-        // pagination tests assert that the final page carries no nextToken, and they share this
-        // emulator, so an extra live ENI breaks them. TerminateInstances only reaches
-        // shutting-down synchronously — the flip to terminated, which is what those tests filter
-        // on, happens on a background task, so wait for it rather than race it.
-        given()
-                .formParam("Action", "TerminateInstances")
-                .formParam("InstanceId.1", instanceId)
-                .header("Authorization", EC2_AUTH)
-                .when().post("/")
-                .then().statusCode(200);
-        awaitTerminated(instanceId);
+        try (TestInstance instance = TestInstance.launch()) {
+            assertListed("AWS::EC2::Instance", instance.id(), "InstanceType");
+        }
     }
 
-    private void awaitTerminated(String instanceId) {
-        for (int i = 0; i < 100; i++) {
-            String state = given()
-                    .formParam("Action", "DescribeInstances")
-                    .formParam("InstanceId.1", instanceId)
+    private record TestInstance(String id) implements AutoCloseable {
+        private static TestInstance launch() {
+            String id = given()
+                    .formParam("Action", "RunInstances")
+                    .formParam("ImageId", "ami-0abcdef1234567890")
+                    .formParam("InstanceType", "t3.micro")
+                    .formParam("MinCount", "1")
+                    .formParam("MaxCount", "1")
                     .header("Authorization", EC2_AUTH)
-                    .when().post("/")
-                    .then().statusCode(200)
-                    .extract().xmlPath()
-                    .getString("DescribeInstancesResponse.reservationSet.item.instancesSet.item.instanceState.name");
-            if ("terminated".equals(state)) {
-                return;
-            }
-            try {
-                Thread.sleep(100);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new AssertionError("interrupted waiting for " + instanceId + " to terminate", e);
-            }
+                    .when().post("/").then().statusCode(200)
+                    .extract().path("RunInstancesResponse.instancesSet.item.instanceId");
+            return new TestInstance(id);
         }
-        throw new AssertionError(instanceId + " did not reach terminated within 10s");
+
+        @Override
+        public void close() {
+            long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+            assertTimeoutPreemptively(remaining(deadline), () -> cleanupRequest("TerminateInstances", deadline));
+
+            // The instance's network interface affects pagination in other tests until termination finishes.
+            await("EC2 instance " + id + " to terminate")
+                    .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(100)).atMost(remaining(deadline))
+                    .until(() -> state(deadline), equalTo("terminated"));
+        }
+
+        private String state(long deadline) {
+            return cleanupRequest("DescribeInstances", deadline).extract().xmlPath()
+                    .getString("DescribeInstancesResponse.reservationSet.item.instancesSet.item.instanceState.name");
+        }
+
+        private ValidatableResponse cleanupRequest(String action, long deadline) {
+            int timeoutMillis = Math.toIntExact(remaining(deadline).toMillis());
+            return given().config(config().httpClient(httpClientConfig()
+                            .setParam("http.connection.timeout", timeoutMillis)
+                            .setParam("http.socket.timeout", timeoutMillis)))
+                    .header("Authorization", EC2_AUTH)
+                    .formParam("Action", action).formParam("InstanceId.1", id)
+                    .when().post("/").then().statusCode(200);
+        }
+
+        private Duration remaining(long deadline) {
+            Duration left = Duration.ofNanos(deadline - System.nanoTime());
+            if (left.toMillis() < 1) {
+                throw new AssertionError("Timed out waiting for EC2 instance " + id + " to terminate");
+            }
+            return left;
+        }
     }
 
     private void assertListed(String typeName, String identifier, String propertyName) {

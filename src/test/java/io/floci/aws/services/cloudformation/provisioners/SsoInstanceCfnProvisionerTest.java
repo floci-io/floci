@@ -161,7 +161,6 @@ class SsoInstanceCfnProvisionerTest {
         provisioner.provision(resource, props("{\"Name\":\"second\"}"), ctx(ARN));
 
         assertFalse(provisioner.rollbackUpdate(resource));
-        assertTrue(provisioner.rollsBackByPreviousProperties("AWS::SSO::Instance"));
         verify(service, never()).deleteInstance(any(), anyString());
     }
 

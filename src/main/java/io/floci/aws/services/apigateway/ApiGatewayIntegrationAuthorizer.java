@@ -100,40 +100,69 @@ public class ApiGatewayIntegrationAuthorizer {
     /**
      * Why an integration may not send {@code request}, the JSON request for {@code action} of {@code service} as an
      * integration URI names it, on a request that carries no caller identity
-     * ({@link #mayCallWithoutCallerIdentity}), or nothing when it may. The action is the service's IAM namespace's
-     * ({@code cloudwatch} for the {@code monitoring} endpoint), and the checks are the ones the same request made
-     * directly needs, each with the condition keys its resource gives a direct request
-     * ({@link RoleResourceAccessAuthorizer#requestRefusalAs}). An integration with a role calls as the role. One
-     * without, and one naming the caller-passthrough value, is decided by each target's resource policy. An
-     * operation the IAM tables do not read is refused, since nothing says what it acts on.
+     * ({@link #mayCallWithoutCallerIdentity}), or nothing when it may, as {@link #serviceCallRefusal} decides it.
      */
     public Optional<String> serviceRequestRefusal(String credentials, String service, String action,
                                                   JsonNode request, String region, String sourceArn,
                                                   String accountId) {
+        return serviceCallRefusal(credentials, service, action, request, region, sourceArn, accountId, false)
+                .map(ServiceCallRefusal::reason);
+    }
+
+    /**
+     * Why an integration may not send {@code request}, the JSON request for {@code action} of {@code service} as an
+     * integration URI names it, or nothing when it may. The action is the service's IAM namespace's
+     * ({@code cloudwatch} for the {@code monitoring} endpoint), and the checks are the ones the same request made
+     * directly needs, each with the condition keys its resource gives a direct request
+     * ({@link RoleResourceAccessAuthorizer#requestRefusalAs}). An integration with a role calls as the role, which
+     * has to be one API Gateway can assume first. One without is decided by each target's resource policy, and so is
+     * one naming the caller-passthrough value on a request that carries no caller identity; on one whose caller was
+     * authenticated that value means the caller's own identity, and the call is not checked, as {@link #mayCall}
+     * leaves it. An operation the IAM tables do not read is refused, since nothing says what it acts on.
+     *
+     * @param callerIdentified whether the request carries a caller identity: an {@code AWS_IAM} method's verified
+     *                         signature
+     */
+    public Optional<ServiceCallRefusal> serviceCallRefusal(String credentials, String service, String action,
+                                                           JsonNode request, String region, String sourceArn,
+                                                           String accountId, boolean callerIdentified) {
         if (!config.services().iam().enforcementEnabled()) {
+            return Optional.empty();
+        }
+        boolean passthrough = passesCallerThrough(credentials);
+        if (passthrough && callerIdentified) {
             return Optional.empty();
         }
         String operation = catalog.canonicalCredentialScope(service) + ":" + action;
         String partition = regionResolver.partitionForRegion(region);
-        Optional<String> refusal;
+        Optional<ServiceCallRefusal> refusal;
         try {
-            if (credentials == null || credentials.isBlank() || passesCallerThrough(credentials)) {
-                refusal = resourcePolicyRefusal(operation, request, partition, region, sourceArn, accountId);
+            if (credentials == null || credentials.isBlank() || passthrough) {
+                refusal = resourcePolicyRefusal(operation, request, partition, region, sourceArn, accountId)
+                        .map(reason -> new ServiceCallRefusal(false, reason));
             } else {
-                refusal = serviceRoles.refusal(credentials, accountId, ServicePrincipals.of(SERVICE), sourceArn,
-                        List.of());
-                if (refusal.isEmpty()) {
-                    refusal = roleAccess.requestRefusal(credentials, operation, request, partition, region,
-                            accountId);
-                }
+                Optional<String> assume = serviceRoles.refusal(credentials, accountId, ServicePrincipals.of(SERVICE),
+                        sourceArn, List.of());
+                refusal = assume.isPresent() ? assume.map(reason -> new ServiceCallRefusal(true, reason))
+                        : roleAccess.requestRefusal(credentials, operation, request, partition, region, accountId)
+                                .map(reason -> new ServiceCallRefusal(false, reason));
             }
         } catch (IllegalArgumentException e) {
-            refusal = Optional.of(e.getMessage());
+            refusal = Optional.of(new ServiceCallRefusal(false, e.getMessage()));
         }
-        refusal.ifPresent(reason -> LOG.infov("IAM enforcement DENY: API Gateway integration of {0}: {1}",
-                sourceArn, reason));
+        refusal.ifPresent(refused -> LOG.infov("IAM enforcement DENY: API Gateway integration of {0}: {1}",
+                sourceArn, refused.reason()));
         return refusal;
     }
+
+    /**
+     * Why an integration's call to a service was refused.
+     *
+     * @param roleNotAssumable whether API Gateway could not take on the integration's role at all, so the call was
+     *                         never made, rather than the call being one the role or the target may not make
+     * @param reason           what refused it
+     */
+    public record ServiceCallRefusal(boolean roleNotAssumable, String reason) {}
 
     private Optional<String> resourcePolicyRefusal(String operation, JsonNode request, String partition,
                                                    String region, String sourceArn, String accountId) {

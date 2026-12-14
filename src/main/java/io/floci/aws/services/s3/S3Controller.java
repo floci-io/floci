@@ -145,6 +145,7 @@ public class S3Controller {
 
     /** The header a CopyObject names whether it copies the source's annotations in, as botocore sends it. */
     private static final String ANNOTATION_DIRECTIVE = "x-amz-object-annotation-directive";
+    private static final String DELETE_OBJECTS = "s3:DeleteObjects";
     /** The header and POST form field a write chooses its S3 Bucket Key in. */
     private static final String BUCKET_KEY_HEADER = "x-amz-server-side-encryption-bucket-key-enabled";
 
@@ -1058,7 +1059,7 @@ public class S3Controller {
             if (copySource != null && !copySource.isEmpty()) {
                 ObjectLockHeaders lock = objectLockHeaders(httpHeaders);
                 authorizeObjectCreation(bucket, key, "s3:CopyObject", httpHeaders, uriInfo, authorization);
-                authorizeConditionalWriteRead(bucket, key, ifMatch, authorization);
+                authorizePreconditionReads("s3:CopyObject", bucket, key, httpHeaders, uriInfo, authorization);
                 return handleCopyObject(copySource, bucket, key, contentType, httpHeaders, uriInfo, authorization,
                         lock);
             }
@@ -1084,7 +1085,7 @@ public class S3Controller {
             String written = key;
             authorizeKmsKeys(httpHeaders, uriInfo, "s3:PutObject",
                     () -> creationKmsKey(bucket, written, httpHeaders, null), null);
-            authorizeConditionalWriteRead(bucket, key, ifMatch, authorization);
+            authorizePreconditionReads("s3:PutObject", bucket, key, httpHeaders, uriInfo, authorization);
             long declaredSize = requireDeclaredSizeWithin(httpHeaders, contentEncoding, contentSha256,
                     S3Service.MAX_PUT_OBJECT_SIZE);
             String trailer = trailerHeader(httpHeaders, params);
@@ -1708,7 +1709,7 @@ public class S3Controller {
                     httpHeaders.getHeaderString("x-amz-bypass-governance-retention"));
             String ifMatch = httpHeaders.getHeaderString("If-Match");
             s3Service.authorizeDeleteObject(bucket, key, versionId, authorization);
-            authorizeDeleteETagRead(bucket, key, ifMatch, authorization);
+            authorizePreconditionReads("s3:DeleteObject", bucket, key, httpHeaders, uriInfo, authorization);
             // The bypass is needed only for a delete that removes a version under a governance lock.
             boolean overrides = bypass && s3Service.deleteOverridesGovernanceRetention(bucket, key, versionId);
             if (overrides && s3Service.checksAccess(authorization)) {
@@ -1891,7 +1892,8 @@ public class S3Controller {
                 String completed = key;
                 authorizeKmsKeys(httpHeaders, uriInfo, "s3:CompleteMultipartUpload",
                         () -> s3Service.uploadKmsKey(bucket, completed, uploadId), null);
-                authorizeConditionalWriteRead(bucket, key, ifMatch, authorization);
+                authorizePreconditionReads("s3:CompleteMultipartUpload", bucket, key, httpHeaders, uriInfo,
+                        authorization);
                 List<CompletedPart> completedParts = parseCompleteMultipartBody(new String(body, StandardCharsets.UTF_8));
                 List<Integer> partNumbers = completedParts.stream().map(CompletedPart::partNumber).toList();
                 Response preconditionResponse = checkWritePreconditions(bucket, key, ifMatch, ifNoneMatch);
@@ -1964,9 +1966,15 @@ public class S3Controller {
         Set<XmlParser.KeyVersion> bypassingEntries = new HashSet<>();
         for (XmlParser.KeyVersion entry : entries) {
             try {
-                authorizeDeleteEntryIdentity(iamCredential, bucket, entry);
-                s3Service.authorizeDeleteObject(bucket, entry.key(), entry.versionId(), authorization);
-                authorizeDeleteETagRead(bucket, entry.key(), entry.eTag(), authorization);
+                List<String> deletions = entryDeletions(entry);
+                List<String> reads = entryPreconditionReads(entry);
+                authorizeDeleteEntryIdentity(iamCredential, bucket, entry.key(), deletions, reads);
+                for (String deletion : deletions) {
+                    s3Service.authorizeObjectWrite(bucket, entry.key(), deletion, authorization);
+                }
+                for (String read : reads) {
+                    s3Service.authorizePreconditionRead(bucket, entry.key(), read, authorization);
+                }
                 boolean overrides = bypass && s3Service.deleteOverridesGovernanceRetention(
                         bucket, entry.key(), entry.versionId());
                 if (overrides) {
@@ -2103,50 +2111,70 @@ public class S3Controller {
         return bypass && overrides && !Boolean.FALSE.equals(iamDecision);
     }
 
-    // A PutObject, CopyObject or CompleteMultipartUpload carrying If-Match compares against the object
-    // it replaces, which IAM checks as s3:GetObject besides the write; the bucket policy is checked
-    // for it the same way.
-    private void authorizeConditionalWriteRead(String bucket, String key, String ifMatch,
-                                               S3Service.RequestAuthorization authorization) {
-        if (ifMatch != null) {
-            s3Service.authorizeGetObject(bucket, key, null, authorization);
+    /**
+     * Authorizes against the bucket policy the read of the object that a request of {@code operation}, as
+     * {@code <namespace>:<Operation>}, setting a precondition in a header compares against, as the action the S3 user
+     * guide names for it ({@link IamAuthorizedActions#headerPreconditionActions}, as IamEnforcementFilter reads it): a
+     * PutObject, CopyObject or CompleteMultipartUpload carrying If-Match needs s3:GetObject, as does a DeleteObject
+     * carrying an ETag in it, while If-Match: * needs only the delete. IamEnforcementFilter checks the caller's
+     * identity policies for it.
+     */
+    private void authorizePreconditionReads(String operation, String bucket, String key, HttpHeaders headers,
+                                            UriInfo uriInfo, S3Service.RequestAuthorization authorization) {
+        for (String needed : IamAuthorizedActions.headerPreconditionActions(operation, headers::getHeaderString,
+                uriInfo.getQueryParameters()::containsKey)) {
+            s3Service.authorizePreconditionRead(bucket, key, needed, authorization);
         }
     }
 
-    // A conditional delete against an ETag reveals whether the object still has it, so S3 requires
-    // s3:GetObject as well as s3:DeleteObject. The existence check (If-Match: *) needs only the delete.
-    private void authorizeDeleteETagRead(String bucket, String key, String ifMatch,
-                                         S3Service.RequestAuthorization authorization) {
-        if (!isETagCondition(ifMatch)) {
-            return;
+    /**
+     * The actions one DeleteObjects entry is deleted as, those the file gives the operation on each entry
+     * ({@link IamAuthorizedActions#perEntry}), each chosen by whether the entry names its version member:
+     * s3:DeleteObject, or s3:DeleteObjectVersion for an entry naming a VersionId. A file giving none is refused rather
+     * than letting each entry be deleted unchecked.
+     */
+    private static List<String> entryDeletions(XmlParser.KeyVersion entry) {
+        List<IamAuthorizedActions.PerEntry> perEntry = IamAuthorizedActions.perEntry(DELETE_OBJECTS);
+        if (perEntry.isEmpty()) {
+            throw new IllegalStateException("The IAM authorized action map gives " + DELETE_OBJECTS
+                    + " no action on each entry");
         }
-        s3Service.authorizeGetObject(bucket, key, null, authorization);
+        return perEntry.stream()
+                .map(each -> each.actionFor(each.versionMember() != null
+                        && entry.element(each.versionMember()) != null))
+                .toList();
     }
 
-    private static boolean isETagCondition(String ifMatch) {
-        if (ifMatch == null) {
-            return false;
-        }
-        String value = ifMatch.trim();
-        return !value.equals("*") && !value.equals("\"*\"");
+    /**
+     * The actions the preconditions one DeleteObjects entry sets in its own elements need beside its deletion
+     * ({@link IamAuthorizedActions#preconditions}): s3:GetObject for an ETag, none for an ETag of *.
+     */
+    private static List<String> entryPreconditionReads(XmlParser.KeyVersion entry) {
+        return IamAuthorizedActions.preconditions(DELETE_OBJECTS).stream()
+                .filter(precondition -> precondition.entries() != null
+                        && precondition.setBy(entry.element(precondition.member())))
+                .map(IamAuthorizedActions.Precondition::action)
+                .toList();
     }
 
     /**
      * Evaluates the caller's identity policies for one DeleteObjects entry, which IamEnforcementFilter
      * cannot do: S3 has no s3:DeleteObjects action, the keys arrive only in the request body, and a
      * denial answers that one key with an {@code <Error>} rather than refusing the whole request.
-     * Each entry needs s3:DeleteObject, or s3:DeleteObjectVersion when it names a version, plus
-     * s3:GetObject when it carries an ETag condition.
+     * Each entry needs the actions it is deleted as ({@link #entryDeletions}), then those its preconditions
+     * need ({@link #entryPreconditionReads}).
      *
      * <p>No resource-policy decision is passed, so the filter resolves the bucket policy itself, with
      * its own global condition keys, as it does for a single-key delete. S3's error for a denied entry
      * reads "Access Denied", not the filter's message for a whole-request denial.
      */
-    private void authorizeDeleteEntryIdentity(String iamCredential, String bucket, XmlParser.KeyVersion entry) {
-        String action = entry.versionId() == null ? "s3:DeleteObject" : "s3:DeleteObjectVersion";
-        authorizeEntryIdentity(iamCredential, action, bucket, entry.key());
-        if (isETagCondition(entry.eTag())) {
-            authorizeEntryIdentity(iamCredential, "s3:GetObject", bucket, entry.key());
+    private void authorizeDeleteEntryIdentity(String iamCredential, String bucket, String key, List<String> deletions,
+                                              List<String> reads) {
+        for (String action : deletions) {
+            authorizeEntryIdentity(iamCredential, action, bucket, key);
+        }
+        for (String action : reads) {
+            authorizeEntryIdentity(iamCredential, action, bucket, key);
         }
     }
 
@@ -4425,19 +4453,23 @@ public class S3Controller {
         String credential = lcFields.get("x-amz-credential");
         rejectUnknownPostRegion(credential);
         rejectClosedPostAccount(credential);
+        boolean signedForm = isSignedPost(lcFields);
+        String formPolicy = lcFields.get("policy");
+        boolean hasPolicy = formPolicy != null && !formPolicy.isEmpty();
+        // Under enforce-auth a form carrying a policy or a signature must be a genuine signed one; a form carrying
+        // neither is anonymous, as it is under IAM enforcement alone.
+        boolean verifiedForm = (s3Service.isAuthEnforced() && (signedForm || hasPolicy))
+                || (config.auth().validateSignatures() && signedForm);
+        if (!verifiedForm) {
+            recordPostKeyUse(credential);
+        }
         if (credential != null && !credential.isEmpty()) {
             iamEnforcementFilter.authorizePostObject(AccountResolver.SIGV4_SCHEME + " Credential=" + credential,
                     S3ResourceArns.object(s3Service.bucketPartition(bucket), bucket, key),
                     regionResolver.resolveRegionFromPresignedCredential(credential), requestConditions);
         }
 
-        boolean signedForm = isSignedPost(lcFields);
-        String formPolicy = lcFields.get("policy");
-        boolean hasPolicy = formPolicy != null && !formPolicy.isEmpty();
-        // Under enforce-auth a form carrying a policy or a signature must be a genuine signed one; a form carrying
-        // neither is anonymous, as it is under IAM enforcement alone.
-        if ((s3Service.isAuthEnforced() && (signedForm || hasPolicy))
-                || (config.auth().validateSignatures() && signedForm)) {
+        if (verifiedForm) {
             validatePresignedPostAuth(lcFields, bucket, key, fileData.length, requestConditions);
         } else {
             if (credential == null || credential.isEmpty()) {
@@ -4527,6 +4559,23 @@ public class S3Controller {
             response.header("x-amz-version-id", obj.getVersionId());
         }
         return response.build();
+    }
+
+    /**
+     * Records the access key the form names as used, as {@code AccessKeyUseFilter} records the key a request is
+     * signed with: the form carries its credential in its body, which no request filter reads. A form whose signature
+     * is checked is recorded once it verifies, so a forged one is not, and one refused after that, by the bucket's
+     * policy or its own policy's conditions, still is. A form whose signature is not checked is recorded as the filter
+     * records a request it does not check. The Region is the credential's, the service S3, whose PutObject the upload
+     * is.
+     */
+    private void recordPostKeyUse(String credential) {
+        if (credential == null || credential.isEmpty()) {
+            return;
+        }
+        SigV4CredentialScope.accessKeyId(AccountResolver.SIGV4_SCHEME + " Credential=" + credential)
+                .ifPresent(accessKeyId -> iamService.recordAccessKeyUse(accessKeyId,
+                        regionResolver.resolveRegionFromPresignedCredential(credential), () -> "s3"));
     }
 
     /**
@@ -4722,6 +4771,7 @@ public class S3Controller {
                     "The request signature we calculated does not match the signature you provided. "
                             + "Check your key and signing method.", 403);
         }
+        recordPostKeyUse(credential);
 
         // Route through the same bucket-policy/ACL check every other S3 write path uses, so this
         // path automatically inherits any future strengthening there too.

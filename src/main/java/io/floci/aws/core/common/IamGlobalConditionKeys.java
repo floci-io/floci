@@ -15,14 +15,15 @@ import java.util.Set;
  * value each has for an anonymous request, the keys a call a service makes on a caller's behalf has redacted, the HTTP
  * header the caller provides each in that AWS names one for, the keys that take the requester's IP address, whether
  * the request was sent using TLS or the Region called, and each key's value on a call a service makes with forward
- * access sessions and on one the principal makes directly.
+ * access sessions and on one the principal makes directly; and the {@code aws:PrincipalType} the principal key values
+ * table gives each principal.
  */
 public final class IamGlobalConditionKeys {
 
     private record Table(Set<String> always, Map<String, String> anonymousValues, Set<String> redactedOnServiceCalls,
                          Map<String, String> headers, Map<String, Set<String>> valueSources,
                          Map<String, String> forwardedCallValues, Map<String, String> directCallValues,
-                         Set<String> calledInResourceRegion) {}
+                         Map<String, String> principalTypes, Set<String> calledInResourceRegion) {}
 
     private static final String REQUESTER_ADDRESS = "requesterAddress";
     private static final String SENT_OVER_TLS = "sentOverTls";
@@ -32,7 +33,8 @@ public final class IamGlobalConditionKeys {
             "aws/iam-global-condition-keys.json", "IAM global condition keys", input -> {
                 JsonNode root = JacksonConfig.jsonMapper().readTree(input);
                 JsonNode keys = root.path("keys");
-                if (!keys.isObject() || keys.isEmpty() || !root.path("calledInResourceRegion").isArray()) {
+                if (!keys.isObject() || keys.isEmpty() || !root.path("principalTypes").isObject()
+                        || !root.path("calledInResourceRegion").isArray()) {
                     throw new IllegalStateException("Malformed IAM global condition key table");
                 }
                 Set<String> always = new LinkedHashSet<>();
@@ -71,6 +73,10 @@ public final class IamGlobalConditionKeys {
                         directCallValues.put(key.getKey(), entry.get("directCallValue").asString());
                     }
                 }
+                Map<String, String> principalTypes = new LinkedHashMap<>();
+                for (Map.Entry<String, JsonNode> principal : root.get("principalTypes").properties()) {
+                    principalTypes.put(principal.getKey(), principal.getValue().asString());
+                }
                 Set<String> calledInResourceRegion = new LinkedHashSet<>();
                 for (JsonNode namespace : root.get("calledInResourceRegion")) {
                     calledInResourceRegion.add(namespace.asString());
@@ -79,7 +85,7 @@ public final class IamGlobalConditionKeys {
                 valueSources.forEach((source, sourced) -> sources.put(source, Set.copyOf(sourced)));
                 return new Table(Set.copyOf(always), Map.copyOf(anonymousValues), Set.copyOf(redacted),
                         Map.copyOf(headers), Map.copyOf(sources), Map.copyOf(forwardedCallValues),
-                        Map.copyOf(directCallValues), Set.copyOf(calledInResourceRegion));
+                        Map.copyOf(directCallValues), Map.copyOf(principalTypes), Set.copyOf(calledInResourceRegion));
             });
 
     private IamGlobalConditionKeys() {}
@@ -127,6 +133,19 @@ public final class IamGlobalConditionKeys {
     /** Each key the guide gives a value on a call the principal makes directly, with that value. */
     public static Map<String, String> directCallValues() {
         return TABLE.directCallValues();
+    }
+
+    /**
+     * The {@code aws:PrincipalType} the principal key values table gives {@code principal}, named as its row names it.
+     *
+     * @throws IllegalStateException when the table has no row of that name
+     */
+    public static String principalType(String principal) {
+        String type = TABLE.principalTypes().get(principal);
+        if (type == null) {
+            throw new IllegalStateException("The principal key values table has no row of " + principal);
+        }
+        return type;
     }
 
     /**

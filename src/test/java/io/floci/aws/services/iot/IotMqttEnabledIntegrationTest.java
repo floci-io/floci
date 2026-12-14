@@ -932,6 +932,27 @@ class IotMqttEnabledIntegrationTest {
     }
 
     @Test
+    void persistentSessionDeliversAStoredMessageCarryingAnExpiryInterval() throws Exception {
+        String clientId = uniqueClientId("persistent-expiry");
+        String topic = "devices/" + clientId + "/commands";
+        try (MqttTestClient device = MqttTestClient.connect(clientId, false)) {
+            device.subscribe(topic, 1);
+        }
+        awaitSessionsEnded(clientId, 1);
+
+        MqttProperties properties = new MqttProperties();
+        properties.setMessageExpiryInterval(60L);
+        try (Mqtt5TestClient publisher = connectMqtt5("persistent-expiry-pub")) {
+            publisher.publish(topic, json("{\"seq\":1}"), 1, properties);
+        }
+
+        try (MqttTestClient device = MqttTestClient.connect(clientId, false)) {
+            assertTrue(device.sessionPresent());
+            device.assertNextPublish(topic, json("{\"seq\":1}"));
+        }
+    }
+
+    @Test
     void cleanSessionConnectDiscardsThePersistentSession() throws Exception {
         String clientId = uniqueClientId("persistent-discarded");
         String topic = "devices/" + clientId + "/commands";

@@ -6,9 +6,11 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.dynamodb.DynamoDbBatchRequestItems;
 import io.floci.aws.services.dynamodb.DynamoDbTableNames;
 import io.floci.aws.services.dynamodb.DynamoDbTtlIdentity;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService;
@@ -131,6 +133,11 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         String action = call.action();
         JsonNode body = call.body() == null ? objectMapper.createObjectNode() : call.body().deepCopy();
         if (!"CreateTable".equals(action)) {
+            boolean batchWrite = "BatchWriteItem".equals(action);
+            if (call.api() == Api.DYNAMODB && (batchWrite || "BatchGetItem".equals(action))
+                    && (body.get("RequestItems") instanceof ObjectNode || !body.hasNonNull("RequestItems"))) {
+                DynamoDbBatchRequestItems.requireValid(body, scope.region(), batchWrite);
+            }
             requireOneAccount(scope, body);
             toLocal(scope, body);
         }
@@ -223,13 +230,26 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
 
     static void requireOneAccount(Scope scope, JsonNode body) {
         List<String> tables = new ArrayList<>(body.path("RequestItems").propertyNames());
-        for (JsonNode item : body.path("TransactItems")) {
+        List<String> violations = new ArrayList<>();
+        JsonNode transactItems = body.path("TransactItems");
+        int count = transactItems.isArray() ? transactItems.size() : 0;
+        for (int i = 0; i < count; i++) {
             for (String operation : TRANSACT_OPERATIONS) {
-                JsonNode tableName = item.path(operation).path("TableName");
+                JsonNode tableName = transactItems.get(i).path(operation).path("TableName");
                 if (tableName.isString()) {
                     tables.add(JsonNodes.asText(tableName));
+                    String member = "transactItems." + (i + 1) + ".member."
+                            + Character.toLowerCase(operation.charAt(0)) + operation.substring(1) + ".tableName";
+                    String violation = DynamoDbTableNames.itemCallArnViolation(JsonNodes.asText(tableName),
+                            scope.region(), member);
+                    if (violation != null) {
+                        violations.add(violation);
+                    }
                 }
             }
+        }
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationException(violations);
         }
         DynamoDbTableNames.requireOneAccount(tables, scope.region(), scope.accountId());
     }
@@ -267,7 +287,7 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         if (!AwsArnUtils.looksLikeArn(value)) {
             return value;
         }
-        DynamoDbTableNames.resolveWithRegion(value, scope.region());
+        DynamoDbTableNames.requireItemCallArn(value, scope.region());
         if (PARTITION.matcher(AwsArnUtils.parse(value).partition()).matches()
                 && DynamoDbTableNames.namesAnotherAccount(value, scope.accountId())) {
             throw DynamoDbTableNames.callerNotAuthorized();

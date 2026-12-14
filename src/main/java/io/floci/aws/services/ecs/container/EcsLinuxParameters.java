@@ -360,7 +360,7 @@ public final class EcsLinuxParameters {
     }
 
     /** The objects of a list, a null one read as empty, as RegisterTaskDefinition reads it. */
-    private static List<Map<?, ?>> entries(Object list) {
+    static List<Map<?, ?>> entries(Object list) {
         List<Map<?, ?>> entries = new ArrayList<>();
         if (list instanceof Collection<?> items) {
             for (Object item : items) {

@@ -678,8 +678,10 @@ public class AutoScalingService implements PassedRoleLookup {
                     && name.equals(e.getValue().getAutoScalingGroupName()));
         }
         // clean up associated hooks and policies
-        hooks.entrySet().removeIf(e -> e.getValue().getAutoScalingGroupName().equals(name));
-        policies.entrySet().removeIf(e -> e.getValue().getAutoScalingGroupName().equals(name));
+        hooks.entrySet().removeIf(e -> e.getKey().startsWith(region + "::")
+                && name.equals(e.getValue().getAutoScalingGroupName()));
+        policies.entrySet().removeIf(e -> region.equals(e.getValue().getRegion())
+                && name.equals(e.getValue().getAutoScalingGroupName()));
         scheduledActions.entrySet().removeIf(e -> region.equals(e.getValue().getRegion())
                 && name.equals(e.getValue().getAutoScalingGroupName()));
         warmPools.remove(warmPoolKey(region, name));

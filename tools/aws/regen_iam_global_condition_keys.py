@@ -24,8 +24,9 @@ pages say they serve a resource only in the Region it is in. This file takes, fo
 - `forwardedCallValue` and `directCallValue`, its value on a call a service makes with forward access sessions, and on
   one the principal makes directly.
 
-and `calledInResourceRegion`, the services that serve a resource only at the endpoint of the Region it is in, so that
-the Region a request they serve was called in is its resource's.
+and `principalTypes`, the `aws:PrincipalType` the principal key values table gives each principal it has a row for,
+named as its row names it, and `calledInResourceRegion`, the services that serve a resource only at the endpoint of the
+Region it is in, so that the Region a request they serve was called in is its resource's.
 
 Nothing here reads a sentence: the fetcher picks each fact out of its key's entry. `--check` is offline: the file is
 what the vendored source gives.
@@ -76,6 +77,20 @@ def matched_headers(source: dict) -> dict[str, str]:
         if headers.setdefault(key, header) != header:
             raise ValueError(f"the release notes match {key} against both {headers[key]} and {header}")
     return headers
+
+
+def principal_types(source: dict) -> dict[str, str]:
+    """The `aws:PrincipalType` of each principal the principal key values table has a row for, as the row gives it.
+    A row without one, or two rows of one principal that give two, are refused."""
+    types: dict[str, str] = {}
+    for row in source["principalValues"]["rows"]:
+        principal, value = row["principal"], row["values"].get("aws:PrincipalType")
+        if not value or value == NOT_PRESENT:
+            raise ValueError(f"the principal key values table gives {principal!r} no aws:PrincipalType")
+        if types.setdefault(principal, value) != value:
+            raise ValueError(f"the principal key values table gives {principal!r} both {types[principal]!r} and "
+                             f"{value!r} as its aws:PrincipalType")
+    return dict(sorted(types.items()))
 
 
 def global_keys(source: dict) -> dict[str, dict]:
@@ -135,9 +150,12 @@ def build(source: dict, generator: str) -> dict:
                     "`valueFrom` is what the request gives its value, the requester's IP address, whether it was "
                     "sent using TLS or the Region called; `forwardedCallValue` and `directCallValue` are its value on "
                     "a call a service makes with forward access sessions and on one the principal makes directly. "
-                    "`calledInResourceRegion` names the services that serve a resource only in its own Region.",
+                    "`principalTypes` is the aws:PrincipalType the principal key values table gives each principal, "
+                    "named as its row names it. `calledInResourceRegion` names the services that serve a resource "
+                    "only in its own Region.",
         },
         "keys": global_keys(source),
+        "principalTypes": principal_types(source),
         "calledInResourceRegion": sorted(source["calledInResourceRegion"]),
     }
 

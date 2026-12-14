@@ -50,7 +50,9 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
@@ -331,6 +333,30 @@ public class IamConditionContextResolver {
             }
         }
         return conditions.isEmpty() ? null : conditions;
+    }
+
+    /**
+     * The keys, lowercased, the request-resource table reads from a resource's record for identity policies alone, not
+     * for the resource's own policy ({@code kms:ResourceAliases}, which the KMS developer guide gives "IAM policies
+     * only"): a resource policy is evaluated without them.
+     */
+    public static Set<String> identityPolicyKeys() {
+        return IdentityPolicyKeys.KEYS;
+    }
+
+    private static final class IdentityPolicyKeys {
+        static final Set<String> KEYS = identityPolicyKeys(RequestResourceMembers.table());
+
+        private static Set<String> identityPolicyKeys(RequestResourceMembers.Table table) {
+            Set<String> keys = new LinkedHashSet<>();
+            table.resourceKeys().values().forEach(types -> types.values().forEach(typeKeys ->
+                    typeKeys.forEach((key, spec) -> {
+                        if (spec.identityPoliciesOnly()) {
+                            keys.add(key.toLowerCase(Locale.ROOT));
+                        }
+                    })));
+            return Set.copyOf(keys);
+        }
     }
 
     /**
@@ -694,7 +720,12 @@ public class IamConditionContextResolver {
         Map<String, List<String>> carried = context == null ? new HashMap<>() : new HashMap<>(context);
         for (String key : RequestConditionKeys.requestKeys(action)) {
             if (RequestConditionKeys.members(action, key).contains(member)) {
-                carried.putIfAbsent(key, List.of(value));
+                // A key the table maps the member's value for takes the mapped value, as it does from a request.
+                Map<String, String> taken = RequestConditionKeys.memberValues(action, key);
+                String held = taken.isEmpty() ? value : taken.get(value);
+                if (held != null) {
+                    carried.putIfAbsent(key, List.of(held));
+                }
             }
         }
         return carried;
@@ -953,8 +984,10 @@ public class IamConditionContextResolver {
      * ({@link RequestConditionKeys#memberNames}), only those the request has, a JSON null being none, as KMS reads a
      * null constraint ({@code kms:GrantConstraintType}). A key holding a name ({@link RequestConditionKeys#namePrefix})
      * takes each value that is such a name, or an ARN of the key's own service whose resource is one, as the name
-     * ({@code kms:RequestAlias}). A key the request gives no value for holds the value the table
-     * gives it there ({@link RequestConditionKeys#defaults}).
+     * ({@code kms:RequestAlias}). A key the table gives a value for each of some values of its member
+     * ({@link RequestConditionKeys#memberValues}) takes that value for each, and nothing for another
+     * ({@code kms:MultiRegionKeyType}, {@code PRIMARY} on a CreateKey whose MultiRegion is true). A key the request
+     * gives no value for holds the value the table gives it there ({@link RequestConditionKeys#defaults}).
      */
     private static Map<String, List<String>> requestConditions(String action, Function<String, List<String>> values,
                                                                Function<String, Map<String, List<String>>> filled,
@@ -966,6 +999,13 @@ public class IamConditionContextResolver {
             for (String member : RequestConditionKeys.members(action, key)) {
                 String shape = RequestConditionKeys.shape(action, member);
                 if (!member.contains(FILLING_STEP)) {
+                    Map<String, String> taken = RequestConditionKeys.memberValues(action, key);
+                    if (!taken.isEmpty()) {
+                        // The value the table gives is the key's own, not the member's, so no spelling of its shape.
+                        addConditions(conditions, key, values.apply(member).stream().map(taken::get)
+                                .filter(Objects::nonNull).toList(), arns, null, null, false);
+                        continue;
+                    }
                     String prefix = RequestConditionKeys.namePrefix(key);
                     addConditions(conditions, key, prefix == null ? values.apply(member)
                             : prefixedNames(values.apply(member), prefix, key.substring(0, key.indexOf(':'))), arns,
@@ -1244,6 +1284,39 @@ public class IamConditionContextResolver {
      */
     public static void putRegionCalled(Map<String, List<String>> conditions, String region) {
         IamGlobalConditionKeys.regionCalledKeys().forEach(key -> putIfPresent(conditions, key, region));
+    }
+
+    /** A context holding only {@code region} as the Region the request was called in ({@link #putRegionCalled}). */
+    public static Map<String, List<String>> regionCalledContext(String region) {
+        Map<String, List<String>> conditions = new HashMap<>();
+        putRegionCalled(conditions, region);
+        return conditions;
+    }
+
+    /**
+     * The Region {@code conditions} say the request was called in, under the first key the IAM user guide says takes
+     * it ({@link IamGlobalConditionKeys#regionCalledKeys}) that holds a value; null when none does.
+     */
+    public static String regionCalled(Map<String, List<String>> conditions) {
+        for (String key : IamGlobalConditionKeys.regionCalledKeys()) {
+            List<String> values = conditionValues(conditions, key);
+            if (!values.isEmpty()) {
+                return values.getFirst();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The keys {@code connection} gives a request ({@link #putConnectionKeys}) and the time of the request
+     * ({@link #putRequestTime}), for a policy a service evaluates on its own against the request, such as the one a
+     * Lambda authorizer returns.
+     */
+    public static Map<String, List<String>> connectionContext(RequestConnection connection) {
+        Map<String, List<String>> conditions = new HashMap<>();
+        putConnectionKeys(conditions, connection);
+        putRequestTime(conditions);
+        return conditions;
     }
 
     private static void putConnectionKey(Map<String, List<String>> conditions, String key, String value,

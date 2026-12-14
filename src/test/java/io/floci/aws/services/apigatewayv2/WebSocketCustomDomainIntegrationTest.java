@@ -2,7 +2,6 @@ package io.floci.aws.services.apigatewayv2;
 
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
-import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -21,14 +20,13 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigatewayv2.ApiGatewayV2Client;
 import software.amazon.awssdk.services.apigatewayv2.model.DomainNameConfiguration;
 import software.amazon.awssdk.services.apigatewayv2.model.IntegrationType;
-import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -50,15 +48,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class WebSocketCustomDomainIntegrationTest {
 
-    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String SUFFIX = UUID.randomUUID().toString().substring(0, 8);
     private static final String ROOT_DOMAIN = "ws-root-" + SUFFIX + ".example.test";
     private static final String KEYED_DOMAIN = "ws-keyed-" + SUFFIX + ".example.test";
     private static final String HTTP_DOMAIN = "ws-http-" + SUFFIX + ".example.test";
     private static final String CERTIFICATE = "arn:aws:acm:us-east-1:000000000000:certificate/ws-domain";
 
-    /** The MESSAGE events the WebSocket route's HTTP_PROXY integration forwards. */
-    private static final LinkedBlockingQueue<String> EVENTS = new LinkedBlockingQueue<>();
+    private record ForwardedMessage(String body, String apiId, String stage) {
+    }
+
+    /** The MESSAGE requests the WebSocket route's HTTP_PROXY integration forwards. */
+    private static final LinkedBlockingQueue<ForwardedMessage> EVENTS = new LinkedBlockingQueue<>();
     private static HttpServer backend;
     private static String apiId;
     private static String httpApiId;
@@ -74,7 +74,10 @@ class WebSocketCustomDomainIntegrationTest {
     void setup() throws Exception {
         backend = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         backend.createContext("/events", exchange -> {
-            EVENTS.offer(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            String forwardedApiId = exchange.getRequestHeaders().getFirst("X-Api-Id");
+            String forwardedStage = exchange.getRequestHeaders().getFirst("X-Stage");
+            EVENTS.offer(new ForwardedMessage(body, forwardedApiId, forwardedStage));
             respond(exchange, "pong");
         });
         backend.createContext("/http", exchange -> respond(exchange, "http"));
@@ -87,7 +90,10 @@ class WebSocketCustomDomainIntegrationTest {
             apigw.createStage(b -> b.apiId(apiId).stageName("default"));
             String integrationId = apigw.createIntegration(b -> b.apiId(apiId)
                     .integrationType(IntegrationType.HTTP_PROXY).integrationMethod("POST")
-                    .integrationUri(backendUrl + "/events"))
+                    .integrationUri(backendUrl + "/events")
+                    .requestParameters(Map.of(
+                            "integration.request.header.X-Api-Id", "context.apiId",
+                            "integration.request.header.X-Stage", "context.stage")))
                     .integrationId();
             apigw.createRoute(b -> b.apiId(apiId).routeKey("$default").routeResponseSelectionExpression("$default")
                     .target("integrations/" + integrationId));
@@ -192,11 +198,11 @@ class WebSocketCustomDomainIntegrationTest {
                     .get(5, TimeUnit.SECONDS);
 
             assertEquals("pong", reply.get(15, TimeUnit.SECONDS), host + path);
-            String forwarded = EVENTS.poll(5, TimeUnit.SECONDS);
+            ForwardedMessage forwarded = EVENTS.poll(5, TimeUnit.SECONDS);
             assertNotNull(forwarded, "The mapped route's integration should receive the message");
-            JsonNode requestContext = MAPPER.readTree(forwarded).path("requestContext");
-            assertEquals(apiId, requestContext.path("apiId").asString());
-            assertEquals("default", requestContext.path("stage").asString());
+            assertEquals("{\"action\":\"ping\"}", forwarded.body());
+            assertEquals(apiId, forwarded.apiId());
+            assertEquals("default", forwarded.stage());
             socket.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);
         } finally {
             client.close().toCompletionStage().toCompletableFuture().get(5, TimeUnit.SECONDS);

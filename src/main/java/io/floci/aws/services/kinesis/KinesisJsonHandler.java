@@ -16,6 +16,7 @@ import io.floci.aws.services.kinesis.model.KinesisStream;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -87,6 +88,9 @@ public class KinesisJsonHandler {
             case "TagResource" -> () -> handleTagResource(request, region);
             case "UntagResource" -> () -> handleUntagResource(request, region);
             case "ListTagsForResource" -> () -> handleListTagsForResource(request, region);
+            case "PutResourcePolicy" -> () -> handlePutResourcePolicy(request, region);
+            case "GetResourcePolicy" -> () -> handleGetResourcePolicy(request, region);
+            case "DeleteResourcePolicy" -> () -> handleDeleteResourcePolicy(request, region);
             case "StartStreamEncryption" -> () -> handleStartStreamEncryption(request, region);
             case "StopStreamEncryption" -> () -> handleStopStreamEncryption(request, region);
             case "SplitShard" -> () -> handleSplitShard(request, region);
@@ -554,6 +558,36 @@ public class KinesisJsonHandler {
         ObjectNode response = objectMapper.createObjectNode();
         response.set("Tags", tagsToArray(tags));
         return Response.ok(response).build();
+    }
+
+    private Response handlePutResourcePolicy(JsonNode request, String region) {
+        String policy = JsonNodes.asText(request.path("Policy"), null);
+        requirePolicyDocument(policy);
+        service.putResourcePolicy(JsonNodes.asText(request.path("ResourceARN"), null), policy, region);
+        return Response.ok().build();
+    }
+
+    private void requirePolicyDocument(String policy) {
+        boolean document;
+        try {
+            document = objectMapper.readTree(policy).isObject();
+        } catch (JacksonException e) {
+            document = false;
+        }
+        if (!document) {
+            throw new AwsException("InvalidArgumentException", "Policy must be a JSON policy document.", 400);
+        }
+    }
+
+    private Response handleGetResourcePolicy(JsonNode request, String region) {
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("Policy", service.getResourcePolicy(JsonNodes.asText(request.path("ResourceARN"), null), region));
+        return Response.ok(response).build();
+    }
+
+    private Response handleDeleteResourcePolicy(JsonNode request, String region) {
+        service.deleteResourcePolicy(JsonNodes.asText(request.path("ResourceARN"), null), region);
+        return Response.ok().build();
     }
 
     private ArrayNode tagsToArray(Map<String, String> tags) {
