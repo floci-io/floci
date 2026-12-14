@@ -565,7 +565,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         if (arns != null && !arns.isEmpty()) {
             Set<String> arnSet = new HashSet<>(arns);
             result = result.stream().filter(lb -> arnSet.contains(lb.getLoadBalancerArn())).collect(Collectors.toList());
-            if (result.isEmpty() && !arns.isEmpty()) {
+            if (result.size() != arnSet.size()) {
                 throw new AwsException("LoadBalancerNotFound",
                         "One or more load balancers not found.", 400);
             }
@@ -573,7 +573,7 @@ public class ElbV2Service implements ResourceProvider, ServerCertificateReferenc
         if (names != null && !names.isEmpty()) {
             Set<String> nameSet = new HashSet<>(names);
             result = result.stream().filter(lb -> nameSet.contains(lb.getLoadBalancerName())).collect(Collectors.toList());
-            if (result.isEmpty() && !names.isEmpty()) {
+            if (result.size() != nameSet.size()) {
                 throw new AwsException("LoadBalancerNotFound",
                         "One or more load balancers not found.", 400);
             }
