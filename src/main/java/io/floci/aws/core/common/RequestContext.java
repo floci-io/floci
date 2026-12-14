@@ -23,6 +23,7 @@ public class RequestContext {
      * authenticates, so the two have to read one answer rather than each take their own.
      */
     private RequestMfaClaim mfaClaim;
+    private boolean apiRequest;
 
     public String getAccountId() {
         return accountId;
@@ -87,6 +88,20 @@ public class RequestContext {
      * may bypass it, false when it overrides none, so no bypass permission was checked, and null when
      * IAM did not decide. S3Controller lets the operation bypass a lock only as far as this allows.
      */
+    /**
+     * Whether the scope is serving the API request the server received, which {@link AccountContextFilter} marks
+     * it as: one operation, checked and then acted on. False in work {@link RequestScopes} runs, a background worker
+     * or one service calling another on a customer's behalf, which can go on long after a check, as a Step
+     * Functions execution does.
+     */
+    public boolean isApiRequest() {
+        return apiRequest;
+    }
+
+    public void setApiRequest(boolean apiRequest) {
+        this.apiRequest = apiRequest;
+    }
+
     public RequestMfaClaim getMfaClaim() {
         return mfaClaim;
     }
