@@ -499,7 +499,7 @@ class DynamoDbTableStateWindowTest {
             before.createTable(name, List.of(new KeySchemaElement("pk", "HASH")),
                     List.of(new AttributeDefinition("pk", "S")), 5L, 5L, REGION);
         }
-        before.startUpdatingWindow("Updating", REGION);
+        before.startUpdatingWindow(before.describeTable("Updating", REGION), REGION);
         before.deleteTableFromApi("Deleting", REGION);
         assertEquals("UPDATING", before.describeTable("Updating", REGION).getTableStatus());
         assertEquals("DELETING", before.describeTable("Deleting", REGION).getTableStatus());
@@ -519,5 +519,43 @@ class DynamoDbTableStateWindowTest {
         awaitGone("Tbl");
 
         assertThat(call("ListTables", "{}").path("TableNames").size(), equalTo(0));
+    }
+
+    @Test
+    void startUpdatingWindow_afterAConcurrentDelete_leavesTheDeletionAlone() {
+        service.useTableStateWindows(0, SHORT_WINDOW, LONG_WINDOW);
+        call("CreateTable", createRequest("Raced", ""));
+        TableDefinition updated = service.describeTable("Raced", REGION);
+        service.deleteTableFromApi("Raced", REGION);
+
+        service.startUpdatingWindow(updated, REGION);
+
+        assertEquals("DELETING", statusOf("Raced"));
+        awaitGone("Raced");
+    }
+
+    @Test
+    void startUpdatingWindow_forATableDeletedAndCreatedAgain_leavesTheNewTableActive() {
+        service.useTableStateWindows(0, 0, LONG_WINDOW);
+        call("CreateTable", createRequest("Again", ""));
+        TableDefinition updated = service.describeTable("Again", REGION);
+        call("DeleteTable", named("Again"));
+        call("CreateTable", createRequest("Again", ""));
+
+        service.startUpdatingWindow(updated, REGION);
+
+        assertEquals("ACTIVE", statusOf("Again"));
+    }
+
+    @Test
+    void deleteTable_ofADeletingTableWithNoWindowLeft_removesIt() {
+        call("CreateTable", createRequest("Stuck", ""));
+        TableDefinition stuck = service.describeTable("Stuck", REGION);
+        stuck.setTableStatus("DELETING");
+        service.persistTable("Stuck", stuck, REGION);
+
+        call("DeleteTable", named("Stuck"));
+
+        assertThat(service.findTable("Stuck", REGION).isPresent(), is(false));
     }
 }

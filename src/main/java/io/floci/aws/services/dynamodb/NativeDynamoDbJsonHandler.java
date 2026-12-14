@@ -2363,7 +2363,7 @@ public class NativeDynamoDbJsonHandler {
                 addRegions, removeRegions, updateRegions, settings,
                 parseWarmThroughput(request.path("WarmThroughput"))), region);
         if (startsWindow) {
-            table = dynamoDbService.startUpdatingWindow(tableName, region);
+            table = dynamoDbService.startUpdatingWindow(table, region);
         }
 
         ObjectNode tableNode = tableToNode(table);

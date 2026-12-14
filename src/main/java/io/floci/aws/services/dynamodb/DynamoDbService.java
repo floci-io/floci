@@ -1105,6 +1105,10 @@ public class DynamoDbService {
         String storageKey = regionKey(region, canonicalTableName);
         TableDefinition table = tableStore.get(storageKey)
                 .orElseThrow(() -> resourceNotFoundException(canonicalTableName));
+        if ("DELETING".equals(table.getTableStatus()) && !pendingWindows.containsKey(scopedItemsKey(storageKey))) {
+            removeStoredTable(storageKey, table, region);
+            return;
+        }
         requireNotCreatingOrDeleting(table);
         settleVectorIndexes(storageKey, table);
         if (fromApi && "UPDATING".equals(table.getTableStatus())
@@ -1171,13 +1175,17 @@ public class DynamoDbService {
      *
      * @return the table as stored
      */
-    TableDefinition startUpdatingWindow(String tableName, String region) {
-        synchronized (tableControlLock(tableName, region)) {
-            String canonicalTableName = canonicalTableName(region, tableName);
+    TableDefinition startUpdatingWindow(TableDefinition updated, String region) {
+        String canonicalTableName = updated.getTableName();
+        synchronized (tableControlLock(canonicalTableName, region)) {
             String storageKey = regionKey(region, canonicalTableName);
-            TableDefinition table = tableStore.get(storageKey)
-                    .orElseThrow(() -> resourceNotFoundException(canonicalTableName));
-            if (tableUpdatingMs > 0) {
+            TableDefinition table = tableStore.get(storageKey).orElse(null);
+            // A DeleteTable may have run since the update returned, outside this lock.
+            if (table == null || !Objects.equals(table.getTableId(), updated.getTableId())) {
+                return updated;
+            }
+            if (tableUpdatingMs > 0
+                    && ("ACTIVE".equals(table.getTableStatus()) || "UPDATING".equals(table.getTableStatus()))) {
                 table.setTableStatus("UPDATING");
                 tableStore.put(storageKey, table);
                 startWindow(canonicalTableName, region, tableUpdatingMs, () -> finishUpdating(storageKey));
