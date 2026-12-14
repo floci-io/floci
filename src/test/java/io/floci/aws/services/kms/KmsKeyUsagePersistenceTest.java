@@ -5,6 +5,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.kms.model.KmsKey;
+import io.floci.aws.services.kms.model.KmsKeyLastUse;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -13,6 +14,7 @@ import java.nio.file.Path;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
@@ -39,11 +41,17 @@ class KmsKeyUsagePersistenceTest {
         first.encrypt(key.getKeyId(), "a".getBytes(StandardCharsets.UTF_8), REGION);
         Map<String, String> record = first.keyRecord(key.getArn());
         assertEquals("Encrypt", record.get("KeyLastUsage.Operation"));
+        KmsKeyLastUse use = first.getKeyLastUsage(key.getKeyId(), REGION).lastUse();
+        assertNotNull(use.getKmsRequestId());
+        assertNotNull(use.getCloudTrailEventId());
         firstFactory.shutdownAll();
 
         StorageFactory secondFactory = persistentFactory();
         KmsService reopened = new KmsService(secondFactory, new RegionResolver(REGION, ACCOUNT));
         assertEquals(record, reopened.keyRecord(key.getArn()));
+        KmsKeyLastUse reread = reopened.getKeyLastUsage(key.getKeyId(), REGION).lastUse();
+        assertEquals(use.getKmsRequestId(), reread.getKmsRequestId());
+        assertEquals(use.getCloudTrailEventId(), reread.getCloudTrailEventId());
         secondFactory.shutdownAll();
     }
 

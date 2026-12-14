@@ -55,6 +55,7 @@ import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -2977,6 +2978,121 @@ class KmsIntegrationTest {
     }
 
     /**
+     * CreateAlias and UpdateAlias name their target by its key ID or key ARN alone and give no InvalidArnException, so
+     * an alias there, one that exists included, is a key ID naming no key, answered before it is looked up: CreateAlias
+     * makes no alias, and UpdateAlias leaves its alias on the key it pointed at, not the one the target alias names.
+     */
+    @ParameterizedTest
+    @CsvSource({"CreateAlias", "UpdateAlias"})
+    void anAliasAsTheTargetOfAnAliasNamesNoKey(String operation) {
+        String keyArn = createKeyArn("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT");
+        String otherKeyArn = createKeyArn("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT");
+        String existing = "alias/target-" + UUID.randomUUID();
+        String other = "alias/other-" + UUID.randomUUID();
+        for (String[] alias : List.of(new String[] {existing, keyArn}, new String[] {other, otherKeyArn})) {
+            callKms("CreateAlias", "{\"AliasName\":\"%s\",\"TargetKeyId\":\"%s\"}".formatted(alias[0], alias[1]))
+                    .then().statusCode(200);
+        }
+        String otherArn = keyArn.substring(0, keyArn.lastIndexOf(':') + 1) + other;
+        String named = "CreateAlias".equals(operation) ? "alias/new-" + UUID.randomUUID() : existing;
+
+        for (String target : List.of(other, otherArn, "alias/floci-missing")) {
+            String shown = target.startsWith("arn:") ? other : "'" + target + "'";
+            callKms(operation, "{\"AliasName\":\"%s\",\"TargetKeyId\":\"%s\"}".formatted(named, target))
+                    .then().statusCode(400)
+                    .body("__type", equalTo("NotFoundException"))
+                    .body("message", equalTo("Invalid keyId " + shown));
+        }
+        callKms("ListAliases", "{\"KeyId\":\"%s\"}".formatted(keyArn))
+                .then().statusCode(200)
+                .body("Aliases.AliasName", equalTo(List.of(existing)));
+        callKms("ListAliases", "{\"KeyId\":\"%s\"}".formatted(otherKeyArn))
+                .then().statusCode(200)
+                .body("Aliases.AliasName", equalTo(List.of(other)));
+    }
+
+    /**
+     * CreateAlias refuses a name without the alias/ prefix and one in the reserved alias/aws/ namespace as AWS answers
+     * each, its message naming nothing of the request.
+     */
+    @Test
+    void createAliasRefusesANameAsAwsAnswersIt() {
+        String keyArn = createKeyArn("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT");
+
+        callKms("CreateAlias", "{\"AliasName\":\"no-prefix\",\"TargetKeyId\":\"%s\"}".formatted(keyArn))
+                .then().statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo("Alias must start with the prefix \"alias/\". Please see "
+                        + "https://docs.aws.amazon.com/kms/latest/developerguide/kms-alias.html"));
+        callKms("CreateAlias", "{\"AliasName\":\"alias/aws/reserved\",\"TargetKeyId\":\"%s\"}".formatted(keyArn))
+                .then().statusCode(400)
+                .body("__type", equalTo("NotAuthorizedException"))
+                .body("message", equalTo("The alias name for a customer managed CMK cannot begin with alias/aws/."));
+        // The model says the name "must begin with alias/ followed by a name": the bare prefix has none.
+        callKms("CreateAlias", "{\"AliasName\":\"alias/\",\"TargetKeyId\":\"%s\"}".formatted(keyArn))
+                .then().statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", startsWith("Alias must start with the prefix \"alias/\"."));
+        callKms("ListAliases", "{\"KeyId\":\"%s\"}".formatted(keyArn))
+                .then().statusCode(200)
+                .body("Aliases", equalTo(List.of()));
+    }
+
+    /**
+     * Each alias operation requires its AliasName, a string of 1 to 256 characters, as botocore's model gives it: one
+     * missing or null, of another JSON type, empty or too long is refused before it is looked up, every violation
+     * listed.
+     */
+    @ParameterizedTest
+    @CsvSource({"CreateAlias", "UpdateAlias", "DeleteAlias"})
+    void anAliasNameTheModelDoesNotTakeIsRefused(String operation) {
+        String keyArn = createKeyArn("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT");
+        String target = "DeleteAlias".equals(operation) ? "" : ",\"TargetKeyId\":\"" + keyArn + "\"";
+        String at = "' at 'aliasName' failed to satisfy constraint: Member must ";
+        String longName = "alias/" + "a".repeat(251);
+
+        List<String> withoutAName = List.of("{" + target.replaceFirst("^,", "") + "}",
+                "{\"AliasName\":null" + target + "}");
+        for (String body : withoutAName) {
+            callKms(operation, body)
+                    .then().statusCode(400)
+                    .body("__type", equalTo("ValidationException"))
+                    .body("message", equalTo("1 validation error detected: Value null at 'aliasName' failed to "
+                            + "satisfy constraint: Member must not be null"));
+        }
+        callKms(operation, "{\"AliasName\":7" + target + "}")
+                .then().statusCode(400)
+                .body("__type", equalTo("SerializationException"))
+                .body("message", equalTo("NUMBER_VALUE can not be converted to a String"));
+        callKms(operation, "{\"AliasName\":\"\"" + target + "}")
+                .then().statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo("2 validation errors detected: Value '" + at
+                        + "have length greater than or equal to 1; Value '" + at
+                        + "satisfy regular expression pattern: ^[a-zA-Z0-9:/_-]+$"));
+        callKms(operation, "{\"AliasName\":\"" + longName + "\"" + target + "}")
+                .then().statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo("1 validation error detected: Value '" + longName + at
+                        + "have length less than or equal to 256"));
+    }
+
+    /** The alias operations refuse an alias name the pattern botocore's model gives it does not match. */
+    @ParameterizedTest
+    @CsvSource({"CreateAlias", "UpdateAlias", "DeleteAlias"})
+    void anAliasNameThePatternDoesNotMatchIsRefused(String operation) {
+        String keyArn = createKeyArn("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT");
+        String body = "DeleteAlias".equals(operation) ? "{\"AliasName\":\"alias/my alias\"}"
+                : "{\"AliasName\":\"alias/my alias\",\"TargetKeyId\":\"%s\"}".formatted(keyArn);
+
+        callKms(operation, body)
+                .then().statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", equalTo("1 validation error detected: Value 'alias/my alias' at 'aliasName' failed "
+                        + "to satisfy constraint: Member must satisfy regular expression pattern: ^[a-zA-Z0-9:/_-]+$"));
+    }
+
+    /**
      * A key ARN names the id after its {@code key/} and nothing more, so one with more path before the id names no
      * key, and neither does a KMS ARN whose resource is the bare id; and only an alias name or a KMS ARN whose
      * resource is an alias names an alias, so an id that merely carries {@code :alias/} names a key, which is not
@@ -3126,6 +3242,45 @@ class KmsIntegrationTest {
         callKms("GetKeyLastUsage", "{\"KeyId\":\"%s\"}".formatted(UUID.randomUUID()))
                 .then().statusCode(400)
                 .body("__type", equalTo("NotFoundException"));
+    }
+
+    /**
+     * A use's KmsRequestId is the request ID the request that used the key answered with, and its CloudTrailEventId
+     * one of its own. ReEncrypt records its one request ID on both its keys, with one event ID, both keys being the
+     * account's.
+     */
+    @Test
+    void getKeyLastUsageGivesTheRequestIdTheUseAnsweredWith() {
+        String source = createKeyArn("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT");
+        String destination = createKeyArn("SYMMETRIC_DEFAULT", "ENCRYPT_DECRYPT");
+        Response encrypted = callKms("Encrypt", "{\"KeyId\":\"%s\",\"Plaintext\":\"aGVsbG8=\"}".formatted(source));
+        encrypted.then().statusCode(200);
+        String encryptId = encrypted.header("x-amzn-RequestId");
+        assertEquals(encryptId, encrypted.header("x-amz-request-id"));
+
+        JsonPath first = callKms("GetKeyLastUsage", "{\"KeyId\":\"%s\"}".formatted(source))
+                .then().statusCode(200)
+                .body("KeyLastUsage.Operation", equalTo("Encrypt"))
+                .body("KeyLastUsage.KmsRequestId", equalTo(encryptId))
+                .extract().jsonPath();
+        String firstEvent = first.getString("KeyLastUsage.CloudTrailEventId");
+        assertEquals(firstEvent, UUID.fromString(firstEvent).toString());
+
+        Response reEncrypted = callKms("ReEncrypt", "{\"CiphertextBlob\":\"%s\",\"DestinationKeyId\":\"%s\"}"
+                .formatted(encrypted.jsonPath().getString("CiphertextBlob"), destination));
+        reEncrypted.then().statusCode(200);
+        String reEncryptId = reEncrypted.header("x-amzn-RequestId");
+        assertNotEquals(encryptId, reEncryptId);
+        List<String> events = new ArrayList<>();
+        for (String key : List.of(source, destination)) {
+            events.add(callKms("GetKeyLastUsage", "{\"KeyId\":\"%s\"}".formatted(key))
+                    .then().statusCode(200)
+                    .body("KeyLastUsage.Operation", equalTo("ReEncrypt"))
+                    .body("KeyLastUsage.KmsRequestId", equalTo(reEncryptId))
+                    .extract().path("KeyLastUsage.CloudTrailEventId"));
+        }
+        assertEquals(events.getFirst(), events.getLast());
+        assertNotEquals(firstEvent, events.getFirst());
     }
 
     @Test
@@ -4227,10 +4382,14 @@ class KmsIntegrationTest {
      */
     @Test
     void refusesToPointACustomerAliasAtAnAwsManagedKey() {
+        // By its key ARN, as the target takes no alias.
+        String managedKeyArn = callKms("DescribeKey", "{\"KeyId\": \"alias/aws/s3\"}")
+                .then().statusCode(200)
+                .extract().path("KeyMetadata.Arn");
         given()
                 .header("X-Amz-Target", "TrentService.CreateAlias")
                 .contentType(KMS_CONTENT_TYPE)
-                .body("{\"AliasName\": \"alias/borrowed-from-aws\", \"TargetKeyId\": \"alias/aws/s3\"}")
+                .body("{\"AliasName\": \"alias/borrowed-from-aws\", \"TargetKeyId\": \"%s\"}".formatted(managedKeyArn))
                 .when().post("/")
                 .then().statusCode(400)
                 .body("__type", equalTo("AccessDeniedException"));

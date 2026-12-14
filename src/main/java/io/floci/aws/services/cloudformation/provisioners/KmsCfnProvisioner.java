@@ -323,11 +323,19 @@ public class KmsCfnProvisioner implements CfnResourceProvisioner {
         }
     }
 
+    /**
+     * Creates the alias, or points it at its new target where an update keeps its name, through the KMS operation
+     * CloudFormation calls, whose request is checked as KMS checks it for an alias in a member that takes none: the
+     * properties of the resource are that request's members.
+     */
     private void provisionAlias(StackResource r, JsonNode props, ProvisionContext ctx) {
         String aliasName = ctx.resolveOptional(props, "AliasName");
         String targetKeyId = ctx.resolveOptional(props, "TargetKeyId");
         if (aliasName != null && targetKeyId != null) {
-            if (ctx.isUpdate() && aliasName.equals(ctx.priorPhysicalId())) {
+            boolean retarget = ctx.isUpdate() && aliasName.equals(ctx.priorPhysicalId());
+            KmsService.refuseAliases(retarget ? "UpdateAlias" : "CreateAlias",
+                    member -> ctx.resolveOptional(props, member));
+            if (retarget) {
                 kmsService.updateAlias(aliasName, targetKeyId, ctx.region());
             } else {
                 kmsService.createAlias(aliasName, targetKeyId, ctx.region());

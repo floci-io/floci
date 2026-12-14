@@ -1082,6 +1082,14 @@
       "UpdatePrimaryRegion": [
         "KeyId"
       ]
+    },
+    "aliasNamesNoKey": {
+      "CreateAlias": [
+        "TargetKeyId"
+      ],
+      "UpdateAlias": [
+        "TargetKeyId"
+      ]
     }
   },
   "keyPolicyNames": {
@@ -1182,6 +1190,548 @@
       "PendingWindowInDays": {
         "min": 1,
         "max": 365
+      }
+    }
+  },
+  "lengths": {
+    "CancelKeyDeletion": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      }
+    },
+    "ConnectCustomKeyStore": {
+      "CustomKeyStoreId": {
+        "min": 1,
+        "max": 64
+      }
+    },
+    "CreateAlias": {
+      "AliasName": {
+        "min": 1,
+        "max": 256
+      },
+      "TargetKeyId": {
+        "min": 1,
+        "max": 2048
+      }
+    },
+    "CreateCustomKeyStore": {
+      "CloudHsmClusterId": {
+        "min": 19,
+        "max": 24
+      },
+      "CustomKeyStoreName": {
+        "min": 1,
+        "max": 256
+      },
+      "KeyStorePassword": {
+        "min": 7,
+        "max": 32
+      },
+      "TrustAnchorCertificate": {
+        "min": 1,
+        "max": 5000
+      },
+      "XksProxyUriEndpoint": {
+        "min": 10,
+        "max": 128
+      },
+      "XksProxyUriPath": {
+        "min": 10,
+        "max": 128
+      },
+      "XksProxyVpcEndpointServiceName": {
+        "min": 20,
+        "max": 64
+      },
+      "XksProxyVpcEndpointServiceOwner": {
+        "min": 12,
+        "max": 12
+      }
+    },
+    "CreateGrant": {
+      "GranteePrincipal": {
+        "min": 1,
+        "max": 256
+      },
+      "GranteeServicePrincipal": {
+        "min": 1,
+        "max": 128
+      },
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      },
+      "Name": {
+        "min": 1,
+        "max": 256
+      },
+      "RetiringPrincipal": {
+        "min": 1,
+        "max": 256
+      },
+      "RetiringServicePrincipal": {
+        "min": 1,
+        "max": 128
+      }
+    },
+    "CreateKey": {
+      "CustomKeyStoreId": {
+        "min": 1,
+        "max": 64
+      },
+      "Description": {
+        "min": 0,
+        "max": 8192
+      },
+      "Policy": {
+        "min": 1,
+        "max": 131072
+      },
+      "XksKeyId": {
+        "min": 1,
+        "max": 128
+      }
+    },
+    "Decapsulate": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      }
+    },
+    "Decrypt": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      }
+    },
+    "DeleteAlias": {
+      "AliasName": {
+        "min": 1,
+        "max": 256
+      }
+    },
+    "DeleteCustomKeyStore": {
+      "CustomKeyStoreId": {
+        "min": 1,
+        "max": 64
+      }
+    },
+    "DeleteImportedKeyMaterial": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      },
+      "KeyMaterialId": {
+        "min": 64,
+        "max": 64
+      }
+    },
+    "DeriveSharedSecret": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      }
+    },
+    "DescribeCustomKeyStores": {
+      "CustomKeyStoreId": {
+        "min": 1,
+        "max": 64
+      },
+      "CustomKeyStoreName": {
+        "min": 1,
+        "max": 256
+      },
+      "Marker": {
+        "min": 1,
+        "max": 1024
+      }
+    },
+    "DescribeKey": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      }
+    },
+    "DisableKey": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      }
+    },
+    "DisableKeyRotation": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      }
+    },
+    "DisconnectCustomKeyStore": {
+      "CustomKeyStoreId": {
+        "min": 1,
+        "max": 64
+      }
+    },
+    "EnableKey": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      }
+    },
+    "EnableKeyRotation": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      }
+    },
+    "Encapsulate": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      }
+    },
+    "Encrypt": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      }
+    },
+    "GenerateDataKey": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      }
+    },
+    "GenerateDataKeyPair": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      }
+    },
+    "GenerateDataKeyPairWithoutPlaintext": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      }
+    },
+    "GenerateDataKeyWithoutPlaintext": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      }
+    },
+    "GenerateMac": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      }
+    },
+    "GenerateRandom": {
+      "CustomKeyStoreId": {
+        "min": 1,
+        "max": 64
+      }
+    },
+    "GetKeyLastUsage": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      }
+    },
+    "GetKeyPolicy": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      },
+      "PolicyName": {
+        "min": 1,
+        "max": 128
+      }
+    },
+    "GetKeyRotationStatus": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      }
+    },
+    "GetParametersForImport": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      }
+    },
+    "GetPublicKey": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      }
+    },
+    "ImportKeyMaterial": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      },
+      "KeyMaterialDescription": {
+        "min": 0,
+        "max": 256
+      },
+      "KeyMaterialId": {
+        "min": 64,
+        "max": 64
+      }
+    },
+    "ListAliases": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      },
+      "Marker": {
+        "min": 1,
+        "max": 1024
+      }
+    },
+    "ListGrants": {
+      "GrantId": {
+        "min": 1,
+        "max": 128
+      },
+      "GranteePrincipal": {
+        "min": 1,
+        "max": 256
+      },
+      "GranteeServicePrincipal": {
+        "min": 1,
+        "max": 128
+      },
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      },
+      "Marker": {
+        "min": 1,
+        "max": 1024
+      }
+    },
+    "ListKeyPolicies": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      },
+      "Marker": {
+        "min": 1,
+        "max": 1024
+      }
+    },
+    "ListKeyRotations": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      },
+      "Marker": {
+        "min": 1,
+        "max": 1024
+      }
+    },
+    "ListKeys": {
+      "Marker": {
+        "min": 1,
+        "max": 1024
+      }
+    },
+    "ListResourceTags": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      },
+      "Marker": {
+        "min": 1,
+        "max": 1024
+      }
+    },
+    "ListRetirableGrants": {
+      "Marker": {
+        "min": 1,
+        "max": 1024
+      },
+      "RetiringPrincipal": {
+        "min": 1,
+        "max": 256
+      },
+      "RetiringServicePrincipal": {
+        "min": 1,
+        "max": 128
+      }
+    },
+    "PutKeyPolicy": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      },
+      "Policy": {
+        "min": 1,
+        "max": 131072
+      },
+      "PolicyName": {
+        "min": 1,
+        "max": 128
+      }
+    },
+    "ReEncrypt": {
+      "DestinationKeyId": {
+        "min": 1,
+        "max": 2048
+      },
+      "SourceKeyId": {
+        "min": 1,
+        "max": 2048
+      }
+    },
+    "ReplicateKey": {
+      "Description": {
+        "min": 0,
+        "max": 8192
+      },
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      },
+      "Policy": {
+        "min": 1,
+        "max": 131072
+      },
+      "ReplicaRegion": {
+        "min": 1,
+        "max": 32
+      }
+    },
+    "RetireGrant": {
+      "GrantId": {
+        "min": 1,
+        "max": 128
+      },
+      "GrantToken": {
+        "min": 1,
+        "max": 8192
+      },
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      }
+    },
+    "RevokeGrant": {
+      "GrantId": {
+        "min": 1,
+        "max": 128
+      },
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      }
+    },
+    "RotateKeyOnDemand": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      }
+    },
+    "ScheduleKeyDeletion": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      }
+    },
+    "Sign": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      }
+    },
+    "TagResource": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      }
+    },
+    "UntagResource": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      }
+    },
+    "UpdateAlias": {
+      "AliasName": {
+        "min": 1,
+        "max": 256
+      },
+      "TargetKeyId": {
+        "min": 1,
+        "max": 2048
+      }
+    },
+    "UpdateCustomKeyStore": {
+      "CloudHsmClusterId": {
+        "min": 19,
+        "max": 24
+      },
+      "CustomKeyStoreId": {
+        "min": 1,
+        "max": 64
+      },
+      "KeyStorePassword": {
+        "min": 7,
+        "max": 32
+      },
+      "NewCustomKeyStoreName": {
+        "min": 1,
+        "max": 256
+      },
+      "XksProxyUriEndpoint": {
+        "min": 10,
+        "max": 128
+      },
+      "XksProxyUriPath": {
+        "min": 10,
+        "max": 128
+      },
+      "XksProxyVpcEndpointServiceName": {
+        "min": 20,
+        "max": 64
+      },
+      "XksProxyVpcEndpointServiceOwner": {
+        "min": 12,
+        "max": 12
+      }
+    },
+    "UpdateKeyDescription": {
+      "Description": {
+        "min": 0,
+        "max": 8192
+      },
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      }
+    },
+    "UpdatePrimaryRegion": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      },
+      "PrimaryRegion": {
+        "min": 1,
+        "max": 32
+      }
+    },
+    "Verify": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
+      }
+    },
+    "VerifyMac": {
+      "KeyId": {
+        "min": 1,
+        "max": 2048
       }
     }
   },

@@ -40,8 +40,13 @@ class KmsRequestShapesTest {
         assertEquals(List.of("KeyId"), KmsRequestShapes.aliasRefused("GetKeyLastUsage"));
         assertEquals(List.of("KeyId"), KmsRequestShapes.aliasRefused("ListAliases"));
         assertEquals(List.of(), KmsRequestShapes.aliasRefused("Encrypt"));
-        // CreateAlias names its target the same way, but botocore gives it no InvalidArnException.
+        // CreateAlias and UpdateAlias name their target the same way, but botocore gives them no InvalidArnException,
+        // only the NotFoundException of a key ID naming no key.
         assertEquals(List.of(), KmsRequestShapes.aliasRefused("CreateAlias"));
+        assertEquals(List.of("TargetKeyId"), KmsRequestShapes.aliasNamesNoKey("CreateAlias"));
+        assertEquals(List.of("TargetKeyId"), KmsRequestShapes.aliasNamesNoKey("UpdateAlias"));
+        assertEquals(List.of(), KmsRequestShapes.aliasNamesNoKey("EnableKey"));
+        assertEquals(List.of(), KmsRequestShapes.aliasNamesNoKey("Encrypt"));
     }
 
     @Test

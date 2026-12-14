@@ -49,10 +49,19 @@ def read(model: dict = MODEL) -> dict:
 
 
 def test_a_member_naming_the_key_by_its_key_id_or_key_arn_alone_refuses_an_alias():
-    # Either wording, a required member or not; not a member taking an alias, nor one of an operation the model
-    # gives no InvalidArnException, which KMS could not answer it with.
+    # Either wording, a required member or not; not a member taking an alias. One of an operation the model gives no
+    # InvalidArnException but NotFoundException reads an alias as a key ID naming no key.
     assert read() == {"shape": "KeyIdType", "aliasRefused": {
-        "EnableKey": ["KeyId"], "GetKeyLastUsage": ["KeyId"], "ListAliases": ["KeyId"]}}
+        "EnableKey": ["KeyId"], "GetKeyLastUsage": ["KeyId"], "ListAliases": ["KeyId"]},
+        "aliasNamesNoKey": {"CreateAlias": ["TargetKeyId"]}}
+
+
+def test_a_key_only_member_of_an_operation_giving_neither_error_is_refused():
+    unanswered = deepcopy(MODEL)
+    unanswered["operations"]["CreateAlias"]["errors"] = [{"shape": "AlreadyExistsException"}]
+    with pytest.raises(ValueError, match="CreateAlias names its TargetKeyId's key by its key ID or key ARN alone but "
+                                         "gives neither InvalidArnException nor NotFoundException"):
+        read(unanswered)
 
 
 def test_a_model_naming_no_key_that_way_is_refused():
@@ -157,6 +166,17 @@ def test_the_model_gives_each_string_member_its_pattern():
     document: dict = {}
     k.patterns(model, document)
     assert document["patterns"] == {"ListAliases": {"Marker": "[\\u0020-\\u00FF]*"}}
+
+
+def test_the_model_gives_each_string_member_its_length():
+    # KeyIdType gives a length, MarkerType a minimum alone; the integer LimitType gives none.
+    model = deepcopy(MODEL)
+    model["shapes"]["ListAliasesRequest"]["members"]["Marker"] = {"shape": "MarkerType"}
+    model["shapes"]["MarkerType"] = {"type": "string", "min": 1, "pattern": "[\\u0020-\\u00FF]*"}
+    document: dict = {}
+    k.lengths(model, document)
+    assert document["lengths"]["ListAliases"] == {"KeyId": {"min": 1, "max": 2048}, "Marker": {"min": 1}}
+    assert document["lengths"]["EnableKey"] == {"KeyId": {"min": 1, "max": 2048}}
 
 
 def test_a_vendored_window_inside_the_members_range_is_kept_with_its_default():
