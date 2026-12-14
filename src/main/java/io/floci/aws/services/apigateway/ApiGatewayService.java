@@ -652,9 +652,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     // ──────────────────────────── Method CRUD ────────────────────────────
 
     /**
-     * The character set API Gateway allows in a method request parameter name. Measured against real
-     * AWS (us-west-2): {@code PutMethod} and an OpenAPI import both reject anything outside it with
-     * {@link #PARAMETER_NAME_ERROR}, quoting this exact expression. {@code $ : . _ -} are allowed,
+     * The character set API Gateway allows in a method request parameter name, and in the name an
+     * integration maps a value into. Measured against real AWS (us-west-2): {@code PutMethod} and an
+     * OpenAPI import both reject anything outside it with {@link #PARAMETER_NAME_ERROR}, quoting this
+     * exact expression, as PutIntegration and UpdateIntegration do (us-east-1). {@code $ : . _ -} are allowed,
      * so {@code filter.a} imports; brackets are not, so a JSON:API style {@code filter[a]} does not.
      *
      * <p>This limitation is undocumented, and the runtime behaves differently: a request carrying
@@ -667,8 +668,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     private static final String REQUEST_PARAMETERS_PATH = "/requestParameters/";
     private static final String CACHE_KEY_PARAMETERS_PATH = "/cacheKeyParameters/";
 
-    private static final String PARAMETER_NAME_ERROR = invalidMappingExpression(
-            "Parameter name should match the following regular expression: ^[a-zA-Z0-9:._$-]+$");
+    private static final String PARAMETER_NAME_RULE =
+            "Parameter name should match the following regular expression: ^[a-zA-Z0-9:._$-]+$";
+
+    private static final String PARAMETER_NAME_ERROR = invalidMappingExpression(PARAMETER_NAME_RULE);
 
     private static final List<String> REQUEST_PARAMETER_PREFIXES = List.of(
             "method.request.querystring.", "method.request.header.", "method.request.path.");
@@ -699,25 +702,26 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
      * cache on {@code cacheKeyParameters}, or null when it may, as AWS's PutIntegration,
      * UpdateIntegration and import answer, measured. UpdateIntegration checks the mappings and keys its
      * patch leaves. Each mapping's target must be a named integration request header, query string or
-     * path parameter, and is checked before its source. A method request source must name a parameter
+     * path parameter, named within {@link #REQUEST_PARAMETER_NAME}. A method request source must name a parameter
      * the method declares, with its case, in its single- or multi-value form, so the greedy template
      * spelling {@code method.request.path.proxy+} of the declared {@code method.request.path.proxy} is
      * refused too. The body and a JSONPath into it (AWS stores whatever follows
      * {@code method.request.body}), context and stage variables, and a quoted static value need no
      * declaration. A cache key must be a declared parameter, named as the method names it, or an
-     * integration request parameter the integration maps. The mappings are checked, in order, before the keys.
+     * integration request parameter the integration maps. The mappings are checked before the keys.
+     *
+     * <p>AWS answers one mapping's errors. When several mappings are wrong, which one it answers does
+     * not follow the order of the request (measured), so Floci answers the first in the request.
      */
     private static String integrationMappingError(MethodConfig method, Map<?, ?> requestParameters,
                                                   List<?> cacheKeyParameters) {
         Set<String> declared = method.getRequestParameters().keySet();
         if (requestParameters != null) {
             for (Map.Entry<?, ?> mapping : requestParameters.entrySet()) {
-                String error = mappingTargetError(String.valueOf(mapping.getKey()));
-                if (error == null) {
-                    error = mappingSourceError(String.valueOf(mapping.getValue()), declared);
-                }
+                String error = mappingError(String.valueOf(mapping.getKey()), String.valueOf(mapping.getValue()),
+                        declared);
                 if (error != null) {
-                    return error;
+                    return invalidMappingExpression(error);
                 }
             }
         }
@@ -732,28 +736,42 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return null;
     }
 
-    private static String mappingTargetError(String target) {
-        for (String prefix : INTEGRATION_REQUEST_TARGET_PREFIXES) {
-            if (namesAfter(target, prefix)) {
-                return null;
-            }
+    /**
+     * Why AWS refuses to map {@code source} into {@code target}, or null, as measured: a target outside
+     * the integration request, or a source that is no mapping expression, is the only error; a target
+     * name outside {@link #REQUEST_PARAMETER_NAME} is answered together with an undeclared source.
+     */
+    private static String mappingError(String target, String source, Set<String> declared) {
+        String name = mappedName(target);
+        if (name == null) {
+            return "Invalid mapping expression specified: " + target;
         }
-        return invalidMappingExpression("Invalid mapping expression specified: " + target);
-    }
-
-    private static String mappingSourceError(String source, Set<String> declared) {
+        String nameError = REQUEST_PARAMETER_NAME.matcher(name).matches() ? null : PARAMETER_NAME_RULE;
         if (isStaticValue(source) || source.startsWith("method.request.body")
                 || namesAfter(source, "context.") || namesAfter(source, "stageVariables.")) {
-            return null;
+            return nameError;
         }
         String parameter = singleValueForm(source);
         for (String prefix : REQUEST_PARAMETER_PREFIXES) {
             if (namesAfter(parameter, prefix)) {
-                return declared.contains(parameter) ? null
-                        : invalidMappingExpression("Invalid mapping expression parameter specified: " + source);
+                if (declared.contains(parameter)) {
+                    return nameError;
+                }
+                String undeclared = "Invalid mapping expression parameter specified: " + source;
+                return nameError == null ? undeclared : nameError + ", " + undeclared;
             }
         }
-        return invalidMappingExpression("Invalid mapping expression specified: " + source);
+        return "Invalid mapping expression specified: " + source;
+    }
+
+    /** The name an integration request {@code target} maps into, or null when it maps into nothing. */
+    private static String mappedName(String target) {
+        for (String prefix : INTEGRATION_REQUEST_TARGET_PREFIXES) {
+            if (namesAfter(target, prefix)) {
+                return target.substring(prefix.length());
+            }
+        }
+        return null;
     }
 
     /** The declared parameter a multi-value source reads, or the source itself. */
@@ -800,7 +818,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         }
     }
 
-    /** API Gateway's message for a mapping or parameter expression it refuses, wrapping the one error. */
+    /** API Gateway's message for a mapping or parameter expression it refuses, wrapping its errors. */
     private static String invalidMappingExpression(String error) {
         return "Invalid mapping expression specified: Validation Result: warnings : [], errors : [" + error + "]";
     }
