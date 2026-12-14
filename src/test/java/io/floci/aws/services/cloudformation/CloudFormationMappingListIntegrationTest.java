@@ -52,8 +52,8 @@ class CloudFormationMappingListIntegrationTest {
                     .stackResources().stream()
                     .filter(resource -> "AWS::EC2::Subnet".equals(resource.resourceType()))
                     .map(StackResource::physicalResourceId).toList();
-            cfn.deleteStack(request -> request.stackName(name));
-            assertEquals(3, subnetIds.size(), "Capture every created subnet before deleting the stack");
+            CfnStackWaits.deleteStack(cfn, name);
+            assertEquals(3, subnetIds.size(), "Expected all three subnet IDs from the stack");
             await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> {
                 CloudFormationException absent = assertThrows(CloudFormationException.class,
                         () -> cfn.describeStacks(request -> request.stackName(name)));
