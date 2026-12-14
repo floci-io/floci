@@ -26,6 +26,35 @@ bundle Floci gives the containers it launches (see [TLS](../configuration/tls.md
 authorizer on a Floci user pool verifies its tokens, as one on a Cognito user pool does on AWS. Its
 address is still a private one, so it also needs `FLOCI_SECURITY_ALLOW_PRIVATE_JWT_TARGETS=true`.
 
+## JWT signing keys
+
+The consumers the network policy covers choose the key a token is verified with from the issuer's
+JWKS the same way. A key the set declares for another purpose verifies nothing: one whose `use` is
+not `sig`, whose `key_ops` lists no `verify`, or whose `alg` is not `RS256` (RFC 7517, sections 4.2
+to 4.4). A key that declares none of these may verify a token. Where several keys share a `kid`,
+the last that may verify a token is the one it names.
+
+An HTTP API JWT authorizer takes only a token whose `kid` names a key, as the HTTP API guide requires:
+"The token must have a header claim that matches the key in the jwks_uri that signed the token." An
+AppSync OIDC provider does the same, its guide requiring the JWKS "to contain JSON fields of kty and
+kid". The guides for `AssumeRoleWithWebIdentity` and for the JWT Bearer grant's trusted token issuers
+name no `kid` rule. For those two, Floci reads a token without a `kid` (or with a null one) as
+OpenID Connect Core 1.0 allows one: it is verified with the issuer's key when the key set holds
+exactly one key, and refused when it holds several of any kind, since the specification requires a
+`kid` "If there are multiple keys in the referenced JWK Set document". A `kid` that is no key id,
+such as an object or an empty string, names no key the issuer publishes, so its token is refused.
+
+The key set is cached for 10 minutes and fetched again when a token names a `kid` the cached set
+does not publish, the sign of a rotated key that OpenID Connect Core 1.0 (section 10.1.1) gives: "The
+verifier knows to go back to the jwks_uri location to re-retrieve the keys when it sees an unfamiliar
+kid value." A token naming no key, or naming a key the set publishes for another purpose, gives no
+such sign, so it is checked against the cached set.
+
+Floci does not compare the discovery document's `issuer` with the configured issuer URL. Every
+consumer except AppSync's OIDC-only mode already requires the token's `iss` to equal that URL. A Floci
+Cognito user pool's discovery document names the issuer from Floci's base URL, so the comparison
+would refuse that pool's tokens wherever it is reached under another host name.
+
 ## Integration target addresses
 
 REST API `HTTP` and `HTTP_PROXY` integrations, HTTP API `HTTP_PROXY` integrations and WebSocket API

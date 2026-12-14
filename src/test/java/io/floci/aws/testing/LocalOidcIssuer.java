@@ -68,10 +68,16 @@ public final class LocalOidcIssuer implements AutoCloseable {
         return sign(claims, keyId, keys.getPrivate());
     }
 
-    /** A JWT of the claims, signed with RS256 by {@code key} and naming {@code kid}. */
+    /** A JWT of the claims, signed with RS256 by the key the issuer publishes, naming no key. */
+    public String signNamingNoKey(String claims) throws GeneralSecurityException {
+        return sign(claims, null, keys.getPrivate());
+    }
+
+    /** A JWT of the claims, signed with RS256 by {@code key} and naming {@code kid}, or no key for a null one. */
     public static String sign(String claims, String kid, PrivateKey key) throws GeneralSecurityException {
-        String signed = Base64Url.encode("{\"alg\":\"RS256\",\"typ\":\"JWT\",\"kid\":\"" + kid + "\"}") + "."
-                + Base64Url.encode(claims);
+        String header = kid == null ? "{\"alg\":\"RS256\",\"typ\":\"JWT\"}"
+                : "{\"alg\":\"RS256\",\"typ\":\"JWT\",\"kid\":\"" + kid + "\"}";
+        String signed = Base64Url.encode(header) + "." + Base64Url.encode(claims);
         Signature signature = Signature.getInstance("SHA256withRSA");
         signature.initSign(key);
         signature.update(signed.getBytes(StandardCharsets.UTF_8));
