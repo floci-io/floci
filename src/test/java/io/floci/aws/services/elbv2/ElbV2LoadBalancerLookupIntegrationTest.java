@@ -1,6 +1,6 @@
 package io.floci.aws.services.elbv2;
 
-import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.testing.AlbFixtures;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
@@ -25,10 +25,9 @@ class ElbV2LoadBalancerLookupIntegrationTest {
     void describeLoadBalancersRefusesARequestNamingOneMissingBalancer() {
         try (ElasticLoadBalancingV2Client client = AwsTestClients.create(
                 ElasticLoadBalancingV2Client.builder(), "000000000000", Region.US_EAST_1)) {
-            LoadBalancer balancer = createBalancer(client);
+            String name = "sdk-lookup-" + UUID.randomUUID().toString().substring(0, 8);
+            String arn = AlbFixtures.createLoadBalancer(name);
             try {
-                String name = balancer.loadBalancerName();
-                String arn = balancer.loadBalancerArn();
                 String missingName = "missing-lb-" + UUID.randomUUID().toString().substring(0, 8);
 
                 assertEquals(List.of(arn), client.describeLoadBalancers(r -> r.names(name, name))
@@ -47,16 +46,8 @@ class ElbV2LoadBalancerLookupIntegrationTest {
                     assertEquals("LoadBalancerNotFound", error.awsErrorDetails().errorCode());
                 }
             } finally {
-                client.deleteLoadBalancer(r -> r.loadBalancerArn(balancer.loadBalancerArn()));
+                AlbFixtures.deleteLoadBalancer(arn);
             }
         }
-    }
-
-    private static LoadBalancer createBalancer(ElasticLoadBalancingV2Client client) {
-        return client.createLoadBalancer(r -> r.name("sdk-lookup-" + UUID.randomUUID().toString().substring(0, 8))
-                .type("application").subnets(List.of(
-                        Ec2Service.defaultSubnetId("us-east-1", "a", "000000000000"),
-                        Ec2Service.defaultSubnetId("us-east-1", "b", "000000000000"))))
-                .loadBalancers().get(0);
     }
 }
