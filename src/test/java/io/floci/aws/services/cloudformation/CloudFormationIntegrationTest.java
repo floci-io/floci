@@ -22,6 +22,9 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.s3.S3Client;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -76,7 +79,7 @@ class CloudFormationIntegrationTest {
     final PartitionCleanup cleanup = new PartitionCleanup();
 
     @RegisterExtension
-    final CfnTestStack missingResourceStack = new CfnTestStack("cfn-missing-resource");
+    final CfnTestStack deletionStack = new CfnTestStack("cfn-delete-regression");
 
     @BeforeAll
     static void configureRestAssured() {
@@ -2233,94 +2236,32 @@ class CloudFormationIntegrationTest {
             .body(containsString("does not exist"));
     }
 
-    // Regression: issue #1539. Deleting a stack that owns a NON-EMPTY S3 bucket must leave the
-    // stack in DELETE_FAILED (S3 refuses to delete a non-empty bucket) and keep the bucket — it
-    // must not silently report DELETE_COMPLETE while the bucket and its objects still exist.
+    // Regression for #1539: a failed stack deletion must preserve the bucket and its contents.
     @Test
     void deleteStack_withNonEmptyS3Bucket_failsAndKeepsBucket() throws Exception {
-        String bucket = "cfn-nonempty-delete-test-bucket";
+        String bucket = deletionStack.name() + "-bucket";
         String template = """
-            {
-              "Resources": {
-                "MyBucket": {
-                  "Type": "AWS::S3::Bucket",
-                  "Properties": {
-                    "BucketName": "%s"
+                {
+                  "Resources": {
+                    "MyBucket": {
+                      "Type": "AWS::S3::Bucket",
+                      "Properties": { "BucketName": "%s" }
+                    }
                   }
                 }
-              }
-            }
-            """.formatted(bucket);
+                """.formatted(bucket);
+        String stackId = deletionStack.create(template).stackId();
+        CloudFormationClient cfn = deletionStack.client(CloudFormationClient.builder());
+        S3Client s3 = deletionStack.client(S3Client.builder().forcePathStyle(true));
+        String key = "object.txt";
+        String content = "hello floci 1539";
+        try (AutoCloseable objectCleanup = () -> s3.deleteObject(request -> request.bucket(bucket).key(key))) {
+            s3.putObject(request -> request.bucket(bucket).key(key), RequestBody.fromString(content));
+            cfn.deleteStack(request -> request.stackName(stackId));
+            CfnStackWaits.awaitStatus(cfn, stackId, "DELETE_FAILED");
 
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "CreateStack")
-            .formParam("StackName", "cfn-nonempty-delete-stack")
-            .formParam("TemplateBody", template)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .body(containsString("<StackId>"));
-        CfnStackWaits.awaitStatus("cfn-nonempty-delete-stack", "CREATE_COMPLETE");
-
-        // The managed bucket exists.
-        given()
-            .header("Host", bucket + ".localhost")
-        .when()
-            .get("/")
-        .then()
-            .statusCode(200);
-
-        // Put an object so the bucket is non-empty.
-        given()
-            .contentType("text/plain")
-            .body("hello floci 1539")
-        .when()
-            .put("/" + bucket + "/object.txt")
-        .then()
-            .statusCode(200);
-
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "DeleteStack")
-            .formParam("StackName", "cfn-nonempty-delete-stack")
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200);
-
-        // The stack must settle into DELETE_FAILED — never DELETE_COMPLETE.
-        String statusXml = null;
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (System.currentTimeMillis() < deadline) {
-            statusXml = given()
-                .contentType("application/x-www-form-urlencoded")
-                .formParam("Action", "DescribeStacks")
-                .formParam("StackName", "cfn-nonempty-delete-stack")
-            .when()
-                .post("/")
-            .then()
-                .statusCode(200)
-                .extract().asString();
-
-            if (statusXml.contains("<StackStatus>DELETE_FAILED</StackStatus>")
-                    || statusXml.contains("<StackStatus>DELETE_COMPLETE</StackStatus>")) {
-                break;
-            }
-            Thread.sleep(200);
+            assertEquals(content, s3.getObjectAsBytes(request -> request.bucket(bucket).key(key)).asUtf8String());
         }
-
-        assertThat(statusXml, containsString("<StackStatus>DELETE_FAILED</StackStatus>"));
-        assertThat(statusXml, not(containsString("<StackStatus>DELETE_COMPLETE</StackStatus>")));
-
-        // The managed bucket must still exist after the failed delete.
-        given()
-            .header("Host", bucket + ".localhost")
-        .when()
-            .get("/")
-        .then()
-            .statusCode(200);
     }
 
     // Regression: issue #1668. Deleting a stack that owns an AWS::SecretsManager::Secret which
@@ -2328,7 +2269,7 @@ class CloudFormationIntegrationTest {
     // not DELETE_FAILED. A missing secret is already gone — AWS treats it as deleted.
     @Test
     void deleteStack_withAlreadyDeletedSecret_reachesDeleteComplete() {
-        String secretName = missingResourceStack.name() + "-secret";
+        String secretName = deletionStack.name() + "-secret";
         String template = """
             {
               "Resources": {
@@ -2343,7 +2284,7 @@ class CloudFormationIntegrationTest {
             }
             """.formatted(secretName);
 
-        String stackId = missingResourceStack.create(template).stackId();
+        String stackId = deletionStack.create(template).stackId();
 
         // Simulate a persistent-state restore dropping the secret while the stack still tracks it.
         given()
@@ -2355,7 +2296,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        CfnStackWaits.deleteStackAndVerifyStatus(missingResourceStack.name(), stackId, null);
+        CfnStackWaits.deleteStackAndVerifyStatus(deletionStack.name(), stackId, null);
     }
 
     // Regression: issue #1966. A resource removed outside CloudFormation must be treated as
@@ -2373,9 +2314,9 @@ class CloudFormationIntegrationTest {
                 }
               }
             }
-            """.formatted(missingResourceStack.name() + "-api");
+            """.formatted(deletionStack.name() + "-api");
 
-        String stackId = missingResourceStack.create(template).stackId();
+        String stackId = deletionStack.create(template).stackId();
 
         String resourcesXml = given()
             .contentType("application/x-www-form-urlencoded")
@@ -2396,7 +2337,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(202);
 
-        CfnStackWaits.deleteStackAndVerifyStatus(missingResourceStack.name(), stackId, null);
+        CfnStackWaits.deleteStackAndVerifyStatus(deletionStack.name(), stackId, null);
     }
 
     @Test
