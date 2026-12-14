@@ -734,9 +734,13 @@ spec:
 
 Floci's load balancers reach pods only on the [VPC pod network](#vpc-pod-network)
 (`FLOCI_SERVICES_EKS_VPC_POD_NETWORK=true`), where pods hold addresses of the node's VPC prefixes: only endpoints at
-those addresses, or at the node's own (`hostNetwork` pods), are registered. On k3s's own pod network, the default, an
-Ingress of target type `ip` is served as `instance`, through its Services' NodePorts, which is logged once, and a
-route whose Service has no NodePort (a `ClusterIP` Service) is left out with a warning. Only HTTP on port 80 is
+those addresses, or at the node's own (`hostNetwork` pods), are registered. What counts is the pod network the
+running node was started with, so a node that holds prefixes but fell back to k3s's network, or leaves the pod
+network to an external CNI, is treated as not on it. Elsewhere, an Ingress of target type `ip` is served as
+`instance`, through its Services' NodePorts, which is logged once, and a route whose Service has no NodePort (a
+`ClusterIP` Service) is left out with a warning. When the EndpointSlices can't be read, the `ip` target groups keep
+their targets for that pass and the other Ingresses are served as usual. New pods are registered before gone ones
+are deregistered, so a rollout never empties a group. Only HTTP on port 80 is
 served: HTTPS listeners, certificates and the other `IngressClassParams` fields are kept but not applied.
 Floci's load balancers share one address, so a TCP listener needs its local port to itself
 ([Elastic Load Balancing](elb.md)): while a `LoadBalancer` Service of the cluster serves TCP port 80, an Ingress's

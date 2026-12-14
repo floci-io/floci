@@ -1903,6 +1903,18 @@ public class EksClusterManager
     }
 
     /**
+     * The VPC prefixes the cluster's running node hands its pods, by the pod network it was started with: none when
+     * it runs k3s's own network, leaves the pod network to an external CNI ({@code disable-cni}), or isn't there. A
+     * prefix the cluster leases is not enough: a node that declined the VPC pod network still holds its lease.
+     */
+    public List<String> runningPodPrefixes(Cluster cluster) {
+        return cluster.getDockerName() == null ? List.of() : lifecycleManager.findByName(cluster.getDockerName())
+                .map(Container::getLabels)
+                .map(labels -> labelPodPrefixes(startedPodNetwork(labels)))
+                .orElse(List.of());
+    }
+
+    /**
      * Replaces the cluster's node on its data volume when it runs ServiceLB and load balancing is on, or runs
      * without it and load balancing is off, so it starts as {@link #serviceLb} says; a node that already agrees is
      * kept. Answers false when the replacement failed and the old node was restored.

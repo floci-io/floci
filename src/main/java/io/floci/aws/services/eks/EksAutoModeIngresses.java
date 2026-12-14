@@ -147,8 +147,12 @@ final class EksAutoModeIngresses {
         }
     }
 
-    /** Makes and updates the load balancers of the cluster's ALB Ingresses, and deletes those of gone ones. */
-    void reconcile(Cluster cluster, String region, Instance node) {
+    /**
+     * Makes and updates the load balancers of the cluster's ALB Ingresses, and deletes those of gone ones.
+     * {@code podPrefixes} are the VPC prefixes the running node hands its pods, none when it runs another pod
+     * network: only then are pods reached, so only then is an Ingress served as {@code ip}.
+     */
+    void reconcile(Cluster cluster, String region, Instance node, List<String> podPrefixes) {
         JsonNode classes = kubectl.list(cluster, "ingressclasses");
         boolean anyAlbClass = false;
         for (JsonNode item : classes.path("items")) {
@@ -157,12 +161,21 @@ final class EksAutoModeIngresses {
         // Without an ALB class no Ingress gets a load balancer, so the other lists aren't read.
         List<AlbIngress> ingresses = !anyAlbClass ? List.of() : albIngresses(kubectl.list(cluster, "ingresses"),
                 classes, ingressClassParams(cluster), kubectl.list(cluster, "services"));
-        List<String> podPrefixes = cluster.getNodePodPrefixes() == null ? List.of() : cluster.getNodePodPrefixes();
+        boolean podsReachable = podPrefixes != null && !podPrefixes.isEmpty();
         // Only an Ingress served as ip needs the Services' endpoints.
-        boolean anyIp = !podPrefixes.isEmpty()
+        boolean anyIp = podsReachable
                 && ingresses.stream().anyMatch(ingress -> !ingress.held() && "ip".equals(ingress.targetType()));
-        Map<String, List<Endpoint>> endpoints = anyIp
-                ? readyEndpoints(kubectl.list(cluster, "endpointslices"), podPrefixes, node) : Map.of();
+        Map<String, List<Endpoint>> endpoints = Map.of();
+        if (anyIp) {
+            try {
+                endpoints = readyEndpoints(kubectl.list(cluster, "endpointslices"), podPrefixes, node);
+            } catch (IllegalStateException e) {
+                // The ip Ingresses keep the targets they have; the others don't need the endpoints.
+                LOG.warnv("EKS cluster {0}''s ip Ingresses keep their targets this pass: {1}", cluster.getName(),
+                        e.getMessage());
+                endpoints = null;
+            }
+        }
         Set<String> current = new HashSet<>();
         ingresses.forEach(ingress -> current.add(warningPrefix(cluster, ingress)));
         // A gone Ingress's warnings are forgotten, so one made again under its name warns again.
@@ -201,7 +214,7 @@ final class EksAutoModeIngresses {
                 } else {
                     keepSubnets(cluster, region, ingress, lb);
                 }
-                if (ensureRouting(cluster, region, ingress, lb, node, !podPrefixes.isEmpty(), endpoints)) {
+                if (ensureRouting(cluster, region, ingress, lb, node, podsReachable, endpoints)) {
                     kubectl.writeHostname(cluster, "ingress", ingress.namespace(), ingress.name(), ingress.uid(),
                             lb.getDnsName());
                 }
@@ -396,8 +409,8 @@ final class EksAutoModeIngresses {
                 if (!"TCP".equals(JsonNodes.asText(port.path("protocol"), "TCP")) || JsonNodes.asInt(port.path("port"), 0) <= 0) {
                     continue;
                 }
-                List<Endpoint> ready = found.computeIfAbsent(JsonNodes.asText(metadata.path("namespace")) + "/" + service
-                        + ":" + JsonNodes.asText(port.path("name"), ""), k -> new ArrayList<>());
+                List<Endpoint> ready = found.computeIfAbsent(endpointKey(JsonNodes.asText(metadata.path("namespace")),
+                        service, JsonNodes.asText(port.path("name"), "")), k -> new ArrayList<>());
                 for (JsonNode endpoint : slice.path("endpoints")) {
                     if (endpoint.path("conditions").path("ready").isBoolean()
                             && !endpoint.path("conditions").path("ready").asBoolean()) {
@@ -476,36 +489,44 @@ final class EksAutoModeIngresses {
      */
     private boolean ensureRouting(Cluster cluster, String region, AlbIngress ingress, LoadBalancer lb, Instance node,
                                   boolean podsReachable, Map<String, List<Endpoint>> endpoints) {
+        boolean fellBack = "ip".equals(ingress.targetType()) && !podsReachable;
         boolean ip = "ip".equals(ingress.targetType()) && podsReachable;
-        if ("ip".equals(ingress.targetType()) && !podsReachable && warnOnce(cluster, ingress, "instance")) {
+        if (fellBack && warnOnce(cluster, ingress, "instance")) {
             LOG.infov("Ingress {0} of EKS cluster {1} is served as target type instance, through its Services'' "
                     + "NodePorts: Floci''s load balancers reach pods only on the VPC pod network "
                     + "(FLOCI_SERVICES_EKS_VPC_POD_NETWORK)", ingress.stack(), cluster.getName());
         }
-        Map<String, TargetGroup> groups = new HashMap<>(resources.targetGroupsOf(cluster, region, STACK_TAG, KIND,
-                ingress.stack()));
-        groups.putAll(ipTargetGroupsOf(cluster, region, ingress.stack()));
+        Map<String, TargetGroup> groups = targetGroupsOf(cluster, region, ingress.stack());
         Map<Backend, String> groupArns = new HashMap<>();
         Set<String> wanted = new LinkedHashSet<>();
         for (Backend backend : ingress.backends()) {
             if (!ip && backend.nodePort() == 0) {
-                if (warnOnce(cluster, ingress, "no-node-port " + backend.service() + ":" + backend.port())) {
+                if (!warnOnce(cluster, ingress, "no-node-port " + backend.service() + ":" + backend.port())) {
+                    continue;
+                }
+                if (fellBack) {
                     LOG.warnv("Ingress {0} of EKS cluster {1} leaves out its routes to Service {2} port {3}: it has no "
                             + "NodePort, and without the VPC pod network (FLOCI_SERVICES_EKS_VPC_POD_NETWORK) Floci''s "
                             + "load balancers reach the node, not its pods", ingress.stack(), cluster.getName(),
                             backend.service(), String.valueOf(backend.port()));
+                } else {
+                    LOG.warnv("Ingress {0} of EKS cluster {1} leaves out its routes to Service {2} port {3}: target "
+                            + "type instance needs a NodePort, which it has none of", ingress.stack(), cluster.getName(),
+                            backend.service(), String.valueOf(backend.port()));
                 }
                 continue;
             }
-            List<Endpoint> ready = endpoints.getOrDefault(ingress.namespace() + "/" + backend.service() + ":"
-                    + backend.portName(), List.of());
+            // A failed endpoints read leaves an ip group's targets as they are.
+            List<Endpoint> ready = endpoints == null ? null
+                    : endpoints.getOrDefault(endpointKey(ingress.namespace(), backend.service(), backend.portName()), List.of());
             String name = ip ? ipGroupName(cluster, ingress.stack(), backend)
                     : EksAutoModeElb.resourceName(cluster, KIND, ingress.stack(), "-" + backend.nodePort());
             wanted.add(name);
             TargetGroup group = groups.get(name);
             if (group == null) {
                 String vpcId = cluster.getResourcesVpcConfig() == null ? null : cluster.getResourcesVpcConfig().getVpcId();
-                group = elb.createTargetGroup(region, name, "HTTP", null, ip ? ipGroupPort(backend, ready) : backend.nodePort(),
+                group = elb.createTargetGroup(region, name, "HTTP", null,
+                        ip ? ipGroupPort(backend, ready == null ? List.of() : ready) : backend.nodePort(),
                         vpcId, ip ? "ip" : "instance", "HTTP", "traffic-port", true, ingress.healthCheckPath(), 15, 5,
                         null, null, null, "ipv4", tags(cluster, ingress, backend.resource(ingress)));
             } else if (!ingress.healthCheckPath().equals(group.getHealthCheckPath())) {
@@ -513,7 +534,9 @@ final class EksAutoModeIngresses {
                         null, null, null, null, null);
             }
             if (ip) {
-                setTargets(region, group, ready);
+                if (ready != null) {
+                    setTargets(region, group, ready);
+                }
             } else {
                 resources.registerNode(region, group, node);
             }
@@ -546,15 +569,23 @@ final class EksAutoModeIngresses {
         return EksAutoModeElb.resourceName(cluster, IP_KIND + backend.service() + ":", stack, "-" + backend.port());
     }
 
-    /** The {@code ip} target groups made for the Ingress {@code stack}, found by the Service their resource tag names. */
-    private Map<String, TargetGroup> ipTargetGroupsOf(Cluster cluster, String region, String stack) {
+    /**
+     * The target groups made for the Ingress {@code stack}, both types, in one inventory pass: an {@code instance}
+     * group's name hashes {@link #KIND}, an {@code ip} group's the Service its resource tag names.
+     */
+    private Map<String, TargetGroup> targetGroupsOf(Cluster cluster, String region, String stack) {
         return resources.targetGroupsOf(cluster, region, STACK_TAG, tags -> {
             String resource = tags == null ? null : tags.get(RESOURCE_TAG);
             if (resource == null || !resource.startsWith(stack + "-") || resource.lastIndexOf(':') <= stack.length() + 1) {
-                return null;
+                return List.of(KIND);
             }
-            return IP_KIND + resource.substring(stack.length() + 1, resource.lastIndexOf(':')) + ":";
+            return List.of(KIND, IP_KIND + resource.substring(stack.length() + 1, resource.lastIndexOf(':')) + ":");
         }, stack);
+    }
+
+    /** The key {@link #readyEndpoints} files a Service port's endpoints under. */
+    static String endpointKey(String namespace, String service, String portName) {
+        return namespace + "/" + service + ":" + portName;
     }
 
     /**
@@ -579,9 +610,7 @@ final class EksAutoModeIngresses {
                 gone.add(target);
             }
         }
-        if (!gone.isEmpty()) {
-            elb.deregisterTargets(region, group.getTargetGroupArn(), gone);
-        }
+        // New pods are registered before gone ones leave, so a rollout that replaces every pod never empties the group.
         if (!missing.isEmpty()) {
             List<TargetDescription> added = new ArrayList<>();
             for (Endpoint endpoint : missing) {
@@ -591,6 +620,9 @@ final class EksAutoModeIngresses {
                 added.add(target);
             }
             elb.registerTargets(region, group.getTargetGroupArn(), added);
+        }
+        if (!gone.isEmpty()) {
+            elb.deregisterTargets(region, group.getTargetGroupArn(), gone);
         }
     }
 
@@ -693,7 +725,7 @@ final class EksAutoModeIngresses {
 
     private void delete(Cluster cluster, String region, String stack, LoadBalancer lb) {
         resources.delete(cluster, region, STACK_TAG, KIND, stack, lb);
-        ipTargetGroupsOf(cluster, region, stack).values()
+        targetGroupsOf(cluster, region, stack).values()
                 .forEach(group -> elb.deleteTargetGroup(region, group.getTargetGroupArn()));
         LOG.infov("Deleted Application Load Balancer {0} of Ingress {1} of EKS cluster {2}",
                 lb.getLoadBalancerName(), stack, cluster.getName());

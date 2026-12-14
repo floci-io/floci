@@ -914,6 +914,28 @@ class EksClusterManagerTest {
             assertEquals(without, manager.runsWithoutServiceLb(cluster));
         }
 
+        /**
+         * The prefixes a running node hands its pods are those its pod network label names, not those the cluster
+         * leases: a node started on k3s's network, or for an external CNI, holds its lease but hands out none.
+         */
+        @Test
+        void aNodesRunningPodPrefixesAreThoseOfThePodNetworkItWasStartedWith() {
+            Cluster cluster = cluster();
+            cluster.setDockerName("floci-eks-demo");
+            cluster.setNodePodPrefixes(List.of("10.0.1.240/28", "10.0.1.224/28"));
+            when(lifecycleManager.findByName("floci-eks-demo"))
+                    .thenReturn(Optional.of(survivingVpcPodNode("cid-1", "10.0.1.240/28,10.0.1.224/28")));
+
+            assertEquals(List.of("10.0.1.240/28", "10.0.1.224/28"), manager.runningPodPrefixes(cluster));
+
+            when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.of(containerFromJson(
+                    "{\"Id\":\"cid-1\",\"Labels\":{\"io.floci.eks.pod-network\":\"flannel\"}}")));
+            assertEquals(List.of(), manager.runningPodPrefixes(cluster));
+
+            when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.empty());
+            assertEquals(List.of(), manager.runningPodPrefixes(cluster));
+        }
+
         private void stubFreshStart(String containerId, int allocatedPort) {
             when(lifecycleManager.create(any())).thenReturn(containerId);
             when(lifecycleManager.startCreated(any(), any()))

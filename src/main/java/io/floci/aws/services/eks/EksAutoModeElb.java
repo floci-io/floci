@@ -60,15 +60,15 @@ final class EksAutoModeElb {
     /** The target groups made for the object {@code stack} of {@code cluster}, by name, wherever they are attached. */
     Map<String, TargetGroup> targetGroupsOf(Cluster cluster, String region, String stackTag, String kind,
                                             String stack) {
-        return targetGroupsOf(cluster, region, stackTag, tags -> kind, stack);
+        return targetGroupsOf(cluster, region, stackTag, tags -> List.of(kind), stack);
     }
 
     /**
-     * {@link #targetGroupsOf(Cluster, String, String, String, String)} for groups whose names hash a kind their tags
-     * give, by {@code kindOf}; a group it gives none is left out.
+     * {@link #targetGroupsOf(Cluster, String, String, String, String)} for groups whose names hash one of the kinds
+     * their tags give, by {@code kindsOf}, so groups of several kinds are found in one inventory pass.
      */
     Map<String, TargetGroup> targetGroupsOf(Cluster cluster, String region, String stackTag,
-                                            Function<Map<String, String>, String> kindOf, String stack) {
+                                            Function<Map<String, String>, List<String>> kindsOf, String stack) {
         Map<String, TargetGroup> found = new HashMap<>();
         List<TargetGroup> all = elb.describeTargetGroups(region, null, null, null);
         if (all.isEmpty()) {
@@ -79,8 +79,9 @@ final class EksAutoModeElb {
             Map<String, String> groupTags = tags.get(group.getTargetGroupArn());
             Matcher port = PORT_SUFFIX.matcher(group.getTargetGroupName());
             if (stack.equals(stackOf(cluster, groupTags, stackTag)) && port.find()) {
-                String kind = kindOf.apply(groupTags);
-                if (kind != null && resourceName(cluster, kind, stack, "-" + port.group(1)).equals(group.getTargetGroupName())) {
+                String suffix = "-" + port.group(1);
+                if (kindsOf.apply(groupTags).stream()
+                        .anyMatch(kind -> resourceName(cluster, kind, stack, suffix).equals(group.getTargetGroupName()))) {
                     found.put(group.getTargetGroupName(), group);
                 }
             }
