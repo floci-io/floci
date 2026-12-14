@@ -4944,7 +4944,16 @@ floci populates:
   own at the top level of the request, as `sagemaker:TargetModel` is read from an `InvokeEndpoint`'s
   `X-Amzn-SageMaker-Target-Model` and `bedrock:ServiceTier` from an `InvokeModel`'s `X-Amzn-Bedrock-Service-Tier`;
   over Query only at the top level, and no list there. A member named as the key that is a structure of one member
-  is read from that member: `bedrock:ServiceTier` from a `Converse`'s `serviceTier.type`. An operation AWS
+  is read from that member: `bedrock:ServiceTier` from a `Converse`'s `serviceTier.type`. A key the Service Reference
+  types as a list alone, which no member is named as, is read from each value of the list named as the key is in the
+  plural, its name followed by `s`: `lambda:Layer`, "the ARN of a version of an AWS Lambda layer", from each of a
+  `CreateFunction`'s `Layers`, `ecs:subnet` from each of a `CreateService`'s
+  `networkConfiguration.awsvpcConfiguration.subnets`, and `elasticloadbalancing:Subnet` and
+  `elasticloadbalancing:SecurityGroup` from each of a load balancer's `Subnets` and `SecurityGroups`. An ELBv2
+  `CreateLoadBalancer` or `SetSubnets` naming its subnets in `SubnetMappings` gives `elasticloadbalancing:Subnet` none
+  of them. These keys read every numbered value of the list, where Elastic Load Balancing applies the values up to the
+  first missing number, in the `.member.N` form alone. An
+  operation AWS
   authorizes under another action's name is read from its own request, for the keys of that action its request
   names: `Converse`, authorized as `bedrock:InvokeModel`, carries its tier in its body, and `StartAsyncInvoke`,
   authorized the same, carries none, so `InvokeModel`'s headers are not read for it. A header botocore gives a list or a JSON document, or a map of

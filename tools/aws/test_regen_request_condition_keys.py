@@ -350,6 +350,46 @@ STS = {"metadata": {"protocol": "query"}, "operations": {
     "String": {"type": "string"}}}
 
 
+LAMBDA = {"metadata": {"protocol": "rest-json"}, "operations": {
+    "CreateFunction": {"input": {"shape": "CreateFunctionRequest"}},
+    "PublishLayer": {"input": {"shape": "PublishLayerRequest"}},
+    "PutLayer": {"input": {"shape": "PutLayerRequest"}},
+    "TagLayer": {"input": {"shape": "TagLayerRequest"}}}, "shapes": {
+    "CreateFunctionRequest": {"type": "structure", "members": {"Layers": {"shape": "LayerList"}}},
+    # A value of the plural name, deeper in, names nothing beside the list of that name.
+    "PublishLayerRequest": {"type": "structure", "members": {"Layers": {"shape": "LayerList"},
+                                                             "Content": {"shape": "LayerContent"}}},
+    "LayerContent": {"type": "structure", "members": {"Layers": {"shape": "String"}}},
+    # A member of the key's own name is read in place of the list of its plural name.
+    "PutLayerRequest": {"type": "structure", "members": {"Layer": {"shape": "String"},
+                                                         "Layers": {"shape": "LayerList"}}},
+    # A member of the plural name that is no list names nothing.
+    "TagLayerRequest": {"type": "structure", "members": {"Layers": {"shape": "String"}}},
+    "LayerList": {"type": "list", "member": {"shape": "String"}}, "String": {"type": "string"}}}
+
+
+def test_a_key_holding_a_list_is_read_from_the_list_named_as_it_is_in_the_plural():
+    import regen_request_condition_keys as r
+    models = {"lambda": LAMBDA}
+    assert r.listed(["ArrayOfString"]) and r.listed(["ArrayOfARN"])
+    assert not r.listed(["String"]) and not r.listed(["ArrayOfString", "String"]) and not r.listed(None)
+    assert named_member("lambda:CreateFunction", "lambda:Layer", models, True) == ("lambda", "Layers")
+    # A key the reference types as one value is named by no list of its plural name.
+    assert named_member("lambda:CreateFunction", "lambda:Layer", models) is None
+    assert named_member("lambda:PublishLayer", "lambda:Layer", models, True) == ("lambda", "Layers")
+    assert named_member("lambda:PutLayer", "lambda:Layer", models, True) == ("lambda", "Layer")
+    assert named_member("lambda:TagLayer", "lambda:Layer", models, True) is None
+
+
+def test_the_vendored_table_reads_a_list_key_from_its_plural_member():
+    document = json.loads(OUTPUT.read_text())
+    assert document["members"]["lambda:CreateFunction"]["lambda:Layer"] == ["Layers.*"]
+    assert document["members"]["ecs:CreateService"]["ecs:subnet"] == [
+        "networkConfiguration.awsvpcConfiguration.subnets.*"]
+    assert document["members"]["elasticloadbalancing:CreateLoadBalancer"]["elasticloadbalancing:Subnet"] == [
+        "Subnets.member.*"]
+
+
 def test_an_operation_botocore_serves_without_credentials_is_read_for_no_key():
     assert named_member("sts:AssumeRole", "sts:RoleSessionName", {"sts": STS}) == ("sts", "RoleSessionName")
     assert named_member("sts:AssumeRoleWithWebIdentity", "sts:RoleSessionName", {"sts": STS}) is None

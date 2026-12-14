@@ -18,6 +18,8 @@ import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.elasticache.ElastiCacheClient;
+import software.amazon.awssdk.services.elasticloadbalancing.ElasticLoadBalancingClient;
+import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
 import software.amazon.awssdk.services.kms.KmsClient;
 import software.amazon.awssdk.services.kms.model.DataKeyPairSpec;
 import software.amazon.awssdk.services.kms.model.DataKeySpec;
@@ -43,6 +45,7 @@ import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.not;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -165,6 +168,67 @@ class NamedRequestConditionKeysIntegrationTest {
             // Another principal is not refused, so the request reaches Lambda, which has no such function.
             assertThrows(ResourceNotFoundException.class, () -> caller.addPermission(r -> r.functionName(function)
                     .statementId("s").action("lambda:InvokeFunction").principal("s3.amazonaws.com")));
+        }
+    }
+
+    /**
+     * A key holding a list, named as a list member is in the plural, is read from each of its values: each of
+     * UpdateFunctionConfiguration's {@code Layers} as {@code lambda:Layer}.
+     */
+    @Test
+    void aLambdaLayerIsReadFromEachOfTheLayersAFunctionIsGiven() {
+        String layer = "arn:aws:lambda:us-east-1:" + ACCOUNT + ":layer:";
+        UserCredentials layers = deniedWhen("lambda:UpdateFunctionConfiguration",
+                "{\"ForAnyValue:StringLike\":{\"lambda:Layer\":\"arn:aws:lambda:*:*:layer:denied-*\"}}");
+        String function = "missing-" + suffix();
+        try (LambdaClient caller = AwsTestClients.create(LambdaClient.builder(), layers.accessKeyId(),
+                layers.secretAccessKey(), Region.US_EAST_1, endpoint)) {
+            denied(() -> caller.updateFunctionConfiguration(r -> r.functionName(function)
+                    .layers(layer + "allowed:1", layer + "denied-one:1")));
+            reached(() -> caller.updateFunctionConfiguration(r -> r.functionName(function)
+                    .layers(layer + "allowed:1")));
+        }
+    }
+
+    /** Each of CreateService's awsvpc {@code subnets} is read as {@code ecs:subnet}. */
+    @Test
+    void anEcsSubnetIsReadFromEachAwsvpcSubnetOfAService() {
+        UserCredentials subnets = deniedWhen("ecs:CreateService",
+                "{\"ForAnyValue:StringEquals\":{\"ecs:subnet\":\"subnet-denied\"}}");
+        String service = "{\"cluster\":\"missing-" + suffix() + "\",\"serviceName\":\"s\",\"networkConfiguration\":"
+                + "{\"awsvpcConfiguration\":{\"subnets\":[\"subnet-allowed\"%s]}}}";
+        json("ecs", ECS + "CreateService", subnets.accessKeyId(), service.formatted(",\"subnet-denied\""))
+                .statusCode(400).body(containsString("AccessDenied"));
+        json("ecs", ECS + "CreateService", subnets.accessKeyId(), service.formatted(""))
+                .body(not(containsString("AccessDenied")));
+    }
+
+    /**
+     * Each of a load balancer's {@code Subnets} and {@code SecurityGroups}, numbered in a Query form, is read as
+     * {@code elasticloadbalancing:Subnet} and {@code elasticloadbalancing:SecurityGroup}.
+     */
+    @Test
+    void aLoadBalancersSubnetsAndSecurityGroupsAreReadFromEachOfThem() {
+        String balancer = "arn:aws:elasticloadbalancing:us-east-1:" + ACCOUNT + ":loadbalancer/app/missing-"
+                + suffix() + "/0123456789abcdef";
+        UserCredentials balancerSubnets = deniedWhen("elasticloadbalancing:SetSubnets",
+                "{\"ForAnyValue:StringEquals\":{\"elasticloadbalancing:Subnet\":\"subnet-denied\"}}");
+        try (ElasticLoadBalancingV2Client caller = AwsTestClients.create(ElasticLoadBalancingV2Client.builder(),
+                balancerSubnets.accessKeyId(), balancerSubnets.secretAccessKey(), Region.US_EAST_1, endpoint)) {
+            denied(() -> caller.setSubnets(r -> r.loadBalancerArn(balancer).subnets("subnet-allowed",
+                    "subnet-denied")));
+            reached(() -> caller.setSubnets(r -> r.loadBalancerArn(balancer).subnets("subnet-allowed")));
+        }
+
+        String classic = "missing-" + suffix();
+        UserCredentials groups = deniedWhen("elasticloadbalancing:ApplySecurityGroupsToLoadBalancer",
+                "{\"ForAnyValue:StringEquals\":{\"elasticloadbalancing:SecurityGroup\":\"sg-denied\"}}");
+        try (ElasticLoadBalancingClient caller = AwsTestClients.create(ElasticLoadBalancingClient.builder(),
+                groups.accessKeyId(), groups.secretAccessKey(), Region.US_EAST_1, endpoint)) {
+            denied(() -> caller.applySecurityGroupsToLoadBalancer(r -> r.loadBalancerName(classic)
+                    .securityGroups("sg-allowed", "sg-denied")));
+            reached(() -> caller.applySecurityGroupsToLoadBalancer(r -> r.loadBalancerName(classic)
+                    .securityGroups("sg-allowed")));
         }
     }
 
@@ -920,6 +984,17 @@ class NamedRequestConditionKeysIntegrationTest {
         AwsServiceException error = assertThrows(AwsServiceException.class, call);
         assertTrue(error.awsErrorDetails().errorCode().startsWith("AccessDenied"), error.getMessage());
         assertTrue(error.getMessage().contains("with an explicit deny"), error.getMessage());
+    }
+
+    /** Not refused by the deny: the request reaches the service, which may refuse it for reasons of its own. */
+    private static void reached(Executable call) {
+        try {
+            call.execute();
+        } catch (AwsServiceException e) {
+            assertFalse(e.awsErrorDetails().errorCode().startsWith("AccessDenied"), e.getMessage());
+        } catch (Throwable e) {
+            throw new AssertionError(e);
+        }
     }
 
     private static String suffix() {
