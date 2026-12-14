@@ -607,7 +607,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 .orElseThrow(() -> new AwsException("NotFoundException", "Invalid resource id specified", 404));
     }
 
-    public ApiGatewayResource createResource(String region, String apiId, String parentId, Map<String, Object> request) {
+    public synchronized ApiGatewayResource createResource(String region, String apiId, String parentId, Map<String, Object> request) {
         getRestApi(region, apiId);
         ApiGatewayResource parent = getResource(region, apiId, parentId);
         String pathPart = (String) request.get("pathPart");
@@ -625,7 +625,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return resource;
     }
 
-    public void deleteResource(String region, String apiId, String resourceId) {
+    public synchronized void deleteResource(String region, String apiId, String resourceId) {
         ApiGatewayResource resource = getResource(region, apiId, resourceId);
         // The root resource is created with the API and cannot be removed on its own; it
         // goes away only when the API does. Allowing it to be deleted would leave the API
@@ -4361,7 +4361,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return patched ? endpointConfigurationOf(type, vpcEndpointIds) : null;
     }
 
-    public ApiGatewayResource updateResource(String region, String apiId, String resourceId, List<Map<String, String>> patchOperations) {
+    public synchronized ApiGatewayResource updateResource(String region, String apiId, String resourceId, List<Map<String, String>> patchOperations) {
         if (patchOperations == null) {
             throw new AwsException("BadRequestException", "Invalid patch operation", 400);
         }
