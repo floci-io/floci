@@ -3181,7 +3181,8 @@ public class AslExecutor {
         }
         return switch (errorCode) {
             case "AWS.SimpleQueueService.NonExistentQueue" -> "QueueDoesNotExistException";
-            case "UnsupportedOperation" -> "UnsupportedOperationException";
+            case "UnsupportedOperation", "AWS.SimpleQueueService.UnsupportedOperation" -> "UnsupportedOperationException";
+            case "AWS.SimpleQueueService.BatchRequestTooLong" -> "BatchRequestTooLongException";
             case "ReceiptHandleIsInvalid" -> "ReceiptHandleIsInvalidException";
             case "QueueAlreadyExists" -> "QueueNameExistsException";
             case "InvalidAddress" -> "InvalidAddressException";
