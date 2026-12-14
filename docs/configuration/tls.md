@@ -71,7 +71,8 @@ headers do not populate this registry. SNI pins hold only the selected route; th
 data plane resolves the accepted client from this same registry for forwarding and access logs.
 A request's source address resolves through it too, so CloudTrail's `sourceIPAddress`, S3 server
 access logs, a Lambda function URL event's `requestContext.http.sourceIp` and the EKS private endpoint's caller lookup see the client the proxy accepted rather
-than loopback. No authorization decision reads it.
+than loopback. IAM enforcement and S3 bucket policies read it as `aws:SourceIp`
+([IAM](../services/iam.md)).
 
 ## Local CA and Server Certificate
 
