@@ -36,7 +36,7 @@ class StepFunctionsStopExecutionIntegrationTest {
 
     private static final String WAITING_MACHINE = """
             {"StartAt": "W", "States": {"W": {"Type": "Wait", "Seconds": %d, "End": true}}}
-            """;
+            """.formatted(WAIT_SECONDS);
 
     @Inject
     StepFunctionsService stepFunctionsService;
@@ -55,7 +55,7 @@ class StepFunctionsStopExecutionIntegrationTest {
      */
     @Test
     void executionWithNoHistoryInMemoryIsStillStoppable() throws Exception {
-        String executionArn = startWaitingExecution("stop-without-history", WAIT_SECONDS);
+        String executionArn = startExecution("stop-without-history", WAITING_MACHINE);
         Thread.sleep(300);
 
         stepFunctionsService.clear();
@@ -70,11 +70,19 @@ class StepFunctionsStopExecutionIntegrationTest {
 
     @Test
     void stoppedExecutionReportsTheCallersErrorAndCause() {
-        String executionArn = startWaitingExecution("stop-reports-error", Duration.ofMinutes(1).toSeconds());
-        await().atMost(Duration.ofSeconds(10)).until(
-                () -> getExecutionHistory(executionArn).jsonPath().getList("events.type"), hasItem("WaitStateEntered"));
-
-        stopExecution(executionArn, "Manual", "probe");
+        String activityArn = createActivity("stop-reports-error-" + UUID.randomUUID());
+        String executionArn = startExecution("stop-reports-error", """
+                {"StartAt": "Unclaimed", "States": {
+                    "Unclaimed": {"Type": "Task", "Resource": "%s", "End": true}
+                }}
+                """.formatted(activityArn));
+        try {
+            await().atMost(Duration.ofSeconds(10)).until(
+                    () -> getExecutionHistory(executionArn).jsonPath().getList("events.type"),
+                    hasItem("ActivityScheduled"));
+        } finally {
+            stopExecution(executionArn, "Manual", "probe");
+        }
 
         Response described = describeExecution(executionArn);
         assertEquals("ABORTED", described.jsonPath().getString("status"));
@@ -91,7 +99,7 @@ class StepFunctionsStopExecutionIntegrationTest {
      */
     @Test
     void stoppedExecutionStaysAbortedAfterTheWaitElapses() throws Exception {
-        String executionArn = startWaitingExecution("stop-survives-wait", WAIT_SECONDS);
+        String executionArn = startExecution("stop-survives-wait", WAITING_MACHINE);
         Thread.sleep(300);
 
         stopExecution(executionArn, "Manual", "probe");
@@ -122,7 +130,7 @@ class StepFunctionsStopExecutionIntegrationTest {
      */
     @Test
     void abortWithNoReasonOmitsErrorAndCause() throws Exception {
-        String executionArn = startWaitingExecution("stop-without-reason", WAIT_SECONDS);
+        String executionArn = startExecution("stop-without-reason", WAITING_MACHINE);
         Thread.sleep(300);
 
         given()
@@ -152,9 +160,19 @@ class StepFunctionsStopExecutionIntegrationTest {
         assertEquals(expectedDetails, aborted.get("executionAbortedEventDetails"));
     }
 
-    private String startWaitingExecution(String namePrefix, long waitSeconds) {
+    private String createActivity(String name) {
+        return given()
+                .header("X-Amz-Target", "AWSStepFunctions.CreateActivity")
+                .contentType(SFN_CONTENT_TYPE)
+                .body(Map.of("name", name))
+                .when().post("/")
+                .then().statusCode(200)
+                .extract().path("activityArn");
+    }
+
+    private String startExecution(String namePrefix, String definition) {
         String name = namePrefix + "-" + UUID.randomUUID();
-        String stateMachineArn = createStateMachine(name, WAITING_MACHINE.formatted(waitSeconds));
+        String stateMachineArn = createStateMachine(name, definition);
         Response response = given()
                 .header("X-Amz-Target", "AWSStepFunctions.StartExecution")
                 .contentType(SFN_CONTENT_TYPE)
