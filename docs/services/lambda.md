@@ -1385,11 +1385,12 @@ path when using the Docker executor. The function must include VPC subnet and
 security group configuration. The Kubernetes and process executors omit these
 mounts.
 
-Floci initializes a new access-point volume from `RootDirectory.CreationInfo`
-and records completion on the volume, so root permission changes survive
-emulator restarts. Volumes created by older Floci versions keep their existing
-root permissions and can be initialized explicitly. A failed initialization
-stops the launch and retries on the next cold start.
+Floci initializes a new access-point volume from `RootDirectory.CreationInfo`.
+A separate Docker metadata volume records completion, so the Lambda mount
+starts empty and root permission changes survive emulator restarts. Volumes
+created by older Floci versions keep their existing root permissions and can
+be initialized explicitly. A failed initialization stops the launch and
+retries on the next cold start.
 
 The access point's primary and secondary GIDs become supplementary groups.
 Docker group IDs must be in the range 0 to 2147483647. The process keeps its

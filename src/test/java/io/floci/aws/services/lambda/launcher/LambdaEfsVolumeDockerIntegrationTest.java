@@ -6,6 +6,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.ImageProvider;
 import io.floci.aws.services.efs.EfsVolumeMount;
 import io.floci.aws.services.efs.model.AccessPointDescription;
@@ -14,11 +15,14 @@ import io.floci.aws.services.efs.model.PosixUser;
 import io.floci.aws.services.efs.model.RootDirectory;
 import io.floci.aws.testing.TestImages;
 import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.QuarkusTestProfile;
+import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -28,7 +32,10 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 @QuarkusTest
+@TestProfile(LambdaEfsVolumeDockerIntegrationTest.Profile.class)
 class LambdaEfsVolumeDockerIntegrationTest {
+
+    private static final String NAMESPACE = "lambda-efs-it-" + UUID.randomUUID();
 
     @Inject DockerClient dockerClient;
     @Inject ContainerBuilder containerBuilder;
@@ -37,8 +44,15 @@ class LambdaEfsVolumeDockerIntegrationTest {
     @Inject ImageProvider imageProvider;
     @Inject EmulatorConfig config;
 
+    public static final class Profile implements QuarkusTestProfile {
+        @Override
+        public Map<String, String> getConfigOverrides() {
+            return Map.of("floci.docker.resource-namespace", NAMESPACE);
+        }
+    }
+
     @Test
-    void ownerOnlyMountIsWritableAndModeChangesSurviveManagerRestart() {
+    void ownerOnlyMountIsEmptyAndModeChangesSurviveManagerRestart() {
         Assumptions.assumeTrue(dockerAvailable(), "Docker is required for the Lambda EFS mount test");
         String volume = "lambda-efs-test-" + UUID.randomUUID();
         EmulatorConfig.EfsSharingConfig efsConfig = mock(EmulatorConfig.EfsSharingConfig.class);
@@ -50,6 +64,7 @@ class LambdaEfsVolumeDockerIntegrationTest {
             assertEquals(0, runWithMount(lifecycle, efsConfig, accessPoint, volume, """
                     test "$(id -u)" = 1000 &&
                     test "$(stat -c '%u:%g %a' /mnt/test)" = '1000:1000 700' &&
+                    test -z "$(ls -A /mnt/test)" &&
                     echo persisted > /mnt/test/data &&
                     chmod 0710 /mnt/test
                     """));
@@ -57,10 +72,20 @@ class LambdaEfsVolumeDockerIntegrationTest {
                     dockerClient, dockerClient, imageProvider, containerDetector, config);
             assertEquals(0, runWithMount(restarted, efsConfig, accessPoint, volume, """
                     test "$(stat -c '%a' /mnt/test)" = 710 &&
+                    test "$(ls -A /mnt/test)" = data &&
                     grep -qx persisted /mnt/test/data
                     """));
-        } finally {
             lifecycle.removeVolumeStrict(volume);
+            assertEquals(0, runWithMount(restarted, efsConfig, accessPoint, volume, """
+                    test "$(stat -c '%u:%g %a' /mnt/test)" = '1000:1000 700' &&
+                    test -z "$(ls -A /mnt/test)"
+                    """));
+        } finally {
+            try {
+                lifecycle.removeVolumeStrict(volume);
+            } finally {
+                lifecycle.removeVolumeStrict(ContainerStorageHelper.dockerName(config, "efs-access-point-state"));
+            }
         }
     }
 

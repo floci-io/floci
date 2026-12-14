@@ -1116,6 +1116,11 @@ class ContainerLauncherTest {
             String volumeName = "floci-aws-" + ContainerLauncher.efsVolumeToken(accessPointArn);
             verify(lifecycleManager).ensureAccessPointVolume(volumeName, 1000L, 1001L, "2775", "busybox:stable");
             ContainerSpec spec = captureRealContainerSpec();
+            Mount accessPointMount = spec.mounts().stream()
+                    .filter(mount -> "/mnt/shared".equals(mount.getTarget()))
+                    .findFirst()
+                    .orElseThrow();
+            assertEquals(Boolean.TRUE, accessPointMount.getVolumeOptions().getNoCopy());
             assertEquals(List.of("1001", "1002", "1003"), spec.groupAdd());
             assertNull(spec.user());
         } finally {

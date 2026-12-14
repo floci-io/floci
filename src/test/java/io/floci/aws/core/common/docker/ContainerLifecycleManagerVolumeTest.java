@@ -464,11 +464,13 @@ class ContainerLifecycleManagerVolumeTest {
 
     @Test
     void accessPointInitFailurePropagatesAndRetriesOnNextLaunch() {
+        String generation = "4d8e430a-003a-4077-8975-2d56f3176c5b";
         InspectVolumeCmd inspect = mock(InspectVolumeCmd.class);
         InspectVolumeResponse volume = mock(InspectVolumeResponse.class);
         when(dockerClient.inspectVolumeCmd("shared")).thenReturn(inspect);
+        when(dockerClient.inspectVolumeCmd("floci-aws-efs-access-point-state")).thenReturn(inspect);
         when(inspect.exec()).thenReturn(volume);
-        when(volume.getLabels()).thenReturn(Map.of(ContainerLifecycleManager.EFS_ACCESS_POINT_ROOT_LABEL, "true"));
+        when(volume.getLabels()).thenReturn(Map.of(ContainerLifecycleManager.EFS_ACCESS_POINT_ROOT_LABEL, generation));
 
         CreateContainerCmd create = mock(CreateContainerCmd.class, RETURNS_SELF);
         CreateContainerResponse created = mock(CreateContainerResponse.class);
@@ -490,9 +492,9 @@ class ContainerLifecycleManagerVolumeTest {
 
         verify(dockerClient, times(2)).createContainerCmd("busybox:stable");
         verify(create, times(2)).withCmd("sh", "-c",
-                "if [ -d /floci-shared-volume/.floci-efs-root-initialized ]; then exit 0; fi; "
+                "if [ -d /floci-efs-state/" + generation + " ]; then exit 0; fi; "
                         + "chown 1000:1000 /floci-shared-volume && chmod 0700 /floci-shared-volume && "
-                        + "mkdir -m 0700 /floci-shared-volume/.floci-efs-root-initialized");
+                        + "mkdir -m 0700 /floci-efs-state/" + generation);
     }
 
     @Test
