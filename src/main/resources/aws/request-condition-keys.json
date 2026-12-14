@@ -10176,5 +10176,404 @@
         ]
       }
     }
+  },
+  "arnKeyResources": {
+    "ecs:CreateTaskSet": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      },
+      "ecs:service": {
+        "type": "service",
+        "fill": {
+          "ClusterName": "cluster",
+          "ServiceName": "service"
+        },
+        "arnOf": {
+          "cluster": "cluster"
+        }
+      }
+    },
+    "ecs:DeleteAttributes": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      }
+    },
+    "ecs:DeleteService": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      }
+    },
+    "ecs:DeleteTaskSet": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      },
+      "ecs:service": {
+        "type": "service",
+        "fill": {
+          "ClusterName": "cluster",
+          "ServiceName": "service"
+        },
+        "arnOf": {
+          "cluster": "cluster"
+        }
+      }
+    },
+    "ecs:DescribeContainerInstances": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      }
+    },
+    "ecs:DescribeServices": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      }
+    },
+    "ecs:DescribeTaskSets": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      },
+      "ecs:service": {
+        "type": "service",
+        "fill": {
+          "ClusterName": "cluster",
+          "ServiceName": "service"
+        },
+        "arnOf": {
+          "cluster": "cluster"
+        }
+      }
+    },
+    "ecs:DescribeTasks": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      }
+    },
+    "ecs:ExecuteCommand": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      },
+      "ecs:task": {
+        "type": "task",
+        "fill": {
+          "ClusterName": "cluster",
+          "TaskId": "task"
+        },
+        "arnOf": {
+          "cluster": "cluster"
+        },
+        "defaults": {
+          "cluster": "cluster"
+        }
+      }
+    },
+    "ecs:GetTaskProtection": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      }
+    },
+    "ecs:ListServices": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      }
+    },
+    "ecs:ListTasks": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      }
+    },
+    "ecs:PutAttributes": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      }
+    },
+    "ecs:RunTask": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      }
+    },
+    "ecs:StartTask": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      }
+    },
+    "ecs:StopTask": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      }
+    },
+    "ecs:UpdateContainerAgent": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      }
+    },
+    "ecs:UpdateContainerInstancesState": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      }
+    },
+    "ecs:UpdateServicePrimaryTaskSet": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      }
+    },
+    "ecs:UpdateTaskProtection": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      }
+    },
+    "ecs:UpdateTaskSet": {
+      "ecs:cluster": {
+        "type": "cluster",
+        "fill": {
+          "ClusterName": "cluster"
+        }
+      },
+      "ecs:service": {
+        "type": "service",
+        "fill": {
+          "ClusterName": "cluster",
+          "ServiceName": "service"
+        },
+        "arnOf": {
+          "cluster": "cluster"
+        }
+      }
+    },
+    "secretsmanager:AssociateCrossAccountReplica": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:CancelRotateSecret": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:DeleteResourcePolicy": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:DeleteSecret": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:DescribeSecret": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:DisassociateCrossAccountReplica": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:GetResourcePolicy": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:GetSecretValue": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:ListResourcePolicies": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:ListSecretVersionIds": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:PutResourcePolicy": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:PutSecretValue": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:RemoveRegionsFromReplication": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:ReplicateSecretToRegions": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:RestoreSecret": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:RotateSecret": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:StopReplicationToReplica": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:TagResource": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:UntagResource": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:UpdateSecret": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:UpdateSecretVersionStage": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    },
+    "secretsmanager:ValidateResourcePolicy": {
+      "secretsmanager:SecretId": {
+        "type": "Secret",
+        "fill": {
+          "SecretId": "SecretId"
+        }
+      }
+    }
   }
 }

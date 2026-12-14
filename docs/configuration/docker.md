@@ -489,10 +489,10 @@ The following was measured with Docker Engine 29.9.2 in rootless mode on Ubuntu 
 - Lambda, RDS, Aurora, ElastiCache, MemoryDB, ECS, CodeBuild and EC2 instances (UserData and IMDS) worked.
 - A privileged container could not read or mount the host's disk, create a device node, read `/etc/shadow` through a bind mount of `/`, or write to the host's system directories. On the host, container processes belonged to the daemon's user or to its subordinate IDs.
 - The daemon user's own files, its home directory included, were readable from a container. Give the daemon a dedicated user that owns nothing else.
+- EKS real mode needs the cgroup v2 controllers delegated to the daemon's user, as Docker's [Limiting resources](https://docs.docker.com/engine/security/rootless/tips/#limiting-resources) section describes (`Delegate=cpu cpuset io memory pids` for `user@.service`). Without `cpuset`, k3s exits with `failed to find cpuset cgroup (v2)`. The node came up with those five controllers; fewer were not tested.
 
 Current limits on a rootless daemon:
 
-- EKS real mode does not work. The kubelet in the k3s node stops with `open /dev/kmsg: operation not permitted`. Once the node has exited four times, Floci leaves it stopped and the cluster stays in `CREATING`. Mock mode (`FLOCI_SERVICES_EKS_MOCK=true`) starts no node and is not affected.
 - EBS volumes cannot be attached as block devices: `losetup` is denied in a rootless daemon's containers, so `AttachVolume` fails with `InternalError`. With `FLOCI_SERVICES_EC2_VOLUME_BLOCK_DEVICES=false` the attachment is recorded as [metadata only](../services/ec2.md#volumes).
 
 ## Running on Podman (rootless)

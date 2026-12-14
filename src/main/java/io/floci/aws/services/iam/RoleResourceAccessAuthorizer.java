@@ -117,7 +117,8 @@ public class RoleResourceAccessAuthorizer {
                                                  String account, String region, JsonNode request) {
         return heldResourceRefusal(roleArn, action, type, name, account, region, request, target -> {
             Map<String, List<String>> carried = request == null ? null
-                    : conditionContext.jsonRequestConditions(action, request);
+                    : conditionContext.jsonRequestConditions(action, request, region,
+                            AwsArnUtils.parse(roleArn).accountId());
             return conditionContext.withResourceContext(carried == null ? Map.of() : carried, action, target);
         });
     }
@@ -136,7 +137,7 @@ public class RoleResourceAccessAuthorizer {
                                              String account, String region, JsonNode request) {
         return heldResourceRefusal(roleArn, use.action(), use.type(), name, account, region, request,
                 target -> conditionContext.forwardedConditions(use, target, region,
-                        AwsArnUtils.parse(target).partition(), request));
+                        AwsArnUtils.parse(target).partition(), AwsArnUtils.parse(roleArn).accountId(), request));
     }
 
     /**

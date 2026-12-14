@@ -48,6 +48,7 @@ import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.EfsVolumeConfiguration;
 import io.floci.aws.services.ecs.model.FirelensConfiguration;
 import io.floci.aws.services.ecs.model.KeyValuePair;
+import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.LogConfiguration;
 import io.floci.aws.services.ecs.model.ManagedAgent;
 import io.floci.aws.services.ecs.model.MountPoint;
@@ -60,9 +61,8 @@ import io.floci.aws.services.ecs.model.TaskNetworkInterface;
 import io.floci.aws.services.ecs.model.Volume;
 import io.floci.aws.services.ecs.model.VolumeFrom;
 import io.floci.aws.services.efs.EfsService;
+import io.floci.aws.services.efs.EfsVolumeMount;
 import io.floci.aws.services.efs.model.AccessPointDescription;
-import io.floci.aws.services.efs.model.CreationInfo;
-import io.floci.aws.services.efs.model.PosixUser;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
@@ -355,7 +355,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 String metadataId = UUID.randomUUID().toString().replace("-", "");
                 metadataIdsByContainer.put(def.getName(), metadataId);
                 envVarsByContainer.put(def, buildEnvVars(def, overridesByName.get(def.getName()), region,
-                        metadataId, taskRoleEndpoint.vending()));
+                        task.getLaunchType(), metadataId, taskRoleEndpoint.vending()));
                 imagesByContainer.put(def,
                         containerBuilder.resolveImage(ecrRegistryManager.rewriteImageUri(def.getImage())));
             }
@@ -2206,7 +2206,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
     }
 
     private List<String> buildEnvVars(ContainerDefinition def, ContainerOverride override, String region,
-                                      String metadataId, boolean vendingTaskRoleCredentials) {
+                                      LaunchType launchType, String metadataId, boolean vendingTaskRoleCredentials) {
         // AWS SDK baseline (endpoint + region + credentials) first so the task can reach the
         // emulator, then the task-def environment, then task-def secrets, then the override
         // environment. Later entries win on key conflict, so an explicit task-def value or
@@ -2217,6 +2217,12 @@ public class EcsContainerManager implements DnsClientVpcSource {
             if (eq > 0) {
                 envMap.put(kv.substring(0, eq), kv.substring(eq + 1));
             }
+        }
+        if (launchType == LaunchType.FARGATE || launchType == LaunchType.EC2) {
+            envMap.put("AWS_EXECUTION_ENV", "AWS_ECS_" + launchType.name());
+        } else if (launchType == null) {
+            LOG.debugv("Skipping the AWS_EXECUTION_ENV default for container {0} because its task has no launch type",
+                    def.getName());
         }
         if (vendingTaskRoleCredentials) {
             // The SDK credential chain reads the environment before the container-credentials
@@ -2552,52 +2558,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
     private void mountEfsVolume(ContainerBuilder.Builder specBuilder, EfsVolumeConfiguration efs, MountPoint mp,
                                 String region) {
         String efsVolumeName = efsVolumeName(efs.fileSystemId(), efs.accessPointId(), efs.rootDirectory());
-        EmulatorConfig.EfsSharingConfig efsCfg = config.storage().efs();
-        AccessPointDescription accessPoint = resolveEfsAccessPoint(efs, region);
-        CreationInfo creation = accessPoint != null && accessPoint.getRootDirectory() != null
-                ? accessPoint.getRootDirectory().getCreationInfo() : null;
-        if (creation != null) {
-            if (creation.getOwnerUid() == null || creation.getOwnerGid() == null
-                    || creation.getPermissions() == null) {
-                throw new AwsException("ClientException",
-                        "EFS access point " + efs.accessPointId() + " has incomplete CreationInfo", 400);
-            }
-            if (!ContainerLifecycleManager.isValidPermissions(creation.getPermissions())) {
-                throw new AwsException("ClientException",
-                        "EFS access point " + efs.accessPointId() + " has invalid CreationInfo permissions: "
-                                + creation.getPermissions(), 400);
-            }
-            lifecycleManager.ensureSharedVolume(efsVolumeName, creation.getOwnerUid(), creation.getOwnerGid(),
-                    creation.getPermissions(), efsCfg.initImage());
-        } else {
-            lifecycleManager.ensureSharedVolume(efsVolumeName,
-                    efsCfg.ownerUid(), efsCfg.ownerGid(), efsCfg.rootPermissions(), efsCfg.initImage());
-        }
-        specBuilder.withNamedVolume(efsVolumeName, mp.containerPath(), Boolean.TRUE.equals(mp.readOnly()));
-        PosixUser posixUser = accessPoint != null ? accessPoint.getPosixUser() : null;
-        if (posixUser != null) {
-            if (posixUser.getUid() == null || posixUser.getGid() == null) {
-                throw new AwsException("ClientException",
-                        "EFS access point " + efs.accessPointId() + " has incomplete PosixUser", 400);
-            }
-            specBuilder.withGroupAdd(String.valueOf(posixUser.getGid()));
-            if (posixUser.getSecondaryGids() != null) {
-                for (Long gid : posixUser.getSecondaryGids()) {
-                    if (gid != null) {
-                        specBuilder.withGroupAdd(String.valueOf(gid));
-                    }
-                }
-            }
-            return;
-        }
-        efsCfg.mountUser().ifPresent(u -> {
-            if (!u.matches("^\\d+(:\\d+)?$")) {
-                throw new IllegalArgumentException(
-                        "floci.storage.efs.mount-user must be \"uid\" or \"uid:gid\": " + u);
-            }
-            specBuilder.withUser(u);
-        });
-        efsCfg.mountGroupAdd().ifPresent(gid -> specBuilder.withGroupAdd(String.valueOf(gid)));
+        EfsVolumeMount.attach(specBuilder, lifecycleManager, config.storage().efs(), resolveEfsAccessPoint(efs, region),
+                efsVolumeName, mp.containerPath(), Boolean.TRUE.equals(mp.readOnly()));
     }
 
     private AccessPointDescription resolveEfsAccessPoint(EfsVolumeConfiguration efs, String region) {

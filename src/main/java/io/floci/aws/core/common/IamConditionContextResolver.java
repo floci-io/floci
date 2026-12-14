@@ -94,6 +94,13 @@ public class IamConditionContextResolver {
     private static final String FILLING_STEP = "*(";
     /** Reads no key holding a variable: a Query form, an XML body or a URL's parameters carry none. */
     private static final Function<String, Map<String, List<String>>> NOTHING_FILLED = member -> Map.of();
+    /**
+     * Names no resource a key holding an ARN is the ARN of: the requests read from a Query form or a URL's parameters
+     * alone (STS's trust forms, EC2 Instance Connect's tunnels, Session Manager's channels) are of no action the table
+     * gives such a resource ({@link RequestConditionKeys#arnResource}).
+     */
+    private static final Function<RequestResourceMembers.Resource, List<String>> NAMING_NOTHING =
+            resource -> List.of();
 
     /** Set by {@code ResourceArnBuilder.readJsonBody}, which runs earlier in the same filter pass. */
     static final String BUFFERED_JSON_BODY = "floci.bufferedJsonBody";
@@ -609,7 +616,7 @@ public class IamConditionContextResolver {
         Map<String, List<String>> withMembers = new HashMap<>(context);
         Map<String, List<String>> members = requestConditions(action,
                 member -> formValues(form, member.startsWith("?") ? member.substring(1) : member),
-                NOTHING_FILLED, null);
+                NOTHING_FILLED, NAMING_NOTHING, null);
         if (members != null) {
             withMembers.putAll(members);
         }
@@ -759,7 +766,7 @@ public class IamConditionContextResolver {
         return requestConditions(action, member -> {
             String value = parameter.apply(member.startsWith("?") ? member.substring(1) : member);
             return value == null ? List.of() : List.of(value);
-        }, NOTHING_FILLED, null);
+        }, NOTHING_FILLED, NAMING_NOTHING, null);
     }
 
     /**
@@ -778,7 +785,10 @@ public class IamConditionContextResolver {
      * members the table gives it apart, where it does ({@link RequestConditionKeys#entry}): Converse's guardrail, in
      * its body. A request a documented route takes ({@link #readNoMembers}) gives a member only where
      * its route locates it, so S3 Tables' Iceberg routes give {@code s3tables:namespace} the path's
-     * {@code {namespace}}, never a query parameter the caller adds.
+     * {@code {namespace}}, never a query parameter the caller adds. A key holding an ARN whose member names its
+     * resource by a name or an id ({@link RequestConditionKeys#arnResource}) holds the ARN the request names that
+     * resource by, as {@link RequestResources} reads it: {@code ecs:cluster} the ARN of the cluster an ECS request
+     * names, {@code secretsmanager:SecretId} that of the secret Secrets Manager holds under the name given.
      */
     private Map<String, List<String>> requestMemberConditions(String credentialScope, String action,
                                                               String operation, ContainerRequestContext ctx) {
@@ -850,7 +860,11 @@ public class IamConditionContextResolver {
                             .map(List::of).orElse(List.of())
                     : body.apply(member);
         };
-        return requestConditions(entry, member -> formattedValues(entry, member, values), filled,
+        String region = requestRegion();
+        Function<RequestResourceMembers.Resource, List<String>> named = resource -> RequestResources.resourceArns(
+                entry, resource, ctx, regionResolver.partitionForRegion(region), region, requestContext.getAccountId(),
+                storedResourceArns(namespace), IamActionRegistry.pathLabels(credentialScope, ctx));
+        return requestConditions(entry, member -> formattedValues(entry, member, values), filled, named,
                 requestConditionSpelling(namespace));
     }
 
@@ -991,10 +1005,12 @@ public class IamConditionContextResolver {
      */
     private static Map<String, List<String>> requestConditions(String action, Function<String, List<String>> values,
                                                                Function<String, Map<String, List<String>>> filled,
+                                                               Function<RequestResourceMembers.Resource,
+                                                                       List<String>> resourceArns,
                                                                RequestConditionSpelling spelling) {
         Map<String, List<String>> conditions = new LinkedHashMap<>();
         for (String key : RequestConditionKeys.requestKeys(action)) {
-            // A key holding an ARN takes no name a member also accepts (ECS's cluster): AWS gives it the ARN.
+            // A key holding an ARN takes no name a member also accepts (ECS's cluster) as it is: AWS gives it the ARN.
             boolean arns = RequestConditionKeys.takesArns(key);
             for (String member : RequestConditionKeys.members(action, key)) {
                 String shape = RequestConditionKeys.shape(action, member);
@@ -1007,9 +1023,16 @@ public class IamConditionContextResolver {
                         continue;
                     }
                     String prefix = RequestConditionKeys.namePrefix(key);
-                    addConditions(conditions, key, prefix == null ? values.apply(member)
-                            : prefixedNames(values.apply(member), prefix, key.substring(0, key.indexOf(':'))), arns,
+                    List<String> given = values.apply(member);
+                    addConditions(conditions, key, prefix == null ? given
+                            : prefixedNames(given, prefix, key.substring(0, key.indexOf(':'))), arns,
                             shape, spelling, false);
+                    // A member naming the resource by a name or an id gives the key that resource's ARN, the one the
+                    // request is checked on: ECS's cluster of that name, the secret Secrets Manager finds by it.
+                    RequestResourceMembers.Resource resource = RequestConditionKeys.arnResource(action, key);
+                    if (resource != null && given.stream().anyMatch(value -> !AwsArnUtils.isArn(value))) {
+                        addConditions(conditions, key, resourceArns.apply(resource), true, null, null, false);
+                    }
                     continue;
                 }
                 Map<String, List<String>> pairs = filled.apply(member);
@@ -1118,14 +1141,20 @@ public class IamConditionContextResolver {
      * The keys a request for {@code action} carries in its JSON {@code body}, read from the table in
      * {@code request-condition-keys.json} as {@link #requestMemberConditions} reads a JSON request's body: a request
      * a service sends another as the caller, such as the {@code kms:GenerateDataKey} S3 sends KMS with the encryption
-     * context it writes, carries {@code kms:EncryptionContext:aws:s3:arn} so. Null when it carries none.
+     * context it writes, carries {@code kms:EncryptionContext:aws:s3:arn} so. A key holding an ARN whose member names
+     * its resource by a name holds the ARN of the resource of that name in {@code region} of {@code accountId}, the
+     * caller's account, whose resources a name names whatever account the request is made on, looked up there alone.
+     * Null when it carries none.
      */
-    public Map<String, List<String>> jsonRequestConditions(String action, JsonNode body) {
+    public Map<String, List<String>> jsonRequestConditions(String action, JsonNode body, String region,
+                                                           String accountId) {
         String namespace = action.substring(0, action.indexOf(':'));
         return requestConditions(action,
                 member -> formattedValues(action, member,
                         named -> memberValues(body, named, "boolean".equals(RequestConditionKeys.type(action, named)))),
                 member -> filledValues(body, member, "boolean".equals(RequestConditionKeys.type(action, member))),
+                resource -> RequestResources.resourceArns(action, resource, body,
+                        regionResolver.partitionForRegion(region), region, accountId, storedResourceArns(namespace)),
                 requestConditionSpelling(namespace));
     }
 
@@ -1210,13 +1239,16 @@ public class IamConditionContextResolver {
      * those its body carries, the ones every such call holds ({@link #putForwardedCallValues}), the service it comes
      * through under the key the table names for it, and those the resource gives it ({@link #withResourceContext}).
      *
-     * @param partition the partition of the caller, whose service endpoint the request comes through
-     * @param request   the JSON body of the forwarded request, or null for one whose body no condition key reads
+     * @param partition     the partition of the caller, whose service endpoint the request comes through
+     * @param callerAccount the caller's account, whose resources the request names by name
+     * @param request       the JSON body of the forwarded request, or null for one whose body no condition key reads
      */
     public Map<String, List<String>> forwardedConditions(IamAuthorizedActions.Forwarded use, String target,
-                                                         String region, String partition, JsonNode request) {
+                                                         String region, String partition, String callerAccount,
+                                                         JsonNode request) {
         Map<String, List<String>> context = new HashMap<>();
-        Map<String, List<String>> carried = request == null ? null : jsonRequestConditions(use.action(), request);
+        Map<String, List<String>> carried = request == null ? null
+                : jsonRequestConditions(use.action(), request, region, callerAccount);
         if (carried != null) {
             context.putAll(carried);
         }

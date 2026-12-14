@@ -3,8 +3,10 @@ package io.floci.aws.services.ecs;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.services.ecs.container.EcsRequestShapes;
 import io.floci.aws.services.ecs.container.HostVolumePolicy;
 import io.floci.aws.services.ecs.model.Attribute;
 import io.floci.aws.services.ecs.model.AwsVpcConfiguration;
@@ -67,6 +69,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
+import java.util.function.BiFunction;
 
 @ApplicationScoped
 public class EcsJsonHandler {
@@ -1233,6 +1236,9 @@ public class EcsJsonHandler {
             "dockerLabels", "repositoryCredentials");
 
     private List<ContainerDefinition> parseContainerDefinitions(JsonNode node) {
+        if (!node.isMissingNode() && !node.isNull()) {
+            EcsRequestShapes.checkContainerDefinitions(node);
+        }
         List<ContainerDefinition> result = new ArrayList<>();
         if (!node.isArray()) {
             return result;
@@ -1241,7 +1247,7 @@ public class EcsJsonHandler {
             ContainerDefinition def = new ContainerDefinition();
             def.setName(JsonNodes.asText(item.path("name")));
             def.setImage(JsonNodes.asText(item.path("image")));
-            def.setEssential(JsonNodes.asBoolean(item.path("essential"), true));
+            def.setEssential(deserializedBoolean(item.path("essential"), true));
             if (item.has("cpu")) { def.setCpu(JsonNodes.asInt(item.path("cpu"), 0)); }
             if (item.has("memory")) { def.setMemory(JsonNodes.asInt(item.path("memory"), 0)); }
             if (item.has("memoryReservation")) { def.setMemoryReservation(JsonNodes.asInt(item.path("memoryReservation"), 0)); }
@@ -1254,7 +1260,7 @@ public class EcsJsonHandler {
             if (item.has("secrets")) {
                 def.setSecrets(parseSecrets(item.path("secrets")));
             }
-            def.setMountPoints(parseMountPoints(item.path("mountPoints")));
+            def.setMountPoints(parseMountPoints(item.path("mountPoints"), EcsJsonHandler::deserializedBoolean));
             def.setVolumesFrom(parseVolumesFrom(item.path("volumesFrom")));
             if (item.has("dependsOn")) {
                 def.setDependsOn(parseDependsOn(item.path("dependsOn"), def.getName()));
@@ -1281,15 +1287,19 @@ public class EcsJsonHandler {
             }
             if (item.hasNonNull("hostname")) { def.setHostname(JsonNodes.asText(item.path("hostname"))); }
             if (item.hasNonNull("readonlyRootFilesystem")) {
-                def.setReadonlyRootFilesystem(JsonNodes.asBoolean(item.path("readonlyRootFilesystem"), false));
+                def.setReadonlyRootFilesystem(deserializedBoolean(item.path("readonlyRootFilesystem"), false));
             }
-            if (item.hasNonNull("privileged")) { def.setPrivileged(JsonNodes.asBoolean(item.path("privileged"), false)); }
+            if (item.hasNonNull("privileged")) {
+                def.setPrivileged(deserializedBoolean(item.path("privileged"), false));
+            }
             if (item.hasNonNull("disableNetworking")) {
-                def.setDisableNetworking(JsonNodes.asBoolean(item.path("disableNetworking"), false));
+                def.setDisableNetworking(deserializedBoolean(item.path("disableNetworking"), false));
             }
-            if (item.hasNonNull("interactive")) { def.setInteractive(JsonNodes.asBoolean(item.path("interactive"), false)); }
+            if (item.hasNonNull("interactive")) {
+                def.setInteractive(deserializedBoolean(item.path("interactive"), false));
+            }
             if (item.hasNonNull("pseudoTerminal")) {
-                def.setPseudoTerminal(JsonNodes.asBoolean(item.path("pseudoTerminal"), false));
+                def.setPseudoTerminal(deserializedBoolean(item.path("pseudoTerminal"), false));
             }
             if (item.has("links")) { def.setLinks(jsonArrayToList(item.path("links"))); }
             if (item.has("dnsServers")) { def.setDnsServers(jsonArrayToList(item.path("dnsServers"))); }
@@ -1314,6 +1324,16 @@ public class EcsJsonHandler {
             result.add(def);
         }
         return result;
+    }
+
+    /**
+     * A container definition's boolean member as ECS's deserializer reads it, once {@link EcsRequestShapes} has refused
+     * any other JSON type: a JSON boolean, or {@code true} or {@code false} as text in any case, as IAM reads it for
+     * {@code ecs:privileged}; {@code defaultValue} where it is absent or null.
+     */
+    private static boolean deserializedBoolean(JsonNode node, boolean defaultValue) {
+        Boolean read = JsonBooleanCoercion.deserialized(node);
+        return read == null ? defaultValue : read;
     }
 
     private List<PortMapping> parsePortMappings(JsonNode node) {
@@ -1399,7 +1419,7 @@ public class EcsJsonHandler {
         for (JsonNode item : node) {
             result.add(new VolumeFrom(
                     JsonNodes.asText(item.path("sourceContainer")),
-                    item.hasNonNull("readOnly") ? JsonNodes.asBoolean(item.get("readOnly"), false) : null));
+                    item.hasNonNull("readOnly") ? deserializedBoolean(item.get("readOnly"), false) : null));
         }
         return result;
     }
@@ -1622,6 +1642,11 @@ public class EcsJsonHandler {
     }
 
     public List<MountPoint> parseMountPoints(JsonNode node) {
+        return parseMountPoints(node, JsonNodes::asBoolean);
+    }
+
+    /** The mount points, each {@code readOnly} read by {@code readOnly}, false where it holds no boolean. */
+    private static List<MountPoint> parseMountPoints(JsonNode node, BiFunction<JsonNode, Boolean, Boolean> readOnly) {
         List<MountPoint> result = new ArrayList<>();
         if (!node.isArray()) {
             return result;
@@ -1630,7 +1655,7 @@ public class EcsJsonHandler {
             result.add(new MountPoint(
                     JsonNodes.asText(item.path("sourceVolume")),
                     JsonNodes.asText(item.path("containerPath")),
-                    item.hasNonNull("readOnly") ? JsonNodes.asBoolean(item.get("readOnly"), false) : null));
+                    item.hasNonNull("readOnly") ? readOnly.apply(item.get("readOnly"), false) : null));
         }
         return result;
     }

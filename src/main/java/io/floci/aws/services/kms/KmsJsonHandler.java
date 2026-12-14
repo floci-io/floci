@@ -46,13 +46,19 @@ public class KmsJsonHandler {
     }
 
     /**
-     * Answers {@code action}. A dry run is one of an operation whose request takes {@code DryRun}: it is checked as
+     * Answers {@code action}. First, each member its input gives as a boolean is read as KMS's deserializer reads one
+     * ({@link #booleanMember}), so one of another JSON type, such as a number, is refused before anything else: IAM
+     * gives such a value no condition key, and an operation reading it otherwise would act on a request AWS refuses.
+     * A dry run is one of an operation whose request takes {@code DryRun}: it is checked as
      * the call itself is, and is then answered with DryRunOperationException, the grant calls answering before they
      * change anything, and the others in place of their result, recording no use of a key ({@link #used}). Before
      * the operation runs, each key identifier member its request requires is checked, and a key member KMS refuses
      * an alias in is refused one ({@link KmsService#refuseAliases}).
      */
     public Response handle(String action, JsonNode request, String region) {
+        for (String member : KmsRequestShapes.booleanMembers(action)) {
+            booleanMember(request, member);
+        }
         boolean dryRun = KmsRequestShapes.takes(action, "DryRun") && dryRun(request);
         for (String member : KmsRequestShapes.requiredKeyMembers(action)) {
             validateKeyIdMember(request, member);

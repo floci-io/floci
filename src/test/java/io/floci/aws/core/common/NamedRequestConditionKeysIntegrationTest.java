@@ -215,20 +215,66 @@ class NamedRequestConditionKeysIntegrationTest {
     }
 
     /**
-     * A key holding an ARN takes no name a member also accepts: {@code ecs:cluster} is given a cluster's ARN, and a
-     * request naming the cluster by its name gives it no value, so a condition matching the name matches nothing.
+     * A key holding an ARN whose member takes a name too holds the ARN of the resource the name names:
+     * {@code ecs:cluster} is the cluster's ARN whether a ListServices, whose own resources read nothing from its
+     * cluster, names it by its ARN or by its name, so a condition on the ARN refuses both and one on the name alone
+     * matches neither. A task set's {@code ecs:service} given by its name is the ARN of the service of that name in
+     * the cluster the request names.
      */
     @Test
-    void anArnKeyTakesNoNameItsMemberAlsoAccepts() {
-        String cluster = "denied-" + suffix();
+    void anArnKeyHoldsTheArnOfTheResourceItsMemberNamesByName() {
+        String id = suffix();
+        String cluster = "denied-" + id;
         UserCredentials byArn = deniedWhen("ecs:ListServices",
                 "{\"ArnLike\":{\"ecs:cluster\":\"arn:aws:ecs:*:*:cluster/denied-*\"}}");
         json("ecs", ECS + "ListServices", byArn.accessKeyId(),
                 "{\"cluster\":\"arn:aws:ecs:us-east-1:" + ACCOUNT + ":cluster/" + cluster + "\"}").statusCode(400)
                 .body(containsString("AccessDenied"));
+        json("ecs", ECS + "ListServices", byArn.accessKeyId(), "{\"cluster\":\"" + cluster + "\"}").statusCode(400)
+                .body(containsString("AccessDenied"));
+        json("ecs", ECS + "ListServices", byArn.accessKeyId(), "{\"cluster\":\"allowed-" + id + "\"}")
+                .body(not(containsString("AccessDenied")));
         UserCredentials byName = deniedWhen("ecs:ListServices", "{\"StringLike\":{\"ecs:cluster\":\"denied-*\"}}");
         json("ecs", ECS + "ListServices", byName.accessKeyId(), "{\"cluster\":\"" + cluster + "\"}")
                 .body(not(containsString("AccessDenied")));
+        UserCredentials service = deniedWhen("ecs:CreateTaskSet", "{\"ArnEquals\":{\"ecs:service\":"
+                + "\"arn:aws:ecs:us-east-1:" + ACCOUNT + ":service/" + cluster + "/api\"}}");
+        String taskSet = "{\"cluster\":\"" + cluster + "\",\"service\":\"%s\",\"taskDefinition\":\"web\"}";
+        json("ecs", ECS + "CreateTaskSet", service.accessKeyId(), taskSet.formatted("api")).statusCode(400)
+                .body(containsString("AccessDenied"));
+        json("ecs", ECS + "CreateTaskSet", service.accessKeyId(), taskSet.formatted("other"))
+                .body(not(containsString("AccessDenied")));
+    }
+
+    /**
+     * {@code secretsmanager:SecretId} of a request naming its secret by name is the ARN Secrets Manager holds the
+     * secret under, the characters it adds to the name included, so a condition on that exact ARN refuses a
+     * GetSecretValue naming the secret either way, and serves one naming another secret.
+     */
+    @Test
+    void aSecretNamedByItsNameIsCheckedOnTheArnSecretsManagerHoldsItUnder() {
+        String id = suffix();
+        try (SecretsManagerClient admin = AwsTestClients.create(SecretsManagerClient.builder(), ACCOUNT,
+                Region.US_EAST_1, endpoint)) {
+            List<String> created = new ArrayList<>();
+            try {
+                String held = admin.createSecret(r -> r.name("held-" + id).secretString("s")).arn();
+                created.add(held);
+                created.add(admin.createSecret(r -> r.name("other-" + id).secretString("s")).arn());
+                UserCredentials user = deniedWhen("secretsmanager:GetSecretValue",
+                        "{\"ArnEquals\":{\"secretsmanager:SecretId\":\"" + held + "\"}}");
+                try (SecretsManagerClient caller = AwsTestClients.create(SecretsManagerClient.builder(),
+                        user.accessKeyId(), user.secretAccessKey(), Region.US_EAST_1, endpoint)) {
+                    denied(() -> caller.getSecretValue(r -> r.secretId("held-" + id)));
+                    denied(() -> caller.getSecretValue(r -> r.secretId(held)));
+                    caller.getSecretValue(r -> r.secretId("other-" + id));
+                }
+            } finally {
+                for (String secret : created) {
+                    admin.deleteSecret(r -> r.secretId(secret).forceDeleteWithoutRecovery(true));
+                }
+            }
+        }
     }
 
     /**

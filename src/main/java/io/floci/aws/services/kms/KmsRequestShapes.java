@@ -69,6 +69,21 @@ final class KmsRequestShapes {
         return input != null && input.members().containsKey(member);
     }
 
+    /** The members the input of {@code operation} gives as booleans, in the model's order. */
+    static List<String> booleanMembers(String operation) {
+        RequestShapeModel.Shape input = input(operation);
+        if (input == null) {
+            return List.of();
+        }
+        return input.members().entrySet().stream()
+                .filter(member -> {
+                    RequestShapeModel.Shape shape = Holder.MODEL.shapes().get(member.getValue());
+                    return shape != null && "boolean".equals(shape.type());
+                })
+                .map(Map.Entry::getKey)
+                .toList();
+    }
+
     /** Whether the input of {@code operation} requires the member {@code member}. */
     static boolean requires(String operation, String member) {
         RequestShapeModel.Shape input = input(operation);

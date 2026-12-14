@@ -3714,7 +3714,8 @@ def without_passed_roles(resources: list[dict], operation: str) -> list[dict]:
     return [resource for resource in resources if resource.get("arn") not in roles] if roles else resources
 
 
-def with_made(resources: list[dict], operation: str, formats: dict[str, str]) -> list[dict]:
+def with_made(resources: list[dict], operation: str, formats: dict[str, str],
+              models: dict[str, dict] | None = None) -> list[dict]:
     """The resources, those a create makes marked `made` when it names others too (the pipeline a webhook connects to,
     the namespace a service is created in), so that its tags are checked on what it makes alone: of a type, or with an
     ARN format's leading resource word, related to the operation's name past its verb, or with its sole resource
@@ -3727,11 +3728,19 @@ def with_made(resources: list[dict], operation: str, formats: dict[str, str]) ->
     named as the operation is past its verb, that type, and any type whose format's leading resource word is that name,
     is what it makes: MemoryDB's CreateCluster makes a `cluster`, not the `multiregioncluster` it may join, whose name
     merely ends in the same word. An operation named with a version past its subject that names no type so is read
-    without it: MSK's CreateClusterV2 makes a `cluster`, as CreateCluster does."""
+    without it: MSK's CreateClusterV2 makes a `cluster`, as CreateCluster does. An operation of another verb makes
+    the type its name past that verb names in whole where its response answers the type's sole id and its request
+    does not give it (`minted_subject`): Batch's SubmitJob makes a `job`."""
     name = operation.split(":", 1)[1]
-    if not CREATING_RE.match(name):
-        return resources
-    subject = CREATING_RE.sub("", name)
+    if CREATING_RE.match(name):
+        subject = CREATING_RE.sub("", name)
+    else:
+        minted = minted_subject(name, formats, models or {})
+        # A request filling the type's id from a member of another name (`gatewayIdentifier`) names one that exists.
+        if minted is None or any(minted[1] == resource.get("type") and minted[2] in resource.get("fill", {})
+                                 for resource in resources):
+            return resources
+        subject = minted[0]
     # A role the request passes is no resource of the operation's (`without_passed_roles` drops its row later): its row
     # is judged by its types, as any row was, so what a create beside a passed role marks is unchanged.
     roles = _passed_role_members(str(PASSED_ROLES)).get(operation, frozenset())
@@ -3742,6 +3751,44 @@ def with_made(resources: list[dict], operation: str, formats: dict[str, str]) ->
     return marked
 
 
+def kinds_named(subject: str, formats: dict[str, str]) -> set[str]:
+    """The types whose whole name is `subject`, letter case and every mark but a letter or digit aside: Batch's
+    `service-job` for SubmitServiceJob's `ServiceJob`."""
+    named = re.sub(r"[^a-z0-9]", "", subject.lower())
+    return {kind for kind in formats if re.sub(r"[^a-z0-9]", "", kind.lower()) == named}
+
+
+def minted_subject(name: str, formats: dict[str, str], models: dict[str, dict]) -> tuple[str, str, str] | None:
+    """What an operation of no create verb names past its leading verb, with the type and the variable, where that is
+    the whole name of a type whose ARN format has one variable of its own, an id, which the operation's response
+    answers as a string and its request has no member of that name for, in its case or another: Batch's SubmitJob
+    answers `jobId`, a `job`'s `${JobId}`, and SubmitServiceJob a `service-job`'s, so each makes the one its name
+    gives. None for any other operation."""
+    verb = re.match(r"[A-Z][a-z]+", name)
+    if verb is None or verb.end() == len(name):
+        return None
+    subject = name[verb.end():]
+    whole = kinds_named(subject, formats)
+    for kind in (kind for kind in formats if kind in whole):
+        variables = set(VARIABLE_RE.findall(formats[kind])) - KNOWN_VARIABLES
+        if len(variables) != 1:
+            continue
+        variable = next(iter(variables))
+        if kind_of(variable) != "id":
+            continue
+        for model in models.values():
+            spec = model["operations"].get(name, {})
+            if "input" not in spec or "output" not in spec:
+                continue
+            inputs = {member.lower() for member in model["shapes"][spec["input"]["shape"]].get("members", {})}
+            outputs = model["shapes"][spec["output"]["shape"]].get("members", {})
+            answered = [member for member in outputs if member.lower() == variable.lower()]
+            if variable.lower() not in inputs and len(answered) == 1 \
+                    and model["shapes"][outputs[answered[0]]["shape"]]["type"] == "string":
+                return subject, kind, variable
+    return None
+
+
 def _with_made(resources: list[dict], subject: str, formats: dict[str, str], roles: frozenset[str]) -> list[dict]:
     """`with_made` for the operation's subject, what its name gives past its verb; the resources themselves where none
     or all of them are made."""
@@ -3749,7 +3796,7 @@ def _with_made(resources: list[dict], subject: str, formats: dict[str, str], rol
     # A type's whole name says what it is before its stem does, which drops a trailing word: SageMaker's CreateEndpoint
     # makes an `endpoint`, not the `endpoint-config` whose stem is `endpoint` too.
     named = re.sub(r"[^a-z0-9]", "", subject.lower())
-    whole = {kind for kind in formats if re.sub(r"[^a-z0-9]", "", kind.lower()) == named}
+    whole = kinds_named(subject, formats)
     exact = whole or {kind for kind in formats if stem(kind) == created}
 
     def is_created(kind: str) -> bool:
@@ -4416,7 +4463,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     else:
         resources = by_client(operation, models, lambda read: read_resources(operation, types, formats, read), formats)
         resources = with_documented_creation(resources, operation, types, formats, models)
-        resources = with_made(resources, operation, formats)
+        resources = with_made(resources, operation, formats, models)
         resources = with_recorded_mints(resources, operation)
         resources = with_answered_token(resources, operation, types, models)
         required = required_types(upstream["action"], types)

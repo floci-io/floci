@@ -105,14 +105,14 @@ public class S3SelectService {
                     RecordsWriter records = new RecordsWriter(out);
                     try {
                         if (query == null) {
-                            // Not a statement the evaluator reads: the object is returned as it is.
+                            // No input format the evaluator reads: the object is returned as it is.
                             records.copy(body);
                         } else {
                             BufferedReader reader = new BufferedReader(
                                     new InputStreamReader(body, StandardCharsets.UTF_8));
                             if ("CSV".equals(inputType)) {
-                                S3SelectEvaluator.evaluateCsv(reader, query, fileHeaderInfo, outputFormat,
-                                        records::record);
+                                S3SelectEvaluator.evaluateCsv(reader, query, fileHeaderInfo, objectMapper,
+                                        outputFormat, records::record);
                             } else {
                                 S3SelectEvaluator.evaluateJson(reader, query, objectMapper, outputFormat,
                                         records::record);
@@ -126,7 +126,7 @@ public class S3SelectService {
                     records.finish(body.count());
                 }
             };
-        } catch (RuntimeException e) {
+        } catch (RuntimeException | Error e) {
             closeQuietly(read);
             throw e;
         }
