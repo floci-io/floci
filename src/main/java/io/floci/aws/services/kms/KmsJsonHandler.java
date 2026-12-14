@@ -3,6 +3,7 @@ package io.floci.aws.services.kms;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsRequestIdFilter;
 import io.floci.aws.core.common.ElapsedConditionKeys;
 import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
@@ -49,18 +50,14 @@ public class KmsJsonHandler {
      * the call itself is, and is then answered with DryRunOperationException, the grant calls answering before they
      * change anything, and the others in place of their result, recording no use of a key ({@link #used}). Before
      * the operation runs, each key identifier member its request requires is checked, and a key member KMS refuses
-     * an alias in is refused one ({@link KmsRequestShapes}).
+     * an alias in is refused one ({@link KmsService#refuseAliases}).
      */
     public Response handle(String action, JsonNode request, String region) {
         boolean dryRun = KmsRequestShapes.takes(action, "DryRun") && dryRun(request);
         for (String member : KmsRequestShapes.requiredKeyMembers(action)) {
             validateKeyIdMember(request, member);
         }
-        for (String member : KmsRequestShapes.aliasRefused(action)) {
-            if (KmsService.aliasName(JsonNodes.asText(request.path(member), "")).isPresent()) {
-                throw new AwsException("InvalidArnException", "Key Aliases are not supported for this operation.", 400);
-            }
-        }
+        KmsService.refuseAliases(action, member -> JsonNodes.asText(request.path(member), ""));
         return switch (action) {
             case "CreateKey" -> handleCreateKey(request, region);
             case "GenerateRandom" -> handleGenerateRandom(request, region);
@@ -390,19 +387,23 @@ public class KmsJsonHandler {
     /**
      * The result of the cryptographic operation {@code action} performed, or DryRunOperationException for a dry run.
      * A use the request condition key table gives a key's record as holding is recorded on each key the result names in
-     * the members the table gives ({@link ElapsedConditionKeys#recordedResources}), ReEncrypt's two; a dry run uses
-     * none.
+     * the members the table gives ({@link ElapsedConditionKeys#recordedResources}), ReEncrypt's two, with the ID of
+     * this request, which the result answers with, so that GetKeyLastUsage's {@code KmsRequestId} is the one the
+     * caller read; a dry run uses none.
      */
     private Response used(String action, boolean dryRun, Response result) {
         if (dryRun) {
             throw KmsService.dryRunOperation();
         }
+        String requestId = AwsRequestIdFilter.newRequestId();
         if (result.getEntity() instanceof JsonNode body) {
+            List<String> keyArns = new ArrayList<>();
             for (String member : ElapsedConditionKeys.recordedResources("kms:" + action)) {
-                service.recordUse(action, JsonNodes.asText(body.path(member), null));
+                keyArns.add(JsonNodes.asText(body.path(member), null));
             }
+            service.recordUses(action, keyArns, requestId);
         }
-        return result;
+        return Response.fromResponse(result).header("x-amzn-RequestId", requestId).build();
     }
 
     // Blob fields arrive base64-encoded on the wire. A value that is not valid base64 is a
@@ -625,18 +626,62 @@ public class KmsJsonHandler {
     }
 
     private Response handleCreateAlias(JsonNode request, String region) {
-        service.createAlias(JsonNodes.asText(request.path("AliasName")), JsonNodes.asText(request.path("TargetKeyId")), region);
+        service.createAlias(aliasName("CreateAlias", request), JsonNodes.asText(request.path("TargetKeyId")), region);
         return Response.ok().build();
     }
 
     private Response handleUpdateAlias(JsonNode request, String region) {
-        service.updateAlias(JsonNodes.asText(request.path("AliasName")), JsonNodes.asText(request.path("TargetKeyId")), region);
+        service.updateAlias(aliasName("UpdateAlias", request), JsonNodes.asText(request.path("TargetKeyId")), region);
         return Response.ok().build();
     }
 
     private Response handleDeleteAlias(JsonNode request, String region) {
-        service.deleteAlias(JsonNodes.asText(request.path("AliasName")), region);
+        service.deleteAlias(aliasName("DeleteAlias", request), region);
         return Response.ok().build();
+    }
+
+    /** The {@code AliasName} of {@code operation}'s request, as {@link #stringMember} reads it. */
+    private static String aliasName(String operation, JsonNode request) {
+        return stringMember(operation, "AliasName", request);
+    }
+
+    /**
+     * The string {@code member} of {@code operation}'s request, null where it has none and the model does not require
+     * it, refused as KMS refuses it: a JSON value other than a string with SerializationException, and with
+     * ValidationException one the model requires and the request lacks, or one outside the length or the pattern the
+     * model gives the member, each violation listed.
+     */
+    private static String stringMember(String operation, String member, JsonNode request) {
+        String name = Character.toLowerCase(member.charAt(0)) + member.substring(1);
+        JsonNode node = request.path(member);
+        if (node.isMissingNode() || node.isNull()) {
+            if (KmsRequestShapes.requires(operation, member)) {
+                throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull(name));
+            }
+            return null;
+        }
+        if (!node.isString()) {
+            throw new AwsException("SerializationException", jsonToken(node) + " can not be converted to a String",
+                    400);
+        }
+        String value = node.stringValue(null);
+        String violation = "Value '" + value + "' at '" + name + "' failed to satisfy constraint: Member must ";
+        KmsRequestShapes.Range length = KmsRequestShapes.length(operation, member);
+        String pattern = KmsRequestShapes.pattern(operation, member);
+        List<String> violations = new ArrayList<>();
+        if (value.length() < length.min()) {
+            violations.add(violation + "have length greater than or equal to " + length.min());
+        }
+        if (value.length() > length.max()) {
+            violations.add(violation + "have length less than or equal to " + length.max());
+        }
+        if (!VendoredPatterns.compile(pattern).matcher(value).matches()) {
+            violations.add(violation + "satisfy regular expression pattern: " + pattern);
+        }
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationException(violations);
+        }
+        return value;
     }
 
     private Response handleListAliases(JsonNode request, String region) {
@@ -797,8 +842,8 @@ public class KmsJsonHandler {
 
     /**
      * The key's last use as botocore's GetKeyLastUsage response gives it: its {@code KeyLastUsage} an empty object
-     * where it was not used since tracking started, its dates in epoch seconds. Floci records no CloudTrail event or
-     * request ID of a use, so {@code KeyLastUsage} holds its {@code Operation} and {@code Timestamp} alone.
+     * where it was not used since tracking started, its dates in epoch seconds. A use recorded before Floci recorded
+     * the request and CloudTrail event IDs of one has its {@code Operation} and {@code Timestamp} alone.
      */
     private Response handleGetKeyLastUsage(JsonNode request, String region) {
         KmsService.KeyLastUsage usage = service.getKeyLastUsage(JsonNodes.asText(request.path("KeyId")), region);
@@ -808,6 +853,12 @@ public class KmsJsonHandler {
         if (usage.lastUse() != null) {
             lastUsage.put("Operation", usage.lastUse().getOperation());
             lastUsage.put("Timestamp", usage.lastUse().getDate() / 1000.0);
+            if (usage.lastUse().getCloudTrailEventId() != null) {
+                lastUsage.put("CloudTrailEventId", usage.lastUse().getCloudTrailEventId());
+            }
+            if (usage.lastUse().getKmsRequestId() != null) {
+                lastUsage.put("KmsRequestId", usage.lastUse().getKmsRequestId());
+            }
         }
         response.put("TrackingStartDate", usage.trackingStartDate());
         response.put("KeyCreationDate", usage.creationDate());

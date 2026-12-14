@@ -212,6 +212,30 @@ class LeafCfnProvisionerTest {
             verify(kms, never()).updateAlias(anyString(), anyString(), anyString());
         }
 
+        /**
+         * The target of an alias, created or pointed elsewhere, takes no alias, as KMS's CreateAlias and UpdateAlias
+         * take none: the stack's request is refused before it reaches KMS.
+         */
+        @ParameterizedTest
+        @ValueSource(strings = {"alias/other", "arn:aws:kms:us-east-1:000000000000:alias/other"})
+        void anAliasAsTheTargetIsRefusedOnCreateAndUpdate(String target) {
+            String shown = target.startsWith("arn:") ? "alias/other" : "'alias/other'";
+            String body = "{\"AliasName\": \"alias/app\", \"TargetKeyId\": \"" + target + "\"}";
+
+            AwsException created = assertThrows(AwsException.class, () -> provisioner.provision(
+                    resource("Alias", "AWS::KMS::Alias"), props(body), ctx));
+            AwsException updated = assertThrows(AwsException.class, () -> provisioner.provision(
+                    resource("Alias", "AWS::KMS::Alias"), props(body),
+                    new ProvisionContext(engine, REGION, "000000000000", "my-stack", "alias/app")));
+
+            for (AwsException refused : List.of(created, updated)) {
+                assertEquals("NotFoundException", refused.getErrorCode());
+                assertEquals("Invalid keyId " + shown, refused.getMessage());
+            }
+            verify(kms, never()).createAlias(anyString(), anyString(), anyString());
+            verify(kms, never()).updateAlias(anyString(), anyString(), anyString());
+        }
+
         @Test
         void aliasWithoutATargetIsNotCreatedButStillGetsAPhysicalId() {
             StackResource r = resource("Alias", "AWS::KMS::Alias");
