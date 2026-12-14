@@ -92,6 +92,30 @@ class CodeDeployServiceTest {
     }
 
     @Test
+    void listDeploymentsBoundsTheCreationTimeOnEitherSide() {
+        MutableClock clock = new MutableClock();
+        CodeDeployService clocked = newService(Duration.ofHours(1), clock);
+        clocked.createApplication(REGION, "range-app", "Server", null);
+        clocked.createDeploymentGroup(REGION, "range-app", "group", null, ROLE_ARN, null, null);
+        Map<String, Object> revision = Map.of("appSpecContent", Map.of("content", "os: linux"));
+        Instant firstWindow = clock.instant();
+        String first = clocked.createDeployment(REGION, "range-app", "group", null, revision, null);
+        clock.advance(Duration.ofHours(2));
+        Instant secondWindow = clock.instant();
+        String second = clocked.createDeployment(REGION, "range-app", "group", null, revision, null);
+        Instant between = firstWindow.plus(Duration.ofHours(1));
+
+        assertEquals(List.of(first), clocked.listDeployments(REGION, "range-app", "group", List.of(),
+                firstWindow.minusSeconds(60), between));
+        assertEquals(List.of(second), clocked.listDeployments(REGION, "range-app", "group", List.of(),
+                between, null));
+        assertEquals(List.of(first), clocked.listDeployments(REGION, "range-app", "group", List.of(),
+                null, between));
+        assertEquals(Set.of(first, second), Set.copyOf(clocked.listDeployments(REGION, "range-app", "group",
+                List.of(), null, secondWindow.plusSeconds(60))));
+    }
+
+    @Test
     void deletingAnApplicationDropsItsTags() {
         String arn = service.applicationArn(REGION, "tagged-app");
         service.createApplication(REGION, "tagged-app", "Server", List.of(Map.of("Key", "team", "Value", "core")));
