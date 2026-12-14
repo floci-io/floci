@@ -1281,11 +1281,13 @@ def arn_key_table(tmp_path, operations):
     table.write_text(json.dumps({"arnFormats": {"svc": {
         "cluster": "arn:${Partition}:svc:${Region}:${Account}:cluster/${ClusterName}",
         "service": "arn:${Partition}:svc:${Region}:${Account}:service/${ClusterName}/${ServiceName}",
-        "task-definition": "arn:${Partition}:svc:${Region}:${Account}:task-definition/${Family}:${Revision}"}},
+        "task-definition": "arn:${Partition}:svc:${Region}:${Account}:task-definition/${Family}:${Revision}",
+        "template": "arn:${Partition}:svc:${Region}:${Account}:template/${TemplateId}"}},
         "operations": operations}))
     return table
 
 
+SERVICE_ARN = "arn:${Partition}:svc:${Region}:${Account}:service/${ClusterName}/${ServiceName}"
 SERVICE = {"type": "service", "fill": {"ClusterName": "cluster", "ServiceName": "service"},
            "arnOf": {"cluster": "cluster"}, "defaults": {"cluster": "cluster"}, "apis": ["json/2014-11-13"]}
 
@@ -1339,14 +1341,48 @@ def test_an_arn_key_whose_member_names_two_resources_or_one_read_otherwise_is_re
         r.arn_key_resources(members, key_types)
 
 
-def test_the_vendored_table_gives_an_ecs_or_secrets_manager_name_the_arn_of_what_it_names():
+def test_a_vendored_page_gives_an_arn_key_the_resource_its_actions_own_resources_do_not(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    template = "arn:${Partition}:svc:${Region}:${Account}:template/${TemplateId}"
+    monkeypatch.setattr(r, "REQUEST_RESOURCES", arn_key_table(tmp_path, {
+        "svc:UpdateService": {"resources": [SERVICE]}}))
+    members = {"svc:StartJobRun": {"svc:TemplateArn": ["templateId"]}}
+    key_types = {"svc:TemplateArn": ["ARN"], "svc:cluster": ["ARN"]}
+
+    def paged(page):
+        monkeypatch.setitem(r.SERVICES, "svc", {**r.NO_SERVICE, "resources": page})
+
+    # The page's type, its one variable filled by the member, where the action's own resources read nothing from it.
+    paged({"svc:TemplateArn": {"type": "template", "arn": template}})
+    assert r.arn_key_resources(members, key_types) == {
+        "svc:StartJobRun": {"svc:TemplateArn": {"type": "template", "fill": {"TemplateId": "templateId"}}}}
+    # A page's ARN the table gives otherwise, or of a type of two variables, is refused.
+    paged({"svc:TemplateArn": {"type": "template", "arn": template.replace("template/", "templates/")}})
+    with pytest.raises(ValueError, match="which the request resources table gives as"):
+        r.arn_key_resources(members, key_types)
+    paged({"svc:TemplateArn": {"type": "service", "arn": SERVICE_ARN}})
+    with pytest.raises(ValueError, match="not that ARN of one variable"):
+        r.arn_key_resources(members, key_types)
+    # So is a page naming another resource than the action's own resources do.
+    paged({"svc:cluster": {"type": "template", "arn": template}})
+    with pytest.raises(ValueError, match="and a vendored page as"):
+        r.arn_key_resources({"svc:UpdateService": {"svc:cluster": ["cluster"]}}, key_types)
+
+
+def test_the_vendored_table_gives_a_name_or_an_id_the_arn_of_what_it_names():
     import regen_request_condition_keys as r
     document = json.loads(OUTPUT.read_text())
     resources = document["arnKeyResources"]
     cluster = {"type": "cluster", "fill": {"ClusterName": "cluster"}}
     assert sorted({key for keys in resources.values() for key in keys}) == [
-        "ecs:cluster", "ecs:service", "ecs:task", "secretsmanager:SecretId"]
-    assert sum(len(keys) for keys in resources.values()) == 48
+        "ecs:cluster", "ecs:service", "ecs:task", "emr-containers:JobTemplateArn", "secretsmanager:SecretId"]
+    assert sum(len(keys) for keys in resources.values()) == 49
+    # The job template StartJobRun's jobTemplateId gives by its ID, as the vendored reference names it.
+    assert resources["emr-containers:StartJobRun"] == {"emr-containers:JobTemplateArn": {
+        "type": "jobTemplate", "fill": {"JobTemplateId": "jobTemplateId"}}}
+    assert document["members"]["emr-containers:StartJobRun"]["emr-containers:JobTemplateArn"] == ["jobTemplateId"]
+    # The section is what the vendored pages and the request resources table give it now.
+    assert r.arn_key_resources(document["members"], document["keyTypes"]) == resources
     assert {action for action, keys in resources.items() if keys.get("ecs:cluster") == cluster} >= {
         "ecs:RunTask", "ecs:StartTask", "ecs:ListServices", "ecs:ListTasks", "ecs:DescribeServices"}
     assert resources["ecs:CreateTaskSet"]["ecs:service"] == {

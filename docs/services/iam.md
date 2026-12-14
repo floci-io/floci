@@ -4962,8 +4962,9 @@ floci populates:
   namespace's where the action's read nothing from the member (ECS's `RunTask`, `StartTask` and `ListServices`).
   Each key's resource comes from the `arnKeyResources` section of the same `request-condition-keys.json`, which
   `tools/aws/regen_request_condition_keys.py` generates and `--check` re-derives; the generator refuses a member it
-  cannot join this way rather than leave its key without a value. This is Floci's reading of the key's type and has
-  not been verified against AWS.
+  cannot join this way rather than leave its key without a value. A member giving the resource by its ID reads the
+  same way where a vendored page names the resource (`emr-containers:JobTemplateArn`, below). This is Floci's reading
+  of the key's type and has not been verified against AWS.
   In CodeBuild, KMS and SageMaker, a key naming a path of members is read from the member at
   that path, from the top of the request: `codebuild:vpcConfig.vpcId` from a `CreateProject`'s `vpcConfig.vpcId`. A
   key holding a variable there is read once for each entry of the map or element of the list it names, in a JSON or
@@ -5193,6 +5194,16 @@ floci populates:
   `principalArn` ("The ARN of the IAM principal for the access entry.") are vendored in
   `tools/aws/sources/eks-access-entry-principals.json` by `tools/aws/fetch_eks_access_entry_principals.py`; the
   request-resource table gives the access entry these keys as its `resourceKeys`.
+- `emr-containers:JobTemplateArn`: the ARN of the job template a `StartJobRun` starts its run from, which the request
+  gives by its ID in `jobTemplateId`, so the key holds `arn:aws:emr-containers:us-east-1:123456789012:/jobtemplates/`
+  followed by that ID; a run started from no template carries none. No member is named as the key, so a vendored
+  source, `tools/aws/sources/emr-containers-condition-keys.json`, written by
+  `tools/aws/fetch_emr_containers_conditions.py` from the [Service Authorization
+  Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_emr-containers.html) and the
+  [EMR on EKS API reference](https://docs.aws.amazon.com/emr-on-eks/latest/APIReference/API_StartJobRun.html), gives
+  it: "the job template arn present in the request", the resource type `jobTemplate` whose ARN ends in
+  `${JobTemplateId}`, and `jobTemplateId` ("The job template ID to be used to start the job run."). The resource is
+  in the `arnKeyResources` section of `request-condition-keys.json`, as for the keys above whose member takes a name.
 - `s3tables:namespace` and `s3tables:tableName`: the namespace and the table's name an S3 Tables request names, in
   the labels of its path (`DeleteTable`, `GetTableMetadataLocation`, `RenameTable` and the other table operations) or
   its query (`GetTable`, `ListTables`, `ListTableMigrations`), and on S3 Tables' Iceberg REST endpoint where its

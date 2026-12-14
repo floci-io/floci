@@ -9,6 +9,7 @@ import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.response.ValidatableResponse;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.api.function.Executable;
@@ -275,6 +276,57 @@ class NamedRequestConditionKeysIntegrationTest {
                 }
             }
         }
+    }
+
+    /**
+     * {@code emr-containers:JobTemplateArn} of a StartJobRun is the ARN of the job template its {@code jobTemplateId}
+     * gives by its ID, so a condition on the ARN EMR on EKS holds the template under refuses a run started from that
+     * template, and serves one started from another.
+     */
+    @Test
+    void aJobRunIsCheckedOnTheArnOfTheTemplateItsIdNames() {
+        String eks = "named-keys-" + suffix();
+        rest(ACCOUNT, "eks").body(("{\"name\":\"%s\",\"roleArn\":\"arn:aws:iam::%s:role/eks-role\","
+                + "\"version\":\"1.29\",\"accessConfig\":{\"authenticationMode\":\"CONFIG_MAP\"}}")
+                .formatted(eks, ACCOUNT))
+                .post("/clusters").then().statusCode(200);
+        cleanup.register(() -> rest(ACCOUNT, "eks").delete("/clusters/" + eks));
+        String cluster = rest(ACCOUNT, "emr-containers").body(("{\"name\":\"%s\",\"clientToken\":\"%s\","
+                + "\"containerProvider\":{\"type\":\"EKS\",\"id\":\"%s\",\"info\":{\"eksInfo\":"
+                + "{\"namespace\":\"spark\"}}}}").formatted(eks, suffix(), eks))
+                .post("/virtualclusters").then().statusCode(200).extract().path("id");
+        cleanup.register(() -> rest(ACCOUNT, "emr-containers").delete("/virtualclusters/" + cluster));
+        String held = jobTemplate();
+        String other = jobTemplate();
+        UserCredentials user = deniedWhen("emr-containers:StartJobRun",
+                "{\"ArnEquals\":{\"emr-containers:JobTemplateArn\":\"" + held + "\"}}");
+        String run = "{\"clientToken\":\"%s\",\"jobTemplateId\":\"%s\"}";
+        String heldId = held.substring(held.lastIndexOf('/') + 1);
+        String otherId = other.substring(other.lastIndexOf('/') + 1);
+
+        rest(user.accessKeyId(), "emr-containers").body(run.formatted(suffix(), heldId))
+                .post("/virtualclusters/" + cluster + "/jobruns").then().statusCode(403)
+                .body(containsString("emr-containers:StartJobRun")).body(containsString("with an explicit deny"));
+        rest(user.accessKeyId(), "emr-containers").body(run.formatted(suffix(), otherId))
+                .post("/virtualclusters/" + cluster + "/jobruns").then().statusCode(200);
+    }
+
+    /** A job template EMR on EKS holds, by its ARN, deleted after the test. */
+    private String jobTemplate() {
+        ValidatableResponse created = rest(ACCOUNT, "emr-containers").body(("{\"name\":\"named-keys-%s\","
+                + "\"clientToken\":\"%s\",\"jobTemplateData\":{\"executionRoleArn\":\"arn:aws:iam::%s:role/emr-job\","
+                + "\"releaseLabel\":\"emr-7.5.0-latest\",\"jobDriver\":{\"sparkSubmitJobDriver\":"
+                + "{\"entryPoint\":\"s3://bucket/job.py\"}}}}").formatted(suffix(), suffix(), ACCOUNT))
+                .post("/jobtemplates").then().statusCode(200);
+        String id = created.extract().path("id");
+        cleanup.register(() -> rest(ACCOUNT, "emr-containers").delete("/jobtemplates/" + id));
+        return created.extract().path("arn");
+    }
+
+    /** A REST request to {@code service}, signed as {@code accessKeyId}. */
+    private RequestSpecification rest(String accessKeyId, String service) {
+        return given().port(endpoint.getPort()).contentType("application/json")
+                .header("Authorization", auth(accessKeyId, service));
     }
 
     /**

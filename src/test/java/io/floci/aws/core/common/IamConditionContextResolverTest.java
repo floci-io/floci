@@ -1107,6 +1107,36 @@ class IamConditionContextResolverTest {
     }
 
     /**
+     * A key holding the ARN of a resource the request gives by its ID holds the ARN of the resource of that ID:
+     * {@code emr-containers:JobTemplateArn}, "the job template arn present in the request", the ARN of the job
+     * template StartJobRun's {@code jobTemplateId} gives, built from the ID without a stored lookup. A run started
+     * from no template takes none.
+     */
+    @Test
+    void anArnKeyWhoseResourceTheRequestGivesByItsIdHoldsTheArnOfThatResource() throws Exception {
+        IamConditionContextResolver reading = resolverReading(new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "emr-containers";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+        });
+        Map<String, List<String>> run = reading.resolve("emr-containers", "emr-containers:StartJobRun",
+                webRequest("POST", "/virtualclusters/vc1/jobruns",
+                        "{\"clientToken\":\"t\",\"jobTemplateId\":\"tmpl01\"}"));
+        assertEquals(List.of("arn:aws:emr-containers:us-east-1:123456789012:/jobtemplates/tmpl01"),
+                run.get("emr-containers:JobTemplateArn"));
+        Map<String, List<String>> untemplated = reading.resolve("emr-containers", "emr-containers:StartJobRun",
+                webRequest("POST", "/virtualclusters/vc1/jobruns", "{\"clientToken\":\"t\"}"));
+        assertTrue(untemplated == null || !untemplated.containsKey("emr-containers:JobTemplateArn"),
+                String.valueOf(untemplated));
+    }
+
+    /**
      * Every resource the request condition key table gives a key holding an ARN reads as the request resources table
      * reads one, of the type it names, and none is of an action whose request is read from a form or parameters alone.
      */
@@ -1121,7 +1151,7 @@ class IamConditionContextResolverTest {
                 read++;
             }
         }
-        assertEquals(48, read);
+        assertEquals(49, read);
         assertNull(RequestConditionKeys.arnResource("ecs:RunTask", "ecs:task"));
         // The requests read from a Query form or a URL's parameters alone name none by a name: STS's trust forms,
         // EC2 Instance Connect's tunnels and Session Manager's channels.

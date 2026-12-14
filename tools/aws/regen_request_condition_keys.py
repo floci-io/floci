@@ -76,6 +76,9 @@ it. Two readings say which, and where:
     which must be the values of an enumeration of the record, and says ReEncrypt records its use for both of the two
     keys it uses: each operation records the keys its output names in the shape the record's request names its key
     in, one for each operation but ReEncrypt's two (`recordedBy`).
+  - `emr-containers`: a StartJobRun request is checked with the ARN of the job template it starts the run from as
+    `emr-containers:JobTemplateArn`, read from its `jobTemplateId`, which gives the template by its ID: the page gives
+    the key's resource type (`resources`), whose ARN the key holds (`arnKeyResources`).
 
 The table comes from two sources:
 
@@ -145,6 +148,7 @@ from pathlib import Path
 import fetch_bedrock_guardrail_conditions
 import fetch_eic_tunnel_parameters
 import fetch_eks_conditions
+import fetch_emr_containers_conditions
 import fetch_eventbridge_conditions
 import fetch_kms_conditions
 import fetch_lambda_conditions
@@ -212,7 +216,11 @@ FORMAT_PLACE_RE = re.compile(r"\{(?P<member>[A-Za-z]+)}")
 # what a request without one gives ("If the request doesn't include the PolicyName parameter, the value of the
 # condition key is default"), and the resources one compares ("whether the request specifies a destination KMS key
 # that is the same one used for the original encryption"); tools/aws/fetch_kms_conditions.py vendors both pages and
-# `vendored_service` reads them.
+# `vendored_service` reads them. And granted for EMR on EKS: the Service Authorization Reference's table of the keys
+# EMR on EKS defines gives `emr-containers:JobTemplateArn` as "the job template arn present in the request", its table
+# of resource types gives `jobTemplate` the ARN ending in `${JobTemplateId}`, and StartJobRun's API reference page
+# gives `jobTemplateId` as "The job template ID to be used to start the job run";
+# tools/aws/fetch_emr_containers_conditions.py vendors both pages and `vendored_service` reads them.
 # Each file is written by its own script from the page, unchanged, and nothing about an operation is stated here.
 CONDITION_SOURCES: dict[str, list[dict]] = {
     "eks": [{"model": "eks", "source": REPO_ROOT / "tools/aws/sources/eks-condition-keys.json",
@@ -234,6 +242,9 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
                  "fetcher": fetch_bedrock_guardrail_conditions}],
     "kms": [{"model": "kms", "source": REPO_ROOT / "tools/aws/sources/kms-condition-keys.json",
              "fetcher": fetch_kms_conditions}],
+    "emr-containers": [{"model": "emr-containers",
+                        "source": REPO_ROOT / "tools/aws/sources/emr-containers-condition-keys.json",
+                        "fetcher": fetch_emr_containers_conditions}],
 }
 
 # PARAMETER_SOURCES: the namespaces with an operation botocore does not model, with the vendored source of the
@@ -270,10 +281,12 @@ def vendored_service(namespace: str) -> dict:
     there, and nothing for any other value of the member. A key the page gives whether the resources an operation names
     are the same one (`same`, by key, with the operations the page names) is read from no member: it holds whether the
     parts of the operation the request resources table checks are each checked on the same resource. A key the page gives the time since a date of the resource's record (`since`, by
-    key, with the formulas it gives the date by) is read from no member either. A namespace may have several pages,
+    key, with the formulas it gives the date by) is read from no member either. A key the page gives as the ARN of a
+    resource type the member gives by its ID (`resources`, the type and its ARN) is read from that member, as the ARN
+    of the resource of that ID (`arn_key_resources`). A namespace may have several pages,
     each read in the botocore model of its own SDK client (`models`, by key); a key two pages give is refused."""
     request, operations, stored, omitted, models, caller, keys_of = {}, {}, [], {}, {}, [], {}
-    names, prefixes, defaults, same, since, values = {}, {}, {}, {}, {}, {}
+    names, prefixes, defaults, same, since, values, resources = {}, {}, {}, {}, {}, {}, {}
     for granted in CONDITION_SOURCES[namespace]:
         document = json.loads(granted["source"].read_text(encoding="utf-8"))
         for entry in document["keys"]:
@@ -282,17 +295,17 @@ def vendored_service(namespace: str) -> dict:
             models[entry["key"]] = granted["model"]
         _vendored_entries(document, request, operations, stored, omitted, caller, keys_of,
                           {"names": names, "prefixes": prefixes, "defaults": defaults, "same": same,
-                           "since": since, "values": values})
+                           "since": since, "values": values, "resources": resources})
     return {"models": models, "request": request, "stored": tuple(stored), "operations": operations,
             "omitted": omitted, "vendored": frozenset(models), "caller": tuple(caller), "keysOf": keys_of,
             "names": names, "prefixes": prefixes, "defaults": defaults, "same": same, "since": since,
-            "values": values}
+            "values": values, "resources": resources}
 
 
 def _vendored_entries(document: dict, request: dict, operations: dict, stored: list, omitted: dict,
                       caller: list, keys_of: dict, readings: dict) -> None:
     """Adds what one vendored page gives (`vendored_service`) to what a namespace's pages give; `readings` holds its
-    `names`, `prefixes`, `defaults`, `same`, `since` and `values`."""
+    `names`, `prefixes`, `defaults`, `same`, `since`, `values` and `resources`."""
     for entry in document["keys"]:
         if entry.get("callerAccount"):
             caller.append(entry["key"])
@@ -321,6 +334,8 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
                                                   "alwaysValue": entry.get("alwaysValue")}
         if "given" in entry:
             readings["values"][entry["key"]] = {"given": entry["given"], "value": entry["value"]}
+        if "type" in entry:
+            readings["resources"][entry["key"]] = {"type": entry["type"], "arn": entry["arn"]}
         if "stored" in entry:
             stored.append(entry["key"])
             continue
@@ -342,7 +357,7 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
 # that carries it, each key read from the stored resource, and the operations each is read from.
 SERVICES = {namespace: vendored_service(namespace) for namespace in CONDITION_SOURCES}
 NO_SERVICE = {"request": {}, "stored": (), "caller": (), "keysOf": {}, "names": {}, "prefixes": {}, "defaults": {},
-              "same": {}, "since": {}, "values": {}}
+              "same": {}, "since": {}, "values": {}, "resources": {}}
 # The namespaces whose key a vendored page gives for the operations it names is read by name, as any other key, on the
 # namespace's other actions taking it; in another namespace, a key a page gives is read from no other action's request.
 # Granted for Lambda: its developer guide gives `lambda:FunctionUrlAuthType` the `AuthType` of CreateFunctionUrlConfig
@@ -1392,9 +1407,11 @@ def arn_key_resources(members: dict[str, dict[str, list[str]]], key_types: dict[
     part of an operation it is checked for, beside the key's action, is not what its member names. An action whose
     own resources give none takes the variable every resource of its namespace filling one from a member of that name
     fills, for a type of that one variable (`ecs:cluster`, RunTask's `cluster`, which its resources fill nothing
-    from). A member the
-    action's resources name two resources by, or name one by in a way this reading does not read, fails the run rather
-    than leaving its key no resource."""
+    from), unless a vendored page gives the key its resource type (`resources`), whose one variable the member then
+    fills (`emr-containers:JobTemplateArn`, StartJobRun's `jobTemplateId`). A member the action's resources name two
+    resources by, or name one by in a way this reading does not read, or another than a page gives, and a page's type
+    whose ARN the request resources table gives otherwise or with more than one variable, fail the run rather than
+    leaving its key no resource."""
     table = json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))
     formats, operations = table["arnFormats"], table["operations"]
     arn_keys = {key for key, types in key_types.items() if {"ARN", "ArrayOfARN"} & set(types)}
@@ -1410,16 +1427,25 @@ def arn_key_resources(members: dict[str, dict[str, list[str]]], key_types: dict[
             if key not in arn_keys or len(paths) != 1:
                 continue
             resource = _key_resource(action, key, paths[0], formats.get(namespace, {}),
-                                     operations.get(action, {}).get("resources", []), filled.get(namespace, {}))
+                                     operations.get(action, {}).get("resources", []), filled.get(namespace, {}),
+                                     SERVICES.get(namespace, NO_SERVICE)["resources"].get(key))
             if resource is not None:
                 found.setdefault(action, {})[key] = resource
     return {action: dict(sorted(keys.items())) for action, keys in sorted(found.items())}
 
 
 def _key_resource(action: str, key: str, member: str, formats: dict[str, str], resources: list[dict],
-                  filled: dict[str, set[str]]) -> dict | None:
+                  filled: dict[str, set[str]], page: dict | None = None) -> dict | None:
     """The resource `key`'s `member` names for `action` (`arn_key_resources`); None for none. An action whose own
-    resources fill a variable from `member` takes the one they give, and none from the namespace's other resources."""
+    resources fill a variable from `member` takes the one they give, and none from the namespace's other resources
+    and no other than a vendored page gives (`page`, its type and ARN)."""
+    paged = None
+    if page is not None:
+        own = _own_variables(formats.get(page["type"], ""))
+        if formats.get(page["type"]) != page["arn"] or len(own) != 1:
+            raise ValueError(f"a vendored page gives {key} the ARN of {page['type']}, {page['arn']}, which the request "
+                             f"resources table gives as {formats.get(page['type'])}, not that ARN of one variable")
+        paged = {"type": page["type"], "fill": {own[0]: member}}
     joined, referenced = set(), []
     for resource in resources:
         fill = resource.get("fill") or {}
@@ -1446,10 +1472,16 @@ def _key_resource(action: str, key: str, member: str, formats: dict[str, str], r
         raise ValueError(f"{action} names {key}'s resource from {member} as each of {sorted(joined)}, not as one")
     if joined:
         resource_of = json.loads(joined.pop())
-        return {part: resource_of[part] for part in ("type", "fill", "arnOf", "defaults") if part in resource_of}
+        resource_of = {part: resource_of[part] for part in ("type", "fill", "arnOf", "defaults") if part in resource_of}
+        if paged is not None and resource_of != paged:
+            raise ValueError(f"{action} names {key}'s resource from {member} as {resource_of}, and a vendored page as "
+                             f"{paged}")
+        return resource_of
     if referenced:
         raise ValueError(f"{action} names {key}'s resource from {member} only in {sorted(referenced)}, none of whose "
                          f"ARN ends in what it fills with every variable of that ARN filled")
+    if paged is not None:
+        return paged
     variables = filled.get(member, set())
     if len(variables) != 1:
         return None
