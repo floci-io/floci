@@ -209,29 +209,33 @@ public class CloudWatchLogsHandler {
 
     private Response handleDescribeLogGroups(JsonNode request, String region) {
         String prefix = JsonNodes.asText(request.path("logGroupNamePrefix"), null);
+        String pattern = stringMember(request, "logGroupNamePattern");
         int limit = describeLimit(request, 50);
         String nextToken = describeNextToken(request);
-        PaginatedResult<LogGroup> page = logsService.describeLogGroups(prefix, logGroupClass(request), region, limit, nextToken);
+        PaginatedResult<LogGroup> page = logsService.describeLogGroups(prefix, pattern, logGroupClass(request), region,
+                limit, nextToken);
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode groupsArray = objectMapper.createArrayNode();
         for (LogGroup g : page.items()) {
             ObjectNode node = objectMapper.createObjectNode();
             node.put("logGroupName", g.getLogGroupName());
-            node.put("logGroupClass", g.getLogGroupClass());
             node.put("creationTime", g.getCreatedTime());
             String logGroupArn = logsService.buildArn(g.getLogGroupName(), region);
             node.put("arn", logGroupArn + ":*");
-            node.put("logGroupArn", logGroupArn);
-            if (g.getRetentionInDays() != null) {
-                node.put("retentionInDays", g.getRetentionInDays());
+            if (pattern == null) {
+                node.put("logGroupClass", g.getLogGroupClass());
+                node.put("logGroupArn", logGroupArn);
+                if (g.getRetentionInDays() != null) {
+                    node.put("retentionInDays", g.getRetentionInDays());
+                }
+                node.put("deletionProtectionEnabled", g.isDeletionProtectionEnabled());
+                if (g.getKmsKeyId() != null) {
+                    node.put("kmsKeyId", g.getKmsKeyId());
+                }
+                node.put("storedBytes", logsService.getStoredBytesForLogGroup(g.getLogGroupName(), region));
+                node.put("metricFilterCount", metricFilterHandler.metricFilterCount(g.getLogGroupName(), region));
             }
-            node.put("deletionProtectionEnabled", g.isDeletionProtectionEnabled());
-            if (g.getKmsKeyId() != null) {
-                node.put("kmsKeyId", g.getKmsKeyId());
-            }
-            node.put("storedBytes", logsService.getStoredBytesForLogGroup(g.getLogGroupName(), region));
-            node.put("metricFilterCount", metricFilterHandler.metricFilterCount(g.getLogGroupName(), region));
             groupsArray.add(node);
         }
         response.set("logGroups", groupsArray);
