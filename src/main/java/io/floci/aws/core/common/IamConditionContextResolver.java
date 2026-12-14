@@ -50,6 +50,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -331,6 +332,30 @@ public class IamConditionContextResolver {
             }
         }
         return conditions.isEmpty() ? null : conditions;
+    }
+
+    /**
+     * The keys, lowercased, the request-resource table reads from a resource's record for identity policies alone, not
+     * for the resource's own policy ({@code kms:ResourceAliases}, which the KMS developer guide gives "IAM policies
+     * only"): a resource policy is evaluated without them.
+     */
+    public static Set<String> identityPolicyKeys() {
+        return IdentityPolicyKeys.KEYS;
+    }
+
+    private static final class IdentityPolicyKeys {
+        static final Set<String> KEYS = identityPolicyKeys(RequestResourceMembers.table());
+
+        private static Set<String> identityPolicyKeys(RequestResourceMembers.Table table) {
+            Set<String> keys = new LinkedHashSet<>();
+            table.resourceKeys().values().forEach(types -> types.values().forEach(typeKeys ->
+                    typeKeys.forEach((key, spec) -> {
+                        if (spec.identityPoliciesOnly()) {
+                            keys.add(key.toLowerCase(Locale.ROOT));
+                        }
+                    })));
+            return Set.copyOf(keys);
+        }
     }
 
     /**

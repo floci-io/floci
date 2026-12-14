@@ -256,6 +256,32 @@ class IamPolicyEvaluatorTest {
                 ResourceAccountRelationship.SAME_ACCOUNT, "kms:DescribeKey", key, null));
     }
 
+    /**
+     * A key policy is evaluated without the keys read for identity policies alone: the KMS developer guide gives
+     * {@code kms:ResourceAliases} "IAM policies only", so a key policy's deny on it has nothing to match, while one on
+     * {@code kms:KeySpec}, which key policies read, refuses; an identity policy reads both.
+     */
+    @Test
+    void aKeyPolicyIsEvaluatedWithoutTheKeysIdentityPoliciesAloneRead() {
+        String key = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        RequestPrincipal alice = RequestPrincipal.iam("arn:aws:iam::123456789012:user/alice");
+        Map<String, List<String>> ctx = Map.of("kms:ResourceAliases", List.of("alias/finance-key"),
+                "kms:KeySpec", List.of("SYMMETRIC_DEFAULT"));
+        String byAlias = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Deny\",\"Principal\":\"*\","
+                + "\"Action\":\"kms:DescribeKey\",\"Resource\":\"*\",\"Condition\":{\"ForAnyValue:StringEquals\":"
+                + "{\"kms:ResourceAliases\":\"alias/finance-key\"}}}]}";
+        String bySpec = byAlias.replace("ForAnyValue:StringEquals", "StringEquals")
+                .replace("\"kms:ResourceAliases\":\"alias/finance-key\"", "\"kms:KeySpec\":\"SYMMETRIC_DEFAULT\"");
+
+        assertEquals(ResourcePolicyDecision.NEUTRAL,
+                evaluator.evaluateResourcePolicyFor(List.of(byAlias), alice, "kms:DescribeKey", key, ctx));
+        assertEquals(ResourcePolicyDecision.EXPLICIT_DENY,
+                evaluator.evaluateResourcePolicyFor(List.of(bySpec), alice, "kms:DescribeKey", key, ctx));
+        String identityByAlias = byAlias.replace(",\"Principal\":\"*\"", "");
+        assertEquals(Decision.DENY, evaluator.evaluate(CallerContext.of(List.of(ALLOW_ALL, identityByAlias)), null,
+                "kms:DescribeKey", key, ctx));
+    }
+
     @Test
     void onlyAResourceWhosePolicyMustAllowAndHasOneIsRefusedForWantOfIt() {
         String key = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab";

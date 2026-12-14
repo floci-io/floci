@@ -464,8 +464,10 @@ final class RequestResourceMembers {
      * with a {@code fill} names a structure member instead ({@code ec2:AccepterVpc}, a peering connection's
      * {@code AccepterVpcInfo}), whose fields give the {@code arn} type's ARN, by the variable each fills
      * ({@code Account} its {@code OwnerId}, {@code Region} its {@code Region}, {@code VpcId} its {@code VpcId}).
+     * A key {@code identityPoliciesOnly} is read by identity policies alone, not by the resource's own policy
+     * ({@code kms:ResourceAliases}, which the KMS developer guide gives "IAM policies only").
      */
-    record ResourceKey(String member, String arn, Map<String, String> fill) {
+    record ResourceKey(String member, String arn, Map<String, String> fill, boolean identityPoliciesOnly) {
     }
 
     /**
@@ -1133,14 +1135,16 @@ final class RequestResourceMembers {
                 type.getValue().properties().forEach(key -> {
                     String member = JsonNodes.asText(key.getValue().path("member"), "");
                     JsonNode arn = key.getValue().path("arn");
+                    JsonNode identityOnly = key.getValue().path("identityPoliciesOnly");
                     if (!key.getKey().startsWith(namespace.getKey() + ":") || member.isEmpty()
-                            || !arn.isMissingNode() && !known.containsKey(JsonNodes.asText(arn, ""))) {
+                            || !arn.isMissingNode() && !known.containsKey(JsonNodes.asText(arn, ""))
+                            || !identityOnly.isMissingNode() && !identityOnly.isBoolean()) {
                         throw new IllegalStateException(RESOURCE_NAME + " has malformed resource keys");
                     }
                     Map<String, String> fill = keyFill(key.getValue().path("fill"),
                             arn.isMissingNode() ? null : known.get(JsonNodes.asText(arn)));
                     keys.put(key.getKey(), new ResourceKey(member, arn.isMissingNode() ? null : JsonNodes.asText(arn),
-                            fill));
+                            fill, identityOnly.asBoolean(false)));
                 });
                 types.put(type.getKey(), Map.copyOf(keys));
             });

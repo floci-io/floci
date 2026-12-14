@@ -5072,6 +5072,18 @@ floci populates:
   `resourceKeys` in `iam-request-resources.json` the member each key is read from, a nested one as
   `MultiRegionConfiguration.MultiRegionKeyType`. A key in one Region has no multi-Region key type, so a `Null` check
   on `kms:MultiRegionKeyType` matches it.
+- `kms:ResourceAliases` on the same actions: the name of each alias pointing at the key, as `ListAliases` answers for
+  its key ID, in its `Aliases`' `AliasName`. The row of the key reads "based on aliases associated with the AWS KMS
+  key", and the
+  [developer guide](https://docs.aws.amazon.com/kms/latest/developerguide/conditions-kms.html#conditions-kms-resource-aliases)
+  says a policy names each by its alias name. `tools/aws/fetch_kms_conditions.py` vendors both into
+  `associations`, and `tools/aws/regen_iam_request_resources.py` reads the key at the member named as the kind and
+  what of each the key holds (`AliasName`), of the entries of the one list an operation answers whose request holds
+  a member botocore documents as listing "only aliases that are associated with the specified KMS key"
+  (`ListAliases`' `KeyId`), giving it in `resourceKeys` as `Aliases.AliasName`. A key with no alias has none. The
+  fetcher also vendors the policy type the guide's table of each key gives it on "KMS key resource operations":
+  "Key policies and IAM policies" for the key's properties, "IAM policies only" for `kms:ResourceAliases`, which the
+  generator marks `identityPoliciesOnly`. A resource policy, here the key policy, is evaluated without such a key.
 - `kms:CallerAccount` and `kms:EncryptionContextKeys`: the caller's account, on every action the Service Reference
   gives the key, and the key of each pair of the encryption context a request carries, read where
   `kms:EncryptionContext:<context-key>` is read, with each pair's key in place of its value. No member is named as
