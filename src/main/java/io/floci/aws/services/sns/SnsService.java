@@ -88,6 +88,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
@@ -122,6 +123,7 @@ public class SnsService implements Resettable, ResourceProvider {
     private static final Pattern ACCOUNT_ID = Pattern.compile("[0-9]{12}");
     /** The {@code MaxItems} ceiling on {@code ListSMSSandboxPhoneNumbers}, which is also its page size. */
     private static final int SANDBOX_PAGE_SIZE = 100;
+    private static final int LIST_PAGE_SIZE = 100;
     /**
      * The actions a topic policy statement can grant, which are SNS's actions in AWS's service
      * reference (https://servicereference.us-east-1.amazonaws.com/v1/sns/sns.json), plus
@@ -746,6 +748,10 @@ public class SnsService implements Resettable, ResourceProvider {
         return topicStore.scan(k -> k.startsWith(prefix));
     }
 
+    public PaginatedResult<Topic> listTopics(String nextToken, String region) {
+        return pageOfList(listTopics(region), Topic::getTopicArn, nextToken);
+    }
+
     public boolean topicExists(String topicArn, String region) {
         return findTopic(topicArn, region).isPresent();
     }
@@ -1314,8 +1320,21 @@ public class SnsService implements Resettable, ResourceProvider {
         return subscriptionStore.scan(k -> k.startsWith(prefix));
     }
 
+    public PaginatedResult<Subscription> listSubscriptions(String nextToken, String region) {
+        return pageOfList(listSubscriptions(region), Subscription::getSubscriptionArn, nextToken);
+    }
+
     public List<Subscription> listSubscriptionsByTopic(String topicArn, String region) {
         return subscriptionsByTopic(topicArn, region);
+    }
+
+    public PaginatedResult<Subscription> listSubscriptionsByTopic(String topicArn, String nextToken, String region) {
+        return pageOfList(subscriptionsByTopic(topicArn, region), Subscription::getSubscriptionArn, nextToken);
+    }
+
+    private static <T> PaginatedResult<T> pageOfList(List<T> all, Function<T, String> cursorOf, String nextToken) {
+        return Pagination.paginate(all, cursorOf, null, nextToken, LIST_PAGE_SIZE, LIST_PAGE_SIZE,
+                "InvalidParameter", "NextToken");
     }
 
     // Since this method is called by S3 and EventBridge, this doesn't need "phoneNumber" parameter.
