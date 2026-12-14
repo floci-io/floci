@@ -66,6 +66,8 @@ final class Ec2Tags {
      */
     static boolean reconcileOwned(Ec2Service ec2Service, String region, String resourceId, Set<String> owned,
                                   Map<String, String> desired) {
+        // Validated here too, so a reserved key is refused before the resource is read.
+        validatedTags(desired);
         return reconcileOwned(ec2Service, region, resourceId, owned, desired, current(ec2Service, region, resourceId));
     }
 
