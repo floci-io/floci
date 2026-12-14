@@ -673,6 +673,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     private static final List<String> REQUEST_PARAMETER_PREFIXES = List.of(
             "method.request.querystring.", "method.request.header.", "method.request.path.");
 
+    /** Where an integration may map a value: a named integration request header, query string or path parameter. */
+    private static final List<String> INTEGRATION_REQUEST_TARGET_PREFIXES = List.of(
+            "integration.request.header.", "integration.request.querystring.", "integration.request.path.");
+
     /**
      * Rethrows a parameter-name rejection using the envelope an import reports it under. Direct
      * {@code PutMethod} surfaces the bare message; {@code ImportRestApi}/{@code PutRestApi} name the
@@ -694,20 +698,24 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
      * Returns why an integration of {@code method} may not map {@code requestParameters} or key its
      * cache on {@code cacheKeyParameters}, or null when it may, as AWS's PutIntegration,
      * UpdateIntegration and import answer, measured. UpdateIntegration checks the mappings and keys its
-     * patch leaves. A method request source must name a parameter
+     * patch leaves. Each mapping's target must be a named integration request header, query string or
+     * path parameter, and is checked before its source. A method request source must name a parameter
      * the method declares, with its case, in its single- or multi-value form, so the greedy template
      * spelling {@code method.request.path.proxy+} of the declared {@code method.request.path.proxy} is
      * refused too. The body and a JSONPath into it (AWS stores whatever follows
      * {@code method.request.body}), context and stage variables, and a quoted static value need no
      * declaration. A cache key must be a declared parameter, named as the method names it, or an
-     * integration request parameter the integration maps. The sources are checked before the keys.
+     * integration request parameter the integration maps. The mappings are checked, in order, before the keys.
      */
-    private static String integrationSourceError(MethodConfig method, Map<?, ?> requestParameters,
-                                                 List<?> cacheKeyParameters) {
+    private static String integrationMappingError(MethodConfig method, Map<?, ?> requestParameters,
+                                                  List<?> cacheKeyParameters) {
         Set<String> declared = method.getRequestParameters().keySet();
         if (requestParameters != null) {
-            for (Object value : requestParameters.values()) {
-                String error = mappingSourceError(String.valueOf(value), declared);
+            for (Map.Entry<?, ?> mapping : requestParameters.entrySet()) {
+                String error = mappingTargetError(String.valueOf(mapping.getKey()));
+                if (error == null) {
+                    error = mappingSourceError(String.valueOf(mapping.getValue()), declared);
+                }
                 if (error != null) {
                     return error;
                 }
@@ -722,6 +730,15 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             }
         }
         return null;
+    }
+
+    private static String mappingTargetError(String target) {
+        for (String prefix : INTEGRATION_REQUEST_TARGET_PREFIXES) {
+            if (namesAfter(target, prefix)) {
+                return null;
+            }
+        }
+        return invalidMappingExpression("Invalid mapping expression specified: " + target);
     }
 
     private static String mappingSourceError(String source, Set<String> declared) {
@@ -919,11 +936,11 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     public Integration putIntegration(String region, String apiId, String resourceId, String httpMethod, Map<String, Object> request) {
         ApiGatewayResource resource = getResource(region, apiId, resourceId);
         MethodConfig method = getMethod(region, apiId, resourceId, httpMethod);
-        String sourceError = integrationSourceError(method,
+        String mappingError = integrationMappingError(method,
                 request.get("requestParameters") instanceof Map<?, ?> parameters ? parameters : null,
                 request.get("cacheKeyParameters") instanceof List<?> keys ? keys : null);
-        if (sourceError != null) {
-            throw new AwsException("BadRequestException", sourceError, 400);
+        if (mappingError != null) {
+            throw new AwsException("BadRequestException", mappingError, 400);
         }
 
         Integration integration = new Integration();
@@ -4713,10 +4730,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             }
             // AWS checks every mapping an update leaves, so one whose method parameter UpdateMethod has
             // since removed fails any later update until it is fixed or removed (measured).
-            String sourceError = integrationSourceError(getMethod(region, apiId, resourceId, httpMethod),
+            String mappingError = integrationMappingError(getMethod(region, apiId, resourceId, httpMethod),
                     nextParameters, nextCacheKeys);
-            if (sourceError != null) {
-                throw new AwsException("BadRequestException", sourceError, 400);
+            if (mappingError != null) {
+                throw new AwsException("BadRequestException", mappingError, 400);
             }
             validateTransferMode(nextTransferMode, nextType);
             if (connectionPatched) {
@@ -6022,12 +6039,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 return;
             }
         }
-        String sourceError = integrationSourceError(method,
+        String mappingError = integrationMappingError(method,
                 integrationExt.get("requestParameters") instanceof Map<?, ?> parameters ? parameters : null,
                 integrationExt.get("cacheKeyParameters") instanceof List<?> keys ? keys : null);
-        if (sourceError != null) {
+        if (mappingError != null) {
             throw new AwsException("BadRequestException", "Errors found during import:\n\tUnable to put "
-                    + "integration on '" + httpMethod + "' for resource at path '" + path + "': " + sourceError,
+                    + "integration on '" + httpMethod + "' for resource at path '" + path + "': " + mappingError,
                     400);
         }
         integrationRequest.put("type", integrationType);
