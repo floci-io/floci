@@ -303,6 +303,20 @@ class ApiGatewayIntegrationMappingSourceIntegrationTest {
     }
 
     @Test
+    void removingADeclarationDropsEveryListingOfItsCacheKey() {
+        putIntegration(Map.of(), List.of("method.request.querystring.q"));
+        updateIntegration(patch(Op.ADD, "/cacheKeyParameters/method.request.querystring.q", null));
+        assertEquals(List.of("method.request.querystring.q", "method.request.querystring.q"),
+                getIntegration().cacheKeyParameters());
+
+        apigw.updateMethod(b -> b.restApiId(apiId).resourceId(resourceId).httpMethod("GET").patchOperations(
+                patch(Op.REMOVE, "/requestParameters/method.request.querystring.q", null)));
+
+        assertEquals(List.of(), getIntegration().cacheKeyParameters());
+        updateIntegration(patch(Op.REPLACE, "/timeoutInMillis", "5000"));
+    }
+
+    @Test
     void aMethodParameterRemovedUnderAMappingFailsEveryLaterUpdateAndLeavesNoCacheKey() {
         putIntegration(Map.of("integration.request.header.x", "method.request.header.X-Trace"),
                 List.of("method.request.querystring.q"));

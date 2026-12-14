@@ -4468,14 +4468,14 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     }
 
     /**
-     * Drops a parameter the method stops declaring from its integration's cache keys, as AWS does; a mapping of
-     * it stays (measured, us-east-1).
+     * Drops a parameter the method stops declaring from its integration's cache keys, every listing of it, as AWS
+     * drops it; a mapping of it stays (measured, us-east-1).
      */
     private static void dropCacheKey(MethodConfig method, String parameter) {
         Integration integration = method.getMethodIntegration();
         if (integration != null && integration.getCacheKeyParameters().contains(parameter)) {
             List<String> keys = new ArrayList<>(integration.getCacheKeyParameters());
-            keys.remove(parameter);
+            keys.removeIf(parameter::equals);
             integration.setCacheKeyParameters(keys);
         }
     }
@@ -4607,7 +4607,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return method;
     }
 
-    public Integration updateIntegration(String region, String apiId, String resourceId, String httpMethod, List<Map<String, String>> patchOperations) {
+    public synchronized Integration updateIntegration(String region, String apiId, String resourceId, String httpMethod, List<Map<String, String>> patchOperations) {
         Integration integration = getIntegration(region, apiId, resourceId, httpMethod);
         if (patchOperations != null) {
             String nextType = integration.getType();
@@ -4619,6 +4619,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             Map<String, String> nextParameters = new LinkedHashMap<>(integration.getRequestParameters());
             List<String> nextCacheKeys = new ArrayList<>(integration.getCacheKeyParameters());
             boolean mappingsPatched = false;
+            List<Map<String, String>> fieldPatches = new ArrayList<>();
             for (Map<String, String> op : patchOperations) {
                 String opType = op.get("op");
                 String path = op.get("path");
@@ -4673,6 +4674,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                     default:
                         throw new AwsException("BadRequestException", "Unsupported path: " + path, 400);
                 }
+                fieldPatches.add(op);
             }
             // AWS checks every mapping an update leaves, so one whose method parameter UpdateMethod has
             // since removed fails any later update until it is fixed or removed (measured).
@@ -4702,12 +4704,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                             "Invalid connection type: " + nextConnectionType, 400);
                 }
             }
-            for (Map<String, String> op : patchOperations) {
+            for (Map<String, String> op : fieldPatches) {
                 String path = op.get("path");
                 String value = op.get("value");
-                if (path.startsWith(REQUEST_PARAMETERS_PATH) || path.startsWith(CACHE_KEY_PARAMETERS_PATH)) {
-                    continue;
-                }
                 switch (path) {
                     case "/type":
                         integration.setType(value);
@@ -4767,9 +4766,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                 parameters.put(name, value);
             }
             case "remove" -> {
-                if (parameters.remove(name) == null) {
+                if (!parameters.containsKey(name)) {
                     throw parameterNotFound();
                 }
+                parameters.remove(name);
                 cacheKeys.removeIf(name::equals);
             }
             default -> throw new AwsException("BadRequestException", "Invalid operation", 400);
