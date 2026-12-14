@@ -16,7 +16,7 @@ import java.util.Optional;
  * Finds what KMS holds for the request-resources table: the key a key id, alias or ARN names, whatever its state, in
  * the caller's account or in the one an ARN names, which a request naming it acts on; the key an alias points at, the
  * key a grant is on and the key a ciphertext was encrypted under, which a request naming the alias, the grant or the
- * ciphertext reaches; the tags of a key; and the records of a key DescribeKey and GetKeyLastUsage give.
+ * ciphertext reaches; the tags of a key; and the records of a key DescribeKey, GetKeyLastUsage and ListAliases give.
  */
 @ApplicationScoped
 public class KmsStoredResourceArns implements StoredResourceArns {
@@ -90,15 +90,18 @@ public class KmsStoredResourceArns implements StoredResourceArns {
         return Optional.ofNullable(kms.keyRecord(arn).get(member));
     }
 
-    /** As {@link #recorded}, each member read from one version of the key's record. */
+    /**
+     * As {@link #recorded}, each member read from one version of the key's record, with the name of each alias
+     * associated with the key in ListAliases' {@code Aliases.AliasName} ({@link KmsService#keyRecordValues}).
+     */
     @Override
     public Map<String, List<String>> recordedValues(String arn, Collection<String> members) {
-        Map<String, String> record = kms.keyRecord(arn);
+        Map<String, List<String>> record = kms.keyRecordValues(arn);
         Map<String, List<String>> found = new LinkedHashMap<>();
         for (String member : members) {
-            String value = record.get(member);
-            if (value != null) {
-                found.put(member, List.of(value));
+            List<String> values = record.get(member);
+            if (values != null) {
+                found.put(member, values);
             }
         }
         return found;

@@ -145,7 +145,10 @@ structure of the type's shape that begins with the key's name, whose members fil
 a peering connection's `AccepterVpcInfo`, its `VpcId`, `Region` and owning account). A namespace `RECORD_KEY_SOURCES`
 grants gives its types' keys at the member its vendored key source names (an EKS access entry's `eks:username`, its
 `username`; a KMS key's `kms:MultiRegionKeyType`, its `KeyMetadata`'s `MultiRegionConfiguration.MultiRegionKeyType`),
-the record's value as it stands, each of a list. `madeResourceKeys` gives a create
+the record's value as it stands, each of a list; one `ASSOCIATION_KEY_SOURCES` grants also gives the keys holding what
+is associated with the resource at the member of the list its service answers for it (a KMS key's
+`kms:ResourceAliases`, ListAliases' `Aliases.AliasName`), with `identityPoliciesOnly` where the source says identity
+policies alone read it. `madeResourceKeys` gives a create
 the keys the reference lists on the resource it makes, read from its request: the request parameter that AWS's own
 sample of the operation (`SAMPLE_SOURCES`) answers with in that structure's member, and the parameter named as another
 member of it with the same word before it (`PeerRegion` beside `PeerVpcId` and `PeerOwnerId`).
@@ -802,6 +805,24 @@ STRUCTURE_KEYS = ("ec2",)
 # ---------------------------------------------------------------------------------------------------------------------
 RECORD_KEY_SOURCES = {"eks": (fetch_eks_conditions.OUTPUT, "keys", "member"),
                       "kms": (fetch_kms_conditions.OUTPUT, "properties", "property")}
+# ---------------------------------------------------------------------------------------------------------------------
+# ASSOCIATION_KEY_SOURCES: namespaces of `RECORD_KEY_SOURCES` whose resource types also have keys holding the things of
+# a kind associated with the resource (`associated_keys`), each read from the namespace's vendored source (the file and
+# its list of entries): the kind's plural as the key's row names it, the kind, and what of each the key holds, as the
+# key's section of the guide says a policy names it by. The key's value is that member of the entries of the one list
+# an operation answers whose request holds a member botocore documents as listing "only <plural> that are associated
+# with the specified" resource. Granted for KMS, whose key the Service Reference gives `kms:ResourceAliases`, whose row
+# reads "based on aliases associated with the AWS KMS key" and whose section of the guide "use an alias name"
+# (tools/aws/fetch_kms_conditions.py), which ListAliases answers for its `KeyId`, "Lists only aliases that are
+# associated with the specified KMS key", in its `Aliases`' `AliasName`.
+# ---------------------------------------------------------------------------------------------------------------------
+ASSOCIATION_KEY_SOURCES = {"kms": (fetch_kms_conditions.OUTPUT, "associations")}
+# The policy types a record or association key source gives a key on the operations acting on its resource
+# (`policyType`, the KMS developer guide's table of each key): read by the resource's own policy and by identity
+# policies, or by identity policies alone ("IAM policies only", `kms:ResourceAliases`, which the resource's policy, a
+# KMS key policy, does not read: `policy_scope`).
+BOTH_POLICIES_RE = re.compile(r"^Key policies and IAM policies$")
+IDENTITY_POLICIES_RE = re.compile(r"^IAM policies only$")
 # A member documented as an account's id: "The ID of the Amazon Web Services account that owns the VPC."
 ACCOUNT_ID_DOC_RE = re.compile(r"^the id of the (?:amazon web services |aws )?account\b")
 
@@ -1204,11 +1225,13 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
         key_types = {key["Name"]: key.get("Types", []) for key in document.get("ConditionKeys", [])}
         shapes = {}
         outputs: set[str] = set()
+        operations = {}
         for key, model in load_models(data, set(namespaces[namespace])).items():
             # A resource's keys are what its service holds for it now, which its client's latest API version gives.
             if key == client_of(key):
                 shapes.update(model["shapes"])
                 outputs |= output_structures(model)
+                operations.update(model.get("operations", {}))
         formats = {resource["Name"]: resource["ARNFormats"][0] for resource in document.get("Resources", [])
                    if resource.get("ARNFormats")}
         by_shape_name = {_shape_name(kind).lower(): kind for kind in formats}
@@ -1216,6 +1239,8 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
         for resource in document.get("Resources", []):
             if namespace in RECORD_KEY_SOURCES:
                 keys = recorded_keys(namespace, resource["Name"], resource.get("ConditionKeys", []), shapes, outputs)
+                keys.update(associated_keys(namespace, resource.get("ConditionKeys", []), shapes, operations))
+                keys = dict(sorted(keys.items()))
                 if keys:
                     found[resource["Name"]] = keys
                 continue
@@ -1258,7 +1283,8 @@ def recorded_keys(namespace: str, kind: str, condition_keys: list[str], shapes: 
     refused, so a botocore model that drops a member, or gives a second record holding them all, loses none of its
     keys unseen."""
     path, entries, field = RECORD_KEY_SOURCES[namespace]
-    named = {entry["key"]: entry[field] for entry in json.loads(path.read_text(encoding="utf-8"))[entries]}
+    given = {entry["key"]: entry for entry in json.loads(path.read_text(encoding="utf-8"))[entries]}
+    named = {key: entry[field] for key, entry in given.items()}
     wanted = [key for key in condition_keys if key in named]
     record = record_of(kind, [named[key] for key in wanted], shapes, outputs)
     if record is None:
@@ -1276,8 +1302,57 @@ def recorded_keys(namespace: str, kind: str, condition_keys: list[str], shapes: 
         if held.get("type") == "list":
             held = shapes.get(held["member"]["shape"], {})
         if held.get("type") in SCALAR_SHAPES:
-            keys[key] = {"member": member[0]}
+            keys[key] = {"member": member[0], **policy_scope(given[key], path)}
     return dict(sorted(keys.items()))
+
+
+def policy_scope(entry: dict, source: Path) -> dict:
+    """`{"identityPoliciesOnly": True}` for a key its vendored entry gives "IAM policies only" on the operations acting
+    on its resource, which the resource's own policy does not read; nothing for one both read, or one its entry gives
+    no policy type. Another policy type is refused, so a page reworded changes no key's reading unseen."""
+    policy = entry.get("policyType")
+    if policy is None or BOTH_POLICIES_RE.match(policy):
+        return {}
+    if IDENTITY_POLICIES_RE.match(policy):
+        return {"identityPoliciesOnly": True}
+    raise ValueError(f"{source.name} gives {entry['key']} the policy type {policy!r}, which names neither both "
+                     f"policies nor identity policies alone")
+
+
+def associated_keys(namespace: str, condition_keys: list[str], shapes: dict, operations: dict) -> dict[str, dict]:
+    """The keys of a resource type of an `ASSOCIATION_KEY_SOURCES` namespace its vendored source says hold the things
+    of a kind associated with the resource, each `{"member": "<list>.<member>"}` by key: the member named as the kind
+    and what of each the key holds (`AliasName`), of the entries of the one list an operation answers whose request
+    holds a member botocore documents as listing "only <plural> that are associated with the specified" resource
+    (ListAliases' `Aliases`, for its `KeyId`). A key the type lists with no such operation, or more than one, is
+    refused, so a botocore model that drops or doubles the listing loses no key unseen."""
+    if namespace not in ASSOCIATION_KEY_SOURCES:
+        return {}
+    path, entries = ASSOCIATION_KEY_SOURCES[namespace]
+    keys = {}
+    for entry in json.loads(path.read_text(encoding="utf-8"))[entries]:
+        if entry["key"] not in condition_keys:
+            continue
+        member = entry["kind"].title() + entry["held"].title()
+        listing = re.compile(rf"\bonly {re.escape(entry['plural'])} that are associated with the specified\b")
+        found = []
+        for name, operation in sorted(operations.items()):
+            request = shapes.get(operation.get("input", {}).get("shape"), {})
+            if not any(listing.search(_lead(spec.get("documentation")))
+                       for spec in request.get("members", {}).values()):
+                continue
+            answer = shapes.get(operation.get("output", {}).get("shape"), {})
+            for listed, spec in answer.get("members", {}).items():
+                held = shapes.get(spec["shape"], {})
+                if held.get("type") == "list" \
+                        and member in shapes.get(held["member"]["shape"], {}).get("members", {}):
+                    found.append(f"{listed}.{member}")
+        if len(found) != 1:
+            raise ValueError(f"botocore answers {len(found)} lists of {member} for a request of only "
+                             f"{entry['plural']} associated with the specified resource, not one, which "
+                             f"{path.name} names for {entry['key']}")
+        keys[entry["key"]] = {"member": found[0], **policy_scope(entry, path)}
+    return keys
 
 
 def record_of(kind: str, members: list[str], shapes: dict, outputs: set[str]) -> dict | None:
@@ -7311,7 +7386,9 @@ def validate(document: dict) -> list[str]:
                 kind not in formats.get(namespace, {}) or not isinstance(keys, dict) or not keys
                 or list(keys) != sorted(keys) or any(
                     not re.fullmatch(rf"{re.escape(namespace)}:[A-Za-z0-9]+", key) or not isinstance(spec, dict)
-                    or set(spec) - {"member", "arn", "fill"} or not isinstance(spec.get("member"), str)
+                    or set(spec) - {"member", "arn", "fill", "identityPoliciesOnly"}
+                    or not isinstance(spec.get("member"), str)
+                    or spec.get("identityPoliciesOnly", True) is not True
                     or ("arn" in spec and spec["arn"] not in formats.get(namespace, {}))
                     or ("fill" in spec and (namespace not in STRUCTURE_KEYS or "arn" not in spec
                                             or not _fills_format(spec["fill"], formats[namespace][spec["arn"]])))

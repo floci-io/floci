@@ -2652,12 +2652,38 @@ public class KmsService implements ResourceProvider {
      * no such key, or for an alias.
      */
     public Map<String, String> keyRecord(String keyArn) {
+        return keyAt(keyArn).map(key -> keyRecord(key, AwsArnUtils.parse(keyArn))).orElse(Map.of());
+    }
+
+    /**
+     * {@link #keyRecord}, each member's value a list of one, with what ListAliases answers for the key: the name of
+     * each alias associated with it, in the account and Region of the ARN, in its {@code Aliases.AliasName}, left out
+     * where it has none. All read from the one key the ARN names, so no member is of another version of it.
+     */
+    public Map<String, List<String>> keyRecordValues(String keyArn) {
         Optional<KmsKey> found = keyAt(keyArn);
         if (found.isEmpty()) {
             return Map.of();
         }
-        KmsKey key = found.get();
         AwsArnUtils.Arn arn = AwsArnUtils.parse(keyArn);
+        Map<String, List<String>> record = new LinkedHashMap<>();
+        keyRecord(found.get(), arn).forEach((member, value) -> record.put(member, List.of(value)));
+        List<String> aliases = aliasNames(found.get(), arn);
+        if (!aliases.isEmpty()) {
+            record.put("Aliases.AliasName", aliases);
+        }
+        return record;
+    }
+
+    /** The name of each alias in the account and Region of {@code arn} pointing at {@code key}, sorted. */
+    private List<String> aliasNames(KmsKey key, AwsArnUtils.Arn arn) {
+        String prefix = arn.region() + "::";
+        return allOfAccount(aliasStore, arn.accountId(), k -> k.startsWith(prefix)).stream()
+                .filter(alias -> key.getKeyId().equals(alias.getTargetKeyId()))
+                .map(KmsAlias::getAliasName).sorted().toList();
+    }
+
+    private Map<String, String> keyRecord(KmsKey key, AwsArnUtils.Arn arn) {
         Map<String, String> record = new LinkedHashMap<>();
         record.put("KeySpec", key.getKeySpec().name());
         record.put("KeyUsage", key.getKeyUsage().name());
@@ -2766,7 +2792,20 @@ public class KmsService implements ResourceProvider {
         if (store instanceof AccountAwareStorageBackend<V> accounts) {
             return accounts.getForAccount(accountId, key).or(() -> accounts.getLegacyForAccount(accountId, key));
         }
-        return accountId.equals(regionResolver.getAccountId()) ? store.get(key) : Optional.empty();
+        return holdsAlone(accountId) ? store.get(key) : Optional.empty();
+    }
+
+    /** As {@link #ofAccount}, every entry {@code accountId} stores under a key {@code keyFilter} accepts. */
+    private <V> List<V> allOfAccount(StorageBackend<String, V> store, String accountId, Predicate<String> keyFilter) {
+        if (store instanceof AccountAwareStorageBackend<V>) {
+            return AccountAwareStorageBackend.readAllInAccount(store, accountId, keyFilter);
+        }
+        return holdsAlone(accountId) ? store.scan(keyFilter) : List.of();
+    }
+
+    /** Whether {@code accountId} is the caller's, whose entries alone a store keeping no accounts apart holds. */
+    private boolean holdsAlone(String accountId) {
+        return accountId.equals(regionResolver.getAccountId());
     }
 
     /**

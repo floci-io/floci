@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsCanonicalUserId;
 import io.floci.aws.core.common.AwsServiceNamespaces;
 import io.floci.aws.core.common.CidrCanonicalizer;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ResourcePolicyRequirements;
 import io.floci.aws.core.common.ServicePrincipals;
@@ -537,7 +538,7 @@ public class IamPolicyEvaluator {
         if (resourcePolicies == null || resourcePolicies.isEmpty()) {
             return ResourcePolicyDecision.NEUTRAL;
         }
-        Map<String, List<String>> ctx = normalizeConditionContext(conditionCtx);
+        Map<String, List<String>> ctx = resourcePolicyContext(conditionCtx);
         String loweredAction = lowercase(action);
         List<PolicyStatement> stmts = parseAll(resourcePolicies);
         if (firstResourceExplicitDeny(stmts, principal, loweredAction, resource, ctx) >= 0) {
@@ -793,7 +794,8 @@ public class IamPolicyEvaluator {
 
     private List<MatchedStatement> matchedResourceStatements(DecisionRecord record, CachedDocument document,
             RequestPrincipal principal, ResourceAccountRelationship relationship, SimulationDecision boundaryDecision,
-            String action, String resource, Map<String, List<String>> ctx) {
+            String action, String resource, Map<String, List<String>> requestCtx) {
+        Map<String, List<String>> ctx = resourcePolicyContext(requestCtx);
         PolicySource source = PolicySource.resource();
         if (record.outcome() == Outcome.EXPLICIT_DENY && record.layer() == PolicyLayer.RESOURCE) {
             int index = firstResourceExplicitDeny(document.statements(), principal, action, resource, ctx);
@@ -1386,6 +1388,22 @@ public class IamPolicyEvaluator {
      * key — AWS's set operators give it its own semantics (ForAllValues matches vacuously,
      * ForAnyValue does not match).
      */
+    /**
+     * The context a resource policy is evaluated in: the request's, without the keys read for identity policies alone
+     * ({@link IamConditionContextResolver#identityPolicyKeys}), which AWS gives such a policy no value for, as the KMS
+     * developer guide says of a key policy and {@code kms:ResourceAliases} ("IAM policies only").
+     */
+    private Map<String, List<String>> resourcePolicyContext(Map<String, List<String>> conditionCtx) {
+        Map<String, List<String>> ctx = normalizeConditionContext(conditionCtx);
+        Set<String> identityOnly = IamConditionContextResolver.identityPolicyKeys();
+        if (ctx.keySet().stream().noneMatch(identityOnly::contains)) {
+            return ctx;
+        }
+        Map<String, List<String>> kept = new LinkedHashMap<>(ctx);
+        kept.keySet().removeAll(identityOnly);
+        return kept;
+    }
+
     private Map<String, List<String>> normalizeConditionContext(Map<String, List<String>> conditionCtx) {
         if (conditionCtx == null || conditionCtx.isEmpty()) {
             return Map.of();

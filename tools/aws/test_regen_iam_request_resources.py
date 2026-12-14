@@ -2576,6 +2576,82 @@ def test_a_record_key_namespace_with_no_shape_named_after_its_type_reads_the_one
     assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == {}
 
 
+def test_a_key_of_what_is_associated_with_a_resource_reads_the_list_an_operation_answers_for_it(monkeypatch,
+                                                                                                    tmp_path):
+    properties = tmp_path / "properties.json"
+    properties.write_text(json.dumps({
+        "properties": [{"key": "svc:KeySpec", "property": "KeySpec", "policyType": "Key policies and IAM policies"},
+                       {"key": "svc:MultiRegionKeyType", "property": "MultiRegionKeyType"}],
+        "associations": [{"key": "svc:ResourceAliases", "plural": "aliases", "kind": "alias", "held": "name",
+                          "policyType": "IAM policies only"}]}), encoding="utf-8")
+    monkeypatch.setattr(r, "RECORD_KEY_SOURCES", {"svc": (properties, "properties", "property")})
+    monkeypatch.setattr(r, "ASSOCIATION_KEY_SOURCES", {"svc": (properties, "associations")})
+    listing = "<p>Lists only aliases that are associated with the specified KMS key. Enter a KMS key.</p>"
+    shapes = {
+        "DescribeKeyResponse": {"type": "structure", "members": {"KeyMetadata": {"shape": "KeyMetadata"}}},
+        "KeyMetadata": {"type": "structure", "members": {
+            "KeySpec": {"shape": "String"}, "MultiRegionConfiguration": {"shape": "MultiRegionConfiguration"}}},
+        "MultiRegionConfiguration": {"type": "structure", "members": {"MultiRegionKeyType": {"shape": "String"}}},
+        "ListAliasesRequest": {"type": "structure", "members": {
+            "KeyId": {"shape": "String", "documentation": listing}, "Limit": {"shape": "Integer"}}},
+        "ListAliasesResponse": {"type": "structure", "members": {
+            "Aliases": {"shape": "AliasList"}, "NextMarker": {"shape": "String"}}},
+        "AliasList": {"type": "list", "member": {"shape": "AliasListEntry"}},
+        "AliasListEntry": {"type": "structure", "members": {
+            "AliasName": {"shape": "String"}, "AliasArn": {"shape": "String"}, "TargetKeyId": {"shape": "String"}}},
+        # Another listing of aliases, for no one key, is not the key's.
+        "ListAllAliasesRequest": {"type": "structure", "members": {
+            "Prefix": {"shape": "String", "documentation": "<p>Lists only aliases that begin with the prefix.</p>"}}},
+        "String": {"type": "string"}, "Integer": {"type": "integer"}}
+    operations = {"DescribeKey": {"output": {"shape": "DescribeKeyResponse"}},
+                  "ListAliases": {"input": {"shape": "ListAliasesRequest"}, "output": {"shape": "ListAliasesResponse"}},
+                  "ListAllAliases": {"input": {"shape": "ListAllAliasesRequest"},
+                                     "output": {"shape": "ListAliasesResponse"}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {"operations": operations, "shapes": shapes}})
+    document = {"Name": "svc", "ConditionKeys": [], "Resources": [
+        {"Name": "key", "ARNFormats": ["arn:${Partition}:svc:${Region}:${Account}:key/${KeyId}"],
+         "ConditionKeys": ["aws:ResourceTag/${TagKey}", "svc:KeySpec", "svc:MultiRegionKeyType",
+                           "svc:ResourceAliases"]}]}
+    held = {"svc:KeySpec": {"member": "KeySpec"},
+            "svc:MultiRegionKeyType": {"member": "MultiRegionConfiguration.MultiRegionKeyType"}}
+    # The key holds the member named as the kind and what of each it holds, of the entries of the list answered for
+    # the resource, beside the keys its record holds; one its source gives "IAM policies only" is marked as read by
+    # identity policies alone, and one read by both policies, or given no policy type, is not.
+    assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == {"svc": {"key": {
+        **held, "svc:ResourceAliases": {"member": "Aliases.AliasName", "identityPoliciesOnly": True}}}}
+    # A namespace not granted, or a type not listing the key, has no such key.
+    monkeypatch.setattr(r, "ASSOCIATION_KEY_SOURCES", {})
+    assert r.resource_keys([document], Path("."), {"svc": ["svc"]}) == {"svc": {"key": held}}
+    monkeypatch.setattr(r, "ASSOCIATION_KEY_SOURCES", {"svc": (properties, "associations")})
+    listed = dict(document, Resources=[dict(document["Resources"][0],
+                                            ConditionKeys=["svc:KeySpec", "svc:MultiRegionKeyType"])])
+    assert r.resource_keys([listed], Path("."), {"svc": ["svc"]}) == {"svc": {"key": held}}
+    # No listing documented as being of the resource's, or two, is refused rather than the key dropped.
+    reworded = {**shapes, "ListAliasesRequest": {"type": "structure", "members": {
+        "KeyId": {"shape": "String", "documentation": "<p>Lists aliases of a KMS key.</p>"}}}}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {"operations": operations,
+                                                                         "shapes": reworded}})
+    with pytest.raises(ValueError, match="answers 0 lists of AliasName .* properties.json names for "
+                                         "svc:ResourceAliases"):
+        r.resource_keys([document], Path("."), {"svc": ["svc"]})
+    # A policy type naming neither both policies nor identity policies alone is refused.
+    for entries, reworded_type in (("associations", "Key policies only"), ("properties", "Some policies")):
+        changed = json.loads(properties.read_text(encoding="utf-8"))
+        changed[entries][0]["policyType"] = reworded_type
+        properties.write_text(json.dumps(changed), encoding="utf-8")
+        monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {"operations": operations,
+                                                                             "shapes": shapes}})
+        with pytest.raises(ValueError, match=f"the policy type '{reworded_type}', which names neither"):
+            r.resource_keys([document], Path("."), {"svc": ["svc"]})
+        changed[entries][0]["policyType"] = ("IAM policies only" if entries == "associations"
+                                             else "Key policies and IAM policies")
+        properties.write_text(json.dumps(changed), encoding="utf-8")
+    doubled = {**operations, "ListKeyAliases": operations["ListAliases"]}
+    monkeypatch.setattr(r, "load_models", lambda data, clients: {"svc": {"operations": doubled, "shapes": shapes}})
+    with pytest.raises(ValueError, match="answers 2 lists of AliasName"):
+        r.resource_keys([document], Path("."), {"svc": ["svc"]})
+
+
 def test_a_principal_page_s_member_is_read_where_the_request_holds_its_data_type_s_shape(monkeypatch, tmp_path):
     source = tmp_path / "principals.json"
     entry = {"type": "access-entry", "shape": "AccessEntry", "member": "principalArn",

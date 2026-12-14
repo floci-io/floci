@@ -4289,6 +4289,29 @@ class KmsServiceTest {
     }
 
     /**
+     * A key's record holds the name of each alias pointing at it, as ListAliases answers for its key ID, sorted, and
+     * none of another key's; a key with no alias has no such member.
+     */
+    @Test
+    void aKeysRecordHoldsTheNamesOfItsAliases() {
+        KmsKey key = kmsService.createKey("aliased", REGION);
+        KmsKey other = kmsService.createKey("other", REGION);
+        assertNull(kmsService.keyRecordValues(key.getArn()).get("Aliases.AliasName"));
+
+        kmsService.createAlias("alias/second", key.getKeyId(), REGION);
+        kmsService.createAlias("alias/first", key.getKeyId(), REGION);
+        kmsService.createAlias("alias/others", other.getKeyId(), REGION);
+
+        Map<String, List<String>> record = kmsService.keyRecordValues(key.getArn());
+        assertEquals(List.of("alias/first", "alias/second"), record.get("Aliases.AliasName"));
+        assertEquals(List.of(key.getKeySpec().name()), record.get("KeySpec"));
+        assertEquals(List.of("alias/others"), kmsService.keyRecordValues(other.getArn()).get("Aliases.AliasName"));
+
+        kmsService.updateAlias("alias/second", other.getKeyId(), REGION);
+        assertEquals(List.of("alias/first"), kmsService.keyRecordValues(key.getArn()).get("Aliases.AliasName"));
+    }
+
+    /**
      * Another service's use of a key on its caller's behalf (SSM's, Glue's, a crawler's, Cognito's) is recorded as the
      * key's last one, as KMS records each successful cryptographic operation; the handler's own entry points record
      * nothing themselves, the handler recording the use unless the request is a dry run.
