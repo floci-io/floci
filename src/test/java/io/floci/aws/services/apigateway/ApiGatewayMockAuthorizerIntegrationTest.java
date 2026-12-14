@@ -7,6 +7,7 @@ import io.floci.aws.services.lambda.model.InvokeResult;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -18,6 +19,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -41,6 +43,8 @@ class ApiGatewayMockAuthorizerIntegrationTest {
              "numberIsString":$context.authorizer.numberKey.equals('1'),
              "booleanIsString":$context.authorizer.booleanKey.equals('true')}
             """;
+
+    private static final Supplier<RequestSpecification> JSON = () -> given().contentType(ContentType.JSON);
 
     @InjectMock
     LambdaService lambdaService;
@@ -146,10 +150,7 @@ class ApiGatewayMockAuthorizerIntegrationTest {
     }
 
     private String createResource(String parentId, String pathPart) {
-        return given().contentType(ContentType.JSON)
-                .body(Map.of("pathPart", pathPart))
-                .post("/restapis/" + apiId + "/resources/" + parentId)
-                .then().statusCode(201).extract().path("id");
+        return ApiGatewayMockMethodFixtures.createResource(JSON, apiId, parentId, pathPart);
     }
 
     private String methodPathOf(String resourceId) {
