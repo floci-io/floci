@@ -43,6 +43,7 @@ import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.hasSize;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -651,7 +652,12 @@ class CloudFormationLogsMetricFilterIntegrationTest {
                 Map.of("FilterName", "bad", "Pattern", "{ $.a = }"));
 
         CfnStackWaits.awaitStatus(stack, "ROLLBACK_COMPLETE", CFN_AUTH);
-        assertThat(CfnStackWaits.failedResourceReason(stack, CFN_AUTH), containsString("Invalid filter pattern"));
+        List<String> failureReasons = newEvents(stack).stream()
+                .filter(event -> "Filter".equals(event.get("LogicalResourceId")))
+                .filter(event -> "CREATE_FAILED".equals(event.get("ResourceStatus")))
+                .map(event -> event.get("ResourceStatusReason"))
+                .toList();
+        assertThat(failureReasons, hasItem(containsString("Invalid filter pattern")));
         cloudFormation(stack, "DeleteStack", null, Map.of());
         CfnStackWaits.awaitStackDeleted(stack);
         cloudFormation(groupStack, "DeleteStack", null, Map.of());
