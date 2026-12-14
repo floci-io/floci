@@ -69,7 +69,7 @@ A task definition round-trips whole. Members Floci acts on are modelled
 (`ephemeralStorage`, `pidMode`, `ipcMode`, `runtimePlatform`, and at container level `dependsOn`,
 `startTimeout`, `stopTimeout`, `user`, `workingDirectory`, `readonlyRootFilesystem`,
 `environmentFiles`, `dockerLabels`, `repositoryCredentials` and the rest); everything else,
-such as `proxyConfiguration`, `ulimits`, `resourceRequirements`,
+such as `proxyConfiguration`, `resourceRequirements`,
 `systemControls` and placement constraints, is kept verbatim and returned as registered. A client
 that reads back what it wrote (Terraform, or a deploy tool verifying its own
 `RegisterTaskDefinition`) sees no drift. A task runs its images for the architecture its
@@ -158,6 +158,12 @@ still its `swappiness`. A daemon on cgroup v2 discards
 `swappiness`, as Amazon Linux 2023 does. Inside a task behind a security group, `NET_ADMIN` and
 `NET_RAW` stay dropped whatever `capabilities` adds, because the group is enforced in the network
 namespace the task's containers share.
+
+A container's `ulimits` reach Docker as `--ulimit name=soft:hard`, each replacing the daemon's
+default for the resource it names, with `-1` as unlimited; a resource the definition does not name
+keeps the daemon's default. An entry Docker would refuse, with a name the `Ulimit` reference does
+not list or without both integer limits, is skipped with a warning in the log, so the task still
+starts.
 
 Adding a capability outside Docker's default set (`AUDIT_WRITE`, `CHOWN`, `DAC_OVERRIDE`, `FOWNER`,
 `FSETID`, `KILL`, `MKNOD`, `NET_BIND_SERVICE`, `NET_RAW`, `SETFCAP`, `SETGID`, `SETPCAP`, `SETUID`,

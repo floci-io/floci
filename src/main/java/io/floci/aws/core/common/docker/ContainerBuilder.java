@@ -8,6 +8,7 @@ import com.github.dockerjava.api.model.HealthCheck;
 import com.github.dockerjava.api.model.LogConfig;
 import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.MountType;
+import com.github.dockerjava.api.model.Ulimit;
 import com.github.dockerjava.api.model.Volume;
 import com.github.dockerjava.api.model.VolumesFrom;
 import io.floci.aws.config.EmulatorConfig;
@@ -264,6 +265,7 @@ public class ContainerBuilder {
         private final Map<String, String> storageOpts = new HashMap<>();
         private Long memorySwapBytes;
         private Long memorySwappiness;
+        private final List<Ulimit> ulimits = new ArrayList<>();
         private boolean javaTrustStore;
         private String dnsName;
         private final List<String> joinedNetworks = new ArrayList<>();
@@ -880,6 +882,14 @@ public class ContainerBuilder {
             return this;
         }
 
+        /**
+         * Sets a resource limit ({@code --ulimit name=soft:hard}), {@code -1} meaning unlimited.
+         */
+        public Builder withUlimit(String name, long softLimit, long hardLimit) {
+            this.ulimits.add(new Ulimit(name, softLimit, hardLimit));
+            return this;
+        }
+
         private void requireNoExistingDeviceRequest() {
             if (!deviceRequests.isEmpty()) {
                 throw new IllegalStateException(
@@ -979,7 +989,7 @@ public class ContainerBuilder {
                     init,
                     new LinuxOptions(List.copyOf(capAdd), List.copyOf(capDrop), List.copyOf(devices),
                             shmSizeBytes, Map.copyOf(tmpfs), Map.copyOf(storageOpts),
-                            memorySwapBytes, memorySwappiness),
+                            memorySwapBytes, memorySwappiness, List.copyOf(ulimits)),
                     javaTrustStore,
                     dnsName,
                     List.copyOf(joinedNetworks),

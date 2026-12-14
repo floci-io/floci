@@ -6,6 +6,7 @@ import com.github.dockerjava.api.command.CreateContainerResponse;
 import com.github.dockerjava.api.model.Capability;
 import com.github.dockerjava.api.model.Device;
 import com.github.dockerjava.api.model.HostConfig;
+import com.github.dockerjava.api.model.Ulimit;
 import io.floci.aws.config.EmulatorConfig;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -81,6 +82,7 @@ class ContainerLifecycleManagerLinuxOptionsTest {
                 .withStorageOpt("size", "1g")
                 .withMemorySwapBytes(1536 * MIB)
                 .withMemorySwappiness(10)
+                .withUlimit("nofile", 1024, 2048)
                 .build();
 
         manager().create(spec);
@@ -96,6 +98,7 @@ class ContainerLifecycleManagerLinuxOptionsTest {
         assertEquals(512 * MIB, hostConfig.getMemory());
         assertEquals(1536 * MIB, hostConfig.getMemorySwap());
         assertEquals(10L, hostConfig.getMemorySwappiness());
+        assertArrayEquals(new Ulimit[] {new Ulimit("nofile", 1024L, 2048L)}, hostConfig.getUlimits());
     }
 
     @Test
@@ -114,6 +117,7 @@ class ContainerLifecycleManagerLinuxOptionsTest {
         assertNull(hostConfig.getStorageOpt());
         assertNull(hostConfig.getMemorySwap());
         assertNull(hostConfig.getMemorySwappiness());
+        assertNull(hostConfig.getUlimits());
     }
 
     @Test

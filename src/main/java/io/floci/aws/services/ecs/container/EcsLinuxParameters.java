@@ -360,7 +360,7 @@ public final class EcsLinuxParameters {
     }
 
     /** The objects of a list, a null one read as empty, as RegisterTaskDefinition reads it. */
-    private static List<Map<?, ?>> entries(Object list) {
+    static List<Map<?, ?>> entries(Object list) {
         List<Map<?, ?>> entries = new ArrayList<>();
         if (list instanceof Collection<?> items) {
             for (Object item : items) {
@@ -379,7 +379,7 @@ public final class EcsLinuxParameters {
      * toward zero (1.9 is 1, -0.5 is 0) and its value capped to the 32-bit range (3000000000 is
      * 2147483647); null when it is not a number.
      */
-    private static Integer integer(Object value) {
+    static Integer integer(Object value) {
         if (!(value instanceof Number number)) {
             return null;
         }
