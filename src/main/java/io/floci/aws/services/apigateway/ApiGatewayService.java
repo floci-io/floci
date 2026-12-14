@@ -877,7 +877,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return method;
     }
 
-    public void deleteMethod(String region, String apiId, String resourceId, String httpMethod) {
+    public synchronized void deleteMethod(String region, String apiId, String resourceId, String httpMethod) {
         ApiGatewayResource resource = getResource(region, apiId, resourceId);
         resource.getResourceMethods().remove(httpMethod.toUpperCase());
         resourceStore.put(resourceKey(region, apiId, resourceId), resource);
@@ -1028,9 +1028,9 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     // ──────────────────────────── Integration Responses ────────────────────────────
 
-    public IntegrationResponse putIntegrationResponse(String region, String apiId, String resourceId,
-                                                      String httpMethod, String statusCode,
-                                                      Map<String, Object> request) {
+    public synchronized IntegrationResponse putIntegrationResponse(String region, String apiId, String resourceId,
+                                                                   String httpMethod, String statusCode,
+                                                                   Map<String, Object> request) {
         Integration integration = getIntegration(region, apiId, resourceId, httpMethod);
         @SuppressWarnings("unchecked")
         Map<String, String> respParams = (Map<String, String>) request.get("responseParameters");
@@ -1059,8 +1059,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return ir;
     }
 
-    public void deleteIntegrationResponse(String region, String apiId, String resourceId,
-                                          String httpMethod, String statusCode) {
+    public synchronized void deleteIntegrationResponse(String region, String apiId, String resourceId,
+                                                       String httpMethod, String statusCode) {
         Integration integration = getIntegration(region, apiId, resourceId, httpMethod);
         if (integration.getIntegrationResponses().remove(statusCode) == null) {
             throw new AwsException("NotFoundException", "Invalid response status code specified", 404);
@@ -1068,7 +1068,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         resourceStore.put(resourceKey(region, apiId, resourceId), getResource(region, apiId, resourceId));
     }
 
-    public IntegrationResponse updateIntegrationResponse(String region, String apiId, String resourceId, String httpMethod, String statusCode, List<Map<String, String>> patchOperations) {
+    public synchronized IntegrationResponse updateIntegrationResponse(String region, String apiId, String resourceId, String httpMethod, String statusCode, List<Map<String, String>> patchOperations) {
         IntegrationResponse response = getIntegrationResponse(region, apiId, resourceId, httpMethod, statusCode);
         String selectionPattern = response.selectionPattern();
         if (patchOperations != null) {

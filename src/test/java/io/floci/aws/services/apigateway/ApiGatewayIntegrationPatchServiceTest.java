@@ -50,16 +50,27 @@ class ApiGatewayIntegrationPatchServiceTest {
         assertEquals(Map.of(), service.getIntegration(REGION, apiId, rootId, "GET").getRequestParameters());
     }
 
-    /** A whole-integration write and a patch share the service monitor, so neither can undo the other. */
+    /**
+     * Every writer of a method's integration, its integration responses, and DeleteMethod share the
+     * service monitor, so a whole write and a patch of the same method cannot undo each other.
+     */
     @Test
     void everyIntegrationWriterTakesTheServiceMonitor() throws NoSuchMethodException {
         for (Method writer : List.of(
+                ApiGatewayService.class.getMethod("deleteMethod",
+                        String.class, String.class, String.class, String.class),
                 ApiGatewayService.class.getMethod("putIntegration",
                         String.class, String.class, String.class, String.class, Map.class),
                 ApiGatewayService.class.getMethod("updateIntegration",
                         String.class, String.class, String.class, String.class, List.class),
                 ApiGatewayService.class.getMethod("deleteIntegration",
-                        String.class, String.class, String.class, String.class))) {
+                        String.class, String.class, String.class, String.class),
+                ApiGatewayService.class.getMethod("putIntegrationResponse",
+                        String.class, String.class, String.class, String.class, String.class, Map.class),
+                ApiGatewayService.class.getMethod("updateIntegrationResponse",
+                        String.class, String.class, String.class, String.class, String.class, List.class),
+                ApiGatewayService.class.getMethod("deleteIntegrationResponse",
+                        String.class, String.class, String.class, String.class, String.class))) {
             assertTrue(Modifier.isSynchronized(writer.getModifiers()), writer.getName());
         }
     }
