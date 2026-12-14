@@ -286,6 +286,30 @@ def test_the_vendored_table_reads_the_kms_keys_the_developer_guide_names_the_par
     assert "kms:CreateKey" not in defaults
 
 
+def test_the_vendored_table_gives_kms_multi_region_key_type_primary_on_a_create_key_making_a_multi_region_key():
+    # The guide's page on creating multi-Region primary keys: CreateKey with MultiRegion True makes one, its sample
+    # answers PRIMARY. The key is read from MultiRegion, true as the reader reads a boolean, and only on CreateKey.
+    import regen_request_condition_keys as r
+    document = json.loads(OUTPUT.read_text())
+    assert "kms:MultiRegionKeyType" in document["actions"]["kms:CreateKey"]
+    assert document["members"]["kms:CreateKey"]["kms:MultiRegionKeyType"] == ["MultiRegion"]
+    assert document["memberValues"] == {"kms:CreateKey": {"kms:MultiRegionKeyType": {"true": "PRIMARY"}}}
+    assert not any("kms:MultiRegionKeyType" in keys for action, keys in document["members"].items()
+                   if action != "kms:CreateKey")
+    assert r.member_value("kms:CreateKey", "kms:MultiRegionKeyType", "True", {"boolean"}) == "true"
+    assert r.member_value("kms:CreateKey", "kms:MultiRegionKeyType", "False", {"boolean"}) == "false"
+    assert r.member_value("svc:Op", "svc:Key", "Given", {"string"}) == "Given"
+    with pytest.raises(ValueError, match="which is no boolean"):
+        r.member_value("kms:CreateKey", "kms:MultiRegionKeyType", "Yes", {"boolean"})
+    # A table whose values name a key no member gives, or give no value, is refused.
+    for broken in ({"kms:CreateKey": {"kms:Missing": {"true": "PRIMARY"}}},
+                   {"kms:CreateKey": {"kms:MultiRegionKeyType": {}}},
+                   {"kms:CreateKey": {"kms:MultiRegionKeyType": {"true": "REPLICA"}}}):
+        assert any("kms:MultiRegionKeyType" in problem or "memberValues" in problem
+                   for problem in r.validate({**document, "memberValues": broken}))
+    assert not r.validate(document)
+
+
 def test_a_key_a_page_gives_for_its_operations_is_read_by_name_on_the_others_where_granted():
     # Lambda's guide gives lambda:FunctionUrlAuthType the AuthType of the two requests configuring a URL; AddPermission's
     # request names it FunctionUrlAuthType, which is read by name.

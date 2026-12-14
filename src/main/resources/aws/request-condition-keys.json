@@ -875,7 +875,8 @@
       "kms:KeyOrigin",
       "kms:KeySpec",
       "kms:KeyUsage",
-      "kms:MultiRegion"
+      "kms:MultiRegion",
+      "kms:MultiRegionKeyType"
     ],
     "kms:Decapsulate": [
       "kms:CallerAccount",
@@ -2511,6 +2512,9 @@
     ],
     "kms:MultiRegion": [
       "Bool"
+    ],
+    "kms:MultiRegionKeyType": [
+      "String"
     ],
     "kms:PolicyName": [
       "String"
@@ -4699,6 +4703,9 @@
         "KeyUsage"
       ],
       "kms:MultiRegion": [
+        "MultiRegion"
+      ],
+      "kms:MultiRegionKeyType": [
         "MultiRegion"
       ]
     },
@@ -10069,6 +10076,13 @@
     },
     "kms:ReEncryptTo": {
       "kms:EncryptionAlgorithm": "SYMMETRIC_DEFAULT"
+    }
+  },
+  "memberValues": {
+    "kms:CreateKey": {
+      "kms:MultiRegionKeyType": {
+        "true": "PRIMARY"
+      }
     }
   },
   "memberNames": {

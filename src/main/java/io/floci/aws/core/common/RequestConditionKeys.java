@@ -105,6 +105,19 @@ final class RequestConditionKeys {
     }
 
     /**
+     * The value {@code key} takes for {@code action} for each value of its member that gives it one, the member's value
+     * as the request is read ({@code true} for a boolean): the KMS developer guide's page on creating multi-Region
+     * primary keys gives {@code kms:MultiRegionKeyType} on CreateKey as {@code PRIMARY} where its MultiRegion is true.
+     * Empty when the key holds its member's value as it is.
+     */
+    static Map<String, String> memberValues(String action, String key) {
+        Map<String, String> values = new LinkedHashMap<>();
+        TABLE.path("memberValues").path(action).path(key).properties()
+                .forEach(entry -> values.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
+        return values;
+    }
+
+    /**
      * The members {@code key} takes the names of where its request has them, of those its member holds:
      * {@code kms:GrantConstraintType}, the encryption context constraints of a grant, not its SourceArn. Empty when the
      * key takes every one.

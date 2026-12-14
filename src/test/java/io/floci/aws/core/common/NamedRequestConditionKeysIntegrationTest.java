@@ -184,6 +184,37 @@ class NamedRequestConditionKeysIntegrationTest {
     }
 
     /**
+     * A CreateKey making a multi-Region key holds {@code kms:MultiRegionKeyType} as {@code PRIMARY}, the type of the key
+     * it makes, and one making a key in one Region holds none: the KMS developer guide's page on creating multi-Region
+     * primary keys says the key can "allow or deny permission to create multi-Region primary keys", made by a CreateKey
+     * whose MultiRegion is True, and its sample of {@code create-key --multi-region} answers PRIMARY. The member's own
+     * value, {@code true}, is not the key's.
+     */
+    @Test
+    void aKmsCreateKeyMakingAMultiRegionKeyHoldsItsPrimaryKeyType() {
+        UserCredentials byPrimary = deniedWhen("kms:CreateKey",
+                "{\"StringEquals\":{\"kms:MultiRegionKeyType\":\"PRIMARY\"}}");
+        UserCredentials byFlag = deniedWhen("kms:CreateKey", "{\"StringEquals\":{\"kms:MultiRegionKeyType\":\"true\"}}");
+        UserCredentials byNone = deniedWhen("kms:CreateKey", "{\"Null\":{\"kms:MultiRegionKeyType\":\"true\"}}");
+        try (KmsClient admin = AwsTestClients.create(KmsClient.builder(), ACCOUNT, Region.US_EAST_1, endpoint);
+             KmsClient primaryCaller = kms(byPrimary);
+             KmsClient flagCaller = kms(byFlag);
+             KmsClient noneCaller = kms(byNone)) {
+            List<String> created = new ArrayList<>();
+            try {
+                denied(() -> primaryCaller.createKey(r -> r.multiRegion(true)));
+                created.add(primaryCaller.createKey(r -> r.multiRegion(false)).keyMetadata().keyId());
+                created.add(primaryCaller.createKey(r -> r.description("one Region")).keyMetadata().keyId());
+                created.add(flagCaller.createKey(r -> r.multiRegion(true)).keyMetadata().keyId());
+                denied(() -> noneCaller.createKey(r -> r.multiRegion(false)));
+                created.add(noneCaller.createKey(r -> r.multiRegion(true)).keyMetadata().keyId());
+            } finally {
+                scheduleDeletion(admin, created);
+            }
+        }
+    }
+
+    /**
      * A key holding an ARN takes no name a member also accepts: {@code ecs:cluster} is given a cluster's ARN, and a
      * request naming the cluster by its name gives it no value, so a condition matching the name matches nothing.
      */

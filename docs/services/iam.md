@@ -5072,6 +5072,15 @@ floci populates:
   `resourceKeys` in `iam-request-resources.json` the member each key is read from, a nested one as
   `MultiRegionConfiguration.MultiRegionKeyType`. A key in one Region has no multi-Region key type, so a `Null` check
   on `kms:MultiRegionKeyType` matches it.
+- `kms:MultiRegionKeyType` on `CreateKey`, which makes the key: `PRIMARY` where the request's `MultiRegion` is `true`,
+  none otherwise. The
+  [developer guide's page on creating multi-Region primary keys](https://docs.aws.amazon.com/kms/latest/developerguide/create-primary-keys.html)
+  says the key allows or denies "permission to create multi-Region primary keys", that `CreateKey` makes one with
+  "the MultiRegion parameter with a value of True", and gives a sample of `aws kms create-key --multi-region`
+  answering `"MultiRegionKeyType": "PRIMARY"`. `tools/aws/fetch_kms_conditions.py` vendors the key, the operation,
+  the parameter, its value and the sample's answer for the key's property, refusing a sample of another command, and
+  `tools/aws/regen_request_condition_keys.py` gives `request-condition-keys.json` the member and, in `memberValues`,
+  the value the key takes for the member's value as the request is read (`true`).
 - `kms:ResourceAliases` on the same actions: the name of each alias pointing at the key, as `ListAliases` answers for
   its key ID, in its `Aliases`' `AliasName`. The row of the key reads "based on aliases associated with the AWS KMS
   key", and the
