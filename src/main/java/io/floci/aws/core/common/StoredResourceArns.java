@@ -1,5 +1,7 @@
 package io.floci.aws.core.common;
 
+import tools.jackson.databind.JsonNode;
+
 import java.nio.charset.StandardCharsets;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -150,6 +152,21 @@ public interface StoredResourceArns {
             recorded(arn, member).ifPresent(value -> found.put(member, List.of(value)));
         }
         return found;
+    }
+
+    /**
+     * The parameters of the caller's resource of the type in the Region a request names by {@code names} that the
+     * request takes (the table's {@code inherits}), {@code names} being the values the request gives the members the
+     * table names it by, by each one's own name, none for one it leaves out (a launch template's
+     * {@code LaunchTemplateId}, its {@code LaunchTemplateName} and the {@code Version} a launch uses): of that
+     * version's data, the parameters the operation applies beside the request's own ({@code request}, its Query
+     * parameters, by name), as the service's handler reads both, as a tree whose fields are named as botocore names
+     * the parameters, letter case aside. Read without changing what the service holds. Empty when there is no such
+     * resource, or the type is not one whose parameters a request takes.
+     */
+    default Optional<JsonNode> parameters(String type, Map<String, String> names, Map<String, String> request,
+                                          String region) {
+        return Optional.empty();
     }
 
     /**

@@ -117,6 +117,7 @@ public class IamConditionContextResolver {
     /** Prefixes the action whose numbered EC2 targets {@link #heldTargets} looked up for the request. */
     private static final String HELD_TARGETS = "floci.heldTargets.";
     private static final String ENTRY_CONDITIONS = "floci.entryConditions.";
+    private static final String INHERITANCE = "floci.inheritance.";
     private static final String REQUEST_TAG_PREFIX = "aws:RequestTag/";
     private static final String RESOURCE_TAG_PREFIX = "aws:ResourceTag/";
     /**
@@ -1907,6 +1908,42 @@ public class IamConditionContextResolver {
         }
         ctx.setProperty(property, new HeldTargets(held));
         return held;
+    }
+
+    /**
+     * {@code context} with the keys a request using a thing whose parameters it takes gives the resource
+     * {@code resource} names ({@link RequestResources#inheritedKeys}): a launch's {@code ec2:LaunchTemplate} and
+     * {@code ec2:IsLaunchTemplateResource}. The context as it is for an operation taking no thing's parameters, or a
+     * request naming none. What the request takes is read once, for its first resource.
+     */
+    public Map<String, List<String>> withInheritedKeys(String operation, String resource, ContainerRequestContext ctx,
+                                                       String region, String accountId,
+                                                       Map<String, List<String>> context) {
+        if (!RequestResources.takesParameters(operation)) {
+            return context;
+        }
+        String property = INHERITANCE + operation;
+        Inherited inherited;
+        if (ctx.getProperty(property) instanceof Inherited cached) {
+            inherited = cached;
+        } else {
+            inherited = new Inherited(RequestResources.inheritance(operation, ctx,
+                    regionResolver.partitionForRegion(region), region, accountId,
+                    storedResourceArns(operation.substring(0, operation.indexOf(':')))).orElse(null));
+            ctx.setProperty(property, inherited);
+        }
+        Map<String, List<String>> keys = inherited.inheritance() == null ? Map.of()
+                : RequestResources.inheritedKeys(operation, resource, inherited.inheritance());
+        if (keys.isEmpty()) {
+            return context;
+        }
+        Map<String, List<String>> result = context == null ? new LinkedHashMap<>() : new LinkedHashMap<>(context);
+        result.putAll(keys);
+        return result;
+    }
+
+    /** What a request takes from the thing whose parameters it takes, null for none, kept on it once read. */
+    private record Inherited(RequestResources.Inheritance inheritance) {
     }
 
     /** The resources {@link #heldTargets} found for a request, kept on it under the action they were read for. */

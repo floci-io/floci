@@ -1433,6 +1433,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                             resource, region, accountId, IamConditionContextResolver.formParameters(ctx),
                             targetContext);
                 }
+                if (RequestResources.takesParameters(operationAction) && AwsArnUtils.isArn(resource)) {
+                    taggedContext = conditionContextResolver.withInheritedKeys(operationAction, resource, ctx, region,
+                            accountId, taggedContext);
+                }
                 taggedContext = conditionContextResolver.withResourceContext(taggedContext, action, resource);
                 Map<String, List<String>> effectiveContext = IamConditionContextResolver.withGlobalContext(
                         taggedContext, resource, region, accountId, resourceOwnerAccountId, action);

@@ -480,6 +480,24 @@ final class RequestResourceMembers {
     }
 
     /**
+     * A thing a request names whose parameters the request takes where it gives none of its own (an operation's
+     * {@code inherits}: RunInstances' {@code LaunchTemplate}): the member naming it, the type it is, the paths of the
+     * members it is named by (its id, its name and its version), the request's top-level members named as the thing's
+     * data's, and the keys a request using it gives the resources it is checked on ({@code inheritedKeys}).
+     */
+    record Inherits(String member, String type, List<Member> names, Set<String> members,
+                    Map<String, InheritedKey> keys) {
+    }
+
+    /**
+     * A key {@link Inherits} gives each resource of {@code types} a request using the thing is checked on: the thing's
+     * ARN ({@code arn}), or else whether the resource is one the thing gives the request or the request makes, not one
+     * it names itself ({@code ec2:IsLaunchTemplateResource}).
+     */
+    record InheritedKey(boolean arn, Set<String> types) {
+    }
+
+    /**
      * The format a namespace names a key for a resource's own tag in ({@code tagKeyFormats}), from the page its
      * generator vendors: the part before the resource type, the part after it, and the word a key limiting the tags of
      * a request has in the resource type's place, DMS's {@code dms:}, {@code -tag/} and {@code req}.
@@ -559,7 +577,7 @@ final class RequestResourceMembers {
                  Map<String, List<Forwarded>> forwarded, Map<String, Map<String, List<StatementRequest>>> statements,
                  Map<String, Map<String, Map<String, String>>> locatedApart, Set<String> unread,
                  Map<String, Map<String, List<Resource>>> checkedAs, Map<String, Map<String, TagParent>> tagParents,
-                 Map<String, Map<String, Map<String, TagParent>>> containerTagKeys) {
+                 Map<String, Map<String, Map<String, TagParent>>> containerTagKeys, Map<String, Inherits> inherits) {
 
         /**
          * The ARN of the resource whose tags the resource {@code arn} names inherits ({@code tagParents}): the parent's
@@ -817,6 +835,7 @@ final class RequestResourceMembers {
         Map<String, Map<String, Map<String, String>>> locatedApart = new LinkedHashMap<>();
         Set<String> unread = new LinkedHashSet<>();
         Map<String, List<Forwarded>> forwarded = new LinkedHashMap<>();
+        Map<String, Inherits> inherits = new LinkedHashMap<>();
         JsonNode forwardedActions = document.path("forwardedActions");
         operations.properties().forEach(operation -> {
             String namespace = operation.getKey().substring(0, Math.max(0, operation.getKey().indexOf(':')));
@@ -970,6 +989,11 @@ final class RequestResourceMembers {
             if (!forwards.isEmpty()) {
                 forwarded.put(operation.getKey(), List.copyOf(forwards));
             }
+            JsonNode inheritsNode = operation.getValue().path("inherits");
+            if (!inheritsNode.isMissingNode()) {
+                inherits.put(operation.getKey(), inherits(operation.getKey(), inheritsNode, types,
+                        document.path("inheritedKeys").path(namespace), formats.getOrDefault(namespace, Map.of())));
+            }
         });
         return new Table(Map.copyOf(entries), Map.copyOf(actsOn), Map.copyOf(creates), Map.copyOf(makes),
                 Map.copyOf(targets), Map.copyOf(ec2Query), Map.copyOf(located), Map.copyOf(formats),
@@ -978,7 +1002,43 @@ final class RequestResourceMembers {
                 Set.copyOf(document.path("notCovered").propertyStream().map(Map.Entry::getKey).toList()),
                 names(document.path("otherNamespaces")), Map.copyOf(forwarded), statements(document, formats),
                 Map.copyOf(locatedApart), Set.copyOf(unread), Map.copyOf(checkedAs), tagParents(document, formats),
-                containerTagKeys(document, formats));
+                containerTagKeys(document, formats), Map.copyOf(inherits));
+    }
+
+    /**
+     * The operation's {@code inherits}, with the keys {@code keys}, its namespace's {@code inheritedKeys}, give a
+     * request using a thing of its type; refused unless it names a type the operation acts on by a member holding the
+     * paths it is named by, and each key is the ARN or the override key of types of the namespace.
+     */
+    private static Inherits inherits(String operation, JsonNode node, List<String> types, JsonNode keys,
+                                     Map<String, ArnFormat> formats) {
+        String member = JsonNodes.asText(node.path("member"), "");
+        String type = JsonNodes.asText(node.path("type"), "");
+        List<String> names = new ArrayList<>();
+        node.path("names").forEach(name -> names.add(JsonNodes.asText(name, "")));
+        Set<String> members = new LinkedHashSet<>();
+        node.path("members").forEach(name -> members.add(JsonNodes.asText(name, "")));
+        if (!LOCATED_MEMBER.matcher(member).matches() || !types.contains(type)
+                || names.isEmpty() || names.stream().anyMatch(name -> !name.startsWith(member + ".")
+                || !LOCATED_MEMBER.matcher(name.substring(member.length() + 1)).matches())
+                || members.isEmpty() || members.stream().anyMatch(name -> !LOCATED_MEMBER.matcher(name).matches())) {
+            throw new IllegalStateException(RESOURCE_NAME + " has " + operation + " take the parameters of " + node
+                    + ", no thing of a type it acts on named by members of its request");
+        }
+        Map<String, InheritedKey> given = new LinkedHashMap<>();
+        keys.path(type).properties().forEach(key -> {
+            String value = JsonNodes.asText(key.getValue().path("value"), "");
+            Set<String> holders = new LinkedHashSet<>();
+            key.getValue().path("types").forEach(holder -> holders.add(JsonNodes.asText(holder, "")));
+            if (!Set.of("arn", "specified").contains(value) || holders.isEmpty()
+                    || !formats.keySet().containsAll(holders)) {
+                throw new IllegalStateException(RESOURCE_NAME + " gives " + key.getKey() + " to a request using a "
+                        + type + " as " + key.getValue() + ", neither its ARN nor whether it is overridden");
+            }
+            given.put(key.getKey(), new InheritedKey("arn".equals(value), Set.copyOf(holders)));
+        });
+        return new Inherits(member, type, names.stream().map(name -> foundMember(operation, name)).toList(),
+                Set.copyOf(members), Map.copyOf(given));
     }
 
     /**

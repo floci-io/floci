@@ -1396,6 +1396,47 @@ class RequestResourceMembersTest {
                         named.accountId(), named.resource()).toString());
     }
 
+    /**
+     * An operation taking the parameters of a thing it names (RunInstances' {@code LaunchTemplate}) reads the members
+     * naming the thing as members of its request, and the keys a request using one gives; refused where the thing is
+     * of a type the operation does not act on, is named by members under another, or a key is neither its ARN nor
+     * whether a resource is overridden, or names a type of no format.
+     */
+    @Test
+    void anOperationTakingAThingsParametersReadsItsNamesAndTheKeysItGives() throws Exception {
+        String inherits = "{\"member\":\"Template\",\"type\":\"template\",\"names\":[\"Template.TemplateId\","
+                + "\"Template.Version\"],\"members\":[\"GroupIds\",\"ImageId\"]}";
+        String keys = "{\"a:Template\":{\"value\":\"arn\",\"types\":[\"group\",\"template\"]},"
+                + "\"a:IsTemplateResource\":{\"value\":\"specified\",\"types\":[\"group\"]}}";
+        RequestResourceMembers.Table table = parse(inheriting(inherits, keys));
+        RequestResourceMembers.Inherits read = table.inherits().get("a:Run");
+        assertEquals("template", read.type());
+        assertEquals(List.of(new Member("Template", false, new Member("TemplateId", false)),
+                new Member("Template", false, new Member("Version", false))), read.names());
+        assertEquals(Set.of("GroupIds", "ImageId"), read.members());
+        assertEquals(Map.of("a:Template", new RequestResourceMembers.InheritedKey(true, Set.of("group", "template")),
+                "a:IsTemplateResource", new RequestResourceMembers.InheritedKey(false, Set.of("group"))), read.keys());
+        for (String bad : List.of(inherits.replace("\"type\":\"template\"", "\"type\":\"other\""),
+                inherits.replace("Template.Version", "Other.Version"),
+                inherits.replace("\"members\":[\"GroupIds\",\"ImageId\"]", "\"members\":[]"))) {
+            assertThrows(IllegalStateException.class, () -> parse(inheriting(bad, keys)), bad);
+        }
+        for (String bad : List.of(keys.replace("\"value\":\"arn\"", "\"value\":\"name\""),
+                keys.replace("[\"group\"]", "[\"nothing\"]"), keys.replace("[\"group\"]", "[]"))) {
+            assertThrows(IllegalStateException.class, () -> parse(inheriting(inherits, bad)), bad);
+        }
+    }
+
+    private static String inheriting(String inherits, String keys) {
+        return "{\"namespaces\":{\"a\":[]},\"arnFormats\":{\"a\":{"
+                + "\"group\":\"arn:${Partition}:a:${Region}:${Account}:group/${GroupId}\","
+                + "\"template\":\"arn:${Partition}:a:${Region}:${Account}:template/${TemplateId}\"}},"
+                + "\"inheritedKeys\":{\"a\":{\"template\":" + keys + "}},"
+                + "\"operations\":{\"a:Run\":{\"types\":[\"group\",\"template\"],\"resources\":["
+                + "{\"type\":\"template\",\"fill\":{\"TemplateId\":\"Template.TemplateId\"}},"
+                + "{\"type\":\"group\",\"fill\":{\"GroupId\":\"GroupIds[]\"}}],\"inherits\":" + inherits + "}}}";
+    }
+
     private static String document(String formats, String resource) {
         return "{\"namespaces\":{\"a\":[]}," + formats + ",\"operations\":{\"a:Op\":{\"resources\":[" + resource + "]}}}";
     }
