@@ -1624,8 +1624,8 @@ On MySQL, `AWSAuthenticationPlugin` is proprietary to RDS and ships in no public
 because the plugin is unavailable. The proxy rewrites that
 clause to `IDENTIFIED WITH mysql_native_password AS '*000...0'`, an authentication string no
 password hashes to. The account is therefore created, can be granted to and can be dropped, but
-holds no password of its own, which is what an IAM DB user is: an account whose credentials come
-from IAM rather than from MySQL. This is the MySQL counterpart of the empty `rds_iam` role Floci
+no password a client knows logs it in, which is what an IAM DB user is: an account whose credentials
+come from IAM rather than from MySQL. This is the MySQL counterpart of the empty `rds_iam` role Floci
 pre-creates for PostgreSQL.
 
 On a connection that negotiates zstd compression, the proxy forwards command frames unchanged,
@@ -1634,11 +1634,24 @@ backend rejects the unsupported `AWSAuthenticationPlugin` on that connection.
 
 For users created through the rewrite, `SHOW CREATE USER` reports the substituted plugin rather
 than `AWSAuthenticationPlugin`, so a Terraform or Pulumi refresh sees drift on `auth_plugin`.
-MySQL IAM token login is supported over TLS: the proxy can request a `mysql_clear_password`
-auth switch to validate the token, then authenticates to the container as the master user.
-Unlike RDS, that MySQL session stays the master user: `CURRENT_USER()` reports the master,
-and the IAM user's own grants do not apply. The PostgreSQL proxy instead logs the session in
-as the role named in the token.
+
+MySQL and MariaDB IAM token login is supported over TLS, with the token sent as a
+`mysql_clear_password` response, either from the start or after the proxy asks the client to switch
+to that plugin. As on RDS, the session is a login of the token's user: `CURRENT_USER()` reports that
+user, and its own grants apply. A token for a user that is not an IAM user, the master user
+included, or for a user that does not exist, is refused with `Access denied` (error 1045).
+
+Underneath, the proxy logs the backend in as that user with a password only Floci knows, the same
+for every IAM user. It is kept with the RDS state, so a snapshot, a restore or a read replica of the
+instance logs its IAM users in the same way, and an IAM user renamed with `RENAME USER` stays one, as
+on RDS. The first time an IAM user logs in while it still has the `*000...0` hash it was created
+with, the proxy, as the master user, gives each of the user's accounts that still has that hash the
+password's hash, in one `UPDATE` of the grant table that changes a row only while it still holds
+`*000...0`, runs `FLUSH PRIVILEGES` and logs the user in. On MariaDB only the
+`mysql_native_password` method of the account changes, so its other authentication methods stay.
+After that `SHOW CREATE USER` reports that hash instead of `*000...0`. If the RDS state is lost while
+a database keeps its IAM users, their IAM logins are refused until
+`ALTER USER ... IDENTIFIED WITH AWSAuthenticationPlugin AS 'RDS'` is run for each of them again.
 
 ## Certificate authorities
 

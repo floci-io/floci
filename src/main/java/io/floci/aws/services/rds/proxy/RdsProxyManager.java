@@ -36,6 +36,7 @@ public class RdsProxyManager implements ShutdownHook {
     private final RdsContainerManager containerManager;
     // One for every proxy, so an instance's endpoint and an RDS Proxy in front of it share what a role is lent.
     private final RdsIamRoleLogins roleLogins = new RdsIamRoleLogins();
+    private final RdsMysqlIamLogins mysqlIamLogins;
     private final ConcurrentHashMap<String, RdsAuthProxy> proxies = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, RdsAuthProxy> pendingFailedStarts = new ConcurrentHashMap<>();
     private volatile Predicate<String> forceSsl = instanceId -> false;
@@ -43,12 +44,13 @@ public class RdsProxyManager implements ShutdownHook {
     @Inject
     public RdsProxyManager(RdsSigV4Validator sigV4Validator, RdsProxyTlsCertificates tlsCertificates,
                            EmulatorConfig config, RdsBackendGate backendGate,
-                           RdsContainerManager containerManager) {
+                           RdsContainerManager containerManager, RdsMysqlIamLogins mysqlIamLogins) {
         this.sigV4Validator = sigV4Validator;
         this.tlsCertificates = tlsCertificates;
         this.config = config;
         this.backendGate = backendGate;
         this.containerManager = containerManager;
+        this.mysqlIamLogins = mysqlIamLogins;
     }
 
     public synchronized void startProxy(String instanceId, String backendRuntimeId,
@@ -130,7 +132,7 @@ public class RdsProxyManager implements ShutdownHook {
                 rdsConfig.proxyBackendConnectTimeoutMillis(), rdsConfig.proxyMaxConnections(),
                 binding, username -> binding != null, backendGate, endpointKind,
                 () -> forceSsl.test(instanceId), handoverLogin(backendRuntimeId),
-                roleLogins.forBackend(backendRuntimeId));
+                roleLogins.forBackend(backendRuntimeId), mysqlIamLogins);
         try {
             proxy.start(proxyPort);
         } catch (IOException e) {
