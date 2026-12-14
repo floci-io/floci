@@ -198,7 +198,7 @@ refused.
   `DeleteConflict` as `DeleteConflictException`, with IAM's message. A call IAM enforcement refuses, on its
   policies or because a `GetSessionToken` session without MFA cannot make it, is recorded as
   `errorCode: "AccessDenied"` and `"requestParameters": null`, with the message and the request ID the refusal
-  answered with.
+  answered with, under the call the request names in `Action`, else in `Operation`.
 - `sourceIPAddress` is the address the request came from and `userAgent` its `User-Agent`; `requestID` is the one
   IAM answered with. `userIdentity` is the caller as it was before the call ran, so a key that deletes itself is
   still recorded as its user's.
@@ -246,6 +246,13 @@ one STS ran, one STS refused, and, with `floci.services.iam.enforcement-enabled`
   gives its `identityProvider` and `principalId`. They are recorded once STS accepted the assertion or the token; the guide says some non-authenticated STS requests "might
   not be logged". They are recorded in the account of the role, in its event history and its trails, as the guide's
   table gives the caller's account as "n/a" and its examples' `recipientAccountId` is the role's account.
+- An `AssumeRole` of a role of another account is recorded in both accounts, as the guide says the call "is logged in
+  the calling account and the account where the AWS STS operation is performed". The role's account records the
+  caller as an `AWSAccount`, by its `accountId` and `principalId` ("Account number and principal ID (if a user)", the
+  guide's table). The two records carry the same time, `requestID` and `sharedEventID`, each its own `eventID` and
+  `recipientAccountId`; a call in one account carries no `sharedEventID`. A refused one is recorded in the caller's
+  account alone: "CloudTrail does not log denied AWS STS requests in the target account for cross-account role
+  assumptions". `AssumeRoot` is recorded in the caller's account alone.
 - An error is recorded under the code STS answered with. A refused call (`AccessDenied`) is recorded with its message
   and request ID, `"requestParameters": null` and no `resources`; any other error keeps the request's members.
 - `sourceIPAddress` is the address the request came from and `userAgent` its `User-Agent`. Like every management

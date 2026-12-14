@@ -68,6 +68,12 @@ import java.util.concurrent.ThreadLocalRandom;
  * assertion or token: "some non-authenticated AWS STS requests might not be logged because they do
  * not meet the minimum expectation of being sufficiently valid to be trusted as a legitimate
  * request". Every call is recorded, a trail or not, since event history keeps every management event.
+ *
+ * <p>A role assumed from another account is recorded in both accounts, as "That operation is logged in the calling
+ * account and the account where the AWS STS operation is performed": the role's account names the caller as an
+ * {@code AWSAccount}, by its account and principal ID, and the two records share a {@code sharedEventID}. A refused
+ * call is recorded in the caller's account alone, as "CloudTrail does not log denied AWS STS requests in the target
+ * account for cross-account role assumptions".
  */
 @ApplicationScoped
 public class StsCloudTrailEvents {
@@ -175,18 +181,46 @@ public class StsCloudTrailEvents {
                 errorCode == null ? additionalEventData(action, host(request), region, System.currentTimeMillis())
                         : null,
                 errorCode == null ? resources(action, params) : null);
-        String roleAccount = federatedCaller == null ? null : roleAccount(params);
-        if (roleAccount == null) {
+        if (federatedCaller != null) {
+            String roleAccount = roleAccount(params);
+            if (roleAccount == null) {
+                cloudTrail.emitManagementEvent(event);
+            } else {
+                RequestScopes.runAs(roleAccount, () -> cloudTrail.emitManagementEvent(event));
+            }
+            return;
+        }
+        String roleAccount = errorCode == null && "AssumeRole".equals(action) ? roleAccount(params) : null;
+        ObjectNode caller = roleAccount == null ? null : cloudTrail.userIdentity(event.accessKeyId());
+        String callerAccount = caller == null ? null : JsonNodes.asText(caller.path("accountId"), null);
+        if (callerAccount == null || callerAccount.equals(roleAccount)) {
             cloudTrail.emitManagementEvent(event);
         } else {
-            RequestScopes.runAs(roleAccount, () -> cloudTrail.emitManagementEvent(event));
+            cloudTrail.emitManagementEvent(event, roleAccount, otherAccountCaller(caller));
         }
     }
 
     /**
-     * The account a federated call is recorded in: the role's. No account signs the call, and the IAM User
+     * The caller of a role assumed from another account as the role's account records it: "Account number and
+     * principal ID (if a user)" (the IAM User Guide's table of the identities STS calls are logged with), the
+     * {@code AWSAccount} type the CloudTrail userIdentity reference gives a request "made by another AWS account".
+     */
+    static ObjectNode otherAccountCaller(ObjectNode caller) {
+        ObjectNode identity = MAPPER.createObjectNode();
+        identity.put("type", "AWSAccount");
+        String principalId = JsonNodes.asText(caller.path("principalId"), null);
+        if (principalId != null) {
+            identity.put("principalId", principalId);
+        }
+        identity.put("accountId", JsonNodes.asText(caller.path("accountId"), null));
+        return identity;
+    }
+
+    /**
+     * The account of the role a call assumes. It records a federated call, which no account signs: the IAM User
      * Guide's table gives the caller's account as "n/a" and the assumed role's account as the one whose log
-     * names the SAML or web identity user, as its examples' {@code recipientAccountId} does.
+     * names the SAML or web identity user, as its examples' {@code recipientAccountId} does. It also records a
+     * role assumed from another account, beside the caller's account.
      */
     private static String roleAccount(MultivaluedMap<String, String> params) {
         String roleArn = params == null ? null : params.getFirst("RoleArn");
