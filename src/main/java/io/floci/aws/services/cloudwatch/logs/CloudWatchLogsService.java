@@ -45,6 +45,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.LongSupplier;
+import java.util.regex.Pattern;
 
 import static io.floci.aws.services.cloudwatch.logs.MetricFilterRules.invalid;
 
@@ -55,6 +56,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
     private static final int MAX_REGEX_FILTERS_PER_LOG_GROUP = 5;
     private static final int MAX_FILTER_PATTERN_LENGTH = 1024;
     private static final Set<String> LOG_GROUP_CLASSES = Set.of("STANDARD", "INFREQUENT_ACCESS", "DELIVERY");
+    private static final String LOG_GROUP_NAME_PATTERN = "[\\.\\-_/#A-Za-z0-9]*";
 
     /**
      * Orders events by timestamp, then by ingestion sequence so that events sharing the same
@@ -393,6 +395,7 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
             throw new AwsException("InvalidParameterException",
                     "logGroupNamePrefix and logGroupNamePattern are mutually exclusive.", 400);
         }
+        validateLogGroupNamePattern(pattern);
         validateLogGroupClass(logGroupClass);
         validateDescribeLimit(limit);
         if (nextToken != null && nextToken.isEmpty()) {
@@ -407,6 +410,23 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
                         + (pattern == null ? "" : "/pattern=" + pattern)
                         + ":" + region + ":" + (prefix == null ? "" : prefix),
                 token -> invalidNextToken());
+    }
+
+    private static void validateLogGroupNamePattern(String pattern) {
+        if (pattern == null) {
+            return;
+        }
+        List<String> violations = new ArrayList<>();
+        String length = SmithyValidationErrors.lengthOutOfRange("logGroupNamePattern", pattern, 0, 512);
+        if (length != null) {
+            violations.add(length);
+        }
+        if (!Pattern.matches(LOG_GROUP_NAME_PATTERN, pattern)) {
+            violations.add(SmithyValidationErrors.pattern("logGroupNamePattern", pattern, LOG_GROUP_NAME_PATTERN));
+        }
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.exception("InvalidParameterException", violations);
+        }
     }
 
     static void validateDescribeLimit(int limit) {

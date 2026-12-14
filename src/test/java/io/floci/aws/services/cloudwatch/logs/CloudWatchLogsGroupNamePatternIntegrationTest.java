@@ -41,7 +41,7 @@ class CloudWatchLogsGroupNamePatternIntegrationTest {
             client.createLogGroup(request -> request.logGroupName(name));
             groups.add(name);
         }
-        client.putRetentionPolicy(request -> request.logGroupName(pattern).retentionInDays(7));
+        client.putRetentionPolicy(request -> request.logGroupName("/app/" + pattern).retentionInDays(7));
     }
 
     @AfterEach
@@ -77,6 +77,8 @@ class CloudWatchLogsGroupNamePatternIntegrationTest {
         assertNull(group.metricFilterCount());
         assertNull(group.deletionProtectionEnabled());
         assertNull(retained.retentionInDays());
+        assertEquals(7, client.describeLogGroups(request -> request.logGroupNamePrefix("/app/" + pattern))
+                .logGroups().getFirst().retentionInDays());
     }
 
     @Test
@@ -92,6 +94,14 @@ class CloudWatchLogsGroupNamePatternIntegrationTest {
         assertNull(second.nextToken());
         assertThrows(InvalidParameterException.class, () -> client.describeLogGroups(request -> request
                 .logGroupNamePattern("Group" + pattern).limit(2).nextToken(first.nextToken())));
+    }
+
+    @Test
+    void patternOutsideTheModelConstraintsIsRefused() {
+        assertThrows(InvalidParameterException.class,
+                () -> client.describeLogGroups(request -> request.logGroupNamePattern("Orders*")));
+        assertThrows(InvalidParameterException.class,
+                () -> client.describeLogGroups(request -> request.logGroupNamePattern("a".repeat(513))));
     }
 
     @Test
