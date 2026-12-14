@@ -4576,6 +4576,14 @@
         "PolicyName"
       ]
     },
+    "events:PutEvents": {
+      "events:detail-type": [
+        "Entries.*.DetailType"
+      ],
+      "events:source": [
+        "Entries.*.Source"
+      ]
+    },
     "events:PutResourcePolicy": {
       "events:PolicyName": [
         "PolicyName"
@@ -7122,6 +7130,10 @@
     "events:GetResourcePolicy": {
       "PolicyName": "PolicyName"
     },
+    "events:PutEvents": {
+      "Entries.*.DetailType": "String",
+      "Entries.*.Source": "String"
+    },
     "events:PutResourcePolicy": {
       "PolicyName": "PolicyName"
     },
@@ -8754,6 +8766,10 @@
     "events:GetResourcePolicy": {
       "PolicyName": "string"
     },
+    "events:PutEvents": {
+      "Entries.*.DetailType": "string",
+      "Entries.*.Source": "string"
+    },
     "events:PutResourcePolicy": {
       "PolicyName": "string"
     },
@@ -9825,6 +9841,7 @@
     "events:CreateEndpoint": "json",
     "events:DeleteResourcePolicy": "smithy-rpc-v2-cbor",
     "events:GetResourcePolicy": "smithy-rpc-v2-cbor",
+    "events:PutEvents": "json",
     "events:PutResourcePolicy": "smithy-rpc-v2-cbor",
     "events:PutRule": "json",
     "events:PutTargets": "json",
@@ -10185,6 +10202,9 @@
         ]
       }
     }
+  },
+  "entryLists": {
+    "events:PutEvents": "Entries"
   },
   "arnKeyResources": {
     "ecs:CreateTaskSet": {

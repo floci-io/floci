@@ -163,7 +163,9 @@ def test_a_page_s_names_name_prefix_and_default_are_read_where_it_says(monkeypat
     service = r.vendored_service("kms")
     assert service["names"] == {"kms:GrantConstraintType": ["EncryptionContextEquals", "EncryptionContextSubset"]}
     assert service["prefixes"] == {"kms:RequestAlias": "alias/"}
-    assert service["request"] == {"kms:RequestAlias": "KeyId", "kms:EncryptionAlgorithm": "EncryptionAlgorithm"}
+    assert service["request"] == {"kms:RequestAlias": {None: "KeyId"},
+                                  "kms:EncryptionAlgorithm": {"Encrypt": "EncryptionAlgorithm",
+                                                              "ReEncrypt": "EncryptionAlgorithm"}}
     # An operation always giving the key its value is one of the key's, though its request carries no member of it.
     assert service["operations"]["kms:EncryptionAlgorithm"] == {"Encrypt", "ReEncrypt", "GenerateDataKey"}
     assert service["defaults"]["kms:EncryptionAlgorithm"]["value"] == "SYMMETRIC_DEFAULT"
@@ -321,9 +323,9 @@ def test_a_key_a_page_gives_for_its_operations_is_read_by_name_on_the_others_whe
     assert named_candidates("lambda", {"Name": "UpdateFunctionUrlConfig", "ActionConditionKeys": [
         "lambda:FunctionUrlAuthType", "lambda:FunctionArn"]}) == ["lambda:FunctionArn"]
     # Another namespace's key a page gives is read from no other action's request: EventBridge's events:source is
-    # PutRule's event pattern's alone.
-    assert r.page_reads("events", "events:source", "PutEvents")
-    assert named_candidates("events", {"Name": "PutEvents", "ActionConditionKeys": ["events:source"]}) == []
+    # PutRule's event pattern's and PutEvents' entries' alone, not CreateEventSource's.
+    assert r.page_reads("events", "events:source", "CreateEventSource")
+    assert named_candidates("events", {"Name": "CreateEventSource", "ActionConditionKeys": ["events:source"]}) == []
 
 
 def test_the_vendored_table_reads_a_function_url_s_auth_type():
@@ -831,15 +833,17 @@ EVENTS = {"metadata": {"protocol": "json"}, "operations": {
     "ResourceArn": {"type": "string"}, "String": {"type": "string"}}}
 
 
-def test_a_vendored_key_is_read_from_its_member_in_the_one_operation_its_page_names():
+def test_a_vendored_key_is_read_from_its_member_in_each_operation_its_page_names():
     # EventBridge's user guide reads events:source from the field of PutRule's event pattern, a JSON document the
-    # string member holds, and events:TargetArn from each target's own ARN, not its dead-letter queue's; PutEvents
-    # takes events:source too, which the page does not describe, so it is not read there.
+    # string member holds, from each of PutEvents' entries' Source, and events:TargetArn from each target's own ARN,
+    # not its dead-letter queue's; CreateEventSource takes events:source too, which the pages do not describe, so it is
+    # not read there.
     actions = {"events:PutRule": ["events:source"], "events:PutTargets": ["events:TargetArn"],
-               "events:PutEvents": ["events:source"]}
+               "events:PutEvents": ["events:source"], "events:CreateEventSource": ["events:source"]}
     assert request_members("events", EVENTS, actions) == {
         "events:PutRule": {"events:source": ["EventPattern#source.*"]},
-        "events:PutTargets": {"events:TargetArn": ["Targets.*.Arn"]}}
+        "events:PutTargets": {"events:TargetArn": ["Targets.*.Arn"]},
+        "events:PutEvents": {"events:source": ["Entries.*.Source"]}}
     assert member_shapes("events", EVENTS, actions)["events:PutRule"] == {"EventPattern#source.*": "EventPattern"}
 
 
@@ -847,22 +851,25 @@ def test_a_vendored_member_its_request_does_not_have_or_a_document_that_is_no_st
     import regen_request_condition_keys as r
     entry = r.SERVICES["events"]
     monkeypatch.setitem(r.SERVICES, "events", {**entry, "request": {**entry["request"], "events:TargetArn":
-                                                                    "Targets.*.Missing"}})
+                                                                    {"PutTargets": "Targets.*.Missing"}}})
     with pytest.raises(ValueError, match="Targets.*.Missing, which its request does not have"):
         request_members("events", EVENTS, {"events:PutTargets": ["events:TargetArn"]})
     monkeypatch.setitem(r.SERVICES, "events", {**entry, "request": {**entry["request"], "events:source":
-                                                                    "Targets#source.*"}})
+                                                                    {"PutRule": "Targets#source.*"}}})
     with pytest.raises(ValueError, match="not a string"):
         request_members("events", {**EVENTS, "operations": {"PutRule": {"input": {"shape": "PutTargetsRequest"}}}},
                         {"events:PutRule": ["events:source"]})
 
 
-def test_the_vendored_table_reads_eventbridge_rules_and_targets():
+def test_the_vendored_table_reads_eventbridge_rules_targets_and_published_events():
     document = json.loads(OUTPUT.read_text())
     assert document["members"]["events:PutRule"]["events:source"] == ["EventPattern#source.*"]
     assert document["members"]["events:PutRule"]["events:detail.service"] == ["EventPattern#detail.service.*"]
     assert document["members"]["events:PutTargets"] == {"events:TargetArn": ["Targets.*.Arn"]}
-    assert "events:PutEvents" not in document["members"]
+    # Each entry's source and detail type, as the guide supplies the keys on PutEvents.
+    assert document["members"]["events:PutEvents"] == {"events:detail-type": ["Entries.*.DetailType"],
+                                                       "events:source": ["Entries.*.Source"]}
+    assert "events:CreateEventSource" not in document["members"]
 
 
 EKS = {"metadata": {"protocol": "rest-json"}, "operations": {
@@ -917,8 +924,8 @@ def test_a_vendored_key_of_a_versioned_member_is_its_format_leaving_out_the_unve
     # numeric one, and alone for DRAFT: read from InvokeModel's headers, and from Converse's guardrailConfig, which
     # AWS authorizes as bedrock:InvokeModel, under Converse's own name.
     import regen_request_condition_keys as r
-    service = {"model": "bedrock-runtime", "request": {"bedrock:GuardrailIdentifier":
-                                                           "{guardrailIdentifier}:{guardrailVersion}"},
+    service = {"model": "bedrock-runtime", "request": {"bedrock:GuardrailIdentifier": {
+                   operation: "{guardrailIdentifier}:{guardrailVersion}" for operation in ("InvokeModel", "Converse")}},
                "stored": (), "operations": {"bedrock:GuardrailIdentifier": frozenset({"InvokeModel", "Converse"})},
                "omitted": {"bedrock:GuardrailIdentifier": {"guardrailVersion": ["DRAFT"]}},
                "vendored": frozenset({"bedrock:GuardrailIdentifier"})}
@@ -977,7 +984,8 @@ def test_an_operation_a_vendored_page_names_that_no_action_reads_is_reported(mon
 def test_the_vendored_page_reads_a_versioned_member_as_its_format():
     import regen_request_condition_keys as r
     service = r.SERVICES["bedrock"]
-    assert service["request"]["bedrock:GuardrailIdentifier"] == "{guardrailIdentifier}:{guardrailVersion}"
+    assert set(service["request"]["bedrock:GuardrailIdentifier"].values()) == {
+        "{guardrailIdentifier}:{guardrailVersion}"}
     assert service["omitted"]["bedrock:GuardrailIdentifier"] == {"guardrailVersion": ["DRAFT"]}
     assert service["operations"]["bedrock:GuardrailIdentifier"] == {
         "Converse", "ConverseStream", "InvokeModel", "InvokeModelWithResponseStream"}
@@ -1400,3 +1408,51 @@ def test_the_vendored_table_gives_a_name_or_an_id_the_arn_of_what_it_names():
     unread = {**resources, "ecs:RunTask": {"ecs:namespace": cluster}}
     assert any("arnKeyResources is not" in problem
                for problem in r.validate({**document, "arnKeyResources": unread}))
+
+
+def _publishing_model(code_doc: str) -> dict:
+    """A model whose Publish sends Entries, each with a Source, beside Tags, and answers each entry with a code
+    documented `code_doc`."""
+    shapes = {"String": {"type": "string"},
+              "Entry": {"type": "structure", "members": {"Source": {"shape": "String"}}},
+              "Entries": {"type": "list", "member": {"shape": "Entry"}},
+              "Tag": {"type": "structure", "members": {"Key": {"shape": "String"}}},
+              "Tags": {"type": "list", "member": {"shape": "Tag"}},
+              "Result": {"type": "structure", "members": {"ErrorCode": {"shape": "String", "documentation": code_doc}}},
+              "Results": {"type": "list", "member": {"shape": "Result"}},
+              "PublishIn": {"type": "structure", "members": {"Entries": {"shape": "Entries"},
+                                                             "Tags": {"shape": "Tags"}}},
+              "PublishOut": {"type": "structure", "members": {"Entries": {"shape": "Results"}}}}
+    return {"metadata": {"protocol": "json"}, "shapes": shapes,
+            "operations": {"Publish": {"input": {"shape": "PublishIn"}, "output": {"shape": "PublishOut"}}}}
+
+
+def test_a_list_whose_entries_are_refused_one_by_one_is_read_entry_by_entry(monkeypatch):
+    # PutEvents' PutEventsResultEntry: "NotAuthorizedForSourceException You do not have permissions to publish events
+    # with this source onto this event bus." Each entry is authorized on its own, so a key read from each entry's
+    # field holds that entry's value alone.
+    import regen_request_condition_keys as r
+    refusing = _publishing_model("<p>NotAuthorizedForSourceException</p> <p>You do not have permissions to publish "
+                                 "events with this source onto this event bus.</p>")
+    monkeypatch.setattr(r, "_models", lambda data, namespace: {"svc": refusing})
+    members = {"svc:Publish": {"svc:source": ["Entries.*.Source"], "svc:TagKeys": ["Tags.*.Key"]}}
+    # One list only: two lists of structures read beside each other name no one list the entries are.
+    assert r.entry_lists({"svc:Publish": {"svc:source": ["Entries.*.Source"]}}, None) == {"svc:Publish": "Entries"}
+    assert r.entry_lists(members, None) == {}
+    # A response giving each entry's failure without a refusal is one whose list's fields are a key's several values.
+    failing = _publishing_model("<p>InternalFailure</p> <p>The request processing has failed.</p>")
+    monkeypatch.setattr(r, "_models", lambda data, namespace: {"svc": failing})
+    assert r.entry_lists({"svc:Publish": {"svc:source": ["Entries.*.Source"]}}, None) == {}
+    # A key read from no list's fields names no entries.
+    monkeypatch.setattr(r, "_models", lambda data, namespace: {"svc": refusing})
+    assert r.entry_lists({"svc:Publish": {"svc:source": ["Source"]}}, None) == {}
+
+
+def test_the_vendored_table_checks_each_put_events_entry_with_its_own_source_and_detail_type():
+    document = json.loads(OUTPUT.read_text())
+    assert document["entryLists"] == {"events:PutEvents": "Entries"}
+    broken = json.loads(json.dumps(document))
+    broken["entryLists"] = {"events:PutEvents": "Tags"}
+    assert "entryLists is not the list of each action's request whose entries' fields its keys read" in validate(broken)
+    broken["entryLists"] = {}
+    assert "events:PutEvents does not authorize each of its Entries on its own" in validate(broken)

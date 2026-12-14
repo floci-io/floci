@@ -539,9 +539,11 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
 
         Map<String, List<String>> conditionContext = conditionContextResolver.resolve(credentialScope, action, ctx);
         // A request naming several resources is authorized once per resource, as on AWS, so a
-        // permitted first target cannot carry later targets that the policy does not allow.
-        List<Map<String, List<String>>> remainingTargets =
-                conditionContextResolver.resolveRemainingTargets(credentialScope, action, ctx);
+        // permitted first target cannot carry later targets that the policy does not allow. A request
+        // whose entries AWS authorizes one by one (PutEvents) is checked once per entry, with its own keys.
+        List<Map<String, List<String>>> remainingTargets = withEntries(
+                conditionContextResolver.resolveRemainingTargets(credentialScope, action, ctx),
+                conditionContextResolver.entryContexts(action, ctx, conditionContext));
 
         // aws:PrincipalArn is populated for every principal this filter can identify — IAM users,
         // assumed-role sessions (as the ARN of the role that was assumed, as AWS reports it), and now
@@ -1361,6 +1363,17 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
         }
         abortWith(ctx, caller, denial, credentialScope, region, accountId, akid);
         return true;
+    }
+
+    /** {@code targets} followed by {@code entries}, each context of the two checked as one more. */
+    private static List<Map<String, List<String>>> withEntries(List<Map<String, List<String>>> targets,
+                                                               List<Map<String, List<String>>> entries) {
+        if (entries == null || entries.isEmpty()) {
+            return targets;
+        }
+        List<Map<String, List<String>>> contexts = new ArrayList<>(targets);
+        contexts.addAll(entries);
+        return contexts;
     }
 
     /** A check that refused: the action, the resource, the account owning it, and what the evaluator decided. */

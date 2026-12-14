@@ -1,11 +1,36 @@
 {
   "_source": {
     "page": "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-use-conditions.html",
+    "pages": [
+      "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-use-conditions.html",
+      "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-access-actions.html",
+      "https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-bus-example-policy-cross-account-custom-bus-source.html"
+    ],
     "fetcher": "tools/aws/fetch_eventbridge_conditions.py",
-    "retrieved": "2026-11-28",
-    "note": "Each EventBridge key whose row of the page's table of condition keys names a field of the event, read from PutRule's EventPattern (field), or the ARN of the target, read from PutTargets' Targets[].Arn, with the row and the page's sentences saying so, copied as they stand."
+    "retrieved": "2026-12-14",
+    "note": "Each EventBridge key whose row of the page's table of condition keys names a field of the event, read from PutRule's EventPattern (field), or the ARN of the target, read from PutTargets' Targets[].Arn, with the row and the page's sentences saying so, copied as they stand; and each key the Custom Event Bus's table supplies on PutEvents as a field of the event in words, which the example policy for a custom bus conditions PutEvents on, read from the member named as the words are, joined, with the row and the example's sentence copied as they stand."
   },
   "keys": [
+    {
+      "key": "events:detail-type",
+      "operation": "PutEvents",
+      "member": "DetailType",
+      "row": "The event's detail type",
+      "suppliedOn": "PutEvents",
+      "says": [
+        "The following example policy grants the account 111122223333 permission to publish events to the central-event-bus in account 123456789012, but only for events with a source value set to com.exampleCorp.webStore and a detail-type set to newOrderCreated."
+      ]
+    },
+    {
+      "key": "events:source",
+      "operation": "PutEvents",
+      "member": "Source",
+      "row": "The event's source, or the source being forwarded",
+      "suppliedOn": "PutEvents, CreateEventSource, UpdateEventSource",
+      "says": [
+        "The following example policy grants the account 111122223333 permission to publish events to the central-event-bus in account 123456789012, but only for events with a source value set to com.exampleCorp.webStore and a detail-type set to newOrderCreated."
+      ]
+    },
     {
       "key": "events:detail-type",
       "operation": "PutRule",
