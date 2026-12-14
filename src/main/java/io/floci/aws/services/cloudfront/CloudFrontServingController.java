@@ -8,7 +8,6 @@ import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.auth.SigV4SignedRequest;
 import io.floci.aws.services.apigateway.ApiGatewayExecuteApiHostFilter;
 import io.floci.aws.services.apigateway.ApiGatewayService;
-import io.floci.aws.services.apigatewayv2.ApiEndpointFormatter;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.cloudfront.model.CloudFrontOriginAccessIdentity;
 import io.floci.aws.services.cloudfront.model.Distribution;
@@ -137,7 +136,6 @@ public class CloudFrontServingController {
     private final ApiGatewayV2Service apiGatewayV2Service;
     private final ApiGatewayExecuteApiHostFilter executeApiHostFilter;
     private final String flociHostname;
-    private final String executeApiSuffix;
     private final int flociPort;
     private final LambdaWebIamAuth lambdaWebIamAuth;
     private final CurrentVertxRequest currentVertxRequest;
@@ -165,7 +163,6 @@ public class CloudFrontServingController {
         this.apiGatewayV2Service = apiGatewayV2Service;
         this.executeApiHostFilter = executeApiHostFilter;
         this.flociHostname = emulatorConfig.hostname().orElse("localhost");
-        this.executeApiSuffix = ApiEndpointFormatter.executeApiSuffix(emulatorConfig);
         this.flociPort = emulatorConfig.port();
         this.lambdaWebIamAuth = lambdaWebIamAuth;
         this.currentVertxRequest = currentVertxRequest;
@@ -1225,7 +1222,7 @@ public class CloudFrontServingController {
             // An invalid domain cannot name a local API; the normal origin fetch rejects it.
             return null;
         }
-        String apiId = ApiGatewayExecuteApiHostFilter.extractApiId(host, executeApiSuffix);
+        String apiId = ApiGatewayExecuteApiHostFilter.extractApiId(host, flociHostname);
         if (apiId == null) {
             return null;
         }

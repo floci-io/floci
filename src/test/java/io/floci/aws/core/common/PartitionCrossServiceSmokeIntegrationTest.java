@@ -279,7 +279,7 @@ class PartitionCrossServiceSmokeIntegrationTest {
         // The default endpoint strategy names Floci's own execute-api host, region label included,
         // so the region (and with it the partition) still reaches the API's data plane.
         String host = URI.create(created.jsonPath().getString("apiEndpoint")).getHost();
-        assertEquals(apiId + ".execute-api." + region + ".localhost", host);
+        assertEquals(apiId + ".execute-api." + region + ".localhost.floci.io", host);
     }
 
     @ParameterizedTest

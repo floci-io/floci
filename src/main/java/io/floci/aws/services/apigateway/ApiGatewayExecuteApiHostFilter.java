@@ -8,7 +8,6 @@ import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestUriRewrite;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
-import io.floci.aws.services.apigatewayv2.ApiEndpointFormatter;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import jakarta.annotation.Priority;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -85,7 +84,7 @@ public class ApiGatewayExecuteApiHostFilter implements ContainerRequestFilter {
             public void requireStage(String region, String apiId, String stageName) {
                 apiGatewayV2Service.getStage(region, apiId, stageName);
             }
-        }, regionResolver, routeContext, ApiEndpointFormatter.executeApiSuffix(config), requestContext);
+        }, regionResolver, routeContext, config.hostname().orElse("localhost"), requestContext);
     }
 
     ApiGatewayExecuteApiHostFilter(ApiGatewayLookup apiGatewayLookup, RegionResolver regionResolver) {

@@ -499,11 +499,9 @@ class TlsCertificateHostnameTest {
                     "Certificate SANs missing ECR wildcard for region " + region);
         }
         for (String region : AwsRegions.advertised("aws")) {
-            for (String suffix : List.of(".localhost", ".localhost.floci.io")) {
-                String expectedWildcard = "*.execute-api." + region + suffix;
-                assertTrue(sans.contains(expectedWildcard),
-                        "Certificate SANs missing execute-api wildcard " + expectedWildcard);
-            }
+            String expectedWildcard = "*.execute-api." + region + ".localhost.floci.io";
+            assertTrue(sans.contains(expectedWildcard),
+                    "Certificate SANs missing execute-api wildcard " + expectedWildcard);
         }
     }
 

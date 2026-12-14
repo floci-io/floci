@@ -6,25 +6,23 @@ import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.tls.TlsCertificateGenerator;
 
 import java.net.URI;
+import java.util.Optional;
 
 /**
  * Builds the {@code ApiEndpoint} an HTTP or WebSocket API reports.
  *
- * <p>Under the default {@code floci} strategy the endpoint is Floci's own execute-api host under its
- * effective base URL, {@code <scheme>://<apiId>.execute-api.<region>.<base host>[:<port>]}, the same
- * way Lambda Function URLs are named ({@code <id>.lambda-url.<region>.<base host>}), so a client that
- * calls the endpoint it was given reaches Floci. With the default base URL that is
- * {@code http://<apiId>.execute-api.<region>.localhost:4566}; {@code FLOCI_HOSTNAME} replaces the
- * host, and TLS switches the scheme to {@code https}/{@code wss}. A base URL whose host is an IP
- * literal cannot carry the labels, so {@code localhost.floci.io} is used in its place. Every one of
- * these hosts is routed by {@link io.floci.aws.services.apigateway.ApiGatewayExecuteApiHostFilter},
- * the WebSocket handler and CloudFront's local origin lookup, which all take the suffix from
- * {@link #executeApiSuffix(EmulatorConfig)}.
+ * <p>Under the default {@code floci} strategy the endpoint is an execute-api host the router accepts,
+ * {@code <scheme>://<apiId>.execute-api.<region>.<suffix>[:<port>]}, so a client that calls the
+ * endpoint it was given reaches Floci. The suffix is {@code FLOCI_HOSTNAME} when set and
+ * {@code localhost.floci.io} otherwise, as load balancer DNS names are; scheme and port come from the
+ * effective base URL, so TLS gives {@code https}/{@code wss}. With the defaults that is
+ * {@code http://<apiId>.execute-api.<region>.localhost.floci.io:4566}. Both suffixes are routed by
+ * {@link io.floci.aws.services.apigateway.ApiGatewayExecuteApiHostFilter} and the WebSocket handler.
  *
  * <p>The {@code aws} strategy keeps AWS's form, {@code https://<apiId>.execute-api.<region>.<dnsSuffix>}
  * (or {@code wss://}), for clients that compare or parse the hostname.
  */
-public final class ApiEndpointFormatter {
+final class ApiEndpointFormatter {
 
     private static final String DEFAULT_BASE_URL = "http://localhost:4566";
 
@@ -33,20 +31,14 @@ public final class ApiEndpointFormatter {
     private final String suffix;
     private final int port;
 
-    ApiEndpointFormatter(boolean awsForm, String effectiveBaseUrl) {
+    ApiEndpointFormatter(boolean awsForm, String hostname, String effectiveBaseUrl) {
         this.awsForm = awsForm;
-        URI base = baseUri(effectiveBaseUrl);
+        URI base = URI.create(effectiveBaseUrl == null || effectiveBaseUrl.isBlank()
+                ? DEFAULT_BASE_URL : effectiveBaseUrl.strip());
         this.secure = "https".equalsIgnoreCase(base.getScheme());
         this.port = base.getPort();
-        this.suffix = suffixOf(base);
-    }
-
-    /**
-     * The host an execute-api name sits under in this deployment: the effective base URL's host, or
-     * {@code localhost.floci.io} when that host is an IP literal.
-     */
-    public static String executeApiSuffix(EmulatorConfig config) {
-        return suffixOf(baseUri(config.effectiveBaseUrl()));
+        boolean usable = hostname != null && !hostname.isBlank() && !TlsCertificateGenerator.isIpAddress(hostname);
+        this.suffix = usable ? hostname.strip() : EmbeddedDnsServer.DEFAULT_SUFFIX;
     }
 
     static ApiEndpointFormatter from(EmulatorConfig config) {
@@ -54,7 +46,9 @@ public final class ApiEndpointFormatter {
                 ? null : config.services().apigatewayv2();
         boolean awsForm = v2 != null
                 && v2.endpointStrategy() == EmulatorConfig.ApiGatewayV2ServiceConfig.EndpointStrategy.AWS;
-        return new ApiEndpointFormatter(awsForm, config.effectiveBaseUrl());
+        Optional<String> hostname = config.hostname();
+        return new ApiEndpointFormatter(awsForm, hostname == null ? null : hostname.orElse(null),
+                config.effectiveBaseUrl());
     }
 
     String format(String apiId, String region, boolean websocket) {
@@ -64,16 +58,5 @@ public final class ApiEndpointFormatter {
         String scheme = websocket ? (secure ? "wss" : "ws") : (secure ? "https" : "http");
         String host = apiId + ".execute-api." + region + "." + suffix;
         return scheme + "://" + host + (port > 0 ? ":" + port : "");
-    }
-
-    private static URI baseUri(String effectiveBaseUrl) {
-        return URI.create(effectiveBaseUrl == null || effectiveBaseUrl.isBlank()
-                ? DEFAULT_BASE_URL : effectiveBaseUrl.strip());
-    }
-
-    private static String suffixOf(URI base) {
-        String host = base.getHost();
-        boolean usable = host != null && !host.isEmpty() && !TlsCertificateGenerator.isIpAddress(host);
-        return usable ? host : EmbeddedDnsServer.DEFAULT_SUFFIX;
     }
 }
