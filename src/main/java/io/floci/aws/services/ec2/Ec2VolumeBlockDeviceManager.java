@@ -336,7 +336,12 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
                 + "    exit 1\n"
                 + "  fi\n"
                 + "fi\n"
-                + "echo \"$allocated $loop\"";
+                // A reused loop detached while in use (an earlier release's shutdown, or a detach) goes at its last close.
+                + "autoclear=0\n"
+                + "if [ \"$allocated\" -eq 0 ]; then\n"
+                + "  [ \"$(cat \"/sys/block/${loop##*/}/loop/autoclear\" 2>/dev/null)\" = 1 ] && autoclear=1\n"
+                + "fi\n"
+                + "echo \"$allocated $loop $autoclear\"";
 
         ContainerExec.Result helperResult;
         synchronized (loopAllocationLock) {
@@ -349,13 +354,23 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
         }
 
         String[] allocation = helperResult.summary().split("\\s+");
-        if (allocation.length != 2 || !("0".equals(allocation[0]) || "1".equals(allocation[0]))
-                || !allocation[1].matches("/dev/loop[0-9]+")) {
+        if (allocation.length != 3 || !("0".equals(allocation[0]) || "1".equals(allocation[0]))
+                || !allocation[1].matches("/dev/loop[0-9]+")
+                || !("0".equals(allocation[2]) || "1".equals(allocation[2]))) {
             throw attachmentFailure(volume, instance, null, null, null,
                     "Unexpected loop allocation: " + helperResult.summary());
         }
         String loopDev = allocation[1];
         String allocatedLoop = "1".equals(allocation[0]) ? loopDev : null;
+        if ("1".equals(allocation[2])) {
+            // The flag says only that the loop goes at its last close, not who set it.
+            LOG.warnv("The reused loop device {0} of volume {1} on instance {2} is marked to be released when it is"
+                    + " last closed, so the volume loses its device at the instance''s next unmount. An earlier"
+                    + " Floci''s shutdown, or a detach while the volume was mounted, marks it this way. Stop the"
+                    + " instance, or the EKS cluster it belongs to, and restart Floci so the volume gets a new loop"
+                    + " device.",
+                    loopDev, volume.getVolumeId(), instance.getInstanceId());
+        }
         activeLoopDevices.put(volume.getVolumeId(), loopDev);
 
         String minorStr = loopDev.replaceAll("[^0-9]", "");
