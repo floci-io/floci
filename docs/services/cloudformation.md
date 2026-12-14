@@ -11,6 +11,11 @@ can feed list properties or a conditional `Fn::If` branch. `Fn::Select` and
 that choose between mapped Availability Zones and `Fn::GetAZs`. AWS documents
 both value types in the [Mappings syntax](https://docs.aws.amazon.com/AWSCloudFormation/latest/UserGuide/mappings-section-structure.html).
 
+A fourth `{"DefaultValue": ...}` argument is returned when the top-level or second-level
+key is not in the mapping, with or without the `AWS::LanguageExtensions` transform. The
+default may be a string, a list or another intrinsic function, as described in the
+[Fn::FindInMap reference](https://docs.aws.amazon.com/AWSCloudFormation/latest/TemplateReference/intrinsic-function-reference-findinmap.html).
+
 ## IAM role session duration
 
 `AWS::IAM::Role` applies `MaxSessionDuration` on creation and update, including

@@ -1060,6 +1060,10 @@ public class CloudFormationTemplateEngine {
                         return secondLvl;
                     }
                 }
+                JsonNode defaultValue = node.path(3).get("DefaultValue");
+                if (defaultValue != null) {
+                    return defaultValue;
+                }
             }
         }
         return StringNode.valueOf("");

@@ -147,6 +147,33 @@ class CloudFormationTemplateEngineTest {
     }
 
     @Test
+    void findInMapReturnsTheDefaultValueWhenEitherKeyIsMissing() {
+        CloudFormationTemplateEngine e = new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack",
+                "stack/id", Map.of("Env", "dev"), Map.of(), Map.of(), Map.of(),
+                Map.of("Sizes", json("{\"dev\":{\"Instance\":\"t3.small\"}}")), mapper,
+                (Function<String, String>) name -> null);
+
+        assertEquals("t3.micro", e.resolve(json("""
+                {"Fn::FindInMap":["Sizes","prod","Instance",{"DefaultValue":"t3.micro"}]}
+                """)));
+        assertEquals("t3.micro", e.resolve(json("""
+                {"Fn::FindInMap":["Sizes","dev","Volume",{"DefaultValue":"t3.micro"}]}
+                """)));
+        assertEquals("t3.small", e.resolve(json("""
+                {"Fn::FindInMap":["Sizes","dev","Instance",{"DefaultValue":"t3.micro"}]}
+                """)));
+        assertEquals("fallback-dev", e.resolve(json("""
+                {"Fn::FindInMap":["Sizes","prod","Instance",{"DefaultValue":{"Fn::Sub":"fallback-${Env}"}}]}
+                """)));
+        JsonNode listDefault = json("""
+                {"Fn::FindInMap":["Sizes","prod","Zones",{"DefaultValue":["a","b"]}]}
+                """);
+        assertEquals(json("[\"a\",\"b\"]"), e.resolveNode(listDefault));
+        assertEquals("a|b", e.resolve(mapper.createObjectNode()
+                .set("Fn::Join", mapper.createArrayNode().add("|").add(listDefault))));
+    }
+
+    @Test
     void joinAndSelectConsumeTypedGetAttArraysWithoutSplittingMemberCommas() {
         CloudFormationTemplateEngine engine = new CloudFormationTemplateEngine("000000000000", "us-east-1", "my-stack",
                 "stack/id", Map.of(), Map.of(), Map.of("Watcher", Map.of("SourceIdsList", "stored")),
