@@ -28,6 +28,7 @@ import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.TcpListenerProbe;
 import io.floci.aws.testing.ThreadStates;
 import io.floci.aws.testutil.FreePorts;
+import io.netty.handler.codec.mqtt.MqttConnectReturnCode;
 import io.netty.handler.codec.mqtt.MqttProperties;
 import io.netty.handler.codec.mqtt.MqttQoS;
 import io.quarkus.tls.CertificateUpdatedEvent;
@@ -44,6 +45,7 @@ import io.vertx.core.net.PemKeyCertOptions;
 import io.vertx.core.net.SocketAddress;
 import io.vertx.mqtt.MqttEndpoint;
 import io.vertx.mqtt.MqttTopicSubscription;
+import io.vertx.mqtt.MqttWill;
 import io.vertx.mqtt.messages.MqttDisconnectMessage;
 import io.vertx.mqtt.messages.MqttPublishMessage;
 import io.vertx.mqtt.messages.MqttSubscribeMessage;
@@ -865,6 +867,160 @@ class IotMqttBrokerServiceTest {
         broker.handleEndpoint(fresh, false);
 
         verify(fresh).accept(eq(false), any(MqttProperties.class));
+    }
+
+    @Test
+    void aConnectWhosePoliciesDenyPublishingToTheWillTopicIsRefused() throws Exception {
+        startBrokerRecordingPublishes();
+        String policy = """
+                {"Version": "2012-10-17", "Statement": [
+                    {"Effect": "Allow", "Action": "iot:Connect", "Resource": "*"},
+                    {"Effect": "Allow", "Action": "%s", "Resource": "arn:*:iot:*:*:topic/devices/status"}
+                ]}""";
+        when(customAuthorizer.connectPolicies(eq("will-auth"), eq("denied"), any(), any(), any()))
+                .thenReturn(List.of(policy.formatted("iot:Receive")));
+        MqttEndpoint withoutWill = bridgedEndpoint("denied", IotCustomAuthorizer.NAME_PARAM + "=will-auth");
+        when(withoutWill.protocolVersion()).thenReturn(5);
+        broker.handleEndpoint(withoutWill, false);
+        verify(withoutWill, timeout(10_000)).accept(eq(false), any(MqttProperties.class));
+
+        MqttWill will = new MqttWill(true, "devices/status", Buffer.buffer("offline"),
+                0, false, MqttProperties.NO_PROPERTIES);
+        MqttEndpoint mqtt5 = bridgedEndpoint("denied", IotCustomAuthorizer.NAME_PARAM + "=will-auth");
+        when(mqtt5.protocolVersion()).thenReturn(5);
+        when(mqtt5.will()).thenReturn(will);
+        broker.handleEndpoint(mqtt5, false);
+        assertWillRefusal(mqtt5, MqttConnectReturnCode.CONNECTION_REFUSED_NOT_AUTHORIZED_5,
+                "Client is not authenticated/authorized to send the message");
+        verify(mqtt5, never()).accept(anyBoolean(), any(MqttProperties.class));
+
+        MqttEndpoint mqtt3 = bridgedEndpoint("denied", IotCustomAuthorizer.NAME_PARAM + "=will-auth");
+        when(mqtt3.protocolVersion()).thenReturn(4);
+        when(mqtt3.will()).thenReturn(will);
+        broker.handleEndpoint(mqtt3, false);
+        verify(mqtt3, timeout(10_000)).close();
+        verify(mqtt3, never()).reject(any());
+        verify(mqtt3, never()).reject(any(), any());
+        verify(mqtt3, never()).accept(anyBoolean(), any(MqttProperties.class));
+        verify(withoutWill, never()).close();
+
+        when(customAuthorizer.connectPolicies(eq("will-auth"), eq("allowed"), any(), any(), any()))
+                .thenReturn(List.of(policy.formatted("iot:Publish")));
+        MqttEndpoint allowed = bridgedEndpoint("allowed", IotCustomAuthorizer.NAME_PARAM + "=will-auth");
+        when(allowed.protocolVersion()).thenReturn(5);
+        when(allowed.will()).thenReturn(will);
+        broker.handleEndpoint(allowed, false);
+        verify(allowed, timeout(10_000)).accept(eq(false), any(MqttProperties.class));
+    }
+
+    @Test
+    void aFailureCheckingTheWillPolicyRefusesTheClient() {
+        when(config.defaultAccountId()).thenReturn("111111111111");
+        when(config.defaultRegion()).thenReturn("us-east-1");
+        IotService service = mock(IotService.class);
+        when(iotService.get()).thenReturn(service);
+        List<String> documents = List.of("{}");
+        IotService.ConnectionPolicies policies = new IotService.ConnectionPolicies(
+                () -> documents, Map.of(), config.defaultRegion(), config.defaultAccountId());
+        when(customAuthorizer.connectPolicies(eq("will-auth"), eq("failed"), any(), any(), any()))
+                .thenReturn(documents);
+        when(service.isConnectAllowedBy(documents, "failed", "203.0.113.7", null)).thenReturn(true);
+        when(service.authorizerPolicies(documents, "failed", "203.0.113.7", null)).thenReturn(policies);
+        when(service.isAllowed(policies, "iot:Publish", "topic/devices/status"))
+                .thenThrow(new IllegalStateException("storage unavailable"));
+        MqttEndpoint endpoint = bridgedEndpoint("failed", IotCustomAuthorizer.NAME_PARAM + "=will-auth");
+        when(endpoint.protocolVersion()).thenReturn(5);
+        when(endpoint.will()).thenReturn(new MqttWill(true, "devices/status", Buffer.buffer("offline"),
+                0, false, MqttProperties.NO_PROPERTIES));
+
+        broker.handleEndpoint(endpoint, false);
+
+        assertWillRefusal(endpoint, MqttConnectReturnCode.CONNECTION_REFUSED_NOT_AUTHORIZED_5,
+                "Client is not authenticated/authorized to send the message");
+        verify(service).isAllowed(policies, "iot:Publish", "topic/devices/status");
+        verify(endpoint, never()).accept(anyBoolean(), any(MqttProperties.class));
+        assertTrue(broker.connectivity("111111111111", "us-east-1", "failed").isEmpty());
+    }
+
+    @Test
+    void anInvalidWillIsRefusedBeforeCallingTheCustomAuthorizer() {
+        MqttEndpoint endpoint = bridgedEndpoint("invalid", IotCustomAuthorizer.NAME_PARAM + "=will-auth");
+        when(endpoint.protocolVersion()).thenReturn(5);
+        when(endpoint.will()).thenReturn(new MqttWill(true, "devices/status", Buffer.buffer("offline"),
+                2, false, MqttProperties.NO_PROPERTIES));
+
+        broker.handleEndpoint(endpoint, false);
+
+        assertWillRefusal(endpoint, MqttConnectReturnCode.CONNECTION_REFUSED_QOS_NOT_SUPPORTED,
+                "QOS 2 is not supported");
+        verify(endpoint, never()).closeHandler(any());
+        verifyNoInteractions(customAuthorizer);
+    }
+
+    @Test
+    void anInvalidWillIsRefusedBeforeVerifyingTheDevice() {
+        assertInvalidWillRefused(2, "devices/status", MqttConnectReturnCode.CONNECTION_REFUSED_QOS_NOT_SUPPORTED,
+                "QOS 2 is not supported");
+        assertInvalidWillRefused(3, "devices/status", MqttConnectReturnCode.CONNECTION_REFUSED_MALFORMED_PACKET,
+                "Packet is malformed");
+        for (String topic : List.of("devices/+", "devices/#")) {
+            assertInvalidWillRefused(0, topic, MqttConnectReturnCode.CONNECTION_REFUSED_NOT_AUTHORIZED_5,
+                    "Client is not authenticated/authorized to send the message");
+        }
+        MqttEndpoint mqtt3 = persistentEndpoint("will-mqtt3");
+        when(mqtt3.will()).thenReturn(new MqttWill(true, "devices/status", Buffer.buffer("offline"),
+                2, false, MqttProperties.NO_PROPERTIES));
+        broker.handleEndpoint(mqtt3, true);
+        verify(mqtt3).close();
+        verify(mqtt3, never()).reject(any());
+        verify(mqtt3, never()).reject(any(), any());
+    }
+
+    private void assertInvalidWillRefused(int qos, String topic, MqttConnectReturnCode code, String text) {
+        MqttEndpoint endpoint = mqtt5Endpoint("will-mqtt5", 0);
+        when(endpoint.will()).thenReturn(new MqttWill(true, topic, Buffer.buffer("offline"),
+                qos, false, MqttProperties.NO_PROPERTIES));
+        broker.handleEndpoint(endpoint, true);
+        assertWillRefusal(endpoint, code, text);
+    }
+
+    @Test
+    void invalidWillsAreRefusedOnTheWire() throws IOException {
+        startBroker();
+
+        assertWillConnack(2, "devices/status", 0x9B, "QOS 2 is not supported");
+        assertWillConnack(3, "devices/status", 0x81, "Packet is malformed");
+        assertWillConnack(0, "devices/+", 0x87, "Client is not authenticated/authorized to send the message");
+        try (Socket socket = rawConnect("will-mqtt3", 4, 2, "devices/status")) {
+            assertEquals(-1, socket.getInputStream().read(), "MQTT 3.1.1 closes without a CONNACK");
+        }
+    }
+
+    private void assertWillConnack(int qos, String topic, int code, String text) throws IOException {
+        try (Socket socket = rawConnect("will-mqtt5", 5, qos, topic)) {
+            DataInputStream in = new DataInputStream(socket.getInputStream());
+            assertEquals(0x20, in.readUnsignedByte(), "CONNACK");
+            int remaining = in.readUnsignedByte();
+            assertEquals(0, in.readUnsignedByte(), "no session present");
+            assertEquals(code, in.readUnsignedByte(), "reason code");
+            assertEquals(remaining - 3, in.readUnsignedByte(), "properties length");
+            assertEquals(0x1F, in.readUnsignedByte(), "reason string");
+            assertWillReason(in.readUTF(), text);
+        }
+    }
+
+    private static void assertWillRefusal(MqttEndpoint endpoint, MqttConnectReturnCode code, String text) {
+        ArgumentCaptor<MqttProperties> connack = ArgumentCaptor.forClass(MqttProperties.class);
+        verify(endpoint, timeout(10_000)).reject(eq(code), connack.capture());
+        String reason = connack.getValue().getProperty(MqttProperties.MqttPropertyType.REASON_STRING.value())
+                .value().toString();
+        assertWillReason(reason, text);
+    }
+
+    private static void assertWillReason(String reason, String text) {
+        String prefix = "CONNACK:" + text + ":";
+        assertTrue(reason.startsWith(prefix), reason);
+        assertDashedUuid(reason.substring(prefix.length()));
     }
 
     @Test
@@ -2416,18 +2572,33 @@ class IotMqttBrokerServiceTest {
 
     /** An MQTT 3.1.1 CONNECT over a plain socket, so the test decides exactly which packets the broker sees. */
     private Socket rawConnect(String clientId) throws IOException {
+        Socket socket = rawConnect(clientId, 4, 0, null);
+        assertArrayEquals(new byte[] {0x20, 0x02, 0x00, 0x00}, socket.getInputStream().readNBytes(4), "CONNACK accepted");
+        return socket;
+    }
+
+    private Socket rawConnect(String clientId, int version, int willQos, String willTopic) throws IOException {
         Socket socket = new Socket();
         socket.connect(new InetSocketAddress("127.0.0.1", plainPort), 5_000);
         socket.setSoTimeout(5_000);
         ByteArrayOutputStream body = new ByteArrayOutputStream();
         writeUtf8(body, "MQTT");
-        body.write(0x04);
-        body.write(0x02);
+        body.write(version);
+        body.write(willTopic == null ? 0x02 : 0x06 | (willQos << 3));
         body.write(0x00);
         body.write(0x3c);
+        if (version == 5) {
+            body.write(0); // No CONNECT properties.
+        }
         writeUtf8(body, clientId);
+        if (willTopic != null) {
+            if (version == 5) {
+                body.write(0); // No Will properties.
+            }
+            writeUtf8(body, willTopic);
+            writeUtf8(body, "offline");
+        }
         socket.getOutputStream().write(packet(0x10, body.toByteArray()));
-        assertArrayEquals(new byte[] {0x20, 0x02, 0x00, 0x00}, socket.getInputStream().readNBytes(4), "CONNACK accepted");
         return socket;
     }
 

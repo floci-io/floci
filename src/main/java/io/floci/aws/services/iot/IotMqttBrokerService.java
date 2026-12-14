@@ -26,6 +26,7 @@ import io.vertx.mqtt.MqttEndpoint;
 import io.vertx.mqtt.MqttServer;
 import io.vertx.mqtt.MqttServerOptions;
 import io.vertx.mqtt.MqttTopicSubscription;
+import io.vertx.mqtt.MqttWill;
 import io.vertx.mqtt.messages.MqttPublishMessage;
 import io.vertx.mqtt.messages.MqttSubscribeMessage;
 import io.vertx.mqtt.messages.MqttUnsubscribeMessage;
@@ -128,6 +129,9 @@ public class IotMqttBrokerService implements Resettable {
 
     /** AWS IoT Core's MQTT packet quota, counted as Netty's decoder counts: variable header plus payload. */
     private static final int MAX_PACKET_SIZE = 146 * 1024;
+
+    /** The QoS value MQTT reserves; a CONNECT whose Will QoS is this value is malformed. */
+    private static final int RESERVED_QOS = 3;
 
     /** AWS IoT Core's default persistent session expiry period quota, which also bounds an MQTT 5 Session Expiry Interval. */
     static final long PERSISTENT_SESSION_EXPIRY_SECONDS = 3600;
@@ -495,11 +499,20 @@ public class IotMqttBrokerService implements Resettable {
      * connection. The plaintext listener stays open to every client except one that names a custom
      * authorizer, see {@link #authorizeCustom}. A WebSocket client that names none goes through the
      * default authorizer unless its upgrade carries a SigV4 signature, which is not verified.
+     * A will no client could publish, QoS above 1 or a wildcard in its topic, is refused before
+     * any of this on either listener: MQTT 5 with AWS's reason code, MQTT 3.1.1 closed without
+     * a CONNACK.
      */
     void handleEndpoint(MqttEndpoint endpoint, boolean verifyDevice) {
         long connectNanos = nanoTime.getAsLong();
         String clientId = endpoint.clientIdentifier();
         SocketAddress remoteAddress = endpoint.remoteAddress();
+        Refusal refusal = willRefusal(endpoint.will());
+        if (refusal != null) {
+            LOG.debugv("IoT MQTT client {0} refused for its will: {1}", clientId, refusal);
+            refuseConnect(endpoint, refusal);
+            return;
+        }
         String sourceIp = remoteAddress == null ? null : remoteAddress.host();
         int sourcePort = remoteAddress == null ? -1 : remoteAddress.port();
         IotService.RegisteredDevice device = null;
@@ -560,19 +573,8 @@ public class IotMqttBrokerService implements Resettable {
             LOG.debugv("IoT MQTT client {0} refused by custom authorizer {1}: {2}", clientId,
                     authorizerName == null ? "(default)" : authorizerName,
                     decision.failed() ? decision.cause().getMessage() : "iot:Connect is not allowed");
-            if (endpoint.protocolVersion() != 5) {
-                endpoint.close();
-                return;
-            }
-            endpoint.reject(MqttConnectReturnCode.CONNECTION_REFUSED_NOT_AUTHORIZED_5, notAuthorizedReason("CONNACK"));
+            refuseConnect(endpoint, Refusal.NOT_AUTHORIZED);
         });
-    }
-
-    private static MqttProperties notAuthorizedReason(String packet) {
-        MqttProperties properties = new MqttProperties();
-        properties.add(new MqttProperties.StringProperty(MqttProperties.MqttPropertyType.REASON_STRING.value(),
-                packet + ":Client is not authenticated/authorized to send the message:" + UUID.randomUUID()));
-        return properties;
     }
 
     /**
@@ -589,12 +591,18 @@ public class IotMqttBrokerService implements Resettable {
      * Interval has not passed and the new session's policies allow {@code iot:Receive} on its
      * topic; any other CONNECT from that account and region discards it, and one from elsewhere
      * leaves it stored.
+     * A will whose topic {@code policies} do not allow {@code iot:Publish} on refuses the CONNECT
+     * first, so the client id's existing session stays.
      */
     private void admit(MqttEndpoint endpoint, IotService.RegisteredDevice device, IotService.ConnectionPolicies policies,
                        String clientIp, int clientPort, long connectNanos) {
         String clientId = endpoint.clientIdentifier();
         boolean cleanSession = endpoint.isCleanSession();
         int protocolVersion = endpoint.protocolVersion();
+        if (!isWillAllowed(policies, endpoint.will(), clientId)) {
+            refuseConnect(endpoint, Refusal.NOT_AUTHORIZED);
+            return;
+        }
         long requestedSessionExpiry = protocolVersion == 5
                 ? sessionExpiryInterval(endpoint.connectProperties(), 0)
                 : cleanSession ? 0 : PERSISTENT_SESSION_EXPIRY_SECONDS;
@@ -697,6 +705,55 @@ public class IotMqttBrokerService implements Resettable {
             LOG.debugv("IoT MQTT TLS client {0} admitted as {1}", clientId, principal);
         }
         publishPresence(session, "connected", null);
+    }
+
+    /** Why the will's QoS or topic makes the broker refuse the CONNECT, or null when neither does. */
+    private static Refusal willRefusal(MqttWill will) {
+        if (will == null || !will.isWillFlag()) {
+            return null;
+        }
+        int qos = will.getWillQos();
+        if (qos == MqttQoS.EXACTLY_ONCE.value()) {
+            return Refusal.QOS_2_NOT_SUPPORTED;
+        }
+        if (qos == RESERVED_QOS) {
+            return Refusal.MALFORMED_PACKET;
+        }
+        String topic = will.getWillTopic();
+        // AWS IoT Core answers a wildcard as not authorized, even when the policies allow every topic.
+        if (topic.contains("#") || topic.contains("+")) {
+            return Refusal.NOT_AUTHORIZED;
+        }
+        return null;
+    }
+
+    /**
+     * Whether the client's policies let it publish its will. A failure while deciding refuses the
+     * client rather than leaving the CONNECT unanswered.
+     */
+    private boolean isWillAllowed(IotService.ConnectionPolicies policies, MqttWill will, String clientId) {
+        if (policies == null || will == null || !will.isWillFlag()) {
+            return true;
+        }
+        try {
+            if (!iotService.get().isAllowed(policies, "iot:Publish", "topic/" + will.getWillTopic())) {
+                LOG.debugv("IoT MQTT client {0} refused: iot:Publish on its will topic is not allowed", clientId);
+                return false;
+            }
+            return true;
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "IoT MQTT client {0} refused: will authorization failed: {1}", clientId, e.getMessage());
+            return false;
+        }
+    }
+
+    /** Answers a refused CONNECT as AWS IoT Core does: MQTT 3.1.1 is closed without a CONNACK. */
+    private void refuseConnect(MqttEndpoint endpoint, Refusal refusal) {
+        if (endpoint.protocolVersion() != 5) {
+            endpoint.close();
+            return;
+        }
+        endpoint.reject(refusal.code, refusal.reason("CONNACK"));
     }
 
     private static long sessionExpiryInterval(MqttProperties properties, long absent) {
@@ -891,7 +948,7 @@ public class IotMqttBrokerService implements Resettable {
         }
         endSession(session, AUTH_ERROR);
         if (session.endpoint().protocolVersion() == 5) {
-            session.endpoint().disconnect(MqttDisconnectReasonCode.NOT_AUTHORIZED, notAuthorizedReason("DISCONNECT"));
+            session.endpoint().disconnect(MqttDisconnectReasonCode.NOT_AUTHORIZED, Refusal.NOT_AUTHORIZED.reason("DISCONNECT"));
             return;
         }
         session.endpoint().close();
@@ -1285,6 +1342,30 @@ public class IotMqttBrokerService implements Resettable {
 
         Connectivity disconnected(String reason) {
             return new Connectivity(false, System.currentTimeMillis(), reason, keepAliveDuration, cleanSession);
+        }
+    }
+
+    /** An answer AWS IoT Core gives a client it refuses: the MQTT 5 CONNACK reason code and the reason text. */
+    private enum Refusal {
+        NOT_AUTHORIZED(MqttConnectReturnCode.CONNECTION_REFUSED_NOT_AUTHORIZED_5,
+                "Client is not authenticated/authorized to send the message"),
+        QOS_2_NOT_SUPPORTED(MqttConnectReturnCode.CONNECTION_REFUSED_QOS_NOT_SUPPORTED, "QOS 2 is not supported"),
+        MALFORMED_PACKET(MqttConnectReturnCode.CONNECTION_REFUSED_MALFORMED_PACKET, "Packet is malformed");
+
+        private final MqttConnectReturnCode code;
+        private final String text;
+
+        Refusal(MqttConnectReturnCode code, String text) {
+            this.code = code;
+            this.text = text;
+        }
+
+        /** The reason string as AWS IoT Core forms it: the answering packet, the text and a request id. */
+        MqttProperties reason(String packet) {
+            MqttProperties properties = new MqttProperties();
+            properties.add(new MqttProperties.StringProperty(MqttProperties.MqttPropertyType.REASON_STRING.value(),
+                    packet + ":" + text + ":" + UUID.randomUUID()));
+            return properties;
         }
     }
 
