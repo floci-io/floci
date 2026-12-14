@@ -1156,14 +1156,16 @@ class IamConditionContextResolverTest {
      * A key holding the ARN of another service's resource the request names by its name holds the ARN that service
      * finds it by: {@code ecs:namespace} the ARN of the Cloud Map namespace of that name a Service Connect
      * configuration names, or ListServicesByNamespace lists the services of; in a request a service makes for a
-     * caller, the caller's namespace, found in the caller's account alone. An ARN given is kept as it is, and a name
-     * that matches none of the caller's namespaces gives none; a name starting with {@code arn:} that is no whole ARN
-     * is a name, which CreateService joins the namespace of that name by.
+     * caller, the caller's namespace, found in the caller's account alone. A namespace's ARN given is kept as it is,
+     * and a name that matches none of the caller's namespaces gives none; a name starting with {@code arn:} that is no
+     * whole ARN, or that is the ARN of another type, is a name, which CreateService joins the namespace of that name
+     * by.
      */
     @Test
     void anArnKeyNamingAnotherServicesResourceByItsNameHoldsTheArnThatServiceFindsItBy() throws Exception {
         String namespace = "arn:aws:servicediscovery:us-east-1:123456789012:namespace/ns-blue";
         String callers = "arn:aws:servicediscovery:us-east-1:222222222222:namespace/ns-callers";
+        String serviceArn = "arn:aws:servicediscovery:us-east-1:123456789012:service/srv-1";
         IamConditionContextResolver reading = resolverReading(new StoredResourceArns() {
             @Override
             public String namespace() {
@@ -1178,8 +1180,9 @@ class IamConditionContextResolverTest {
 
             @Override
             public Optional<String> findNamedByOtherService(String type, String name, String region) {
-                return "namespace".equals(type) && ("blue".equals(name) || "arn:aws:servicediscovery".equals(name))
-                        && "us-east-1".equals(region) ? Optional.of(namespace) : Optional.empty();
+                return "namespace".equals(type) && "us-east-1".equals(region)
+                        && List.of("blue", "arn:aws:servicediscovery", serviceArn).contains(name)
+                        ? Optional.of(namespace) : Optional.empty();
             }
 
             @Override
@@ -1201,6 +1204,9 @@ class IamConditionContextResolverTest {
                 + "\"serviceConnectConfiguration\":{\"enabled\":true,\"namespace\":\"arn:aws:servicediscovery\"}}";
         assertEquals(List.of(namespace), reading.resolve("ecs", "ecs:CreateService",
                 webRequest("POST", "/", arnLike)).get("ecs:namespace"));
+        assertEquals(List.of(namespace), reading.resolve("ecs", "ecs:CreateService",
+                webRequest("POST", "/", arnLike.replace("\"arn:aws:servicediscovery\"", "\"" + serviceArn + "\"")))
+                .get("ecs:namespace"));
         String service = "{\"serviceName\":\"api\",\"taskDefinition\":\"web\","
                 + "\"serviceConnectConfiguration\":{\"enabled\":true,\"namespace\":\"blue\"}}";
         assertEquals(List.of(namespace), reading.resolve("ecs", "ecs:CreateService",
@@ -1209,6 +1215,74 @@ class IamConditionContextResolverTest {
                 webRequest("POST", "/", service.replace("serviceName", "service"))).get("ecs:namespace"));
         assertEquals(List.of(callers), reading.jsonRequestConditions("ecs:CreateService", mapper.readTree(service),
                 "us-east-1", "222222222222").get("ecs:namespace"));
+    }
+
+    /**
+     * A key a service reads itself, which the table gives the request as the ARN of another service's resource, holds
+     * that service's ARN as the table's own reading does: {@code s3:x-amz-server-side-encryption-aws-kms-key-id} the
+     * ARN of the KMS key a write names by its ID, an alias or the alias's ARN, which KMS finds in the request's Region
+     * and account, or in those given, where S3 reads the key: a write's bucket's Region, and a part's upload's
+     * initiator's account. An ARN of a key is kept as it is. A name KMS finds no key by gives none, and the request's
+     * other keys are kept.
+     */
+    @Test
+    void aKeyAServiceReadsItselfHoldsTheArnOfTheResourceTheTableGivesIt() {
+        String key = "arn:aws:kms:us-east-1:123456789012:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        String theirs = "arn:aws:kms:us-east-1:222222222222:key/theirs";
+        String european = "arn:aws:kms:eu-west-1:123456789012:key/european";
+        IamConditionContextResolver reading = resolverReading(new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "kms";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return findInAccount(type, names, "123456789012", region);
+            }
+
+            @Override
+            public Optional<String> findInAccount(String type, List<String> names, String account, String region) {
+                List<String> naming = List.of("1234abcd-12ab-34cd-56ef-1234567890ab", "alias/team",
+                        "arn:aws:kms:us-east-1:123456789012:alias/team");
+                if (!"key".equals(type)) {
+                    return Optional.empty();
+                }
+                if (!"us-east-1".equals(region)) {
+                    return "eu-west-1".equals(region) && "123456789012".equals(account)
+                            && "alias/team".equals(names.getFirst()) ? Optional.of(european) : Optional.empty();
+                }
+                if ("222222222222".equals(account)) {
+                    return "alias/team".equals(names.getFirst()) ? Optional.of(theirs) : Optional.empty();
+                }
+                return naming.contains(names.getFirst()) ? Optional.of(key) : Optional.empty();
+            }
+        });
+        String sseKms = "s3:x-amz-server-side-encryption-aws-kms-key-id";
+        for (String named : List.of("1234abcd-12ab-34cd-56ef-1234567890ab", "alias/team",
+                "arn:aws:kms:us-east-1:123456789012:alias/team", key)) {
+            assertEquals(Map.of("s3:x-amz-server-side-encryption", List.of("aws:kms"), sseKms, List.of(key)),
+                    reading.withFoundResourceArns("s3:PutObject", Map.of("s3:x-amz-server-side-encryption",
+                            List.of("aws:kms"), sseKms, List.of(named))), named);
+        }
+        String other = "arn:aws:kms:us-east-1:123456789012:key/other";
+        assertEquals(Map.of(sseKms, List.of(other)),
+                reading.withFoundResourceArns("s3:CopyObject", Map.of(sseKms, List.of(other))));
+        assertEquals(Map.of("s3:x-amz-server-side-encryption", List.of("aws:kms")),
+                reading.withFoundResourceArns("s3:CreateMultipartUpload", Map.of("s3:x-amz-server-side-encryption",
+                        List.of("aws:kms"), sseKms, List.of("alias/gone"))));
+        // A part reads its upload's key in the account of the upload's initiator, and a write in its bucket's Region.
+        assertEquals(Map.of(sseKms, List.of(theirs)), reading.withFoundResourceArns("s3:PutObject",
+                Map.of(sseKms, List.of("alias/team")), "222222222222", null));
+        assertEquals(Map.of(sseKms, List.of(european)), reading.withFoundResourceArns("s3:PutObject",
+                Map.of(sseKms, List.of("alias/team")), null, "eu-west-1"));
+        assertEquals(Map.of(sseKms, List.of(european)), reading.withFoundResourceArns("s3:PutObject",
+                Map.of(sseKms, List.of("alias/team")), "123456789012", "eu-west-1"));
+        assertEquals(Map.of(sseKms, List.of(key)), reading.withFoundResourceArns("s3:PutObject",
+                Map.of(sseKms, List.of("alias/team")), null, null));
+        Map<String, List<String>> unread = Map.of(sseKms, List.of("alias/team"));
+        assertSame(unread, reading.withFoundResourceArns("s3:GetObject", unread));
+        assertNull(reading.withFoundResourceArns("s3:PutObject", null));
     }
 
     /**
@@ -1251,8 +1325,10 @@ class IamConditionContextResolverTest {
             }
         }
         assertEquals(49, read);
-        assertEquals(3, found);
+        assertEquals(6, found);
         assertEquals(4, placed);
+        assertEquals(new RequestConditionKeys.FoundResource("kms", "key"), RequestConditionKeys.foundResource(
+                "s3:CreateMultipartUpload", "s3:x-amz-server-side-encryption-aws-kms-key-id"));
         assertNull(RequestConditionKeys.arnResource("ecs:RunTask", "ecs:task"));
         // The requests read from a Query form or a URL's parameters alone name none by a name: STS's trust forms,
         // EC2 Instance Connect's tunnels and Session Manager's channels.

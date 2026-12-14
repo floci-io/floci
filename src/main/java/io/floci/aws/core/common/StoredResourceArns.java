@@ -274,8 +274,9 @@ public interface StoredResourceArns {
     /**
      * The ARN of the caller's resource of the type in the Region that another service's request names by
      * {@code name}, as that service looks it up, for a request condition key holding its ARN (the Cloud Map namespace
-     * an ECS Service Connect configuration names by its name, {@code ecs:namespace}); empty when there is none, or the
-     * type is not one another service names so. Asked only for such a key, never for the service's own requests,
+     * an ECS Service Connect configuration names by its name, {@code ecs:namespace}; the KMS key an S3 write names by
+     * its ID, an alias or an ARN, {@code s3:x-amz-server-side-encryption-aws-kms-key-id}); empty when there is none,
+     * or the type is not one another service names so. Asked only for such a key, never for the service's own requests,
      * which may name the resource otherwise (Cloud Map's by the id its ARN ends in). By default as {@link #find}
      * finds it.
      */

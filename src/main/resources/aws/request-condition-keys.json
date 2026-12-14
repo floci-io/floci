@@ -10634,6 +10634,24 @@
         }
       }
     },
+    "s3:CopyObject": {
+      "s3:x-amz-server-side-encryption-aws-kms-key-id": {
+        "namespace": "kms",
+        "type": "key"
+      }
+    },
+    "s3:CreateMultipartUpload": {
+      "s3:x-amz-server-side-encryption-aws-kms-key-id": {
+        "namespace": "kms",
+        "type": "key"
+      }
+    },
+    "s3:PutObject": {
+      "s3:x-amz-server-side-encryption-aws-kms-key-id": {
+        "namespace": "kms",
+        "type": "key"
+      }
+    },
     "secretsmanager:AssociateCrossAccountReplica": {
       "secretsmanager:SecretId": {
         "type": "Secret",

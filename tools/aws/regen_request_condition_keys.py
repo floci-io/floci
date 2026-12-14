@@ -87,6 +87,10 @@ it. Two readings say which, and where:
     is, which gives the namespace by its name or its ARN: the page gives the key a resource type of another service
     (`resources`, with that service's prefix), whose ARN the key holds as that service finds it by the name
     (`arnKeyResources`).
+  - `s3`: a PutObject, CopyObject or CreateMultipartUpload request naming the KMS key it encrypts with is checked with
+    that key's ARN as `s3:x-amz-server-side-encryption-aws-kms-key-id`, read from the header botocore names as the key
+    is, which gives the key by its ID, an alias or an ARN: the page gives the key KMS's `key` type (`resources`, with
+    KMS's prefix), whose ARN the key holds as KMS finds the key by what the header gives (`arnKeyResources`).
 
 The table comes from two sources:
 
@@ -164,6 +168,7 @@ import fetch_kms_conditions
 import fetch_lambda_conditions
 import fetch_lambda_function_url_permissions
 import fetch_route53_conditions
+import fetch_s3_conditions
 import fetch_s3tables_conditions
 import fetch_sts_source_identity
 from regen_dynamodb_condition_keys import member_paths
@@ -238,7 +243,12 @@ MEMBER_PLACE_RE = re.compile(r"\{(?P<member>[^}]+)}")
 # ECS: the Service Authorization Reference's table of the keys ECS defines gives `ecs:namespace` as "the ARN of AWS
 # Cloud Map namespace", its list of services gives "AWS Cloud Map (servicediscovery)", and that service's table of
 # resource types gives `namespace` its ARN; tools/aws/fetch_ecs_conditions.py vendors the three pages and
-# `vendored_service` reads them.
+# `vendored_service` reads them. And granted for S3: the S3 user guide's page on SSE-KMS says a policy gives
+# `s3:x-amz-server-side-encryption-aws-kms-key-id` as "a key Amazon Resource Name (ARN) that is in the
+# arn:aws:kms:region:acct-id:key/key-id format" and that "the AWS KMS key ID that Amazon S3 uses for object encryption
+# must match the AWS KMS key ID in the policy", the Service Authorization Reference's list of services gives "AWS Key
+# Management Service (kms)", and that service's table of resource types gives `key` that ARN;
+# tools/aws/fetch_s3_conditions.py vendors the four pages and `vendored_service` reads them.
 # Each file is written by its own script from the page, unchanged, and nothing about an operation is stated here.
 CONDITION_SOURCES: dict[str, list[dict]] = {
     "eks": [{"model": "eks", "source": REPO_ROOT / "tools/aws/sources/eks-condition-keys.json",
@@ -262,6 +272,8 @@ CONDITION_SOURCES: dict[str, list[dict]] = {
              "fetcher": fetch_kms_conditions}],
     "ecs": [{"model": "ecs", "source": REPO_ROOT / "tools/aws/sources/ecs-condition-keys.json",
              "fetcher": fetch_ecs_conditions}],
+    "s3": [{"model": "s3", "source": REPO_ROOT / "tools/aws/sources/s3-condition-keys.json",
+            "fetcher": fetch_s3_conditions}],
     "emr-containers": [{"model": "emr-containers",
                         "source": REPO_ROOT / "tools/aws/sources/emr-containers-condition-keys.json",
                         "fetcher": fetch_emr_containers_conditions}],
@@ -1296,6 +1308,10 @@ def validate(document: dict) -> list[str]:
     elif arn_resources.get("ecs:CreateService", {}).get("ecs:namespace") != {"namespace": "servicediscovery",
                                                                             "type": "namespace"}:
         problems.append("ecs:CreateService does not give ecs:namespace the ARN of the Cloud Map namespace it names")
+    elif arn_resources.get("s3:PutObject", {}).get("s3:x-amz-server-side-encryption-aws-kms-key-id") != {
+            "namespace": "kms", "type": "key"}:
+        problems.append("s3:PutObject does not give s3:x-amz-server-side-encryption-aws-kms-key-id the ARN of the KMS "
+                        "key it names")
     elif arn_resources.get("bedrock:Converse", {}).get("bedrock:GuardrailIdentifier") != {
             "type": "guardrail", "place": "guardrailConfig.guardrailIdentifier"}:
         problems.append("bedrock:Converse does not give bedrock:GuardrailIdentifier the ARN of the guardrail its "

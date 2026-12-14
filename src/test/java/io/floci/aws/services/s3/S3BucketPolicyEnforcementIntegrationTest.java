@@ -256,7 +256,11 @@ class S3BucketPolicyEnforcementIntegrationTest {
     }
 
     private static String auth(String accessKeyId, String service) {
-        return "AWS4-HMAC-SHA256 Credential=" + accessKeyId + "/20260629/" + REGION + "/" + service
+        return auth(accessKeyId, REGION, service);
+    }
+
+    private static String auth(String accessKeyId, String region, String service) {
+        return "AWS4-HMAC-SHA256 Credential=" + accessKeyId + "/20260629/" + region + "/" + service
                 + "/aws4_request, SignedHeaders=host, Signature=abc";
     }
 
@@ -1109,6 +1113,157 @@ class S3BucketPolicyEnforcementIntegrationTest {
     }
 
     /**
+     * The S3 user guide: "the AWS KMS key ID that Amazon S3 uses for object encryption must match the AWS KMS key ID
+     * in the policy", which names the key by its ARN. A bucket policy denying a put under any key but one, by its ARN,
+     * spares one naming that key by its ID, an alias or the alias's ARN, and the part and completion of an upload so
+     * named.
+     */
+    @Test
+    void aDenyOfAnyOtherKmsKeySparesAPutNamingTheKeyByItsIdOrAnAlias() {
+        String keyArn = kms("CreateKey", "{}").path("KeyMetadata.Arn");
+        String keyId = keyArn.substring(keyArn.lastIndexOf('/') + 1);
+        String alias = "alias/named-" + suffix();
+        kms("CreateAlias", "{\"AliasName\":\"" + alias + "\",\"TargetKeyId\":\"" + keyId + "\"}");
+        String aliasArn = keyArn.substring(0, keyArn.indexOf(":key/")) + ":" + alias;
+        String suffix = suffix();
+        EncryptionFixture fixture = encryptionBucket("named-key-" + suffix,
+                encryptionUser("named-key-user-" + suffix, ALLOW_S3_AND_KMS), suffix, false);
+        putBucketPolicyAs(fixture.bucket(), """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Deny","Principal":"*","Action":"s3:PutObject","Resource":"arn:aws:s3:::%s/*",
+                   "Condition":{"StringNotEquals":{"s3:x-amz-server-side-encryption-aws-kms-key-id":"%s"}}}]}
+                """.formatted(fixture.bucket(), keyArn), fixture.owner());
+
+        assertEncryptedPut(fixture, "arn.txt", "aws:kms", keyArn, 200);
+        assertEncryptedPut(fixture, "id.txt", "aws:kms", keyId, 200);
+        assertEncryptedPut(fixture, "alias.txt", "aws:kms", alias, 200);
+        assertEncryptedPut(fixture, "alias-arn.txt", "aws:kms", aliasArn, 200);
+        assertEncryptedPut(fixture, "other-key.txt", "aws:kms", OTHER_KEY, 403);
+
+        S3RequestSigner user = fixture.user().signer();
+        String uploadId = given().filter(user).header(SSE, "aws:kms").header(SSE_KEY, alias)
+                .post("/" + fixture.bucket() + "/large.bin?uploads")
+                .then().statusCode(200)
+                .extract().xmlPath().getString("InitiateMultipartUploadResult.UploadId");
+        String etag = uploadPart(user, fixture, "large.bin", uploadId)
+                .then().statusCode(200).extract().header("ETag");
+        given().filter(user).contentType("application/xml")
+                .body("<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>" + etag
+                        + "</ETag></Part></CompleteMultipartUpload>")
+                .post("/" + fixture.bucket() + "/large.bin?uploadId=" + uploadId)
+                .then().statusCode(200);
+    }
+
+    /**
+     * S3 reads the KMS key a write names in its bucket's Region: a presigned write signed for another Region, which S3
+     * serves rather than redirecting, is checked on the key its alias names in the bucket's Region, though the alias
+     * names another key in the Region it was signed for, and so is a part of an upload created naming it.
+     */
+    @Test
+    void aWriteSignedForAnotherRegionIsCheckedOnTheKeyItsAliasNamesInTheBucketsRegion() throws Exception {
+        String suffix = suffix();
+        String bucket = "named-key-region-" + suffix;
+        String alias = "alias/regional-" + suffix;
+        String keyArn = kms(ACCOUNT_A, "eu-west-1", "CreateKey", "{}").path("KeyMetadata.Arn");
+        kms(ACCOUNT_A, "eu-west-1", "CreateAlias", "{\"AliasName\":\"" + alias + "\",\"TargetKeyId\":\""
+                + keyArn.substring(keyArn.lastIndexOf('/') + 1) + "\"}");
+        String elsewhere = kms("CreateKey", "{}").path("KeyMetadata.KeyId");
+        kms("CreateAlias", "{\"AliasName\":\"" + alias + "\",\"TargetKeyId\":\"" + elsewhere + "\"}");
+
+        String ownerName = "region-owner-" + suffix;
+        cleanup.register(() -> EnforcementFixtures.removeUser(endpoint.getPort(), auth(ACCOUNT_A, "iam"), ownerName));
+        Credentials owner = createUser(ownerName, ACCOUNT_A);
+        putUserPolicy(ownerName, "S3AndKms", ALLOW_S3_AND_KMS, ACCOUNT_A);
+        S3RequestSigner inBucketRegion = owner.signer().inRegion("eu-west-1");
+        cleanup.register(() -> EnforcementFixtures.removeBucket(endpoint.getPort(), inBucketRegion, bucket));
+        given().filter(inBucketRegion).body("<CreateBucketConfiguration><LocationConstraint>eu-west-1"
+                        + "</LocationConstraint></CreateBucketConfiguration>")
+                .put("/" + bucket).then().statusCode(200);
+        putBucketPolicyAs(bucket, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Deny","Principal":"*","Action":"s3:PutObject","Resource":"arn:aws:s3:::%s/*",
+                   "Condition":{"StringNotEquals":{"s3:x-amz-server-side-encryption-aws-kms-key-id":"%s"}}}]}
+                """.formatted(bucket, keyArn), inBucketRegion);
+
+        String path = "/" + bucket + "/presigned.txt";
+        given().urlEncodingEnabled(false).header(SSE, "aws:kms").header(SSE_KEY, alias).body("presigned")
+                .put(path + "?" + owner.signer().presignedQuery("PUT", endpoint.resolve(path), 60))
+                .then().statusCode(200);
+
+        String uploadId = given().filter(inBucketRegion).header(SSE, "aws:kms").header(SSE_KEY, alias)
+                .post("/" + bucket + "/large.bin?uploads")
+                .then().statusCode(200)
+                .extract().xmlPath().getString("InitiateMultipartUploadResult.UploadId");
+        URI part = endpoint.resolve("/" + bucket + "/large.bin?partNumber=1&uploadId=" + uploadId);
+        String etag = given().urlEncodingEnabled(false).contentType("application/octet-stream")
+                .body("a part".getBytes()).put(part.getRawPath() + "?" + owner.signer().presignedQuery("PUT", part, 60))
+                .then().statusCode(200).extract().header("ETag");
+        given().filter(inBucketRegion).contentType("application/xml")
+                .body("<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>" + etag
+                        + "</ETag></Part></CompleteMultipartUpload>")
+                .post("/" + bucket + "/large.bin?uploadId=" + uploadId)
+                .then().statusCode(200);
+    }
+
+    /**
+     * A part or a completion carries the KMS key its upload named, which S3 reads in the account of the upload's
+     * initiator: another account sending them is checked on the initiator's key, though an alias of the same name in
+     * its own account names another key.
+     */
+    @Test
+    void aPartFromAnotherAccountIsCheckedOnTheKeyItsUploadNamedInTheInitiatorsAccount() {
+        String suffix = suffix();
+        String bucket = "named-key-upload-" + suffix;
+        String keyArn = kms("CreateKey", "{}").path("KeyMetadata.Arn");
+        String keyId = keyArn.substring(keyArn.lastIndexOf('/') + 1);
+        String alias = "alias/upload-" + suffix;
+        kms("CreateAlias", "{\"AliasName\":\"" + alias + "\",\"TargetKeyId\":\"" + keyId + "\"}");
+        String keyPolicy = ("{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":"
+                + "\"arn:aws:iam::%s:root\"},\"Action\":\"kms:*\",\"Resource\":\"*\"},{\"Effect\":\"Allow\","
+                + "\"Principal\":{\"AWS\":\"arn:aws:iam::%s:root\"},\"Action\":[\"kms:GenerateDataKey\","
+                + "\"kms:Decrypt\"],\"Resource\":\"*\"}]}").formatted(ACCOUNT_A, ACCOUNT_B);
+        kms("PutKeyPolicy", "{\"KeyId\":\"" + keyId + "\",\"PolicyName\":\"default\",\"Policy\":\""
+                + keyPolicy.replace("\"", "\\\"") + "\"}");
+        String writersKey = kms(ACCOUNT_B, "CreateKey", "{}").path("KeyMetadata.KeyId");
+        kms(ACCOUNT_B, "CreateAlias", "{\"AliasName\":\"" + alias + "\",\"TargetKeyId\":\"" + writersKey + "\"}");
+
+        String ownerName = "upload-owner-" + suffix;
+        cleanup.register(() -> EnforcementFixtures.removeUser(endpoint.getPort(), auth(ACCOUNT_A, "iam"), ownerName));
+        Credentials owner = createUser(ownerName, ACCOUNT_A);
+        putUserPolicy(ownerName, "S3AndKms", ALLOW_S3_AND_KMS, ACCOUNT_A);
+        cleanup.register(() -> EnforcementFixtures.removeBucket(endpoint.getPort(), owner.signer(), bucket));
+        createBucketAs(bucket, owner.signer());
+        String writerName = "upload-writer-" + suffix;
+        cleanup.register(() -> EnforcementFixtures.removeUser(endpoint.getPort(), auth(ACCOUNT_B, "iam"), writerName));
+        Credentials writer = createUser(writerName, ACCOUNT_B);
+        putUserPolicy(writerName, "WriteEncrypted", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::%s/*"},
+                  {"Effect":"Allow","Action":["kms:GenerateDataKey","kms:Decrypt"],"Resource":"*"}]}
+                """.formatted(bucket), ACCOUNT_B);
+        putBucketPolicyAs(bucket, """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Principal":{"AWS":"%1$s"},"Action":"s3:PutObject",
+                   "Resource":"arn:aws:s3:::%2$s/*"},
+                  {"Effect":"Deny","Principal":"*","Action":"s3:PutObject","Resource":"arn:aws:s3:::%2$s/*",
+                   "Condition":{"StringNotEquals":{"s3:x-amz-server-side-encryption-aws-kms-key-id":"%3$s"}}}]}
+                """.formatted(writer.userArn(), bucket, keyArn), owner.signer());
+
+        String uploadId = given().filter(owner.signer()).header(SSE, "aws:kms").header(SSE_KEY, alias)
+                .post("/" + bucket + "/large.bin?uploads")
+                .then().statusCode(200)
+                .extract().xmlPath().getString("InitiateMultipartUploadResult.UploadId");
+        String etag = given().filter(writer.signer()).contentType("application/octet-stream")
+                .body("a part".getBytes()).put("/" + bucket + "/large.bin?partNumber=1&uploadId=" + uploadId)
+                .then().statusCode(200).extract().header("ETag");
+        given().filter(writer.signer()).contentType("application/xml")
+                .body("<CompleteMultipartUpload><Part><PartNumber>1</PartNumber><ETag>" + etag
+                        + "</ETag></Part></CompleteMultipartUpload>")
+                .post("/" + bucket + "/large.bin?uploadId=" + uploadId)
+                .then().statusCode(200);
+    }
+
+    /**
      * A multipart upload under the same two statements. A part sends neither header, so it is judged
      * by what its upload recorded, the bucket's default included for an upload that asked for none.
      * AWS does not document this; it was measured on S3 on 2026-10-30, each case here as S3 answered it.
@@ -1251,6 +1406,23 @@ class S3BucketPolicyEnforcementIntegrationTest {
     private static final String SSE_KEY = "x-amz-server-side-encryption-aws-kms-key-id";
     private static final String ALLOW_S3_AND_KMS = """
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":["s3:*","kms:*"],"Resource":"*"}]}""";
+
+    /** A KMS request of account A's root, answered 200. */
+    private static ExtractableResponse<Response> kms(String action, String body) {
+        return kms(ACCOUNT_A, action, body);
+    }
+
+    /** A KMS request of {@code account}'s root, answered 200. */
+    private static ExtractableResponse<Response> kms(String account, String action, String body) {
+        return kms(account, REGION, action, body);
+    }
+
+    /** A KMS request of {@code account}'s root in {@code region}, answered 200. */
+    private static ExtractableResponse<Response> kms(String account, String region, String action, String body) {
+        return given().header("Authorization", auth(account, region, "kms"))
+                .header("X-Amz-Target", "TrentService." + action).contentType("application/x-amz-json-1.1").body(body)
+                .post("/").then().statusCode(200).extract();
+    }
 
     private static void assertEncryptedPut(EncryptionFixture fixture, String key, String encryption, String kmsKeyId,
                                            int status) {

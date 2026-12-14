@@ -1490,6 +1490,10 @@ def test_a_vendored_page_giving_another_services_type_reads_the_member_botocore_
         "type": "namespace", "arn": "arn:${Partition}:servicediscovery:${Region}:${Account}:namespace/${NamespaceId}",
         "namespace": "servicediscovery"}}
     assert "ecs:namespace" not in ecs["request"]
+    s3 = r.vendored_service("s3")
+    assert s3["resources"] == {"s3:x-amz-server-side-encryption-aws-kms-key-id": {
+        "type": "key", "arn": "arn:${Partition}:kms:${Region}:${Account}:key/${KeyId}", "namespace": "kms"}}
+    assert s3["request"] == {}
 
 
 def test_the_vendored_table_gives_a_name_or_an_id_the_arn_of_what_it_names():
@@ -1499,8 +1503,14 @@ def test_the_vendored_table_gives_a_name_or_an_id_the_arn_of_what_it_names():
     cluster = {"type": "cluster", "fill": {"ClusterName": "cluster"}}
     assert sorted({key for keys in resources.values() for key in keys}) == [
         "bedrock:GuardrailIdentifier", "ecs:cluster", "ecs:namespace", "ecs:service", "ecs:task",
-        "emr-containers:JobTemplateArn", "secretsmanager:SecretId"]
-    assert sum(len(keys) for keys in resources.values()) == 56
+        "emr-containers:JobTemplateArn", "s3:x-amz-server-side-encryption-aws-kms-key-id", "secretsmanager:SecretId"]
+    assert sum(len(keys) for keys in resources.values()) == 59
+    # The KMS key a write encrypts with, which its header names by its ID, an alias or an ARN, as KMS finds it.
+    sse_kms = "s3:x-amz-server-side-encryption-aws-kms-key-id"
+    assert {action: keys[sse_kms] for action, keys in resources.items() if sse_kms in keys} == {
+        action: {"namespace": "kms", "type": "key"}
+        for action in ("s3:CopyObject", "s3:CreateMultipartUpload", "s3:PutObject")}
+    assert document["members"]["s3:PutObject"][sse_kms] == ["^x-amz-server-side-encryption-aws-kms-key-id"]
     # The guardrail an inference request names by its ID or ARN ahead of its version, in a header or the body.
     assert {action: keys["bedrock:GuardrailIdentifier"] for action, keys in resources.items()
             if "bedrock:GuardrailIdentifier" in keys} == {
@@ -1548,6 +1558,9 @@ def test_the_vendored_table_gives_a_name_or_an_id_the_arn_of_what_it_names():
     unplaced = {**resources, "bedrock:Converse": {}}
     assert any("bedrock:Converse does not give" in problem
                for problem in r.validate({**document, "arnKeyResources": unplaced}))
+    unfound = {**resources, "s3:PutObject": {}}
+    assert any("s3:PutObject does not give" in problem
+               for problem in r.validate({**document, "arnKeyResources": unfound}))
 
 
 def _publishing_model(code_doc: str) -> dict:

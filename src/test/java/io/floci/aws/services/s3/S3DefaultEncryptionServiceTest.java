@@ -316,6 +316,25 @@ class S3DefaultEncryptionServiceTest {
         assertNull(s3Service.getObject(BUCKET, "multipart-sse-c.bin").getServerSideEncryption());
     }
 
+    /**
+     * A part's encryption keys, the default its upload took included, are read where S3 reads the KMS key the upload
+     * names: in the account of the upload's initiator and its bucket's Region.
+     */
+    @Test
+    void anUploadsEncryptionKeysAreReadInItsInitiatorsAccountAndItsBucketsRegion() {
+        s3Service.createBucket("regional", "eu-west-1");
+        s3Service.putBucketEncryption("regional", configuration("aws:kms", KMS_KEY));
+        MultipartUpload upload = s3Service.initiateMultipartUpload("regional", "placed.bin",
+                "application/octet-stream", Map.of(), null, new PutObjectOptions());
+
+        assertEquals(Map.of("s3:x-amz-server-side-encryption-aws-kms-key-id", List.of(KMS_KEY),
+                        "000000000000", List.of("eu-west-1")),
+                s3Service.multipartEncryptionConditions("regional", "placed.bin", upload.getUploadId(),
+                        (conditions, account, region) -> Map.of("s3:x-amz-server-side-encryption-aws-kms-key-id",
+                                conditions.get("s3:x-amz-server-side-encryption-aws-kms-key-id"), account,
+                                List.of(region))));
+    }
+
     @Test
     void aMultipartUploadTakesTheDefaultWhenItIsCreated() {
         s3Service.putBucketEncryption(BUCKET, configuration("aws:kms", KMS_KEY));

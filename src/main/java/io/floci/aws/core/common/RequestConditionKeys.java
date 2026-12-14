@@ -196,15 +196,17 @@ final class RequestConditionKeys {
     /**
      * The resource of another service {@code action}'s {@code key}, whose value is an ARN, is the ARN of, where the
      * request gives it by what that service finds it by: the Cloud Map namespace ECS's {@code ecs:namespace} holds the
-     * ARN of, which a Service Connect configuration names by its name. Null when the table gives none.
+     * ARN of, which a Service Connect configuration names by its name, and the KMS key S3's
+     * {@code s3:x-amz-server-side-encryption-aws-kms-key-id} holds the ARN of, which a write names by its ID, an alias
+     * or an ARN. Null when the table gives none.
      */
     static FoundResource foundResource(String action, String key) {
         return ArnResources.FOUND.getOrDefault(action, Map.of()).get(key);
     }
 
     /**
-     * A resource of type {@code type} of the service of {@code namespace}, which that service finds by the name a
-     * request gives ({@link StoredResourceArns#findNamedByOtherService}).
+     * A resource of type {@code type} of the service of {@code namespace}, which that service finds by what a request
+     * gives other than an ARN of that type ({@link StoredResourceArns#findNamedByOtherService}).
      */
     record FoundResource(String namespace, String type) {}
 
