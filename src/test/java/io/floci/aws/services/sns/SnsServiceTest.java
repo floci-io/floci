@@ -1831,6 +1831,16 @@ class SnsServiceTest {
     }
 
     @Test
+    void listSubscriptions_rejectsATokenIssuedByAnotherListing() {
+        for (int i = 0; i < 101; i++) {
+            snsService.createTopic(String.format("page-topic-%03d", i), null, null, REGION);
+        }
+        String topicsToken = snsService.listTopics(null, REGION).nextToken();
+        AwsException e = assertThrows(AwsException.class, () -> snsService.listSubscriptions(topicsToken, REGION));
+        assertEquals("InvalidParameter", e.getErrorCode());
+    }
+
+    @Test
     void listSubscriptions_pagesAtOneHundredAndResumesFromNextToken() {
         Topic topic = snsService.createTopic("sub-page-topic", null, null, REGION);
         for (int i = 0; i < 101; i++) {

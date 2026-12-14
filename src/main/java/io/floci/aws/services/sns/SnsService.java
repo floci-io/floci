@@ -121,9 +121,8 @@ public class SnsService implements Resettable, ResourceProvider {
             "de-DE", "fr-CA", "fr-FR", "it-IT", "ja-JP", "pt-BR", "kr-KR", "zh-CN", "zh-TW");
     /** An AWS account ID, the only principal {@code AddPermission} takes. */
     private static final Pattern ACCOUNT_ID = Pattern.compile("[0-9]{12}");
-    /** The {@code MaxItems} ceiling on {@code ListSMSSandboxPhoneNumbers}, which is also its page size. */
-    private static final int SANDBOX_PAGE_SIZE = 100;
-    private static final int LIST_PAGE_SIZE = 100;
+    /** The page size of the SNS list operations: {@code ListSMSSandboxPhoneNumbers} caps {@code MaxItems} at it. */
+    private static final int PAGE_SIZE = 100;
     /**
      * The actions a topic policy statement can grant, which are SNS's actions in AWS's service
      * reference (https://servicereference.us-east-1.amazonaws.com/v1/sns/sns.json), plus
@@ -615,7 +614,7 @@ public class SnsService implements Resettable, ResourceProvider {
                                                                              String region) {
         String prefix = smsAttributesKey(region) + "::";
         return Pagination.paginate(smsSandboxStore.scan(key -> key.startsWith(prefix)),
-                SmsSandboxPhoneNumber::getPhoneNumber, maxResults, nextToken, SANDBOX_PAGE_SIZE,
+                SmsSandboxPhoneNumber::getPhoneNumber, maxResults, nextToken, PAGE_SIZE,
                 "InvalidParameter");
     }
 
@@ -749,7 +748,7 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     public PaginatedResult<Topic> listTopics(String nextToken, String region) {
-        return pageOfList(listTopics(region), Topic::getTopicArn, nextToken);
+        return pageOfList(listTopics(region), Topic::getTopicArn, nextToken, "topics");
     }
 
     public boolean topicExists(String topicArn, String region) {
@@ -1321,7 +1320,7 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     public PaginatedResult<Subscription> listSubscriptions(String nextToken, String region) {
-        return pageOfList(listSubscriptions(region), Subscription::getSubscriptionArn, nextToken);
+        return pageOfList(listSubscriptions(region), Subscription::getSubscriptionArn, nextToken, "subscriptions");
     }
 
     public List<Subscription> listSubscriptionsByTopic(String topicArn, String region) {
@@ -1329,12 +1328,14 @@ public class SnsService implements Resettable, ResourceProvider {
     }
 
     public PaginatedResult<Subscription> listSubscriptionsByTopic(String topicArn, String nextToken, String region) {
-        return pageOfList(subscriptionsByTopic(topicArn, region), Subscription::getSubscriptionArn, nextToken);
+        return pageOfList(subscriptionsByTopic(topicArn, region), Subscription::getSubscriptionArn, nextToken,
+                "subscriptions:" + topicArn);
     }
 
-    private static <T> PaginatedResult<T> pageOfList(List<T> all, Function<T, String> cursorOf, String nextToken) {
-        return Pagination.paginate(all, cursorOf, null, nextToken, LIST_PAGE_SIZE, LIST_PAGE_SIZE,
-                "InvalidParameter", "NextToken");
+    private static <T> PaginatedResult<T> pageOfList(List<T> all, Function<T, String> cursorOf, String nextToken,
+                                                     String namespace) {
+        return Pagination.paginate(all, cursorOf, PAGE_SIZE, nextToken, namespace,
+                token -> new AwsException("InvalidParameter", "Invalid parameter: NextToken", 400));
     }
 
     // Since this method is called by S3 and EventBridge, this doesn't need "phoneNumber" parameter.

@@ -118,6 +118,16 @@ class SnsListPaginationIntegrationTest {
     }
 
     @Test
+    void listTopicsJsonProtocolRejectsANonStringNextToken() {
+        given().contentType(JSON_CONTENT_TYPE)
+                .header("X-Amz-Target", "SNS_20100331.ListTopics")
+                .body("{\"NextToken\":{}}")
+                .post("/").then()
+                .statusCode(400)
+                .body(containsString("InvalidParameter"));
+    }
+
+    @Test
     void listSubscriptionsByTopicQueryProtocolPagesAtOneHundred() {
         XmlPath first = given().contentType(FORM_CONTENT_TYPE)
                 .formParam("Action", "ListSubscriptionsByTopic")

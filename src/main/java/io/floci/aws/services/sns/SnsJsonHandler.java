@@ -110,7 +110,7 @@ public class SnsJsonHandler {
     }
 
     private Response handleListTopics(JsonNode request, String region) {
-        PaginatedResult<Topic> page = snsService.listTopics(JsonNodes.asText(request.path("NextToken"), null), region);
+        PaginatedResult<Topic> page = snsService.listTopics(nextToken(request), region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode topicsArray = response.putArray("Topics");
         for (Topic t : page.items()) {
@@ -255,7 +255,7 @@ public class SnsJsonHandler {
 
     private Response handleListSubscriptions(JsonNode request, String region) {
         PaginatedResult<Subscription> page =
-                snsService.listSubscriptions(JsonNodes.asText(request.path("NextToken"), null), region);
+                snsService.listSubscriptions(nextToken(request), region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode items = response.putArray("Subscriptions");
         for (Subscription s : page.items()) {
@@ -268,7 +268,7 @@ public class SnsJsonHandler {
     private Response handleListSubscriptionsByTopic(JsonNode request, String region) {
         String topicArn = JsonNodes.asText(request.path("TopicArn"), null);
         PaginatedResult<Subscription> page = snsService.listSubscriptionsByTopic(topicArn,
-                JsonNodes.asText(request.path("NextToken"), null), region);
+                nextToken(request), region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode subsArray = response.putArray("Subscriptions");
         for (Subscription s : page.items()) {
@@ -276,6 +276,10 @@ public class SnsJsonHandler {
         }
         putNextToken(response, page);
         return Response.ok(response).build();
+    }
+
+    private static String nextToken(JsonNode request) {
+        return Pagination.parseNextToken(request, "NextToken", "InvalidParameter");
     }
 
     private static void putNextToken(ObjectNode response, PaginatedResult<?> page) {
