@@ -13,7 +13,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 @ResourceLock(ParallelLocks.TLS_CONFIG)
-class HotReloadExposureWarningTest {
+class HotReloadAllowListWarningTest {
 
     private static EmulatorConfig configWith(boolean enabled, List<String> allowedPaths) {
         EmulatorConfig.LambdaServiceConfig.HotReload hotReload =
@@ -31,16 +31,21 @@ class HotReloadExposureWarningTest {
 
     @Test
     void warnsWhenHotReloadIsEnabledWithNoAllowList() {
-        assertTrue(HotReloadExposureWarning.hotReloadAcceptsAnyPath(configWith(true, null)));
+        assertTrue(HotReloadAllowListWarning.hotReloadRefusesEveryPath(configWith(true, null)));
+    }
+
+    @Test
+    void warnsWhenTheAllowListIsEmpty() {
+        assertTrue(HotReloadAllowListWarning.hotReloadRefusesEveryPath(configWith(true, List.of())));
     }
 
     @Test
     void staysQuietWhenAnAllowListIsSet() {
-        assertFalse(HotReloadExposureWarning.hotReloadAcceptsAnyPath(configWith(true, List.of("/home/ci/code"))));
+        assertFalse(HotReloadAllowListWarning.hotReloadRefusesEveryPath(configWith(true, List.of("/home/ci/code"))));
     }
 
     @Test
     void staysQuietWhenHotReloadIsDisabled() {
-        assertFalse(HotReloadExposureWarning.hotReloadAcceptsAnyPath(configWith(false, null)));
+        assertFalse(HotReloadAllowListWarning.hotReloadRefusesEveryPath(configWith(false, null)));
     }
 }

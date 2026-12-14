@@ -607,6 +607,7 @@ floci:
       #   unschedulable-grace-seconds: 0      # Seconds an Unschedulable pod may wait while a cluster autoscaler adds a node (0 = fail the cold start immediately)
       hot-reload:
         enabled: false
+        # allowed-paths: /home/me/projects  # Required with enabled: true; directories functions may mount (comma-separated)
       reactive-s3-sync:
         enabled: true                       # Re-deploy a function when the S3 object it was deployed from is overwritten
         async: false                        # Re-deploy in the background so the S3 upload does not wait for it
