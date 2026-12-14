@@ -2495,7 +2495,12 @@ class CognitoIntegrationTest {
                 .body("message", equalTo("1 validation error detected: Value '61' at 'maxResults' failed to "
                         + "satisfy constraint: Member must have value less than or equal to 60"));
         cognitoAction("ListUserPools", "{ \"MaxResults\": 2, \"NextToken\": \"not-a-token\" }")
-                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("Invalid pagination token given."));
+        cognitoAction("ListUserPools", "{}")
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("1 validation error detected: Value null at 'maxResults' failed to "
+                        + "satisfy constraint: Member must not be null"));
     }
 
     @Test
@@ -2529,6 +2534,20 @@ class CognitoIntegrationTest {
                 { "UserPoolId": "%s", "MaxResults": 0 }
                 """.formatted(pagedPoolId))
                 .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+        cognitoAction("ListUserPoolClients", """
+                { "UserPoolId": "%s", "NextToken": "" }
+                """.formatted(pagedPoolId))
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("2 validation errors detected: Value '' at 'nextToken' failed to "
+                        + "satisfy constraint: Member must satisfy regular expression pattern: [\\S]+; Value '' at "
+                        + "'nextToken' failed to satisfy constraint: Member must have length greater than or "
+                        + "equal to 1"));
+        cognitoAction("ListUserPoolClients", """
+                { "UserPoolId": "%s", "NextToken": "a b" }
+                """.formatted(pagedPoolId))
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("1 validation error detected: Value 'a b' at 'nextToken' failed to "
+                        + "satisfy constraint: Member must satisfy regular expression pattern: [\\S]+"));
         String otherPoolId = cognitoJson("CreateUserPool", """
                 { "PoolName": "OtherPagedClientsPool" }
                 """).path("UserPool").path("Id").asString();

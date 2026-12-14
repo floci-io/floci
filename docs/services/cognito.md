@@ -68,7 +68,7 @@ format. Validation runs before pool or client lookup.
 |--------|-------------|
 | CreateUserPool | Creates a local user pool, applying supported `floci:*` creation-time overrides from tags. |
 | DescribeUserPool | Returns the stored user pool configuration. |
-| ListUserPools | Lists local user pools visible in the request region, ordered by pool id. Returns up to `MaxResults` pools (1 to 60) and a `NextToken` while more remain. |
+| ListUserPools | Lists local user pools visible in the request region, ordered by pool id. Returns up to `MaxResults` pools (1 to 60, required) and a `NextToken` while more remain. |
 | UpdateUserPool | Updates mutable user pool settings and persisted user-pool tags. |
 | DeleteUserPool | Deletes a local user pool and everything it owns: users, groups, app clients, resource servers, identity providers, revoked tokens and verification codes. Refused with `InvalidParameterException` while `DeletionProtection` is `ACTIVE` (switch it to `INACTIVE` with `UpdateUserPool` first, as on AWS) or while a domain is still configured. |
 | GetUserPoolMfaConfig | Returns the pool's MFA mode and, once configured, its software-token, SMS and email MFA, and passkey (`WebAuthnConfiguration`) settings. |

@@ -1052,12 +1052,15 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 .toList();
     }
 
-    /** One ListUserPools page, ordered by pool id. The token is scoped to the account and region it was listed in. */
+    /**
+     * One ListUserPools page, ordered by pool id. {@code MaxResults} is required here, unlike the other
+     * lists. The token is scoped to the account and region it was listed in.
+     */
     public PaginatedResult<UserPool> listUserPools(Integer maxResults, String nextToken) {
-        int pageSize = pageSize(maxResults, 1, MAX_QUERY_LIMIT, nextToken);
+        int pageSize = pageSize("maxResults", maxResults, true, 1, MAX_QUERY_LIMIT, "nextToken", nextToken);
         return Pagination.paginate(listUserPools(), UserPool::getId, pageSize, nextToken,
                 "ListUserPools:" + regionResolver.getAccountId() + ":" + regionResolver.getRegion(),
-                CognitoService::invalidNextToken);
+                invalid -> new AwsException("InvalidParameterException", "Invalid pagination token given.", 400));
     }
 
     /**
@@ -3345,26 +3348,48 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      * 60. Refuses the empty token too, which the model gives a minimum length of 1.
      */
     private static int queryLimitPageSize(Integer limit, String tokenName, String token) {
-        return pageSize("limit", limit, 0, MAX_QUERY_LIMIT, tokenName, token);
+        return pageSize("limit", limit, false, 0, MAX_QUERY_LIMIT, tokenName, token);
     }
 
     /** The page size of a {@code MaxResults} member bounded {@code min} to {@code max}, paired with a {@code NextToken}. */
     private static int pageSize(Integer maxResults, int min, int max, String nextToken) {
-        return pageSize("maxResults", maxResults, min, max, "nextToken", nextToken);
+        return pageSize("maxResults", maxResults, false, min, max, "nextToken", nextToken);
     }
 
-    /** An omitted size, and 0 where the bounds admit it, mean {@code max}. */
-    private static int pageSize(String sizeName, Integer size, int min, int max, String tokenName, String token) {
+    /**
+     * Refuses every violation of the size and token at once, as AWS does. An omitted size, and 0 where
+     * the bounds admit it, mean {@code max}.
+     */
+    private static int pageSize(String sizeName, Integer size, boolean sizeRequired, int min, int max,
+                                String tokenName, String token) {
+        List<String> violations = new ArrayList<>();
+        if (size == null && sizeRequired) {
+            violations.add(SmithyValidationErrors.notNull(sizeName));
+        }
         if (size != null) {
-            String violation = SmithyValidationErrors.outOfRange(sizeName, size, min, max);
-            if (violation != null) {
-                throw validationError(violation);
+            String range = SmithyValidationErrors.outOfRange(sizeName, size, min, max);
+            if (range != null) {
+                violations.add(range);
             }
         }
-        if (token != null && token.isEmpty()) {
-            throw validationError(SmithyValidationErrors.lengthTooShort(tokenName, token, 1));
+        addPaginationTokenViolations(violations, tokenName, token);
+        if (!violations.isEmpty()) {
+            throw validationErrors(violations);
         }
         return size == null || size == 0 ? max : size;
+    }
+
+    /** A pagination token's {@code [\S]+} pattern and minimum length of 1, in the order AWS reports them. */
+    private static void addPaginationTokenViolations(List<String> violations, String path, String token) {
+        if (token == null) {
+            return;
+        }
+        if (!PAGINATION_TOKEN_PATTERN.matcher(token).matches()) {
+            violations.add(SmithyValidationErrors.pattern(path, token, PAGINATION_TOKEN_PATTERN.pattern()));
+        }
+        if (token.isEmpty()) {
+            violations.add(SmithyValidationErrors.lengthTooShort(path, token, 1));
+        }
     }
 
     private boolean matchesUserFilter(CognitoUser user, String filter) {
@@ -4346,15 +4371,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 violations.add(range);
             }
         }
-        if (paginationToken != null) {
-            if (!PAGINATION_TOKEN_PATTERN.matcher(paginationToken).matches()) {
-                violations.add(SmithyValidationErrors.pattern("paginationToken", paginationToken,
-                        PAGINATION_TOKEN_PATTERN.pattern()));
-            }
-            if (paginationToken.isEmpty()) {
-                violations.add(SmithyValidationErrors.lengthTooShort("paginationToken", paginationToken, 1));
-            }
-        }
+        addPaginationTokenViolations(violations, "paginationToken", paginationToken);
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.exception("InvalidParameterException", violations);
         }
