@@ -77,6 +77,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.net.URI;
 import java.net.URLDecoder;
+import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
@@ -862,17 +863,31 @@ public class ApiGatewayExecuteController {
         Map<String, String> mappings = integration.getRequestParameters();
         for (String param : integration.getCacheKeyParameters()) {
             String source = mappings == null ? null : mappings.get(param);
-            String value;
+            List<String> values;
             if (source == null) {
-                value = cacheKeyParameterValue(param, scope.headers(), scope.uriInfo(), resource.getPath(), path);
+                String value = cacheKeyParameterValue(param, scope.headers(), scope.uriInfo(), resource.getPath(), path);
+                values = value == null ? null : List.of(value);
             } else {
-                List<String> values = resolveRequestParameter(source, scope, gatewayRequestPathParams(scope),
+                values = resolveRequestParameter(source, scope, gatewayRequestPathParams(scope),
                         httpRequestMappingContext(scope, routeContext.requestId(scope.headers()), authorizerResult));
-                value = values == null ? null : String.join(",", values);
             }
-            key.append('|').append(param).append('=').append(value);
+            appendCacheKeyParameter(key, param, values);
         }
         return key.toString();
+    }
+
+    /**
+     * Appends one key parameter so that requests the integration tells apart never share an entry:
+     * an absent value leaves out the {@code =}, and each value is percent-encoded before the list is
+     * joined with commas, so {@code ?a=x&a=y}, {@code ?a=x%2Cy} and a literal {@code null} stay apart.
+     */
+    private static void appendCacheKeyParameter(StringBuilder key, String param, List<String> values) {
+        key.append('|').append(param);
+        if (values != null) {
+            key.append('=').append(values.stream()
+                    .map(value -> URLEncoder.encode(value, StandardCharsets.UTF_8))
+                    .collect(Collectors.joining(",")));
+        }
     }
 
     /**
