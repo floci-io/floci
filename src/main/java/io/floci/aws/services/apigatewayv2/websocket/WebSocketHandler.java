@@ -14,6 +14,7 @@ import io.floci.aws.core.common.WebSocketUpgrades;
 import io.floci.aws.services.apigateway.ApiGatewayExecuteApiHostFilter;
 import io.floci.aws.services.apigateway.ApiGatewayService;
 import io.floci.aws.services.apigateway.model.BasePathMapping;
+import io.floci.aws.services.apigatewayv2.ApiEndpointFormatter;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.model.Api;
 import io.floci.aws.services.apigatewayv2.model.Integration;
@@ -98,7 +99,7 @@ public class WebSocketHandler {
         this.integrationInvoker = integrationInvoker;
         this.authorizerService = authorizerService;
         this.regionResolver = regionResolver;
-        this.baseHostname = config.hostname().orElse("localhost");
+        this.baseHostname = ApiEndpointFormatter.executeApiSuffix(config);
         this.objectMapper = objectMapper;
         this.vertx = vertx;
         this.proxyPeers = proxyPeers;

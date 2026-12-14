@@ -16,13 +16,14 @@ import java.net.URI;
  * {@code http://<apiId>.execute-api.<region>.localhost:4566}; {@code FLOCI_HOSTNAME} replaces the
  * host, and TLS switches the scheme to {@code https}/{@code wss}. A base URL whose host is an IP
  * literal cannot carry the labels, so {@code localhost.floci.io} is used in its place. Every one of
- * these hosts is routed by {@link io.floci.aws.services.apigateway.ApiGatewayExecuteApiHostFilter}
- * and the WebSocket handler.
+ * these hosts is routed by {@link io.floci.aws.services.apigateway.ApiGatewayExecuteApiHostFilter},
+ * the WebSocket handler and CloudFront's local origin lookup, which all take the suffix from
+ * {@link #executeApiSuffix(EmulatorConfig)}.
  *
  * <p>The {@code aws} strategy keeps AWS's form, {@code https://<apiId>.execute-api.<region>.<dnsSuffix>}
  * (or {@code wss://}), for clients that compare or parse the hostname.
  */
-final class ApiEndpointFormatter {
+public final class ApiEndpointFormatter {
 
     private static final String DEFAULT_BASE_URL = "http://localhost:4566";
 
@@ -33,12 +34,18 @@ final class ApiEndpointFormatter {
 
     ApiEndpointFormatter(boolean awsForm, String effectiveBaseUrl) {
         this.awsForm = awsForm;
-        URI base = URI.create(effectiveBaseUrl == null || effectiveBaseUrl.isBlank()
-                ? DEFAULT_BASE_URL : effectiveBaseUrl.strip());
+        URI base = baseUri(effectiveBaseUrl);
         this.secure = "https".equalsIgnoreCase(base.getScheme());
         this.port = base.getPort();
-        String host = base.getHost();
-        this.suffix = host == null || host.isEmpty() || isIpLiteral(host) ? EmbeddedDnsServer.DEFAULT_SUFFIX : host;
+        this.suffix = suffixOf(base);
+    }
+
+    /**
+     * The host an execute-api name sits under in this deployment: the effective base URL's host, or
+     * {@code localhost.floci.io} when that host is an IP literal.
+     */
+    public static String executeApiSuffix(EmulatorConfig config) {
+        return suffixOf(baseUri(config.effectiveBaseUrl()));
     }
 
     static ApiEndpointFormatter from(EmulatorConfig config) {
@@ -56,6 +63,16 @@ final class ApiEndpointFormatter {
         String scheme = websocket ? (secure ? "wss" : "ws") : (secure ? "https" : "http");
         String host = apiId + ".execute-api." + region + "." + suffix;
         return scheme + "://" + host + (port > 0 ? ":" + port : "");
+    }
+
+    private static URI baseUri(String effectiveBaseUrl) {
+        return URI.create(effectiveBaseUrl == null || effectiveBaseUrl.isBlank()
+                ? DEFAULT_BASE_URL : effectiveBaseUrl.strip());
+    }
+
+    private static String suffixOf(URI base) {
+        String host = base.getHost();
+        return host == null || host.isEmpty() || isIpLiteral(host) ? EmbeddedDnsServer.DEFAULT_SUFFIX : host;
     }
 
     private static boolean isIpLiteral(String host) {

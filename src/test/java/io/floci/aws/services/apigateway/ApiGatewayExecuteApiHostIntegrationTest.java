@@ -154,12 +154,12 @@ class ApiGatewayExecuteApiHostIntegrationTest {
     }
 
     /**
-     * The {@code ApiEndpoint} the API reports is a host Floci answers on: calling it, as a deploy
-     * tool verifying a new revision does, reaches the route instead of AWS.
+     * The {@code ApiEndpoint} the API reports names a host the execute-api filter routes: a request
+     * carrying that authority, as a deploy tool verifying a new revision sends, reaches the route.
      */
     @Test
-    @Order(6)
-    void reportedApiEndpointReachesTheApi() {
+    @Order(7)
+    void reportedApiEndpointHostRoutesToTheApi() {
         String apiEndpoint = given()
                 .header("Authorization", AUTHORIZATION)
                 .when().get("/v2/apis/" + apiId)
@@ -180,7 +180,7 @@ class ApiGatewayExecuteApiHostIntegrationTest {
     }
 
     @Test
-    @Order(7)
+    @Order(8)
     void createsRestApiWithSameIdentifier() {
         given()
                 .contentType(ContentType.JSON)
@@ -261,7 +261,7 @@ class ApiGatewayExecuteApiHostIntegrationTest {
     }
 
     @Test
-    @Order(8)
+    @Order(9)
     void directPathPrefersRestApiWhenIdentifiersCollide() {
         given()
                 .when().get("/execute-api/" + apiId + "/dev/accounts")
@@ -271,7 +271,7 @@ class ApiGatewayExecuteApiHostIntegrationTest {
     }
 
     @Test
-    @Order(9)
+    @Order(10)
     void hostPathRetainsHttpApiRoutingWhenIdentifiersCollide() {
         given()
                 .header("Host", apiId + ".execute-api.localhost.floci.io")
@@ -282,7 +282,7 @@ class ApiGatewayExecuteApiHostIntegrationTest {
     }
 
     @Test
-    @Order(10)
+    @Order(11)
     void disabledExecuteApiEndpointReturnsNotFoundAndCanBeReenabled() {
         given()
                 .header("Authorization", AUTHORIZATION)
@@ -324,7 +324,7 @@ class ApiGatewayExecuteApiHostIntegrationTest {
      * so its direct path resolves to REST and never reaches the v2 dispatch this guards.
      */
     @Test
-    @Order(11)
+    @Order(12)
     void disabledExecuteApiEndpointAlsoRejectsTheDirectPath() {
         String isolatedApiId = given()
                 .header("Authorization", AUTHORIZATION)

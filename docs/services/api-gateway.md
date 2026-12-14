@@ -1060,7 +1060,9 @@ execute-api host under Floci's base URL, named like Lambda Function URLs:
 `http://{apiId}.execute-api.{region}.localhost:4566` by default (`ws://` for WebSocket APIs), so a
 client that calls the `ApiEndpoint` it was given reaches Floci. Scheme, host and port follow
 `FLOCI_BASE_URL` and `FLOCI_HOSTNAME` (`https`/`wss` with TLS); a base URL whose host is an IP
-address gets `localhost.floci.io` instead, since an IP cannot carry the labels. Set
+address gets `localhost.floci.io` instead, since an IP cannot carry the labels. Most clients
+resolve a `.localhost` name to the loopback address; a client in another container needs a
+`FLOCI_HOSTNAME` (or `FLOCI_BASE_URL` host) that it resolves to Floci. Set
 `FLOCI_SERVICES_APIGATEWAYV2_ENDPOINT_STRATEGY=aws` to report AWS's
 `https://{apiId}.execute-api.{region}.amazonaws.com` instead. The endpoint is fixed when the API
 is created, so an API created before this setting changed keeps the form it was created with.

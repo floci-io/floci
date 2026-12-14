@@ -1,13 +1,20 @@
 package io.floci.aws.services.apigatewayv2;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.services.apigateway.ApiGatewayExecuteApiHostFilter;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
+
+import java.net.URI;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class ApiEndpointFormatterTest {
 
     @Test
@@ -82,5 +89,26 @@ class ApiEndpointFormatterTest {
 
         assertEquals("http://abc123.execute-api.us-east-1.localhost:4566",
                 ApiEndpointFormatter.from(config).format("abc123", "us-east-1", false));
+    }
+
+    @Test
+    void endpointUnderBaseUrlHostIsRoutedWithoutHostname() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.effectiveBaseUrl()).thenReturn("http://emulator.example:4566");
+        String endpoint = ApiEndpointFormatter.from(config).format("abc123", "us-east-1", false);
+
+        assertEquals("emulator.example", ApiEndpointFormatter.executeApiSuffix(config));
+        assertEquals("abc123", ApiGatewayExecuteApiHostFilter.extractApiId(
+                URI.create(endpoint).getAuthority(), ApiEndpointFormatter.executeApiSuffix(config)));
+    }
+
+    @Test
+    void ipLiteralBaseUrlRoutesUnderBuiltInSuffix() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.effectiveBaseUrl()).thenReturn("http://127.0.0.1:4566");
+        String endpoint = ApiEndpointFormatter.from(config).format("abc123", "us-east-1", false);
+
+        assertEquals("abc123", ApiGatewayExecuteApiHostFilter.extractApiId(
+                URI.create(endpoint).getAuthority(), ApiEndpointFormatter.executeApiSuffix(config)));
     }
 }
