@@ -1,5 +1,6 @@
 package io.floci.aws.services.bedrockruntime;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.services.bedrockruntime.backend.InvokeModelStreamEvents;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.ScopedServiceSettingsProfile;
@@ -26,6 +27,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.List;
 import java.util.UUID;
+import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.ProcessAssertions.assertProcessGone;
 import static io.restassured.RestAssured.given;
@@ -33,6 +35,7 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.greaterThan;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -55,8 +58,6 @@ class BedrockRuntimeCliIntegrationTest {
             """;
     private static final String CLAUDE_MODEL = "anthropic.claude-sonnet-4-5-20250929-v1:0";
     private static final String CLAUDE_SYSTEM_PROFILE = "us." + CLAUDE_MODEL;
-    /** What the fixture answers for an application inference profile copying {@link #CLAUDE_SYSTEM_PROFILE}. */
-    private static final String CLAUDE_PROFILE_ANSWER = "profileModelIds=" + CLAUDE_MODEL;
     private static final String ANTHROPIC_REQUEST = """
             {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 64,
              "messages": [{"role": "user", "content": "hi"}]}
@@ -225,7 +226,7 @@ class BedrockRuntimeCliIntegrationTest {
             .statusCode(200)
             .body("type", equalTo("message"))
             .body("model", equalTo(profileArn))
-            .body("content[0].text", equalTo(CLAUDE_PROFILE_ANSWER));
+            .body("content[0].text", equalTo(claudeProfileAnswer()));
     }
 
     @Test
@@ -353,7 +354,7 @@ class BedrockRuntimeCliIntegrationTest {
 
         List<JsonNode> chunks = InvokeModelStreamEvents.chunks(body);
         assertThat(chunks.get(0).path("message").path("model").stringValue(), equalTo(profileArn));
-        assertThat(chunks.get(2).path("delta").path("text").stringValue(), equalTo(CLAUDE_PROFILE_ANSWER));
+        assertThat(chunks.get(2).path("delta").path("text").stringValue(), equalTo(claudeProfileAnswer()));
     }
 
     @Test
@@ -417,7 +418,7 @@ class BedrockRuntimeCliIntegrationTest {
                     .messages(Message.builder().role(ConversationRole.USER)
                             .content(ContentBlock.fromText("hi")).build()));
 
-            assertEquals(CLAUDE_PROFILE_ANSWER, response.output().message().content().get(0).text());
+            assertEquals(claudeProfileAnswer(), response.output().message().content().get(0).text());
         }
     }
 
@@ -446,7 +447,7 @@ class BedrockRuntimeCliIntegrationTest {
             .statusCode(200)
             .extract().body().asString();
 
-        assertThat(body, containsString(CLAUDE_PROFILE_ANSWER));
+        assertThat(body, containsString(claudeProfileAnswer()));
     }
 
     @Test
@@ -508,6 +509,24 @@ class BedrockRuntimeCliIntegrationTest {
             socket.close();
             throw e;
         }
+    }
+
+    /**
+     * What the fixture answers for an application inference profile copying {@link #CLAUDE_SYSTEM_PROFILE}:
+     * the model id once per Region the system profile lists, as Floci sends them.
+     */
+    private static String claudeProfileAnswer() {
+        List<String> modelArns = given()
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .get("/inference-profiles/" + CLAUDE_SYSTEM_PROFILE)
+        .then()
+            .statusCode(200)
+            .extract().path("models.modelArn");
+        assertThat(modelArns.size(), greaterThan(1));
+        return "profileModelIds=" + modelArns.stream()
+                .map(modelArn -> AwsArnUtils.parse(modelArn).resourceId())
+                .collect(Collectors.joining(","));
     }
 
     private static String systemProfileArn() {

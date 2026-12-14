@@ -323,7 +323,7 @@ public class CliBackend implements BedrockBackend {
 
     /**
      * The ids of the foundation models the application inference profile {@code modelId} copies from,
-     * in the profile's order and without repeats, or {@code null} when {@code modelId} is not an
+     * one per model ARN the profile stores and in its order, or {@code null} when {@code modelId} is not an
      * application inference profile ARN. A system inference profile ID or ARN is not looked up: its
      * ID already names the model.
      *
@@ -336,7 +336,6 @@ public class CliBackend implements BedrockBackend {
         }
         return applicationProfileModels.apply(modelId).stream()
                 .map(modelArn -> AwsArnUtils.parse(modelArn).resourceId())
-                .distinct()
                 .toList();
     }
 

@@ -75,7 +75,7 @@ class CliBackendTest {
     private static final String PROFILE_ARN_PREFIX =
             "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/";
     private static final String CLAUDE_PROFILE_ARN = PROFILE_ARN_PREFIX + "claude1";
-    /** A profile whose models are not all the same, to show the command gets them all, in order. */
+    /** A profile whose models are not all the same, to show the command gets them all, in order, repeats included. */
     private static final String MIXED_PROFILE_ARN = PROFILE_ARN_PREFIX + "mixed1";
     private static final String UNKNOWN_PROFILE_ARN = PROFILE_ARN_PREFIX + "missing";
     private static final String CLAUDE_MODEL = "anthropic.claude-sonnet-4-5-20250929-v1:0";
@@ -141,7 +141,7 @@ class CliBackendTest {
 
         JsonNode stdin = MAPPER.readTree(Files.readString(captured));
         assertEquals(MIXED_PROFILE_ARN, stdin.path("modelId").stringValue());
-        assertEquals(List.of(CLAUDE_MODEL, GPT_OSS_MODEL), profileModelIds(stdin));
+        assertEquals(List.of(CLAUDE_MODEL, GPT_OSS_MODEL, CLAUDE_MODEL), profileModelIds(stdin));
         assertEquals(1, stdin.path("protocolVersion").intValue());
     }
 
@@ -643,7 +643,7 @@ class CliBackendTest {
         JsonNode stdin = MAPPER.readTree(Files.readString(captured));
         assertEquals("Converse", stdin.path("operation").stringValue());
         assertEquals(CLAUDE_PROFILE_ARN, stdin.path("modelId").stringValue());
-        assertEquals(List.of(CLAUDE_MODEL), profileModelIds(stdin));
+        assertEquals(List.of(CLAUDE_MODEL, CLAUDE_MODEL), profileModelIds(stdin));
         assertEquals("message", response.path("type").stringValue());
         assertEquals(CLAUDE_PROFILE_ARN, response.path("model").stringValue());
     }
@@ -790,7 +790,7 @@ class CliBackendTest {
         JsonNode stdin = MAPPER.readTree(Files.readString(captured));
         assertEquals("ConverseStream", stdin.path("operation").stringValue());
         assertEquals(CLAUDE_PROFILE_ARN, stdin.path("modelId").stringValue());
-        assertEquals(List.of(CLAUDE_MODEL), profileModelIds(stdin));
+        assertEquals(List.of(CLAUDE_MODEL, CLAUDE_MODEL), profileModelIds(stdin));
         assertEquals("message_start", chunks.get(0).path("type").stringValue());
         assertEquals(CLAUDE_PROFILE_ARN, chunks.get(0).path("message").path("model").stringValue());
     }
@@ -964,7 +964,7 @@ class CliBackendTest {
         JsonNode stdin = MAPPER.readTree(Files.readString(captured));
         assertEquals("ConverseStream", stdin.path("operation").stringValue());
         assertEquals(CLAUDE_PROFILE_ARN, stdin.path("modelId").stringValue());
-        assertEquals(List.of(CLAUDE_MODEL), profileModelIds(stdin));
+        assertEquals(List.of(CLAUDE_MODEL, CLAUDE_MODEL), profileModelIds(stdin));
     }
 
     @Test

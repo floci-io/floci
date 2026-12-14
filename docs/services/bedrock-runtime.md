@@ -115,7 +115,7 @@ Every request starts its own process. At most `FLOCI_SERVICES_BEDROCK_RUNTIME_CL
 
 `operation` is `Converse` or `ConverseStream`. `modelId` is the id from the URL, unchanged. `request` is the caller's Converse body, unchanged; for `InvokeModel` and `InvokeModelWithResponseStream`, it is the Converse body Floci translated the caller's body into, and `operation` is `Converse` and `ConverseStream` respectively.
 
-When `modelId` is an application inference profile ARN, the request also carries `profileModelIds`: the ids of the foundation models the profile copies from, in the profile's order and without repeats, so the command can tell which model the profile stands for:
+When `modelId` is an application inference profile ARN, the request also carries `profileModelIds`: the id of each foundation model in the profile's `models`, in the same order, so the command can tell which model the profile stands for. A profile copied from a cross-Region system profile lists one model per Region, so the same id can appear more than once:
 
 ```json
 {
