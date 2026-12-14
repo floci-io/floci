@@ -86,6 +86,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -181,6 +182,10 @@ public class DynamoDbService {
     private DynamoDbTransactionConflicts transactionConflicts = DynamoDbTransactionConflicts.OFF;
     private final int vectorIndexAllocationSeconds;
     private final int vectorIndexBackfillSeconds;
+    private final Map<String, Object> pendingWindows = new ConcurrentHashMap<>();
+    private long tableCreatingMs;
+    private long tableDeletingMs;
+    private long tableUpdatingMs;
     static final long MAX_DYNAMODB_LIST_INDEX = 4_294_967_294L;
 
     @Inject
@@ -207,6 +212,16 @@ public class DynamoDbService {
              config.services().dynamodb().latestRestorableLagSeconds(), Clock.systemUTC());
         this.transactionConflicts = DynamoDbTransactionConflicts.of(
                 config.services().dynamodb().transactionConflictsEnabled());
+        useTableStateWindows(config.services().dynamodb().tableCreatingMs(),
+                config.services().dynamodb().tableDeletingMs(),
+                config.services().dynamodb().tableUpdatingMs());
+    }
+
+    /** Package-private for tests: the milliseconds the API keeps a table CREATING, DELETING and UPDATING. */
+    void useTableStateWindows(long creatingMs, long deletingMs, long updatingMs) {
+        this.tableCreatingMs = creatingMs;
+        this.tableDeletingMs = deletingMs;
+        this.tableUpdatingMs = updatingMs;
     }
 
     /** Package-private for tests: the transaction conflict emulation this service applies. */
@@ -357,6 +372,7 @@ public class DynamoDbService {
 
     /** Emulator reset: drops the in-process item cache and idempotency tokens, and stream state. */
     public void clearProcessState() {
+        pendingWindows.clear();
         itemsByTable.clear();
         transactionConflicts.clear();
         txIdempotency.clear();
@@ -937,7 +953,8 @@ public class DynamoDbService {
         }
         // Only a table this method is driving may leave UPDATING here: another caller's
         // UPDATING is not this method's to clear.
-        if (anySettling && !anyAllocating && "UPDATING".equals(table.getTableStatus())) {
+        if (anySettling && !anyAllocating && "UPDATING".equals(table.getTableStatus())
+                && !pendingWindows.containsKey(scopedItemsKey(storageKey))) {
             table.setTableStatus("ACTIVE");
             changed = true;
         }
@@ -1072,17 +1089,30 @@ public class DynamoDbService {
 
     public void deleteTable(String tableName, String region) {
         synchronized (tableControlLock(tableName, region)) {
-            deleteTableLocked(tableName, region);
+            deleteTableLocked(tableName, region, false);
         }
     }
 
-    private void deleteTableLocked(String tableName, String region) {
+    /** DeleteTable of the API, which keeps the table DELETING for the configured window. */
+    public void deleteTableFromApi(String tableName, String region) {
+        synchronized (tableControlLock(tableName, region)) {
+            deleteTableLocked(tableName, region, true);
+        }
+    }
+
+    private void deleteTableLocked(String tableName, String region, boolean fromApi) {
         String canonicalTableName = canonicalTableName(region, tableName);
         String storageKey = regionKey(region, canonicalTableName);
         TableDefinition table = tableStore.get(storageKey)
                 .orElseThrow(() -> resourceNotFoundException(canonicalTableName));
-        requireNotCreating(table);
+        requireNotCreatingOrDeleting(table);
         settleVectorIndexes(storageKey, table);
+        if (fromApi && "UPDATING".equals(table.getTableStatus())
+                && pendingWindows.containsKey(scopedItemsKey(storageKey))) {
+            throw new AwsException("ResourceInUseException",
+                    "Attempt to change a resource which is still in use: Table: " + table.getTableName()
+                    + " is in the process of being updated.", 400);
+        }
         if (table.getVectorIndexes().stream().anyMatch(v -> "CREATING".equals(v.getIndexStatus()))) {
             throw new AwsException("ResourceInUseException",
                     "Attempt to change a resource which is still in use: Cannot delete table while "
@@ -1093,6 +1123,19 @@ public class DynamoDbService {
         }
         // A write still in flight on this table object stops recording once the flag is off.
         table.setPointInTimeRecoveryEnabled(false);
+        if (fromApi && tableDeletingMs > 0) {
+            table.setTableStatus("DELETING");
+            tableStore.put(storageKey, table);
+            startWindow(canonicalTableName, region, tableDeletingMs,
+                    () -> removeStoredTable(storageKey, tableStore.get(storageKey).orElse(table), region));
+            return;
+        }
+        removeStoredTable(storageKey, table, region);
+    }
+
+    private void removeStoredTable(String storageKey, TableDefinition table, String region) {
+        String canonicalTableName = table.getTableName();
+        pendingWindows.remove(scopedItemsKey(storageKey));
         pointInTimeRecovery.drop(regionResolver.getAccountId(), storageKey);
         tableStore.delete(storageKey);
         itemsByTable.remove(scopedItemsKey(storageKey));
@@ -1107,6 +1150,77 @@ public class DynamoDbService {
             kinesisForwarder.onTableDeleted(regionResolver.getAccountId(), region, canonicalTableName);
         }
         LOG.infov("Deleted table: {0}", canonicalTableName);
+    }
+
+    /** The status CreateTable gives a new table: CREATING while its window is on. */
+    String apiCreateStatus() {
+        return tableCreatingMs > 0 ? "CREATING" : "ACTIVE";
+    }
+
+    /** Starts the CREATING window of a table CreateTable stored as CREATING. */
+    void startCreatingWindow(TableDefinition table, String region) {
+        if (tableCreatingMs > 0 && "CREATING".equals(table.getTableStatus())) {
+            String tableName = table.getTableName();
+            startWindow(tableName, region, tableCreatingMs, () -> activateTable(tableName, region));
+        }
+    }
+
+    /**
+     * Puts the table UPDATING for the configured window after an UpdateTable that changes
+     * throughput, billing mode, stream or table class, and restarts a window already running.
+     *
+     * @return the table as stored
+     */
+    TableDefinition startUpdatingWindow(String tableName, String region) {
+        synchronized (tableControlLock(tableName, region)) {
+            String canonicalTableName = canonicalTableName(region, tableName);
+            String storageKey = regionKey(region, canonicalTableName);
+            TableDefinition table = tableStore.get(storageKey)
+                    .orElseThrow(() -> resourceNotFoundException(canonicalTableName));
+            if (tableUpdatingMs > 0) {
+                table.setTableStatus("UPDATING");
+                tableStore.put(storageKey, table);
+                startWindow(canonicalTableName, region, tableUpdatingMs, () -> finishUpdating(storageKey));
+            }
+            return table;
+        }
+    }
+
+    private void finishUpdating(String storageKey) {
+        tableStore.get(storageKey).ifPresent(table -> {
+            Instant now = Instant.now();
+            boolean allocating = table.getVectorIndexes().stream().anyMatch(index ->
+                    index.getCreationStartedAt() != null && "CREATING".equals(index.getIndexStatus())
+                    && now.isBefore(index.getCreationStartedAt().plusSeconds(vectorIndexAllocationSeconds)));
+            if ("UPDATING".equals(table.getTableStatus()) && !allocating) {
+                table.setTableStatus("ACTIVE");
+                tableStore.put(storageKey, table);
+            }
+        });
+    }
+
+    /**
+     * Runs {@code transition} once after {@code delayMs}, unless a newer window, a reset or a
+     * removal of the table has replaced this one.
+     */
+    private void startWindow(String canonicalTableName, String region, long delayMs, Runnable transition) {
+        String key = scopedItemsKey(regionKey(region, canonicalTableName));
+        Object token = new Object();
+        pendingWindows.put(key, token);
+        String accountId = regionResolver.getAccountId();
+        CompletableFuture.delayedExecutor(delayMs, TimeUnit.MILLISECONDS,
+                command -> Thread.ofVirtual().start(command)).execute(() ->
+                RequestScopes.runAs(accountId, () -> {
+                    synchronized (tableControlLock(canonicalTableName, region)) {
+                        if (pendingWindows.remove(key, token)) {
+                            try {
+                                transition.run();
+                            } catch (RuntimeException e) {
+                                LOG.warnv(e, "Table state window of {0} failed", canonicalTableName);
+                            }
+                        }
+                    }
+                }));
     }
 
     /**
@@ -2793,7 +2907,7 @@ public class DynamoDbService {
         String storageKey = regionKey(region, canonicalTableName);
         TableDefinition table = tableStore.get(storageKey)
                 .orElseThrow(() -> resourceNotFoundException(canonicalTableName));
-        requireNotCreating(table);
+        requireNotCreatingOrDeleting(table);
         settleVectorIndexes(storageKey, table);
 
         if (readCapacity != null && readCapacity <= 0) {
@@ -3238,6 +3352,11 @@ public class DynamoDbService {
         String storageKey = regionKey(region, canonicalTableName);
         TableDefinition table = tableStore.get(storageKey)
                 .orElseThrow(() -> resourceNotFoundException(canonicalTableName));
+        if ("DELETING".equals(table.getTableStatus())) {
+            throw new AwsException("ResourceInUseException",
+                    "Attempt to change a resource which is still in use: Table " + table.getTableName()
+                    + " is being deleted", 400);
+        }
         table.setTtlAttributeName(ttlAttributeName);
         table.setTtlEnabled(enabled);
         tableStore.put(storageKey, table);
@@ -3413,7 +3532,7 @@ public class DynamoDbService {
         TableDefinition table = tableStore.get(storageKey)
                 .orElseThrow(() -> new AwsException("TableNotFoundException", sourceRegion.equals(region)
                         ? "Table not found: " + canonicalTableName : "Table not found", 400));
-        if ("CREATING".equals(table.getTableStatus())) {
+        if (isHiddenFromCalls(table)) {
             throw new AwsException("TableNotFoundException", "Table not found", 400);
         }
         if (!useLatestRestorableTime && restoreDateTime == null) {
@@ -3513,7 +3632,7 @@ public class DynamoDbService {
     /** The backup operations do not see a table that a restore is still creating. */
     private TableDefinition requireBackupSource(String storageKey, String tableName) {
         return tableStore.get(storageKey)
-                .filter(t -> !"CREATING".equals(t.getTableStatus()))
+                .filter(t -> !isHiddenFromCalls(t))
                 .orElseThrow(() -> new AwsException("TableNotFoundException", "Table not found: " + tableName, 400));
     }
 
@@ -5431,7 +5550,11 @@ public class DynamoDbService {
                 "Requested resource not found: Table: " + tableName + " not found", 400);
     }
 
-    /** Item calls never name the table, and they treat a CREATING table as absent. */
+    private static boolean isHiddenFromCalls(TableDefinition table) {
+        return "CREATING".equals(table.getTableStatus()) || "DELETING".equals(table.getTableStatus());
+    }
+
+    /** Item calls never name the table, and they treat a CREATING or DELETING table as absent. */
     private static AwsException itemCallResourceNotFound() {
         return new AwsException("ResourceNotFoundException", "Requested resource not found", 400);
     }
@@ -5441,7 +5564,7 @@ public class DynamoDbService {
     }
 
     private Optional<TableDefinition> findActiveTable(String storageKey) {
-        return tableStore.get(storageKey).filter(table -> !"CREATING".equals(table.getTableStatus()));
+        return tableStore.get(storageKey).filter(table -> !isHiddenFromCalls(table));
     }
 
     /** Resolves a table for an item call, so a miss reports the message AWS uses there. */
@@ -5450,7 +5573,7 @@ public class DynamoDbService {
         return requireActiveTable(regionKey(region, canonicalTableName));
     }
 
-    /** Finds a table for an item call, which treats a CREATING table as absent. */
+    /** Finds a table for an item call, which treats a CREATING or DELETING table as absent. */
     public Optional<TableDefinition> findTableForItemCall(String tableName, String region) {
         return findActiveTable(regionKey(region, canonicalTableName(region, tableName)));
     }
@@ -5982,7 +6105,7 @@ public class DynamoDbService {
         String canonicalTableName = canonicalTableName(region, tableName);
         String storageKey = regionKey(region, canonicalTableName);
         TableDefinition table = tableStore.get(storageKey)
-                .filter(t -> !"CREATING".equals(t.getTableStatus()))
+                .filter(t -> !isHiddenFromCalls(t))
                 .orElseThrow(() -> new AwsException("TableNotFoundException",
                         "Table not found: " + canonicalTableName, 400));
         Instant now = clock.instant().truncatedTo(ChronoUnit.MILLIS);
@@ -6355,10 +6478,15 @@ public class DynamoDbService {
         }
     }
 
-    private static void requireNotCreating(TableDefinition table) {
+    private static void requireNotCreatingOrDeleting(TableDefinition table) {
         if ("CREATING".equals(table.getTableStatus())) {
             throw new AwsException("ResourceInUseException",
                     "Attempt to change a resource which is still in use: Table is being created: "
+                    + table.getTableName(), 400);
+        }
+        if ("DELETING".equals(table.getTableStatus())) {
+            throw new AwsException("ResourceInUseException",
+                    "Attempt to change a resource which is still in use: Table is being deleted: "
                     + table.getTableName(), 400);
         }
     }
@@ -6412,9 +6540,14 @@ public class DynamoDbService {
         if (tableStore instanceof AccountAwareStorageBackend<TableDefinition> tables) {
             for (AccountAwareStorageBackend.AccountEntry<TableDefinition> entry : tables.scanAllAccountEntries(k -> true)) {
                 TableDefinition table = entry.value();
-                if ("CREATING".equals(table.getTableStatus())) {
+                if ("CREATING".equals(table.getTableStatus())
+                        || ("UPDATING".equals(table.getTableStatus()) && table.getVectorIndexes().stream()
+                                .noneMatch(index -> "CREATING".equals(index.getIndexStatus())))) {
                     table.setTableStatus("ACTIVE");
                     tables.putForAccount(entry.accountId(), entry.key(), table);
+                } else if ("DELETING".equals(table.getTableStatus())) {
+                    String region = entry.key().substring(0, entry.key().indexOf("::"));
+                    RequestScopes.runAs(entry.accountId(), () -> removeStoredTable(entry.key(), table, region));
                 }
             }
         }

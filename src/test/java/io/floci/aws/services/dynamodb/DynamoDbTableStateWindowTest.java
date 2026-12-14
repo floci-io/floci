@@ -1,0 +1,502 @@
+package io.floci.aws.services.dynamodb;
+
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.dynamodb.model.AttributeDefinition;
+import io.floci.aws.services.dynamodb.model.KeySchemaElement;
+import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.floci.core.storage.InMemoryStorage;
+import jakarta.ws.rs.core.Response;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import java.time.Duration;
+import java.util.List;
+
+import static org.awaitility.Awaitility.await;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.is;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+class DynamoDbTableStateWindowTest {
+
+    private static final String REGION = "us-east-1";
+    private static final long LONG_WINDOW = 60_000;
+    private static final long SHORT_WINDOW = 150;
+
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private DynamoDbService service;
+    private NativeDynamoDbJsonHandler handler;
+    private NativeDynamoDbStreamsJsonHandler streamsHandler;
+
+    @BeforeEach
+    void setUp() {
+        DynamoDbStreamService streams = new DynamoDbStreamService(mapper, new InMemoryStorage<>());
+        service = new DynamoDbService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver(REGION, "000000000000"), streams, null);
+        handler = new NativeDynamoDbJsonHandler(service, streams, null, mapper);
+        streamsHandler = new NativeDynamoDbStreamsJsonHandler(streams, service,
+                new RegionResolver(REGION, "000000000000"), mapper);
+    }
+
+    private JsonNode json(String text) {
+        return mapper.readTree(text);
+    }
+
+    private Response handle(String action, String request) {
+        try {
+            return handler.handle(action, json(request), REGION);
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private JsonNode call(String action, String request) {
+        return mapper.convertValue(handle(action, request).getEntity(), JsonNode.class);
+    }
+
+    private AwsException refused(String action, String request) {
+        return assertThrows(AwsException.class, () -> handle(action, request));
+    }
+
+    private JsonNode describeStream(String streamArn) {
+        try {
+            return mapper.convertValue(streamsHandler.handle("DescribeStream",
+                    json("{\"StreamArn\": \"" + streamArn + "\"}"), REGION).getEntity(), JsonNode.class)
+                    .path("StreamDescription");
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static String createRequest(String name, String extra) {
+        return """
+                {"TableName": "%s",
+                 "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
+                 "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}%s],
+                 "ProvisionedThroughput": {"ReadCapacityUnits": 5, "WriteCapacityUnits": 5}%s}
+                """.formatted(name, extra.contains("byG") ? ", {\"AttributeName\": \"g\", \"AttributeType\": \"S\"}" : "", extra);
+    }
+
+    private static final String GSI = """
+            , "GlobalSecondaryIndexes": [{"IndexName": "byG",
+                "KeySchema": [{"AttributeName": "g", "KeyType": "HASH"}],
+                "Projection": {"ProjectionType": "ALL"},
+                "ProvisionedThroughput": {"ReadCapacityUnits": 5, "WriteCapacityUnits": 5}}]
+            """;
+
+    private static String named(String name) {
+        return "{\"TableName\": \"" + name + "\"}";
+    }
+
+    private String statusOf(String name) {
+        return service.describeTable(name, REGION).getTableStatus();
+    }
+
+    private void awaitStatus(String name, String status) {
+        await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(25))
+                .until(() -> status.equals(statusOf(name)));
+    }
+
+    private void awaitGone(String name) {
+        await().atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(25))
+                .until(() -> service.findTable(name, REGION).isEmpty());
+    }
+
+    private void putItem(String table) {
+        call("PutItem", "{\"TableName\": \"" + table + "\", \"Item\": {\"pk\": {\"S\": \"a\"}}}");
+    }
+
+    @Test
+    void createTable_creatingWindow_answersCreatingThenActive() {
+        service.useTableStateWindows(SHORT_WINDOW, 0, 0);
+
+        JsonNode answer = call("CreateTable", createRequest("Tbl", ""));
+
+        assertThat(answer.path("TableDescription").path("TableStatus").asText(), is("CREATING"));
+        assertThat(call("DescribeTable", named("Tbl")).path("Table").path("TableStatus").asText(), is("CREATING"));
+        awaitStatus("Tbl", "ACTIVE");
+        putItem("Tbl");
+    }
+
+    @Test
+    void createTable_creatingWindow_reportsGsiCreatingWithoutBackfilling() {
+        service.useTableStateWindows(LONG_WINDOW, 0, 0);
+
+        JsonNode created = call("CreateTable", createRequest("Tbl", GSI)).path("TableDescription");
+        JsonNode described = call("DescribeTable", named("Tbl")).path("Table");
+
+        for (JsonNode table : List.of(created, described)) {
+            JsonNode index = table.path("GlobalSecondaryIndexes").get(0);
+            assertThat(index.path("IndexStatus").asText(), is("CREATING"));
+            assertThat(index.has("Backfilling"), is(false));
+        }
+    }
+
+    @Test
+    void createTable_creatingWindow_refusesItemCallsAndTableChanges() {
+        service.useTableStateWindows(LONG_WINDOW, 0, 0);
+        call("CreateTable", createRequest("Tbl", ""));
+
+        assertThat(refused("PutItem", "{\"TableName\": \"Tbl\", \"Item\": {\"pk\": {\"S\": \"a\"}}}").getMessage(),
+                is("Requested resource not found"));
+        assertThat(refused("DeleteTable", named("Tbl")).getMessage(),
+                is("Attempt to change a resource which is still in use: Table is being created: Tbl"));
+        assertThat(refused("CreateTable", createRequest("Tbl", "")).getMessage(), is("Table already exists: Tbl"));
+        assertThat(refused("DescribeTimeToLive", named("Tbl")).getMessage(),
+                is("Cannot describe time to live while table is in CREATING state: "
+                        + "Current table state is CREATING"));
+    }
+
+    @Test
+    void createTable_creatingWindow_describeStreamAnswersEnablingWithNoShards() {
+        service.useTableStateWindows(LONG_WINDOW, 0, 0);
+        String streamArn = call("CreateTable", createRequest("Tbl", """
+                , "StreamSpecification": {"StreamEnabled": true, "StreamViewType": "KEYS_ONLY"}
+                """)).path("TableDescription").path("LatestStreamArn").asText();
+
+        JsonNode creating = describeStream(streamArn);
+
+        assertThat(creating.path("StreamStatus").asText(), is("ENABLING"));
+        assertThat(creating.path("Shards").size(), is(0));
+    }
+
+    @Test
+    void createTable_creatingWindow_describeStreamShowsShardsOnceActive() {
+        service.useTableStateWindows(SHORT_WINDOW, 0, 0);
+        String streamArn = call("CreateTable", createRequest("Tbl", """
+                , "StreamSpecification": {"StreamEnabled": true, "StreamViewType": "KEYS_ONLY"}
+                """)).path("TableDescription").path("LatestStreamArn").asText();
+        awaitStatus("Tbl", "ACTIVE");
+
+        JsonNode active = describeStream(streamArn);
+
+        assertThat(active.path("StreamStatus").asText(), is("ENABLED"));
+        assertThat(active.path("Shards").size(), is(1));
+    }
+
+    @Test
+    void deleteTable_deletingWindow_keepsTableDeletingThenRemovesIt() {
+        service.useTableStateWindows(0, SHORT_WINDOW, 0);
+        call("CreateTable", createRequest("Tbl", ""));
+        putItem("Tbl");
+
+        JsonNode answer = call("DeleteTable", named("Tbl")).path("TableDescription");
+
+        assertThat(answer.path("TableStatus").asText(), is("DELETING"));
+        awaitGone("Tbl");
+        assertThat(refused("DescribeTable", named("Tbl")).getErrorCode(), is("ResourceNotFoundException"));
+        call("CreateTable", createRequest("Tbl", ""));
+        assertThat(call("Scan", named("Tbl")).path("Count").asInt(), is(0));
+    }
+
+    @Test
+    void deleteTable_deletingWindow_describeTableAnswersTheDeletedShape() {
+        service.useTableStateWindows(0, LONG_WINDOW, 0);
+        call("CreateTable", createRequest("Tbl", GSI));
+        JsonNode deleted = call("DeleteTable", named("Tbl")).path("TableDescription");
+
+        JsonNode described = call("DescribeTable", named("Tbl")).path("Table");
+
+        assertThat(described, is(deleted));
+        assertThat(described.path("TableStatus").asText(), is("DELETING"));
+        assertThat(described.has("KeySchema"), is(false));
+        assertThat(described.has("GlobalSecondaryIndexes"), is(false));
+    }
+
+    @Test
+    void deleteTable_deletingWindow_refusesRepeatedAndConflictingCalls() {
+        service.useTableStateWindows(0, LONG_WINDOW, 0);
+        call("CreateTable", createRequest("Tbl", ""));
+        call("DeleteTable", named("Tbl"));
+
+        assertThat(refused("DeleteTable", named("Tbl")).getMessage(),
+                is("Attempt to change a resource which is still in use: Table is being deleted: Tbl"));
+        assertThat(refused("UpdateTable", "{\"TableName\": \"Tbl\", \"DeletionProtectionEnabled\": true}")
+                .getMessage(),
+                is("Attempt to change a resource which is still in use: Table is being deleted: Tbl"));
+        assertThat(refused("CreateTable", createRequest("Tbl", "")).getMessage(), is("Table already exists: Tbl"));
+        assertThat(refused("UpdateTimeToLive", "{\"TableName\": \"Tbl\", \"TimeToLiveSpecification\": "
+                + "{\"AttributeName\": \"ttl\", \"Enabled\": true}}").getMessage(),
+                is("Attempt to change a resource which is still in use: Table Tbl is being deleted"));
+        assertThat(refused("DescribeTimeToLive", named("Tbl")).getMessage(),
+                is("Cannot describe time to live while table is in DELETING state: "
+                        + "Current table state is DELETING"));
+        assertThat(refused("CreateBackup", "{\"TableName\": \"Tbl\", \"BackupName\": \"backup\"}").getMessage(),
+                is("Table not found: Tbl"));
+        assertThat(refused("DescribeContinuousBackups", named("Tbl")).getMessage(), is("Table not found: Tbl"));
+    }
+
+    @Test
+    void deleteTable_deletingWindow_refusesEveryItemCallWithTheBareMessage() {
+        service.useTableStateWindows(0, LONG_WINDOW, 0);
+        call("CreateTable", createRequest("Tbl", ""));
+        call("DeleteTable", named("Tbl"));
+        String key = "{\"pk\": {\"S\": \"a\"}}";
+
+        List<String[]> calls = List.of(
+                new String[] {"GetItem", "{\"TableName\": \"Tbl\", \"Key\": " + key + "}"},
+                new String[] {"PutItem", "{\"TableName\": \"Tbl\", \"Item\": " + key + "}"},
+                new String[] {"UpdateItem", "{\"TableName\": \"Tbl\", \"Key\": " + key
+                        + ", \"UpdateExpression\": \"SET x = :v\", "
+                        + "\"ExpressionAttributeValues\": {\":v\": {\"S\": \"1\"}}}"},
+                new String[] {"DeleteItem", "{\"TableName\": \"Tbl\", \"Key\": " + key + "}"},
+                new String[] {"Query", "{\"TableName\": \"Tbl\", \"KeyConditionExpression\": \"pk = :p\", "
+                        + "\"ExpressionAttributeValues\": {\":p\": {\"S\": \"a\"}}}"},
+                new String[] {"Scan", named("Tbl")},
+                new String[] {"BatchGetItem", "{\"RequestItems\": {\"Tbl\": {\"Keys\": [" + key + "]}}}"},
+                new String[] {"BatchWriteItem", "{\"RequestItems\": {\"Tbl\": [{\"PutRequest\": {\"Item\": "
+                        + key + "}}]}}"},
+                new String[] {"TransactGetItems", "{\"TransactItems\": [{\"Get\": {\"TableName\": \"Tbl\", "
+                        + "\"Key\": " + key + "}}]}"},
+                new String[] {"TransactWriteItems", "{\"TransactItems\": [{\"Put\": {\"TableName\": \"Tbl\", "
+                        + "\"Item\": " + key + "}}]}"},
+                new String[] {"ExecuteStatement", "{\"Statement\": \"SELECT * FROM \\\"Tbl\\\"\"}"});
+        for (String[] item : calls) {
+            AwsException error = assertThrows(AwsException.class, () -> handle(item[0], item[1]), item[0]);
+            assertThat(item[0], error.getMessage(), is("Requested resource not found"));
+        }
+    }
+
+    @Test
+    void deleteTable_deletingWindow_batchExecuteStatementReportsNotFoundPerStatement() {
+        service.useTableStateWindows(0, LONG_WINDOW, 0);
+        call("CreateTable", createRequest("Tbl", ""));
+        call("DeleteTable", named("Tbl"));
+
+        JsonNode error = call("BatchExecuteStatement", "{\"Statements\": [{\"Statement\": "
+                + "\"SELECT * FROM \\\"Tbl\\\" WHERE pk = 'a'\"}]}").path("Responses").get(0).path("Error");
+
+        assertThat(error.path("Code").asText(), is("ResourceNotFound"));
+        assertThat(error.path("Message").asText(), is("Requested resource not found"));
+    }
+
+    @Test
+    void deleteTable_deletingWindow_executeTransactionCancelsWithResourceNotFound() {
+        service.useTableStateWindows(0, LONG_WINDOW, 0);
+        call("CreateTable", createRequest("Tbl", ""));
+        call("DeleteTable", named("Tbl"));
+
+        Response response = handle("ExecuteTransaction", "{\"TransactStatements\": [{\"Statement\": "
+                + "\"SELECT * FROM \\\"Tbl\\\" WHERE pk = 'a'\"}]}");
+        JsonNode reason = mapper.convertValue(response.getEntity(), JsonNode.class)
+                .path("CancellationReasons").get(0);
+
+        assertThat(response.getStatus(), is(400));
+        assertThat(reason.path("Code").asText(), is("ResourceNotFound"));
+        assertThat(reason.path("Message").asText(), is("Requested resource not found"));
+    }
+
+    @Test
+    void deleteTable_deletingWindow_keepsListTablesListingTheTable() {
+        service.useTableStateWindows(0, LONG_WINDOW, 0);
+        call("CreateTable", createRequest("Tbl", ""));
+        call("DeleteTable", named("Tbl"));
+
+        assertThat(call("ListTables", "{}").path("TableNames").get(0).asText(), is("Tbl"));
+    }
+
+    @Test
+    void deleteTable_deletingWindow_stillRefusesAProtectedTable() {
+        service.useTableStateWindows(0, LONG_WINDOW, 0);
+        call("CreateTable", createRequest("Tbl", ", \"DeletionProtectionEnabled\": true"));
+
+        assertThat(refused("DeleteTable", named("Tbl")).getErrorCode(), is("ValidationException"));
+        assertThat(statusOf("Tbl"), is("ACTIVE"));
+    }
+
+    @Test
+    void updateTable_updatingWindow_throughputChangeAnswersUpdatingThenActive() {
+        service.useTableStateWindows(0, 0, SHORT_WINDOW);
+        call("CreateTable", createRequest("Tbl", ""));
+
+        JsonNode answer = call("UpdateTable", "{\"TableName\": \"Tbl\", \"ProvisionedThroughput\": "
+                + "{\"ReadCapacityUnits\": 6, \"WriteCapacityUnits\": 6}}").path("TableDescription");
+
+        assertThat(answer.path("TableStatus").asText(), is("UPDATING"));
+        awaitStatus("Tbl", "ACTIVE");
+    }
+
+    @Test
+    void updateTable_updatingWindow_billingStreamAndClassChangesAnswerUpdating() {
+        service.useTableStateWindows(0, 0, LONG_WINDOW);
+        call("CreateTable", createRequest("Stream", ""));
+        call("CreateTable", createRequest("Class", ""));
+
+        assertThat(call("UpdateTable", "{\"TableName\": \"Stream\", \"StreamSpecification\": "
+                + "{\"StreamEnabled\": true, \"StreamViewType\": \"KEYS_ONLY\"}}")
+                .path("TableDescription").path("TableStatus").asText(), is("UPDATING"));
+        assertThat(call("UpdateTable", "{\"TableName\": \"Class\", \"TableClass\": "
+                + "\"STANDARD_INFREQUENT_ACCESS\"}").path("TableDescription").path("TableStatus").asText(),
+                is("UPDATING"));
+    }
+
+    @Test
+    void updateTable_updatingWindow_protectionOnlyAndSameClassStayActive() {
+        service.useTableStateWindows(0, 0, LONG_WINDOW);
+        call("CreateTable", createRequest("Tbl", ""));
+
+        assertThat(call("UpdateTable", "{\"TableName\": \"Tbl\", \"DeletionProtectionEnabled\": true}")
+                .path("TableDescription").path("TableStatus").asText(), is("ACTIVE"));
+        assertThat(call("UpdateTable", "{\"TableName\": \"Tbl\", \"TableClass\": \"STANDARD\"}")
+                .path("TableDescription").path("TableStatus").asText(), is("ACTIVE"));
+    }
+
+    @Test
+    void updateTable_updatingWindow_refusesOnlyDeleteTable() {
+        service.useTableStateWindows(0, 0, LONG_WINDOW);
+        call("CreateTable", createRequest("Tbl", ""));
+        call("UpdateTable", "{\"TableName\": \"Tbl\", \"ProvisionedThroughput\": "
+                + "{\"ReadCapacityUnits\": 6, \"WriteCapacityUnits\": 6}}");
+
+        assertThat(refused("DeleteTable", named("Tbl")).getMessage(),
+                is("Attempt to change a resource which is still in use: Table: Tbl is in the process of being "
+                        + "updated."));
+        putItem("Tbl");
+        call("UpdateTable", "{\"TableName\": \"Tbl\", \"DeletionProtectionEnabled\": false}");
+        call("UpdateTimeToLive", "{\"TableName\": \"Tbl\", \"TimeToLiveSpecification\": "
+                + "{\"AttributeName\": \"ttl\", \"Enabled\": true}}");
+        assertThat(call("DescribeTimeToLive", named("Tbl")).path("TimeToLiveDescription")
+                .path("TimeToLiveStatus").asText(), is("ENABLED"));
+    }
+
+    @Test
+    void updateTable_newerWindow_staleTimerDoesNotEndIt() {
+        service.useTableStateWindows(0, 0, SHORT_WINDOW);
+        call("CreateTable", createRequest("Tbl", ""));
+        call("CreateTable", createRequest("Probe", ""));
+        String update = "{\"TableName\": \"%s\", \"ProvisionedThroughput\": "
+                + "{\"ReadCapacityUnits\": %d, \"WriteCapacityUnits\": 6}}";
+        call("UpdateTable", update.formatted("Tbl", 6));
+        service.useTableStateWindows(0, 0, 1_500);
+        call("UpdateTable", update.formatted("Tbl", 7));
+        service.useTableStateWindows(0, 0, 600);
+        call("UpdateTable", update.formatted("Probe", 6));
+
+        awaitStatus("Probe", "ACTIVE");
+
+        assertThat(statusOf("Tbl"), is("UPDATING"));
+        awaitStatus("Tbl", "ACTIVE");
+    }
+
+    @Test
+    void reset_staleTimerDoesNotActivateTheTable() {
+        service.useTableStateWindows(SHORT_WINDOW, 0, 0);
+        call("CreateTable", createRequest("Tbl", ""));
+        service.clearProcessState();
+        service.useTableStateWindows(600, 0, 0);
+        call("CreateTable", createRequest("Probe", ""));
+
+        awaitStatus("Probe", "ACTIVE");
+
+        assertThat(statusOf("Tbl"), is("CREATING"));
+    }
+
+    @Test
+    void windowsOfZero_keepTablesActiveAtOnceAndGoneAtOnce() {
+        service.useTableStateWindows(0, 0, 0);
+
+        assertThat(call("CreateTable", createRequest("Tbl", GSI)).path("TableDescription")
+                .path("TableStatus").asText(), is("ACTIVE"));
+        assertThat(call("UpdateTable", "{\"TableName\": \"Tbl\", \"ProvisionedThroughput\": "
+                + "{\"ReadCapacityUnits\": 6, \"WriteCapacityUnits\": 6}}").path("TableDescription")
+                .path("TableStatus").asText(), is("ACTIVE"));
+        assertThat(call("DescribeTable", named("Tbl")).path("Table").path("GlobalSecondaryIndexes").get(0)
+                .path("IndexStatus").asText(), is("ACTIVE"));
+        putItem("Tbl");
+        assertThat(call("DeleteTable", named("Tbl")).path("TableDescription").path("TableStatus").asText(),
+                is("DELETING"));
+        assertThat(service.findTable("Tbl", REGION).isPresent(), is(false));
+    }
+
+    @Test
+    void internalCallers_ignoreTheWindowsAndStayActiveOrGoneAtOnce() {
+        service.useTableStateWindows(LONG_WINDOW, LONG_WINDOW, LONG_WINDOW);
+
+        TableDefinition table = service.createTable("Tbl", List.of(new KeySchemaElement("pk", "HASH")),
+                List.of(new AttributeDefinition("pk", "S")), 5L, 5L, REGION);
+        assertThat(table.getTableStatus(), is("ACTIVE"));
+        service.updateTable("Tbl", 6L, 6L, REGION);
+        assertThat(statusOf("Tbl"), is("ACTIVE"));
+
+        service.deleteTable("Tbl", REGION);
+
+        assertThat(service.findTable("Tbl", REGION).isPresent(), is(false));
+    }
+
+    @Test
+    void constructor_readsTheThreeWindowsFromConfig() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().dynamodb().tableCreatingMs()).thenReturn(LONG_WINDOW);
+        when(config.services().dynamodb().tableDeletingMs()).thenReturn(LONG_WINDOW);
+        when(config.services().dynamodb().tableUpdatingMs()).thenReturn(LONG_WINDOW);
+        StorageFactory storageFactory = mock(StorageFactory.class);
+        when(storageFactory.create(anyString(), anyString(), any(TypeReference.class)))
+                .thenAnswer(invocation -> new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "000000000000"));
+
+        DynamoDbService configured = new DynamoDbService(storageFactory, new RegionResolver(REGION, "000000000000"),
+                null, null, null, mapper, config);
+
+        assertThat(configured.apiCreateStatus(), is("CREATING"));
+        configured.createTable("Tbl", List.of(new KeySchemaElement("pk", "HASH")),
+                List.of(new AttributeDefinition("pk", "S")), 5L, 5L, REGION);
+        configured.deleteTableFromApi("Tbl", REGION);
+        assertThat(configured.findTable("Tbl", REGION).orElseThrow().getTableStatus(), is("DELETING"));
+    }
+
+    @Test
+    void constructor_defaultsKeepTablesActive() {
+        assertThat(service.apiCreateStatus(), is("ACTIVE"));
+    }
+
+    @Test
+    void restart_endsAStoredUpdatingWindowAndRemovesADeletingTable() {
+        RegionResolver resolver = new RegionResolver(REGION, "000000000000");
+        AccountAwareStorageBackend<TableDefinition> tables =
+                new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "000000000000");
+        DynamoDbService before = new DynamoDbService(tables, new InMemoryStorage<>(), resolver);
+        before.useTableStateWindows(0, LONG_WINDOW, LONG_WINDOW);
+        for (String name : List.of("Updating", "Deleting")) {
+            before.createTable(name, List.of(new KeySchemaElement("pk", "HASH")),
+                    List.of(new AttributeDefinition("pk", "S")), 5L, 5L, REGION);
+        }
+        before.startUpdatingWindow("Updating", REGION);
+        before.deleteTableFromApi("Deleting", REGION);
+        assertEquals("UPDATING", before.describeTable("Updating", REGION).getTableStatus());
+        assertEquals("DELETING", before.describeTable("Deleting", REGION).getTableStatus());
+
+        DynamoDbService restarted = new DynamoDbService(tables, new InMemoryStorage<>(), resolver);
+
+        assertEquals("ACTIVE", restarted.describeTable("Updating", REGION).getTableStatus());
+        assertThat(restarted.findTable("Deleting", REGION).isPresent(), is(false));
+    }
+
+    @Test
+    void listTables_afterRemoval_noLongerListsTheTable() {
+        service.useTableStateWindows(0, SHORT_WINDOW, 0);
+        call("CreateTable", createRequest("Tbl", ""));
+        call("DeleteTable", named("Tbl"));
+
+        awaitGone("Tbl");
+
+        assertThat(call("ListTables", "{}").path("TableNames").size(), equalTo(0));
+    }
+}
