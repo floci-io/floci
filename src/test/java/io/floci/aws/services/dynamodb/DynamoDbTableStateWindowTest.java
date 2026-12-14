@@ -679,13 +679,57 @@ class DynamoDbTableStateWindowTest {
     }
 
     @Test
-    void cancelTableStateWindows_leavesTheTableInItsState() {
+    void suspendTableStateWindows_leavesTheTableInItsState() {
         useWindows(LONG_WINDOW, 0, 0);
         call("CreateTable", createRequest("Tbl", ""));
         assertThat(service.pendingWindowCount(), is(1));
-        service.cancelTableStateWindows();
+        service.suspendTableStateWindows();
 
         assertThat(service.pendingWindowCount(), is(0));
         assertThat(statusOf("Tbl"), is("CREATING"));
+    }
+
+    @Test
+    void finishSuspendedTableStateWindows_afterAFailedWipe_endsEachWindowAtOnce() {
+        useWindows(LONG_WINDOW, LONG_WINDOW, LONG_WINDOW);
+        call("CreateTable", createRequest("Creating", ""));
+        call("CreateTable", createRequest("Updating", ""));
+        call("CreateTable", createRequest("Deleting", ""));
+        TableDefinition updating = service.describeTable("Updating", REGION);
+        updating.setTableStatus("ACTIVE");
+        service.persistTable("Updating", updating, REGION);
+        service.startUpdatingWindow(updating, REGION);
+        TableDefinition deleting = service.describeTable("Deleting", REGION);
+        deleting.setTableStatus("ACTIVE");
+        service.persistTable("Deleting", deleting, REGION);
+        service.deleteTableFromApi("Deleting", REGION);
+        service.suspendTableStateWindows();
+
+        service.finishSuspendedTableStateWindows();
+
+        assertThat(statusOf("Creating"), is("ACTIVE"));
+        assertThat(statusOf("Updating"), is("ACTIVE"));
+        assertThat(service.findTable("Deleting", REGION).isPresent(), is(false));
+        assertThat(service.pendingWindowCount(), is(0));
+    }
+
+    @Test
+    void finishSuspendedTableStateWindows_leavesATableCreatedAfterTheWipeAlone() throws Exception {
+        InMemoryStorage<String, TableDefinition> tables = new InMemoryStorage<>();
+        DynamoDbStreamService streams = new DynamoDbStreamService(mapper, new InMemoryStorage<>());
+        DynamoDbService wiped = new DynamoDbService(tables, new InMemoryStorage<>(),
+                new RegionResolver(REGION, "000000000000"), streams, null,
+                new DynamoDbService.TableStateWindows(LONG_WINDOW, 0, 0));
+        NativeDynamoDbJsonHandler wipedHandler = new NativeDynamoDbJsonHandler(wiped, streams, null, mapper);
+        wipedHandler.handle("CreateTable", json(createRequest("Tbl", "")), REGION);
+        wiped.suspendTableStateWindows();
+        tables.clear();
+        wiped.clearProcessState();
+        wipedHandler.handle("CreateTable", json(createRequest("Tbl", "")), REGION);
+
+        wiped.finishSuspendedTableStateWindows();
+
+        assertThat(wiped.describeTable("Tbl", REGION).getTableStatus(), is("CREATING"));
+        assertThat(wiped.pendingWindowCount(), is(1));
     }
 }

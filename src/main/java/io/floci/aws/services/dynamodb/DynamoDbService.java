@@ -182,7 +182,9 @@ public class DynamoDbService {
     private DynamoDbTransactionConflicts transactionConflicts = DynamoDbTransactionConflicts.OFF;
     private final int vectorIndexAllocationSeconds;
     private final int vectorIndexBackfillSeconds;
-    private final Map<String, Object> pendingWindows = new ConcurrentHashMap<>();
+    private final Map<String, PendingWindow> pendingWindows = new ConcurrentHashMap<>();
+    // Guarded by the pendingWindows monitor.
+    private final List<PendingWindow> suspendedWindows = new ArrayList<>();
     private final TableStateWindows tableStateWindows;
 
     /** The milliseconds the API keeps a table CREATING, DELETING and UPDATING. */
@@ -1202,7 +1204,7 @@ public class DynamoDbService {
         if (fromApi && tableStateWindows.deletingMs() > 0) {
             table.setTableStatus("DELETING");
             tableStore.put(storageKey, table);
-            startWindow(canonicalTableName, region, tableStateWindows.deletingMs(),
+            startWindow(canonicalTableName, region, table.getTableId(), tableStateWindows.deletingMs(),
                     () -> removeStoredTable(storageKey, tableStore.get(storageKey).orElse(table), region));
             return;
         }
@@ -1251,7 +1253,8 @@ public class DynamoDbService {
     void startCreatingWindow(TableDefinition table, String region) {
         if (tableStateWindows.creatingMs() > 0 && "CREATING".equals(table.getTableStatus())) {
             String tableName = table.getTableName();
-            startWindow(tableName, region, tableStateWindows.creatingMs(), () -> activateTable(tableName, region));
+            startWindow(tableName, region, table.getTableId(), tableStateWindows.creatingMs(),
+                    () -> activateTable(tableName, region));
         }
     }
 
@@ -1274,7 +1277,8 @@ public class DynamoDbService {
                     && ("ACTIVE".equals(table.getTableStatus()) || "UPDATING".equals(table.getTableStatus()))) {
                 table.setTableStatus("UPDATING");
                 tableStore.put(storageKey, table);
-                startWindow(canonicalTableName, region, tableStateWindows.updatingMs(), () -> finishUpdating(storageKey));
+                startWindow(canonicalTableName, region, table.getTableId(), tableStateWindows.updatingMs(),
+                        () -> finishUpdating(storageKey));
             }
             return table;
         }
@@ -1291,36 +1295,85 @@ public class DynamoDbService {
         });
     }
 
+    /** A table state transition waiting for the end of its window. Equal only to itself. */
+    private static final class PendingWindow {
+        private final String accountId;
+        private final String canonicalTableName;
+        private final String region;
+        private final String tableId;
+        private final Runnable transition;
+
+        PendingWindow(String accountId, String canonicalTableName, String region, String tableId,
+                      Runnable transition) {
+            this.accountId = accountId;
+            this.canonicalTableName = canonicalTableName;
+            this.region = region;
+            this.tableId = tableId;
+            this.transition = transition;
+        }
+    }
+
     /**
      * Runs {@code transition} once after {@code delayMs}, unless a newer window, a reset or a
      * removal of the table has replaced this one.
      */
-    private void startWindow(String canonicalTableName, String region, long delayMs, Runnable transition) {
+    private void startWindow(String canonicalTableName, String region, String tableId, long delayMs,
+                             Runnable transition) {
         String key = scopedItemsKey(regionKey(region, canonicalTableName));
-        Object token = new Object();
-        pendingWindows.put(key, token);
-        String accountId = regionResolver.getAccountId();
+        PendingWindow window = new PendingWindow(regionResolver.getAccountId(), canonicalTableName, region, tableId,
+                transition);
+        pendingWindows.put(key, window);
         CompletableFuture.delayedExecutor(delayMs, TimeUnit.MILLISECONDS,
                 command -> Thread.ofVirtual().start(command)).execute(() ->
-                RequestScopes.runAs(accountId, () -> {
+                RequestScopes.runAs(window.accountId, () -> {
                     synchronized (tableControlLock(canonicalTableName, region)) {
                         synchronized (pendingWindows) {
-                            if (pendingWindows.remove(key, token)) {
-                                try {
-                                    transition.run();
-                                } catch (RuntimeException e) {
-                                    LOG.warnv(e, "Table state window of {0} failed", canonicalTableName);
-                                }
+                            if (pendingWindows.remove(key, window)) {
+                                runTransition(window);
                             }
                         }
                     }
                 }));
     }
 
-    /** Before a reset wipes the storage: ends every window, after one that is still running. */
-    public void cancelTableStateWindows() {
+    private void runTransition(PendingWindow window) {
+        try {
+            window.transition.run();
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Table state window of {0} failed", window.canonicalTableName);
+        }
+    }
+
+    /** Before a reset wipes the storage: holds back every window, after one that is still running. */
+    public void suspendTableStateWindows() {
         synchronized (pendingWindows) {
+            suspendedWindows.addAll(pendingWindows.values());
             pendingWindows.clear();
+        }
+    }
+
+    /**
+     * After a reset, failed or not: ends the windows it held back for the tables that are still there, so a
+     * table left by a failed wipe does not stay CREATING, UPDATING or DELETING.
+     */
+    public void finishSuspendedTableStateWindows() {
+        List<PendingWindow> windows;
+        synchronized (pendingWindows) {
+            windows = List.copyOf(suspendedWindows);
+            suspendedWindows.clear();
+        }
+        for (PendingWindow window : windows) {
+            RequestScopes.runAs(window.accountId, () -> {
+                synchronized (tableControlLock(window.canonicalTableName, window.region)) {
+                    String storageKey = regionKey(window.region, window.canonicalTableName);
+                    boolean sameTable = tableStore.get(storageKey)
+                            .filter(table -> Objects.equals(table.getTableId(), window.tableId))
+                            .isPresent();
+                    if (sameTable && !pendingWindows.containsKey(scopedItemsKey(storageKey))) {
+                        runTransition(window);
+                    }
+                }
+            });
         }
     }
 
