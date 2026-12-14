@@ -457,6 +457,9 @@
     "connect:GetContactMetrics": [
       "connect:InstanceId"
     ],
+    "connect:ListContactReferences": [
+      "connect:ReferenceType"
+    ],
     "connect:MonitorContact": [
       "connect:InstanceId"
     ],
@@ -600,8 +603,12 @@
       "ec2-instance-connect:privateIpAddress",
       "ec2-instance-connect:remotePort"
     ],
+    "ecs:CreateExpressGatewayService": [
+      "ecs:subnet"
+    ],
     "ecs:CreateService": [
-      "ecs:namespace"
+      "ecs:namespace",
+      "ecs:subnet"
     ],
     "ecs:CreateTaskSet": [
       "ecs:cluster",
@@ -670,8 +677,12 @@
     "ecs:UpdateContainerInstancesState": [
       "ecs:cluster"
     ],
+    "ecs:UpdateExpressGatewayService": [
+      "ecs:subnet"
+    ],
     "ecs:UpdateService": [
-      "ecs:namespace"
+      "ecs:namespace",
+      "ecs:subnet"
     ],
     "ecs:UpdateServicePrimaryTaskSet": [
       "ecs:cluster"
@@ -744,8 +755,22 @@
     "elasticfilesystem:CreateFileSystem": [
       "elasticfilesystem:Encrypted"
     ],
+    "elasticloadbalancing:ApplySecurityGroupsToLoadBalancer": [
+      "elasticloadbalancing:SecurityGroup"
+    ],
+    "elasticloadbalancing:AttachLoadBalancerToSubnets": [
+      "elasticloadbalancing:Subnet"
+    ],
     "elasticloadbalancing:CreateLoadBalancer": [
-      "elasticloadbalancing:Scheme"
+      "elasticloadbalancing:Scheme",
+      "elasticloadbalancing:SecurityGroup",
+      "elasticloadbalancing:Subnet"
+    ],
+    "elasticloadbalancing:SetSecurityGroups": [
+      "elasticloadbalancing:SecurityGroup"
+    ],
+    "elasticloadbalancing:SetSubnets": [
+      "elasticloadbalancing:Subnet"
     ],
     "elasticmapreduce:AddJobFlowSteps": [
       "elasticmapreduce:ExecutionRoleArn"
@@ -1106,6 +1131,7 @@
     ],
     "lambda:CreateFunction": [
       "lambda:CodeSigningConfigArn",
+      "lambda:Layer",
       "lambda:SecurityGroupIds",
       "lambda:SubnetIds"
     ],
@@ -1150,6 +1176,7 @@
       "lambda:FunctionUrlAuthType"
     ],
     "lambda:UpdateFunctionConfiguration": [
+      "lambda:Layer",
       "lambda:SecurityGroupIds",
       "lambda:SubnetIds"
     ],
@@ -2292,6 +2319,9 @@
     "connect:InstanceId": [
       "String"
     ],
+    "connect:ReferenceType": [
+      "ArrayOfString"
+    ],
     "dsql:WitnessRegion": [
       "String"
     ],
@@ -2315,6 +2345,9 @@
     ],
     "ecs:service": [
       "ARN"
+    ],
+    "ecs:subnet": [
+      "ArrayOfString"
     ],
     "ecs:task": [
       "ARN"
@@ -2390,6 +2423,12 @@
     ],
     "elasticloadbalancing:Scheme": [
       "String"
+    ],
+    "elasticloadbalancing:SecurityGroup": [
+      "ArrayOfString"
+    ],
+    "elasticloadbalancing:Subnet": [
+      "ArrayOfString"
     ],
     "elasticmapreduce:ExecutionRoleArn": [
       "ARN"
@@ -2567,6 +2606,9 @@
     ],
     "lambda:FunctionUrlAuthType": [
       "String"
+    ],
+    "lambda:Layer": [
+      "ArrayOfString"
     ],
     "lambda:Principal": [
       "String"
@@ -3999,6 +4041,11 @@
         "InstanceId"
       ]
     },
+    "connect:ListContactReferences": {
+      "connect:ReferenceType": [
+        "?referenceTypes"
+      ]
+    },
     "connect:MonitorContact": {
       "connect:InstanceId": [
         "InstanceId"
@@ -4240,9 +4287,17 @@
         "?remotePort"
       ]
     },
+    "ecs:CreateExpressGatewayService": {
+      "ecs:subnet": [
+        "networkConfiguration.subnets.*"
+      ]
+    },
     "ecs:CreateService": {
       "ecs:namespace": [
         "serviceConnectConfiguration.namespace"
+      ],
+      "ecs:subnet": [
+        "networkConfiguration.awsvpcConfiguration.subnets.*"
       ]
     },
     "ecs:CreateTaskSet": {
@@ -4362,9 +4417,17 @@
         "cluster"
       ]
     },
+    "ecs:UpdateExpressGatewayService": {
+      "ecs:subnet": [
+        "networkConfiguration.subnets.*"
+      ]
+    },
     "ecs:UpdateService": {
       "ecs:namespace": [
         "serviceConnectConfiguration.namespace"
+      ],
+      "ecs:subnet": [
+        "networkConfiguration.awsvpcConfiguration.subnets.*"
       ]
     },
     "ecs:UpdateServicePrimaryTaskSet": {
@@ -4507,9 +4570,35 @@
         "Encrypted"
       ]
     },
+    "elasticloadbalancing:ApplySecurityGroupsToLoadBalancer": {
+      "elasticloadbalancing:SecurityGroup": [
+        "SecurityGroups.member.*"
+      ]
+    },
+    "elasticloadbalancing:AttachLoadBalancerToSubnets": {
+      "elasticloadbalancing:Subnet": [
+        "Subnets.member.*"
+      ]
+    },
     "elasticloadbalancing:CreateLoadBalancer": {
       "elasticloadbalancing:Scheme": [
         "Scheme"
+      ],
+      "elasticloadbalancing:SecurityGroup": [
+        "SecurityGroups.member.*"
+      ],
+      "elasticloadbalancing:Subnet": [
+        "Subnets.member.*"
+      ]
+    },
+    "elasticloadbalancing:SetSecurityGroups": {
+      "elasticloadbalancing:SecurityGroup": [
+        "SecurityGroups.member.*"
+      ]
+    },
+    "elasticloadbalancing:SetSubnets": {
+      "elasticloadbalancing:Subnet": [
+        "Subnets.member.*"
       ]
     },
     "elasticmapreduce:AddJobFlowSteps": {
@@ -4971,6 +5060,9 @@
       "lambda:CodeSigningConfigArn": [
         "CodeSigningConfigArn"
       ],
+      "lambda:Layer": [
+        "Layers.*"
+      ],
       "lambda:SecurityGroupIds": [
         "VpcConfig.SecurityGroupIds.*"
       ],
@@ -5007,6 +5099,9 @@
       ]
     },
     "lambda:UpdateFunctionConfiguration": {
+      "lambda:Layer": [
+        "Layers.*"
+      ],
       "lambda:SecurityGroupIds": [
         "VpcConfig.SecurityGroupIds.*"
       ],
@@ -6812,6 +6907,9 @@
     "connect:GetContactMetrics": {
       "InstanceId": "InstanceIdOrArn"
     },
+    "connect:ListContactReferences": {
+      "?referenceTypes": "ReferenceTypes"
+    },
     "connect:MonitorContact": {
       "InstanceId": "InstanceId"
     },
@@ -6950,7 +7048,11 @@
     "dsql:UpdateCluster": {
       "multiRegionProperties.witnessRegion": "Region"
     },
+    "ecs:CreateExpressGatewayService": {
+      "networkConfiguration.subnets.*": "String"
+    },
     "ecs:CreateService": {
+      "networkConfiguration.awsvpcConfiguration.subnets.*": "String",
       "serviceConnectConfiguration.namespace": "String"
     },
     "ecs:CreateTaskSet": {
@@ -7020,7 +7122,11 @@
     "ecs:UpdateContainerInstancesState": {
       "cluster": "String"
     },
+    "ecs:UpdateExpressGatewayService": {
+      "networkConfiguration.subnets.*": "String"
+    },
     "ecs:UpdateService": {
+      "networkConfiguration.awsvpcConfiguration.subnets.*": "String",
       "serviceConnectConfiguration.namespace": "String"
     },
     "ecs:UpdateServicePrimaryTaskSet": {
@@ -7091,8 +7197,22 @@
     "elasticfilesystem:CreateFileSystem": {
       "Encrypted": "Encrypted"
     },
+    "elasticloadbalancing:ApplySecurityGroupsToLoadBalancer": {
+      "SecurityGroups.member.*": "SecurityGroupId"
+    },
+    "elasticloadbalancing:AttachLoadBalancerToSubnets": {
+      "Subnets.member.*": "SubnetId"
+    },
     "elasticloadbalancing:CreateLoadBalancer": {
-      "Scheme": "LoadBalancerScheme"
+      "Scheme": "LoadBalancerScheme",
+      "SecurityGroups.member.*": "SecurityGroupId",
+      "Subnets.member.*": "SubnetId"
+    },
+    "elasticloadbalancing:SetSecurityGroups": {
+      "SecurityGroups.member.*": "SecurityGroupId"
+    },
+    "elasticloadbalancing:SetSubnets": {
+      "Subnets.member.*": "SubnetId"
     },
     "elasticmapreduce:AddJobFlowSteps": {
       "ExecutionRoleArn": "ArnType"
@@ -7315,6 +7435,7 @@
     },
     "lambda:CreateFunction": {
       "CodeSigningConfigArn": "CodeSigningConfigArn",
+      "Layers.*": "LayerVersionArn",
       "VpcConfig.SecurityGroupIds.*": "SecurityGroupId",
       "VpcConfig.SubnetIds.*": "SubnetId"
     },
@@ -7335,6 +7456,7 @@
       "CodeSigningConfigArn": "CodeSigningConfigArn"
     },
     "lambda:UpdateFunctionConfiguration": {
+      "Layers.*": "LayerVersionArn",
       "VpcConfig.SecurityGroupIds.*": "SecurityGroupId",
       "VpcConfig.SubnetIds.*": "SubnetId"
     },
@@ -8448,6 +8570,9 @@
     "connect:GetContactMetrics": {
       "InstanceId": "string"
     },
+    "connect:ListContactReferences": {
+      "?referenceTypes": "list"
+    },
     "connect:MonitorContact": {
       "InstanceId": "string"
     },
@@ -8586,7 +8711,11 @@
     "dsql:UpdateCluster": {
       "multiRegionProperties.witnessRegion": "string"
     },
+    "ecs:CreateExpressGatewayService": {
+      "networkConfiguration.subnets.*": "string"
+    },
     "ecs:CreateService": {
+      "networkConfiguration.awsvpcConfiguration.subnets.*": "string",
       "serviceConnectConfiguration.namespace": "string"
     },
     "ecs:CreateTaskSet": {
@@ -8656,7 +8785,11 @@
     "ecs:UpdateContainerInstancesState": {
       "cluster": "string"
     },
+    "ecs:UpdateExpressGatewayService": {
+      "networkConfiguration.subnets.*": "string"
+    },
     "ecs:UpdateService": {
+      "networkConfiguration.awsvpcConfiguration.subnets.*": "string",
       "serviceConnectConfiguration.namespace": "string"
     },
     "ecs:UpdateServicePrimaryTaskSet": {
@@ -8727,8 +8860,22 @@
     "elasticfilesystem:CreateFileSystem": {
       "Encrypted": "boolean"
     },
+    "elasticloadbalancing:ApplySecurityGroupsToLoadBalancer": {
+      "SecurityGroups.member.*": "string"
+    },
+    "elasticloadbalancing:AttachLoadBalancerToSubnets": {
+      "Subnets.member.*": "string"
+    },
     "elasticloadbalancing:CreateLoadBalancer": {
-      "Scheme": "string"
+      "Scheme": "string",
+      "SecurityGroups.member.*": "string",
+      "Subnets.member.*": "string"
+    },
+    "elasticloadbalancing:SetSecurityGroups": {
+      "SecurityGroups.member.*": "string"
+    },
+    "elasticloadbalancing:SetSubnets": {
+      "Subnets.member.*": "string"
     },
     "elasticmapreduce:AddJobFlowSteps": {
       "ExecutionRoleArn": "string"
@@ -8951,6 +9098,7 @@
     },
     "lambda:CreateFunction": {
       "CodeSigningConfigArn": "string",
+      "Layers.*": "string",
       "VpcConfig.SecurityGroupIds.*": "string",
       "VpcConfig.SubnetIds.*": "string"
     },
@@ -8971,6 +9119,7 @@
       "CodeSigningConfigArn": "string"
     },
     "lambda:UpdateFunctionConfiguration": {
+      "Layers.*": "string",
       "VpcConfig.SecurityGroupIds.*": "string",
       "VpcConfig.SubnetIds.*": "string"
     },
@@ -9744,6 +9893,7 @@
     "connect:DisassociatePhoneNumberContactFlow": "rest-json",
     "connect:DisassociateTrafficDistributionGroupUser": "rest-json",
     "connect:GetContactMetrics": "rest-json",
+    "connect:ListContactReferences": "rest-json",
     "connect:MonitorContact": "rest-json",
     "connect:PauseContact": "rest-json",
     "connect:ResumeContact": "rest-json",
@@ -9790,6 +9940,7 @@
     "connect:UpdatePhoneNumber": "rest-json",
     "dsql:CreateCluster": "rest-json",
     "dsql:UpdateCluster": "rest-json",
+    "ecs:CreateExpressGatewayService": "json",
     "ecs:CreateService": "json",
     "ecs:CreateTaskSet": "json",
     "ecs:DeleteAttributes": "json",
@@ -9812,6 +9963,7 @@
     "ecs:StopTask": "json",
     "ecs:UpdateContainerAgent": "json",
     "ecs:UpdateContainerInstancesState": "json",
+    "ecs:UpdateExpressGatewayService": "json",
     "ecs:UpdateService": "json",
     "ecs:UpdateServicePrimaryTaskSet": "json",
     "ecs:UpdateTaskProtection": "json",
@@ -9829,7 +9981,11 @@
     "elasticache:ModifyGlobalReplicationGroup": "query",
     "elasticache:ResetCacheParameterGroup": "query",
     "elasticfilesystem:CreateFileSystem": "rest-json",
+    "elasticloadbalancing:ApplySecurityGroupsToLoadBalancer": "query",
+    "elasticloadbalancing:AttachLoadBalancerToSubnets": "query",
     "elasticloadbalancing:CreateLoadBalancer": "query",
+    "elasticloadbalancing:SetSecurityGroups": "query",
+    "elasticloadbalancing:SetSubnets": "query",
     "elasticmapreduce:AddJobFlowSteps": "json",
     "elasticmapreduce:GetClusterSessionCredentials": "json",
     "elasticmapreduce:GetPersistentAppUIPresignedURL": "json",

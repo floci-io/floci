@@ -469,6 +469,11 @@ VARIABLE_PROTOCOLS = ("json", "rest-json", "smithy-rpc-v2-cbor")
 BOOLEAN_KEY_TYPES = frozenset({"Bool", "ArrayOfBool"})
 
 
+def listed(types) -> bool:
+    """Whether the reference types a key as a list of values alone (`ArrayOfString`, `ArrayOfARN`)."""
+    return bool(types) and all(kind.startswith("ArrayOf") for kind in types)
+
+
 def url(namespace: str) -> str:
     return f"{REFERENCE}v1/{namespace}/{namespace}.json"
 
@@ -498,7 +503,7 @@ def action_keys(namespace: str, reference: dict, models: dict[str, dict] | None 
         candidates = set(named_candidates(namespace, action, frozenset(types))) \
             | parameter_candidates(namespace, action, resource_keys)
         for key in candidates:
-            member = named_member(name, key, models or {})
+            member = named_member(name, key, models or {}, listed(types.get(key.lower())))
             if member is not None and (not types.get(key.lower()) or not types[key.lower()] <= BOOLEAN_KEY_TYPES
                                        or named_type(name, member, models or {}) == "boolean"):
                 keys.add(key)
@@ -656,10 +661,13 @@ def named_candidates(namespace: str, action: dict, defined: frozenset[str] = fro
                   and not page_reads(namespace, key, action["Name"]) and (name, key) not in read_elsewhere())
 
 
-def named_member(action: str, key: str, models: dict[str, dict]) -> tuple[str, str] | None:
+def named_member(action: str, key: str, models: dict[str, dict], listed_key: bool = False) -> tuple[str, str] | None:
     """Where the action's request names a key by the key's own name: the SDK client and the path of the one member, at
     any depth, named as the key is after its namespace, letter case aside, that the request carries as a value or a
-    list of values where the reader reads it (`_named_readable`), in one protocol. None when no member is, or several
+    list of values where the reader reads it (`_named_readable`), in one protocol. A key the reference types as a list
+    of values alone (`listed_key`) is named by a list as each of its values is, where no member is named as the key
+    itself: a list member named as the key is in the plural, its name followed by `s` (`lambda:Layer`, CreateFunction's
+    `Layers`). None when no member is, or several
     are, as in the requests of an operation served without credentials, which no identity-based policy is checked on.
     A member in the URI's path is read only for an action of a namespace `PATH_MEMBER_NAMESPACES` grants. A key naming
     a path of members, in a namespace `PATH_KEY_NAMESPACES` grants, is read from the member at that path
@@ -687,11 +695,16 @@ def named_member(action: str, key: str, models: dict[str, dict]) -> tuple[str, s
                 paths = [stepped] if stepped else []
             else:
                 names = {member for member in _member_names(model, shape) if member.lower() == own.lower()}
+                plural = {member for member in _member_names(model, shape) if member.lower() == f"{own}s".lower()} \
+                    if listed_key and not names else set()
                 if query_named:
                     names |= query_named_members(model, shape, local)
                 if header_named:
                     names |= header_named_members(model, shape, local)
                 paths = member_paths(model, shape, names) if names else []
+                # A member of the plural name names the key where it holds a list, and nowhere else.
+                paths += [path for path in (member_paths(model, shape, plural) if plural else [])
+                          if model["shapes"][_path_shape(model, shape, path)].get("type") == "list"]
             for path in paths:
                 path = _wrapped_value(model, shape, path)
                 if _named_readable(model, shape, path, path_labels):
@@ -1059,12 +1072,17 @@ def _one_header_value(model: dict, shape: str, path: str) -> bool:
     return spec.get("type") in HEADER_TYPES and not spec.get("jsonvalue")
 
 
-def _scalar_or_list(model: dict, shape: str, path: str) -> bool:
-    """Whether the member at `path` holds a value or a list of them, not a structure or a map."""
+def _path_shape(model: dict, shape: str, path: str) -> str:
+    """The shape of the member at `path`, a path of member names and `*` for each element of a list or a map."""
     for step in path.split("."):
         spec = model["shapes"][shape]
         shape = (spec.get("member") or spec.get("value"))["shape"] if step == "*" else spec["members"][step]["shape"]
-    spec = model["shapes"][shape]
+    return shape
+
+
+def _scalar_or_list(model: dict, shape: str, path: str) -> bool:
+    """Whether the member at `path` holds a value or a list of them, not a structure or a map."""
+    spec = model["shapes"][_path_shape(model, shape, path)]
     return spec.get("type") not in ("structure", "map") and (
         spec.get("type") != "list" or model["shapes"][spec["member"]["shape"]].get("type") not in ("structure", "map",
                                                                                                    "list"))
@@ -1345,7 +1363,7 @@ def operation_entries(actions: dict[str, list[str]], key_types: dict[str, list[s
                         continue
                     if page_reads(namespace, key, operation):
                         continue
-                member = named_member(entry, key, models(namespace))
+                member = named_member(entry, key, models(namespace), listed(key_types.get(key.lower())))
                 typed = set(key_types.get(key.lower(), ()))
                 if member is not None and (not typed or not typed <= BOOLEAN_KEY_TYPES
                                            or named_type(entry, member, models(namespace)) == "boolean"):
@@ -1512,7 +1530,8 @@ def _key_resource(action: str, key: str, member: str, formats: dict[str, str], r
         if named is not None and _own_variables(formats[named]) == [variable] else None
 
 
-def _members(actions: dict[str, list[str]], botocore_data: Path | None) -> tuple[dict, str]:
+def _members(actions: dict[str, list[str]], botocore_data: Path | None,
+             key_types: dict[str, list[str]] | None = None) -> tuple[dict, str]:
     """The `members`, `memberShapes`, `memberTypes`, `omittedPlaces`, `protocols`, `callerAccountKeys`,
     `memberDefaults`, `memberValues`, `memberNames`, `namePrefixes`, `sameResourceKeys` and `elapsedKeys` sections
     botocore and the vendored pages give, and botocore's provenance. `protocols` gives the protocol each action's
@@ -1545,7 +1564,7 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None) -> tuple
             if page_reads(namespace, key, operation):
                 continue
             models = _models(data, namespace)
-            found = named_member(action, key, models)
+            found = named_member(action, key, models, listed((key_types or {}).get(key)))
             if found is None and (key in service["request"] or key in service["stored"]):
                 # A key a page gives for other operations, which this request names no member of, is not read here.
                 continue
@@ -1830,7 +1849,7 @@ def main(argv: list[str] | None = None) -> int:
         problems = validate(document)
         if args.check and not problems:
             try:
-                sections, provenance = _members(document["actions"], args.botocore_data)
+                sections, provenance = _members(document["actions"], args.botocore_data, document.get("keyTypes"))
                 sections["arnKeyResources"] = arn_key_resources(sections["members"], document.get("keyTypes", {}))
             except ValueError as e:
                 sections, provenance = {}, ""
@@ -1851,7 +1870,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1 if problems else 0
 
     actions, key_types = _actions(args.source_dir, args.botocore_data)
-    sections, provenance = _members(actions, args.botocore_data)
+    sections, provenance = _members(actions, args.botocore_data, key_types)
     sections["arnKeyResources"] = arn_key_resources(sections["members"], key_types)
     document = {"_source": {"generator": "tools/aws/regen_request_condition_keys.py", "reference": REFERENCE,
                             "botocore": provenance,
