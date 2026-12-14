@@ -235,6 +235,16 @@ class DynamoDbLocalBackendDockerNightlyIntegrationTest {
     }
 
     @Test
+    void aBatchWriteWithoutAnItemGetsTheNotNullConstraint() {
+        dynamoDb(B_EAST, "BatchWriteItem", "{\"RequestItems\": {\"orders\": [{\"PutRequest\": {}}]}}")
+            .statusCode(400)
+            .body("__type", endsWith("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value null at "
+                    + "'requestItems.orders.member.1.member.putRequest.item' failed to satisfy constraint: Member must "
+                    + "not be null"));
+    }
+
+    @Test
     void theStreamReaderReadsTheSameRecordsWithStreamCheckpoints() {
         String table = tableName("reader");
         String streamArn = streamedTableWithOneItem(A_WEST, table);

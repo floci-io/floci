@@ -310,6 +310,22 @@ class DynamoDbLocalBackendTest {
     }
 
     @Test
+    void nullBatchMembersAreRefusedBeforeForwarding() throws Exception {
+        AwsException get = assertThrows(AwsException.class,
+                () -> execute("BatchGetItem", "{\"RequestItems\":{\"orders\":{}}}"));
+        AwsException write = assertThrows(AwsException.class,
+                () -> execute("BatchWriteItem", "{\"RequestItems\":{\"orders\":null}}"));
+        AwsException missing = assertThrows(AwsException.class, () -> execute("BatchGetItem", "{}"));
+
+        assertEquals("1 validation error detected: Value null at 'requestItems.orders.member.keys' failed to satisfy "
+                + "constraint: Member must not be null", get.getMessage());
+        assertEquals("The batch write request list for a table cannot be null or empty: orders", write.getMessage());
+        assertEquals("The requestItems parameter is required for BatchGetItem", missing.getMessage());
+        neverSent("BatchGetItem");
+        neverSent("BatchWriteItem");
+    }
+
+    @Test
     void streamsCallNamedLikeABatchIsForwardedUnchecked() throws Exception {
         answer(Api.DYNAMODB_STREAMS, "BatchGetItem", 200, "{}");
 

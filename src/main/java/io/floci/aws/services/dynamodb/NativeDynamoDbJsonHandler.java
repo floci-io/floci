@@ -1948,10 +1948,6 @@ public class NativeDynamoDbJsonHandler {
 
     private Response handleBatchWriteItem(JsonNode request, String region) {
         JsonNode requestItems = request.get("RequestItems");
-        if (requestItems == null || requestItems.isNull() || requestItems.isMissingNode()) {
-            throw new AwsException("ValidationException",
-                    "The requestItems parameter is required for BatchWriteItem", 400);
-        }
         DynamoDbBatchRequestItems.requireValid(request, region, true);
         Map<String, List<JsonNode>> items = new HashMap<>();
         Iterator<Map.Entry<String, JsonNode>> tables = requestItems.properties().iterator();
@@ -2052,10 +2048,6 @@ public class NativeDynamoDbJsonHandler {
 
     private Response handleBatchGetItem(JsonNode request, String region) {
         JsonNode requestItems = request.get("RequestItems");
-        if (requestItems == null || requestItems.isNull() || requestItems.isMissingNode()) {
-            throw new AwsException("ValidationException",
-                    "The requestItems parameter is required for BatchGetItem", 400);
-        }
         DynamoDbBatchRequestItems.requireValid(request, region, false);
         Map<String, JsonNode> items = new HashMap<>();
         Iterator<Map.Entry<String, JsonNode>> tables = requestItems.properties().iterator();
