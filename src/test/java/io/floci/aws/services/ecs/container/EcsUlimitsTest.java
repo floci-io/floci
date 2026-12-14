@@ -44,6 +44,28 @@ class EcsUlimitsTest {
     }
 
     @Test
+    void anEntryWhoseSoftLimitIsAboveItsHardLimitIsSkipped() {
+        List<Ulimit> ulimits = apply(List.of(
+                Map.of("name", "nofile", "softLimit", 2048, "hardLimit", 1024),
+                Map.of("name", "memlock", "softLimit", -1, "hardLimit", 1024),
+                Map.of("name", "nproc", "softLimit", 512, "hardLimit", -1),
+                Map.of("name", "stack", "softLimit", 8192, "hardLimit", 8192)));
+
+        assertEquals(List.of(new Ulimit("nproc", 512L, -1L), new Ulimit("stack", 8192L, 8192L)), ulimits);
+    }
+
+    @Test
+    void aFractionalOutOfRangeOrBelowMinusOneLimitIsSkipped() {
+        List<Ulimit> ulimits = apply(List.of(
+                Map.of("name", "nofile", "softLimit", 1.9, "hardLimit", 4),
+                Map.of("name", "nofile", "softLimit", 1, "hardLimit", 3_000_000_000L),
+                Map.of("name", "nofile", "softLimit", -2, "hardLimit", 4),
+                Map.of("name", "nofile", "softLimit", 4.0, "hardLimit", 4)));
+
+        assertEquals(List.of(new Ulimit("nofile", 4L, 4L)), ulimits);
+    }
+
+    @Test
     void aDefinitionWithoutUlimitsKeepsTheDaemonDefaults() {
         ContainerBuilder.Builder spec = new ContainerBuilder(null, null, null).newContainer("busybox:stable");
 
