@@ -27,24 +27,7 @@ class S3SelectIntegrationTest {
     private static ValidatableResponse select(
             String bucket, String key, String expression,
             String inputSerialization, String outputSerialization) {
-        // XML-escape the expression so operators like < and & are valid inside <Expression>
-        String safeExpr = expression.replace("&", "&amp;").replace("<", "&lt;");
-        String requestXml = """
-                <?xml version="1.0" encoding="UTF-8"?>
-                <SelectObjectContentRequest>
-                    <Expression>%s</Expression>
-                    <ExpressionType>SQL</ExpressionType>
-                    <InputSerialization>%s</InputSerialization>
-                    <OutputSerialization>%s</OutputSerialization>
-                </SelectObjectContentRequest>
-                """.formatted(safeExpr, inputSerialization, outputSerialization);
-        return given()
-                .header("Host", bucket + ".localhost")
-                .queryParam("select", "")
-                .queryParam("select-type", "2")
-                .body(requestXml)
-                .when().post("/" + key)
-                .then().statusCode(200);
+        return selectExpectingStatus(bucket, key, expression, inputSerialization, outputSerialization, 200);
     }
     
     private static ValidatableResponse selectExpectingStatus(
@@ -54,21 +37,11 @@ class S3SelectIntegrationTest {
             String inputSerialization,
             String outputSerialization,
             int expectedStatus) {
-        String safeExpr = expression.replace("&", "&amp;").replace("<", "&lt;");
-        String requestXml = """
-                <SelectObjectContentRequest>
-                  <Expression>%s</Expression>
-                  <ExpressionType>SQL</ExpressionType>
-                  <InputSerialization>%s</InputSerialization>
-                  <OutputSerialization>%s</OutputSerialization>
-                </SelectObjectContentRequest>
-                """.formatted(safeExpr, inputSerialization, outputSerialization);
-
         return given()
                 .header("Host", bucket + ".localhost")
                 .queryParam("select", "")
                 .queryParam("select-type", "2")
-                .body(requestXml)
+                .body(S3SelectRequests.body(expression, inputSerialization, outputSerialization))
                 .when().post("/" + key)
                 .then().statusCode(expectedStatus);
     }

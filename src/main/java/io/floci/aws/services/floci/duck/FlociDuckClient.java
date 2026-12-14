@@ -215,7 +215,8 @@ public class FlociDuckClient {
         return setupDdl == null || setupDdl.isBlank() ? secrets.toString() : secrets + setupDdl;
     }
 
-    private static String literal(String value) {
+    /** {@code value} as a DuckDB string literal. */
+    public static String literal(String value) {
         return "'" + value.replace("'", "''") + "'";
     }
 
