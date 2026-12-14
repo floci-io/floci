@@ -210,14 +210,20 @@ class IamListEntitiesForPolicyIntegrationTest {
         String policyArn = policyAttachedTo(roleName, userName, groupName);
         iam("CreateRole", "RoleName", boundedRole, "PermissionsBoundary", policyArn, "AssumeRolePolicyDocument", EC2_TRUST_POLICY);
         iam("CreateUser", "UserName", boundedUser, "PermissionsBoundary", policyArn);
+        String bothUser = "lefp-usage-both-user-" + suffix;
+        iam("CreateUser", "UserName", bothUser, "PermissionsBoundary", policyArn);
+        iam("AttachUserPolicy", "UserName", bothUser, "PolicyArn", policyArn);
 
-        assertEquals(List.of(boundedRole, boundedUser),
+        assertEquals(List.of(bothUser, boundedRole, boundedUser),
                 memberNames(iam("ListEntitiesForPolicy", "PolicyArn", policyArn,
                         "PolicyUsageFilter", "PermissionsBoundary")));
-        assertEquals(List.of(groupName, roleName, userName),
+        assertEquals(List.of(bothUser, groupName, roleName, userName),
                 memberNames(iam("ListEntitiesForPolicy", "PolicyArn", policyArn,
                         "PolicyUsageFilter", "PermissionsPolicy")));
-        assertEquals(List.of(boundedUser),
+        // Without a usage filter both uses are listed, and an entity that has both appears once.
+        assertEquals(List.of(bothUser, boundedRole, boundedUser, groupName, roleName, userName),
+                memberNames(iam("ListEntitiesForPolicy", "PolicyArn", policyArn)));
+        assertEquals(List.of(bothUser, boundedUser),
                 memberNames(iam("ListEntitiesForPolicy", "PolicyArn", policyArn,
                         "PolicyUsageFilter", "PermissionsBoundary", "EntityFilter", "User")));
     }

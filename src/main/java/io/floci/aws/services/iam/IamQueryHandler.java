@@ -1649,9 +1649,8 @@ public class IamQueryHandler {
 
     private Response handleListEntitiesForPolicy(MultivaluedMap<String, String> params) {
         String policyArn = getParam(params, "PolicyArn");
-        IamService.PolicyEntities entities = "PermissionsBoundary".equals(getParam(params, "PolicyUsageFilter"))
-                ? iamService.listPermissionsBoundaryEntities(policyArn)
-                : iamService.listEntitiesForPolicy(policyArn);
+        IamService.PolicyEntities entities =
+                iamService.listEntitiesForPolicy(policyArn, getParam(params, "PolicyUsageFilter"));
         String entityFilter = getParam(params, "EntityFilter");
         String pathPrefix = getParam(params, "PathPrefix");
         // The three lists page as one, in the paginator's order: groups, users, roles. An
