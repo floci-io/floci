@@ -5833,3 +5833,125 @@ def test_a_namespace_granted_a_catalog_source_reads_the_member_the_cli_passes_a_
 def test_a_catalog_names_one_member_and_a_variable_its_row_fills(resource, problem):
     problems = r._resource_problems("svc:GetThings", resource, set(CATALOG_FORMATS), CATALOG_FORMATS)
     assert problems == [] if problem is None else problem in problems[0]
+
+
+def _launching_model(documentation: str) -> dict:
+    """A model whose RunThing names a thing template by a member documented `documentation`, beside members its
+    CreateThingTemplate's data holds too, and one it does not (MinCount)."""
+    shapes = {"String": {"type": "string"},
+              "Spec": {"type": "structure", "members": {"ThingTemplateId": {"shape": "String"},
+                                                        "ThingTemplateName": {"shape": "String"},
+                                                        "Version": {"shape": "String"}}},
+              "Data": {"type": "structure", "members": {"ImageId": {"shape": "String"}, "SubnetId": {"shape": "String"},
+                                                        "KeyName": {"shape": "String"}, "Other": {"shape": "String"}}},
+              "RunThingIn": {"type": "structure", "members": {
+                  "ThingTemplate": {"shape": "Spec", "documentation": documentation},
+                  "ImageId": {"shape": "String"}, "SubnetId": {"shape": "String"}, "KeyName": {"shape": "String"},
+                  "MinCount": {"shape": "String"}}},
+              "CreateThingTemplateIn": {"type": "structure", "members": {"ThingTemplateName": {"shape": "String"},
+                                                                         "ThingTemplateData": {"shape": "Data"}}}}
+    return {"metadata": {"apiVersion": "2016-11-15", "protocol": "ec2"}, "shapes": shapes,
+            "operations": {"RunThing": {"input": {"shape": "RunThingIn"}},
+                           "CreateThingTemplate": {"input": {"shape": "CreateThingTemplateIn"}}}}
+
+
+INHERITING_DOC = ("<p>The thing template. Any additional parameters that you specify for the new thing overwrite the "
+                  "corresponding parameters included in the thing template.</p>")
+
+
+def test_a_request_takes_the_parameters_of_the_thing_a_member_is_documented_to_overwrite(monkeypatch):
+    # RunInstances' LaunchTemplate: "Any additional parameters that you specify for the new instance overwrite the
+    # corresponding parameters included in the launch template." The parameters are the request's members its create's
+    # data holds too, not those it alone has (MinCount), nor the member naming the template.
+    monkeypatch.setattr(r, "INHERITED_PARAMETER_SOURCES", {"svc": Path("unused")})
+    models = {"svc": _launching_model(INHERITING_DOC)}
+    rows = [{"type": "thing-template", "fill": {"ThingTemplateId": "ThingTemplate.ThingTemplateId"}}]
+    assert r.inherits_for("svc:RunThing", ["subnet", "thing-template"], rows, models) == {
+        "member": "ThingTemplate", "type": "thing-template",
+        "names": ["ThingTemplate.ThingTemplateId", "ThingTemplate.ThingTemplateName", "ThingTemplate.Version"],
+        "members": ["ImageId", "KeyName", "SubnetId"]}
+    # None where the action does not act on the thing, no resource reads it from that member, the member is not so
+    # documented, or the namespace is not granted.
+    assert r.inherits_for("svc:RunThing", ["subnet"], rows, models) is None
+    assert r.inherits_for("svc:RunThing", ["subnet", "thing-template"], [], models) is None
+    assert r.inherits_for("svc:RunThing", ["subnet", "thing-template"], rows,
+                          {"svc": _launching_model("<p>The thing template.</p>")}) is None
+    monkeypatch.setattr(r, "INHERITED_PARAMETER_SOURCES", {})
+    assert r.inherits_for("svc:RunThing", ["subnet", "thing-template"], rows, models) is None
+
+
+def test_a_things_parameters_are_those_of_the_create_structure_sharing_most_names_with_the_request():
+    model = _launching_model(INHERITING_DOC)
+    assert r.inherited_members(model, "thing-template", {"ImageId", "SubnetId", "MinCount"}) == ["ImageId", "SubnetId"]
+    # One shared name is no structure of the thing's parameters, and a type of no create has none.
+    assert r.inherited_members(model, "thing-template", {"ImageId", "MinCount"}) == []
+    assert r.inherited_members(model, "other-thing", {"ImageId", "SubnetId"}) == []
+
+
+def test_the_keys_of_a_request_using_a_thing_are_read_from_their_rows_by_what_they_hold(monkeypatch, tmp_path):
+    # The Service Authorization Reference: ec2:LaunchTemplate "Filters access by the ARN of a launch template",
+    # ec2:IsLaunchTemplateResource "by whether users are able to override resources that are specified in the launch
+    # template"; each given to the types the Service Reference gives the key.
+    rows = tmp_path / "keys.json"
+    rows.write_text(json.dumps({"keys": [
+        {"key": "svc:ThingTemplate", "arnOf": "thing template", "row": "Filters access by the ARN of a thing template"},
+        {"key": "svc:IsThingTemplateResource", "specifiedIn": "thing template", "row": "..."},
+        {"key": "svc:ThingProfile", "arnOf": "thing profile", "row": "..."}]}), encoding="utf-8")
+    monkeypatch.setattr(r, "INHERITED_PARAMETER_SOURCES", {"svc": rows})
+    documents = [{"Name": "svc", "Resources": [
+        {"Name": "subnet", "ConditionKeys": ["svc:IsThingTemplateResource", "svc:ThingTemplate"]},
+        {"Name": "thing-template", "ConditionKeys": ["svc:IsThingTemplateResource", "svc:ThingProfile"]},
+        {"Name": "volume", "ConditionKeys": []}]}]
+    operations = {"svc:RunThing": {"inherits": {"type": "thing-template"}}, "svc:Other": {}}
+    keys = r.inherited_keys(documents, operations)
+    assert keys == {"svc": {"thing-template": {
+        "svc:IsThingTemplateResource": {"value": "specified", "types": ["subnet", "thing-template"]},
+        "svc:ThingTemplate": {"value": "arn", "types": ["subnet"]}}}}
+    formats = {"svc": {"subnet": "arn:${Partition}:svc:${Region}:${Account}:subnet/${SubnetId}",
+                       "thing-template": "arn:${Partition}:svc:${Region}:${Account}:thing-template/${Id}",
+                       "volume": "arn:${Partition}:svc:${Region}:${Account}:volume/${VolumeId}"}}
+    assert r._valid_inherited_keys(keys, formats)
+    # None for a namespace no operation of takes a thing's parameters.
+    assert r.inherited_keys(documents, {"svc:Other": {}}) == {}
+    # Refused: a value neither the ARN nor the override, a type of no format, or an ungranted namespace.
+    bad = json.loads(json.dumps(keys))
+    bad["svc"]["thing-template"]["svc:ThingTemplate"]["value"] = "name"
+    assert not r._valid_inherited_keys(bad, formats)
+    bad = json.loads(json.dumps(keys))
+    bad["svc"]["thing-template"]["svc:ThingTemplate"]["types"] = ["nothing"]
+    assert not r._valid_inherited_keys(bad, formats)
+    monkeypatch.setattr(r, "INHERITED_PARAMETER_SOURCES", {})
+    assert not r._valid_inherited_keys(keys, formats)
+
+
+def test_an_inherits_names_a_thing_of_a_type_the_operation_acts_on_by_members_under_it():
+    good = {"member": "ThingTemplate", "type": "thing-template", "names": ["ThingTemplate.ThingTemplateId"],
+            "members": ["ImageId", "SubnetId"]}
+    assert r._valid_inherits(good, ["subnet", "thing-template"])
+    assert not r._valid_inherits(good, ["subnet"])
+    assert not r._valid_inherits({**good, "names": ["Other.ThingTemplateId"]}, ["thing-template"])
+    assert not r._valid_inherits({**good, "members": ["SubnetId", "ImageId"]}, ["thing-template"])
+    assert not r._valid_inherits({**good, "members": ["ImageId"]}, ["thing-template"])
+    assert not r._valid_inherits({**good, "members": ["ImageId", "ThingTemplate"]}, ["thing-template"])
+    assert not r._valid_inherits({**good, "extra": 1}, ["thing-template"])
+    # A malformed entry is reported as invalid, not raised while the entries are sorted or counted.
+    for malformed in ({**good, "members": [{"x": 1}, "ImageId"]}, {**good, "names": [{"x": 1}]},
+                      {**good, "type": {"x": 1}}):
+        assert not r._valid_inherits(malformed, ["thing-template"])
+    assert not r._valid_inherited_keys({"ec2": {"launch-template": {"ec2:LaunchTemplate": {
+        "value": "arn", "types": [{"x": 1}]}}}}, {"ec2": {"launch-template": "arn"}})
+
+
+def test_the_vendored_table_has_run_instances_take_the_parameters_of_its_launch_template():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    inherits = table["operations"]["ec2:RunInstances"]["inherits"]
+    assert inherits["member"] == "LaunchTemplate" and inherits["type"] == "launch-template"
+    assert inherits["names"] == ["LaunchTemplate.LaunchTemplateId", "LaunchTemplate.LaunchTemplateName",
+                                 "LaunchTemplate.Version"]
+    assert {"ImageId", "KeyName", "NetworkInterfaces", "SecurityGroupIds"} <= set(inherits["members"])
+    # A template gives its subnet in its network interfaces, so a launch's SubnetId is its own.
+    assert not {"LaunchTemplate", "MinCount", "MaxCount", "DryRun", "SubnetId"} & set(inherits["members"])
+    keys = table["inheritedKeys"]["ec2"]["launch-template"]
+    assert {key: spec["value"] for key, spec in keys.items()} == {"ec2:IsLaunchTemplateResource": "specified",
+                                                                  "ec2:LaunchTemplate": "arn"}
+    assert {"launch-template", "security-group", "subnet"} <= set(keys["ec2:LaunchTemplate"]["types"])

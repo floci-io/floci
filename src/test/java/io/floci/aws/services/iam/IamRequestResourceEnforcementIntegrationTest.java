@@ -1326,6 +1326,94 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .body(containsString("DryRunOperation"));
     }
 
+    /**
+     * A launch naming a launch template takes the template's parameters where it gives none of its own, as botocore
+     * documents RunInstances' {@code LaunchTemplate}, and is checked on the resources they name: a deny on the
+     * template's security group refuses a launch giving no group of its own, and not one giving another, as the EC2
+     * handler reads it (not the SDK's {@code SecurityGroupIds}, which it ignores, nor a list numbered from past 1), nor
+     * one onto an existing interface, which has its own groups; a deny on its image refuses a launch giving a blank
+     * image, which the handler replaces with it. Each resource
+     * carries {@code ec2:LaunchTemplate}, the template's ARN, and {@code ec2:IsLaunchTemplateResource}, true unless the
+     * request names the resource itself, so the EC2 user guide's policy allowing a launch "only if they use a specific
+     * launch template" lets such a launch through and refuses one overriding the template's group.
+     */
+    @Test
+    void runInstancesTakesTheResourcesOfItsLaunchTemplateWhereItGivesNoneOfItsOwn() {
+        String group = securityGroup("res-template-");
+        String other = securityGroup("res-override-");
+        String templateName = "res-template-" + suffix();
+        String template = admin("ec2").formParam("Action", "CreateLaunchTemplate").formParam("Version", "2016-11-15")
+                .formParam("LaunchTemplateName", templateName)
+                .formParam("LaunchTemplateData.ImageId", "ami-0abcdef1234567890")
+                .formParam("LaunchTemplateData.SecurityGroupId.1", group)
+                .post("/").then().statusCode(200).extract()
+                .path("CreateLaunchTemplateResponse.launchTemplate.launchTemplateId");
+        cleanup.register(() -> admin("ec2").formParam("Action", "DeleteLaunchTemplate")
+                .formParam("Version", "2016-11-15").formParam("LaunchTemplateId", template).post("/").then()
+                .statusCode(200));
+
+        User denied = user("res-template-group");
+        denied.policy(allowOn("ec2:RunInstances", "*") + ","
+                + denyOn("ec2:RunInstances", "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":security-group/" + group));
+        refused(templateLaunchDryRun(denied, template).post("/").then(), "ec2:RunInstances");
+        // A launch naming the template by its name takes its group as one naming it by its id does.
+        refused(denied.query("ec2", "RunInstances").formParam("Version", "2016-11-15")
+                .formParam("LaunchTemplate.LaunchTemplateName", templateName).formParam("MinCount", "1")
+                .formParam("MaxCount", "1").formParam("DryRun", "true").post("/").then(), "ec2:RunInstances");
+        // The SDK's spelling, which the EC2 handler does not read, leaves the template's group in place.
+        refused(templateLaunchDryRun(denied, template).formParam("SecurityGroupIds.1", other).post("/").then(),
+                "ec2:RunInstances");
+        // Nor does a list numbered from past 1, which the handler reads as no group of the request's.
+        refused(templateLaunchDryRun(denied, template).formParam("SecurityGroupId.2", other).post("/").then(),
+                "ec2:RunInstances");
+        templateLaunchDryRun(denied, template).formParam("SecurityGroupId.1", other)
+                .post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+        // A launch onto an existing interface has that interface's groups, not the template's.
+        String eni = admin("ec2").formParam("Action", "CreateNetworkInterface").formParam("Version", "2016-11-15")
+                .formParam("SubnetId", Ec2Service.defaultSubnetId(REGION, "a", ACCOUNT)).post("/").then()
+                .statusCode(200).extract().path("CreateNetworkInterfaceResponse.networkInterface.networkInterfaceId");
+        cleanup.register(() -> admin("ec2").formParam("Action", "DeleteNetworkInterface")
+                .formParam("Version", "2016-11-15").formParam("NetworkInterfaceId", eni).post("/").then()
+                .statusCode(200));
+        templateLaunchDryRun(denied, template).formParam("NetworkInterface.1.DeviceIndex", "0")
+                .formParam("NetworkInterface.1.NetworkInterfaceId", eni)
+                .post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+        // A blank image is no image of the request's: the launch takes the template's, and is checked on it.
+        User noImage = user("res-template-image");
+        noImage.policy(allowOn("ec2:RunInstances", "*") + ","
+                + denyOn("ec2:RunInstances", "arn:aws:ec2:" + REGION + "::image/ami-0abcdef1234567890"));
+        refused(templateLaunchDryRun(noImage, template).formParam("ImageId", "").post("/").then(),
+                "ec2:RunInstances");
+        templateLaunchDryRun(noImage, template).formParam("ImageId", "ami-0fedcba9876543210")
+                .post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+
+        User onlyTheTemplate = user("res-template-only");
+        onlyTheTemplate.policy("{\"Effect\":\"Allow\",\"Action\":\"ec2:RunInstances\",\"Resource\":\"*\","
+                + "\"Condition\":{\"ArnLike\":{\"ec2:LaunchTemplate\":\"arn:aws:ec2:" + REGION + ":" + ACCOUNT
+                + ":launch-template/" + template + "\"},\"Bool\":{\"ec2:IsLaunchTemplateResource\":\"true\"}}}");
+        templateLaunchDryRun(onlyTheTemplate, template).post("/").then().statusCode(412)
+                .body(containsString("DryRunOperation"));
+        refused(templateLaunchDryRun(onlyTheTemplate, template).formParam("SecurityGroupId.1", other)
+                .post("/").then(), "ec2:RunInstances");
+    }
+
+    /** A security group the admin makes, named with {@code prefix}, removed after the test. */
+    private String securityGroup(String prefix) {
+        String group = admin("ec2").formParam("Action", "CreateSecurityGroup").formParam("Version", "2016-11-15")
+                .formParam("GroupName", prefix + suffix()).formParam("GroupDescription", "launch")
+                .post("/").then().statusCode(200).extract().path("CreateSecurityGroupResponse.groupId");
+        cleanup.register(() -> admin("ec2").formParam("Action", "DeleteSecurityGroup")
+                .formParam("Version", "2016-11-15").formParam("GroupId", group).post("/").then().statusCode(200));
+        return group;
+    }
+
+    /** A dry run of a RunInstances launching one instance from the launch template {@code template}. */
+    private static RequestSpecification templateLaunchDryRun(User user, String template) {
+        return user.query("ec2", "RunInstances").formParam("Version", "2016-11-15")
+                .formParam("LaunchTemplate.LaunchTemplateId", template).formParam("InstanceType", "t3.micro")
+                .formParam("MinCount", "1").formParam("MaxCount", "1").formParam("DryRun", "true");
+    }
+
     /** A dry run of a RunInstances launching one instance, as {@code user}. */
     private static RequestSpecification runInstancesDryRun(User user) {
         return user.query("ec2", "RunInstances").formParam("Version", "2016-11-15")

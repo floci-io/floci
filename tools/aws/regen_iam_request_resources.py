@@ -402,6 +402,7 @@ import fetch_dms_tag_keys
 import fetch_dynamodb_permissions
 import fetch_eks_access_entry_principals
 import fetch_eks_conditions
+import fetch_ec2_conditions
 import fetch_ec2_id_examples
 import fetch_ec2_request_samples
 import fetch_glue_catalog_arns
@@ -836,6 +837,25 @@ ACCOUNT_ID_DOC_RE = re.compile(r"^the id of the (?:amazon web services |aws )?ac
 # ---------------------------------------------------------------------------------------------------------------------
 SAMPLE_SOURCES = {"ec2": fetch_ec2_request_samples.OUTPUT}
 SAMPLE_FETCHERS = {"ec2": fetch_ec2_request_samples}
+
+# ---------------------------------------------------------------------------------------------------------------------
+# INHERITED_PARAMETER_SOURCES: namespaces whose requests may name a thing whose parameters a request takes where it
+# gives none of its own, as the member naming it is documented ("Any additional parameters that you specify for the new
+# instance overwrite the corresponding parameters included in the launch template", RunInstances' `LaunchTemplate`;
+# `inherits_for`), each with its vendored source of the keys a request using such a thing gives the resources it is
+# checked on (`inherited_keys`). The corresponding parameters are the members of the request named as members of the
+# thing's data, the structure its create's request holds them in (`CreateLaunchTemplate`'s `LaunchTemplateData`).
+# Granted for EC2, whose Service Authorization Reference rows say `ec2:LaunchTemplate` holds "the ARN of a launch
+# template" and `ec2:IsLaunchTemplateResource` "whether users are able to override resources that are specified in the
+# launch template" (tools/aws/fetch_ec2_conditions.py). Its file is written by its own script from that page,
+# unchanged, and the generator only reads it. Every other namespace's rows are unchanged.
+# ---------------------------------------------------------------------------------------------------------------------
+INHERITED_PARAMETER_SOURCES = {"ec2": fetch_ec2_conditions.OUTPUT}
+INHERITED_PARAMETER_FETCHERS = {"ec2": fetch_ec2_conditions}
+# A request member's documentation saying the request takes the parameters of the thing it names where it gives none.
+INHERITS_RE = re.compile(r"\boverwrite the corresponding parameters included in the (?P<thing>[a-z]+(?: [a-z]+)*)\.")
+# A member of a request, as botocore names it.
+_MEMBER_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 
 # ---------------------------------------------------------------------------------------------------------------------
 # REQUIRED_TYPE_SOURCE: which resource types each action of a granted namespace always acts on, as its page of the
@@ -1402,6 +1422,42 @@ def output_structures(model: dict) -> set[str]:
         elif shape.get("type") == "map":
             pending.append(shape["value"]["shape"])
     return reached
+
+
+def _valid_inherited_keys(inherited: object, formats: dict[str, dict[str, str]]) -> bool:
+    """Whether `inherited` is, by namespace and supported type, each key's value (`arn` or `specified`) and the
+    namespace's supported types it is given to (`inherited_keys`)."""
+    return isinstance(inherited, dict) and all(
+        namespace in INHERITED_PARAMETER_SOURCES and isinstance(kinds, dict) and all(
+            kind in formats.get(namespace, {}) and isinstance(keys, dict) and keys and list(keys) == sorted(keys)
+            and all(re.fullmatch(rf"{re.escape(namespace)}:[A-Za-z0-9]+", key) and isinstance(spec, dict)
+                    and set(spec) == {"value", "types"} and spec["value"] in ("arn", "specified")
+                    and _string_list(spec["types"]) and spec["types"] == sorted(set(spec["types"]))
+                    and all(held in formats.get(namespace, {}) for held in spec["types"])
+                    for key, spec in keys.items())
+            for kind, keys in kinds.items())
+        for namespace, kinds in inherited.items())
+
+
+def _valid_inherits(inherits: object, types: list[str]) -> bool:
+    """Whether `inherits` is a member naming a thing of a type the operation acts on, the paths of the members under it
+    the thing is named by, and the request's top-level members the thing gives where the request does not
+    (`inherits_for`)."""
+    if not isinstance(inherits, dict) or set(inherits) != {"member", "type", "names", "members"}:
+        return False
+    member, names, members = inherits["member"], inherits["names"], inherits["members"]
+    return (isinstance(member, str) and _MEMBER_NAME_RE.fullmatch(member) is not None
+            and isinstance(inherits["type"], str) and inherits["type"] in types
+            and _string_list(names) and names and len(set(names)) == len(names)
+            and all(name.startswith(member + ".") and _MEMBER_NAME_RE.fullmatch(name[len(member) + 1:])
+                    for name in names)
+            and _string_list(members) and len(members) > 1 and members == sorted(set(members))
+            and member not in members and all(_MEMBER_NAME_RE.fullmatch(name) for name in members))
+
+
+def _string_list(values: object) -> bool:
+    """Whether `values` is a list of strings alone, which can then be sorted and counted."""
+    return isinstance(values, list) and all(isinstance(value, str) for value in values)
 
 
 def _valid_made_keys(made_keys: object, operations: dict, resource_keys_document: dict) -> bool:
@@ -4569,7 +4625,84 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         entry["locatedApart"] = located_apart
     if operation in measured_actions():
         entry["forwarded"] = forwarded_for(operation, types, models, forwarded or {})
+    inherits = inherits_for(operation, types, resources, models)
+    if inherits:
+        entry["inherits"] = inherits
     return wire_named(entry, models, operation.split(":", 1)[1])
+
+
+def inherits_for(operation: str, types: list[str], resources: list[dict], models: dict[str, dict]) -> dict | None:
+    """The thing a member of the operation's request names whose parameters the request takes where it gives none of
+    its own (`INHERITS_RE`), in a namespace `INHERITED_PARAMETER_SOURCES` grants: the member, the type the thing is,
+    which the action acts on and a resource fills from a member the thing is named by, the paths of those members (its
+    id, its name and its version), and the request's top-level members named as the thing's data's
+    (`inherited_members`). None where the request has no such member."""
+    namespace, name = operation.split(":", 1)
+    if namespace not in INHERITED_PARAMETER_SOURCES:
+        return None
+    for model in models.values():
+        spec = model["operations"].get(name)
+        if spec is None or "input" not in spec:
+            continue
+        shapes = model["shapes"]
+        request = shapes[spec["input"]["shape"]].get("members", {})
+        for member, ref in request.items():
+            found = INHERITS_RE.search(_lead_text(ref.get("documentation")))
+            shape = shapes[ref["shape"]]
+            if found is None or shape.get("type") != "structure":
+                continue
+            kind = found.group("thing").replace(" ", "-")
+            names = [f"{member}.{field}" for field in shape.get("members", {})]
+            members = inherited_members(model, kind, set(request) - {member})
+            if kind in types and members and any(
+                    resource.get("type") == kind and set(resource.get("fill", {}).values()) & set(names)
+                    for resource in resources):
+                return {"member": member, "type": kind, "names": names, "members": members}
+    return None
+
+
+def inherited_members(model: dict, kind: str, request: set[str]) -> list[str]:
+    """The members of `request` named as members of the data a thing of the type holds: of the structures the request
+    of the type's create holds (`CreateLaunchTemplate`'s), the one sharing the most names with `request`
+    (`LaunchTemplateData`), where it shares more than one."""
+    create = model["operations"].get("Create" + "".join(word.capitalize() for word in kind.split("-")))
+    if create is None or "input" not in create:
+        return []
+    shapes = model["shapes"]
+    top = shapes[create["input"]["shape"]]
+    candidates = [top] + [shapes[ref["shape"]] for ref in top.get("members", {}).values()
+                          if shapes[ref["shape"]].get("type") == "structure"]
+    shared = max((sorted(request & set(shape.get("members", {}))) for shape in candidates), key=len)
+    return shared if len(shared) > 1 else []
+
+
+def inherited_keys(documents: list[dict], operations: dict[str, dict]) -> dict[str, dict[str, dict]]:
+    """The keys a request using a thing whose parameters it takes (an operation's `inherits`) gives the resources it is
+    checked on, by namespace and the thing's type, from the namespace's vendored source
+    (`INHERITED_PARAMETER_SOURCES`): a key whose row says it holds "the ARN of a <thing>" is `arn`, the thing's ARN; one
+    whose row says it holds whether users are able to override resources "specified in the <thing>" is `specified`,
+    true on a resource the thing gives the request, or the request makes, and false on one the request names itself.
+    Each with the resource types the Service Reference gives the key."""
+    things = {(namespace_of(operation), entry["inherits"]["type"])
+              for operation, entry in operations.items() if "inherits" in entry}
+    found: dict[str, dict[str, dict]] = {}
+    for document in documents:
+        namespace = document["Name"]
+        if namespace not in INHERITED_PARAMETER_SOURCES:
+            continue
+        rows = json.loads(INHERITED_PARAMETER_SOURCES[namespace].read_text(encoding="utf-8"))["keys"]
+        held = {resource["Name"]: set(resource.get("ConditionKeys", [])) for resource in document.get("Resources", [])}
+        for kind in sorted(kind for of, kind in things if of == namespace):
+            words = kind.replace("-", " ")
+            keys = {}
+            for row in rows:
+                value = "arn" if row.get("arnOf") == words else "specified" if row.get("specifiedIn") == words else None
+                holders = sorted(name for name, keys_held in held.items() if row["key"] in keys_held)
+                if value and holders:
+                    keys[row["key"]] = {"value": value, "types": holders}
+            if keys:
+                found.setdefault(namespace, {})[kind] = dict(sorted(keys.items()))
+    return found
 
 
 JSON_PROTOCOLS = frozenset({"json", "rest-json"})
@@ -7099,6 +7232,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
         "containerTagKeys": container_tag_keys(documents, formats),
         "resourceKeys": keys,
         "madeResourceKeys": made_resource_keys(documents, data, namespaces, keys, operations),
+        "inheritedKeys": inherited_keys(documents, operations),
         "unqualified": unqualified,
         "mintedIds": minted,
         "mintedSuffixes": suffixes,
@@ -7317,8 +7451,8 @@ def render(document: dict) -> str:
     lines = ["{"]
     for key in ("_source", "namespaces", "notCovered", "otherNamespaces", "arnFormats", "pathFormats",
                 "resourceTagKeys", "tagKeyFormats", "containerTagKeys",
-                "resourceKeys", "madeResourceKeys", "unqualified", "mintedIds", "mintedSuffixes", "integerVariables",
-                "withoutLeadingSlash",
+                "resourceKeys", "madeResourceKeys", "inheritedKeys", "unqualified", "mintedIds", "mintedSuffixes",
+                "integerVariables", "withoutLeadingSlash",
                 "alternateFormats", "narrowerFormats", "tagParents",
                 "forwardedActions",
                 "statementActions", "statements"):
@@ -7446,6 +7580,8 @@ def validate(document: dict) -> list[str]:
     if not _valid_made_keys(document.get("madeResourceKeys", {}), document.get("operations", {}),
                             resource_keys_document):
         problems.append("madeResourceKeys is not structure keys of the resources creates make")
+    if not _valid_inherited_keys(document.get("inheritedKeys", {}), formats):
+        problems.append("inheritedKeys is not the ARN and override keys of a type a request takes parameters from")
     unqualified = document.get("unqualified")
     if not isinstance(unqualified, dict) or not all(
             isinstance(kinds, list) and kinds and all(isinstance(kind, str) and kind in formats.get(namespace, {})
@@ -7493,7 +7629,7 @@ def validate(document: dict) -> list[str]:
             continue
         if not isinstance(entry, dict) or not {"action", "types", "resources"} <= set(entry) <= {
                 "action", "types", "actions", "resources", "creates", "makes", "located", "locatedApart", "targets",
-                "forwarded", "ec2Query", "unread"}:
+                "forwarded", "ec2Query", "unread", "inherits"}:
             problems.append(f"{operation} is not an action, its types and its resources")
             continue
         if not isinstance(entry["action"], str) or not OPERATION_RE.match(entry["action"]) \
@@ -7503,6 +7639,9 @@ def validate(document: dict) -> list[str]:
         if not isinstance(types, list) or not all(isinstance(kind, str) for kind in types):
             problems.append(f"{operation} has no list of resource types")
             continue
+        if "inherits" in entry and not _valid_inherits(entry["inherits"], types):
+            problems.append(f"{operation} takes the parameters of {entry['inherits']!r}, no thing of a type it acts on "
+                            f"named by members of its request")
         several = entry.get("actions")
         if several is not None and (namespace not in PERMISSION_SOURCES or not isinstance(several, dict)
                                     or not several or not all(
@@ -8047,6 +8186,8 @@ def main(argv: list[str] | None = None) -> int:
         if document.get("madeResourceKeys", {}) != made_resource_keys(documents, botocore_data, document["namespaces"],
                                                                       upstream_keys, document["operations"]):
             untrue.append("madeResourceKeys differ from AWS Service Reference, botocore and AWS's samples")
+        if document.get("inheritedKeys", {}) != inherited_keys(documents, document["operations"]):
+            untrue.append("inheritedKeys differ from AWS Service Reference and the vendored key rows")
         untrue += verify_forwarded(document, documents)
         untrue += verify_permission_actions(document, documents)
         untrue += verify_group_actions(document, documents)
@@ -8065,6 +8206,8 @@ def main(argv: list[str] | None = None) -> int:
             untrue += verify_sources(OWNER_ACCOUNT_SOURCES, OWNER_ACCOUNT_FETCHERS)
             untrue += verify_sources(PRINCIPAL_SOURCES, PRINCIPAL_FETCHERS)
             untrue += verify_sources(MEMBER_SOURCES, MEMBER_FETCHERS)
+            # EC2 has sample and ARN format sources too, so verified apart.
+            untrue += verify_sources(INHERITED_PARAMETER_SOURCES, INHERITED_PARAMETER_FETCHERS)
             untrue += verify_required_type_source()
         except OSError as e:
             print(f"error: {e}", file=sys.stderr)

@@ -1,11 +1,16 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.ec2.model.Tag;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.MultivaluedMap;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -15,6 +20,8 @@ import java.util.Optional;
 /** Resolves EC2 names and attachments and reads the tags of the resource an ARN names. */
 @ApplicationScoped
 public class Ec2StoredResourceArns implements StoredResourceArns {
+
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapperBuilder().build();
 
     private final Ec2Service ec2;
     private final RegionResolver regionResolver;
@@ -58,6 +65,22 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
                     .findFirst();
         }
         return find(type, names, region);
+    }
+
+    /**
+     * Of the data of the version of a launch template a launch names by its id, its name and its version, what the
+     * launch takes beside its own parameters ({@link Ec2LaunchTemplateInputs#taken}), as RunInstances applies it.
+     */
+    @Override
+    public Optional<JsonNode> parameters(String type, Map<String, String> names, Map<String, String> request,
+                                         String region) {
+        if (!"launch-template".equals(type)) {
+            return Optional.empty();
+        }
+        MultivaluedMap<String, String> sent = new MultivaluedHashMap<>();
+        request.forEach(sent::putSingle);
+        return ec2.heldLaunchTemplateData(region, names.get("LaunchTemplateId"), names.get("LaunchTemplateName"),
+                names.get("Version")).map(data -> MAPPER.valueToTree(Ec2LaunchTemplateInputs.taken(data, sent)));
     }
 
     @Override

@@ -18,6 +18,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Ec2Exception;
 import software.amazon.awssdk.services.ec2.model.LaunchTemplate;
+import software.amazon.awssdk.services.ec2.model.RunInstancesResponse;
 
 import java.net.URI;
 import java.util.List;
@@ -32,6 +33,8 @@ import java.util.concurrent.TimeUnit;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 
 @QuarkusTest
@@ -261,6 +264,54 @@ class Ec2LaunchTemplateNameIamIntegrationTest {
                 if (replacement != null) {
                     remove(admin, replacement.launchTemplateId());
                 }
+            }
+        }
+    }
+
+    /**
+     * A launch from a template's latest version takes the version its authorization read, whatever version the
+     * template gains in between, so IAM checks the resources the launch then uses.
+     */
+    @Test
+    void aLaunchTakesTheVersionItsAuthorizationRead() throws Exception {
+        try (Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1, endpoint)) {
+            String name = "pinned-" + UUID.randomUUID();
+            LaunchTemplate template = admin.createLaunchTemplate(r -> r.launchTemplateName(name)
+                    .launchTemplateData(d -> d.imageId("ami-0abcdef1234567890").instanceType("t3.micro")))
+                    .launchTemplate();
+            CountDownLatch read = new CountDownLatch(1);
+            CountDownLatch changed = new CountDownLatch(1);
+            doAnswer(invocation -> {
+                Object found = invocation.callRealMethod();
+                read.countDown();
+                assertTrue(changed.await(15, TimeUnit.SECONDS), "the new version must exist before the launch");
+                return found;
+            }).when(resources).parameters(eq("launch-template"), anyMap(), anyMap(), eq("us-east-1"));
+            String policy = """
+                    {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ec2:RunInstances","Resource":"*"}]}
+                    """;
+            ExecutorService worker = Executors.newSingleThreadExecutor();
+            try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "lt-pin-", "launch", policy);
+                    Ec2Client caller = client(user)) {
+                Future<RunInstancesResponse> launch = worker.submit(() -> caller.runInstances(r -> r.minCount(1)
+                        .maxCount(1).launchTemplate(t -> t.launchTemplateId(template.launchTemplateId())
+                                .version("$Latest"))));
+                assertTrue(read.await(15, TimeUnit.SECONDS), "IAM must read the template's latest version");
+                admin.createLaunchTemplateVersion(r -> r.launchTemplateId(template.launchTemplateId())
+                        .launchTemplateData(d -> d.imageId("ami-22222222")));
+                changed.countDown();
+                String instance = launch.get(15, TimeUnit.SECONDS).instances().getFirst().instanceId();
+                try {
+                    assertEquals("ami-0abcdef1234567890", admin.describeInstances(r -> r.instanceIds(instance))
+                            .reservations().getFirst().instances().getFirst().imageId());
+                } finally {
+                    admin.terminateInstances(r -> r.instanceIds(instance));
+                }
+            } finally {
+                changed.countDown();
+                worker.shutdownNow();
+                assertTrue(worker.awaitTermination(15, TimeUnit.SECONDS));
+                remove(admin, template.launchTemplateId());
             }
         }
     }

@@ -12743,11 +12743,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             ensureLaunchTemplateVersions(launchTemplate);
             String nextDefault = launchTemplate.getDefaultVersionNumber();
             if (defaultVersion != null && !defaultVersion.isBlank()) {
-                String resolved = switch (defaultVersion) {
-                    case "$Latest" -> launchTemplate.getLatestVersionNumber();
-                    case "$Default" -> launchTemplate.getDefaultVersionNumber();
-                    default -> defaultVersion;
-                };
+                String resolved = selectedVersion(launchTemplate, defaultVersion);
                 int requested = parseLaunchTemplateVersion(resolved);
                 int latest = parseLaunchTemplateVersion(launchTemplate.getLatestVersionNumber());
                 if (requested < 1 || requested > latest
@@ -12799,6 +12795,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /** The caller's stored launch-template ARN, without creating defaults or changing the template. */
     Optional<String> findLaunchTemplateArn(String region, String name) {
+        return findLaunchTemplateId(region, name).map(found -> AwsArnUtils.Arn.of("ec2", region, callerAccountId(),
+                "launch-template/" + found).toString());
+    }
+
+    /** The id of the caller's launch template of the name, without creating defaults or changing the template. */
+    private Optional<String> findLaunchTemplateId(String region, String name) {
         String id;
         try {
             id = launchTemplateSelections == null ? launchTemplateIdByName(region, name)
@@ -12808,14 +12810,68 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             LOG.debug("No active request context for launch-template authorization");
             id = launchTemplateIdByName(region, name);
         }
-        return Optional.ofNullable(id).map(found -> AwsArnUtils.Arn.of("ec2", region, callerAccountId(),
-                "launch-template/" + found).toString());
+        return Optional.ofNullable(id);
+    }
+
+    /**
+     * The data of the version of the caller's launch template, named by its id or else its name, that a launch names
+     * ({@code version}: a number, {@code $Latest} or {@code $Default}, the default where blank), a copy, read without
+     * creating defaults or changing the template; empty when there is no such template or version. The version it
+     * reads is the one the launch then takes ({@link #resolveLaunchTemplateData}), whatever version the template
+     * gains or makes its default in between.
+     */
+    Optional<LaunchTemplateData> heldLaunchTemplateData(String region, String id, String name, String version) {
+        String templateId = id != null && !id.isBlank() ? id
+                : name == null || name.isBlank() ? null : findLaunchTemplateId(region, name).orElse(null);
+        if (templateId == null) {
+            return Optional.empty();
+        }
+        return AccountAwareStorageBackend.readInAccount(launchTemplates, callerAccountId(), key(region, templateId))
+                .flatMap(template -> {
+                    synchronized (template) {
+                        String resolved = selectedVersion(template, version == null || version.isBlank()
+                                ? template.getDefaultVersionNumber() : version);
+                        pinLaunchTemplateVersion(region, templateId, version, resolved);
+                        // A template stored before its versions were kept holds its latest version's data alone.
+                        LaunchTemplateData data = !template.getVersions().isEmpty()
+                                ? template.getVersions().get(resolved)
+                                : Objects.equals(resolved, template.getLatestVersionNumber())
+                                        ? template.getData() : null;
+                        return Optional.ofNullable(data).map(LaunchTemplateData::new);
+                    }
+                });
     }
 
     private String launchTemplateIdByName(String region, String name) {
         return launchTemplates.scan(k -> true).stream()
                 .filter(template -> region.equals(template.getRegion()) && name.equals(template.getLaunchTemplateName()))
                 .map(LaunchTemplate::getLaunchTemplateId).findFirst().orElse(null);
+    }
+
+    /** Records, for the rest of the request, the version a launch's requested {@code version} resolved to. */
+    private void pinLaunchTemplateVersion(String region, String id, String version, String resolved) {
+        try {
+            if (launchTemplateSelections != null) {
+                launchTemplateSelections.get().pin(callerAccountId(), region, id, requested(version), resolved);
+            }
+        } catch (ContextNotActiveException expected) {
+            LOG.debug("No active request context for launch-template version selection");
+        }
+    }
+
+    /** The version {@link #pinLaunchTemplateVersion} recorded for the request's {@code version}, or null. */
+    private String pinnedLaunchTemplateVersion(String region, String id, String version) {
+        try {
+            return launchTemplateSelections == null ? null
+                    : launchTemplateSelections.get().pinned(callerAccountId(), region, id, requested(version));
+        } catch (ContextNotActiveException expected) {
+            LOG.debug("No active request context for launch-template version selection");
+            return null;
+        }
+    }
+
+    private static String requested(String version) {
+        return version == null || version.isBlank() ? "" : version;
     }
 
     private Ec2LaunchTemplateSelections.Selection selectedLaunchTemplate(String region, String name) {
@@ -12901,9 +12957,11 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         ensureDefaultResources(region);
         LaunchTemplate launchTemplate = findLaunchTemplate(region, id, name);
         synchronized (launchTemplate) {
+            // The version the launch's authorization read, where it read one (heldLaunchTemplateData).
+            String pinned = pinnedLaunchTemplateVersion(region, launchTemplate.getLaunchTemplateId(), version);
             String resolvedVersion = resolveLaunchTemplateVersion(
                     launchTemplate,
-                    version,
+                    pinned != null ? pinned : version,
                     launchTemplate.getDefaultVersionNumber());
             LaunchTemplateData data = new LaunchTemplateData(versionData(launchTemplate, resolvedVersion));
             if (decodeUserData) {
@@ -13082,11 +13140,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                                                 String defaultWhenMissing) {
         ensureLaunchTemplateVersions(launchTemplate);
         String candidate = requestedVersion == null || requestedVersion.isBlank() ? defaultWhenMissing : requestedVersion;
-        String resolved = switch (candidate) {
-            case "$Latest" -> launchTemplate.getLatestVersionNumber();
-            case "$Default" -> launchTemplate.getDefaultVersionNumber();
-            default -> candidate;
-        };
+        String resolved = selectedVersion(launchTemplate, candidate);
         int requested = parseLaunchTemplateVersion(resolved);
         int latest = parseLaunchTemplateVersion(launchTemplate.getLatestVersionNumber());
         if (requested < 1 || requested > latest || !launchTemplate.getVersions().containsKey(resolved)) {
@@ -13094,6 +13148,15 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                     "The specified launch template version does not exist.", 400);
         }
         return resolved;
+    }
+
+    /** The version number {@code version} names: the template's latest or default for those names, else itself. */
+    private static String selectedVersion(LaunchTemplate launchTemplate, String version) {
+        return switch (version) {
+            case "$Latest" -> launchTemplate.getLatestVersionNumber();
+            case "$Default" -> launchTemplate.getDefaultVersionNumber();
+            default -> version;
+        };
     }
 
     private LaunchTemplateData versionData(LaunchTemplate launchTemplate, String version) {
