@@ -136,7 +136,8 @@ class IamConditionContextResolverTest {
     /**
      * A Bedrock inference request is checked with the guardrail it applies as AWS gives
      * {@code bedrock:GuardrailIdentifier}: its ARN, {@code :} and a numeric version, its ARN alone for the DRAFT
-     * version, read from InvokeModel's headers beside its service tier, and from Converse's {@code guardrailConfig},
+     * version, a guardrail named by its ID being the one of that ID in the caller's account and the request's Region,
+     * read from InvokeModel's headers beside its service tier, and from Converse's {@code guardrailConfig},
      * beside its {@code serviceTier}'s type, which the table gives under Converse's own name though AWS authorizes
      * it as {@code bedrock:InvokeModel}. StartAsyncInvoke, authorized the same, carries neither, so InvokeModel's
      * headers are not read for it.
@@ -153,8 +154,16 @@ class IamConditionContextResolverTest {
         when(invoke.getHeaderString("X-Amzn-Bedrock-GuardrailVersion")).thenReturn("DRAFT");
         assertEquals(List.of(guardrail),
                 resolver.resolve("bedrock", "bedrock:InvokeModel", invoke).get("bedrock:GuardrailIdentifier"));
-        // The key holds an ARN, which a guardrail named by its id alone gives none of.
+        // A guardrail named by its ID is the caller's guardrail of that ID, its ARN followed by the version as before.
+        String callers = "arn:aws:bedrock:us-east-1:123456789012:guardrail/gr1";
         when(invoke.getHeaderString("X-Amzn-Bedrock-GuardrailIdentifier")).thenReturn("gr1");
+        assertEquals(List.of(callers),
+                resolver.resolve("bedrock", "bedrock:InvokeModel", invoke).get("bedrock:GuardrailIdentifier"));
+        when(invoke.getHeaderString("X-Amzn-Bedrock-GuardrailVersion")).thenReturn("3");
+        assertEquals(List.of(callers + ":3"),
+                resolver.resolve("bedrock", "bedrock:InvokeModel", invoke).get("bedrock:GuardrailIdentifier"));
+        // A malformed ARN, which Bedrock refuses rather than reading as an ID, names no guardrail of that ID.
+        when(invoke.getHeaderString("X-Amzn-Bedrock-GuardrailIdentifier")).thenReturn("arn:aws:bedrock");
         assertFalse(resolver.resolve("bedrock", "bedrock:InvokeModel", invoke)
                 .containsKey("bedrock:GuardrailIdentifier"));
 
@@ -169,6 +178,13 @@ class IamConditionContextResolverTest {
         assertEquals(Map.of("bedrock:GuardrailIdentifier", List.of(guardrail + ":1"),
                         "bedrock:ServiceTier", List.of("priority")),
                 resolver.resolve("bedrock", "bedrock:InvokeModel", converse));
+        String byId = "{\"guardrailConfig\":{\"guardrailIdentifier\":\"gr1\",\"guardrailVersion\":\"DRAFT\"}}";
+        when(converse.getProperty("floci.bufferedJsonBody")).thenReturn(json(byId));
+        assertEquals(List.of(callers),
+                resolver.resolve("bedrock", "bedrock:InvokeModel", converse).get("bedrock:GuardrailIdentifier"));
+        // A request a service sends as the caller names the caller's guardrail.
+        assertEquals(List.of("arn:aws:bedrock:us-east-1:222222222222:guardrail/gr1"), resolver.jsonRequestConditions(
+                "bedrock:Converse", json(byId), "us-east-1", "222222222222").get("bedrock:GuardrailIdentifier"));
 
         ContainerRequestContext async = mock(ContainerRequestContext.class);
         when(async.getProperty(IamEnforcementFilter.RESOLVED_OPERATION_PROPERTY))
@@ -1141,7 +1157,8 @@ class IamConditionContextResolverTest {
      * finds it by: {@code ecs:namespace} the ARN of the Cloud Map namespace of that name a Service Connect
      * configuration names, or ListServicesByNamespace lists the services of; in a request a service makes for a
      * caller, the caller's namespace, found in the caller's account alone. An ARN given is kept as it is, and a name
-     * that matches none of the caller's namespaces gives none.
+     * that matches none of the caller's namespaces gives none; a name starting with {@code arn:} that is no whole ARN
+     * is a name, which CreateService joins the namespace of that name by.
      */
     @Test
     void anArnKeyNamingAnotherServicesResourceByItsNameHoldsTheArnThatServiceFindsItBy() throws Exception {
@@ -1161,8 +1178,8 @@ class IamConditionContextResolverTest {
 
             @Override
             public Optional<String> findNamedByOtherService(String type, String name, String region) {
-                return "namespace".equals(type) && "blue".equals(name) && "us-east-1".equals(region)
-                        ? Optional.of(namespace) : Optional.empty();
+                return "namespace".equals(type) && ("blue".equals(name) || "arn:aws:servicediscovery".equals(name))
+                        && "us-east-1".equals(region) ? Optional.of(namespace) : Optional.empty();
             }
 
             @Override
@@ -1180,6 +1197,10 @@ class IamConditionContextResolverTest {
         Map<String, List<String>> gone = reading.resolve("ecs", "ecs:ListServicesByNamespace",
                 webRequest("POST", "/", "{\"namespace\":\"gone\"}"));
         assertTrue(gone == null || !gone.containsKey("ecs:namespace"), String.valueOf(gone));
+        String arnLike = "{\"serviceName\":\"api\",\"taskDefinition\":\"web\","
+                + "\"serviceConnectConfiguration\":{\"enabled\":true,\"namespace\":\"arn:aws:servicediscovery\"}}";
+        assertEquals(List.of(namespace), reading.resolve("ecs", "ecs:CreateService",
+                webRequest("POST", "/", arnLike)).get("ecs:namespace"));
         String service = "{\"serviceName\":\"api\",\"taskDefinition\":\"web\","
                 + "\"serviceConnectConfiguration\":{\"enabled\":true,\"namespace\":\"blue\"}}";
         assertEquals(List.of(namespace), reading.resolve("ecs", "ecs:CreateService",
@@ -1192,18 +1213,29 @@ class IamConditionContextResolverTest {
 
     /**
      * Every resource the request condition key table gives a key holding an ARN reads as the request resources table
-     * reads one, of the type it names, or as the type of another service it names, which that service finds; none is
-     * of an action whose request is read from a form or parameters alone.
+     * reads one, of the type it names, as the type of another service it names, which that service finds, or as a type
+     * of the action's namespace and the place of the key's format holding its ID; none is of an action whose request is
+     * read from a form or parameters alone.
      */
     @Test
     void everyResourceTheTableGivesAnArnKeyIsOneTheRequestResourcesTableReads() {
         int read = 0;
         int found = 0;
+        int placed = 0;
         for (Map.Entry<String, JsonNode> action : RequestConditionKeys.section("arnKeyResources").properties()) {
             for (Map.Entry<String, JsonNode> key : action.getValue().properties()) {
                 String type = JsonNodes.asText(key.getValue().path("type"));
                 RequestResourceMembers.Resource resource = RequestConditionKeys.arnResource(action.getKey(),
                         key.getKey());
+                if (key.getValue().has("place")) {
+                    assertNull(resource);
+                    String namespace = action.getKey().substring(0, action.getKey().indexOf(':'));
+                    assertEquals(new RequestConditionKeys.PlacedResource(namespace, type,
+                            JsonNodes.asText(key.getValue().path("place"))),
+                            RequestConditionKeys.placedResource(action.getKey(), key.getKey()));
+                    placed++;
+                    continue;
+                }
                 if (key.getValue().has("namespace")) {
                     assertNull(resource);
                     assertEquals(new RequestConditionKeys.FoundResource(
@@ -1213,12 +1245,14 @@ class IamConditionContextResolverTest {
                     continue;
                 }
                 assertNull(RequestConditionKeys.foundResource(action.getKey(), key.getKey()));
+                assertNull(RequestConditionKeys.placedResource(action.getKey(), key.getKey()));
                 assertEquals(List.of(type), resource.types());
                 read++;
             }
         }
         assertEquals(49, read);
         assertEquals(3, found);
+        assertEquals(4, placed);
         assertNull(RequestConditionKeys.arnResource("ecs:RunTask", "ecs:task"));
         // The requests read from a Query form or a URL's parameters alone name none by a name: STS's trust forms,
         // EC2 Instance Connect's tunnels and Session Manager's channels.

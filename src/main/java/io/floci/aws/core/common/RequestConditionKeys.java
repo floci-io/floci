@@ -203,20 +203,37 @@ final class RequestConditionKeys {
     }
 
     /**
-     * A resource of type {@code type} of the service of {@code namespace}, which that service finds by the name or id a
-     * request gives ({@link StoredResourceArns#find}).
+     * A resource of type {@code type} of the service of {@code namespace}, which that service finds by the name a
+     * request gives ({@link StoredResourceArns#findNamedByOtherService}).
      */
     record FoundResource(String namespace, String type) {}
 
     /**
-     * The {@code arnKeyResources} section, read once, each entry as the request resources table reads a resource, or as
-     * the type of another service it names.
+     * The resource {@code action}'s {@code key}, whose value is an ARN and whose member is a format of members, is the
+     * ARN of, where the format's place {@link PlacedResource#place} gives it by its ID: the guardrail Bedrock's
+     * {@code bedrock:GuardrailIdentifier} holds the ARN of, ahead of its version, which a request names by its ID or
+     * its ARN. Null when the table gives none.
+     */
+    static PlacedResource placedResource(String action, String key) {
+        return ArnResources.PLACED.getOrDefault(action, Map.of()).get(key);
+    }
+
+    /**
+     * A resource of type {@code type} of {@code namespace}, the action's, whose ARN ends in the ID the place
+     * {@code place} of a key's format of members holds ({@link RequestResources#idArn}).
+     */
+    record PlacedResource(String namespace, String type, String place) {}
+
+    /**
+     * The {@code arnKeyResources} section, read once, each entry as the request resources table reads a resource, as
+     * the type of another service it names, or as a type and the place of a format holding its ID.
      */
     private static final class ArnResources {
 
         private static final Map<String, Map<String, RequestResourceMembers.Resource>> RESOURCES =
                 new LinkedHashMap<>();
         private static final Map<String, Map<String, FoundResource>> FOUND = new LinkedHashMap<>();
+        private static final Map<String, Map<String, PlacedResource>> PLACED = new LinkedHashMap<>();
 
         static {
             TABLE.path("arnKeyResources").properties().forEach(action -> action.getValue().properties().forEach(key -> {
@@ -225,6 +242,21 @@ final class RequestConditionKeys {
                             + " of " + action.getKey() + " a resource, no key holding an ARN read from one member");
                 }
                 JsonNode entry = key.getValue();
+                if (entry.has("place")) {
+                    PlacedResource placed = new PlacedResource(action.getKey().substring(0,
+                            action.getKey().indexOf(':')), JsonNodes.asText(entry.path("type")),
+                            JsonNodes.asText(entry.path("place")));
+                    String member = members(action.getKey(), key.getKey()).getFirst();
+                    if (!RequestResourceMembers.table().formats().getOrDefault(placed.namespace(), Map.of())
+                            .containsKey(placed.type()) || !member.contains("{" + placed.place() + "}")) {
+                        throw new IllegalStateException("The request condition key table gives " + key.getKey()
+                                + " of " + action.getKey() + " the resource type " + placed.type() + " in the place "
+                                + placed.place() + ", which the request resources table or the key's member does not "
+                                + "give");
+                    }
+                    PLACED.computeIfAbsent(action.getKey(), named -> new LinkedHashMap<>()).put(key.getKey(), placed);
+                    return;
+                }
                 if (!entry.has("namespace")) {
                     RESOURCES.computeIfAbsent(action.getKey(), named -> new LinkedHashMap<>())
                             .put(key.getKey(), RequestResourceMembers.resourceOf(action.getKey(), entry));

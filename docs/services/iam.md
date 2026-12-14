@@ -5080,8 +5080,10 @@ floci populates:
 - `bedrock:GuardrailIdentifier`: the guardrail an `InvokeModel`, `InvokeModelWithResponseStream`, `Converse` or
   `ConverseStream` request applies, as its ARN followed by `:` and its version for a numeric version, and as its ARN
   alone for its `DRAFT` version, read from `InvokeModel`'s `X-Amzn-Bedrock-GuardrailIdentifier` and
-  `X-Amzn-Bedrock-GuardrailVersion` headers and from `Converse`'s `guardrailConfig`. A request applying no guardrail,
-  or naming its guardrail by its id rather than its ARN, carries none, so a `StringEquals` on the key refuses it.
+  `X-Amzn-Bedrock-GuardrailVersion` headers and from `Converse`'s `guardrailConfig`. A request naming its guardrail by
+  its ID gives the key the ARN of the caller's guardrail of that ID in the request's Region, followed by its version
+  the same way. An identifier starting with `arn:` is never read as an ID, as Bedrock refuses a malformed one, so it
+  gives the key no value unless it is a whole ARN. A request applying no guardrail carries none, so a `StringEquals` on the key refuses it.
   Neither botocore nor the Service Reference says which members carry the key or how they are joined, so a vendored
   source, `tools/aws/sources/bedrock-guardrail-condition-keys.json`, written by
   `tools/aws/fetch_bedrock_guardrail_conditions.py`, gives them from three pages: the
@@ -5091,7 +5093,10 @@ floci populates:
   which names "the guardrail that you want to use" and its version, which "can also be DRAFT", and the
   [Bedrock user guide](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-permissions-id.html)'s
   examples, which give the numeric version as the ARN with `:1` and the `DRAFT` version as the ARN alone, and list the
-  four operations. `Converse` and `ConverseStream` are authorized as `bedrock:InvokeModel` and
+  four operations. The Service Authorization Reference's table of Bedrock's resource types gives the `DRAFT` example's
+  value as the ARN of a `guardrail`, `arn:${Partition}:bedrock:${Region}:${Account}:guardrail/${GuardrailId}`, so
+  the `arnKeyResources` section of `request-condition-keys.json` gives the key that type and the place of the format
+  holding its ID, which Floci fills with the ARN of the guardrail of that ID. `Converse` and `ConverseStream` are authorized as `bedrock:InvokeModel` and
   `bedrock:InvokeModelWithResponseStream` but carry the guardrail in their body, so `request-condition-keys.json`
   gives their members under their own names, as it does for every operation the actions table
   `iam-authorized-actions.json` authorizes under another action's name; its `omittedPlaces` gives the version a
@@ -5214,7 +5219,9 @@ floci populates:
   namespace by its name is checked on the ARN of the caller's namespace of that name in the Region, as Cloud Map holds
   it and as ECS looks it up, `arn:aws:servicediscovery:us-east-1:123456789012:namespace/` followed by its ID. A name
   that matches none of the caller's namespaces in the Region gives the key no value, and an ARN is kept as it is. A
-  vendored source, `tools/aws/sources/ecs-condition-keys.json`, written by `tools/aws/fetch_ecs_conditions.py` from
+  name starting with `arn:` that is no whole ARN is looked up as a name, as `CreateService` and `UpdateService` join
+  the namespace of that name. A vendored source, `tools/aws/sources/ecs-condition-keys.json`, written by
+  `tools/aws/fetch_ecs_conditions.py` from
   the [Service Authorization
   Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_ecs.html), gives
   the key "the ARN of AWS Cloud Map namespace", the reference's list of services gives "AWS Cloud Map

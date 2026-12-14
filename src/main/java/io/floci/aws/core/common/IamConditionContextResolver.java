@@ -103,11 +103,11 @@ public class IamConditionContextResolver {
     private static final Function<RequestResourceMembers.Resource, List<String>> NAMING_NOTHING =
             resource -> List.of();
     /**
-     * Finds no resource of another service a key holding an ARN is the ARN of, for the same requests as
-     * {@link #NAMING_NOTHING} ({@link RequestConditionKeys#foundResource}).
+     * Gives no ARN for a value naming a resource otherwise, for the same requests as {@link #NAMING_NOTHING}: finds no
+     * resource of another service, and keeps an ID as it is.
      */
-    private static final BiFunction<RequestConditionKeys.FoundResource, String, Optional<String>> FINDING_NOTHING =
-            (resource, value) -> Optional.empty();
+    private static final ValueArns FINDING_NOTHING = new ValueArns((resource, value) -> Optional.empty(),
+            (resource, id) -> null);
 
     /** Set by {@code ResourceArnBuilder.readJsonBody}, which runs earlier in the same filter pass. */
     static final String BUFFERED_JSON_BODY = "floci.bufferedJsonBody";
@@ -874,10 +874,12 @@ public class IamConditionContextResolver {
         Function<RequestResourceMembers.Resource, List<String>> named = resource -> RequestResources.resourceArns(
                 entry, resource, ctx, regionResolver.partitionForRegion(region), region, requestContext.getAccountId(),
                 storedResourceArns(namespace), IamActionRegistry.pathLabels(credentialScope, ctx));
-        // Another service's resource is found by that service in the request's account, as the request names it.
-        BiFunction<RequestConditionKeys.FoundResource, String, Optional<String>> found = (resource, value) ->
-                Optional.ofNullable(storedResourceArns(resource.namespace()))
-                        .flatMap(stored -> stored.findNamedByOtherService(resource.type(), value, region));
+        // Another service's resource is found by that service in the request's account, as the request names it, and
+        // the action's resource named by its ID is the one of that ID in the request's account.
+        ValueArns found = new ValueArns(
+                (resource, value) -> Optional.ofNullable(storedResourceArns(resource.namespace()))
+                        .flatMap(stored -> stored.findNamedByOtherService(resource.type(), value, region)),
+                idArns(region, requestContext.getAccountId()));
         RequestConditionSpelling spelling = requestConditionSpelling(namespace);
         String list = RequestConditionKeys.entryList(entry);
         JsonNode entries = list == null || jsonBody == null ? null : jsonBody.path(list);
@@ -929,6 +931,35 @@ public class IamConditionContextResolver {
             contexts.add(entryContext);
         }
         return contexts;
+    }
+
+    /**
+     * The ARN a request's value names a resource by, for a key holding one, where the value is no ARN: the resource of
+     * another service that service finds by it ({@link RequestConditionKeys#foundResource}), empty for none, and the
+     * action's resource whose ARN ends in the ID it is ({@link RequestConditionKeys#placedResource}), null to keep the
+     * ID as it is; each in the account and Region the request's own resources are.
+     */
+    private record ValueArns(BiFunction<RequestConditionKeys.FoundResource, String, Optional<String>> found,
+                             BiFunction<RequestConditionKeys.PlacedResource, String, String> placed) {}
+
+    /**
+     * The ARN of the resource of the ID a key's format's place gives, in {@code accountId} and {@code region}
+     * ({@link ValueArns#placed}).
+     */
+    private BiFunction<RequestConditionKeys.PlacedResource, String, String> idArns(String region, String accountId) {
+        String partition = regionResolver.partitionForRegion(region);
+        return (resource, id) -> RequestResources.idArn(resource.namespace(), resource.type(), id, partition, region,
+                accountId);
+    }
+
+    /**
+     * The values of a key's format's place naming its resource by its ID, each the ARN {@code arnOf} gives that ID,
+     * where it gives one; a value meant as an ARN, even a malformed one, which the service refuses rather than reading
+     * as an ID, or blank, is kept as it is.
+     */
+    private static List<String> placedValues(List<String> values, Function<String, String> arnOf) {
+        return values.stream().map(value -> value.isBlank() || AwsArnUtils.looksLikeArn(value) ? value
+                : Objects.requireNonNullElse(arnOf.apply(value), value)).toList();
     }
 
     /** The keys read from each entry's fields and every entry's own reading, as a request's are kept on it. */
@@ -1074,8 +1105,7 @@ public class IamConditionContextResolver {
                                                                Function<String, Map<String, List<String>>> filled,
                                                                Function<RequestResourceMembers.Resource,
                                                                        List<String>> resourceArns,
-                                                               BiFunction<RequestConditionKeys.FoundResource, String,
-                                                                       Optional<String>> foundArn,
+                                                               ValueArns valueArns,
                                                                RequestConditionSpelling spelling) {
         Map<String, List<String>> conditions = new LinkedHashMap<>();
         for (String key : RequestConditionKeys.requestKeys(action)) {
@@ -1092,7 +1122,13 @@ public class IamConditionContextResolver {
                         continue;
                     }
                     String prefix = RequestConditionKeys.namePrefix(key);
-                    List<String> given = values.apply(member);
+                    // A format's place naming the resource by its ID holds the ARN of the resource of that ID: a
+                    // guardrail Bedrock's request names by its ID, ahead of its version.
+                    RequestConditionKeys.PlacedResource placed = RequestConditionKeys.placedResource(action, key);
+                    List<String> given = placed == null ? values.apply(member)
+                            : formattedValues(action, member, place -> !place.equals(placed.place())
+                                    ? values.apply(place)
+                                    : placedValues(values.apply(place), id -> valueArns.placed().apply(placed, id)));
                     addConditions(conditions, key, prefix == null ? given
                             : prefixedNames(given, prefix, key.substring(0, key.indexOf(':'))), arns,
                             shape, spelling, false);
@@ -1103,11 +1139,13 @@ public class IamConditionContextResolver {
                         addConditions(conditions, key, resourceArns.apply(resource), true, null, null, false);
                     }
                     // A member naming another service's resource gives the key the ARN that service finds it by:
-                    // the Cloud Map namespace an ECS Service Connect configuration names by its name.
+                    // the Cloud Map namespace an ECS Service Connect configuration names by its name. A name
+                    // starting with arn: that is no whole ARN is looked up as a name, as CreateService looks it up.
                     RequestConditionKeys.FoundResource other = RequestConditionKeys.foundResource(action, key);
                     if (other != null) {
                         addConditions(conditions, key, given.stream().filter(value -> !AwsArnUtils.isArn(value))
-                                .map(value -> foundArn.apply(other, value)).flatMap(Optional::stream).toList(),
+                                .map(value -> valueArns.found().apply(other, value)).flatMap(Optional::stream)
+                                .toList(),
                                 true, null, null, false);
                     }
                     continue;
@@ -1232,9 +1270,10 @@ public class IamConditionContextResolver {
                 member -> filledValues(body, member, "boolean".equals(RequestConditionKeys.type(action, member))),
                 resource -> RequestResources.resourceArns(action, resource, body,
                         regionResolver.partitionForRegion(region), region, accountId, storedResourceArns(namespace)),
-                (resource, value) -> Optional.ofNullable(storedResourceArns(resource.namespace()))
+                new ValueArns((resource, value) -> Optional.ofNullable(storedResourceArns(resource.namespace()))
                         .flatMap(stored -> stored.findNamedByOtherServiceInAccount(resource.type(), value, accountId,
                                 region)),
+                        idArns(region, accountId)),
                 requestConditionSpelling(namespace));
     }
 

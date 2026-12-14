@@ -31,12 +31,19 @@ value a request naming a guardrail's numeric version, and one naming its DRAFT v
 
     https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails-permissions-id.html
 
+The reference's table of the resource types Amazon Bedrock defines gives the type whose ARN the DRAFT example's value
+is, the guardrail the request names, its ARN ending in the guardrail's ID:
+
+    guardrail  arn:${Partition}:bedrock:${Region}:${Account}:guardrail/${GuardrailId}
+
 This script copies the row, the sentences of the two members it names, the APIs and the two examples, as they stand,
 into one entry: the key's value is the member the row names (`guardrailIdentifier`), followed by the row's separator
 and the member holding the guardrail's version number (`guardrailVersion`), or the first member alone when the version
-is the value that member's sentence says it can also be (`DRAFT`), as the DRAFT example's value is. A page saying any
-of it in other words, or an example whose value is not the DRAFT example's followed by the separator and the version,
-is refused. Nothing in the output is written by hand.
+is the value that member's sentence says it can also be (`DRAFT`), as the DRAFT example's value is. It copies too the
+one resource type whose ARN the DRAFT example's value is, with that ARN, so a request naming the guardrail by its ID
+gives the key the ARN of the guardrail of that ID. A page saying any of it in other words, an example whose value is not
+the DRAFT example's followed by the separator and the version, or a DRAFT example whose value is the ARN of no one type
+ending in one variable, is refused. Nothing in the output is written by hand.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_bedrock_guardrail_conditions.py           # rewrite the vendored file from the pages
@@ -82,6 +89,11 @@ EXAMPLE_RE = re.compile(r'<dt><b><span class="term">(?P<title>Example \d+: Enfor
 TITLE_RE = re.compile(r'<dt><b><span class="term">Example \d+:')
 # The value the first statement of an example checks the key against.
 VALUE_RE = re.compile(r'"bedrock:GuardrailIdentifier": "(?P<value>[^"]+)"')
+# A resource type, as the first cell of a row of the reference's table of resource types names it, and a variable of
+# its ARN; the partition, Region and account are no resource's own.
+TYPE_RE = re.compile(r"^[a-z][A-Za-z0-9-]*$")
+VARIABLE_RE = re.compile(r"\$\{(?P<name>[A-Za-z]+)\}")
+PLACED = {"Partition", "Region", "Account"}
 
 
 def inline(fragment: str) -> str:
@@ -96,8 +108,21 @@ def first_sentence(said: str) -> str:
     return inline(paragraph.group(1)) if paragraph else ""
 
 
+def typed(page: str, value: str) -> list[tuple[str, str]]:
+    """Each resource type of the reference's page whose ARN `value` is, each variable standing for any value that holds
+    no `:` or `/`, with its ARN."""
+    types = []
+    for name, arn in key_rows(page, TYPE_RE, PAGE):
+        pattern = "".join(re.escape(part) if index % 2 == 0 else "[^:/]+"
+                          for index, part in enumerate(re.split(r"(\$\{[A-Za-z]+\})", arn)))
+        if arn.startswith("arn:") and re.fullmatch(pattern, value):
+            types.append((name, arn))
+    return types
+
+
 def build(fetch) -> dict:
-    found = [(key, row, ROW_RE.match(row)) for key, row in key_rows(fetch(PAGE), KEY_RE, PAGE)]
+    page = fetch(PAGE)
+    found = [(key, row, ROW_RE.match(row)) for key, row in key_rows(page, KEY_RE, PAGE)]
     found = [(key, row, matched) for key, row, matched in found if matched]
     if len(found) != 1:
         raise ValueError(f"{PAGE} gives {len(found)} keys as a guardrail's ARN or its ARN and numeric version, not "
@@ -130,6 +155,11 @@ def build(fetch) -> dict:
     if other != "DRAFT":
         raise ValueError(f"{API_PAGE} says the guardrail's version can also be {other}, which the guide shows no "
                          f"example of: its layout changed")
+    resources = typed(page, examples["DRAFT"]["value"])
+    own = [variable for variable in VARIABLE_RE.findall(resources[0][1]) if variable not in PLACED] if resources else []
+    if len(resources) != 1 or len(own) != 1:
+        raise ValueError(f"{PAGE} gives {len(resources)} resource types whose ARN the DRAFT example's value "
+                         f"{examples['DRAFT']['value']} is, not one ending in one variable: its layout changed")
     entry = {
         "key": key,
         "operations": operations,
@@ -137,6 +167,8 @@ def build(fetch) -> dict:
         "separator": separator,
         "version": version,
         "unversioned": [other],
+        "type": resources[0][0],
+        "arn": resources[0][1],
         "row": row,
         "memberSentence": parameters[named[0]],
         "versionSentence": parameters[version],
@@ -151,8 +183,9 @@ def build(fetch) -> dict:
             "note": "The Bedrock key whose row of the Service Authorization Reference's table of condition keys gives "
                     "its value as a guardrail's ARN, or its ARN and numeric version, with the member the row names and "
                     "the member the API reference says holds the guardrail's version number, the value it says that "
-                    "member can also hold, the inference APIs the user guide names, and the guide's examples of a "
-                    "numeric version and of the DRAFT version, each copied as it stands.",
+                    "member can also hold, the inference APIs the user guide names, the guide's examples of a "
+                    "numeric version and of the DRAFT version, and the resource type whose ARN the DRAFT example's "
+                    "value is, with that ARN, each copied as it stands.",
         },
         "keys": [entry],
     }
