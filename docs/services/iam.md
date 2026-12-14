@@ -3830,7 +3830,10 @@ own action is checked with them as `aws:TagKeys`, so "deny `sqs:UntagQueue` when
 in the request or in the model (QuickSight's `UntagResource` sends its `TagKeys` as `keys`), in the
 body, a Query form (SQS's `TagKey.N`) or the query string (Lambda's `tagKeys`), or one named otherwise
 where its API reference says it lists them: Glue's `TagsToRemove`, "Tags to remove from this
-resource.", and Service Catalog's `UpdatePortfolio` `RemoveTags`, "The tags to remove." An XML body's keys are
+resource.", and Service Catalog's `UpdatePortfolio` `RemoveTags`, "The tags to remove." A list of structures each
+holding nothing but one string named as a key is read for that string: Elastic Load Balancing's 2012-06-01
+`RemoveTags` sends its `Tags` as `Tags.member.N.Key`, "The list of tag keys to remove.", so removing a Classic Load
+Balancer's tags is checked with their keys as the 2015-12-01 API's `TagKeys` are. An XML body's keys are
 read at their elements below its document element, where the handlers removing them read them: CloudFront's
 `UntagResource` sends its `TagKeys` as the body, the keys at `Items/Key`, and Route 53's `ChangeTagsForResource`
 lists them at `RemoveTagKeys/Key`, so the keys of the tags it adds are not keys it removes. An operation that adds

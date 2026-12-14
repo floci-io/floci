@@ -334,12 +334,17 @@ class TagOnCreateMembersTest {
                                 return;
                             }
                             String name = list.step().name();
+                            // Each key alone in a structure under the list's key, or the key itself.
+                            String team = list.key() == null ? "\"team\"" : "{\"" + list.key() + "\":\"team\"}";
+                            String env = list.key() == null ? "\"env\"" : "{\"" + list.key() + "\":\"env\"}";
                             assertEquals(expected, TagOnCreate.of(operation.getKey(), list.inQueryString()
-                                    ? query(name, "team", "env") : json("{\"" + name + "\":[\"team\",\"env\"]}")));
+                                    ? query(name, "team", "env") : json("{\"" + name + "\":[" + team + "," + env
+                                    + "]}")));
                             String prefix = list.queryStep().name() + "."
                                     + (list.queryStep().key().isEmpty() ? "member" : list.queryStep().key());
+                            String field = list.key() == null ? "" : "." + list.key();
                             assertEquals(expected, TagOnCreate.of(operation.getKey(),
-                                    form(prefix + ".1=team&" + prefix + ".2=env")));
+                                    form(prefix + ".1" + field + "=team&" + prefix + ".2" + field + "=env")));
                         })));
     }
 
