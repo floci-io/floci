@@ -4973,8 +4973,9 @@ floci populates:
   Each key's resource comes from the `arnKeyResources` section of the same `request-condition-keys.json`, which
   `tools/aws/regen_request_condition_keys.py` generates and `--check` re-derives; the generator refuses a member it
   cannot join this way rather than leave its key without a value. A member giving the resource by its ID reads the
-  same way where a vendored page names the resource (`emr-containers:JobTemplateArn`, below). This is Floci's reading
-  of the key's type and has not been verified against AWS.
+  same way where a vendored page names the resource (`emr-containers:JobTemplateArn`, below), and one naming another
+  service's resource by its name where a vendored page names that service's resource type (`ecs:namespace`, below).
+  This is Floci's reading of the key's type and has not been verified against AWS.
   In CodeBuild, KMS and SageMaker, a key naming a path of members is read from the member at
   that path, from the top of the request: `codebuild:vpcConfig.vpcId` from a `CreateProject`'s `vpcConfig.vpcId`. A
   key holding a variable there is read once for each entry of the map or element of the list it names, in a JSON or
@@ -5207,6 +5208,20 @@ floci populates:
   gives each operation the members of its result naming the keys it records its use on (`recordedBy`), each
   operation's `KeyId` and `ReEncrypt`'s `SourceKeyId` too. The value is read from the record of the key the action
   is checked on, at the present time.
+- `ecs:namespace`: the ARN of the Cloud Map namespace a `CreateService` or `UpdateService` names in its
+  `serviceConnectConfiguration.namespace`, or a `ListServicesByNamespace` in its `namespace`, which botocore documents
+  as "The namespace name or full Amazon Resource Name (ARN) of the Cloud Map namespace". A request naming the
+  namespace by its name is checked on the ARN of the caller's namespace of that name in the Region, as Cloud Map holds
+  it and as ECS looks it up, `arn:aws:servicediscovery:us-east-1:123456789012:namespace/` followed by its ID. A name
+  that matches none of the caller's namespaces in the Region gives the key no value, and an ARN is kept as it is. A
+  vendored source, `tools/aws/sources/ecs-condition-keys.json`, written by `tools/aws/fetch_ecs_conditions.py` from
+  the [Service Authorization
+  Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_ecs.html), gives
+  the key "the ARN of AWS Cloud Map namespace", the reference's list of services gives "AWS Cloud Map
+  (servicediscovery)", and that service's
+  [page](https://docs.aws.amazon.com/service-authorization/latest/reference/list_servicediscovery.html) gives the
+  resource type `namespace` its ARN. The resource is in the `arnKeyResources` section of
+  `request-condition-keys.json` as that service's type, with nothing filled from the member.
 - `eks:accessEntryType`, `eks:clusterName`, `eks:kubernetesGroups`, `eks:principalArn` and `eks:username` on the
   access entry itself: what the entry EKS holds records in the member the vendored rows above name for each key,
   on every operation acting on one (`DescribeAccessEntry`, `UpdateAccessEntry`, `DeleteAccessEntry`,

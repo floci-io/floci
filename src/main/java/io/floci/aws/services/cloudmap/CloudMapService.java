@@ -985,10 +985,38 @@ public class CloudMapService implements StoredResourceArns {
         return SERVICE;
     }
 
-    /** A request names a namespace or a service by the id its ARN ends in: nothing to find. */
+    /**
+     * A request names a namespace or a service by the id its ARN ends in: nothing to find. A name is never looked up
+     * here, as the id a request gives may be another namespace's name.
+     */
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
         return Optional.empty();
+    }
+
+    /**
+     * The ARN of the caller's namespace in the Region that another service's request names by its name, as ECS's
+     * Service Connect configuration does ({@code ecs:namespace}), where ECS looks it up; empty for any other type and
+     * for a name that matches none of the caller's namespaces in the Region.
+     */
+    @Override
+    public Optional<String> findNamedByOtherService(String type, String name, String region) {
+        return findNamedByOtherServiceInAccount(type, name, regionResolver.getAccountId(), region);
+    }
+
+    /**
+     * As {@link #findNamedByOtherService}, in {@code account}: the caller's, for a request another service sends as
+     * the caller.
+     */
+    @Override
+    public Optional<String> findNamedByOtherServiceInAccount(String type, String name, String account, String region) {
+        if (!"namespace".equals(type)) {
+            return Optional.empty();
+        }
+        return AccountAwareStorageBackend.readAllInAccount(namespaceStore, account, key -> true).stream()
+                .filter(namespace -> region.equals(namespace.getRegion()) && name.equals(namespace.getName()))
+                .map(Namespace::getArn)
+                .findFirst();
     }
 
     /**

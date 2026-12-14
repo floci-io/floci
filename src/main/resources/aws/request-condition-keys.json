@@ -10363,6 +10363,12 @@
     "events:PutEvents": "Entries"
   },
   "arnKeyResources": {
+    "ecs:CreateService": {
+      "ecs:namespace": {
+        "namespace": "servicediscovery",
+        "type": "namespace"
+      }
+    },
     "ecs:CreateTaskSet": {
       "ecs:cluster": {
         "type": "cluster",
@@ -10494,6 +10500,12 @@
         }
       }
     },
+    "ecs:ListServicesByNamespace": {
+      "ecs:namespace": {
+        "namespace": "servicediscovery",
+        "type": "namespace"
+      }
+    },
     "ecs:ListTasks": {
       "ecs:cluster": {
         "type": "cluster",
@@ -10548,6 +10560,12 @@
         "fill": {
           "ClusterName": "cluster"
         }
+      }
+    },
+    "ecs:UpdateService": {
+      "ecs:namespace": {
+        "namespace": "servicediscovery",
+        "type": "namespace"
       }
     },
     "ecs:UpdateServicePrimaryTaskSet": {

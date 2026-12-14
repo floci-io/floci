@@ -67,8 +67,9 @@ import java.util.Optional;
  * job run, a managed endpoint, a job template or a security configuration; Cost Explorer, for the tags of an anomaly
  * monitor or subscription; Security Hub, for the tags of a hub or a configuration policy; Control Tower, for the tags
  * of a landing zone or an enabled control; GuardDuty, for the tags of a detector or a Malware Protection plan; Cloud
- * Map, for the tags of a namespace or a service; Elastic Load Balancing, for the tags of a load balancer, a target
- * group, a listener, a rule or a Classic Load Balancer; SQS, for the tags of a queue; SNS, for the tags of a topic;
+ * Map, for the namespace another service's request names by its name and the tags of a namespace or a service;
+ * Elastic Load Balancing, for the tags of a load balancer, a target group, a listener, a rule or a Classic Load
+ * Balancer; SQS, for the tags of a queue; SNS, for the tags of a topic;
  * Kinesis Data Streams, for the tags of a stream or a consumer; Kinesis Video Streams, for the stream a name names,
  * whose creation time it minted, and the tags of a stream; EventBridge Pipes, for the tags of a pipe; Aurora DSQL,
  * for the tags of a cluster; EKS, for the tags of a cluster, a node group, a Fargate profile, an add-on, a Pod Identity
@@ -87,7 +88,8 @@ import java.util.Optional;
  * for the namespace a request or an ARN is of, so IAM never depends on that service directly.</p>
  *
  * <p>Each answer is a lookup of what the service holds, asked for by an entry of the generated table ({@code find},
- * {@code through}, a default, {@code forwarded}, a type's {@code resourceTagKeys}): never a fact about what an operation acts on, which the table alone
+ * {@code through}, a default, {@code forwarded}, a type's {@code resourceTagKeys}, an ARN key's resource of another
+ * service, {@code findNamedByOtherService}): never a fact about what an operation acts on, which the table alone
  * says, from botocore and the Service Reference, or from what AWS says where neither carries it.</p>
  */
 public interface StoredResourceArns {
@@ -250,6 +252,27 @@ public interface StoredResourceArns {
      */
     default Optional<String> findInAccount(String type, List<String> names, String account, String region) {
         return Optional.empty();
+    }
+
+    /**
+     * The ARN of the caller's resource of the type in the Region that another service's request names by
+     * {@code name}, as that service looks it up, for a request condition key holding its ARN (the Cloud Map namespace
+     * an ECS Service Connect configuration names by its name, {@code ecs:namespace}); empty when there is none, or the
+     * type is not one another service names so. Asked only for such a key, never for the service's own requests,
+     * which may name the resource otherwise (Cloud Map's by the id its ARN ends in). By default as {@link #find}
+     * finds it.
+     */
+    default Optional<String> findNamedByOtherService(String type, String name, String region) {
+        return find(type, List.of(name), region);
+    }
+
+    /**
+     * As {@link #findNamedByOtherService}, in {@code account}: the caller's, for a request another service sends as
+     * the caller. By default as {@link #findInAccount} finds it.
+     */
+    default Optional<String> findNamedByOtherServiceInAccount(String type, String name, String account,
+                                                             String region) {
+        return findInAccount(type, List.of(name), account, region);
     }
 
     /**

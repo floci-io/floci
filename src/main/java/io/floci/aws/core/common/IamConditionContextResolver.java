@@ -56,6 +56,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -101,6 +102,12 @@ public class IamConditionContextResolver {
      */
     private static final Function<RequestResourceMembers.Resource, List<String>> NAMING_NOTHING =
             resource -> List.of();
+    /**
+     * Finds no resource of another service a key holding an ARN is the ARN of, for the same requests as
+     * {@link #NAMING_NOTHING} ({@link RequestConditionKeys#foundResource}).
+     */
+    private static final BiFunction<RequestConditionKeys.FoundResource, String, Optional<String>> FINDING_NOTHING =
+            (resource, value) -> Optional.empty();
 
     /** Set by {@code ResourceArnBuilder.readJsonBody}, which runs earlier in the same filter pass. */
     static final String BUFFERED_JSON_BODY = "floci.bufferedJsonBody";
@@ -617,7 +624,7 @@ public class IamConditionContextResolver {
         Map<String, List<String>> withMembers = new HashMap<>(context);
         Map<String, List<String>> members = requestConditions(action,
                 member -> formValues(form, member.startsWith("?") ? member.substring(1) : member),
-                NOTHING_FILLED, NAMING_NOTHING, null);
+                NOTHING_FILLED, NAMING_NOTHING, FINDING_NOTHING, null);
         if (members != null) {
             withMembers.putAll(members);
         }
@@ -767,7 +774,7 @@ public class IamConditionContextResolver {
         return requestConditions(action, member -> {
             String value = parameter.apply(member.startsWith("?") ? member.substring(1) : member);
             return value == null ? List.of() : List.of(value);
-        }, NOTHING_FILLED, NAMING_NOTHING, null);
+        }, NOTHING_FILLED, NAMING_NOTHING, FINDING_NOTHING, null);
     }
 
     /**
@@ -867,11 +874,16 @@ public class IamConditionContextResolver {
         Function<RequestResourceMembers.Resource, List<String>> named = resource -> RequestResources.resourceArns(
                 entry, resource, ctx, regionResolver.partitionForRegion(region), region, requestContext.getAccountId(),
                 storedResourceArns(namespace), IamActionRegistry.pathLabels(credentialScope, ctx));
+        // Another service's resource is found by that service in the request's account, as the request names it.
+        BiFunction<RequestConditionKeys.FoundResource, String, Optional<String>> found = (resource, value) ->
+                Optional.ofNullable(storedResourceArns(resource.namespace()))
+                        .flatMap(stored -> stored.findNamedByOtherService(resource.type(), value, region));
         RequestConditionSpelling spelling = requestConditionSpelling(namespace);
         String list = RequestConditionKeys.entryList(entry);
         JsonNode entries = list == null || jsonBody == null ? null : jsonBody.path(list);
         if (entries == null || !entries.isArray() || entries.size() < 2) {
-            return requestConditions(entry, member -> formattedValues(entry, member, values), filled, named, spelling);
+            return requestConditions(entry, member -> formattedValues(entry, member, values), filled, named, found,
+                    spelling);
         }
         // Each entry is authorized on its own, so each is read alone: the first's keys are the request's, the others'
         // are kept for entryContexts.
@@ -886,7 +898,7 @@ public class IamConditionContextResolver {
                             "boolean".equals(RequestConditionKeys.type(entry, member)));
             // An entry giving none of the keys (no Source and no DetailType) is read as giving none of them.
             each.add(Objects.requireNonNullElse(requestConditions(entry, member -> formattedValues(entry, member, own),
-                    filled, named, spelling), Map.of()));
+                    filled, named, found, spelling), Map.of()));
         }
         ctx.setProperty(ENTRY_CONDITIONS + action, new EntryConditions(entryKeys, List.copyOf(each)));
         return each.getFirst().isEmpty() ? null : each.getFirst();
@@ -1062,6 +1074,8 @@ public class IamConditionContextResolver {
                                                                Function<String, Map<String, List<String>>> filled,
                                                                Function<RequestResourceMembers.Resource,
                                                                        List<String>> resourceArns,
+                                                               BiFunction<RequestConditionKeys.FoundResource, String,
+                                                                       Optional<String>> foundArn,
                                                                RequestConditionSpelling spelling) {
         Map<String, List<String>> conditions = new LinkedHashMap<>();
         for (String key : RequestConditionKeys.requestKeys(action)) {
@@ -1087,6 +1101,14 @@ public class IamConditionContextResolver {
                     RequestResourceMembers.Resource resource = RequestConditionKeys.arnResource(action, key);
                     if (resource != null && given.stream().anyMatch(value -> !AwsArnUtils.isArn(value))) {
                         addConditions(conditions, key, resourceArns.apply(resource), true, null, null, false);
+                    }
+                    // A member naming another service's resource gives the key the ARN that service finds it by:
+                    // the Cloud Map namespace an ECS Service Connect configuration names by its name.
+                    RequestConditionKeys.FoundResource other = RequestConditionKeys.foundResource(action, key);
+                    if (other != null) {
+                        addConditions(conditions, key, given.stream().filter(value -> !AwsArnUtils.isArn(value))
+                                .map(value -> foundArn.apply(other, value)).flatMap(Optional::stream).toList(),
+                                true, null, null, false);
                     }
                     continue;
                 }
@@ -1210,6 +1232,9 @@ public class IamConditionContextResolver {
                 member -> filledValues(body, member, "boolean".equals(RequestConditionKeys.type(action, member))),
                 resource -> RequestResources.resourceArns(action, resource, body,
                         regionResolver.partitionForRegion(region), region, accountId, storedResourceArns(namespace)),
+                (resource, value) -> Optional.ofNullable(storedResourceArns(resource.namespace()))
+                        .flatMap(stored -> stored.findNamedByOtherServiceInAccount(resource.type(), value, accountId,
+                                region)),
                 requestConditionSpelling(namespace));
     }
 
