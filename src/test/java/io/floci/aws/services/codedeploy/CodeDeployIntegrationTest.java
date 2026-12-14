@@ -104,6 +104,21 @@ class CodeDeployIntegrationTest {
     }
 
     @Test
+    void listDeploymentsRefusesACreateTimeRangeBoundThatIsNoTimestamp() {
+        given()
+            .header("X-Amz-Target", "CodeDeploy_20141006.ListDeployments")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"createTimeRange": {"start": "yesterday"}}
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", containsString("InvalidTimeRangeException"));
+    }
+
+    @Test
     void duplicateDeploymentConfigKeepsTheOriginalIdAndTrafficSettings() {
         String name = "existing-config-" + UUID.randomUUID();
         TrafficRoutingConfig original = trafficStep("Canary", 25, 5);
