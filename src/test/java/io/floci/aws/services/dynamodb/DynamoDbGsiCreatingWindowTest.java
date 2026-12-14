@@ -285,6 +285,22 @@ class DynamoDbGsiCreatingWindowTest {
     }
 
     @Test
+    void writes_reportTheCapacityOfANewIndexOnlyOnceItBackfills() {
+        build();
+        String write = "{\"TableName\": \"Tbl\", \"Item\": {\"pk\": {\"S\": \"%s\"}, \"g\": {\"S\": \"x\"}}, "
+                + "\"ReturnConsumedCapacity\": \"INDEXES\"}";
+
+        JsonNode allocation = call("PutItem", write.formatted("a")).path("ConsumedCapacity");
+        timer.endWindow(0);
+        JsonNode backfill = call("PutItem", write.formatted("b")).path("ConsumedCapacity");
+
+        assertThat(allocation.path("CapacityUnits").asDouble(), is(1.0));
+        assertThat(allocation.has("GlobalSecondaryIndexes"), is(false));
+        assertThat(backfill.path("CapacityUnits").asDouble(), is(2.0));
+        assertThat(backfill.path("GlobalSecondaryIndexes").path("byG").path("CapacityUnits").asDouble(), is(1.0));
+    }
+
+    @Test
     void itemsWrittenInAllocation_withAWrongKeyAreLeftOutOfTheIndexOnceActive() {
         build();
         put("a", "{\"N\": \"1\"}");
@@ -372,6 +388,22 @@ class DynamoDbGsiCreatingWindowTest {
         assertThat(service.pendingWindowCount(), is(0));
         timer.endWindow(1);
         assertThat(hasIndex(describe(), "byG"), is(false));
+    }
+
+    @Test
+    void updateTable_refusesTwoUpdatesOfOneIndexBeforeLookingUpTheTable() {
+        build();
+        timer.endWindow(0);
+        String twice = """
+                {"TableName": "%s", "GlobalSecondaryIndexUpdates": [{"Delete": {"IndexName": "byG"}},
+                  {"Delete": {"IndexName": "byG"}}]}
+                """;
+        String message = "One or more parameter values were invalid: Only one global secondary index update per "
+                + "index is allowed simultaneously. Index: byG";
+
+        assertRefused(refused("UpdateTable", twice.formatted("Tbl")), "ValidationException", message);
+        assertRefused(refused("UpdateTable", twice.formatted("Missing")), "ValidationException", message);
+        assertPhase(describe(), "CREATING", true, "UPDATING");
     }
 
     @Test

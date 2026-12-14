@@ -2224,6 +2224,7 @@ public class NativeDynamoDbJsonHandler {
         List<GlobalSecondaryIndex> gsiCreates = new ArrayList<>();
         List<String> gsiDeletes = new ArrayList<>();
         List<GsiThroughputUpdate> gsiThroughputUpdates = new ArrayList<>();
+        List<String> gsiUpdateNames = new ArrayList<>();
         JsonNode gsiUpdates = request.path("GlobalSecondaryIndexUpdates");
         if (!gsiUpdates.isMissingNode() && gsiUpdates.isArray()) {
             int updatePosition = 0;
@@ -2266,22 +2267,33 @@ public class NativeDynamoDbJsonHandler {
                     }
                     setWarmThroughput(newGsi, parseWarmThroughput(createNode.path("WarmThroughput")));
                     gsiCreates.add(newGsi);
+                    gsiUpdateNames.add(indexName);
                 }
                 JsonNode deleteNode = update.path("Delete");
                 if (!deleteNode.isMissingNode()) {
-                    gsiDeletes.add(requireIndexName(deleteNode,
-                            "globalSecondaryIndexUpdates." + updatePosition + ".member.delete"));
+                    String indexName = requireIndexName(deleteNode,
+                            "globalSecondaryIndexUpdates." + updatePosition + ".member.delete");
+                    gsiDeletes.add(indexName);
+                    gsiUpdateNames.add(indexName);
                 }
                 JsonNode updateNode = update.path("Update");
                 if (updateNode.isObject()) {
                     JsonNode gsiPt = updateNode.path("ProvisionedThroughput");
-                    gsiThroughputUpdates.add(new GsiThroughputUpdate(
-                            requireIndexName(updateNode,
-                                    "globalSecondaryIndexUpdates." + updatePosition + ".member.update"),
+                    String indexName = requireIndexName(updateNode,
+                            "globalSecondaryIndexUpdates." + updatePosition + ".member.update");
+                    gsiThroughputUpdates.add(new GsiThroughputUpdate(indexName,
                             gsiPt.isObject() ? parseThroughput(gsiPt) : null,
                             parseOnDemandThroughput(updateNode.path("OnDemandThroughput")),
                             parseWarmThroughput(updateNode.path("WarmThroughput"))));
+                    gsiUpdateNames.add(indexName);
                 }
+            }
+        }
+        Set<String> updatedIndexes = new HashSet<>();
+        for (String indexName : gsiUpdateNames) {
+            if (!updatedIndexes.add(indexName)) {
+                throw new AwsException("ValidationException", "One or more parameter values were invalid: Only one "
+                        + "global secondary index update per index is allowed simultaneously. Index: " + indexName, 400);
             }
         }
 

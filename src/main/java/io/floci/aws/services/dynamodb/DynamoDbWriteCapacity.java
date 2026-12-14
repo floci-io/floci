@@ -74,6 +74,9 @@ final class DynamoDbWriteCapacity {
         List<GlobalSecondaryIndex> gsis = table.getGlobalSecondaryIndexes();
         if (gsis != null) {
             for (GlobalSecondaryIndex gsi : gsis) {
+                if (gsi.inAllocation()) {
+                    continue;
+                }
                 double units = indexUnits(table, gsi.getKeySchema(), gsi.getProjectionType(),
                         gsi.getNonKeyAttributes(), oldItem, newItem);
                 if (units > 0) {
