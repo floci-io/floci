@@ -377,6 +377,32 @@ class IamAuthorizedActionsTest {
                 .madeFor(includedData("METADATA_ONLY")));
     }
 
+    /**
+     * The AWS KMS developer guide's page on Parameter Store: each read taking {@code WithDecryption} has Parameter
+     * Store ask for {@code kms:Decrypt} as the caller, "When you use WithDecryption", with the parameter's ARN as the
+     * encryption context. The member is read as the handler reads a boolean, so no spelling it takes as true skips the
+     * check.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"GetParameter", "GetParameters", "GetParametersByPath", "GetParameterHistory"})
+    void aParameterStoreReadNeedsKmsDecryptOnlyWhenItDecrypts(String operation) {
+        List<IamAuthorizedActions.Forwarded> uses = IamAuthorizedActions.forwarded("ssm:" + operation);
+        assertEquals(1, uses.size());
+        IamAuthorizedActions.Forwarded decrypt = uses.get(0);
+        assertEquals("kms:Decrypt", decrypt.action());
+        assertEquals("kms:ViaService", decrypt.viaService());
+        assertEquals("ssm", decrypt.endpoint());
+        assertEquals(new IamAuthorizedActions.ForwardedContext("EncryptionContext", "PARAMETER_ARN", "resource", null,
+                false), decrypt.context());
+        JsonNodeFactory nodes = JsonNodeFactory.instance;
+        assertTrue(decrypt.madeFor(nodes.objectNode().put("WithDecryption", true)));
+        assertTrue(decrypt.madeFor(nodes.objectNode().put("WithDecryption", "true")));
+        assertTrue(decrypt.madeFor(nodes.objectNode().put("WithDecryption", 1)));
+        assertFalse(decrypt.madeFor(nodes.objectNode().put("WithDecryption", false)));
+        assertFalse(decrypt.madeFor(nodes.objectNode()));
+        assertEquals(List.of(), IamAuthorizedActions.forwarded("ssm:PutParameter"));
+    }
+
     /** Step Functions names each kind of execution and task as the guide does, so each has to be in the table. */
     @ParameterizedTest
     @CsvSource({

@@ -10,7 +10,6 @@ import io.floci.aws.services.kms.KmsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
@@ -181,11 +180,6 @@ public class StepFunctionsKeyAuthorizer {
 
     /** The body of the request sent to KMS: its encryption context; null where the table gives none. */
     private static ObjectNode kmsRequest(IamAuthorizedActions.ForwardedContext context, EncryptionKey key) {
-        if (context == null) {
-            return null;
-        }
-        ObjectNode request = JsonNodeFactory.instance.objectNode();
-        request.putObject(context.member()).put(context.key(), key.resourceArn());
-        return request;
+        return context == null ? null : context.request(key.resourceArn());
     }
 }

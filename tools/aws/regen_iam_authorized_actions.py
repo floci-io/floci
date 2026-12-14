@@ -317,6 +317,10 @@ CONTEXT_PROVIDED_RE = re.compile(r"\bappends the default encryption context of (
 # option leaving them out and on the encryption context Step Functions sends, as
 # tools/aws/fetch_stepfunctions_kms_permissions.py copies them.
 STEPFUNCTIONS_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/stepfunctions-kms-permissions.json"
+# The AWS KMS developer guide's AWS KMS permissions a Parameter Store caller needs for a SecureString value, with its
+# sentences on the parameter a read decrypts with and on the encryption context Parameter Store sends, as
+# tools/aws/fetch_ssm_kms_permissions.py copies them.
+SSM_KMS_PERMISSIONS = REPO_ROOT / "tools/aws/sources/ssm-kms-permissions.json"
 ENDPOINT_PERMISSIONS = REPO_ROOT / "tools/aws/sources/cloudwatch-promql-permissions.json"
 # The AWS Lambda developer guide's actions a function URL invocation needs under each auth type, with its example
 # policies' statements, as tools/aws/fetch_lambda_function_url_permissions.py copies them.
@@ -959,6 +963,13 @@ def load_stepfunctions_kms_permissions(source: Path = STEPFUNCTIONS_KMS_PERMISSI
     """The vendored tables of the AWS KMS permissions the caller of each Step Functions API needs, none when the file is
     missing."""
     return json.loads(source.read_text(encoding="utf-8")) if source.exists() else None
+
+
+def load_ssm_kms_permissions(source: Path = SSM_KMS_PERMISSIONS) -> dict:
+    """The vendored AWS KMS developer guide's sentences on the AWS KMS permissions a Parameter Store caller needs for a
+    SecureString value. The file is required: without it a read that decrypts would need nothing beside its
+    operation's own action."""
+    return json.loads(source.read_text(encoding="utf-8"))
 
 
 def load_s3_api_permissions(source: Path = S3_API_PERMISSIONS) -> dict | None:
@@ -1736,6 +1747,92 @@ def stepfunctions_forwarded(documents: list[dict], source: dict | None, model: d
     return {"states": dict(sorted(found.items()))} if found else {}
 
 
+def ssm_forwarded(documents: list[dict], source: dict, model: dict | None = None,
+                  requests: dict[str, dict[str, dict[str, str | None]]] | None = None
+                  ) -> dict[str, dict[str, list[dict]]]:
+    """The AWS KMS request a Parameter Store read has Systems Manager make as the caller to decrypt a SecureString
+    value, from the AWS KMS developer guide's page on Parameter Store (`source`, `load_ssm_kms_permissions`): "To
+    decrypt either type of SecureString parameter value, the user needs kms:Decrypt permission", and "When you use
+    WithDecryption, Parameter Store calls the AWS KMS Decrypt operation on your behalf". The reads are the operations
+    of botocore's model (`model`, Systems Manager's unless given) whose request has the boolean member the guide names,
+    the operation it names it for among them, and the request is made only where that member takes the value the
+    guide sets it to (`when`, a boolean as the member is). Each carries, as `forwarded`'s do, the one resource type
+    the Service Reference gives the action, its `ViaService` key and the model's endpoint prefix, and the encryption
+    context the guide gives, where the action's request in botocore (`requests` by namespace, `request_members` unless
+    given) has the member its words name joined in camel case: its pair (`PARAMETER_ARN`) holds the ARN of the
+    parameter the guide names, the resource type each read acts on in the reference, so of the parameter whose value
+    is decrypted.
+
+    The guide's encrypt permissions are PutParameter's, needed by the parameter's tier, and are not read here.
+
+    A decrypt permission naming another action than the AWS KMS operation the guide says Parameter Store calls, an
+    action the reference does not give a key alone, a member botocore gives the operations as no boolean or does not
+    give the operation the guide names it for, a read the reference does not list or gives another resource type than
+    the context's, or an action whose request in botocore has no member for the context, fails rather than dropping a
+    check."""
+    by_name = {document.get("Name"): document for document in documents}
+    if "ssm" not in by_name:
+        return {}
+    if model is None:
+        model = load_model(latest_model_dir(resolve_botocore_data(None)[0], "ssm"))
+    option = source["option"]
+    decrypting = [each["action"] for each in source["permissions"] if each["use"] == "decrypt"]
+    if decrypting != [f"kms:{option['kmsOperation']}"]:
+        raise ValueError(f"the AWS KMS developer guide says a Parameter Store caller needs {decrypting} to decrypt, "
+                         f"not the one action of the AWS KMS {option['kmsOperation']} operation it says Parameter "
+                         f"Store calls")
+    action = decrypting[0]
+    listed, kinds = _action_and_types(by_name, action)
+    if listed is None or kinds != ["key"]:
+        raise ValueError(f"the AWS KMS developer guide says a Parameter Store caller needs {action} to decrypt, an "
+                         f"action the Service Reference does not give a key alone")
+    reads = _boolean_member_operations(model, option["member"])
+    if option["operation"] not in reads:
+        raise ValueError(f"the AWS KMS developer guide names {option['member']} for {option['operation']}, which "
+                         f"botocore's model does not give it")
+    context = _ssm_context(by_name, source["context"], action, reads, requests)
+    found: dict[str, list[dict]] = {}
+    for name in reads:
+        found[name] = [{**_forwarded_use(action, listed, kinds[0], model["metadata"]["endpointPrefix"]),
+                        "when": {"member": option["member"], "value": option["value"] == "true"},
+                        "context": context}]
+    return {"ssm": found}
+
+
+def _boolean_member_operations(model: dict, member: str) -> list[str]:
+    """The operations of botocore's `model` whose request has `member`, sorted, each giving it as a boolean."""
+    shapes = model["shapes"]
+    found = []
+    for name, operation in model["operations"].items():
+        members = shapes[operation["input"]["shape"]]["members"] if "input" in operation else {}
+        if member not in members:
+            continue
+        if shapes[members[member]["shape"]].get("type") != "boolean":
+            raise ValueError(f"botocore gives {name} the member {member} as no boolean")
+        found.append(name)
+    return sorted(found)
+
+
+def _ssm_context(by_name: dict[str, dict], context: dict, action: str, reads: list[str],
+                 requests: dict[str, dict[str, dict[str, str | None]]] | None) -> dict:
+    """The encryption context Parameter Store sends with `action`, under the key the guide gives, holding the ARN of
+    the resource each of `reads` acts on, which must be the one the guide names. An action whose request has no member
+    for one fails: the caller's policies would be read without the context the request Parameter Store makes sends."""
+    member = "".join(word.capitalize() for word in context["named"].split())
+    namespace, short = action.split(":", 1)
+    members = (requests or {}).get(namespace) if requests is not None else request_members(namespace)
+    if member not in (members or {}).get(short, {}):
+        raise ValueError(f"the AWS KMS developer guide says Parameter Store sends an {context['named']} with "
+                         f"{action}, whose request in botocore has no member {member}")
+    for name in reads:
+        listed, kinds = _action_and_types(by_name, f"ssm:{name}")
+        if listed is None or kinds != [context["arn"]]:
+            raise ValueError(f"the AWS KMS developer guide says Parameter Store's encryption context holds the ARN of "
+                             f"the {context['arn']}, but the Service Reference gives ssm:{name} the resource types "
+                             f"{kinds}")
+    return {"member": member, "key": context["key"], "arn": "resource"}
+
+
 def execution_role(documents: list[dict], source: dict | None,
                    requests: dict[str, dict[str, dict[str, str | None]]] | None = None
                    ) -> dict[str, dict[str, list[dict]]]:
@@ -2250,7 +2347,8 @@ def build(documents: list[dict], provenance: str, routed: list[str],
             "returnedOnlyIf", load_response_permissions(), load_s3_api_permissions()), page=page),
         "conditionallyRequired": conditionally_required(documents, page),
         "forwarded": {**forwarded(documents, page),
-                      **stepfunctions_forwarded(documents, load_stepfunctions_kms_permissions())},
+                      **stepfunctions_forwarded(documents, load_stepfunctions_kms_permissions()),
+                      **ssm_forwarded(documents, load_ssm_kms_permissions())},
         "executionRole": execution_role(documents, load_stepfunctions_kms_permissions()),
         "webIdentityClaims": web_identity_claims(load_web_identity_claims()),
         "webIdentitySession": web_identity_session(load_web_identity_session()),
@@ -2268,13 +2366,20 @@ def _forwarded_context_holds(context) -> bool:
     the request provides go beside it."""
     if not isinstance(context, dict) or not {"member", "key", "arn"} <= set(context) \
             or re.fullmatch(r"[A-Z][A-Za-z]+", str(context["member"])) is None \
-            or re.fullmatch(r"[a-z0-9]+(?::[A-Za-z0-9]+)+", str(context["key"])) is None:
+            or re.fullmatch(r"[a-z0-9]+(?::[A-Za-z0-9]+)+|[A-Z][A-Z0-9_]*", str(context["key"])) is None:
         return False
     if context["arn"] == "resource":
         return set(context) == {"member", "key", "arn"}
     return set(context) - {"provided"} == {"member", "key", "arn", "bucketKeyArn"} \
         and context["arn"] in ("object", "bucket") and context["bucketKeyArn"] in ("object", "bucket") \
         and context.get("provided", True) is True
+
+
+def _forwarded_when_holds(when) -> bool:
+    """Whether what a forwarded request is made for alone is one boolean member of the operation's request and the
+    value it takes."""
+    return isinstance(when, dict) and set(when) == {"member", "value"} \
+        and NAME_RE.match(str(when["member"])) is not None and isinstance(when["value"], bool)
 
 
 def _forwarded_unless_holds(unless) -> bool:
@@ -2422,9 +2527,11 @@ def _section_problems(document: dict) -> list[str]:
         for operation, uses in (operations.items() if isinstance(operations, dict) else []):
             for use in (uses if isinstance(uses, list) else [None]):
                 if not isinstance(use, dict) or not {"action", "type", "endpoint"} <= set(use) \
-                        or set(use) - {"action", "type", "viaService", "endpoint", "source", "unless", "context"} \
+                        or set(use) - {"action", "type", "viaService", "endpoint", "source", "unless", "when",
+                                       "context"} \
                         or "context" in use and not _forwarded_context_holds(use["context"]) \
                         or "unless" in use and not _forwarded_unless_holds(use["unless"]) \
+                        or "when" in use and not _forwarded_when_holds(use["when"]) \
                         or not ACTION_RE.match(str(use.get("action"))) \
                         or str(use.get("action")).startswith(namespace + ":") \
                         or not HEADER_NAME_RE.match(str(use.get("type"))) \
@@ -2434,8 +2541,8 @@ def _section_problems(document: dict) -> list[str]:
                         or use.get("source", True) is not True:
                     problems.append(f"forwarded {namespace}:{operation} is not another namespace's action, the "
                                     f"resource type it acts on, its ViaService key, the endpoint it names, whether "
-                                    f"it acts on a copy's source, the request it is left out for and the context it "
-                                    f"sends")
+                                    f"it acts on a copy's source, the request it is left out for or made for alone "
+                                    f"and the context it sends")
     for namespace, kinds in (document.get("executionRole") or {}).items():
         if not isinstance(kinds, dict) or not kinds:
             problems.append(f"executionRole {namespace} is not a map from each kind of execution to what it needs")
@@ -2868,6 +2975,15 @@ def main(argv: list[str] | None = None) -> int:
                           f"{fetch_stepfunctions_kms_permissions.PAGE} does (run "
                           f"tools/aws/fetch_stepfunctions_kms_permissions.py)", file=sys.stderr)
                     return 1
+            ssm_permissions = load_ssm_kms_permissions()
+            if args.source_dir is None and ssm_permissions is not None:
+                import fetch_ssm_kms_permissions
+                if fetch_ssm_kms_permissions.stale(
+                        ssm_permissions, fetch_ssm_kms_permissions.fetch_url(fetch_ssm_kms_permissions.PAGE)):
+                    print(f"error: {SSM_KMS_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what "
+                          f"{fetch_ssm_kms_permissions.PAGE} does (run tools/aws/fetch_ssm_kms_permissions.py)",
+                          file=sys.stderr)
+                    return 1
             response_permissions = load_response_permissions()
             if args.source_dir is None and response_permissions is not None:
                 import fetch_lambda_response_permissions
@@ -2980,7 +3096,8 @@ def main(argv: list[str] | None = None) -> int:
                         "returnedOnlyIf", load_response_permissions(), s3_api_permissions), page=page),
                     "conditionallyRequired": conditionally_required(documents, page),
                     "forwarded": {**forwarded(documents, page),
-                                  **stepfunctions_forwarded(documents, stepfunctions_permissions)},
+                                  **stepfunctions_forwarded(documents, stepfunctions_permissions),
+                                  **ssm_forwarded(documents, ssm_permissions)},
                     "executionRole": execution_role(documents, stepfunctions_permissions),
                     "webIdentityClaims": web_identity_claims(claim_keys),
                     "webIdentitySession": web_identity_session(web_session),

@@ -2210,6 +2210,78 @@ def test_two_members_taking_the_option_fail_rather_than_choosing_one():
         states_forwarded(model=model)
 
 
+# The AWS KMS developer guide's page on Parameter Store, as tools/aws/fetch_ssm_kms_permissions.py copies it.
+SSM_KMS = {
+    "permissions": [
+        {"use": "encrypt", "tier": "standard", "action": "kms:Encrypt", "sentence": "the user needs kms:Encrypt"},
+        {"use": "encrypt", "tier": "advanced", "action": "kms:GenerateDataKey", "sentence": "kms:GenerateDataKey"},
+        {"use": "decrypt", "tier": "either", "action": "kms:Decrypt", "sentence": "the user needs kms:Decrypt"}],
+    "option": {"member": "WithDecryption", "operation": "GetParameter", "value": "true", "kmsOperation": "Decrypt",
+               "sentences": ["set the WithDecryption parameter of GetParameter to true"]},
+    "context": {"named": "encryption context", "key": "PARAMETER_ARN", "arn": "parameter",
+                "sentences": ["Key: PARAMETER_ARN"]}}
+SSM_READS = ["GetParameter", "GetParameterHistory", "GetParameters", "GetParametersByPath"]
+SSM_MODEL = {
+    "metadata": {"endpointPrefix": "ssm"},
+    "operations": {name: {"input": {"shape": f"{name}Request"}} for name in SSM_READS + ["PutParameter"]},
+    "shapes": {**{f"{name}Request": {"members": {"Name": {"shape": "Name"},
+                                                 "WithDecryption": {"shape": "Boolean"}}} for name in SSM_READS},
+               "PutParameterRequest": {"members": {"Name": {"shape": "Name"}, "Value": {"shape": "Name"}}},
+               "Name": {"type": "string"}, "Boolean": {"type": "boolean"}}}
+SSM_REFERENCE = [{**service("ssm", {name: [f"ssm:{name}"] for name in SSM_READS}),
+                  "Actions": [{"Name": name, "Resources": [{"Name": "parameter"}]} for name in SSM_READS]},
+                 KMS_KEY_ACTIONS]
+
+
+def ssm_forwarded(source=SSM_KMS, documents=SSM_REFERENCE, model=SSM_MODEL, requests=KMS_REQUESTS):
+    return r.ssm_forwarded(documents, source, model, requests)
+
+
+def test_a_parameter_store_read_taking_the_guides_member_is_forwarded_for_kms_decrypt_when_it_decrypts():
+    used = [{"action": "kms:Decrypt", "type": "key", "viaService": "kms:ViaService", "endpoint": "ssm",
+             "when": {"member": "WithDecryption", "value": True},
+             "context": {"member": "EncryptionContext", "key": "PARAMETER_ARN", "arn": "resource"}}]
+    found = ssm_forwarded()
+    assert found == {"ssm": {name: used for name in SSM_READS}}
+    document = anchored()
+    document["forwarded"] = found
+    assert r.validate(document, []) == []
+    assert ssm_forwarded(documents=[KMS_KEY_ACTIONS]) == {}
+
+
+def test_parameter_store_s_decrypt_fails_where_the_kms_request_has_no_member_for_its_context():
+    with pytest.raises(ValueError, match="has no member EncryptionContext"):
+        ssm_forwarded(requests={"kms": {"Decrypt": {"CiphertextBlob": None}}})
+
+
+def test_the_vendored_parameter_store_source_is_required(tmp_path):
+    with pytest.raises(FileNotFoundError):
+        r.load_ssm_kms_permissions(tmp_path / "ssm-kms-permissions.json")
+
+
+@pytest.mark.parametrize("source, model, documents, message", [
+    # The decrypt permission naming another action than the operation Parameter Store calls, or none at all.
+    ({**SSM_KMS, "option": {**SSM_KMS["option"], "kmsOperation": "ReEncrypt"}}, SSM_MODEL, SSM_REFERENCE,
+     "ReEncrypt"),
+    ({**SSM_KMS, "permissions": SSM_KMS["permissions"][:2]}, SSM_MODEL, SSM_REFERENCE, r"\[\]"),
+    # An action the reference does not give a key alone.
+    ({**SSM_KMS, "permissions": [{"use": "decrypt", "action": "kms:CreateAlias"}],
+      "option": {**SSM_KMS["option"], "kmsOperation": "CreateAlias"}}, SSM_MODEL, SSM_REFERENCE, "key alone"),
+    # The member as no boolean, and the operation the guide names it for not taking it.
+    (SSM_KMS, {**SSM_MODEL, "shapes": {**SSM_MODEL["shapes"], "Boolean": {"type": "string"}}}, SSM_REFERENCE,
+     "no boolean"),
+    ({**SSM_KMS, "option": {**SSM_KMS["option"], "operation": "PutParameter"}}, SSM_MODEL, SSM_REFERENCE,
+     "PutParameter"),
+    # A read the reference gives another resource type than the parameter the context's ARN is of.
+    (SSM_KMS, SSM_MODEL, [{**SSM_REFERENCE[0], "Actions": [
+        {"Name": name, "Resources": [{"Name": "document"}]} for name in SSM_READS]}, KMS_KEY_ACTIONS], "document"),
+])
+def test_a_parameter_store_page_the_generator_cannot_read_fails_rather_than_dropping_a_check(source, model, documents,
+                                                                                              message):
+    with pytest.raises(ValueError, match=message):
+        ssm_forwarded(source=source, model=model, documents=documents)
+
+
 @pytest.mark.parametrize("use", [
     {"action": "s3:GetObject", "type": "object", "endpoint": "s3"},
     {"action": "kms:Decrypt", "type": "key", "endpoint": "s3", "context": {**OBJECT_CONTEXT, "arn": "resource"}},
@@ -2223,6 +2295,11 @@ def test_two_members_taking_the_option_fail_rather_than_choosing_one():
     {"action": "kms:Decrypt", "type": "key", "endpoint": "s3", "context": {**OBJECT_CONTEXT, "arn": "key"}},
     {"action": "kms:Decrypt", "type": "key", "endpoint": "s3", "context": {"member": "EncryptionContext"}},
     {"action": "kms:Decrypt", "type": "key", "endpoint": "s3", "context": {**OBJECT_CONTEXT, "key": "aws s3 arn"}},
+    {"action": "kms:Decrypt", "type": "key", "endpoint": "s3", "when": {"member": "WithDecryption", "value": "true"}},
+    {"action": "kms:Decrypt", "type": "key", "endpoint": "s3", "when": {"member": "WithDecryption"}},
+    {"action": "kms:Decrypt", "type": "key", "endpoint": "s3", "when": True},
+    {"action": "kms:Decrypt", "type": "key", "endpoint": "s3",
+     "context": {"member": "EncryptionContext", "key": "parameter_arn", "arn": "resource"}},
 ])
 def test_a_forwarded_use_that_is_not_another_namespaces_action_on_a_type_is_refused(use):
     document = anchored()
