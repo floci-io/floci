@@ -97,6 +97,20 @@ class CfnPropertyTypesTest {
     }
 
     @Test
+    void theHandlerConvertsNumberTextToANumberAndRefusesTextThatIsNot() {
+        JsonNode read = new CfnPropertyTypes.HandlerReader(engine(), MODEL).read("AWS::Test::Thing",
+                json("{\"Ratio\": \" 0.25 \"}"));
+
+        assertTrue(read.path("Ratio").isNumber(), read.toString());
+        assertEquals(0.25, read.path("Ratio").doubleValue());
+        assertEquals(1.5, new CfnPropertyTypes.HandlerReader(engine(), MODEL).read("AWS::Test::Thing",
+                json("{\"Ratio\": 1.5}")).path("Ratio").doubleValue());
+        AwsException e = assertThrows(AwsException.class, () -> new CfnPropertyTypes.HandlerReader(engine(), MODEL)
+                .read("AWS::Test::Thing", json("{\"Ratio\": \"half\"}")));
+        assertEquals("Model validation failed (#/Ratio: expected type: Number, found: String)", e.getMessage());
+    }
+
+    @Test
     void aValueLeftOutByNoValueIsAbsent() {
         assertNull(new CfnPropertyTypes.Reader(engine(), MODEL)
                 .read("Config", json("{\"Ref\": \"AWS::NoValue\"}"), "AWS::Test::Thing/Config"));

@@ -622,4 +622,95 @@ class EmrCfnProvisionerTest {
         assertEquals("There is a limit of 25 volumes per instance.", refused.getMessage());
         verify(emr, never()).modifyInstanceFleet(eq(CLUSTER_ID), eq("if-TASK"), any(InstanceFleetModification.class));
     }
+
+    /** An instance group's scaling policy whose alarm threshold is written as {@code threshold}. */
+    private static String groupWithThreshold(String threshold) {
+        return groupProps(1, """
+                {"Constraints": {"MinCapacity": 1, "MaxCapacity": 4},
+                 "Rules": [{"Name": "out", "Action": {"SimpleScalingPolicyConfiguration": {"ScalingAdjustment": 1}},
+                   "Trigger": {"CloudWatchAlarmDefinition": {"ComparisonOperator": "GREATER_THAN",
+                     "MetricName": "YARNMemoryAvailablePercentage", "Period": 300, "Threshold": %s}}}]}"""
+                .formatted(threshold));
+    }
+
+    /** A fleet whose one instance type bids {@code bid} percent of the On-Demand price. */
+    private static String fleetWithBid(String bid) {
+        return """
+                {"ClusterId": "%s", "InstanceFleetType": "TASK", "Name": "tasks", "TargetSpotCapacity": 1,
+                 "InstanceTypeConfigs": [{"InstanceType": "m5.xlarge", "BidPriceAsPercentageOfOnDemandPrice": %s}]}
+                """.formatted(CLUSTER_ID, bid);
+    }
+
+    @Test
+    void anInstanceGroupsThresholdWrittenAsTextReachesEmrAsANumber() {
+        when(emr.addInstanceGroups(eq(CLUSTER_ID), any())).thenReturn(List.of("ig-TASK"));
+
+        provisioner.provision(typed("AWS::EMR::InstanceGroupConfig", null), json(groupWithThreshold("\"75.5\"")),
+                ctx(null, null));
+
+        ArgumentCaptor<JsonNode> groups = ArgumentCaptor.forClass(JsonNode.class);
+        verify(handler).instanceGroupsFrom(groups.capture());
+        JsonNode threshold = groups.getValue().get(0).path("AutoScalingPolicy").path("Rules").get(0)
+                .path("Trigger").path("CloudWatchAlarmDefinition").path("Threshold");
+        assertTrue(threshold.isNumber(), threshold.toString());
+        assertEquals(75.5, threshold.doubleValue());
+    }
+
+    @Test
+    void anInstanceGroupsThresholdThatIsNotANumberFailsModelValidationBeforeEmrIsCalled() {
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(
+                typed("AWS::EMR::InstanceGroupConfig", null), json(groupWithThreshold("\"high\"")), ctx(null, null)));
+
+        assertTrue(refused.getMessage().startsWith("Model validation failed ("), refused.getMessage());
+        assertTrue(refused.getMessage().contains("#/AutoScalingPolicy/Rules/0/Trigger/CloudWatchAlarmDefinition/"
+                + "Threshold: expected type: Number, found: String"), refused.getMessage());
+        verify(emr, never()).addInstanceGroups(any(), any());
+    }
+
+    @Test
+    void anInstanceFleetsBidWrittenAsTextReachesEmrAsANumber() {
+        when(handler.instanceFleetFrom(any())).thenReturn(new EmrInstanceFleet());
+        when(emr.addInstanceFleet(eq(CLUSTER_ID), any())).thenReturn("if-TASK");
+
+        provisioner.provision(typed("AWS::EMR::InstanceFleetConfig", null), json(fleetWithBid("\"50\"")),
+                ctx(null, null));
+
+        ArgumentCaptor<JsonNode> fleet = ArgumentCaptor.forClass(JsonNode.class);
+        verify(handler).instanceFleetFrom(fleet.capture());
+        JsonNode bid = fleet.getValue().path("InstanceTypeConfigs").get(0).path("BidPriceAsPercentageOfOnDemandPrice");
+        assertTrue(bid.isNumber(), bid.toString());
+        assertEquals(50.0, bid.doubleValue());
+    }
+
+    @Test
+    void anInstanceFleetsBidThatIsNotANumberFailsModelValidationBeforeEmrIsCalled() {
+        AwsException refused = assertThrows(AwsException.class, () -> provisioner.provision(
+                typed("AWS::EMR::InstanceFleetConfig", null), json(fleetWithBid("\"half\"")), ctx(null, null)));
+
+        assertTrue(refused.getMessage().startsWith("Model validation failed ("), refused.getMessage());
+        assertTrue(refused.getMessage().contains("#/InstanceTypeConfigs/0/BidPriceAsPercentageOfOnDemandPrice: "
+                + "expected type: Number, found: String"), refused.getMessage());
+        verify(emr, never()).addInstanceFleet(any(), any());
+    }
+
+    @Test
+    void aClustersFleetBidWrittenAsTextReachesRunJobFlowAsANumber() {
+        when(handler.clusterFrom(any(), any())).thenReturn(new EmrCluster());
+        when(emr.runJobFlow(any(), eq("us-east-1"))).thenReturn(emrCluster(CLUSTER_ID, "STARTING"));
+        when(emr.describeCluster(CLUSTER_ID)).thenReturn(emrCluster(CLUSTER_ID, "WAITING"));
+
+        provisioner.provision(cluster(null), json("""
+                {"Name": "etl", "ReleaseLabel": "emr-7.5.0", "JobFlowRole": "EMR_EC2_DefaultRole",
+                 "ServiceRole": "EMR_DefaultRole",
+                 "Instances": {"MasterInstanceFleet": {"TargetSpotCapacity": 1, "InstanceTypeConfigs": [
+                   {"InstanceType": "m5.xlarge", "BidPriceAsPercentageOfOnDemandPrice": "60"}]}}}
+                """), ctx(null, null));
+
+        ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
+        verify(handler).clusterFrom(request.capture(), eq("us-east-1"));
+        JsonNode bid = request.getValue().findValue("BidPriceAsPercentageOfOnDemandPrice");
+        assertNotNull(bid, request.getValue().toString());
+        assertTrue(bid.isNumber(), bid.toString());
+        assertEquals(60.0, bid.doubleValue());
+    }
 }

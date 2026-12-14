@@ -11,6 +11,7 @@ import tools.jackson.databind.ObjectWriter;
 import tools.jackson.databind.cfg.JsonNodeFeature;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.BooleanNode;
+import tools.jackson.databind.node.DecimalNode;
 import tools.jackson.databind.node.IntNode;
 import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.JsonNodeType;
@@ -55,6 +56,8 @@ final class CfnPropertyTypes {
     private static final String LIST = "JSONArray";
     private static final Pattern WHOLE_NUMBER = Pattern.compile("-?\\d+");
     private static final Pattern SIGNED_WHOLE_NUMBER = Pattern.compile("[+-]?\\d+");
+    /** A decimal or exponent number, the text a handler's model converts to a number; no NaN or Infinity. */
+    private static final Pattern SIGNED_NUMBER = Pattern.compile("[+-]?(\\d+\\.?\\d*|\\.\\d+)([eE][+-]?\\d+)?");
     private static final Set<String> TRUE_TEXT = Set.of("true", "True", "TRUE");
     private static final Set<String> FALSE_TEXT = Set.of("false", "False", "FALSE");
     private static final ObjectWriter SORTED_MEMBERS = JacksonConfig.jsonMapper().writer()
@@ -206,6 +209,11 @@ final class CfnPropertyTypes {
 
         abstract JsonNode readBoolean(String path, String property, JsonNode value);
 
+        /** A number is taken as it is by default, as template validation takes it. */
+        JsonNode readNumber(String path, String property, JsonNode value) {
+            return value;
+        }
+
         void checkString(String path, Shape shape, String value) {
         }
 
@@ -254,6 +262,7 @@ final class CfnPropertyTypes {
                 case "string" -> readString(path, property, value, shape);
                 case "integer" -> readInteger(path, property, value);
                 case "boolean" -> readBoolean(path, property, value);
+                case "double" -> readNumber(path, property, value);
                 default -> value == raw ? engine.resolveNode(raw) : value;
             };
         }
@@ -452,8 +461,9 @@ final class CfnPropertyTypes {
      * Reads a resource's properties as its handler does when CloudFormation hands them over without
      * template validation, every scalar as text, as it does an {@code AWS::ECS::TaskDefinition}'s
      * (measured in eu-west-1, 2026-10-19). The handler converts each value to the type its model
-     * declares: an integer is a sign and digits once trimmed, within 32 bits, and a boolean is true
-     * or false in lower, upper or title case once trimmed.
+     * declares: an integer is a sign and digits once trimmed, within 32 bits, a number is a decimal or
+     * exponent number once trimmed, and a boolean is true or false in lower, upper or title case once
+     * trimmed.
      *
      * <p>When a value does not convert, or an object, a list and a scalar stand for one another, the
      * resource fails with every violation of the unconverted model, where every scalar is a String,
@@ -535,6 +545,25 @@ final class CfnPropertyTypes {
             Boolean flag = TRUE_TEXT.contains(text) ? Boolean.TRUE : FALSE_TEXT.contains(text) ? Boolean.FALSE : null;
             record(new Violation(path, "expected type: Boolean, found: String", false), flag != null);
             return flag == null ? value : BooleanNode.valueOf(flag);
+        }
+
+        /**
+         * A number arrives as text like every other scalar and converts as an integer does: once trimmed it is a
+         * decimal or exponent number, or the resource fails with "expected type: Number, found: String".
+         */
+        @Override
+        JsonNode readNumber(String path, String property, JsonNode value) {
+            if (value.isContainer()) {
+                mismatch(path, property, "Number", containerName(value));
+                return null;
+            }
+            String text = JsonNodes.asText(value).trim();
+            BigDecimal number = SIGNED_NUMBER.matcher(text).matches() ? new BigDecimal(text) : null;
+            record(new Violation(path, "expected type: Number, found: String", false), number != null);
+            if (number == null) {
+                return value;
+            }
+            return value.isNumber() ? value : DecimalNode.valueOf(number);
         }
 
         @Override
