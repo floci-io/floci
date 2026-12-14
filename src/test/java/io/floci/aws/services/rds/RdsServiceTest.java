@@ -59,6 +59,7 @@ import io.floci.aws.services.rds.model.PointInTimeRestoreRequest;
 import io.floci.aws.services.rds.model.RdsEvent;
 import io.floci.aws.services.rds.model.ReadReplicaRequest;
 import io.floci.aws.services.rds.proxy.RdsAuthProxy;
+import io.floci.aws.services.rds.proxy.RdsMysqlIamLogins;
 import io.floci.aws.services.rds.proxy.RdsProxyBinding;
 import io.floci.aws.services.rds.proxy.RdsProxyManager;
 import io.floci.aws.services.rds.proxy.RdsProxyTlsCertificates;
@@ -938,7 +939,8 @@ class RdsServiceTest {
                 mock(IamAuthTokenAuthorizer.class), mock(DsqlPrincipals.class),
                 dsqlEndpointConfig(dsqlPort), Clock.systemUTC());
         RdsProxyManager manager = new RdsProxyManager(mock(RdsSigV4Validator.class),
-                mock(RdsProxyTlsCertificates.class), config, RdsBackendGate.OPEN, containerManager);
+                mock(RdsProxyTlsCertificates.class), config, RdsBackendGate.OPEN, containerManager,
+                mock(RdsMysqlIamLogins.class));
         RdsService service = newService(containerManager, manager, new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>());
         DsqlCluster dsqlCluster = new DsqlCluster();
@@ -1509,7 +1511,7 @@ class RdsServiceTest {
             return null;
         }).when(certificates).ensureHost(anyString());
         RdsProxyManager manager = new RdsProxyManager(mock(RdsSigV4Validator.class), certificates,
-                config, RdsBackendGate.OPEN, containerManager);
+                config, RdsBackendGate.OPEN, containerManager, mock(RdsMysqlIamLogins.class));
         RdsService service = newService(containerManager, manager, new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>());
         service.createGlobalCluster("unrelated-global", null, "aurora-postgresql", "16.3",
