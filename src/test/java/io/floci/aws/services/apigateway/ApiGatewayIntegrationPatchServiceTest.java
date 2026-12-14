@@ -9,6 +9,8 @@ import io.floci.aws.services.apigateway.model.Integration;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -46,5 +48,19 @@ class ApiGatewayIntegrationPatchServiceTest {
 
         assertEquals(Map.of(), updated.getRequestParameters());
         assertEquals(Map.of(), service.getIntegration(REGION, apiId, rootId, "GET").getRequestParameters());
+    }
+
+    /** A whole-integration write and a patch share the service monitor, so neither can undo the other. */
+    @Test
+    void everyIntegrationWriterTakesTheServiceMonitor() throws NoSuchMethodException {
+        for (Method writer : List.of(
+                ApiGatewayService.class.getMethod("putIntegration",
+                        String.class, String.class, String.class, String.class, Map.class),
+                ApiGatewayService.class.getMethod("updateIntegration",
+                        String.class, String.class, String.class, String.class, List.class),
+                ApiGatewayService.class.getMethod("deleteIntegration",
+                        String.class, String.class, String.class, String.class))) {
+            assertTrue(Modifier.isSynchronized(writer.getModifiers()), writer.getName());
+        }
     }
 }
