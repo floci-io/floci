@@ -1,11 +1,16 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.Message;
 
+import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
@@ -75,8 +80,18 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
                   "Outputs": {"QueueUrl": {"Value": {"Ref": "Queue"}}}
                 }
                 """;
-        cloudFormation(STACK, "UpdateStack", dropped);
-        describeStacks(STACK, "UPDATE_COMPLETE");
+        try (SqsClient sqs = AwsTestClients.create(SqsClient.builder(), "test", Region.US_EAST_1)) {
+            String messageId = sqs.sendMessage(request -> request.queueUrl(queueUrl)
+                    .messageBody("sent before the stack update").delaySeconds(0)).messageId();
+
+            cloudFormation(STACK, "UpdateStack", dropped);
+            describeStacks(STACK, "UPDATE_COMPLETE");
+
+            List<Message> messages = sqs.receiveMessage(request -> request.queueUrl(queueUrl)
+                    .waitTimeSeconds(2)).messages();
+            assertEquals(List.of(messageId), messages.stream().map(Message::messageId).toList(),
+                    "the in-place update must preserve the queued message");
+        }
 
         Map<String, String> updated = queueAttributes(queueUrl);
         assertEquals("45", updated.get("VisibilityTimeout"));
