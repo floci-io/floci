@@ -888,8 +888,8 @@ public class NativeDynamoDbJsonHandler {
         DynamoDbAttributeValueValidator.requireNestingWithinLimit(legacyValues(request.get("Expected")), false);
     }
 
-    // The older validator walks a map in the order of a Java HashMap that starts with one bucket.
-    private static Map<String, JsonNode> inReadOrder(JsonNode map) {
+    // DynamoDB walks a map in the order of a Java HashMap that starts with one bucket.
+    static Map<String, JsonNode> inReadOrder(JsonNode map) {
         Map<String, JsonNode> entries = new HashMap<>(1);
         map.properties().forEach(entry -> entries.put(entry.getKey(), entry.getValue()));
         return entries;
@@ -1430,7 +1430,7 @@ public class NativeDynamoDbJsonHandler {
         for (Map.Entry<String, JsonNode> entry : requestItems.properties()) {
             List<JsonNode> keys = new ArrayList<>();
             for (JsonNode writeReq : entry.getValue()) {
-                keys.add(writeReq.has("PutRequest")
+                keys.add(writeReq.hasNonNull("PutRequest")
                         ? writeReq.get("PutRequest").get("Item")
                         : writeReq.get("DeleteRequest").get("Key"));
             }
@@ -1948,10 +1948,6 @@ public class NativeDynamoDbJsonHandler {
 
     private Response handleBatchWriteItem(JsonNode request, String region) {
         JsonNode requestItems = request.get("RequestItems");
-        if (requestItems == null || requestItems.isNull() || requestItems.isMissingNode()) {
-            throw new AwsException("ValidationException",
-                    "The requestItems parameter is required for BatchWriteItem", 400);
-        }
         DynamoDbBatchRequestItems.requireValid(request, region, true);
         Map<String, List<JsonNode>> items = new HashMap<>();
         Iterator<Map.Entry<String, JsonNode>> tables = requestItems.properties().iterator();
@@ -1982,10 +1978,10 @@ public class NativeDynamoDbJsonHandler {
             TableDefinition bwTable = dynamoDbService.requireTableForItemCall(entry.getKey(), region);
             Set<String> seen = new HashSet<>();
             for (JsonNode writeReq : entry.getValue()) {
-                JsonNode keyNode = writeReq.has("PutRequest")
+                JsonNode keyNode = writeReq.hasNonNull("PutRequest")
                         ? writeReq.get("PutRequest").get("Item")
                         : writeReq.get("DeleteRequest").get("Key");
-                String key = dynamoDbService.buildItemKey(bwTable, keyNode, writeReq.has("PutRequest")
+                String key = dynamoDbService.buildItemKey(bwTable, keyNode, writeReq.hasNonNull("PutRequest")
                         ? DynamoDbService.KeySurface.BATCH_WRITE : DynamoDbService.KeySurface.BATCH_DELETE);
                 if (!seen.add(key)) {
                     throw new AwsException("ValidationException",
@@ -2003,10 +1999,10 @@ public class NativeDynamoDbJsonHandler {
                 TableDefinition costTable = dynamoDbService.requireTableForItemCall(entry.getKey(), region);
                 DynamoDbWriteCapacity.Cost cost = DynamoDbWriteCapacity.Cost.zero();
                 for (JsonNode writeReq : entry.getValue()) {
-                    ObjectNode newItem = writeReq.has("PutRequest")
+                    ObjectNode newItem = writeReq.hasNonNull("PutRequest")
                             ? DynamoDbNumberUtils.normalizeNumbersInItem(writeReq.get("PutRequest").get("Item"))
                             : null;
-                    JsonNode keyNode = writeReq.has("PutRequest")
+                    JsonNode keyNode = writeReq.hasNonNull("PutRequest")
                             ? writeReq.get("PutRequest").get("Item")
                             : writeReq.get("DeleteRequest").get("Key");
                     JsonNode previous = dynamoDbService.getItem(entry.getKey(),
@@ -2052,10 +2048,6 @@ public class NativeDynamoDbJsonHandler {
 
     private Response handleBatchGetItem(JsonNode request, String region) {
         JsonNode requestItems = request.get("RequestItems");
-        if (requestItems == null || requestItems.isNull() || requestItems.isMissingNode()) {
-            throw new AwsException("ValidationException",
-                    "The requestItems parameter is required for BatchGetItem", 400);
-        }
         DynamoDbBatchRequestItems.requireValid(request, region, false);
         Map<String, JsonNode> items = new HashMap<>();
         Iterator<Map.Entry<String, JsonNode>> tables = requestItems.properties().iterator();

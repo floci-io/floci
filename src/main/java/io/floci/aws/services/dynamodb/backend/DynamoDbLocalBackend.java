@@ -135,7 +135,7 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         if (!"CreateTable".equals(action)) {
             boolean batchWrite = "BatchWriteItem".equals(action);
             if (call.api() == Api.DYNAMODB && (batchWrite || "BatchGetItem".equals(action))
-                    && body.get("RequestItems") instanceof ObjectNode) {
+                    && (body.get("RequestItems") instanceof ObjectNode || !body.hasNonNull("RequestItems"))) {
                 DynamoDbBatchRequestItems.requireValid(body, scope.region(), batchWrite);
             }
             requireOneAccount(scope, body);
