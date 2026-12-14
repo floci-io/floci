@@ -114,13 +114,13 @@ class S3SelectStreamingTest {
     }
 
     @Test
-    void aStatementTheEvaluatorDoesNotReadReturnsTheObjectAsItIs() throws IOException {
+    void anInputFormatTheEvaluatorDoesNotReadReturnsTheObjectAsItIs() throws IOException {
         byte[] object = new byte[200_000];
         for (int i = 0; i < object.length; i++) {
             object[i] = (byte) ('a' + i % 26);
         }
 
-        List<Message> events = select(object, "DESCRIBE S3Object", CSV_NONE, CSV_OUT);
+        List<Message> events = select(object, "SELECT * FROM S3Object", "", CSV_OUT);
 
         ByteArrayOutputStream returned = new ByteArrayOutputStream();
         events.stream().filter(event -> "Records".equals(event.type()))
@@ -129,14 +129,27 @@ class S3SelectStreamingTest {
     }
 
     @Test
-    void aStatementThatCannotBeEvaluatedFailsBeforeTheObjectIsReadAndClosesIt() {
+    void aStatementOutsideTheGrammarFailsBeforeTheObjectIsReadAndClosesIt() {
         TrackedStream body = new TrackedStream(bytes("Alice,30\n"));
 
         AwsException error = assertThrows(AwsException.class, () -> service.select(read(body, 9), AS_DEFAULT_ACCOUNT,
-                S3SelectRequests.body("SELECT * FROM S3Object s WHERE CAST(s._2 AS INTEGER) > 25", CSV_NONE,
+                S3SelectRequests.body("DESCRIBE S3Object", CSV_NONE, CSV_OUT)));
+
+        assertEquals("UnsupportedSqlOperation", error.getErrorCode());
+        assertFalse(body.read, "the object was read");
+        assertTrue(body.closed, "the object was left open");
+    }
+
+    @Test
+    void aStatementTheEvaluatorDoesNotRunFailsBeforeTheObjectIsReadAndClosesIt() {
+        TrackedStream body = new TrackedStream(bytes("Alice,30\n"));
+
+        AwsException error = assertThrows(AwsException.class, () -> service.select(read(body, 9), AS_DEFAULT_ACCOUNT,
+                S3SelectRequests.body("SELECT * FROM S3Object s WHERE TO_TIMESTAMP(s._2) > UTCNOW()", CSV_NONE,
                         CSV_OUT)));
 
-        assertEquals("ExternalEvalException", error.getErrorCode());
+        assertEquals("NotImplemented", error.getErrorCode());
+        assertEquals(501, error.getHttpStatus());
         assertFalse(body.read, "the object was read");
         assertTrue(body.closed, "the object was left open");
     }
