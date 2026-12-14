@@ -386,6 +386,10 @@ not count. An Avro or Protobuf entry refused at the schema lookup or later count
   with AWS's message.
 - `Input` is one JSON value or one `{% %}` expression. A JSON `Input` must hold every required member of the
   action. `{% %}` strings inside a JSON `Input` are not checked.
+- `InvocationTimeoutSeconds` is an integer from 1 to 30 or a `{% %}` expression. The API model and the user guide
+  say an expression is not supported, but AWS accepts one on create and update and returns it as given. The
+  subscriber's CloudFormation schema explains why: the service applies the timeout before it resolves JSONata, so
+  an expression is never evaluated there.
 - Floci delivers only `aws-sdk:sqs:sendMessage`. A valid subscriber for any other action is refused with
   `InvalidInputException` and a message that names it.
 - One call is made for a batch of up to `MaxBatchSize` events. `MaxBatchWindowInSeconds` is not applied. An
