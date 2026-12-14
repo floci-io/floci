@@ -21,6 +21,7 @@ import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.Target;
 import io.floci.aws.services.sns.SnsMessageAttributes;
 import io.floci.aws.services.sns.SnsService;
+import io.floci.aws.services.sqs.SqsJsonHandler;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
@@ -34,7 +35,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.HashMap;
+import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -62,6 +63,7 @@ public class ScheduleInvoker {
     private static final String UNIVERSAL_TARGET = "aws-sdk";
 
     private final SqsService sqsService;
+    private final SqsJsonHandler sqsJson;
     private final LambdaService lambdaService;
     private final SnsService snsService;
     private final EventBridgeService eventBridgeService;
@@ -75,6 +77,7 @@ public class ScheduleInvoker {
 
     @Inject
     public ScheduleInvoker(SqsService sqsService,
+                           SqsJsonHandler sqsJson,
                            LambdaService lambdaService,
                            SnsService snsService,
                            EventBridgeService eventBridgeService,
@@ -86,6 +89,7 @@ public class ScheduleInvoker {
                            RegionResolver regionResolver,
                            ServiceRegistry serviceRegistry) {
         this.sqsService = sqsService;
+        this.sqsJson = sqsJson;
         this.lambdaService = lambdaService;
         this.snsService = snsService;
         this.eventBridgeService = eventBridgeService;
@@ -442,13 +446,11 @@ public class ScheduleInvoker {
             }
             case "sqs:sendMessage" -> {
                 String queueUrl = text(params, "QueueUrl");
-                String body = text(params, "MessageBody");
-                String messageGroupId = text(params, "MessageGroupId");
-                String messageDeduplicationId = text(params, "MessageDeduplicationId");
-                Map<String, MessageAttributeValue> messageAttributes =
-                        parseUniversalSqsMessageAttributes(params.path("MessageAttributes"));
-                sqsService.sendMessage(queueUrl, body, 0, messageGroupId, messageDeduplicationId,
-                        messageAttributes, region);
+                ObjectNode request = params instanceof ObjectNode object
+                        ? object.deepCopy() : objectMapper.createObjectNode();
+                binaryValuesAsText(request.get("MessageAttributes"));
+                binaryValuesAsText(request.get("MessageSystemAttributes"));
+                sendThroughSqsJson(request, region, scheduleAccountId);
                 LOG.debugv("Scheduler delivered to SQS (universal target): {0}", queueUrl);
             }
             case "redshiftdata:executeStatement" -> {
@@ -486,31 +488,27 @@ public class ScheduleInvoker {
         }
     }
 
-    private static Map<String, MessageAttributeValue> parseUniversalSqsMessageAttributes(JsonNode attrsNode) {
-        Map<String, MessageAttributeValue> attributes = new HashMap<>();
-        if (attrsNode == null || !attrsNode.isObject()) {
-            return attributes;
+    private static void binaryValuesAsText(JsonNode attributes) {
+        if (attributes == null || !attributes.isObject()) {
+            return;
         }
-        attrsNode.properties().iterator().forEachRemaining(entry -> {
-            JsonNode valueNode = entry.getValue();
-            String dataType = JsonNodes.asText(valueNode.path("DataType"), null);
-            String stringValue = JsonNodes.asText(valueNode.path("StringValue"), null);
-            String binaryValueText = JsonNodes.asText(valueNode.path("BinaryValue"), null);
-            if (dataType == null) {
-                return;
+        for (JsonNode attribute : attributes.values()) {
+            if (attribute instanceof ObjectNode object && object.path("BinaryValue").isString()) {
+                String text = object.path("BinaryValue").asString();
+                object.put("BinaryValue",
+                        Base64.getEncoder().encodeToString(text.getBytes(StandardCharsets.UTF_8)));
             }
-            if (binaryValueText != null) {
-                // Unlike the SQS JSON protocol, AWS does not base64-decode BinaryValue in a universal
-                // target Input: the attribute bytes are the UTF-8 encoding of the JSON string, and a
-                // base64 string is delivered as its own text.
-                byte[] binaryValue = binaryValueText.getBytes(StandardCharsets.UTF_8);
-                attributes.put(entry.getKey(), new MessageAttributeValue(binaryValue, dataType));
-            } else if (stringValue != null) {
-                attributes.put(entry.getKey(), new MessageAttributeValue(
-                        stringValue, dataType));
-            }
-        });
-        return attributes;
+        }
+    }
+
+    private void sendThroughSqsJson(JsonNode request, String region, String accountId) {
+        try {
+            RequestScopes.callAsChecked(accountId, region, () -> sqsJson.handle("SendMessage", request, region));
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private static String text(JsonNode node, String field) {
