@@ -336,7 +336,49 @@ class EventBridgeV2UniversalDeliveryTest {
                 Arguments.of(send(",\"MessageSystemAttributes\":{\"a\":\"x\"}"), "Cannot construct instance of `"
                         + SYSTEM_CLASS + "` (although at least one Creator exists): no String-argument "
                         + "constructor/factory method to deserialize from String value ('x')"
-                        + chain(system + MAP)));
+                        + chain(system + MAP)),
+                Arguments.of(list("StringListValues", "\"x\""), "Cannot construct instance of `java.util.ArrayList` "
+                        + "(although at least one Creator exists): no String-argument constructor/factory method to "
+                        + "deserialize from String value ('x')" + listChain("StringListValues")),
+                Arguments.of(list("StringListValues", "5"), "Cannot deserialize value of type "
+                        + "`java.util.ArrayList<java.lang.String>` from Integer value (token "
+                        + "`JsonToken.VALUE_NUMBER_INT`)" + listChain("StringListValues")),
+                Arguments.of(list("StringListValues", "1.5"), "Cannot deserialize value of type "
+                        + "`java.util.ArrayList<java.lang.String>` from Floating-point value (token "
+                        + "`JsonToken.VALUE_NUMBER_FLOAT`)" + listChain("StringListValues")),
+                Arguments.of(list("StringListValues", "true"), "Cannot deserialize value of type "
+                        + "`java.util.ArrayList<java.lang.String>` from Boolean value (token `JsonToken.VALUE_TRUE`)"
+                        + listChain("StringListValues")),
+                Arguments.of(list("StringListValues", "{}"), "Cannot deserialize value of type "
+                        + "`java.util.ArrayList<java.lang.String>` from Object value (token `JsonToken.START_OBJECT`)"
+                        + listChain("StringListValues")),
+                Arguments.of(list("StringListValues", "[\"ok\",5]"), "The value for the field 'null' must be a STRING"
+                        + chain(attributes + MAP + "->" + ATTRIBUTE_CLASS + "[\"StringListValues\"]"
+                                + "->java.util.ArrayList[1]")),
+                Arguments.of(list("StringListValues", "[[]]"), "The value for the field 'null' must be a STRING"
+                        + chain(attributes + MAP + "->" + ATTRIBUTE_CLASS + "[\"StringListValues\"]"
+                                + "->java.util.ArrayList[0]")),
+                Arguments.of(list("BinaryListValues", "\"x\""), "Cannot deserialize value of type "
+                        + "`java.util.ArrayList<java.nio.ByteBuffer>` from String value (token "
+                        + "`JsonToken.VALUE_STRING`)" + listChain("BinaryListValues")),
+                Arguments.of(list("BinaryListValues", "{}"), "Cannot deserialize value of type "
+                        + "`java.util.ArrayList<java.nio.ByteBuffer>` from Object value (token "
+                        + "`JsonToken.START_OBJECT`)" + listChain("BinaryListValues")),
+                Arguments.of(list("BinaryListValues", "[true]"), "The value for the field 'null' must be a STRING"
+                        + chain(attributes + MAP + "->" + ATTRIBUTE_CLASS + "[\"BinaryListValues\"]"
+                                + "->java.util.ArrayList[0]")),
+                Arguments.of(list("BinaryListValues", "[null]"), "byteBuffer must not be null."
+                        + listChain("BinaryListValues")));
+    }
+
+    private static String list(String member, String value) {
+        return send(",\"MessageAttributes\":{\"a\":{\"DataType\":\"String\",\"StringValue\":\"v\",\"" + member
+                + "\":" + value + "}}");
+    }
+
+    private static String listChain(String member) {
+        return chain(REQUEST_CLASS + "[\"MessageAttributes\"]" + MAP + "->" + ATTRIBUTE_CLASS + "[\"" + member
+                + "\"]");
     }
 
     @ParameterizedTest

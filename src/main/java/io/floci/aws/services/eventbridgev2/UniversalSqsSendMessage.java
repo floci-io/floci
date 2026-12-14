@@ -133,6 +133,8 @@ final class UniversalSqsSendMessage {
             }
             if ("StringValue".equals(name) || "DataType".equals(name) || "BinaryValue".equals(name)) {
                 requireString(name, memberValue, memberChain);
+            } else {
+                requireList(name, memberValue, memberChain);
             }
             if ("BinaryValue".equals(name) && memberValue.isString()) {
                 memberValue = JsonNodeFactory.instance.stringNode(Base64.getEncoder()
@@ -143,6 +145,45 @@ final class UniversalSqsSendMessage {
             }
         }
         return attribute;
+    }
+
+    private static void requireList(String name, JsonNode value, String chain) {
+        if (value.isNull()) {
+            return;
+        }
+        boolean binary = "BinaryListValues".equals(name);
+        String listClass = "java.util.ArrayList<" + (binary ? "java.nio.ByteBuffer" : "java.lang.String") + ">";
+        if (value.isString() && !binary) {
+            throw failure("Cannot construct instance of `java.util.ArrayList` (although at least one Creator exists): "
+                    + "no String-argument constructor/factory method to deserialize from String value ('"
+                    + value.stringValue(null) + "')", chain);
+        }
+        if (!value.isArray()) {
+            throw failure("Cannot deserialize value of type `" + listClass + "` from " + shape(value) + " value (token "
+                    + "`JsonToken." + token(value) + "`)", chain);
+        }
+        for (int i = 0; i < value.size(); i++) {
+            JsonNode element = value.get(i);
+            if (!element.isNull() && !element.isString()) {
+                throw failure("The value for the field 'null' must be a STRING", chain + "->java.util.ArrayList[" + i
+                        + "]");
+            }
+        }
+        for (JsonNode element : value) {
+            if (binary && element.isNull()) {
+                throw failure("byteBuffer must not be null.", chain);
+            }
+        }
+    }
+
+    private static String shape(JsonNode value) {
+        return switch (token(value)) {
+            case "VALUE_STRING" -> "String";
+            case "VALUE_NUMBER_INT" -> "Integer";
+            case "VALUE_NUMBER_FLOAT" -> "Floating-point";
+            case "START_OBJECT" -> "Object";
+            default -> "Boolean";
+        };
     }
 
     private static String notAnObject(JsonNode value, String valueClass) {
