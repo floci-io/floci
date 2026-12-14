@@ -1950,6 +1950,9 @@ public class ContainerLifecycleManager {
         if (!linux.storageOpts().isEmpty()) {
             hostConfig.withStorageOpt(linux.storageOpts());
         }
+        if (!linux.ulimits().isEmpty()) {
+            hostConfig.withUlimits(linux.ulimits());
+        }
 
         if (spec.cgroupnsMode() != null && !spec.cgroupnsMode().isBlank()) {
             hostConfig.withCgroupnsMode(spec.cgroupnsMode());
