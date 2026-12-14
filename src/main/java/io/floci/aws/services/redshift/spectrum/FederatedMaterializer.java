@@ -5,8 +5,6 @@ import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.services.rds.container.RdsBackendConnector.BackendConnection;
 import io.floci.aws.services.redshift.spectrum.ExternalMetadataWriter.FederatedColumnMetadata;
 import io.floci.aws.services.redshift.spectrum.ExternalMetadataWriter.FederatedTableMetadata;
-import io.floci.aws.services.redshift.spectrum.FederatedPostgresTypes.MappedColumn;
-import io.floci.aws.services.redshift.spectrum.FederatedPostgresTypes.SourceColumn;
 import io.floci.aws.services.redshift.spectrum.FederatedTargetResolver.ResolvedBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -27,6 +25,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -37,19 +36,33 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Predicate;
 
 /**
- * Materializes tables from a federated RDS/Aurora PostgreSQL database into the Redshift cluster's
- * PostgreSQL backend inside a {@code READ ONLY REPEATABLE READ} transaction, and refreshes
- * {@code SVV_EXTERNAL_TABLES} and {@code SVV_EXTERNAL_COLUMNS}.
+ * Materializes tables from a federated RDS or Aurora database into the Redshift cluster's PostgreSQL backend,
+ * and refreshes {@code SVV_EXTERNAL_TABLES} and {@code SVV_EXTERNAL_COLUMNS}. A PostgreSQL source is read
+ * inside a {@code READ ONLY REPEATABLE READ} transaction and a MySQL source inside a
+ * {@code READ ONLY READ COMMITTED} one, the isolation levels Redshift uses.
  */
 @ApplicationScoped
-public class FederatedPostgresMaterializer {
-    private static final Logger LOG = Logger.getLogger(FederatedPostgresMaterializer.class);
+public class FederatedMaterializer {
+    private static final Logger LOG = Logger.getLogger(FederatedMaterializer.class);
     private static final int FETCH_SIZE = 500;
+    // Connector/J buffers a whole result set unless the fetch size is Integer.MIN_VALUE, which streams it row by row.
+    private static final int MYSQL_STREAMING_FETCH_SIZE = Integer.MIN_VALUE;
     private static final int QUERY_TIMEOUT_SECONDS = 30;
     private static final long LOCK_TIMEOUT_SECONDS = 30;
     private static final long DEFAULT_MAX_ROWS = 1_000_000L;
     private static final String COPY_OPTIONS = "FROM STDIN (FORMAT csv, NULL '\\N')";
-    private static final String CATALOG_SQL = """
+    private static final String POSTGRES_BEGIN_SQL = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY";
+    private static final String MYSQL_BEGIN_SQL = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY";
+    private static final String MYSQL_CATALOG_SQL = """
+            SELECT c.TABLE_NAME, t.TABLE_TYPE, c.COLUMN_NAME, c.DATA_TYPE, c.COLUMN_TYPE, c.IS_NULLABLE,
+                   c.CHARACTER_MAXIMUM_LENGTH, c.NUMERIC_PRECISION, c.NUMERIC_SCALE
+            FROM information_schema.COLUMNS c
+            JOIN information_schema.TABLES t
+              ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME
+            WHERE c.TABLE_SCHEMA = ?
+            ORDER BY c.TABLE_NAME, c.ORDINAL_POSITION
+            """;
+    private static final String POSTGRES_CATALOG_SQL = """
             SELECT c.relname, c.relkind, a.attname, t.typname, t.typtype, t.typcategory,
                    pg_catalog.format_type(a.atttypid, a.atttypmod) AS formatted_type,
                    NOT a.attnotnull AS is_nullable
@@ -72,43 +85,43 @@ public class FederatedPostgresMaterializer {
     private final ConcurrentHashMap<Object, Set<String>> transactionLoadedTables = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ReentrantLock> locks = new ConcurrentHashMap<>();
 
-    private record TableSpec(String tableName, String tableType, List<MappedColumn> columns) { }
+    private record TableSpec(String tableName, String tableType, List<FederatedColumn> columns) { }
 
     record StagedTable(String key, String definitions, String stagingTable, String targetTable,
                                boolean refillInPlace) { }
 
     @Inject
-    public FederatedPostgresMaterializer(FederatedTargetResolver targetResolver,
-                                       ExternalMetadataWriter metadataWriter,
-                                       EmulatorConfig config) {
+    public FederatedMaterializer(FederatedTargetResolver targetResolver,
+                                 ExternalMetadataWriter metadataWriter,
+                                 EmulatorConfig config) {
         this(targetResolver, metadataWriter, config.services().redshift().spectrumMaxRows());
     }
 
-    FederatedPostgresMaterializer(FederatedTargetResolver targetResolver,
-                                  ExternalMetadataWriter metadataWriter) {
+    FederatedMaterializer(FederatedTargetResolver targetResolver,
+                          ExternalMetadataWriter metadataWriter) {
         this(targetResolver, metadataWriter, DEFAULT_MAX_ROWS);
     }
 
-    FederatedPostgresMaterializer(FederatedTargetResolver targetResolver,
-                                  ExternalMetadataWriter metadataWriter,
-                                  long maxRows) {
+    FederatedMaterializer(FederatedTargetResolver targetResolver,
+                          ExternalMetadataWriter metadataWriter,
+                          long maxRows) {
         this.targetResolver = Objects.requireNonNull(targetResolver, "targetResolver must not be null");
         this.metadataWriter = Objects.requireNonNull(metadataWriter, "metadataWriter must not be null");
         this.maxRows = maxRows;
     }
 
-    private FederatedPostgresMaterializer() {
+    private FederatedMaterializer() {
         this.targetResolver = null;
         this.metadataWriter = null;
         this.maxRows = DEFAULT_MAX_ROWS;
     }
 
-    static FederatedPostgresMaterializer unconfigured() {
-        return new FederatedPostgresMaterializer() {
+    static FederatedMaterializer unconfigured() {
+        return new FederatedMaterializer() {
             @Override
             public void materialize(BackendSql backend, SpectrumSession session, FederatedSchemaBinding binding,
                                     Set<String> tableNames, String clusterRegion) {
-                throw new SpectrumSqlException("XX000", "Federated PostgreSQL materializer is not configured");
+                throw new SpectrumSqlException("XX000", "Federated query materializer is not configured");
             }
         };
     }
@@ -141,9 +154,11 @@ public class FederatedPostgresMaterializer {
             try {
                 try (Statement tx = connection.createStatement()) {
                     tx.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
-                    tx.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY");
+                    tx.execute(isMysql(binding) ? MYSQL_BEGIN_SQL : POSTGRES_BEGIN_SQL);
                 }
-                Map<String, TableSpec> catalog = readCatalog(connection, binding.federatedSchema());
+                Map<String, TableSpec> catalog = isMysql(binding)
+                        ? readMysqlCatalog(connection, binding.federatedDatabase())
+                        : readCatalog(connection, binding.federatedSchema());
                 for (String tableName : orderedTables) {
                     if (!catalog.containsKey(tableName)) {
                         throw new SpectrumSqlException("42P01",
@@ -156,7 +171,8 @@ public class FederatedPostgresMaterializer {
             }
         } catch (SQLException exception) {
             throw new SpectrumReadException("58030",
-                    "Federated PostgreSQL query failed for schema \"" + binding.schemaName() + "\": "
+                    "Federated " + binding.engine().displayName() + " query failed for schema \""
+                            + binding.schemaName() + "\": "
                             + exception.getMessage(), exception);
         }
     }
@@ -233,16 +249,19 @@ public class FederatedPostgresMaterializer {
                                    Connection connection, TableSpec spec, List<String> createdStagings)
             throws SQLException {
         String key = tableKey(session.clusterKey(), session.databaseName(), binding.schemaName(), spec.tableName());
-        List<MappedColumn> columns = spec.columns();
-        String definitions = columns.stream().map(MappedColumn::columnDefinition)
+        List<FederatedColumn> columns = spec.columns();
+        String definitions = columns.stream().map(FederatedColumn::columnDefinition)
                 .reduce((left, right) -> left + ", " + right).orElse("");
         String qualifiedTarget = PostgresWire.quoteIdentifier(binding.schemaName())
                 + "." + PostgresWire.quoteIdentifier(spec.tableName());
-        String selectColumns = columns.stream().map(MappedColumn::selectExpression)
+        String selectColumns = columns.stream().map(FederatedColumn::selectExpression)
                 .reduce((left, right) -> left + ", " + right).orElse("*");
-        String selectSql = "SELECT " + selectColumns + " FROM "
-                + PostgresWire.quoteIdentifier(binding.federatedSchema())
-                + "." + PostgresWire.quoteIdentifier(spec.tableName());
+        String source = isMysql(binding)
+                ? FederatedMysqlTypes.quote(binding.federatedDatabase()) + "."
+                        + FederatedMysqlTypes.quote(spec.tableName())
+                : PostgresWire.quoteIdentifier(binding.federatedSchema()) + "."
+                        + PostgresWire.quoteIdentifier(spec.tableName());
+        String selectSql = "SELECT " + selectColumns + " FROM " + source;
 
         String stagingName = "floci_fed_stg_" + UUID.randomUUID().toString().replace("-", "");
         String staging = "pg_temp." + PostgresWire.quoteIdentifier(stagingName);
@@ -251,7 +270,7 @@ public class FederatedPostgresMaterializer {
 
         try (Statement statement = connection.createStatement()) {
             statement.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
-            statement.setFetchSize(FETCH_SIZE);
+            statement.setFetchSize(isMysql(binding) ? MYSQL_STREAMING_FETCH_SIZE : FETCH_SIZE);
             try (ResultSet resultSet = statement.executeQuery(selectSql);
                  ResultSetCsvInputStream csv = new ResultSetCsvInputStream(resultSet, columns, maxRows,
                          binding.schemaName() + "." + spec.tableName())) {
@@ -393,9 +412,9 @@ public class FederatedPostgresMaterializer {
     }
 
     private Map<String, TableSpec> readCatalog(Connection connection, String sourceSchema) throws SQLException {
-        Map<String, List<MappedColumn>> columnsByTable = new LinkedHashMap<>();
+        Map<String, List<FederatedColumn>> columnsByTable = new LinkedHashMap<>();
         Map<String, String> typesByTable = new LinkedHashMap<>();
-        try (PreparedStatement statement = connection.prepareStatement(CATALOG_SQL)) {
+        try (PreparedStatement statement = connection.prepareStatement(POSTGRES_CATALOG_SQL)) {
             statement.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
             statement.setString(1, sourceSchema);
             try (ResultSet rows = statement.executeQuery()) {
@@ -404,7 +423,7 @@ public class FederatedPostgresMaterializer {
                     String relkind = rows.getString(2);
                     String tableType = "v".equals(relkind) || "m".equals(relkind) ? "VIEW" : "TABLE";
                     typesByTable.putIfAbsent(tableName, tableType);
-                    SourceColumn source = new SourceColumn(
+                    FederatedPostgresTypes.SourceColumn source = new FederatedPostgresTypes.SourceColumn(
                             rows.getString(3),
                             rows.getString(4),
                             rows.getString(5),
@@ -416,8 +435,49 @@ public class FederatedPostgresMaterializer {
                 }
             }
         }
+        return toSpecs(columnsByTable, typesByTable);
+    }
+
+    private Map<String, TableSpec> readMysqlCatalog(Connection connection, String database) throws SQLException {
+        Map<String, List<FederatedColumn>> columnsByTable = new LinkedHashMap<>();
+        Map<String, String> typesByTable = new LinkedHashMap<>();
+        try (PreparedStatement statement = connection.prepareStatement(MYSQL_CATALOG_SQL)) {
+            statement.setQueryTimeout(QUERY_TIMEOUT_SECONDS);
+            statement.setString(1, database);
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    String tableName = rows.getString(1);
+                    String tableType = rows.getString(2);
+                    typesByTable.putIfAbsent(tableName,
+                            tableType != null && tableType.toUpperCase(Locale.ROOT).contains("VIEW") ? "VIEW" : "TABLE");
+                    FederatedMysqlTypes.SourceColumn source = new FederatedMysqlTypes.SourceColumn(
+                            rows.getString(3),
+                            rows.getString(4),
+                            rows.getString(5),
+                            longOrNull(rows.getObject(7)),
+                            longOrNull(rows.getObject(8)),
+                            longOrNull(rows.getObject(9)),
+                            "YES".equalsIgnoreCase(rows.getString(6)));
+                    columnsByTable.computeIfAbsent(tableName, ignored -> new ArrayList<>())
+                            .add(FederatedMysqlTypes.map(source));
+                }
+            }
+        }
+        return toSpecs(columnsByTable, typesByTable);
+    }
+
+    private static Long longOrNull(Object value) {
+        return value instanceof Number number ? number.longValue() : null;
+    }
+
+    private static boolean isMysql(FederatedSchemaBinding binding) {
+        return binding.engine() == FederatedEngine.MYSQL;
+    }
+
+    private static Map<String, TableSpec> toSpecs(Map<String, List<FederatedColumn>> columnsByTable,
+                                                  Map<String, String> typesByTable) {
         Map<String, TableSpec> result = new LinkedHashMap<>();
-        for (Map.Entry<String, List<MappedColumn>> entry : columnsByTable.entrySet()) {
+        for (Map.Entry<String, List<FederatedColumn>> entry : columnsByTable.entrySet()) {
             String tableName = entry.getKey();
             result.put(tableName, new TableSpec(tableName, typesByTable.get(tableName), entry.getValue()));
         }
@@ -446,7 +506,7 @@ public class FederatedPostgresMaterializer {
         List<FederatedTableMetadata> tables = new ArrayList<>(catalog.size());
         for (TableSpec spec : catalog.values()) {
             List<FederatedColumnMetadata> columns = new ArrayList<>(spec.columns().size());
-            for (MappedColumn column : spec.columns()) {
+            for (FederatedColumn column : spec.columns()) {
                 columns.add(new FederatedColumnMetadata(column.name(), column.redshiftType(), column.nullable()));
             }
             tables.add(new FederatedTableMetadata(spec.tableName(), spec.tableType(), columns));
@@ -458,7 +518,7 @@ public class FederatedPostgresMaterializer {
         try {
             connection.rollback();
         } catch (SQLException ignored) {
-            LOG.debug("Ignoring rollback failure on read-only federated PostgreSQL connection");
+            LOG.debug("Ignoring rollback failure on read-only federated source connection");
         }
     }
 
@@ -485,7 +545,7 @@ public class FederatedPostgresMaterializer {
     /** Streams a JDBC {@link ResultSet} as UTF-8 PostgreSQL CSV one row at a time without buffering the table. */
     private static final class ResultSetCsvInputStream extends InputStream {
         private final ResultSet resultSet;
-        private final List<MappedColumn> columns;
+        private final List<FederatedColumn> columns;
         private final long maxRows;
         private final String tableLabel;
         private final StringBuilder rowBuffer = new StringBuilder(256);
@@ -494,7 +554,7 @@ public class FederatedPostgresMaterializer {
         private long rowCount;
         private boolean eof;
 
-        ResultSetCsvInputStream(ResultSet resultSet, List<MappedColumn> columns, long maxRows, String tableLabel) {
+        ResultSetCsvInputStream(ResultSet resultSet, List<FederatedColumn> columns, long maxRows, String tableLabel) {
             this.resultSet = resultSet;
             this.columns = columns;
             this.maxRows = maxRows;
@@ -557,11 +617,11 @@ public class FederatedPostgresMaterializer {
                 offset = 0;
                 return true;
             } catch (SQLException exception) {
-                throw new IOException("Failed reading federated PostgreSQL row", exception);
+                throw new IOException("Failed reading federated source row", exception);
             }
         }
 
-        private static void appendCsvField(StringBuilder out, Object value, MappedColumn column) {
+        private static void appendCsvField(StringBuilder out, Object value, FederatedColumn column) {
             if (value == null) {
                 out.append("\\N");
                 return;
@@ -579,6 +639,10 @@ public class FederatedPostgresMaterializer {
                     && text.getBytes(StandardCharsets.UTF_8).length > FederatedPostgresTypes.MAX_VARCHAR_BYTES) {
                 throw new SpectrumSqlException("22001", "value too long for type character varying("
                         + FederatedPostgresTypes.MAX_VARCHAR_BYTES + ")");
+            }
+            if ("TIME".equals(column.redshiftType()) && !FederatedMysqlTypes.timeInRange(text)) {
+                throw new SpectrumSqlException("22008", "time value \"" + text + "\" of column \"" + column.name()
+                        + "\" is out of range (00:00:00 - 24:00:00)");
             }
             if (needsQuotes(text)) {
                 out.append('"');

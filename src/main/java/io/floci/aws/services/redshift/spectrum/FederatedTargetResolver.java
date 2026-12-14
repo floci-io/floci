@@ -111,7 +111,7 @@ public class FederatedTargetResolver {
     }
 
     BackendConnection openConnection(ResolvedBackend target) throws SQLException {
-        if (target.engine() != DatabaseEngine.POSTGRES) {
+        if (target.engine() != DatabaseEngine.POSTGRES && target.engine() != DatabaseEngine.MYSQL) {
             throw new SpectrumSqlException("0A000", "Federated queries are not supported for engine " + target.engine());
         }
         try {
@@ -133,7 +133,8 @@ public class FederatedTargetResolver {
     private Connection openWithReadTimeout(DatabaseEngine engine, EndpointInfo endpoint, String database,
                                            String username, String password) throws SQLException {
         Properties properties = RdsBackendConnector.connectionProperties(engine, username, password);
-        properties.setProperty("socketTimeout", "30");
+        // MySQL Connector/J expects milliseconds; the PostgreSQL driver expects seconds.
+        properties.setProperty("socketTimeout", engine == DatabaseEngine.MYSQL ? "30000" : "30");
         return connectionOpener.open(
                 RdsBackendConnector.jdbcUrl(engine, endpoint.host(), endpoint.port(), database), properties);
     }
