@@ -173,6 +173,39 @@ final class RequestConditionKeys {
         return type.isString() ? JsonNodes.asText(type) : null;
     }
 
+    /**
+     * The resource {@code action}'s {@code key}, whose value is an ARN, is the ARN of, as the request resources table
+     * spells one, where the request names it by a name or an id in the member the key is read from: the cluster ECS's
+     * {@code cluster} names, the secret Secrets Manager's {@code SecretId} names. Null when the table gives none.
+     */
+    static RequestResourceMembers.Resource arnResource(String action, String key) {
+        return ArnResources.RESOURCES.getOrDefault(action, Map.of()).get(key);
+    }
+
+    /** The {@code arnKeyResources} section, read once, each entry as the request resources table reads a resource. */
+    private static final class ArnResources {
+
+        private static final Map<String, Map<String, RequestResourceMembers.Resource>> RESOURCES = read();
+
+        private ArnResources() {}
+
+        private static Map<String, Map<String, RequestResourceMembers.Resource>> read() {
+            Map<String, Map<String, RequestResourceMembers.Resource>> resources = new LinkedHashMap<>();
+            TABLE.path("arnKeyResources").properties().forEach(action -> {
+                Map<String, RequestResourceMembers.Resource> keys = new LinkedHashMap<>();
+                action.getValue().properties().forEach(key -> {
+                    if (!takesArns(key.getKey()) || members(action.getKey(), key.getKey()).size() != 1) {
+                        throw new IllegalStateException("The request condition key table gives " + key.getKey()
+                                + " of " + action.getKey() + " a resource, no key holding an ARN read from one member");
+                    }
+                    keys.put(key.getKey(), RequestResourceMembers.resourceOf(action.getKey(), key.getValue()));
+                });
+                resources.put(action.getKey(), Map.copyOf(keys));
+            });
+            return Map.copyOf(resources);
+        }
+    }
+
     /** Whether the Service Reference gives {@code key} an ARN, or a list of them, as its value. */
     static boolean takesArns(String key) {
         for (JsonNode type : TABLE.path("keyTypes").path(key)) {

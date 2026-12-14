@@ -19,6 +19,7 @@ import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.VpcPeeringConnection;
 import io.floci.aws.services.ec2.model.VpcPeeringConnectionVpcInfo;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator.Decision;
 import io.floci.aws.services.iam.IamService;
@@ -1041,6 +1042,92 @@ class IamConditionContextResolverTest {
                 "<Retention><Mode>GOVERNANCE</Mode><RetainUntilDate>" + until + "</RetainUntilDate></Retention>");
         return resolverAt(LOCK_NOW).resolve("s3", "s3:PutObjectRetention", request)
                 .get("s3:object-lock-remaining-retention-days");
+    }
+
+    /**
+     * A key holding an ARN whose member names its resource by a name holds the ARN of the resource the request names:
+     * {@code secretsmanager:SecretId} the ARN Secrets Manager holds the secret under, the characters it adds to the
+     * name included, or the name's ARN with them open where it holds none; in a request a service makes for a caller,
+     * or a role makes, the caller's secret, found in the caller's account alone, whichever account the request
+     * served or its target is in; {@code ecs:cluster} the ARN of the cluster of that name, RunTask's too, whose own
+     * resources read nothing from its cluster, {@code ecs:task} that of the task in it, and a task set's
+     * {@code ecs:service} the service's in the cluster its {@code cluster} gives by ARN. An ARN given is kept as it
+     * is, and a blank name names nothing.
+     */
+    @Test
+    void anArnKeyNamedByANameHoldsTheArnOfTheResourceItNames() throws Exception {
+        String secret = "arn:aws:secretsmanager:us-east-1:123456789012:secret:db-AbCdEf";
+        String callers = "arn:aws:secretsmanager:us-east-1:222222222222:secret:db-GhIjKl";
+        IamConditionContextResolver reading = resolverReading(new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "secretsmanager";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return "Secret".equals(type) && List.of("db").equals(names) ? Optional.of(secret) : Optional.empty();
+            }
+
+            @Override
+            public Optional<String> findInAccount(String type, List<String> names, String account, String region) {
+                return "Secret".equals(type) && List.of("db").equals(names) && "222222222222".equals(account)
+                        ? Optional.of(callers) : Optional.empty();
+            }
+        });
+        assertEquals(List.of(secret), reading.resolve("secretsmanager", "secretsmanager:GetSecretValue",
+                webRequest("POST", "/", "{\"SecretId\":\"db\"}")).get("secretsmanager:SecretId"));
+        assertEquals(List.of("arn:aws:secretsmanager:us-east-1:123456789012:secret:gone-??????"),
+                reading.resolve("secretsmanager", "secretsmanager:GetSecretValue",
+                        webRequest("POST", "/", "{\"SecretId\":\"gone\"}")).get("secretsmanager:SecretId"));
+        assertEquals(List.of(secret), reading.resolve("secretsmanager", "secretsmanager:GetSecretValue",
+                webRequest("POST", "/", "{\"SecretId\":\"" + secret + "\"}")).get("secretsmanager:SecretId"));
+        Map<String, List<String>> blank = reading.resolve("secretsmanager", "secretsmanager:GetSecretValue",
+                webRequest("POST", "/", "{\"SecretId\":\"\"}"));
+        assertTrue(blank == null || !blank.containsKey("secretsmanager:SecretId"), String.valueOf(blank));
+        JsonNode byName = mapper.readTree("{\"SecretId\":\"db\"}");
+        assertEquals(List.of(callers), reading.jsonRequestConditions("secretsmanager:GetSecretValue", byName,
+                "us-east-1", "222222222222").get("secretsmanager:SecretId"));
+        IamAuthorizedActions.Forwarded use = new IamAuthorizedActions.Forwarded("secretsmanager:GetSecretValue",
+                "Secret", null, null, false, null, null, null);
+        assertEquals(List.of(callers), reading.forwardedConditions(use,
+                "arn:aws:secretsmanager:us-east-1:333333333333:secret:target-MnOpQr", "us-east-1", "aws",
+                "222222222222", byName).get("secretsmanager:SecretId"));
+        String ecs = "arn:aws:ecs:us-east-1:123456789012:";
+        assertEquals(List.of(ecs + "cluster/blue"), reading.resolve("ecs", "ecs:RunTask",
+                webRequest("POST", "/", "{\"cluster\":\"blue\",\"taskDefinition\":\"web\"}")).get("ecs:cluster"));
+        Map<String, List<String>> command = reading.resolve("ecs", "ecs:ExecuteCommand",
+                webRequest("POST", "/", "{\"cluster\":\"blue\",\"task\":\"t-1\",\"command\":\"ls\"}"));
+        assertEquals(List.of(ecs + "cluster/blue"), command.get("ecs:cluster"));
+        assertEquals(List.of(ecs + "task/blue/t-1"), command.get("ecs:task"));
+        Map<String, List<String>> taskSet = reading.resolve("ecs", "ecs:CreateTaskSet", webRequest("POST", "/",
+                "{\"cluster\":\"" + ecs + "cluster/blue\",\"service\":\"api\",\"taskDefinition\":\"web\"}"));
+        assertEquals(List.of(ecs + "cluster/blue"), taskSet.get("ecs:cluster"));
+        assertEquals(List.of(ecs + "service/blue/api"), taskSet.get("ecs:service"));
+    }
+
+    /**
+     * Every resource the request condition key table gives a key holding an ARN reads as the request resources table
+     * reads one, of the type it names, and none is of an action whose request is read from a form or parameters alone.
+     */
+    @Test
+    void everyResourceTheTableGivesAnArnKeyIsOneTheRequestResourcesTableReads() {
+        int read = 0;
+        for (Map.Entry<String, JsonNode> action : RequestConditionKeys.section("arnKeyResources").properties()) {
+            for (Map.Entry<String, JsonNode> key : action.getValue().properties()) {
+                RequestResourceMembers.Resource resource = RequestConditionKeys.arnResource(action.getKey(),
+                        key.getKey());
+                assertEquals(List.of(JsonNodes.asText(key.getValue().path("type"))), resource.types());
+                read++;
+            }
+        }
+        assertEquals(48, read);
+        assertNull(RequestConditionKeys.arnResource("ecs:RunTask", "ecs:task"));
+        // The requests read from a Query form or a URL's parameters alone name none by a name: STS's trust forms,
+        // EC2 Instance Connect's tunnels and Session Manager's channels.
+        RequestConditionKeys.section("arnKeyResources").propertyStream().map(Map.Entry::getKey).forEach(action ->
+                assertFalse(action.startsWith("sts:") || action.startsWith("ec2-instance-connect:")
+                        || action.startsWith("ssmmessages:"), action));
     }
 
     @SuppressWarnings("unchecked")

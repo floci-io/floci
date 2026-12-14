@@ -675,6 +675,16 @@ final class RequestResourceMembers {
         return Holder.TABLE;
     }
 
+    /**
+     * The resource {@code entry} spells as this table spells one of {@code operation}'s, with a type of the operation's
+     * namespace and the members filling its variables: the one a request condition key whose value is an ARN holds the
+     * ARN of ({@code arnKeyResources}).
+     */
+    static Resource resourceOf(String operation, JsonNode entry) {
+        return resource(operation, entry,
+                table().formats().getOrDefault(operation.substring(0, operation.indexOf(':')), Map.of()));
+    }
+
     static Table parse(InputStream in) throws IOException {
         JsonNode document = MAPPER.readTree(in);
         JsonNode operations = document.path("operations");

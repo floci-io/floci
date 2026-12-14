@@ -1801,7 +1801,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             throw new AwsException("AccessDenied", "Access Denied", 403);
         }
         authorizeAdditionalResource(authorizationHeader, use.action(), target.get(), null, null, null,
-                forwardedContext(use, target.get(), region, request), false, null);
+                forwardedContext(authorizationHeader, use, target.get(), region, request), false, null);
     }
 
     /**
@@ -1815,7 +1815,7 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                                              String name, String account, String region, JsonNode request) {
         return forwardedTarget(authorizationHeader, use, name, account, region).flatMap(target ->
                 additionalResourceRefusal(authorizationHeader, use.action(), target, null, null, null,
-                        forwardedContext(use, target, region, request), false, null)
+                        forwardedContext(authorizationHeader, use, target, region, request), false, null)
                         .map(refusal -> AccessDeniedMessages.notAuthorized(refusal.callerArn(), use.action(), target,
                                 refusal.reason())));
     }
@@ -1844,10 +1844,15 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                 .filter(target -> !service.grantsItsAccountThroughServices(target));
     }
 
-    /** The condition keys a forwarded request on {@code target} carries ({@link #authorizeForwarded}). */
-    private Map<String, List<String>> forwardedContext(IamAuthorizedActions.Forwarded use, String target,
-                                                       String region, JsonNode request) {
-        return conditionContextResolver.forwardedConditions(use, target, region, requestPartition(), request);
+    /**
+     * The condition keys a forwarded request on {@code target} carries ({@link #authorizeForwarded}), a name in it
+     * naming a resource of the account of the credential {@code authorizationHeader} signs with.
+     */
+    private Map<String, List<String>> forwardedContext(String authorizationHeader, IamAuthorizedActions.Forwarded use,
+                                                       String target, String region, JsonNode request) {
+        return conditionContextResolver.forwardedConditions(use, target, region, requestPartition(),
+                resolveCredentialAccountId(accountResolver.extractAccessKeyId(authorizationHeader),
+                        authorizationHeader), request);
     }
 
     /**

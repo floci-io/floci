@@ -110,9 +110,12 @@ evaluated for a call nobody signs.
 format, the values of a member that leave its place, and the separator before it, out of the format (`DRAFT`, of a
 guardrail's version), and `protocols` the protocol each action's request is read in, that of the SDK client whose
 model gives its members. `keyTypes` gives each key the types
-the reference gives it, so a key holding an ARN is given no value of another form: a member that takes a name as well
-as an ARN (ECS's `cluster`, Secrets Manager's `SecretId`) gives `ecs:cluster` its value only when the request names an
-ARN.
+the reference gives it, so a key holding an ARN is given no value of another form. A member that takes a name as well
+as an ARN (ECS's `cluster`, Secrets Manager's `SecretId`) gives such a key the ARN of the resource the name names
+instead, the one `arnKeyResources` gives in the request resources table's spelling, which the request is checked on
+as that table reads it: the type of the action's namespace whose ARN ends in the variable the member fills in the
+action's own resources, or in all of its namespace's for an action whose own fill none from it
+(`arn_key_resources`).
 
 The two gates split along the sources:
 
@@ -1188,6 +1191,21 @@ def validate(document: dict) -> list[str]:
             "ResourceArn"]:
         problems.append("cloudwatch:CreateResourceMetricsConfiguration does not read cloudwatch:ResourceArn from "
                         "ResourceArn")
+    arn_resources = document.get("arnKeyResources", {})
+    if not isinstance(arn_resources, dict) or any(
+            not isinstance(keys, dict) or any(
+                members.get(action, {}).get(key) is None or not isinstance(resource, dict)
+                or not isinstance(resource.get("type"), str) or not isinstance(resource.get("fill"), dict)
+                or not resource["fill"] for key, resource in keys.items())
+            for action, keys in arn_resources.items()):
+        problems.append("arnKeyResources is not the resource of a type and its fill each key read from a member is the "
+                        "ARN of")
+    elif arn_resources.get("ecs:RunTask", {}).get("ecs:cluster") != {"type": "cluster",
+                                                                    "fill": {"ClusterName": "cluster"}} \
+            or arn_resources.get("secretsmanager:GetSecretValue", {}).get("secretsmanager:SecretId") != {
+                "type": "Secret", "fill": {"SecretId": "SecretId"}}:
+        problems.append("ecs:RunTask's cluster and secretsmanager:GetSecretValue's SecretId do not give ecs:cluster "
+                        "and secretsmanager:SecretId the ARN of the cluster and of the secret they name")
     return problems
 
 
@@ -1338,6 +1356,107 @@ def omitted_places(namespace: str, model: dict, actions: dict[str, list[str]],
             carried, _ = carried_member(model, shape, paths[0], model["metadata"]["protocol"] == "rest-xml")
             found.setdefault(action, {})[carried] = values
     return found
+
+
+# A variable of an ARN format, as the Service Reference spells one (`${ClusterName}`).
+ARN_VARIABLE_RE = re.compile(r"\$\{(\w+)}")
+# The variables of an ARN format that place it rather than name its resource.
+PLACING_VARIABLES = ("Partition", "Region", "Account")
+# What a resource of the request resources table gives besides what names it: the action of an operation's part it is
+# checked for, whether the request makes it, the APIs reading it, and when it is checked at all.
+JOINED_RESOURCE_KEYS = {"type", "fill", "arnOf", "defaults", "action", "made", "apis", "when", "unless"}
+
+
+def _own_variables(arn_format: str) -> list[str]:
+    """The variables of an ARN format naming its resource, in order (`ClusterName`, `ServiceName` of a service)."""
+    return [variable for variable in ARN_VARIABLE_RE.findall(arn_format) if variable not in PLACING_VARIABLES]
+
+
+def _ending_in(formats: dict[str, str], variable: str) -> str | None:
+    """The one type of `formats` whose ARN's last own variable is `variable`; None for none or several."""
+    types = [name for name, arn_format in formats.items()
+             if (own := _own_variables(arn_format)) and own[-1] == variable]
+    return types[0] if len(types) == 1 else None
+
+
+def arn_key_resources(members: dict[str, dict[str, list[str]]], key_types: dict[str, list[str]]) -> dict:
+    """The resource each key an action reads from one member of its request is the ARN of, where the Service Reference
+    gives the key an ARN (`keyTypes` ARN or ArrayOfARN), as the request resources table spells a resource: `type`,
+    `fill`, and the `arnOf` and `defaults` of the members filling its other variables (`arnKeyResources`). A member
+    naming that resource by its name or id gives the key the ARN of the resource it names, as the request is checked
+    on it; one giving an ARN gives it as it is.
+
+    The type is the one of the action's namespace whose ARN ends in the variable the member fills in the action's own
+    resources, its other variables filled by the members filling them there: `ecs:service`, UpdateService's `service`,
+    a service of the cluster `cluster` names. What a resource says of when it is checked (`when`, `unless`) or which
+    part of an operation it is checked for, beside the key's action, is not what its member names. An action whose
+    own resources give none takes the variable every resource of its namespace filling one from a member of that name
+    fills, for a type of that one variable (`ecs:cluster`, RunTask's `cluster`, which its resources fill nothing
+    from). A member the
+    action's resources name two resources by, or name one by in a way this reading does not read, fails the run rather
+    than leaving its key no resource."""
+    table = json.loads(REQUEST_RESOURCES.read_text(encoding="utf-8"))
+    formats, operations = table["arnFormats"], table["operations"]
+    arn_keys = {key for key, types in key_types.items() if {"ARN", "ArrayOfARN"} & set(types)}
+    filled: dict[str, dict[str, set[str]]] = {}
+    for operation, entry in operations.items():
+        for resource in entry.get("resources", []):
+            for variable, member in (resource.get("fill") or {}).items():
+                filled.setdefault(operation.split(":", 1)[0], {}).setdefault(member, set()).add(variable)
+    found: dict[str, dict[str, dict]] = {}
+    for action, keys in members.items():
+        namespace = action.split(":", 1)[0]
+        for key, paths in keys.items():
+            if key not in arn_keys or len(paths) != 1:
+                continue
+            resource = _key_resource(action, key, paths[0], formats.get(namespace, {}),
+                                     operations.get(action, {}).get("resources", []), filled.get(namespace, {}))
+            if resource is not None:
+                found.setdefault(action, {})[key] = resource
+    return {action: dict(sorted(keys.items())) for action, keys in sorted(found.items())}
+
+
+def _key_resource(action: str, key: str, member: str, formats: dict[str, str], resources: list[dict],
+                  filled: dict[str, set[str]]) -> dict | None:
+    """The resource `key`'s `member` names for `action` (`arn_key_resources`); None for none. An action whose own
+    resources fill a variable from `member` takes the one they give, and none from the namespace's other resources."""
+    joined, referenced = set(), []
+    for resource in resources:
+        fill = resource.get("fill") or {}
+        variables = [variable for variable, filling in fill.items() if filling == member]
+        if not variables or resource.get("action", action) != action:
+            continue
+        unread = sorted(set(resource) - JOINED_RESOURCE_KEYS)
+        if unread or "type" not in resource or len(variables) != 1:
+            raise ValueError(f"{action} names {key}'s resource from {member} in a resource giving "
+                             f"{unread or variables}, which no key's resource reads")
+        referenced.append(resource["type"])
+        named = _ending_in(formats, variables[0])
+        own = _own_variables(formats[named]) if named is not None else []
+        if not own or not set(own) <= set(fill):
+            continue
+        resource_of = {"type": named, "fill": {variable: fill[variable] for variable in own}}
+        others = set(resource_of["fill"].values()) - {member}
+        for part in ("arnOf", "defaults"):
+            kept = {filling: type_ for filling, type_ in (resource.get(part) or {}).items() if filling in others}
+            if kept:
+                resource_of[part] = dict(sorted(kept.items()))
+        joined.add(json.dumps(resource_of, sort_keys=True))
+    if len(joined) > 1:
+        raise ValueError(f"{action} names {key}'s resource from {member} as each of {sorted(joined)}, not as one")
+    if joined:
+        resource_of = json.loads(joined.pop())
+        return {part: resource_of[part] for part in ("type", "fill", "arnOf", "defaults") if part in resource_of}
+    if referenced:
+        raise ValueError(f"{action} names {key}'s resource from {member} only in {sorted(referenced)}, none of whose "
+                         f"ARN ends in what it fills with every variable of that ARN filled")
+    variables = filled.get(member, set())
+    if len(variables) != 1:
+        return None
+    variable = next(iter(variables))
+    named = _ending_in(formats, variable)
+    return {"type": named, "fill": {variable: member}} \
+        if named is not None and _own_variables(formats[named]) == [variable] else None
 
 
 def _members(actions: dict[str, list[str]], botocore_data: Path | None) -> tuple[dict, str]:
@@ -1600,6 +1719,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.check and not problems:
             try:
                 sections, provenance = _members(document["actions"], args.botocore_data)
+                sections["arnKeyResources"] = arn_key_resources(sections["members"], document.get("keyTypes", {}))
             except ValueError as e:
                 sections, provenance = {}, ""
                 problems.append(str(e))
@@ -1620,6 +1740,7 @@ def main(argv: list[str] | None = None) -> int:
 
     actions, key_types = _actions(args.source_dir, args.botocore_data)
     sections, provenance = _members(actions, args.botocore_data)
+    sections["arnKeyResources"] = arn_key_resources(sections["members"], key_types)
     document = {"_source": {"generator": "tools/aws/regen_request_condition_keys.py", "reference": REFERENCE,
                             "botocore": provenance,
                             "note": "make request-condition-keys-check re-derives members, their shapes and the "
