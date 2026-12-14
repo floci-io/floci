@@ -20,6 +20,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -50,12 +51,16 @@ public class FederatedMaterializer {
     private static final int QUERY_TIMEOUT_SECONDS = 30;
     private static final long LOCK_TIMEOUT_SECONDS = 30;
     private static final long DEFAULT_MAX_ROWS = 1_000_000L;
+    // The statement timeout covers only executeQuery: the rows that feed COPY are read afterwards, so the whole
+    // load of one query's tables runs against this deadline too.
+    private static final Duration DEFAULT_LOAD_TIMEOUT = Duration.ofMinutes(5);
+    private static final int MAX_IDENTIFIER_BYTES = 63;
     private static final String COPY_OPTIONS = "FROM STDIN (FORMAT csv, NULL '\\N')";
     private static final String POSTGRES_BEGIN_SQL = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY";
     private static final String MYSQL_BEGIN_SQL = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY";
     private static final String MYSQL_CATALOG_SQL = """
             SELECT c.TABLE_NAME, t.TABLE_TYPE, c.COLUMN_NAME, c.DATA_TYPE, c.COLUMN_TYPE, c.IS_NULLABLE,
-                   c.CHARACTER_MAXIMUM_LENGTH, c.NUMERIC_PRECISION, c.NUMERIC_SCALE
+                   c.CHARACTER_MAXIMUM_LENGTH, c.NUMERIC_PRECISION, c.NUMERIC_SCALE, c.CHARACTER_OCTET_LENGTH
             FROM information_schema.COLUMNS c
             JOIN information_schema.TABLES t
               ON t.TABLE_SCHEMA = c.TABLE_SCHEMA AND t.TABLE_NAME = c.TABLE_NAME
@@ -80,6 +85,7 @@ public class FederatedMaterializer {
     private final FederatedTargetResolver targetResolver;
     private final ExternalMetadataWriter metadataWriter;
     private final long maxRows;
+    private final Duration loadTimeout;
     private final ConcurrentHashMap<String, String> schemaSignatures = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Object, Map<String, String>> pendingSignatures = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<Object, Set<String>> transactionLoadedTables = new ConcurrentHashMap<>();
@@ -105,15 +111,24 @@ public class FederatedMaterializer {
     FederatedMaterializer(FederatedTargetResolver targetResolver,
                           ExternalMetadataWriter metadataWriter,
                           long maxRows) {
+        this(targetResolver, metadataWriter, maxRows, DEFAULT_LOAD_TIMEOUT);
+    }
+
+    FederatedMaterializer(FederatedTargetResolver targetResolver,
+                          ExternalMetadataWriter metadataWriter,
+                          long maxRows,
+                          Duration loadTimeout) {
         this.targetResolver = Objects.requireNonNull(targetResolver, "targetResolver must not be null");
         this.metadataWriter = Objects.requireNonNull(metadataWriter, "metadataWriter must not be null");
         this.maxRows = maxRows;
+        this.loadTimeout = Objects.requireNonNull(loadTimeout, "loadTimeout must not be null");
     }
 
     private FederatedMaterializer() {
         this.targetResolver = null;
         this.metadataWriter = null;
         this.maxRows = DEFAULT_MAX_ROWS;
+        this.loadTimeout = DEFAULT_LOAD_TIMEOUT;
     }
 
     static FederatedMaterializer unconfigured() {
@@ -164,8 +179,10 @@ public class FederatedMaterializer {
                         throw new SpectrumSqlException("42P01",
                                 "relation \"" + binding.schemaName() + "." + tableName + "\" does not exist");
                     }
+                    requireIdentifiersFit(binding, catalog.get(tableName));
                 }
-                materializeTables(backend, session, binding, connection, orderedTables, catalog, txKey);
+                long deadline = System.nanoTime() + loadTimeout.toNanos();
+                materializeTables(backend, session, binding, connection, orderedTables, catalog, txKey, deadline);
             } finally {
                 rollbackQuietly(connection);
             }
@@ -179,7 +196,7 @@ public class FederatedMaterializer {
 
     private void materializeTables(BackendSql backend, SpectrumSession session, FederatedSchemaBinding binding,
                                    Connection connection, List<String> orderedTables, Map<String, TableSpec> catalog,
-                                   Object txKey) throws SQLException {
+                                   Object txKey, long deadline) throws SQLException {
         List<ReentrantLock> acquired = new ArrayList<>(orderedTables.size());
         List<String> createdStagings = new ArrayList<>(orderedTables.size());
         try {
@@ -192,7 +209,8 @@ public class FederatedMaterializer {
             List<StagedTable> staged = new ArrayList<>(orderedTables.size());
             for (String tableName : orderedTables) {
                 TableSpec spec = catalog.get(tableName);
-                StagedTable stagedTable = stageTable(backend, session, binding, connection, spec, createdStagings);
+                StagedTable stagedTable = stageTable(backend, session, binding, connection, spec, createdStagings,
+                        deadline);
                 staged.add(stagedTable);
             }
             // Swap all tables of the query in one backend command so multi-table joins observe one snapshot.
@@ -246,7 +264,8 @@ public class FederatedMaterializer {
     }
 
     private StagedTable stageTable(BackendSql backend, SpectrumSession session, FederatedSchemaBinding binding,
-                                   Connection connection, TableSpec spec, List<String> createdStagings)
+                                   Connection connection, TableSpec spec, List<String> createdStagings,
+                                   long deadline)
             throws SQLException {
         String key = tableKey(session.clusterKey(), session.databaseName(), binding.schemaName(), spec.tableName());
         List<FederatedColumn> columns = spec.columns();
@@ -273,8 +292,17 @@ public class FederatedMaterializer {
             statement.setFetchSize(isMysql(binding) ? MYSQL_STREAMING_FETCH_SIZE : FETCH_SIZE);
             try (ResultSet resultSet = statement.executeQuery(selectSql);
                  ResultSetCsvInputStream csv = new ResultSetCsvInputStream(resultSet, columns, maxRows,
-                         binding.schemaName() + "." + spec.tableName())) {
-                backend.copyIn("COPY " + staging + " " + COPY_OPTIONS, csv);
+                         binding.schemaName() + "." + spec.tableName(), deadline, loadTimeout)) {
+                try {
+                    backend.copyIn("COPY " + staging + " " + COPY_OPTIONS, csv);
+                } catch (RuntimeException exception) {
+                    if (isMysql(binding)) {
+                        // Closing a streaming Connector/J result set reads every remaining row first; dropping
+                        // the connection discards them, so a load that failed part way stops at once.
+                        abortQuietly(connection);
+                    }
+                    throw exception;
+                }
             }
         }
         boolean refillInPlace = definitions.equals(currentSignature(backend, key));
@@ -455,6 +483,7 @@ public class FederatedMaterializer {
                             rows.getString(4),
                             rows.getString(5),
                             longOrNull(rows.getObject(7)),
+                            longOrNull(rows.getObject(10)),
                             longOrNull(rows.getObject(8)),
                             longOrNull(rows.getObject(9)),
                             "YES".equalsIgnoreCase(rows.getString(6)));
@@ -514,6 +543,34 @@ public class FederatedMaterializer {
         return tables;
     }
 
+    /**
+     * PostgreSQL truncates an identifier longer than 63 bytes, so two source tables or columns that differ only
+     * past that point would land in the same local relation or column. MySQL allows 64 characters.
+     */
+    private static void requireIdentifiersFit(FederatedSchemaBinding binding, TableSpec spec) {
+        String label = binding.schemaName() + "." + spec.tableName();
+        requireIdentifierFits(spec.tableName(), "table \"" + label + "\"");
+        for (FederatedColumn column : spec.columns()) {
+            requireIdentifierFits(column.name(), "column \"" + column.name() + "\" of federated table \""
+                    + label + "\"");
+        }
+    }
+
+    private static void requireIdentifierFits(String identifier, String description) {
+        if (identifier.getBytes(StandardCharsets.UTF_8).length > MAX_IDENTIFIER_BYTES) {
+            throw new SpectrumSqlException("42622", "The name of " + description + " is longer than "
+                    + MAX_IDENTIFIER_BYTES + " bytes, which the cluster cannot hold without truncating it");
+        }
+    }
+
+    private static void abortQuietly(Connection connection) {
+        try {
+            connection.abort(Runnable::run);
+        } catch (SQLException | RuntimeException exception) {
+            LOG.debugv(exception, "Could not abort federated source connection");
+        }
+    }
+
     private static void rollbackQuietly(Connection connection) {
         try {
             connection.rollback();
@@ -548,17 +605,22 @@ public class FederatedMaterializer {
         private final List<FederatedColumn> columns;
         private final long maxRows;
         private final String tableLabel;
+        private final long deadline;
+        private final Duration loadTimeout;
         private final StringBuilder rowBuffer = new StringBuilder(256);
         private byte[] currentBytes = new byte[0];
         private int offset;
         private long rowCount;
         private boolean eof;
 
-        ResultSetCsvInputStream(ResultSet resultSet, List<FederatedColumn> columns, long maxRows, String tableLabel) {
+        ResultSetCsvInputStream(ResultSet resultSet, List<FederatedColumn> columns, long maxRows, String tableLabel,
+                                long deadline, Duration loadTimeout) {
             this.resultSet = resultSet;
             this.columns = columns;
             this.maxRows = maxRows;
             this.tableLabel = tableLabel;
+            this.deadline = deadline;
+            this.loadTimeout = loadTimeout;
         }
 
         @Override
@@ -594,6 +656,10 @@ public class FederatedMaterializer {
             }
             if (eof) {
                 return false;
+            }
+            if (System.nanoTime() - deadline >= 0) {
+                throw new SpectrumReadException("57014", "Loading federated table \"" + tableLabel
+                        + "\" exceeded the " + loadTimeout.toSeconds() + " second federated load timeout");
             }
             try {
                 if (!resultSet.next()) {

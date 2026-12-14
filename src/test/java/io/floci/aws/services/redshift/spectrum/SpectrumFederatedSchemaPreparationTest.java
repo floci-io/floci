@@ -24,6 +24,7 @@ import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -227,6 +228,23 @@ class SpectrumFederatedSchemaPreparationTest {
         verify(federatedMaterializer).materialize(backend, SESSION, bound("ams").orElseThrow(),
                 Set.of("customers"), null);
         verify(materializer, never()).ensureCurrent(any(), any(), any(), anyString(), anyString(), any());
+    }
+
+    @Test
+    void readsThroughTheTableFormGoThroughTheFederatedReadAndCopyIsRefused() {
+        preparation.prepare(CREATE_MYSQL, SESSION, backend);
+
+        for (String read : List.of("TABLE ams.customers", "SELECT * FROM (TABLE ams.customers) c",
+                "SELECT * FROM public.orders UNION ALL TABLE ams.customers")) {
+            assertThat(read, preparation.referencesFederatedTable(read, SESSION), equalTo(true));
+            preparation.prepare(read, SESSION, backend);
+        }
+        verify(federatedMaterializer, times(3)).materialize(backend, SESSION, bound("ams").orElseThrow(),
+                Set.of("customers"), null);
+
+        SpectrumSqlException copy = assertThrows(SpectrumSqlException.class,
+                () -> preparation.prepare("COPY ams.customers TO STDOUT", SESSION, backend));
+        assertThat(copy.sqlState(), equalTo("0A000"));
     }
 
     @Test

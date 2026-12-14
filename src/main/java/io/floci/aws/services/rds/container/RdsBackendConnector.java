@@ -113,6 +113,17 @@ public final class RdsBackendConnector {
         };
     }
 
+    /**
+     * The MySQL JDBC URL for {@code database} with TLS required and public key retrieval off, for a client that
+     * sends credentials it does not own. The password then travels inside TLS, so {@code caching_sha2_password}
+     * needs no unauthenticated RSA key exchange. The MySQL server generates its certificate itself, so there is no
+     * trust material to verify it against: the channel is encrypted, not authenticated.
+     */
+    public static String mysqlJdbcUrlRequiringTls(String host, int port, String database) {
+        String path = URLEncoder.encode(database, StandardCharsets.UTF_8).replace("+", "%20");
+        return "jdbc:mysql://" + host + ":" + port + "/" + path + "?sslMode=REQUIRED&allowPublicKeyRetrieval=false";
+    }
+
     /** The user, password and connect timeout, in the unit each driver expects. */
     public static Properties connectionProperties(DatabaseEngine engine, String username, String password) {
         Properties properties = new Properties();

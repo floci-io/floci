@@ -11,15 +11,15 @@ import static org.hamcrest.Matchers.equalTo;
 class FederatedMysqlTypesTest {
 
     private static FederatedColumn map(String dataType, String columnType) {
-        return FederatedMysqlTypes.map(new SourceColumn("c", dataType, columnType, null, null, null, true));
+        return FederatedMysqlTypes.map(new SourceColumn("c", dataType, columnType, null, null, null, null, true));
     }
 
     private static FederatedColumn mapNumeric(String dataType, String columnType, long precision, long scale) {
-        return FederatedMysqlTypes.map(new SourceColumn("c", dataType, columnType, null, precision, scale, true));
+        return FederatedMysqlTypes.map(new SourceColumn("c", dataType, columnType, null, null, precision, scale, true));
     }
 
     private static FederatedColumn mapText(String dataType, String columnType, long length) {
-        return FederatedMysqlTypes.map(new SourceColumn("c", dataType, columnType, length, null, null, true));
+        return FederatedMysqlTypes.map(new SourceColumn("c", dataType, columnType, length, null, null, null, true));
     }
 
     @Test
@@ -84,7 +84,8 @@ class FederatedMysqlTypesTest {
 
     @Test
     void readsBinaryBitAndSpatialAsText() {
-        assertThat(map("bit", "bit(8)").selectExpression(), equalTo("BIN(`c`)"));
+        assertThat(mapNumeric("bit", "bit(8)", 8, 0).selectExpression(), equalTo("LPAD(BIN(`c`), 8, '0')"));
+        assertThat(map("bit", "bit").selectExpression(), equalTo("LPAD(BIN(`c`), 1, '0')"));
         for (String binary : List.of("binary", "varbinary", "tinyblob", "blob", "mediumblob", "longblob")) {
             FederatedColumn mapped = map(binary, binary);
             assertThat(binary, mapped.redshiftType(), equalTo("VARCHAR(65535)"));
@@ -107,7 +108,7 @@ class FederatedMysqlTypesTest {
     @Test
     void quotesIdentifiersWithBackticks() {
         FederatedColumn column = FederatedMysqlTypes.map(
-                new SourceColumn("odd`name", "int", "int", null, null, null, false));
+                new SourceColumn("odd`name", "int", "int", null, null, null, null, false));
         assertThat(column.selectExpression(), equalTo("`odd``name`"));
         assertThat(column.columnDefinition(), equalTo("\"odd`name\" INTEGER"));
         assertThat(column.nullable(), equalTo(false));
@@ -122,5 +123,18 @@ class FederatedMysqlTypesTest {
         assertThat(FederatedMysqlTypes.timeInRange("24:00:01"), equalTo(false));
         assertThat(FederatedMysqlTypes.timeInRange("838:59:59"), equalTo(false));
         assertThat(FederatedMysqlTypes.timeInRange("-01:00:00"), equalTo(false));
+    }
+
+    @Test
+    void sizesCharacterColumnsInBytesOfTheirCharacterSet() {
+        FederatedColumn utf8mb4 = FederatedMysqlTypes.map(
+                new SourceColumn("c", "varchar", "varchar(255)", 255L, 1020L, null, null, true));
+        assertThat(utf8mb4.redshiftType(), equalTo("VARCHAR(1020)"));
+        FederatedColumn latin1 = FederatedMysqlTypes.map(
+                new SourceColumn("c", "char", "char(10)", 10L, 10L, null, null, true));
+        assertThat(latin1.redshiftType(), equalTo("CHAR(10)"));
+        FederatedColumn tooWide = FederatedMysqlTypes.map(
+                new SourceColumn("c", "varchar", "varchar(20000)", 20000L, 80000L, null, null, true));
+        assertThat(tooWide.redshiftType(), equalTo("VARCHAR(65535)"));
     }
 }

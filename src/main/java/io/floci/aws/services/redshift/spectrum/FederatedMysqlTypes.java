@@ -7,7 +7,7 @@ import java.util.Locale;
  * mapping. {@code TINYINT(1)} is a {@code BOOLEAN}, unsigned integers widen to the next signed type
  * ({@code BIGINT UNSIGNED} to {@code DECIMAL(20,0)}), {@code YEAR} is a {@code VARCHAR(4)}, and BIT, binary,
  * BLOB, TEXT, ENUM, SET and spatial types, with JSON and any type the mapping does not list, are read as text
- * into {@code VARCHAR(65535)}. Binary values are read as hexadecimal, BIT values as binary digits, and spatial
+ * into {@code VARCHAR(65535)}. Binary values are read as hexadecimal, BIT(n) values as n binary digits, and spatial
  * values as WKT. A zero {@code DATE}, {@code DATETIME} or {@code TIMESTAMP} is read as NULL.
  */
 final class FederatedMysqlTypes {
@@ -17,10 +17,11 @@ final class FederatedMysqlTypes {
     }
 
     /**
-     * A column as {@code information_schema.COLUMNS} describes it. {@code characterLength},
-     * {@code numericPrecision} and {@code numericScale} are null where the type has none.
+     * A column as {@code information_schema.COLUMNS} describes it. {@code characterLength} counts characters and
+     * {@code octetLength} bytes in the column's character set; they and {@code numericPrecision} and
+     * {@code numericScale} are null where the type has none.
      */
-    record SourceColumn(String name, String dataType, String columnType, Long characterLength,
+    record SourceColumn(String name, String dataType, String columnType, Long characterLength, Long octetLength,
                         Long numericPrecision, Long numericScale, boolean nullable) { }
 
     static FederatedColumn map(SourceColumn column) {
@@ -45,7 +46,8 @@ final class FederatedMysqlTypes {
             case "datetime", "timestamp" -> zeroDateColumn(column, "TIMESTAMP");
             case "time" -> castColumn(column, "TIME");
             case "year" -> castColumn(column, "VARCHAR(4)");
-            case "bit" -> textColumn(column, "BIN(" + quote(column.name()) + ")");
+            case "bit" -> textColumn(column,
+                    "LPAD(BIN(" + quote(column.name()) + "), " + bitWidth(column) + ", '0')");
             case "binary", "varbinary", "tinyblob", "blob", "mediumblob", "longblob" ->
                     textColumn(column, "HEX(" + quote(column.name()) + ")");
             case "geometry", "point", "linestring", "polygon", "multipoint", "multilinestring", "multipolygon",
@@ -93,6 +95,12 @@ final class FederatedMysqlTypes {
         return "`" + identifier.replace("`", "``") + "`";
     }
 
+    /** The {@code n} of {@code BIT(n)}, which {@code information_schema} reports as the numeric precision. */
+    private static long bitWidth(SourceColumn column) {
+        Long precision = column.numericPrecision();
+        return precision != null && precision >= 1 ? precision : 1;
+    }
+
     private static FederatedColumn mapDecimal(SourceColumn column) {
         Long precision = column.numericPrecision();
         Long scale = column.numericScale();
@@ -103,8 +111,12 @@ final class FederatedMysqlTypes {
         return castColumn(column, "VARCHAR(" + FederatedPostgresTypes.MAX_VARCHAR_BYTES + ")");
     }
 
+    /**
+     * A Redshift {@code CHAR(n)} or {@code VARCHAR(n)} counts bytes and MySQL counts characters, so the width
+     * is the column's byte length in its character set ({@code CHAR(10)} in utf8mb4 holds up to 40 bytes).
+     */
     private static FederatedColumn mapLength(SourceColumn column, String redshiftType, int maxLength) {
-        Long length = column.characterLength();
+        Long length = column.octetLength() != null ? column.octetLength() : column.characterLength();
         if (length != null && length >= 1 && length <= maxLength) {
             return castColumn(column, redshiftType + "(" + length + ")");
         }

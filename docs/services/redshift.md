@@ -1174,21 +1174,33 @@ MySQL columns are mapped as the Redshift federated data type table lists them:
 | `BIGINT UNSIGNED` | `DECIMAL(20,0)` |
 | `DECIMAL(M,D)` | `DECIMAL(M,D)`, or `VARCHAR(65535)` when `M` is above 38 |
 | `FLOAT`, `DOUBLE` | `REAL`, `DOUBLE PRECISION` |
-| `CHAR(n)`, `VARCHAR(n)` | `CHAR(n)`, `VARCHAR(n)` |
+| `CHAR(n)`, `VARCHAR(n)` | `CHAR(b)`, `VARCHAR(b)`, where `b` is the column's length in bytes |
 | `DATE` | `DATE` |
 | `DATETIME`, `TIMESTAMP` | `TIMESTAMP` |
 | `TIME` | `TIME` |
 | `YEAR` | `VARCHAR(4)` |
 | `BIT`, `BINARY`, `VARBINARY`, `BLOB` types, `TEXT` types, `ENUM`, `SET`, spatial types, `JSON` | `VARCHAR(65535)` |
 
+- MySQL counts a `CHAR` or `VARCHAR` length in characters and Redshift in bytes, so the width is the byte
+  length MySQL reports for the column's character set: a utf8mb4 `VARCHAR(40)` becomes `VARCHAR(160)`. A
+  width above 65535 bytes becomes `VARCHAR(65535)`, and a longer value fails with SQLSTATE `22001`.
 - A zero `DATE`, `DATETIME` or `TIMESTAMP` value (`0000-00-00`) is read as NULL.
 - A `TIME` value outside `00:00:00` to `24:00:00` fails the query with SQLSTATE `22008`.
 - Floci picks the text form of the types read as `VARCHAR(65535)`, which the AWS documentation does not
-  specify: binary and `BLOB` values as uppercase hexadecimal, `BIT` values as binary digits, and spatial values
-  as WKT. A `TIMESTAMP` is read in the source session's time zone.
+  specify: binary and `BLOB` values as uppercase hexadecimal, a `BIT(n)` value as `n` binary digits with its
+  leading zeros, and spatial values as WKT. A `TIMESTAMP` is read in the source session's time zone.
+- Floci connects to MySQL with TLS required and without public key retrieval. The server's certificate is the
+  one the MySQL image generates for itself, so the connection is encrypted but the server is not verified.
 
 - A table that holds more rows than `floci.services.redshift.spectrum-max-rows` (default 1000000) fails the
   query with SQLSTATE `58030`.
+- Loading the tables one statement reads may take at most 5 minutes; past that the query fails with SQLSTATE
+  `57014`. A MySQL read that fails part way drops its source connection rather than reading the rest of the
+  table.
+- A source table or column name longer than 63 bytes fails with SQLSTATE `42622`: the cluster would truncate
+  it, and two names that differ only past that point would collide.
+- `TABLE apg.orders`, the shorthand for `SELECT * FROM apg.orders`, reads the source the same way, alone, in a
+  subquery or after `UNION`.
 - A table that does not exist in the source schema fails with `42P01`. A source that cannot be resolved to a
   running RDS instance or Aurora cluster, or cannot be reached, fails with `08001`.
 - Each statement opens its own source transaction. AWS keeps the remote PostgreSQL `READ ONLY REPEATABLE READ`

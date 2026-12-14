@@ -26,6 +26,7 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -33,6 +34,7 @@ import java.util.Properties;
 import java.util.UUID;
 
 import static io.floci.aws.services.redshift.RedshiftConnections.waitForConnection;
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -126,6 +128,8 @@ class RedshiftFederatedMysqlDockerNightlyIntegrationTest {
             return rdsService.ensureInstanceBackend(dbInstanceId, REGION);
         });
 
+        awaitServerReady(rds, "shop", "myadmin", "MySecret123!");
+
         secretId = "fed-my-secret-" + suffix;
         Secret secret = secretsManagerService.createSecret(secretId,
                 "{\"username\":\"myadmin\",\"password\":\"MySecret123!\"}",
@@ -143,14 +147,15 @@ class RedshiftFederatedMysqlDockerNightlyIntegrationTest {
                         signup DATE,
                         since YEAR,
                         tier ENUM('gold','std'),
-                        avatar BLOB
+                        avatar BLOB,
+                        flags BIT(8)
                     )
                     """);
             rdsStmt.execute("SET SESSION sql_mode = ''");
             rdsStmt.execute("""
                     INSERT INTO remote_customers VALUES
-                    (1, 18446744073709551615, 1, 19.95, 'alice', '2024-02-29', 2020, 'gold', X'CAFE'),
-                    (2, 0, 0, 42.50, 'bob', '0000-00-00', 1999, 'std', NULL)
+                    (1, 18446744073709551615, 1, 19.95, 'alice', '2024-02-29', 2020, 'gold', X'CAFE', b'00000101'),
+                    (2, 0, 0, 42.50, 'bob', '0000-00-00', 1999, 'std', NULL, NULL)
                     """);
         }
 
@@ -167,7 +172,8 @@ class RedshiftFederatedMysqlDockerNightlyIntegrationTest {
                     + "IAM_ROLE '" + role.getArn() + "' SECRET_ARN '" + secret.getArn() + "'");
 
             try (ResultSet rows = rsStmt.executeQuery(
-                    "SELECT r.id, r.big, r.active, r.balance, r.name, r.signup, r.since, r.tier, r.avatar, l.region "
+                    "SELECT r.id, r.big, r.active, r.balance, r.name, r.signup, r.since, r.tier, r.avatar, r.flags, "
+                            + "l.region "
                             + "FROM ams.remote_customers r JOIN public.local_regions l ON l.id = r.id "
                             + "ORDER BY r.id")) {
                 assertTrue(rows.next());
@@ -180,6 +186,7 @@ class RedshiftFederatedMysqlDockerNightlyIntegrationTest {
                 assertEquals("2020", rows.getString("since"));
                 assertEquals("gold", rows.getString("tier"));
                 assertEquals("CAFE", rows.getString("avatar"));
+                assertEquals("00000101", rows.getString("flags"));
                 assertEquals("EMEA", rows.getString("region"));
 
                 assertTrue(rows.next());
@@ -203,7 +210,8 @@ class RedshiftFederatedMysqlDockerNightlyIntegrationTest {
             assertEquals("DECIMAL(20,0)", externalTypes.get("big"));
             assertEquals("BOOLEAN", externalTypes.get("active"));
             assertEquals("DECIMAL(10,2)", externalTypes.get("balance"));
-            assertEquals("VARCHAR(40)", externalTypes.get("name"));
+            // utf8mb4 holds up to 4 bytes a character, and Redshift counts bytes.
+            assertEquals("VARCHAR(160)", externalTypes.get("name"));
             assertEquals("DATE", externalTypes.get("signup"));
             assertEquals("VARCHAR(4)", externalTypes.get("since"));
             assertEquals("VARCHAR(65535)", externalTypes.get("tier"));
@@ -232,8 +240,32 @@ class RedshiftFederatedMysqlDockerNightlyIntegrationTest {
                     () -> rsStmt.execute("SELECT * FROM ams.no_such_table"));
             assertEquals("42P01", missing.getSQLState());
 
+            // The copy stays in the cluster after a read; once the role is gone, no query form may serve it.
+            redshiftService.modifyClusterIamRoles(clusterId, List.of(), List.of(role.getArn()));
+            for (String read : List.of("SELECT * FROM ams.remote_customers", "TABLE ams.remote_customers",
+                    "SELECT * FROM (TABLE ams.remote_customers) r",
+                    "SELECT id FROM public.local_regions UNION ALL TABLE ams.remote_customers")) {
+                SQLException revoked = assertThrows(SQLException.class, () -> rsStmt.execute(read), read);
+                assertEquals("42501", revoked.getSQLState(), read);
+            }
+
             rsStmt.execute("DROP SCHEMA ams");
         }
+    }
+
+    /**
+     * Floci reports an instance before its image has initialized the data directory, on a server that does not
+     * listen on TCP yet, so a refused or dropped connection is tried again until the server it then starts answers.
+     */
+    private static void awaitServerReady(DbInstance rds, String database, String username, String password) {
+        await().atMost(Duration.ofSeconds(120)).pollDelay(Duration.ZERO).pollInterval(Duration.ofSeconds(1))
+                .ignoreExceptionsInstanceOf(SQLException.class)
+                .until(() -> {
+                    try (Connection connection = openRdsConnection(rds, database, username, password);
+                         Statement statement = connection.createStatement()) {
+                        return statement.execute("SELECT 1");
+                    }
+                });
     }
 
     private static Connection openRdsConnection(DbInstance rds, String database,

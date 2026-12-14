@@ -135,8 +135,10 @@ public class FederatedTargetResolver {
         Properties properties = RdsBackendConnector.connectionProperties(engine, username, password);
         // MySQL Connector/J expects milliseconds; the PostgreSQL driver expects seconds.
         properties.setProperty("socketTimeout", engine == DatabaseEngine.MYSQL ? "30000" : "30");
-        return connectionOpener.open(
-                RdsBackendConnector.jdbcUrl(engine, endpoint.host(), endpoint.port(), database), properties);
+        String url = engine == DatabaseEngine.MYSQL
+                ? RdsBackendConnector.mysqlJdbcUrlRequiringTls(endpoint.host(), endpoint.port(), database)
+                : RdsBackendConnector.jdbcUrl(engine, endpoint.host(), endpoint.port(), database);
+        return connectionOpener.open(url, properties);
     }
 
     private DatabaseSecretCredentials readSecret(String secretArn, String accountId, String secretRegion) {

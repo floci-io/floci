@@ -139,7 +139,7 @@ class FederatedTargetResolverTest {
 
         try (RdsBackendConnector.BackendConnection handle = resolver.openConnection(resolved)) {
             assertThat(openedUrl.get(), equalTo(
-                    "jdbc:mysql://my-backend.internal:53306/orders?useSSL=false&allowPublicKeyRetrieval=true"));
+                    "jdbc:mysql://my-backend.internal:53306/orders?sslMode=REQUIRED&allowPublicKeyRetrieval=false"));
             assertThat(openedProps.get().getProperty("connectTimeout"), equalTo("5000"));
             assertThat(openedProps.get().getProperty("socketTimeout"), equalTo("30000"));
         }
