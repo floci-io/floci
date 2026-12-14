@@ -82,6 +82,11 @@ class ApiGatewayHttpProxyEncodedPathIntegrationTest {
 
     private String createRestApi(String type, String resourcePath, String targetOrigin, String targetPath,
                                  String requestParametersJson) {
+        return createRestApi(type, resourcePath, targetOrigin, targetPath, requestParametersJson, null);
+    }
+
+    private String createRestApi(String type, String resourcePath, String targetOrigin, String targetPath,
+                                 String requestParametersJson, String responseTemplate) {
         String apiId = given()
                 .contentType(ContentType.JSON)
                 .body("{\"name\":\"encoded-path-api\"}")
@@ -116,7 +121,8 @@ class ApiGatewayHttpProxyEncodedPathIntegrationTest {
                     .when().put(method + "/responses/200")
                     .then().statusCode(201);
             given().contentType(ContentType.JSON)
-                    .body("{}")
+                    .body(responseTemplate == null ? Map.of()
+                            : Map.of("responseTemplates", Map.of("application/json", responseTemplate)))
                     .when().put(method + "/integration/responses/200")
                     .then().statusCode(201);
         }
@@ -317,6 +323,39 @@ class ApiGatewayHttpProxyEncodedPathIntegrationTest {
         getExpecting200("/execute-api/" + apiId + "/test/index/NIFTY%2050/");
 
         assertEquals("/backend/NIFTY%2050", lastRawPath.get());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "/index/{proxy+}, /backend/{proxy}, proxy, /index/a/b, /backend/a/b",
+            "/files/{key+}, /backend/{key}, key, /files/x/y.txt, /backend/x/y.txt",
+            "/catalog/{kind}/{proxy+}, /backend/{kind}/{proxy}, proxy, /catalog/scopes/a%2Fb/c, /backend/scopes/a%2Fb/c"
+    })
+    void restNonProxyIntegrationMapsTheGreedyVariableItsResourceCaptures(String resourcePath, String targetPath,
+                                                                         String variable, String requestPath,
+                                                                         String expectedPath) throws IOException {
+        String apiId = createRestApi("HTTP", resourcePath, targetPath,
+                "{\"integration.request.path." + variable + "\":\"method.request.path." + variable + "\"}");
+
+        getVerbatim(RestAssured.port, "127.0.0.1", "/execute-api/" + apiId + "/test" + requestPath);
+
+        assertEquals(expectedPath, lastRawPath.get());
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+            "/index/{name}, name, /index/a, a",
+            "/files/{key+}, key, /files/x/y.txt, x/y.txt"
+    })
+    void restNonProxyIntegrationTemplatesSeeOnlyTheResourcesPathParameters(String resourcePath, String variable,
+                                                                          String requestPath, String expectedValue) {
+        String apiId = createRestApi("HTTP", resourcePath, "http://127.0.0.1:" + backendPort, "/backend", null,
+                "{\"proxy\":\"$input.params('proxy')\",\"" + variable + "\":\"$input.params('" + variable + "')\"}");
+
+        String body = given().when().get("/execute-api/" + apiId + "/test" + requestPath)
+                .then().statusCode(200).extract().asString();
+
+        assertEquals("{\"proxy\":\"\",\"" + variable + "\":\"" + expectedValue + "\"}", body);
     }
 
     @Test

@@ -617,7 +617,7 @@ public class ApiGatewayExecuteController {
                     matched, integration, headers, uriInfo, body, authorizerResult, iamIdentity, verifiedCredential);
             case "HTTP_PROXY" -> invokeHttpProxy(scope, apiId, httpMethod, path, stageName,
                     matched, integration, headers, uriInfo, body, authorizerResult, iamIdentity);
-            case "HTTP" -> invokeHttpIntegration(scope, region, apiId, httpMethod, path, proxy, stageName,
+            case "HTTP" -> invokeHttpIntegration(scope, region, apiId, httpMethod, path, stageName,
                     matched, integration, headers, uriInfo, body, authorizerResult);
             case "MOCK" -> invokeMock(scope, region, httpMethod, path, stageName,
                     matched, integration, headers, uriInfo, body, authorizerResult);
@@ -759,29 +759,10 @@ public class ApiGatewayExecuteController {
             multiValueQuery.put(e.getKey(), List.copyOf(e.getValue()));
             queryMap.put(e.getKey(), String.join(",", e.getValue()));
         }
-        Map<String, String> pathMap = requestPathParams(resource.getPath(), path);
-
-        String routedPath = rawRequestPath(uriInfo);
-        String rawPath = rawStagelessPath(path, routedPath);
-        Map<String, String> rawPathMap = new LinkedHashMap<>();
-        rawPathMap.putAll(extractPathParams(resource.getPath(), rawPath));
-        Map<String, String> rawGreedyParams = greedyPathParam(resource.getPath(), rawPath);
-        rawPathMap.putAll(rawGreedyParams);
-        rawGreedyParams.forEach((name, rawValue) -> {
-            String receivedValue = restoreGreedyPathValue(routedPath, rawValue);
-            if (receivedValue.equals(rawValue)
-                    || !PathTemplateResolver.pathValueDecodesTo(rawValue, pathMap.get(name))) {
-                return;
-            }
-            String decodedReceivedValue = PathTemplateResolver.decodePathValue(receivedValue);
-            if (decodedReceivedValue != null) {
-                pathMap.put(name, decodedReceivedValue);
-                rawPathMap.put(name, receivedValue);
-            }
-        });
+        ForwardedPathParams pathParams = forwardedPathParams(resource, path, uriInfo);
 
         HttpRequestParameters mapped = mapHttpRequestParameters(scope, integration, mappingContext,
-                pathMap, rawPathMap, multiValueHeaders, multiValueQuery);
+                pathParams.decoded(), pathParams.raw(), multiValueHeaders, multiValueQuery);
         Map<String, String> outHeaders = joinedParameterValues(mapped.headers());
         Map<String, String> outQuery = joinedParameterValues(mapped.query());
         Map<String, String> outPath = mapped.path();
@@ -1094,7 +1075,7 @@ public class ApiGatewayExecuteController {
      */
     private Response invokeHttpIntegration(GatewayResponseScope scope, String region, String apiId,
                                            String httpMethod, String path,
-                                           String proxy, String stageName, ApiGatewayResource resource,
+                                           String stageName, ApiGatewayResource resource,
                                            Integration integration, HttpHeaders headers,
                                            UriInfo uriInfo, byte[] body,
                                            AuthorizerResult authorizerResult) {
@@ -1118,16 +1099,9 @@ public class ApiGatewayExecuteController {
         for (Map.Entry<String, List<String>> e : ResteasyRequests.queryParameters(uriInfo).entrySet()) {
             if (!e.getValue().isEmpty()) queryMap.put(e.getKey(), e.getValue().get(0));
         }
-        Map<String, String> pathMap = new HashMap<>();
-        if (proxy != null && !proxy.isEmpty()) pathMap.put("proxy", proxy);
-        pathMap.putAll(extractPathParams(resource.getPath(), path));
-
-        String rawPath = rawStagelessPath(path, rawRequestPath(uriInfo));
-        Map<String, String> rawPathMap = new HashMap<>();
-        if (rawPath != null && pathMap.containsKey("proxy")) {
-            rawPathMap.put("proxy", rawPath.substring(1));
-        }
-        rawPathMap.putAll(extractPathParams(resource.getPath(), rawPath));
+        ForwardedPathParams pathParams = forwardedPathParams(resource, path, uriInfo);
+        Map<String, String> pathMap = pathParams.decoded();
+        Map<String, String> rawPathMap = pathParams.raw();
 
         String incomingContentType = headerMap.getOrDefault("Content-Type",
                 headerMap.getOrDefault("content-type", "application/json"));
@@ -1510,7 +1484,7 @@ public class ApiGatewayExecuteController {
             putQueryStringParameters(node, uriInfo);
             putMultiValueQueryStringParameters(node, uriInfo);
 
-            Map<String, String> pathParams = extractPathParams(resourcePath, requestPath);
+            Map<String, String> pathParams = requestPathParams(resourcePath, requestPath);
             ObjectNode ppNode = node.putObject("pathParameters");
             if (!pathParams.isEmpty()) {
                 pathParams.forEach(ppNode::put);
@@ -4997,6 +4971,36 @@ public class ApiGatewayExecuteController {
 
         String remainder = String.join("/", Arrays.copyOfRange(rParts, greedyIndex, rParts.length));
         return remainder.isEmpty() ? Map.of() : Map.of(name, remainder);
+    }
+
+    /** A request's path parameters, decoded and as the caller encoded them, for an HTTP integration to forward. */
+    private record ForwardedPathParams(Map<String, String> decoded, Map<String, String> raw) { }
+
+    /**
+     * The path parameters an {@code HTTP} or {@code HTTP_PROXY} integration forwards: the resource's
+     * variables and its greedy one ({@link #requestPathParams}), each also as the caller encoded it,
+     * so an encoded slash in a greedy value reaches the backend as sent.
+     */
+    private ForwardedPathParams forwardedPathParams(ApiGatewayResource resource, String path, UriInfo uriInfo) {
+        Map<String, String> pathMap = requestPathParams(resource.getPath(), path);
+        String routedPath = rawRequestPath(uriInfo);
+        String rawPath = rawStagelessPath(path, routedPath);
+        Map<String, String> rawPathMap = new LinkedHashMap<>(extractPathParams(resource.getPath(), rawPath));
+        Map<String, String> rawGreedyParams = greedyPathParam(resource.getPath(), rawPath);
+        rawPathMap.putAll(rawGreedyParams);
+        rawGreedyParams.forEach((name, rawValue) -> {
+            String receivedValue = restoreGreedyPathValue(routedPath, rawValue);
+            if (receivedValue.equals(rawValue)
+                    || !PathTemplateResolver.pathValueDecodesTo(rawValue, pathMap.get(name))) {
+                return;
+            }
+            String decodedReceivedValue = PathTemplateResolver.decodePathValue(receivedValue);
+            if (decodedReceivedValue != null) {
+                pathMap.put(name, decodedReceivedValue);
+                rawPathMap.put(name, receivedValue);
+            }
+        });
+        return new ForwardedPathParams(pathMap, rawPathMap);
     }
 
     /**
