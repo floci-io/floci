@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -175,7 +176,10 @@ class FirehoseListDeliveryStreamsPaginationIntegrationTest {
                 .contentType(CONTENT_TYPE)
                 .body(Map.of("DeliveryStreamType", "Bogus"))
                 .post("/")
-                .then().statusCode(400).body("__type", equalTo("ValidationException"));
+                .then().statusCode(400)
+                .body("__type", equalTo("ValidationException"))
+                .body("message", containsString("Member must satisfy enum value set: "
+                        + "[DirectPut, KinesisStreamAsSource, MSKAsSource, DatabaseAsSource]"));
     }
 
     @Test
