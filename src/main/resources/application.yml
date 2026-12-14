@@ -620,6 +620,10 @@ floci:
       vtl-timeout-millis: 5000             # Maximum wall-clock time a VTL mapping template may spend evaluating before it fails
     apigatewayv2:
       enabled: true
+      # ApiEndpoint shape. floci is http://<apiId>.execute-api.<region>.<base-url host>:<port>
+      # (as Lambda Function URLs; ws:// for WebSocket APIs),
+      # aws is https://<apiId>.execute-api.<region>.<partition dns suffix>
+      endpoint-strategy: floci   # FLOCI_SERVICES_APIGATEWAYV2_ENDPOINT_STRATEGY
     iam:
       enabled: true
       enforcement-enabled: false

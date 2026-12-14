@@ -3011,6 +3011,30 @@ public interface EmulatorConfig {
     interface ApiGatewayV2ServiceConfig {
         @WithDefault("true")
         boolean enabled();
+
+        /**
+         * Shape of the {@code ApiEndpoint} that CreateApi, GetApi, GetApis, UpdateApi and the
+         * CloudFormation {@code ApiEndpoint} attribute report.
+         * <ul>
+         *   <li>{@code floci}: Floci's execute-api host under the effective base URL, named like
+         *       Lambda Function URLs: {@code http://<apiId>.execute-api.<region>.localhost:4566} by
+         *       default ({@code ws://} for WebSocket APIs; {@code floci.hostname} replaces the host,
+         *       TLS switches to {@code https}/{@code wss}, and an IP-literal host is replaced by
+         *       {@code localhost.floci.io}). A client that calls the endpoint it was given reaches
+         *       Floci.</li>
+         *   <li>{@code aws}: the AWS form, {@code https://<apiId>.execute-api.<region>.<dnsSuffix>},
+         *       with the DNS suffix of the region's partition.</li>
+         * </ul>
+         * Either host is accepted on input under either setting. The value is fixed when the API
+         * is created.
+         */
+        @WithDefault("floci")
+        EndpointStrategy endpointStrategy();
+
+        enum EndpointStrategy {
+            FLOCI,
+            AWS
+        }
     }
 
     interface KinesisServiceConfig {

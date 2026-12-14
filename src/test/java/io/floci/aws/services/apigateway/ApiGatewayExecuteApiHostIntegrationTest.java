@@ -14,11 +14,13 @@ import org.junit.jupiter.api.TestMethodOrder;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
 @TestProfile(ConfiguredHostnameProfile.class)
@@ -145,6 +147,32 @@ class ApiGatewayExecuteApiHostIntegrationTest {
         given()
                 .header("Host", apiId + ".execute-api." + REGION + "." + ConfiguredHostnameProfile.HOSTNAME
                         + ":4566")
+                .when().get("/accounts")
+                .then()
+                .statusCode(200)
+                .body("path", equalTo("/backend"));
+    }
+
+    /**
+     * The {@code ApiEndpoint} the API reports is a host Floci answers on: calling it, as a deploy
+     * tool verifying a new revision does, reaches the route instead of AWS.
+     */
+    @Test
+    @Order(6)
+    void reportedApiEndpointReachesTheApi() {
+        String apiEndpoint = given()
+                .header("Authorization", AUTHORIZATION)
+                .when().get("/v2/apis/" + apiId)
+                .then()
+                .statusCode(200)
+                .extract().path("apiEndpoint");
+        URI endpoint = URI.create(apiEndpoint);
+        assertEquals("http", endpoint.getScheme());
+        assertEquals(apiId + ".execute-api." + REGION + "." + ConfiguredHostnameProfile.HOSTNAME,
+                endpoint.getHost());
+
+        given()
+                .header("Host", endpoint.getAuthority())
                 .when().get("/accounts")
                 .then()
                 .statusCode(200)
