@@ -3933,6 +3933,8 @@ class NativeDynamoDbJsonHandlerTest {
             BatchWriteItem     | {"RequestItems":{"tbl1":[{},null]}} | Supplied AttributeValue has more than one datatypes set, must contain exactly one of the supported datatypes
             BatchWriteItem     | {"RequestItems":{"tbl1":[{"PutRequest":null}]}} | Supplied AttributeValue has more than one datatypes set, must contain exactly one of the supported datatypes
             BatchWriteItem     | {"RequestItems":{"tbl1":[{"PutRequest":{"Item":{"pk":{"S":"x"}}},"DeleteRequest":{"Key":{"pk":{"S":"x"}}}}]}} | Supplied AttributeValue has more than one datatypes set, must contain exactly one of the supported datatypes
+            BatchWriteItem     | {"RequestItems":{"tbl1":[{"PutRequest":null,"DeleteRequest":null}]}} | Supplied AttributeValue has more than one datatypes set, must contain exactly one of the supported datatypes
+            BatchWriteItem     | {"RequestItems":{"tbl1":[{"PutRequest":{},"DeleteRequest":null}]}} | 1 validation error detected: Value null at 'requestItems.tbl1.member.1.member.putRequest.item' failed to satisfy constraint: Member must not be null
             BatchWriteItem     | {"RequestItems":{"tbl1":null},"ReturnConsumedCapacity":"BAD"} | 1 validation error detected: Value 'BAD' at 'returnConsumedCapacity' failed to satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]
             BatchWriteItem     | {"RequestItems":{"tbl2":[{}],"tbl1":null}} | The batch write request list for a table cannot be null or empty: tbl1
             BatchGetItem       | {"RequestItems":null} | The requestItems parameter is required for BatchGetItem
@@ -3944,6 +3946,21 @@ class NativeDynamoDbJsonHandlerTest {
                 () -> handler.handle(operation, mapper.readTree(request), "eu-west-1"));
         assertEquals("ValidationException", ex.getErrorCode());
         assertEquals(message, ex.getMessage());
+    }
+
+    @Test
+    void aBatchWriteRequestReadsANullSiblingAsAbsent() throws Exception {
+        createUsersTable("eu-west-1");
+        service.putItem("Users", item("userId", "u1"), "eu-west-1");
+
+        handler.handle("BatchWriteItem", mapper.readTree("""
+                {"RequestItems":{"Users":[{"PutRequest":null,"DeleteRequest":{"Key":{"userId":{"S":"u1"}}}},
+                 {"PutRequest":{"Item":{"userId":{"S":"u2"}}},"DeleteRequest":null}]},
+                 "ReturnConsumedCapacity":"TOTAL"}
+                """), "eu-west-1");
+
+        assertNull(service.getItem("Users", item("userId", "u1"), "eu-west-1"));
+        assertNotNull(service.getItem("Users", item("userId", "u2"), "eu-west-1"));
     }
 
     @Test

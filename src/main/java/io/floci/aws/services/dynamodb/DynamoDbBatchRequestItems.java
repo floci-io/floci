@@ -86,9 +86,9 @@ public final class DynamoDbBatchRequestItems {
             if (isAbsent(keys)) {
                 nullKeys = true;
                 violations.add(SmithyValidationErrors.notNull(path + "keys"));
-            } else if (keys.isArray()) {
+            } else if (keys.isArray() && (keys.isEmpty() || keys.size() > 100)) {
                 String echo = keys.isEmpty() ? "[]" : ECHO_WRITER.writeValueAsString(keys);
-                addIfPresent(violations, SmithyValidationErrors.Violations.QUOTED.sizeOutOfRange(path + "keys", echo,
+                violations.add(SmithyValidationErrors.Violations.QUOTED.sizeOutOfRange(path + "keys", echo,
                         keys.size(), 1, 100));
             }
             JsonNode attributes = value.get("AttributesToGet");

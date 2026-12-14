@@ -1430,7 +1430,7 @@ public class NativeDynamoDbJsonHandler {
         for (Map.Entry<String, JsonNode> entry : requestItems.properties()) {
             List<JsonNode> keys = new ArrayList<>();
             for (JsonNode writeReq : entry.getValue()) {
-                keys.add(writeReq.has("PutRequest")
+                keys.add(writeReq.hasNonNull("PutRequest")
                         ? writeReq.get("PutRequest").get("Item")
                         : writeReq.get("DeleteRequest").get("Key"));
             }
@@ -1978,10 +1978,10 @@ public class NativeDynamoDbJsonHandler {
             TableDefinition bwTable = dynamoDbService.requireTableForItemCall(entry.getKey(), region);
             Set<String> seen = new HashSet<>();
             for (JsonNode writeReq : entry.getValue()) {
-                JsonNode keyNode = writeReq.has("PutRequest")
+                JsonNode keyNode = writeReq.hasNonNull("PutRequest")
                         ? writeReq.get("PutRequest").get("Item")
                         : writeReq.get("DeleteRequest").get("Key");
-                String key = dynamoDbService.buildItemKey(bwTable, keyNode, writeReq.has("PutRequest")
+                String key = dynamoDbService.buildItemKey(bwTable, keyNode, writeReq.hasNonNull("PutRequest")
                         ? DynamoDbService.KeySurface.BATCH_WRITE : DynamoDbService.KeySurface.BATCH_DELETE);
                 if (!seen.add(key)) {
                     throw new AwsException("ValidationException",
@@ -1999,10 +1999,10 @@ public class NativeDynamoDbJsonHandler {
                 TableDefinition costTable = dynamoDbService.requireTableForItemCall(entry.getKey(), region);
                 DynamoDbWriteCapacity.Cost cost = DynamoDbWriteCapacity.Cost.zero();
                 for (JsonNode writeReq : entry.getValue()) {
-                    ObjectNode newItem = writeReq.has("PutRequest")
+                    ObjectNode newItem = writeReq.hasNonNull("PutRequest")
                             ? DynamoDbNumberUtils.normalizeNumbersInItem(writeReq.get("PutRequest").get("Item"))
                             : null;
-                    JsonNode keyNode = writeReq.has("PutRequest")
+                    JsonNode keyNode = writeReq.hasNonNull("PutRequest")
                             ? writeReq.get("PutRequest").get("Item")
                             : writeReq.get("DeleteRequest").get("Key");
                     JsonNode previous = dynamoDbService.getItem(entry.getKey(),
