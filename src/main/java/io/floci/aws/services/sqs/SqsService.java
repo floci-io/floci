@@ -74,6 +74,7 @@ public class SqsService implements Resettable, ResourceProvider {
     private static final int MAX_BATCH_ENTRIES = 10;
     private static final int MAX_LIST_QUEUES_RESULTS = 1000;
     private static final String LIST_QUEUES_TOKEN_NAMESPACE = "sqs-list-queues";
+    private static final String LIST_DEAD_LETTER_SOURCES_TOKEN_NAMESPACE = "sqs-list-dead-letter-sources";
     private static final int MAX_TERMINAL_MOVE_TASKS = 10;
     private static final Duration TERMINAL_MOVE_TASK_TTL = Duration.ofHours(1);
     /** AWS accepts MaximumMessageSize between 1 KiB and 1 MiB; 1 MiB is also the default.
@@ -883,19 +884,40 @@ public class SqsService implements Resettable, ResourceProvider {
      */
     public PaginatedResult<Queue> listQueues(String namePrefix, Integer maxResults, String nextToken,
                                              String region) {
-        if (maxResults != null && (maxResults < 1 || maxResults > MAX_LIST_QUEUES_RESULTS)) {
-            throw new AwsException("InvalidParameterValue",
-                    "Value for parameter MaxResults is invalid. Reason: MaxResults must be an integer between 1 and "
-                            + MAX_LIST_QUEUES_RESULTS + ".", 400);
-        }
-        int limit = maxResults != null ? maxResults : MAX_LIST_QUEUES_RESULTS;
         PaginatedResult<Queue> page = Pagination.paginate(listQueues(namePrefix, region), Queue::getQueueName,
-                limit, nextToken, LIST_QUEUES_TOKEN_NAMESPACE,
+                listLimit(maxResults), nextToken, LIST_QUEUES_TOKEN_NAMESPACE,
                 token -> new AwsException("InvalidParameterValue", "Invalid NextToken value.", 400));
         if (maxResults == null) {
             return new PaginatedResult<>(page.items(), null);
         }
         return page;
+    }
+
+    /**
+     * ListDeadLetterSourceQueues with the same paging as ListQueues: without {@code maxResults} the response
+     * holds at most 1,000 source queues and never a token. Queues are ordered by name.
+     */
+    public PaginatedResult<String> listDeadLetterSourceQueues(String queueUrl, Integer maxResults,
+                                                              String nextToken, String region) {
+        int limit = listLimit(maxResults);
+        List<String> sources = new ArrayList<>(listDeadLetterSourceQueues(queueUrl, region));
+        PaginatedResult<String> page = Pagination.paginate(sources,
+                url -> url.substring(url.lastIndexOf('/') + 1), limit, nextToken,
+                LIST_DEAD_LETTER_SOURCES_TOKEN_NAMESPACE,
+                token -> new AwsException("InvalidParameterValue", "Invalid NextToken value.", 400));
+        if (maxResults == null) {
+            return new PaginatedResult<>(page.items(), null);
+        }
+        return page;
+    }
+
+    private static int listLimit(Integer maxResults) {
+        if (maxResults != null && (maxResults < 1 || maxResults > MAX_LIST_QUEUES_RESULTS)) {
+            throw new AwsException("InvalidParameterValue",
+                    "Value for parameter MaxResults is invalid. Reason: MaxResults must be an integer between 1 and "
+                            + MAX_LIST_QUEUES_RESULTS + ".", 400);
+        }
+        return maxResults != null ? maxResults : MAX_LIST_QUEUES_RESULTS;
     }
 
     public String getQueueUrl(String queueName, String region) {
