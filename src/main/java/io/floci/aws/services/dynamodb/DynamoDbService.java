@@ -86,6 +86,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentSkipListMap;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -181,6 +182,29 @@ public class DynamoDbService {
     private DynamoDbTransactionConflicts transactionConflicts = DynamoDbTransactionConflicts.OFF;
     private final int vectorIndexAllocationSeconds;
     private final int vectorIndexBackfillSeconds;
+    private final Map<String, PendingWindow> pendingWindows = new ConcurrentHashMap<>();
+    // Guarded by the pendingWindows monitor.
+    private final List<PendingWindow> suspendedWindows = new ArrayList<>();
+    private final TableStateWindows tableStateWindows;
+
+    /** The milliseconds the API keeps a table CREATING, DELETING and UPDATING, and the timer that ends them. */
+    record TableStateWindows(long creatingMs, long deletingMs, long updatingMs, WindowTimer timer) {
+        static final TableStateWindows NONE = new TableStateWindows(0, 0, 0);
+
+        TableStateWindows(long creatingMs, long deletingMs, long updatingMs) {
+            this(creatingMs, deletingMs, updatingMs, WindowTimer.DELAYED);
+        }
+    }
+
+    /** Runs a table state transition once its window is over. */
+    @FunctionalInterface
+    interface WindowTimer {
+        WindowTimer DELAYED = (delayMs, task) -> CompletableFuture.delayedExecutor(delayMs, TimeUnit.MILLISECONDS,
+                command -> Thread.ofVirtual().start(command)).execute(task);
+
+        void schedule(long delayMs, Runnable task);
+    }
+
     static final long MAX_DYNAMODB_LIST_INDEX = 4_294_967_294L;
 
     @Inject
@@ -204,7 +228,11 @@ public class DynamoDbService {
              regionResolver, streamService, kinesisForwarder, s3Service, objectMapper,
              config.services().dynamodb().vectorIndexAllocationSeconds(),
              config.services().dynamodb().vectorIndexBackfillSeconds(),
-             config.services().dynamodb().latestRestorableLagSeconds(), Clock.systemUTC());
+             config.services().dynamodb().latestRestorableLagSeconds(), Clock.systemUTC(),
+             command -> Thread.ofVirtual().start(command),
+             new TableStateWindows(config.services().dynamodb().tableCreatingMs(),
+                config.services().dynamodb().tableDeletingMs(),
+                config.services().dynamodb().tableUpdatingMs()));
         this.transactionConflicts = DynamoDbTransactionConflicts.of(
                 config.services().dynamodb().transactionConflictsEnabled());
     }
@@ -249,6 +277,17 @@ public class DynamoDbService {
                     DynamoDbStreamService streamService,
                     KinesisStreamingForwarder kinesisForwarder) {
         this(tableStore, itemStore, null, null, regionResolver, streamService, kinesisForwarder, null, null);
+    }
+
+    DynamoDbService(StorageBackend<String, TableDefinition> tableStore,
+                    StorageBackend<String, Map<String, JsonNode>> itemStore,
+                    RegionResolver regionResolver,
+                    DynamoDbStreamService streamService,
+                    KinesisStreamingForwarder kinesisForwarder,
+                    TableStateWindows tableStateWindows) {
+        this(tableStore, itemStore, null, null, new InMemoryStorage<>(), new InMemoryStorage<>(), regionResolver,
+             streamService, kinesisForwarder, null, null, 0, 0, 0, Clock.systemUTC(),
+             command -> Thread.ofVirtual().start(command), tableStateWindows);
     }
 
     DynamoDbService(StorageBackend<String, TableDefinition> tableStore,
@@ -314,7 +353,8 @@ public class DynamoDbService {
                     Clock clock) {
         this(tableStore, itemStore, exportStore, importStore, backupStore, pointInTimeStore, regionResolver,
              streamService, kinesisForwarder, s3Service, objectMapper, vectorIndexAllocationSeconds,
-             vectorIndexBackfillSeconds, latestRestorableLagSeconds, clock, command -> Thread.ofVirtual().start(command));
+             vectorIndexBackfillSeconds, latestRestorableLagSeconds, clock, command -> Thread.ofVirtual().start(command),
+             TableStateWindows.NONE);
     }
 
     DynamoDbService(StorageBackend<String, TableDefinition> tableStore,
@@ -333,6 +373,29 @@ public class DynamoDbService {
                     int latestRestorableLagSeconds,
                     Clock clock,
                     Executor exportExecutor) {
+        this(tableStore, itemStore, exportStore, importStore, backupStore, pointInTimeStore, regionResolver,
+             streamService, kinesisForwarder, s3Service, objectMapper, vectorIndexAllocationSeconds,
+             vectorIndexBackfillSeconds, latestRestorableLagSeconds, clock, exportExecutor, TableStateWindows.NONE);
+    }
+
+    DynamoDbService(StorageBackend<String, TableDefinition> tableStore,
+                    StorageBackend<String, Map<String, JsonNode>> itemStore,
+                    StorageBackend<String, ExportDescription> exportStore,
+                    StorageBackend<String, ImportTableDescription> importStore,
+                    StorageBackend<String, TableBackup> backupStore,
+                    StorageBackend<String, PointInTimeChange> pointInTimeStore,
+                    RegionResolver regionResolver,
+                    DynamoDbStreamService streamService,
+                    KinesisStreamingForwarder kinesisForwarder,
+                    S3Service s3Service,
+                    ObjectMapper objectMapper,
+                    int vectorIndexAllocationSeconds,
+                    int vectorIndexBackfillSeconds,
+                    int latestRestorableLagSeconds,
+                    Clock clock,
+                    Executor exportExecutor,
+                    TableStateWindows tableStateWindows) {
+        this.tableStateWindows = tableStateWindows;
         this.tableStore = tableStore;
         this.itemStore = itemStore;
         this.exportStore = exportStore;
@@ -355,8 +418,19 @@ public class DynamoDbService {
         recoverInterruptedJobs();
     }
 
+    /** For tests: the token the pending window of a table holds, or null. */
+    Object pendingWindowToken(String tableName, String region) {
+        return pendingWindows.get(scopedItemsKey(regionKey(region, canonicalTableName(region, tableName))));
+    }
+
+    /** For tests: the number of pending windows. */
+    int pendingWindowCount() {
+        return pendingWindows.size();
+    }
+
     /** Emulator reset: drops the in-process item cache and idempotency tokens, and stream state. */
     public void clearProcessState() {
+        pendingWindows.clear();
         itemsByTable.clear();
         transactionConflicts.clear();
         txIdempotency.clear();
@@ -549,6 +623,25 @@ public class DynamoDbService {
                                 List<VectorIndexCreate> vectorIndexes,
                                 String billingMode,
                                 String region,
+                                Runnable lastCheck) {
+        return createTable(tableName, keySchema, attributeDefinitions, readCapacity, writeCapacity,
+                           gsis, lsis, vectorIndexes, billingMode, region, "ACTIVE", lastCheck);
+    }
+
+    /**
+     * @param initialStatus the status the table is first stored with
+     * @param lastCheck     runs after every other check, just before the table is stored
+     */
+    TableDefinition createTable(String tableName,
+                                List<KeySchemaElement> keySchema,
+                                List<AttributeDefinition> attributeDefinitions,
+                                Long readCapacity, Long writeCapacity,
+                                List<GlobalSecondaryIndex> gsis,
+                                List<LocalSecondaryIndex> lsis,
+                                List<VectorIndexCreate> vectorIndexes,
+                                String billingMode,
+                                String region,
+                                String initialStatus,
                                 Runnable lastCheck) {
         // Enforce at the service boundary: CreateTable persists its input as the
         // canonical table name and derives TableArn from it. An ARN-form input
@@ -748,6 +841,7 @@ public class DynamoDbService {
             // The items go in before the table is visible, so a write another caller acknowledges
             // against it can never be dropped by this call replacing the map afterwards.
             itemsByTable.put(scopedItemsKey(storageKey), new ConcurrentSkipListMap<>());
+            table.setTableStatus(initialStatus);
             tableStore.put(storageKey, table);
         }
         LOG.infov("Created table: {0} in region {1}", tableName, region);
@@ -931,13 +1025,14 @@ public class DynamoDbService {
                 index.setIndexStatus("ACTIVE");
                 index.setCreationStartedAt(null);
                 changed = true;
-            } else if (now.isBefore(backfillStart)) {
+            } else if (isAllocating(index, now)) {
                 anyAllocating = true;
             }
         }
         // Only a table this method is driving may leave UPDATING here: another caller's
         // UPDATING is not this method's to clear.
-        if (anySettling && !anyAllocating && "UPDATING".equals(table.getTableStatus())) {
+        if (anySettling && !anyAllocating && "UPDATING".equals(table.getTableStatus())
+                && !pendingWindows.containsKey(scopedItemsKey(storageKey))) {
             table.setTableStatus("ACTIVE");
             changed = true;
         }
@@ -951,8 +1046,13 @@ public class DynamoDbService {
      * where AWS reports {@code Backfilling} at all. A settle must have run first.
      */
     public boolean isVectorIndexBackfilling(VectorIndex index) {
-        return reportsVectorIndexBackfilling(index) && !Instant.now().isBefore(
-                index.getCreationStartedAt().plusSeconds(vectorIndexAllocationSeconds));
+        return reportsVectorIndexBackfilling(index) && !isAllocating(index, Instant.now());
+    }
+
+    /** Whether an index added by UpdateTable is still in resource allocation, before its backfill. */
+    private boolean isAllocating(VectorIndex index, Instant now) {
+        return reportsVectorIndexBackfilling(index)
+                && now.isBefore(index.getCreationStartedAt().plusSeconds(vectorIndexAllocationSeconds));
     }
 
     /**
@@ -973,6 +1073,10 @@ public class DynamoDbService {
         String storageKey = regionKey(region, canonicalTableName);
         TableDefinition table = tableStore.get(storageKey)
                 .orElseThrow(() -> resourceNotFoundException(canonicalTableName));
+        // SearchVectors still serves a DELETING table.
+        if ("CREATING".equals(table.getTableStatus())) {
+            throw itemCallResourceNotFound();
+        }
         settleVectorIndexes(storageKey, table);
         return table;
     }
@@ -1072,17 +1176,34 @@ public class DynamoDbService {
 
     public void deleteTable(String tableName, String region) {
         synchronized (tableControlLock(tableName, region)) {
-            deleteTableLocked(tableName, region);
+            deleteTableLocked(tableName, region, false);
         }
     }
 
-    private void deleteTableLocked(String tableName, String region) {
+    /** DeleteTable of the API, which keeps the table DELETING for the configured window. */
+    public void deleteTableFromApi(String tableName, String region) {
+        synchronized (tableControlLock(tableName, region)) {
+            deleteTableLocked(tableName, region, true);
+        }
+    }
+
+    private void deleteTableLocked(String tableName, String region, boolean fromApi) {
         String canonicalTableName = canonicalTableName(region, tableName);
         String storageKey = regionKey(region, canonicalTableName);
         TableDefinition table = tableStore.get(storageKey)
                 .orElseThrow(() -> resourceNotFoundException(canonicalTableName));
-        requireNotCreating(table);
+        if ("DELETING".equals(table.getTableStatus()) && !pendingWindows.containsKey(scopedItemsKey(storageKey))) {
+            removeStoredTable(storageKey, table, region);
+            return;
+        }
+        requireNotCreatingOrDeleting(table);
         settleVectorIndexes(storageKey, table);
+        if (fromApi && "UPDATING".equals(table.getTableStatus())
+                && pendingWindows.containsKey(scopedItemsKey(storageKey))) {
+            throw new AwsException("ResourceInUseException",
+                    "Attempt to change a resource which is still in use: Table: " + table.getTableName()
+                    + " is in the process of being updated.", 400);
+        }
         if (table.getVectorIndexes().stream().anyMatch(v -> "CREATING".equals(v.getIndexStatus()))) {
             throw new AwsException("ResourceInUseException",
                     "Attempt to change a resource which is still in use: Cannot delete table while "
@@ -1093,8 +1214,25 @@ public class DynamoDbService {
         }
         // A write still in flight on this table object stops recording once the flag is off.
         table.setPointInTimeRecoveryEnabled(false);
+        if (fromApi && tableStateWindows.deletingMs() > 0) {
+            table.setTableStatus("DELETING");
+            tableStore.put(storageKey, table);
+            startWindow(canonicalTableName, region, table.getTableId(), tableStateWindows.deletingMs(),
+                    () -> removeStoredTable(storageKey, tableStore.get(storageKey).orElse(table), region));
+            return;
+        }
+        removeStoredTable(storageKey, table, region);
+    }
+
+    private void removeStoredTable(String storageKey, TableDefinition table, String region) {
+        String canonicalTableName = table.getTableName();
+        // A DELETING table already refuses writes, so it keeps its name until the rest of it is gone.
+        boolean keepsName = "DELETING".equals(table.getTableStatus());
+        pendingWindows.remove(scopedItemsKey(storageKey));
         pointInTimeRecovery.drop(regionResolver.getAccountId(), storageKey);
-        tableStore.delete(storageKey);
+        if (!keepsName) {
+            deleteDefinition(storageKey);
+        }
         itemsByTable.remove(scopedItemsKey(storageKey));
         if (itemStore != null) {
             itemStore.delete(storageKey);
@@ -1106,7 +1244,149 @@ public class DynamoDbService {
             // Discard any buffered CDC records and stop draining: the destination stream is gone.
             kinesisForwarder.onTableDeleted(regionResolver.getAccountId(), region, canonicalTableName);
         }
+        if (keepsName) {
+            deleteDefinition(storageKey);
+        }
         LOG.infov("Deleted table: {0}", canonicalTableName);
+    }
+
+    /** Under the lock of the tag calls, which read a table and store it back. */
+    private void deleteDefinition(String storageKey) {
+        synchronized (tagLock) {
+            tableStore.delete(storageKey);
+        }
+    }
+
+    /** The status CreateTable gives a new table: CREATING while its window is on. */
+    String apiCreateStatus() {
+        return tableStateWindows.creatingMs() > 0 ? "CREATING" : "ACTIVE";
+    }
+
+    /** Starts the CREATING window of a table CreateTable stored as CREATING. */
+    void startCreatingWindow(TableDefinition table, String region) {
+        if (tableStateWindows.creatingMs() > 0 && "CREATING".equals(table.getTableStatus())) {
+            String tableName = table.getTableName();
+            startWindow(tableName, region, table.getTableId(), tableStateWindows.creatingMs(),
+                    () -> activateTable(tableName, region));
+        }
+    }
+
+    /**
+     * Puts the table UPDATING for the configured window after an UpdateTable that changes
+     * throughput, billing mode, stream or table class, and restarts a window already running.
+     *
+     * @return the table as stored
+     */
+    TableDefinition startUpdatingWindow(TableDefinition updated, String region) {
+        String canonicalTableName = updated.getTableName();
+        synchronized (tableControlLock(canonicalTableName, region)) {
+            String storageKey = regionKey(region, canonicalTableName);
+            TableDefinition table = tableStore.get(storageKey).orElse(null);
+            // A DeleteTable may have run since the update returned, outside this lock.
+            if (table == null || !Objects.equals(table.getTableId(), updated.getTableId())) {
+                return updated;
+            }
+            if (tableStateWindows.updatingMs() > 0
+                    && ("ACTIVE".equals(table.getTableStatus()) || "UPDATING".equals(table.getTableStatus()))) {
+                table.setTableStatus("UPDATING");
+                tableStore.put(storageKey, table);
+                startWindow(canonicalTableName, region, table.getTableId(), tableStateWindows.updatingMs(),
+                        () -> finishUpdating(storageKey));
+            }
+            return table;
+        }
+    }
+
+    private void finishUpdating(String storageKey) {
+        tableStore.get(storageKey).ifPresent(table -> {
+            Instant now = Instant.now();
+            boolean allocating = table.getVectorIndexes().stream().anyMatch(index -> isAllocating(index, now));
+            if ("UPDATING".equals(table.getTableStatus()) && !allocating) {
+                table.setTableStatus("ACTIVE");
+                tableStore.put(storageKey, table);
+            }
+        });
+    }
+
+    /** A table state transition waiting for the end of its window. Equal only to itself. */
+    private static final class PendingWindow {
+        private final String accountId;
+        private final String canonicalTableName;
+        private final String region;
+        private final String tableId;
+        private final Runnable transition;
+
+        PendingWindow(String accountId, String canonicalTableName, String region, String tableId,
+                      Runnable transition) {
+            this.accountId = accountId;
+            this.canonicalTableName = canonicalTableName;
+            this.region = region;
+            this.tableId = tableId;
+            this.transition = transition;
+        }
+    }
+
+    /**
+     * Runs {@code transition} once after {@code delayMs}, unless a newer window, a reset or a
+     * removal of the table has replaced this one.
+     */
+    private void startWindow(String canonicalTableName, String region, String tableId, long delayMs,
+                             Runnable transition) {
+        String key = scopedItemsKey(regionKey(region, canonicalTableName));
+        PendingWindow window = new PendingWindow(regionResolver.getAccountId(), canonicalTableName, region, tableId,
+                transition);
+        pendingWindows.put(key, window);
+        tableStateWindows.timer().schedule(delayMs, () ->
+                RequestScopes.runAs(window.accountId, () -> {
+                    synchronized (tableControlLock(canonicalTableName, region)) {
+                        synchronized (pendingWindows) {
+                            if (pendingWindows.remove(key, window)) {
+                                runTransition(window);
+                            }
+                        }
+                    }
+                }));
+    }
+
+    private void runTransition(PendingWindow window) {
+        try {
+            window.transition.run();
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Table state window of {0} failed", window.canonicalTableName);
+        }
+    }
+
+    /** Before a reset wipes the storage: holds back every window, after one that is still running. */
+    public void suspendTableStateWindows() {
+        synchronized (pendingWindows) {
+            suspendedWindows.addAll(pendingWindows.values());
+            pendingWindows.clear();
+        }
+    }
+
+    /**
+     * After a reset, failed or not: ends the windows it held back for the tables that are still there, so a
+     * table left by a failed wipe does not stay CREATING, UPDATING or DELETING.
+     */
+    public void finishSuspendedTableStateWindows() {
+        List<PendingWindow> windows;
+        synchronized (pendingWindows) {
+            windows = List.copyOf(suspendedWindows);
+            suspendedWindows.clear();
+        }
+        for (PendingWindow window : windows) {
+            RequestScopes.runAs(window.accountId, () -> {
+                synchronized (tableControlLock(window.canonicalTableName, window.region)) {
+                    String storageKey = regionKey(window.region, window.canonicalTableName);
+                    boolean sameTable = tableStore.get(storageKey)
+                            .filter(table -> Objects.equals(table.getTableId(), window.tableId))
+                            .isPresent();
+                    if (sameTable && !pendingWindows.containsKey(scopedItemsKey(storageKey))) {
+                        runTransition(window);
+                    }
+                }
+            });
+        }
     }
 
     /**
@@ -2793,7 +3073,7 @@ public class DynamoDbService {
         String storageKey = regionKey(region, canonicalTableName);
         TableDefinition table = tableStore.get(storageKey)
                 .orElseThrow(() -> resourceNotFoundException(canonicalTableName));
-        requireNotCreating(table);
+        requireNotCreatingOrDeleting(table);
         settleVectorIndexes(storageKey, table);
 
         if (readCapacity != null && readCapacity <= 0) {
@@ -3238,6 +3518,11 @@ public class DynamoDbService {
         String storageKey = regionKey(region, canonicalTableName);
         TableDefinition table = tableStore.get(storageKey)
                 .orElseThrow(() -> resourceNotFoundException(canonicalTableName));
+        if ("DELETING".equals(table.getTableStatus())) {
+            throw new AwsException("ResourceInUseException",
+                    "Attempt to change a resource which is still in use: Table " + table.getTableName()
+                    + " is being deleted", 400);
+        }
         table.setTtlAttributeName(ttlAttributeName);
         table.setTtlEnabled(enabled);
         tableStore.put(storageKey, table);
@@ -3413,7 +3698,7 @@ public class DynamoDbService {
         TableDefinition table = tableStore.get(storageKey)
                 .orElseThrow(() -> new AwsException("TableNotFoundException", sourceRegion.equals(region)
                         ? "Table not found: " + canonicalTableName : "Table not found", 400));
-        if ("CREATING".equals(table.getTableStatus())) {
+        if (isHiddenFromCalls(table)) {
             throw new AwsException("TableNotFoundException", "Table not found", 400);
         }
         if (!useLatestRestorableTime && restoreDateTime == null) {
@@ -3513,7 +3798,7 @@ public class DynamoDbService {
     /** The backup operations do not see a table that a restore is still creating. */
     private TableDefinition requireBackupSource(String storageKey, String tableName) {
         return tableStore.get(storageKey)
-                .filter(t -> !"CREATING".equals(t.getTableStatus()))
+                .filter(t -> !isHiddenFromCalls(t))
                 .orElseThrow(() -> new AwsException("TableNotFoundException", "Table not found: " + tableName, 400));
     }
 
@@ -5431,7 +5716,11 @@ public class DynamoDbService {
                 "Requested resource not found: Table: " + tableName + " not found", 400);
     }
 
-    /** Item calls never name the table, and they treat a CREATING table as absent. */
+    private static boolean isHiddenFromCalls(TableDefinition table) {
+        return "CREATING".equals(table.getTableStatus()) || "DELETING".equals(table.getTableStatus());
+    }
+
+    /** Item calls never name the table, and they treat a CREATING or DELETING table as absent. */
     private static AwsException itemCallResourceNotFound() {
         return new AwsException("ResourceNotFoundException", "Requested resource not found", 400);
     }
@@ -5441,7 +5730,7 @@ public class DynamoDbService {
     }
 
     private Optional<TableDefinition> findActiveTable(String storageKey) {
-        return tableStore.get(storageKey).filter(table -> !"CREATING".equals(table.getTableStatus()));
+        return tableStore.get(storageKey).filter(table -> !isHiddenFromCalls(table));
     }
 
     /** Resolves a table for an item call, so a miss reports the message AWS uses there. */
@@ -5450,7 +5739,7 @@ public class DynamoDbService {
         return requireActiveTable(regionKey(region, canonicalTableName));
     }
 
-    /** Finds a table for an item call, which treats a CREATING table as absent. */
+    /** Finds a table for an item call, which treats a CREATING or DELETING table as absent. */
     public Optional<TableDefinition> findTableForItemCall(String tableName, String region) {
         return findActiveTable(regionKey(region, canonicalTableName(region, tableName)));
     }
@@ -5982,7 +6271,7 @@ public class DynamoDbService {
         String canonicalTableName = canonicalTableName(region, tableName);
         String storageKey = regionKey(region, canonicalTableName);
         TableDefinition table = tableStore.get(storageKey)
-                .filter(t -> !"CREATING".equals(t.getTableStatus()))
+                .filter(t -> !isHiddenFromCalls(t))
                 .orElseThrow(() -> new AwsException("TableNotFoundException",
                         "Table not found: " + canonicalTableName, 400));
         Instant now = clock.instant().truncatedTo(ChronoUnit.MILLIS);
@@ -6355,10 +6644,15 @@ public class DynamoDbService {
         }
     }
 
-    private static void requireNotCreating(TableDefinition table) {
+    private static void requireNotCreatingOrDeleting(TableDefinition table) {
         if ("CREATING".equals(table.getTableStatus())) {
             throw new AwsException("ResourceInUseException",
                     "Attempt to change a resource which is still in use: Table is being created: "
+                    + table.getTableName(), 400);
+        }
+        if ("DELETING".equals(table.getTableStatus())) {
+            throw new AwsException("ResourceInUseException",
+                    "Attempt to change a resource which is still in use: Table is being deleted: "
                     + table.getTableName(), 400);
         }
     }
@@ -6412,9 +6706,14 @@ public class DynamoDbService {
         if (tableStore instanceof AccountAwareStorageBackend<TableDefinition> tables) {
             for (AccountAwareStorageBackend.AccountEntry<TableDefinition> entry : tables.scanAllAccountEntries(k -> true)) {
                 TableDefinition table = entry.value();
-                if ("CREATING".equals(table.getTableStatus())) {
+                if ("CREATING".equals(table.getTableStatus())
+                        || ("UPDATING".equals(table.getTableStatus()) && table.getVectorIndexes().stream()
+                                .noneMatch(index -> "CREATING".equals(index.getIndexStatus())))) {
                     table.setTableStatus("ACTIVE");
                     tables.putForAccount(entry.accountId(), entry.key(), table);
+                } else if ("DELETING".equals(table.getTableStatus())) {
+                    String region = entry.key().substring(0, entry.key().indexOf("::"));
+                    RequestScopes.runAs(entry.accountId(), () -> removeStoredTable(entry.key(), table, region));
                 }
             }
         }

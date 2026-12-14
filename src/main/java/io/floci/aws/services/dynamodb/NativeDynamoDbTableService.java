@@ -153,9 +153,8 @@ public class NativeDynamoDbTableService {
                 throughput != null ? throughput.readCapacityUnits() : null,
                 throughput != null ? throughput.writeCapacityUnits() : null,
                 request.globalSecondaryIndexes(), request.localSecondaryIndexes(), request.vectorIndexes(),
-                billingMode, region,
+                billingMode, region, initialStatus,
                 () -> requireCreateWarmThroughput(request, "PAY_PER_REQUEST".equals(billingMode), region));
-        table.setTableStatus(initialStatus);
 
         table.setDeletionProtectionEnabled(Boolean.TRUE.equals(settings.deletionProtectionEnabled()));
 
