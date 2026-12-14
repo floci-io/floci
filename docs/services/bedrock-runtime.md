@@ -115,6 +115,21 @@ Every request starts its own process. At most `FLOCI_SERVICES_BEDROCK_RUNTIME_CL
 
 `operation` is `Converse` or `ConverseStream`. `modelId` is the id from the URL, unchanged. `request` is the caller's Converse body, unchanged; for `InvokeModel` and `InvokeModelWithResponseStream`, it is the Converse body Floci translated the caller's body into, and `operation` is `Converse` and `ConverseStream` respectively.
 
+When `modelId` is an application inference profile ARN, the request also carries `profileModelIds`: the ids of the foundation models the profile copies from, in the profile's order and without repeats, so the command can tell which model the profile stands for:
+
+```json
+{
+  "protocolVersion": 1,
+  "operation": "Converse",
+  "requestId": "6f1c2a9e-...",
+  "modelId": "arn:aws:bedrock:us-east-1:000000000000:application-inference-profile/a1b2c3d4e5f6",
+  "profileModelIds": ["anthropic.claude-sonnet-4-6"],
+  "request": { "messages": [ ... ] }
+}
+```
+
+Floci looks the profile up in its own Bedrock control plane (`CreateInferenceProfile`), in the Region and account of the ARN, for all four operations. An unknown profile returns `404 ResourceNotFoundException` before the command starts, as Bedrock does. For any other model ID, including a system inference profile ID such as `us.anthropic.claude-sonnet-4-6` or its ARN, the field is left out, not sent empty or as `null`: the ID already names the model. A command that does not know the field can ignore it.
+
 **Response.** The command prints JSON Lines to standard output. Each line is an object whose only key is a [ConverseStream event](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ConverseStreamOutput.html) name, with that event's body as the value:
 
 ```text
@@ -196,7 +211,7 @@ The model ID decides the body format, as on Bedrock. Floci looks for the provide
 | `openai.*`, `us.openai.*`, ... | [OpenAI Chat Completions](https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-openai.html) | Chat completion: `id`, `object`, `created`, `model`, `choices`, `usage` |
 | An application inference profile ARN | The format of the model the profile copies from | That format's response |
 
-Floci looks an application inference profile up in its own Bedrock control plane (`CreateInferenceProfile`), in the Region and account of the ARN. An unknown profile returns `404 ResourceNotFoundException` before the command starts, as Bedrock does, for both operations. The command still receives the profile ARN as `modelId`. Any other model, including a local alias, returns `400 ValidationException`.
+Floci looks an application inference profile up in its own Bedrock control plane (`CreateInferenceProfile`), in the Region and account of the ARN. An unknown profile returns `404 ResourceNotFoundException` before the command starts, as Bedrock does, for both operations. The command still receives the profile ARN as `modelId`, and the ids of the profile's models in `profileModelIds` (see [Protocol](#protocol-version-1)). Any other model, including a local alias, returns `400 ValidationException`.
 
 Anthropic Claude Messages bodies:
 

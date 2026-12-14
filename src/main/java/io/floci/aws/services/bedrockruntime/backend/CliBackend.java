@@ -39,11 +39,16 @@ import java.util.function.Supplier;
  * {@code max-concurrency} commands run at once; further requests wait in order (see {@link CliSlots}).
  * InvokeModel reaches the command as a Converse call (see {@link #invokeModel}), and
  * InvokeModelWithResponseStream as a ConverseStream call (see {@link #invokeModelWithResponseStream}).
+ * When the model ID is an application inference profile ARN, every operation looks the profile up
+ * first and sends the command the ids of the models it copies from (see {@link #profileModelIds}).
  */
 @ApplicationScoped
 public class CliBackend implements BedrockBackend {
 
     private static final Logger LOG = Logger.getLogger(CliBackend.class);
+
+    private static final String BEDROCK = "bedrock";
+    private static final String APPLICATION_INFERENCE_PROFILE = "application-inference-profile";
 
     private final ObjectMapper objectMapper;
     private final List<String> command;
@@ -109,9 +114,17 @@ public class CliBackend implements BedrockBackend {
         return context.response()::closed;
     }
 
+    /**
+     * An unknown application inference profile fails with 404 before any command starts, as for
+     * {@link #invokeModel}.
+     */
     @Override
     public ObjectNode converse(String modelId, ObjectNode bedrockRequest) {
-        Run run = start(false, modelId, bedrockRequest);
+        return converse(modelId, profileModelIds(modelId), bedrockRequest);
+    }
+
+    private ObjectNode converse(String modelId, List<String> profileModelIds, ObjectNode bedrockRequest) {
+        Run run = start(false, modelId, profileModelIds, bedrockRequest);
         try (CliProcess process = run.process()) {
             CliConverseAssembler assembler = new CliConverseAssembler(objectMapper);
             boolean complete = false;
@@ -145,14 +158,17 @@ public class CliBackend implements BedrockBackend {
      * (see {@link InvokeModelFormat}), so the command receives an ordinary {@code Converse} call and
      * the concurrency limit, timeout, cancellation and error mapping are those of Converse. The
      * command receives the model ID from the request path, also for an application inference
-     * profile. A body that cannot be translated, or a model of another family, fails with 400, and an
-     * unknown application inference profile with 404, before any command starts.
+     * profile, together with the profile's model ids. A body that cannot be translated, or a model
+     * of another family, fails with 400, and an unknown application inference profile with 404,
+     * before any command starts.
      */
     @Override
     public byte[] invokeModel(String modelId, byte[] body) {
         ObjectNode request = InvokeModelFormat.readBody(objectMapper, body);
-        InvokeModelFormat format = InvokeModelFormat.select(modelId, applicationProfileModels);
-        ObjectNode response = converse(modelId, format.toConverseRequest(objectMapper, modelId, request, false));
+        List<String> profileModelIds = profileModelIds(modelId);
+        InvokeModelFormat format = InvokeModelFormat.select(modelId, profileModelIds);
+        ObjectNode response = converse(modelId, profileModelIds,
+                format.toConverseRequest(objectMapper, modelId, request, false));
         try {
             return objectMapper.writeValueAsBytes(format.toInvokeModelResponse(objectMapper, modelId, response));
         } catch (JacksonException e) {
@@ -160,9 +176,13 @@ public class CliBackend implements BedrockBackend {
         }
     }
 
+    /**
+     * An unknown application inference profile fails with 404 before any command starts, as for
+     * {@link #invokeModelWithResponseStream}.
+     */
     @Override
     public Consumer<OutputStream> converseStream(String modelId, ObjectNode bedrockRequest) {
-        return startStream(modelId, bedrockRequest,
+        return startStream(modelId, profileModelIds(modelId), bedrockRequest,
                 (output, startNanos) -> CliStreamWriter.eventStream(objectMapper, output));
     }
 
@@ -180,9 +200,10 @@ public class CliBackend implements BedrockBackend {
     @Override
     public Consumer<OutputStream> invokeModelWithResponseStream(String modelId, byte[] body) {
         ObjectNode request = InvokeModelFormat.readBody(objectMapper, body);
-        InvokeModelFormat format = InvokeModelFormat.select(modelId, applicationProfileModels);
+        List<String> profileModelIds = profileModelIds(modelId);
+        InvokeModelFormat format = InvokeModelFormat.select(modelId, profileModelIds);
         ObjectNode converseRequest = format.toConverseRequest(objectMapper, modelId, request, true);
-        return startStream(modelId, converseRequest,
+        return startStream(modelId, profileModelIds, converseRequest,
                 (output, startNanos) -> format.streamSink(objectMapper, modelId, request, output, startNanos));
     }
 
@@ -190,9 +211,9 @@ public class CliBackend implements BedrockBackend {
      * Starts a ConverseStream call and returns the consumer that writes its response through the sink
      * {@code sinks} opens on the response stream and the request's start time.
      */
-    private Consumer<OutputStream> startStream(String modelId, ObjectNode bedrockRequest,
-            BiFunction<OutputStream, Long, CliStreamWriter.Sink> sinks) {
-        Run run = start(true, modelId, bedrockRequest);
+    private Consumer<OutputStream> startStream(String modelId, List<String> profileModelIds,
+            ObjectNode bedrockRequest, BiFunction<OutputStream, Long, CliStreamWriter.Sink> sinks) {
+        Run run = start(true, modelId, profileModelIds, bedrockRequest);
         CliProcess process = run.process();
         // Read up to the first content event before returning: once the Consumer runs, JAX-RS has
         // committed a 200, so only failures found here can still become a regular HTTP error that
@@ -300,13 +321,33 @@ public class CliBackend implements BedrockBackend {
         }
     }
 
-    private Run start(boolean stream, String modelId, ObjectNode bedrockRequest) {
+    /**
+     * The ids of the foundation models the application inference profile {@code modelId} copies from,
+     * in the profile's order and without repeats, or {@code null} when {@code modelId} is not an
+     * application inference profile ARN. A system inference profile ID or ARN is not looked up: its
+     * ID already names the model.
+     *
+     * @throws AwsException the control plane's error, 404 {@code ResourceNotFoundException} for an
+     *         unknown profile
+     */
+    private List<String> profileModelIds(String modelId) {
+        if (!AwsArnUtils.isArnFor(modelId, BEDROCK, APPLICATION_INFERENCE_PROFILE)) {
+            return null;
+        }
+        return applicationProfileModels.apply(modelId).stream()
+                .map(modelArn -> AwsArnUtils.parse(modelArn).resourceId())
+                .distinct()
+                .toList();
+    }
+
+    private Run start(boolean stream, String modelId, List<String> profileModelIds, ObjectNode bedrockRequest) {
         if (command.isEmpty()) {
             throw new AwsException("ValidationException",
                     "floci.services.bedrock-runtime.cli.command is required when backend=cli.", 400);
         }
         String requestId = UUID.randomUUID().toString();
-        byte[] stdin = CliProtocol.buildRequest(objectMapper, stream, requestId, modelId, bedrockRequest);
+        byte[] stdin = CliProtocol.buildRequest(objectMapper, stream, requestId, modelId, profileModelIds,
+                bedrockRequest);
         // The request timeout covers the wait for a free slot as well as the command itself.
         // The latency reported back is measured on the wall clock; the deadline on the backend's clock.
         long startNanos = System.nanoTime();

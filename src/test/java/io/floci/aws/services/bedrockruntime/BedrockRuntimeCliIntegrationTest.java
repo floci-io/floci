@@ -1,6 +1,7 @@
 package io.floci.aws.services.bedrockruntime;
 
 import io.floci.aws.services.bedrockruntime.backend.InvokeModelStreamEvents;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.ScopedServiceSettingsProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
@@ -8,6 +9,13 @@ import io.restassured.RestAssured;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeClient;
+import software.amazon.awssdk.services.bedrockruntime.model.ContentBlock;
+import software.amazon.awssdk.services.bedrockruntime.model.ConversationRole;
+import software.amazon.awssdk.services.bedrockruntime.model.ConverseResponse;
+import software.amazon.awssdk.services.bedrockruntime.model.Message;
+import software.amazon.awssdk.services.bedrockruntime.model.ResourceNotFoundException;
 import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
@@ -27,6 +35,8 @@ import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * Bedrock Runtime with {@code backend=cli}, end to end over HTTP: configuration, routing, error
@@ -37,12 +47,16 @@ import static org.hamcrest.Matchers.nullValue;
 @DisabledOnOs(OS.WINDOWS)
 class BedrockRuntimeCliIntegrationTest {
 
+    private static final String ACCESS_KEY = "AKID";
     private static final String AUTH_HEADER =
-            "AWS4-HMAC-SHA256 Credential=AKID/20260101/us-east-1/bedrock/aws4_request";
+            "AWS4-HMAC-SHA256 Credential=" + ACCESS_KEY + "/20260101/us-east-1/bedrock/aws4_request";
     private static final String REQUEST = """
             {"messages": [{"role": "user", "content": [{"text": "hi"}]}]}
             """;
-    private static final String CLAUDE_SYSTEM_PROFILE = "us.anthropic.claude-sonnet-4-5-20250929-v1:0";
+    private static final String CLAUDE_MODEL = "anthropic.claude-sonnet-4-5-20250929-v1:0";
+    private static final String CLAUDE_SYSTEM_PROFILE = "us." + CLAUDE_MODEL;
+    /** What the fixture answers for an application inference profile copying {@link #CLAUDE_SYSTEM_PROFILE}. */
+    private static final String CLAUDE_PROFILE_ANSWER = "profileModelIds=" + CLAUDE_MODEL;
     private static final String ANTHROPIC_REQUEST = """
             {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 64,
              "messages": [{"role": "user", "content": "hi"}]}
@@ -211,14 +225,12 @@ class BedrockRuntimeCliIntegrationTest {
             .statusCode(200)
             .body("type", equalTo("message"))
             .body("model", equalTo(profileArn))
-            .body("content[0].text", equalTo("Hello from the cli backend"));
+            .body("content[0].text", equalTo(CLAUDE_PROFILE_ANSWER));
     }
 
     @Test
     void invokeModel_returnsNotFoundForAnUnknownApplicationInferenceProfile() {
-        String systemProfileArn = systemProfileArn();
-        String unknown = systemProfileArn.replace(":inference-profile/" + CLAUDE_SYSTEM_PROFILE,
-                ":application-inference-profile/doesnotexist");
+        String unknown = unknownApplicationProfileArn();
 
         given()
             .contentType("application/json")
@@ -341,7 +353,7 @@ class BedrockRuntimeCliIntegrationTest {
 
         List<JsonNode> chunks = InvokeModelStreamEvents.chunks(body);
         assertThat(chunks.get(0).path("message").path("model").stringValue(), equalTo(profileArn));
-        assertThat(chunks.get(2).path("delta").path("text").stringValue(), equalTo("Hello from the cli backend"));
+        assertThat(chunks.get(2).path("delta").path("text").stringValue(), equalTo(CLAUDE_PROFILE_ANSWER));
     }
 
     @Test
@@ -394,6 +406,70 @@ class BedrockRuntimeCliIntegrationTest {
         }
 
         assertProcessGone(ScopedServiceSettingsProfile.BEDROCK_CLI_CHILD_PID_FILE);
+    }
+
+    @Test
+    void converse_sendsTheModelIdsOfAnApplicationInferenceProfileToTheCommand() {
+        String profileArn = createClaudeApplicationProfile();
+
+        try (BedrockRuntimeClient client = bedrockRuntime()) {
+            ConverseResponse response = client.converse(request -> request.modelId(profileArn)
+                    .messages(Message.builder().role(ConversationRole.USER)
+                            .content(ContentBlock.fromText("hi")).build()));
+
+            assertEquals(CLAUDE_PROFILE_ANSWER, response.output().message().content().get(0).text());
+        }
+    }
+
+    @Test
+    void converse_returnsNotFoundForAnUnknownApplicationInferenceProfile() {
+        String unknown = unknownApplicationProfileArn();
+
+        try (BedrockRuntimeClient client = bedrockRuntime()) {
+            assertThrows(ResourceNotFoundException.class, () -> client.converse(request -> request.modelId(unknown)
+                    .messages(Message.builder().role(ConversationRole.USER)
+                            .content(ContentBlock.fromText("hi")).build())));
+        }
+    }
+
+    @Test
+    void converseStream_sendsTheModelIdsOfAnApplicationInferenceProfileToTheCommand() {
+        String profileArn = createClaudeApplicationProfile();
+
+        String body = given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body(REQUEST)
+        .when()
+            .post("/model/" + profileArn + "/converse-stream")
+        .then()
+            .statusCode(200)
+            .extract().body().asString();
+
+        assertThat(body, containsString(CLAUDE_PROFILE_ANSWER));
+    }
+
+    @Test
+    void converseStream_returnsNotFoundForAnUnknownApplicationInferenceProfile() {
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body(REQUEST)
+        .when()
+            .post("/model/" + unknownApplicationProfileArn() + "/converse-stream")
+        .then()
+            .statusCode(404)
+            .body("__type", equalTo("ResourceNotFoundException"));
+    }
+
+    private static BedrockRuntimeClient bedrockRuntime() {
+        return AwsTestClients.create(BedrockRuntimeClient.builder(), ACCESS_KEY, "test", Region.US_EAST_1);
+    }
+
+    /** An application inference profile ARN in this account and Region that names no profile. */
+    private static String unknownApplicationProfileArn() {
+        return systemProfileArn().replace(":inference-profile/" + CLAUDE_SYSTEM_PROFILE,
+                ":application-inference-profile/doesnotexist");
     }
 
     /** Creates an application inference profile that copies from a Claude system profile, and returns its ARN. */

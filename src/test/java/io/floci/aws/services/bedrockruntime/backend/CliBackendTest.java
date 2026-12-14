@@ -13,6 +13,7 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -71,8 +72,14 @@ class CliBackendTest {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String MODEL_ID = "test.model-v1";
     private static final String ANTHROPIC_MODEL_ID = "anthropic.claude-3-haiku-20240307-v1:0";
-    private static final String CLAUDE_PROFILE_ARN =
-            "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/claude1";
+    private static final String PROFILE_ARN_PREFIX =
+            "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/";
+    private static final String CLAUDE_PROFILE_ARN = PROFILE_ARN_PREFIX + "claude1";
+    /** A profile whose models are not all the same, to show the command gets them all, in order. */
+    private static final String MIXED_PROFILE_ARN = PROFILE_ARN_PREFIX + "mixed1";
+    private static final String UNKNOWN_PROFILE_ARN = PROFILE_ARN_PREFIX + "missing";
+    private static final String CLAUDE_MODEL = "anthropic.claude-sonnet-4-5-20250929-v1:0";
+    private static final String GPT_OSS_MODEL = "openai.gpt-oss-120b-1:0";
     private static final String ANTHROPIC_BODY = """
             {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 64,
              "messages": [{"role": "user", "content": "hi"}]}
@@ -122,6 +129,53 @@ class CliBackendTest {
         assertEquals(MODEL_ID, stdin.path("modelId").stringValue());
         assertFalse(stdin.path("requestId").stringValue().isBlank());
         assertEquals(request(), stdin.path("request"));
+    }
+
+    @Test
+    void converse_sendsTheModelIdsOfAnApplicationInferenceProfileInOrder() throws IOException {
+        Path captured = dir.resolve("stdin.json");
+        CliBackend backend = backend("cat > '" + captured + "'\n"
+                + "echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"ok\"}}}'\n");
+
+        backend.converse(MIXED_PROFILE_ARN, request());
+
+        JsonNode stdin = MAPPER.readTree(Files.readString(captured));
+        assertEquals(MIXED_PROFILE_ARN, stdin.path("modelId").stringValue());
+        assertEquals(List.of(CLAUDE_MODEL, GPT_OSS_MODEL), profileModelIds(stdin));
+        assertEquals(1, stdin.path("protocolVersion").intValue());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        MODEL_ID,
+        "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+        "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+        "arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-sonnet-4-5-20250929-v1:0",
+    })
+    void converse_leavesOutProfileModelIdsForAModelIdThatIsNoApplicationInferenceProfile(String modelId)
+            throws IOException {
+        Path captured = dir.resolve("stdin.json");
+        CliBackend backend = backend("cat > '" + captured + "'\n"
+                + "echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"ok\"}}}'\n");
+
+        backend.converse(modelId, request());
+
+        JsonNode stdin = MAPPER.readTree(Files.readString(captured));
+        assertEquals(modelId, stdin.path("modelId").stringValue());
+        assertFalse(stdin.has(CliProtocol.PROFILE_MODEL_IDS));
+    }
+
+    @Test
+    void converse_returnsNotFoundForAnUnknownProfileWithoutStartingTheCommand() throws IOException {
+        Path started = dir.resolve("started");
+        CliBackend backend = backend("touch '" + started + "'\n");
+
+        AwsException error = assertThrows(AwsException.class, () -> backend.converse(UNKNOWN_PROFILE_ARN, request()));
+
+        assertEquals("ResourceNotFoundException", error.getErrorCode());
+        assertEquals(404, error.getHttpStatus());
+        assertFalse(Files.exists(started));
+        assertEquals(0, backend.runningCommands());
     }
 
     @Test
@@ -589,6 +643,7 @@ class CliBackendTest {
         JsonNode stdin = MAPPER.readTree(Files.readString(captured));
         assertEquals("Converse", stdin.path("operation").stringValue());
         assertEquals(CLAUDE_PROFILE_ARN, stdin.path("modelId").stringValue());
+        assertEquals(List.of(CLAUDE_MODEL), profileModelIds(stdin));
         assertEquals("message", response.path("type").stringValue());
         assertEquals(CLAUDE_PROFILE_ARN, response.path("model").stringValue());
     }
@@ -597,10 +652,8 @@ class CliBackendTest {
     void invokeModel_returnsNotFoundForAnUnknownProfileWithoutStartingTheCommand() throws IOException {
         Path started = dir.resolve("started");
         CliBackend backend = backend("touch '" + started + "'\n");
-        String unknown = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/missing";
-
         AwsException error = assertThrows(AwsException.class,
-                () -> backend.invokeModel(unknown, utf8(ANTHROPIC_BODY)));
+                () -> backend.invokeModel(UNKNOWN_PROFILE_ARN, utf8(ANTHROPIC_BODY)));
 
         assertEquals("ResourceNotFoundException", error.getErrorCode());
         assertEquals(404, error.getHttpStatus());
@@ -737,6 +790,7 @@ class CliBackendTest {
         JsonNode stdin = MAPPER.readTree(Files.readString(captured));
         assertEquals("ConverseStream", stdin.path("operation").stringValue());
         assertEquals(CLAUDE_PROFILE_ARN, stdin.path("modelId").stringValue());
+        assertEquals(List.of(CLAUDE_MODEL), profileModelIds(stdin));
         assertEquals("message_start", chunks.get(0).path("type").stringValue());
         assertEquals(CLAUDE_PROFILE_ARN, chunks.get(0).path("message").path("model").stringValue());
     }
@@ -746,10 +800,8 @@ class CliBackendTest {
             throws IOException {
         Path started = dir.resolve("started");
         CliBackend backend = backend("touch '" + started + "'\n");
-        String unknown = "arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/missing";
-
         AwsException error = assertThrows(AwsException.class,
-                () -> backend.invokeModelWithResponseStream(unknown, utf8(ANTHROPIC_BODY)));
+                () -> backend.invokeModelWithResponseStream(UNKNOWN_PROFILE_ARN, utf8(ANTHROPIC_BODY)));
 
         assertEquals("ResourceNotFoundException", error.getErrorCode());
         assertEquals(404, error.getHttpStatus());
@@ -899,6 +951,45 @@ class CliBackendTest {
         assertEquals(0, frames.get(1).payload().path("contentBlockIndex").intValue());
         assertEquals("end_turn", frames.get(4).payload().path("stopReason").stringValue());
         assertEquals(0, frames.get(5).payload().path("usage").path("totalTokens").intValue());
+    }
+
+    @Test
+    void converseStream_sendsTheModelIdsOfAnApplicationInferenceProfile() throws IOException {
+        Path captured = dir.resolve("stdin.json");
+        CliBackend backend = backend("cat > '" + captured + "'\n"
+                + "echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"ok\"}}}'\n");
+
+        stream(backend, CLAUDE_PROFILE_ARN);
+
+        JsonNode stdin = MAPPER.readTree(Files.readString(captured));
+        assertEquals("ConverseStream", stdin.path("operation").stringValue());
+        assertEquals(CLAUDE_PROFILE_ARN, stdin.path("modelId").stringValue());
+        assertEquals(List.of(CLAUDE_MODEL), profileModelIds(stdin));
+    }
+
+    @Test
+    void converseStream_leavesOutProfileModelIdsForAModelIdThatIsNoApplicationInferenceProfile() throws IOException {
+        Path captured = dir.resolve("stdin.json");
+        CliBackend backend = backend("cat > '" + captured + "'\n"
+                + "echo '{\"contentBlockDelta\":{\"delta\":{\"text\":\"ok\"}}}'\n");
+
+        stream(backend);
+
+        assertFalse(MAPPER.readTree(Files.readString(captured)).has(CliProtocol.PROFILE_MODEL_IDS));
+    }
+
+    @Test
+    void converseStream_returnsNotFoundForAnUnknownProfileWithoutStartingTheCommand() throws IOException {
+        Path started = dir.resolve("started");
+        CliBackend backend = backend("touch '" + started + "'\n");
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> backend.converseStream(UNKNOWN_PROFILE_ARN, request()));
+
+        assertEquals("ResourceNotFoundException", error.getErrorCode());
+        assertEquals(404, error.getHttpStatus());
+        assertFalse(Files.exists(started));
+        assertEquals(0, backend.runningCommands());
     }
 
     @Test
@@ -1404,13 +1495,31 @@ class CliBackendTest {
                 this::nanoTime, CliBackendTest::applicationProfileModels);
     }
 
-    /** Stands in for Floci's control plane: one known profile copying a Claude model, 404 otherwise. */
+    /**
+     * Stands in for Floci's control plane: the model ARNs of the known profiles, 404 otherwise. The
+     * Claude profile copies from a cross-Region system profile, so it lists one model per Region.
+     */
     private static List<String> applicationProfileModels(String profileArn) {
-        if (!CLAUDE_PROFILE_ARN.equals(profileArn)) {
-            throw new AwsException("ResourceNotFoundException",
+        return switch (profileArn) {
+            case CLAUDE_PROFILE_ARN -> List.of(
+                    "arn:aws:bedrock:us-east-1::foundation-model/" + CLAUDE_MODEL,
+                    "arn:aws:bedrock:us-west-2::foundation-model/" + CLAUDE_MODEL);
+            case MIXED_PROFILE_ARN -> List.of(
+                    "arn:aws:bedrock:us-east-1::foundation-model/" + CLAUDE_MODEL,
+                    "arn:aws:bedrock:us-west-2::foundation-model/" + GPT_OSS_MODEL,
+                    "arn:aws:bedrock:us-west-2::foundation-model/" + CLAUDE_MODEL);
+            default -> throw new AwsException("ResourceNotFoundException",
                     "The inference profile " + profileArn + " was not found.", 404);
-        }
-        return List.of("arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-sonnet-4-5-20250929-v1:0");
+        };
+    }
+
+    /** The profileModelIds of the request the command received, failing when the field is absent. */
+    private static List<String> profileModelIds(JsonNode stdin) {
+        JsonNode ids = stdin.get(CliProtocol.PROFILE_MODEL_IDS);
+        assertTrue(ids != null && ids.isArray(), "profileModelIds is missing: " + stdin);
+        List<String> values = new ArrayList<>();
+        ids.forEach(id -> values.add(id.stringValue()));
+        return values;
     }
 
     /** The backends' clock: the wall clock, moved on by {@link #advanceClock}. */
@@ -1491,7 +1600,11 @@ class CliBackendTest {
     }
 
     private static List<Frame> stream(CliBackend backend) {
-        Consumer<OutputStream> stream = backend.converseStream(MODEL_ID, request());
+        return stream(backend, MODEL_ID);
+    }
+
+    private static List<Frame> stream(CliBackend backend, String modelId) {
+        Consumer<OutputStream> stream = backend.converseStream(modelId, request());
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         stream.accept(out);
         return decode(out.toByteArray());
