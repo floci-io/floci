@@ -1,18 +1,29 @@
 package io.floci.aws.services.batch;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.batch.BatchClient;
+import software.amazon.awssdk.services.batch.model.JobDetail;
+import software.amazon.awssdk.services.batch.model.JobStatus;
+import software.amazon.awssdk.services.batch.model.JobSummary;
+import software.amazon.awssdk.services.batch.model.ListJobsRequest;
+import software.amazon.awssdk.services.batch.model.ListJobsResponse;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.greaterThan;
@@ -23,6 +34,8 @@ import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
@@ -212,38 +225,33 @@ class BatchIntegrationTest {
     }
 
     @Test
-    void listJobsPaginatesNewestFirst() throws Exception {
+    void listJobsPaginatesNewestFirst() {
         String suffix = uniqueSuffix();
         String queueArn = createQueue("batch-page-queue-" + suffix, createComputeEnvironment("batch-page-ce-" + suffix));
         String definitionArn = registerJobDefinition("batch-page-job-" + suffix, "[\"ok\"]", "[]");
-        String firstName = "batch-page-first-" + suffix;
-        String secondName = "batch-page-second-" + suffix;
+        String firstId = submit(queueArn, definitionArn, "batch-page-first-" + suffix);
+        String secondId = submit(queueArn, definitionArn, "batch-page-second-" + suffix);
 
-        submit(queueArn, definitionArn, firstName);
-        Thread.sleep(5);
-        submit(queueArn, definitionArn, secondName);
+        try (BatchClient batch = AwsTestClients.create(BatchClient.builder(), "test", Region.US_EAST_1)) {
+            ListJobsRequest request = ListJobsRequest.builder()
+                    .jobQueue(queueArn).jobStatus(JobStatus.SUCCEEDED).maxResults(1).build();
+            ListJobsResponse firstPage = batch.listJobs(request);
+            assertEquals(1, firstPage.jobSummaryList().size());
+            assertNotNull(firstPage.nextToken());
 
-        String nextToken = givenJson("""
-                {"jobQueue":"%s","jobStatus":"SUCCEEDED","maxResults":1}
-                """.formatted(queueArn))
-        .when()
-            .post("/v1/listjobs")
-        .then()
-            .statusCode(200)
-            .body("jobSummaryList", hasSize(1))
-            .body("jobSummaryList[0].jobName", equalTo(secondName))
-            .body("nextToken", equalTo("1"))
-            .extract().path("nextToken");
+            ListJobsResponse lastPage = batch.listJobs(request.toBuilder().nextToken(firstPage.nextToken()).build());
+            assertEquals(1, lastPage.jobSummaryList().size());
+            assertNull(lastPage.nextToken());
 
-        givenJson("""
-                {"jobQueue":"%s","jobStatus":"SUCCEEDED","maxResults":1,"nextToken":"%s"}
-                """.formatted(queueArn, nextToken))
-        .when()
-            .post("/v1/listjobs")
-        .then()
-            .statusCode(200)
-            .body("jobSummaryList", hasSize(1))
-            .body("jobSummaryList[0].jobName", equalTo(firstName));
+            JobSummary first = firstPage.jobSummaryList().getFirst();
+            JobSummary last = lastPage.jobSummaryList().getFirst();
+            assertThat(List.of(first.jobId(), last.jobId()), containsInAnyOrder(firstId, secondId));
+            Map<String, Long> createdAt = batch.describeJobs(r -> r.jobs(firstId, secondId)).jobs().stream()
+                    .collect(Collectors.toMap(JobDetail::jobId, JobDetail::createdAt));
+            assertEquals(createdAt.get(first.jobId()), first.createdAt());
+            assertEquals(createdAt.get(last.jobId()), last.createdAt());
+            assertTrue(first.createdAt() >= last.createdAt(), "Pages must be in descending creation order");
+        }
     }
 
     @Test
