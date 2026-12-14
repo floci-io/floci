@@ -305,6 +305,7 @@ public class S3VectorsController {
     @POST
     @Path("/CreateVectorBucket")
     public Response createVectorBucket(@Context HttpHeaders headers, CreateVectorBucketRequest request) {
+        S3VectorsRequestShapes.checkBucketEncryption(request.encryptionConfiguration());
         String region = regionResolver.resolveRegion(headers);
         VectorBucket bucket = service.createVectorBucket(request.vectorBucketName(), request.encryptionConfiguration(),
                 request.tags() != null ? request.tags() : Map.of(), region);
@@ -383,6 +384,7 @@ public class S3VectorsController {
     @POST
     @Path("/CreateIndex")
     public Response createIndex(@Context HttpHeaders headers, CreateIndexRequest request) {
+        S3VectorsRequestShapes.checkIndexEncryption(request.encryptionConfiguration());
         S3VectorsService.ResolvedBucket target = bucketOf(headers, request.vectorBucketName(),
                 request.vectorBucketArn());
         VectorIndex index = service.createIndex(

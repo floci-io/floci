@@ -119,6 +119,21 @@ class S3VectorsCfnProvisionerTest {
         verifyNoInteractions(service);
     }
 
+    @Test
+    void aBucketKmsEncryptionNamesItsKeyWhileAnIndexMayLeaveItOut() throws Exception {
+        ObjectNode configuration = MAPPER.createObjectNode().put("SseType", "aws:kms");
+        AwsException error = assertThrows(AwsException.class, () -> provisioner.provision(resource("VectorBucket"),
+                encryptionProps("VectorBucket", configuration), context(null)));
+        assertEquals("ValidationError", error.getErrorCode());
+        assertTrue(error.getMessage().contains("KmsKeyArn is required"));
+        verifyNoInteractions(service);
+
+        stubCreates();
+        provisioner.provision(resource("Index"), encryptionProps("Index", configuration), context(null));
+        verify(service).createIndex("my-bucket", "my-index", 3, "float32", "cosine",
+                List.of(), Map.of("sseType", "aws:kms"), Map.of(), REGION);
+    }
+
     static Stream<String> invalidKmsKeyArns() {
         return Stream.of("key", "1234abcd-12ab-34cd-56ef-1234567890ab", "alias/my-key", "", " ",
                 KMS_KEY_ARN.replace(":kms:", ":s3:"), KMS_KEY_ARN.replace(":key/", ":alias/"),

@@ -237,6 +237,19 @@ public final class RequestConstraintCheck {
         checkValue(shapeName, value, shapeName);
     }
 
+    /**
+     * Checks {@code value}, the member {@code member} of {@code operation}'s request, against the member's shape,
+     * naming each violation by its path in the whole request. The rest of the request is not checked.
+     */
+    public void checkMember(String operation, String member, JsonNode value) {
+        String input = JsonNodes.asText(model.path("operations").path(operation));
+        String shape = JsonNodes.asText(model.path("shapes").path(input).path("members").path(member));
+        if (!model.path("shapes").has(shape)) {
+            throw new IllegalArgumentException(operation + "." + member + " is not a modeled member");
+        }
+        checkValue(shape, value, operation + "." + member);
+    }
+
     /** Checks a modeled request list's count without validating its members as one batch error. */
     public void checkListSize(String operation, String member, int size) {
         String input = JsonNodes.asText(model.path("operations").path(operation));
