@@ -763,7 +763,8 @@
       "emr-containers:ExecutionRoleArn"
     ],
     "emr-containers:StartJobRun": [
-      "emr-containers:ExecutionRoleArn"
+      "emr-containers:ExecutionRoleArn",
+      "emr-containers:JobTemplateArn"
     ],
     "es:CreateDomain": [
       "es:SecurityGroupIds",
@@ -2394,6 +2395,9 @@
       "ARN"
     ],
     "emr-containers:ExecutionRoleArn": [
+      "ARN"
+    ],
+    "emr-containers:JobTemplateArn": [
       "ARN"
     ],
     "es:SecurityGroupIds": [
@@ -4536,6 +4540,9 @@
     "emr-containers:StartJobRun": {
       "emr-containers:ExecutionRoleArn": [
         "executionRoleArn"
+      ],
+      "emr-containers:JobTemplateArn": [
+        "jobTemplateId"
       ]
     },
     "es:CreateDomain": {
@@ -7095,7 +7102,8 @@
       "executionRoleArn": "IAMRoleArn"
     },
     "emr-containers:StartJobRun": {
-      "executionRoleArn": "IAMRoleArn"
+      "executionRoleArn": "IAMRoleArn",
+      "jobTemplateId": "ResourceIdString"
     },
     "es:CreateDomain": {
       "VPCOptions.SecurityGroupIds.*": "String",
@@ -8726,7 +8734,8 @@
       "executionRoleArn": "string"
     },
     "emr-containers:StartJobRun": {
-      "executionRoleArn": "string"
+      "executionRoleArn": "string",
+      "jobTemplateId": "string"
     },
     "es:CreateDomain": {
       "VPCOptions.SecurityGroupIds.*": "string",
@@ -10396,6 +10405,14 @@
         },
         "arnOf": {
           "cluster": "cluster"
+        }
+      }
+    },
+    "emr-containers:StartJobRun": {
+      "emr-containers:JobTemplateArn": {
+        "type": "jobTemplate",
+        "fill": {
+          "JobTemplateId": "jobTemplateId"
         }
       }
     },
