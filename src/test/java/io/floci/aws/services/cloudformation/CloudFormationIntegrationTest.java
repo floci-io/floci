@@ -20,6 +20,7 @@ import jakarta.inject.Inject;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.core.sync.RequestBody;
@@ -49,6 +50,7 @@ import static org.hamcrest.Matchers.matchesRegex;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
+import static org.hamcrest.Matchers.oneOf;
 import static org.hamcrest.Matchers.startsWith;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -76,6 +78,7 @@ class CloudFormationIntegrationTest {
     KmsService kmsService;
 
     @RegisterExtension
+    @Order(1) // Run resource cleanup after the stack fixture's deletion attempt.
     final PartitionCleanup cleanup = new PartitionCleanup();
 
     @RegisterExtension
@@ -2251,6 +2254,8 @@ class CloudFormationIntegrationTest {
                 }
                 """.formatted(bucket);
         String stackId = deletionStack.create(template).stackId();
+        cleanup.register(() -> given().header("Host", bucket + ".localhost")
+                .delete("/").then().statusCode(oneOf(204, 404)));
         CloudFormationClient cfn = deletionStack.client(CloudFormationClient.builder());
         S3Client s3 = deletionStack.client(S3Client.builder().forcePathStyle(true));
         String key = "object.txt";
