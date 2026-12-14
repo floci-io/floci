@@ -7,12 +7,15 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
+import static org.hamcrest.Matchers.hasItem;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -33,7 +36,7 @@ class StepFunctionsStopExecutionIntegrationTest {
 
     private static final String WAITING_MACHINE = """
             {"StartAt": "W", "States": {"W": {"Type": "Wait", "Seconds": %d, "End": true}}}
-            """.formatted(WAIT_SECONDS);
+            """;
 
     @Inject
     StepFunctionsService stepFunctionsService;
@@ -52,7 +55,7 @@ class StepFunctionsStopExecutionIntegrationTest {
      */
     @Test
     void executionWithNoHistoryInMemoryIsStillStoppable() throws Exception {
-        String executionArn = startWaitingExecution("stop-without-history");
+        String executionArn = startWaitingExecution("stop-without-history", WAIT_SECONDS);
         Thread.sleep(300);
 
         stepFunctionsService.clear();
@@ -66,9 +69,10 @@ class StepFunctionsStopExecutionIntegrationTest {
     }
 
     @Test
-    void stoppedExecutionReportsTheCallersErrorAndCause() throws Exception {
-        String executionArn = startWaitingExecution("stop-reports-error");
-        Thread.sleep(300);
+    void stoppedExecutionReportsTheCallersErrorAndCause() {
+        String executionArn = startWaitingExecution("stop-reports-error", Duration.ofMinutes(1).toSeconds());
+        await().atMost(Duration.ofSeconds(10)).until(
+                () -> getExecutionHistory(executionArn).jsonPath().getList("events.type"), hasItem("WaitStateEntered"));
 
         stopExecution(executionArn, "Manual", "probe");
 
@@ -76,6 +80,11 @@ class StepFunctionsStopExecutionIntegrationTest {
         assertEquals("ABORTED", described.jsonPath().getString("status"));
         assertEquals("Manual", described.jsonPath().getString("error"));
         assertEquals("probe", described.jsonPath().getString("cause"));
+
+        List<Map<String, Object>> events = getExecutionHistory(executionArn).jsonPath().getList("events");
+        Map<String, Object> aborted = events.getLast();
+        assertEquals("ExecutionAborted", aborted.get("type"));
+        assertEquals(Map.of("error", "Manual", "cause", "probe"), aborted.get("executionAbortedEventDetails"));
     }
 
     /**
@@ -85,7 +94,7 @@ class StepFunctionsStopExecutionIntegrationTest {
      */
     @Test
     void stoppedExecutionStaysAbortedAfterTheWaitElapses() throws Exception {
-        String executionArn = startWaitingExecution("stop-survives-wait");
+        String executionArn = startWaitingExecution("stop-survives-wait", WAIT_SECONDS);
         Thread.sleep(300);
 
         stopExecution(executionArn, "Manual", "probe");
@@ -116,7 +125,7 @@ class StepFunctionsStopExecutionIntegrationTest {
      */
     @Test
     void abortWithNoReasonOmitsErrorAndCause() throws Exception {
-        String executionArn = startWaitingExecution("stop-without-reason");
+        String executionArn = startWaitingExecution("stop-without-reason", WAIT_SECONDS);
         Thread.sleep(300);
 
         given()
@@ -143,9 +152,9 @@ class StepFunctionsStopExecutionIntegrationTest {
         assertEquals(Map.of(), aborted.get("executionAbortedEventDetails"));
     }
 
-    private String startWaitingExecution(String namePrefix) {
+    private String startWaitingExecution(String namePrefix, long waitSeconds) {
         String name = namePrefix + "-" + UUID.randomUUID();
-        String stateMachineArn = createStateMachine(name, WAITING_MACHINE);
+        String stateMachineArn = createStateMachine(name, WAITING_MACHINE.formatted(waitSeconds));
         Response response = given()
                 .header("X-Amz-Target", "AWSStepFunctions.StartExecution")
                 .contentType(SFN_CONTENT_TYPE)
