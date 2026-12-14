@@ -172,27 +172,13 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         String region = JsonNodes.asText(prior.path("region"));
         String entityId = JsonNodes.asText(prior.path("entityId"));
         if (prior.has("tags")) {
-            Map<String, String> priorTags = new LinkedHashMap<>();
-            prior.get("tags").properties().iterator().forEachRemaining(f -> {
-                if (!Ec2Service.isAwsTagKey(f.getKey())) {
-                    priorTags.put(f.getKey(), JsonNodes.asText(f.getValue()));
-                }
-            });
-            List<Tag> added = new ArrayList<>();
-            prior.path("appliedKeys").forEach(key -> {
-                if (!Ec2Service.isAwsTagKey(JsonNodes.asText(key)) && !priorTags.containsKey(JsonNodes.asText(key))) {
-                    added.add(new Tag(JsonNodes.asText(key), null));
-                }
-            });
-            if (!added.isEmpty()) {
-                ec2Service.deleteTags(region, List.of(entityId), added);
+            if (!prior.has("touched")) {
+                // A snapshot written before the shared helper took over names the touched keys in two fields.
+                ArrayNode touched = prior.putArray("touched");
+                prior.get("tags").propertyNames().forEach(touched::add);
+                prior.path("appliedKeys").forEach(touched::add);
             }
-            if (!priorTags.isEmpty()) {
-                ec2Service.createTags(region, List.of(entityId), toTagList(priorTags));
-            }
-            if (prior.has("tagKeys")) {
-                Ec2Tags.restoreRecord(resource, TAG_KEYS_ATTR, prior);
-            }
+            Ec2Tags.restoreOwned(ec2Service, region, entityId, resource, TAG_KEYS_ATTR, prior);
         }
         if (prior.has("natSecondaries")) {
             JsonNode before = prior.get("natSecondaries");
@@ -333,38 +319,22 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
      * the previous template declared Tags, and leaves whatever the entity carries when no template
      * ever did.
      */
-    private void applyTags(StackResource r, boolean reused, String resourceId, List<Tag> current, JsonNode props, ProvisionContext ctx) {
+    private void applyTags(StackResource r, boolean reused, String resourceId, JsonNode props, ProvisionContext ctx) {
         boolean declared = props != null && props.has("Tags");
         if (!declared && !ctx.changes(r.getResourceType(), props).dropped().contains("Tags")) {
             return;
         }
         Map<String, String> desired = ctx.resolveTags(props, "Tags");
-        Map<String, String> currentTags = new LinkedHashMap<>();
-        for (Tag tag : current == null ? List.<Tag>of() : current) {
-            if (!Ec2Service.isAwsTagKey(tag.getKey())) {
-                currentTags.put(tag.getKey(), tag.getValue());
-            }
-        }
         Set<String> owned = reused && ctx.isUpdate() ? Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx) : Set.of();
-        List<String> stale = owned.stream()
-                .filter(key -> !desired.containsKey(key) && currentTags.containsKey(key)).toList();
-        if (reused && ctx.isUpdate() && Ec2Tags.changesOwned(owned, desired, currentTags)) {
+        // An entity this provision created carries no user tag yet, so only a reused one is read.
+        Map<String, String> current = reused ? Ec2Tags.current(ec2Service, ctx.region(), resourceId) : Map.of();
+        if (reused && ctx.isUpdate() && Ec2Tags.changesOwned(owned, desired, current)) {
             ObjectNode prior = inPlacePrior(r, resourceId, ctx);
-            ObjectNode tags = prior.putObject("tags");
-            CfnRollback.valuesOf(currentTags, Ec2Tags.touched(owned, desired)).forEach(tags::put);
-            ArrayNode applied = prior.putArray("appliedKeys");
-            desired.keySet().forEach(applied::add);
-            prior.put("tagKeys", r.getAttributes().get(TAG_KEYS_ATTR));
+            Ec2Tags.snapshotOwned(prior, owned, desired, current, r.getAttributes().get(TAG_KEYS_ATTR));
             writeInPlacePrior(r, prior);
         }
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, desired);
-        if (!stale.isEmpty()) {
-            ec2Service.deleteTags(ctx.region(), List.of(resourceId),
-                    stale.stream().map(key -> new Tag(key, null)).toList());
-        }
-        if (!desired.isEmpty()) {
-            ec2Service.createTags(ctx.region(), List.of(resourceId), toTagList(desired));
-        }
+        Ec2Tags.reconcileOwned(ec2Service, ctx.region(), resourceId, owned, desired, current);
     }
 
     private static List<Tag> tagList(JsonNode props, ProvisionContext ctx) {
@@ -541,7 +511,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("AvailabilityZone", subnet.getAvailabilityZone());
         CfnRollback.guarded(r, ctx, !reuse, () -> ec2Service.deleteSubnet(ctx.region(), subnet.getSubnetId()),
                 () -> undoInPlace(r), () -> {
-            applyTags(r, reuse, subnet.getSubnetId(), reuse ? existing.getTags() : List.of(), props, ctx);
+            applyTags(r, reuse, subnet.getSubnetId(), props, ctx);
             // A flag the previous template declared and this one drops goes back to false, the launch default.
             String desiredMapPublicIp = mapPublicIpOnLaunch == null && reuse && ctx.changes(SUBNET, props).dropped().contains("MapPublicIpOnLaunch")
                     ? "false" : mapPublicIpOnLaunch;
@@ -576,7 +546,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("InternetGatewayId", igw.getInternetGatewayId());
         CfnRollback.guarded(r, ctx, existing == null,
                 () -> ec2Service.deleteInternetGateway(ctx.region(), igw.getInternetGatewayId()), () -> undoInPlace(r),
-                () -> applyTags(r, existing != null, igw.getInternetGatewayId(), existing != null ? existing.getTags() : List.of(), props, ctx));
+                () -> applyTags(r, existing != null, igw.getInternetGatewayId(), props, ctx));
     }
 
     private void provisionEgressOnlyInternetGateway(StackResource r, JsonNode props, ProvisionContext ctx) {
@@ -595,7 +565,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("Id", eigwId);
         CfnRollback.guarded(r, ctx, !reuse, () -> ec2Service.deleteEgressOnlyInternetGateway(ctx.region(), eigwId),
                 () -> undoInPlace(r),
-                () -> applyTags(r, reuse, eigwId, reuse ? existing.getTags() : List.of(), props, ctx));
+                () -> applyTags(r, reuse, eigwId, props, ctx));
     }
 
     private void provisionRouteTable(StackResource r, JsonNode props, ProvisionContext ctx) {
@@ -609,7 +579,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("RouteTableId", rt.getRouteTableId());
         CfnRollback.guarded(r, ctx, !reuse, () -> ec2Service.deleteRouteTable(ctx.region(), rt.getRouteTableId()),
                 () -> undoInPlace(r),
-                () -> applyTags(r, reuse, rt.getRouteTableId(), reuse ? existing.getTags() : List.of(), props, ctx));
+                () -> applyTags(r, reuse, rt.getRouteTableId(), props, ctx));
     }
 
     private void provisionSubnetRouteTableAssociation(StackResource r, JsonNode props, ProvisionContext ctx) {
@@ -764,7 +734,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
                     current[0] = ec2Service.updateNatGatewaySecondaryAddresses(ctx.region(), existing.getNatGatewayId(),
                             secondaryAllocationIds, secondaryPrivateIps, secondaryCount);
                 }
-                applyTags(r, true, nat.getNatGatewayId(), existing.getTags(), props, ctx);
+                applyTags(r, true, nat.getNatGatewayId(), props, ctx);
             });
         }
         r.setPhysicalId(nat.getNatGatewayId());
@@ -808,7 +778,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         r.getAttributes().put("PublicIp", addr.getPublicIp());
         CfnRollback.guarded(r, ctx, existing == null,
                 () -> ec2Service.releaseAddress(ctx.region(), addr.getAllocationId()), () -> undoInPlace(r),
-                () -> applyTags(r, existing != null, addr.getAllocationId(), existing != null ? existing.getTags() : List.of(), props, ctx));
+                () -> applyTags(r, existing != null, addr.getAllocationId(), props, ctx));
     }
 
     /**
@@ -835,7 +805,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             // refuses removes the new list again.
             CfnRollback.guarded(r, ctx, true,
                     () -> ec2Service.deleteManagedPrefixList(ctx.region(), created.getPrefixListId()),
-                    () -> undoInPlace(r), () -> applyTags(r, false, created.getPrefixListId(), List.of(), props, ctx));
+                    () -> undoInPlace(r), () -> applyTags(r, false, created.getPrefixListId(), props, ctx));
         } else {
             updatePrefixList(r, existing, name, family,
                     maxEntries != null ? maxEntries : existing.getMaxEntries(), entries, props, ctx);
@@ -898,7 +868,7 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
             writeInPlacePrior(r, prior);
         }
         CfnRollback.guarded(r, ctx, false, () -> { }, () -> undoInPlace(r), () -> {
-            applyTags(r, true, prefixListId, existing.getTags(), props, ctx);
+            applyTags(r, true, prefixListId, props, ctx);
             modifyPrefixList(ctx.region(), existing, name, maxEntries, changes);
         });
     }

@@ -33,6 +33,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -49,6 +50,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockingDetails;
@@ -81,6 +83,44 @@ class Ec2NetworkCfnProvisionerTest {
     private final Ec2Service ec2 = mock(Ec2Service.class);
     private final Ec2NetworkCfnProvisioner provisioner = new Ec2NetworkCfnProvisioner(ec2);
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    /** The tags EC2 holds per resource id: DescribeTags, CreateTags and DeleteTags of the mock read and write it. */
+    private final Map<String, Map<String, String>> liveTags = new HashMap<>();
+
+    Ec2NetworkCfnProvisionerTest() {
+        when(ec2.describeTags(eq(REGION), any())).thenAnswer(call -> {
+            Map<String, List<String>> filters = call.getArgument(1);
+            List<Map<String, String>> out = new ArrayList<>();
+            liveTags.getOrDefault(filters.get("resource-id").getFirst(), Map.of()).forEach((key, value) -> {
+                Map<String, String> entry = new HashMap<>();
+                entry.put("key", key);
+                entry.put("value", value);
+                out.add(entry);
+            });
+            return out;
+        });
+        doAnswer(call -> {
+            List<String> resourceIds = call.getArgument(1);
+            List<Tag> tags = call.getArgument(2);
+            tags.forEach(tag -> liveTags.computeIfAbsent(resourceIds.getFirst(), id -> new LinkedHashMap<>())
+                    .put(tag.getKey(), tag.getValue()));
+            return null;
+        }).when(ec2).createTags(eq(REGION), any(), any());
+        doAnswer(call -> {
+            List<String> resourceIds = call.getArgument(1);
+            List<Tag> tags = call.getArgument(2);
+            Map<String, String> live = liveTags.getOrDefault(resourceIds.getFirst(), Map.of());
+            // As EC2 does: a tag named with a value goes only when it holds that value.
+            tags.forEach(tag -> live.entrySet().removeIf(entry -> entry.getKey().equals(tag.getKey())
+                    && (tag.getValue() == null || tag.getValue().equals(entry.getValue()))));
+            return null;
+        }).when(ec2).deleteTags(eq(REGION), any(), any());
+    }
+
+    private void carries(String resourceId, List<Tag> tags) {
+        Map<String, String> live = new LinkedHashMap<>();
+        tags.forEach(tag -> live.put(tag.getKey(), tag.getValue()));
+        liveTags.put(resourceId, live);
+    }
 
     private ProvisionContext ctx() {
         return ctx(null);
@@ -1110,7 +1150,7 @@ class Ec2NetworkCfnProvisionerTest {
     @Test
     void aReusedSubnetDropsTheTagKeysTheTemplateRemovedAndWritesTheRest() {
         Subnet current = subnet();
-        current.setTags(List.of(new Tag("Name", "old"), new Tag("team", "net"),
+        carries(SUBNET_ID, List.of(new Tag("Name", "old"), new Tag("team", "net"),
                 new Tag("aws:cloudformation:stack-id", "stack"), new Tag("AWS:service", "owner")));
         when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(current));
         StackResource r = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of("SubnetId", SUBNET_ID));
@@ -1121,8 +1161,44 @@ class Ec2NetworkCfnProvisionerTest {
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<Tag>> removed = ArgumentCaptor.forClass(List.class);
         verify(ec2).deleteTags(eq(REGION), eq(List.of(SUBNET_ID)), removed.capture());
-        assertEquals(List.of("team=null"), pairs(removed.getValue()));
+        assertEquals(List.of("team=net"), pairs(removed.getValue()));
         assertEquals(List.of("Name=new"), tagsWritten(SUBNET_ID));
+    }
+
+    @Test
+    void aRollbackPutsATagWithNoValueBackWithoutOne() {
+        RouteTable rt = new RouteTable();
+        rt.setRouteTableId(RTB_ID);
+        rt.setVpcId(VPC_ID);
+        carries(RTB_ID, List.of(new Tag("marker", null)));
+        when(ec2.describeRouteTables(REGION, List.of(RTB_ID), Map.of())).thenReturn(List.of(rt));
+        StackResource r = prior("AWS::EC2::RouteTable", "Rtb", RTB_ID, Map.of("RouteTableId", RTB_ID));
+
+        provisioner.provision(r, withTags(mapper.createObjectNode().put("VpcId", VPC_ID), "marker", "set"),
+                ctx(RTB_ID, withTags(mapper.createObjectNode(), "marker", "")));
+        assertEquals("set", liveTags.get(RTB_ID).get("marker"));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertTrue(liveTags.get(RTB_ID).containsKey("marker"));
+        assertEquals(null, liveTags.get(RTB_ID).get("marker"), "not the text \"null\"");
+    }
+
+    @Test
+    void aSnapshotFromBeforeTheSharedHelperStillRollsBack() {
+        carries(RTB_ID, List.of(new Tag("Name", "new"), new Tag("env", "test"), new Tag("cost-center", "outside")));
+        ObjectNode snapshot = mapper.createObjectNode().put("region", REGION).put("entityId", RTB_ID);
+        snapshot.putObject("tags").put("Name", "old").put("team", "net");
+        snapshot.putArray("appliedKeys").add("Name").add("env");
+        snapshot.put("tagKeys", "[\"Name\",\"team\"]");
+        StackResource r = prior("AWS::EC2::RouteTable", "Rtb", RTB_ID, Map.of("RouteTableId", RTB_ID,
+                Ec2NetworkCfnProvisioner.IN_PLACE_PRIOR_ATTR, snapshot.toString(),
+                Ec2NetworkCfnProvisioner.TAG_KEYS_ATTR, "[\"Name\",\"env\"]"));
+
+        assertTrue(provisioner.rollbackUpdate(r));
+
+        assertEquals(Map.of("Name", "old", "team", "net", "cost-center", "outside"), liveTags.get(RTB_ID));
+        assertEquals("[\"Name\",\"team\"]", r.getAttributes().get(Ec2NetworkCfnProvisioner.TAG_KEYS_ATTR));
     }
 
     @Test
@@ -1130,7 +1206,7 @@ class Ec2NetworkCfnProvisionerTest {
         RouteTable rt = new RouteTable();
         rt.setRouteTableId(RTB_ID);
         rt.setVpcId(VPC_ID);
-        rt.setTags(List.of(new Tag("Name", "old"), new Tag("team", "net"),
+        carries(RTB_ID, List.of(new Tag("Name", "old"), new Tag("team", "net"),
                 new Tag("aws:cloudformation:stack-id", "stack")));
         when(ec2.describeRouteTables(REGION, List.of(RTB_ID), Map.of())).thenReturn(List.of(rt));
         StackResource r = prior("AWS::EC2::RouteTable", "Rtb", RTB_ID, Map.of("RouteTableId", RTB_ID));
@@ -1145,7 +1221,7 @@ class Ec2NetworkCfnProvisionerTest {
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<Tag>> removed = ArgumentCaptor.forClass(List.class);
         verify(ec2, Mockito.times(2)).deleteTags(eq(REGION), eq(List.of(RTB_ID)), removed.capture());
-        assertEquals(List.of("env=null"), pairs(removed.getAllValues().get(1)), "the key the update added is removed");
+        assertEquals(List.of("env=test"), pairs(removed.getAllValues().get(1)), "the key the update added is removed");
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<Tag>> written = ArgumentCaptor.forClass(List.class);
         verify(ec2, Mockito.times(2)).createTags(eq(REGION), eq(List.of(RTB_ID)), written.capture());
@@ -1160,7 +1236,7 @@ class Ec2NetworkCfnProvisionerTest {
         RouteTable rt = new RouteTable();
         rt.setRouteTableId(RTB_ID);
         rt.setVpcId(VPC_ID);
-        rt.setTags(List.of(new Tag("Name", "same")));
+        carries(RTB_ID, List.of(new Tag("Name", "same")));
         when(ec2.describeRouteTables(REGION, List.of(RTB_ID), Map.of())).thenReturn(List.of(rt));
         StackResource r = prior("AWS::EC2::RouteTable", "Rtb", RTB_ID, Map.of("RouteTableId", RTB_ID));
 
@@ -1183,7 +1259,7 @@ class Ec2NetworkCfnProvisionerTest {
 
         ArgumentCaptor<List<Tag>> removed = ArgumentCaptor.captor();
         verify(ec2).deleteTags(eq(REGION), eq(List.of(RTB_ID)), removed.capture());
-        assertEquals(List.of("team=null"), pairs(removed.getValue()), "only the key the stack wrote goes");
+        assertEquals(List.of("team=net"), pairs(removed.getValue()), "only the key the stack wrote goes");
         assertEquals(List.of("env=test"), tagsWritten(RTB_ID));
 
         updateWithoutTags(List.of(changed.get(0), resource("AWS::EC2::RouteTable", "Unused"), changed.get(2),
@@ -1191,7 +1267,7 @@ class Ec2NetworkCfnProvisionerTest {
         for (String id : List.of(SUBNET_ID, IGW_ID, NAT_ID, ALLOC_ID)) {
             ArgumentCaptor<List<Tag>> dropped = ArgumentCaptor.captor();
             verify(ec2).deleteTags(eq(REGION), eq(List.of(id)), dropped.capture());
-            assertEquals(List.of("team=null"), pairs(dropped.getValue()), id);
+            assertEquals(List.of("team=net"), pairs(dropped.getValue()), id);
         }
     }
 
@@ -1200,7 +1276,7 @@ class Ec2NetworkCfnProvisionerTest {
         RouteTable rt = new RouteTable();
         rt.setRouteTableId(RTB_ID);
         rt.setVpcId(VPC_ID);
-        rt.setTags(List.of(new Tag("team", "net"), new Tag("stage", "prod")));
+        carries(RTB_ID, List.of(new Tag("team", "net"), new Tag("stage", "prod")));
         when(ec2.describeRouteTables(REGION, List.of(RTB_ID), Map.of())).thenReturn(List.of(rt));
         StackResource r = prior("AWS::EC2::RouteTable", "Rtb", RTB_ID,
                 Map.of("RouteTableId", RTB_ID, Ec2NetworkCfnProvisioner.TAG_KEYS_ATTR, "[\"team\"]"));
@@ -1211,7 +1287,7 @@ class Ec2NetworkCfnProvisionerTest {
 
         ArgumentCaptor<List<Tag>> removed = ArgumentCaptor.captor();
         verify(ec2).deleteTags(eq(REGION), eq(List.of(RTB_ID)), removed.capture());
-        assertEquals(List.of("team=null"), pairs(removed.getValue()));
+        assertEquals(List.of("team=net"), pairs(removed.getValue()));
         assertEquals("[\"env\"]", r.getAttributes().get(Ec2NetworkCfnProvisioner.TAG_KEYS_ATTR));
 
         assertTrue(provisioner.rollbackUpdate(r));
@@ -1232,7 +1308,7 @@ class Ec2NetworkCfnProvisionerTest {
     @Test
     void aTemplateWithoutTagsLeavesExistingTagsAlone() {
         Subnet current = subnet();
-        current.setTags(List.of(new Tag("Name", "kept")));
+        carries(SUBNET_ID, List.of(new Tag("Name", "kept")));
         when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(current));
         StackResource r = prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of("SubnetId", SUBNET_ID));
 
@@ -1245,26 +1321,26 @@ class Ec2NetworkCfnProvisionerTest {
     /** Stubs one reused entity of each taggable type, every one carrying the given tags, and returns their resources. */
     private List<StackResource> reusedEntitiesCarrying(List<Tag> tags) {
         Subnet subnet = subnet();
-        subnet.setTags(tags);
+        carries(SUBNET_ID, tags);
         when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(subnet));
         RouteTable rt = new RouteTable();
         rt.setRouteTableId(RTB_ID);
         rt.setVpcId(VPC_ID);
-        rt.setTags(tags);
+        carries(RTB_ID, tags);
         when(ec2.describeRouteTables(REGION, List.of(RTB_ID), Map.of())).thenReturn(List.of(rt));
         InternetGateway igw = new InternetGateway();
         igw.setInternetGatewayId(IGW_ID);
-        igw.setTags(tags);
+        carries(IGW_ID, tags);
         when(ec2.describeInternetGateways(REGION, List.of(IGW_ID), Map.of())).thenReturn(List.of(igw));
         NatGateway nat = natGateway(NAT_ID);
         nat.setSubnetId(SUBNET_ID);
         nat.setAllocationId(ALLOC_ID);
-        nat.setTags(tags);
+        carries(NAT_ID, tags);
         when(ec2.describeNatGateways(REGION, List.of(NAT_ID), Map.of())).thenReturn(List.of(nat));
         Address addr = new Address();
         addr.setAllocationId(ALLOC_ID);
         addr.setPublicIp(PUBLIC_IP);
-        addr.setTags(tags);
+        carries(ALLOC_ID, tags);
         when(ec2.describeAddresses(REGION, List.of(ALLOC_ID), Map.of())).thenReturn(List.of(addr));
         return List.of(
                 prior("AWS::EC2::Subnet", "Subnet", SUBNET_ID, Map.of("SubnetId", SUBNET_ID)),
@@ -1301,7 +1377,7 @@ class Ec2NetworkCfnProvisionerTest {
         for (String id : List.of(SUBNET_ID, RTB_ID, IGW_ID, NAT_ID, ALLOC_ID)) {
             ArgumentCaptor<List<Tag>> removed = ArgumentCaptor.captor();
             verify(ec2).deleteTags(eq(REGION), eq(List.of(id)), removed.capture());
-            assertEquals(List.of("team=null"), pairs(removed.getValue()), id);
+            assertEquals(List.of("team=net"), pairs(removed.getValue()), id);
         }
         verify(ec2, never()).createTags(any(), any(), any());
     }
@@ -1335,7 +1411,7 @@ class Ec2NetworkCfnProvisionerTest {
     void aFailedSubnetAttributeChangeAfterTheTagsWereClearedPutsThemBack() {
         Subnet current = subnet();
         current.setMapPublicIpOnLaunch(true);
-        current.setTags(List.of(new Tag("team", "net")));
+        carries(SUBNET_ID, List.of(new Tag("team", "net")));
         when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(current));
         doThrow(new AwsException("InvalidParameterValue", "nope", 400))
                 .when(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "mapPublicIpOnLaunch", "false");
@@ -1536,7 +1612,7 @@ class Ec2NetworkCfnProvisionerTest {
         RouteTable rt = new RouteTable();
         rt.setRouteTableId(RTB_ID);
         rt.setVpcId(VPC_ID);
-        rt.setTags(List.of(new Tag("Name", "old")));
+        carries(RTB_ID, List.of(new Tag("Name", "old")));
         when(ec2.describeRouteTables(REGION, List.of(RTB_ID), Map.of())).thenReturn(List.of(rt));
         // Two distinct instances: the attempt's failure and the restore's, since a throwable cannot suppress itself.
         doThrow(new AwsException("TagLimitExceeded", "too many tags", 400))
@@ -1559,7 +1635,7 @@ class Ec2NetworkCfnProvisionerTest {
         RouteTable rt = new RouteTable();
         rt.setRouteTableId(RTB_ID);
         rt.setVpcId(VPC_ID);
-        rt.setTags(List.of(new Tag("Name", "old"), new Tag("team", "net")));
+        carries(RTB_ID, List.of(new Tag("Name", "old"), new Tag("team", "net")));
         when(ec2.describeRouteTables(REGION, List.of(RTB_ID), Map.of())).thenReturn(List.of(rt));
         // deleteTags (of "team") succeeds, then the createTags of the new set throws; the restore's createTags succeeds.
         doThrow(new AwsException("TagLimitExceeded", "too many tags", 400)).doNothing()
@@ -1577,8 +1653,8 @@ class Ec2NetworkCfnProvisionerTest {
         assertEquals(List.of("Name=old", "team=net"), pairs(written.getAllValues().get(1)), "the prior tags are put back");
         @SuppressWarnings("unchecked")
         ArgumentCaptor<List<Tag>> removed = ArgumentCaptor.forClass(List.class);
-        verify(ec2, Mockito.times(2)).deleteTags(eq(REGION), eq(List.of(RTB_ID)), removed.capture());
-        assertEquals(List.of("env=null"), pairs(removed.getAllValues().get(1)), "the key the failed update added is removed again");
+        verify(ec2).deleteTags(eq(REGION), eq(List.of(RTB_ID)), removed.capture());
+        assertEquals(List.of("team=net"), pairs(removed.getValue()), "the key the failed update never wrote needs no removal");
         assertFalse(r.getAttributes().containsKey(Ec2NetworkCfnProvisioner.IN_PLACE_PRIOR_ATTR));
         assertFalse(r.getAttributes().containsKey(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR), "a successful restore reports nothing");
         verify(ec2, never()).deleteRouteTable(any(), any());
@@ -1587,7 +1663,7 @@ class Ec2NetworkCfnProvisionerTest {
     @Test
     void aFailedSubnetAttributeChangeAfterTagsPutsTheTagsBack() {
         Subnet current = subnet();
-        current.setTags(List.of(new Tag("Name", "old")));
+        carries(SUBNET_ID, List.of(new Tag("Name", "old")));
         when(ec2.describeSubnets(REGION, List.of(SUBNET_ID), Map.of())).thenReturn(List.of(current));
         doThrow(new AwsException("InvalidParameterValue", "nope", 400))
                 .when(ec2).modifySubnetAttribute(REGION, SUBNET_ID, "mapPublicIpOnLaunch", "true");
@@ -1628,7 +1704,7 @@ class Ec2NetworkCfnProvisionerTest {
         NatGateway nat = natGateway(NAT_ID);
         nat.setSubnetId(SUBNET_ID);
         nat.setAllocationId(ALLOC_ID);
-        nat.setTags(List.of(new Tag("Name", "old")));
+        carries(NAT_ID, List.of(new Tag("Name", "old")));
         when(ec2.describeNatGateways(REGION, List.of(NAT_ID), Map.of())).thenReturn(List.of(nat));
         doThrow(new AwsException("TagLimitExceeded", "too many tags", 400)).doNothing()
                 .when(ec2).createTags(eq(REGION), eq(List.of(NAT_ID)), any());
@@ -1795,7 +1871,7 @@ class Ec2NetworkCfnProvisionerTest {
     @Test
     void aDescriptionChangeThatWouldOverflowTheCapacityFailsBeforeAnyCall() {
         ManagedPrefixList current = prefixList(1, 2, OFFICE);
-        current.setTags(List.of(new Tag("team", "network")));
+        carries(PREFIX_LIST_ID, List.of(new Tag("team", "network")));
         describesPrefixList(current);
         // What EC2 would answer: a removal goes through, an addition past the capacity does not.
         when(ec2.modifyManagedPrefixList(eq(REGION), eq(PREFIX_LIST_ID), any(), any(), any(), any(), any()))
@@ -1942,7 +2018,7 @@ class Ec2NetworkCfnProvisionerTest {
     @Test
     void droppingTheTagsThePreviousTemplateDeclaredRemovesThem() {
         ManagedPrefixList current = prefixList(1, 2, OFFICE);
-        current.setTags(List.of(new Tag("team", "network"), new Tag("aws:cloudformation:stack-id", "stack")));
+        carries(PREFIX_LIST_ID, List.of(new Tag("team", "network"), new Tag("aws:cloudformation:stack-id", "stack")));
         describesPrefixList(current);
         StackResource r = prior("AWS::EC2::PrefixList", "Firewall", PREFIX_LIST_ID, Map.of("PrefixListId", PREFIX_LIST_ID));
         JsonNode previous = withTags(prefixListProps(2, "192.0.2.0/24", "office"), "team", "network");
@@ -1951,14 +2027,14 @@ class Ec2NetworkCfnProvisionerTest {
 
         ArgumentCaptor<List<Tag>> removed = ArgumentCaptor.captor();
         verify(ec2).deleteTags(eq(REGION), eq(List.of(PREFIX_LIST_ID)), removed.capture());
-        assertEquals(List.of("team=null"), pairs(removed.getValue()));
+        assertEquals(List.of("team=network"), pairs(removed.getValue()));
         verify(ec2, never()).createTags(any(), any(), any());
     }
 
     @Test
     void aPrefixListWhoseTemplatesNeverDeclaredTagsKeepsTheTagsItCarries() {
         ManagedPrefixList current = prefixList(1, 2, OFFICE);
-        current.setTags(List.of(new Tag("owner", "ops")));
+        carries(PREFIX_LIST_ID, List.of(new Tag("owner", "ops")));
         describesPrefixList(current);
         StackResource r = prior("AWS::EC2::PrefixList", "Firewall", PREFIX_LIST_ID, Map.of("PrefixListId", PREFIX_LIST_ID));
 
@@ -1972,7 +2048,7 @@ class Ec2NetworkCfnProvisionerTest {
     @Test
     void aRejectedModifyPutsThePriorTagsBackAndLeavesTheListOnItsVersion() {
         ManagedPrefixList current = prefixList(1, 1, OFFICE);
-        current.setTags(List.of(new Tag("team", "network")));
+        carries(PREFIX_LIST_ID, List.of(new Tag("team", "network")));
         describesPrefixList(current);
         doThrow(new AwsException("InvalidParameterValue", "The number of entries exceeds the maximum of 1.", 400))
                 .when(ec2).modifyManagedPrefixList(any(), any(), any(), any(), any(), any(), any());
