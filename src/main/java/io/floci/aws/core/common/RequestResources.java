@@ -241,6 +241,63 @@ public final class RequestResources {
     }
 
     /**
+     * The ARNs of {@code resource}, a resource of {@code operation}'s namespace as the table spells one, that the
+     * request names, read as {@link #of(String, ContainerRequestContext, String, String, String, StoredResourceArns,
+     * Map)} reads the resources it is checked on: a name {@code stored} finds the resource of is that resource's ARN,
+     * a secret's with the characters Secrets Manager adds to its name.
+     */
+    static List<String> resourceArns(String operation, RequestResourceMembers.Resource resource,
+                                     ContainerRequestContext ctx, String partition, String region, String accountId,
+                                     StoredResourceArns stored, Map<String, String> labels) {
+        RequestResourceMembers.Table table = RequestResourceMembers.table();
+        Map<String, String> sent = IamConditionContextResolver.formParameters(ctx);
+        JsonNode body = sent.isEmpty() ? located(table, operation, PassedRoles.jsonBody(ctx), ctx, labels) : null;
+        return named(operation, List.of(resource), formats(table, operation),
+                queryForm(table, operation, sent, ctx, labels), body, partition, region, accountId, stored);
+    }
+
+    /**
+     * As {@link #resourceArns(String, RequestResourceMembers.Resource, ContainerRequestContext, String, String, String,
+     * StoredResourceArns, Map)}, for a request whose JSON {@code body} is all it gives, made in {@code accountId} by a
+     * service for its caller or by a role, with no request of that account's being served: a name is looked up in
+     * that account alone ({@link #inAccount}).
+     */
+    static List<String> resourceArns(String operation, RequestResourceMembers.Resource resource, JsonNode body,
+                                     String partition, String region, String accountId, StoredResourceArns stored) {
+        return named(operation, List.of(resource), formats(RequestResourceMembers.table(), operation), Map.of(), body,
+                partition, region, accountId, stored == null ? null : inAccount(stored, accountId));
+    }
+
+    /**
+     * {@code stored} as it finds a resource {@code account} holds, whichever account the request being served is in:
+     * a name through {@link StoredResourceArns#findInAccount}, and nothing it would find in the served request's
+     * account instead (a default, an ARN it resolves as that account's), which is not where the name is.
+     */
+    private static StoredResourceArns inAccount(StoredResourceArns stored, String account) {
+        return new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return stored.namespace();
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return stored.findInAccount(type, names, account, region);
+            }
+
+            @Override
+            public String encoded(String variable, String value) {
+                return stored.encoded(variable, value);
+            }
+
+            @Override
+            public boolean reachedInItsAccount(String arn, String accountId) {
+                return stored.reachedInItsAccount(arn, accountId);
+            }
+        };
+    }
+
+    /**
      * The members the operation's request gives that name none of the resources it is checked on: those a resource is
      * found by ({@code find}) when its {@code when} or {@code unless} rules that resource out for this request, and no
      * resource read for it is found by, as a GetTable giving a {@code tableArn} is checked on that table whatever

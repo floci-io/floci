@@ -4950,8 +4950,18 @@ floci populates:
   given a JSON null, names nothing, so an update takes no value from what the resource already has. A boolean member
   is read as AWS's JSON deserializers read one: a string `yes` gives `kms:MultiRegion` the value `true`, and a number,
   which they refuse with a `SerializationException` before the request is authorized, names nothing. A key the Service Reference types as an ARN takes only an ARN: a member that also
-  accepts a name (ECS's `cluster`, Secrets Manager's `SecretId`) gives `ecs:cluster` no value when the request names
-  the cluster by its name. In CodeBuild, KMS and SageMaker, a key naming a path of members is read from the member at
+  accepts a name (ECS's `cluster`, `service` and `task`, Secrets Manager's `SecretId`) gives the key the ARN of the
+  resource the name names, the one the request is checked on, so `ecs:cluster` holds
+  `arn:aws:ecs:us-east-1:123456789012:cluster/blue` for a request naming the cluster `blue`, and
+  `secretsmanager:SecretId` the ARN Secrets Manager holds the secret under, the six characters it adds to the name
+  included (left open, `-??????`, for a name it holds no secret under). The resource is the type whose ARN ends in
+  the variable the member fills in `iam-request-resources.json`, in the action's own resources, or in all of its
+  namespace's where the action's read nothing from the member (ECS's `RunTask`, `StartTask` and `ListServices`).
+  Each key's resource comes from the `arnKeyResources` section of the same `request-condition-keys.json`, which
+  `tools/aws/regen_request_condition_keys.py` generates and `--check` re-derives; the generator refuses a member it
+  cannot join this way rather than leave its key without a value. This is Floci's reading of the key's type and has
+  not been verified against AWS.
+  In CodeBuild, KMS and SageMaker, a key naming a path of members is read from the member at
   that path, from the top of the request: `codebuild:vpcConfig.vpcId` from a `CreateProject`'s `vpcConfig.vpcId`. A
   key holding a variable there is read once for each entry of the map or element of the list it names, in a JSON or
   CBOR body, under the name the entry's key or the element's member of the variable's name gives it:

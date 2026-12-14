@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
@@ -22,6 +23,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class RoleResourceAccessAuthorizerTest {
@@ -174,6 +176,52 @@ class RoleResourceAccessAuthorizerTest {
                 equalTo(Optional.empty()));
         assertThat(authorizer.refusal(ROLE, "kms:CreateGrant", key, "us-east-1", Map.of()).isPresent(),
                 equalTo(true));
+    }
+
+    /**
+     * A request sent as the role, on a key another account holds, names a resource by a name in the role's own
+     * account: the condition keys its body gives are read in the role's account, for a request the role makes and
+     * for one a service makes as the role alike.
+     */
+    @Test
+    @SuppressWarnings("unchecked")
+    void aRequestSentAsTheRoleReadsItsBodyInTheRolesAccount() {
+        String keyId = "1234abcd-12ab-34cd-56ef-1234567890ab";
+        String key = "arn:aws:kms:us-east-1:" + OTHER_ACCOUNT + ":key/" + keyId;
+        StoredResourceArns keys = new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "kms";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<String> findInAccount(String type, List<String> names, String account, String region) {
+                return "key".equals(type) && OTHER_ACCOUNT.equals(account) ? Optional.of(key) : Optional.empty();
+            }
+        };
+        Instance<StoredResourceArns> stored = mock(Instance.class);
+        when(stored.iterator()).thenAnswer(call -> List.of(keys).iterator());
+        Instance<ResourcePolicyProvider> providers = mock(Instance.class);
+        when(providers.iterator()).thenAnswer(call -> List.of(functionPolicies).iterator());
+        RoleResourceAccessAuthorizer reading = new RoleResourceAccessAuthorizer(iamService,
+                new IamPolicyEvaluator(JacksonConfig.jsonMapper()), providers, mock(Instance.class),
+                new ResourceArnBuilder(JacksonConfig.jsonMapper(), stored), conditionContext);
+        IamAuthorizedActions.Forwarded use = new IamAuthorizedActions.Forwarded("kms:Decrypt", "key", null, null,
+                false, null, null, null);
+        when(conditionContext.forwardedConditions(any(), anyString(), anyString(), anyString(), anyString(), any()))
+                .thenReturn(Map.of());
+        ObjectNode decrypt = JacksonConfig.jsonMapper().createObjectNode().put("KeyId", "alias/app");
+
+        reading.namedResourceRefusal(ROLE, "kms:Decrypt", "key", keyId, OTHER_ACCOUNT, "us-east-1", decrypt);
+        reading.forwardedRefusal(ROLE, use, keyId, OTHER_ACCOUNT, "us-east-1", decrypt);
+
+        verify(conditionContext).jsonRequestConditions("kms:Decrypt", decrypt, "us-east-1", ACCOUNT);
+        verify(conditionContext).forwardedConditions(use, key, "us-east-1", "aws", ACCOUNT, decrypt);
     }
 
     @Test

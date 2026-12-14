@@ -1274,3 +1274,93 @@ def test_the_vendored_table_reads_the_trailing_days_without_key_usage_from_the_l
     assert elapsed["recordedBy"]["ReEncrypt"] == ["KeyId", "SourceKeyId"]
     assert {operation: keys for operation, keys in elapsed["recordedBy"].items() if keys != ["KeyId"]} == {
         "ReEncrypt": ["KeyId", "SourceKeyId"]}
+
+
+def arn_key_table(tmp_path, operations):
+    table = tmp_path / "iam-request-resources.json"
+    table.write_text(json.dumps({"arnFormats": {"svc": {
+        "cluster": "arn:${Partition}:svc:${Region}:${Account}:cluster/${ClusterName}",
+        "service": "arn:${Partition}:svc:${Region}:${Account}:service/${ClusterName}/${ServiceName}",
+        "task-definition": "arn:${Partition}:svc:${Region}:${Account}:task-definition/${Family}:${Revision}"}},
+        "operations": operations}))
+    return table
+
+
+SERVICE = {"type": "service", "fill": {"ClusterName": "cluster", "ServiceName": "service"},
+           "arnOf": {"cluster": "cluster"}, "defaults": {"cluster": "cluster"}, "apis": ["json/2014-11-13"]}
+
+
+def test_an_arn_key_takes_the_resource_whose_arn_ends_in_what_its_member_fills(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    monkeypatch.setattr(r, "REQUEST_RESOURCES", arn_key_table(tmp_path, {
+        "svc:UpdateService": {"resources": [{**SERVICE, "made": True}]},
+        "svc:ListTasks": {"resources": [{**SERVICE, "unless": {"service": [None]}}]},
+        "svc:Validate": {"resources": [{**SERVICE, "action": "svc:Validate"},
+                                       {**SERVICE, "action": "svc:Put", "arnOf": {}}]},
+        "svc:RunTask": {"resources": [{"type": "task-definition", "fill": {}, "find": ["taskDefinition"]}]}}))
+    members = {"svc:UpdateService": {"svc:cluster": ["cluster"], "svc:service": ["service"],
+                                     "svc:name": ["service"]},
+               "svc:ListTasks": {"svc:cluster": ["cluster"]},
+               "svc:Validate": {"svc:service": ["service"]},
+               "svc:RunTask": {"svc:cluster": ["cluster"], "svc:taskDefinition": ["taskDefinition"]},
+               "svc:ListTaskSets": {"svc:service": ["service"]}}
+    key_types = {"svc:cluster": ["ARN"], "svc:service": ["ARN"], "svc:name": ["String"],
+                 "svc:taskDefinition": ["ArrayOfARN"]}
+    cluster = {"type": "cluster", "fill": {"ClusterName": "cluster"}}
+    service = {"type": "service", "fill": {"ClusterName": "cluster", "ServiceName": "service"},
+               "arnOf": {"cluster": "cluster"}, "defaults": {"cluster": "cluster"}}
+    # The service's own type for its name, the cluster's for the cluster it is in, whatever else the resource says of
+    # when it is checked or for another part; RunTask, whose resources fill nothing from its cluster, the type every
+    # one filling ClusterName from cluster gives; none for a key of another type, a member filling no variable at all,
+    # or ListTaskSets' service, whose type the namespace's resources fill another variable of too.
+    assert r.arn_key_resources(members, key_types) == {
+        "svc:ListTasks": {"svc:cluster": cluster},
+        "svc:RunTask": {"svc:cluster": cluster},
+        "svc:UpdateService": {"svc:cluster": cluster, "svc:service": service},
+        "svc:Validate": {"svc:service": service}}
+
+
+def test_an_arn_key_whose_member_names_two_resources_or_one_read_otherwise_is_refused(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    members = {"svc:UpdateService": {"svc:service": ["service"]}}
+    key_types = {"svc:service": ["ARN"]}
+    monkeypatch.setattr(r, "REQUEST_RESOURCES", arn_key_table(tmp_path, {"svc:UpdateService": {"resources": [
+        SERVICE, {**SERVICE, "arnOf": {}}]}}))
+    with pytest.raises(ValueError, match="names svc:service's resource from service as each of"):
+        r.arn_key_resources(members, key_types)
+    monkeypatch.setattr(r, "REQUEST_RESOURCES", arn_key_table(tmp_path, {"svc:UpdateService": {"resources": [
+        {**SERVICE, "account": "owner"}]}}))
+    with pytest.raises(ValueError, match=r"giving \['account'\], which no key's resource reads"):
+        r.arn_key_resources(members, key_types)
+    # An action's own resource naming the service with its cluster unfilled is refused, not left to the namespace.
+    monkeypatch.setattr(r, "REQUEST_RESOURCES", arn_key_table(tmp_path, {"svc:UpdateService": {"resources": [
+        {"type": "service", "fill": {"ServiceName": "service"}}]}}))
+    with pytest.raises(ValueError, match=r"only in \['service'\], none of whose ARN ends in what it fills"):
+        r.arn_key_resources(members, key_types)
+
+
+def test_the_vendored_table_gives_an_ecs_or_secrets_manager_name_the_arn_of_what_it_names():
+    import regen_request_condition_keys as r
+    document = json.loads(OUTPUT.read_text())
+    resources = document["arnKeyResources"]
+    cluster = {"type": "cluster", "fill": {"ClusterName": "cluster"}}
+    assert sorted({key for keys in resources.values() for key in keys}) == [
+        "ecs:cluster", "ecs:service", "ecs:task", "secretsmanager:SecretId"]
+    assert sum(len(keys) for keys in resources.values()) == 48
+    assert {action for action, keys in resources.items() if keys.get("ecs:cluster") == cluster} >= {
+        "ecs:RunTask", "ecs:StartTask", "ecs:ListServices", "ecs:ListTasks", "ecs:DescribeServices"}
+    assert resources["ecs:CreateTaskSet"]["ecs:service"] == {
+        "type": "service", "fill": {"ClusterName": "cluster", "ServiceName": "service"},
+        "arnOf": {"cluster": "cluster"}}
+    assert resources["ecs:ExecuteCommand"]["ecs:task"] == {
+        "type": "task", "fill": {"ClusterName": "cluster", "TaskId": "task"}, "arnOf": {"cluster": "cluster"},
+        "defaults": {"cluster": "cluster"}}
+    assert all(keys.get("secretsmanager:SecretId") == {"type": "Secret", "fill": {"SecretId": "SecretId"}}
+               for action, keys in resources.items() if action.startswith("secretsmanager:"))
+    assert len([action for action in resources if action.startswith("secretsmanager:")]) == 22
+    assert not r.validate(document)
+    broken = {**resources, "ecs:RunTask": {}}
+    assert any("ecs:RunTask's cluster" in problem for problem in r.validate({**document, "arnKeyResources": broken}))
+    unread = {**resources, "ecs:RunTask": {"ecs:namespace": cluster}}
+    assert any("arnKeyResources is not" in problem
+               for problem in r.validate({**document, "arnKeyResources": unread}))
