@@ -152,6 +152,27 @@ class DynamoDbTableStateWindowTest {
     }
 
     @Test
+    void createTable_creatingWindow_reportsVectorIndexCreatingUntilTheTableIsActive() {
+        service.useTableStateWindows(SHORT_WINDOW, 0, 0);
+
+        JsonNode created = call("CreateTable", """
+                {"TableName": "Vec", "BillingMode": "PAY_PER_REQUEST",
+                 "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
+                 "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}],
+                 "VectorIndexes": [{"IndexName": "vix", "VectorAttribute": {"AttributeName": "embedding"},
+                   "Dimensions": 3, "DistanceFunction": "COSINE", "Projection": {"ProjectionType": "KEYS_ONLY"}}]}
+                """).path("TableDescription");
+        JsonNode index = created.path("VectorIndexes").get(0);
+        assertThat(index.path("IndexStatus").asText(), is("CREATING"));
+        assertThat(index.has("Backfilling"), is(false));
+
+        awaitStatus("Vec", "ACTIVE");
+        JsonNode active = call("DescribeTable", named("Vec")).path("Table").path("VectorIndexes").get(0);
+        assertThat(active.path("IndexStatus").asText(), is("ACTIVE"));
+        assertThat(active.has("Backfilling"), is(false));
+    }
+
+    @Test
     void createTable_creatingWindow_refusesItemCallsAndTableChanges() {
         service.useTableStateWindows(LONG_WINDOW, 0, 0);
         call("CreateTable", createRequest("Tbl", ""));

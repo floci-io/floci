@@ -4471,7 +4471,11 @@ public class NativeDynamoDbJsonHandler {
         if (!vectorIndexes.isEmpty()) {
             ArrayNode vectorIndexArray = objectMapper.createArrayNode();
             for (VectorIndex vectorIndex : vectorIndexes) {
-                vectorIndexArray.add(vectorIndexToNode(vectorIndex));
+                ObjectNode vectorIndexNode = vectorIndexToNode(vectorIndex);
+                if ("CREATING".equals(table.getTableStatus())) {
+                    vectorIndexNode.put("IndexStatus", "CREATING");
+                }
+                vectorIndexArray.add(vectorIndexNode);
             }
             node.set("VectorIndexes", vectorIndexArray);
         }
