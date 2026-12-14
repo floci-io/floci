@@ -23,6 +23,9 @@ import io.floci.aws.core.common.docker.StreamingDocker;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
+import io.floci.aws.services.efs.EfsService;
+import io.floci.aws.services.efs.EfsVolumeMount;
+import io.floci.aws.services.efs.model.AccessPointDescription;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.HotReloadPathPolicy;
 import io.floci.aws.services.lambda.LambdaLayerService;
@@ -139,6 +142,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
     private final LaunchedContainerAwsEnv awsEnv;
     private final LambdaExecutionRoleCredentials executionRoleCredentials;
     private final Ec2Service ec2Service;
+    private final EfsService efsService;
     /** When off, each container's exit is watched with its own wait stream (ContainerExitWatcher). */
     private final DockerExitEvents exitEvents;
     private final LambdaContainerReconciler containerReconciler;
@@ -161,6 +165,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
                              LaunchedContainerAwsEnv awsEnv,
                              LambdaExecutionRoleCredentials executionRoleCredentials,
                              Ec2Service ec2Service,
+                             EfsService efsService,
                              DockerExitEvents exitEvents) {
         this.exitEvents = exitEvents;
         this.containerBuilder = containerBuilder;
@@ -178,6 +183,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         this.awsEnv = awsEnv;
         this.executionRoleCredentials = executionRoleCredentials;
         this.ec2Service = ec2Service;
+        this.efsService = efsService;
         this.containerReconciler = new LambdaContainerReconciler(config, lifecycleManager);
         this.populateSemaphore = new Semaphore(resolvePopulateConcurrency(config));
     }
@@ -379,22 +385,7 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         }
 
         if (fn.getFileSystemConfigs() != null && !fn.getFileSystemConfigs().isEmpty()) {
-            EmulatorConfig.EfsSharingConfig efsCfg = config.storage().efs();
-            fn.getFileSystemConfigs().forEach(fileSystem -> {
-                String volumeName = efsVolumeName(fileSystem.getArn());
-                lifecycleManager.ensureSharedVolume(volumeName,
-                        efsCfg.ownerUid(), efsCfg.ownerGid(), efsCfg.rootPermissions(),
-                        efsCfg.initImage());
-                specBuilder.withNamedVolume(volumeName, fileSystem.getLocalMountPath(), false);
-            });
-            efsCfg.mountUser().ifPresent(user -> {
-                if (!user.matches("^\\d+(:\\d+)?$")) {
-                    throw new IllegalArgumentException(
-                            "floci.storage.efs.mount-user must be \"uid\" or \"uid:gid\": " + user);
-                }
-                specBuilder.withUser(user);
-            });
-            efsCfg.mountGroupAdd().ifPresent(gid -> specBuilder.withGroupAdd(String.valueOf(gid)));
+            fn.getFileSystemConfigs().forEach(fileSystem -> mountEfsVolume(specBuilder, fileSystem));
         }
 
         // For Image package type use ImageConfig.Command/EntryPoint/WorkingDirectory if set, otherwise fall back to Handler (Zip-style)
@@ -1321,6 +1312,16 @@ public class ContainerLauncher implements LambdaRuntimeLauncher {
         }
         String fname = fn.getFunctionName().replaceAll("[^a-zA-Z0-9_.-]", "-");
         return fname + "-" + h;
+    }
+
+    private void mountEfsVolume(ContainerBuilder.Builder specBuilder, LambdaFileSystemConfig fileSystem) {
+        String accessPointArn = fileSystem.getArn();
+        AccessPointDescription accessPoint = efsService.findAccessPointByArn(accessPointArn).orElse(null);
+        if (accessPoint == null) {
+            LOG.warnv("EFS access point {0} metadata unavailable; using floci.storage.efs fallback", accessPointArn);
+        }
+        EfsVolumeMount.attachLambda(specBuilder, lifecycleManager, config.storage().efs(), accessPoint,
+                efsVolumeName(accessPointArn), fileSystem.getLocalMountPath());
     }
 
     /**

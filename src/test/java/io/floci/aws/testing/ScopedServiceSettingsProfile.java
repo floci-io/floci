@@ -29,7 +29,8 @@ import java.util.Map;
  *   JVM on the same Docker daemon and port, whose startup sweep is on, never takes them for its own
  *   leftovers. {@code LambdaLeftoverContainersDockerIntegrationTest} relies on the namespace too:
  *   it sweeps the Lambda environments its deployment left on an earlier run, and the namespace,
- *   which only this test JVM uses, keeps that sweep away from another Floci's containers.</li>
+ *   which only this test JVM uses, keeps that sweep away from another Floci's containers.
+ *   {@code LambdaEfsVolumeDockerIntegrationTest} uses the namespace for its EFS metadata volume.</li>
  *   <li>{@code floci.services.ecs.host-volume-roots=/dev/null} makes {@code /dev/null} the one host
  *   path a device may take, since devices are refused by default, and
  *   {@code floci.services.ecs.allow-privileged-containers=true} lets a task definition ask for
@@ -58,8 +59,8 @@ import java.util.Map;
  *   test does not run on Windows.</li>
  * </ul>
  *
- * <p>Each is inert for the other classes. Only the three ECS classes and the Lambda leftovers class
- * start containers, so only theirs carry the namespace. The leftovers class sweeps only Lambda
+ * <p>Each is inert for the other classes. The three ECS classes, Lambda leftovers class and Lambda
+ * EFS volume class use the namespace for their Docker resources. The leftovers class sweeps only Lambda
  * environments, which no other class here starts, and drives the Lambda launcher directly, without
  * sending a request, so none of the ECS, CORS, partition or EC2 settings reaches it. The ECS tasks
  * run in bridge mode, which security-group enforcement never protects, and only the Linux

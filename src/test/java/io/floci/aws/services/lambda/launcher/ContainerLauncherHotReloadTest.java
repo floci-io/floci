@@ -32,7 +32,7 @@ class ContainerLauncherHotReloadTest {
         when(config.services().lambda().hotReload().enabled()).thenReturn(enabled);
         when(config.services().lambda().hotReload().allowedPaths()).thenReturn(allowedPaths);
         return new ContainerLauncher(null, null, null, null, null, null, runtimeApiServerFactory, null, config,
-                null, null, null, null, null, null, mock(DockerExitEvents.class));
+                null, null, null, null, null, null, null, mock(DockerExitEvents.class));
     }
 
     private static LambdaFunction hotReloadFunction(String hostPath) {
