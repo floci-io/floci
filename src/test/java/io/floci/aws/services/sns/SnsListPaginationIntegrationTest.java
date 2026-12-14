@@ -26,6 +26,7 @@ class SnsListPaginationIntegrationTest {
     private static final String JSON_CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final String FORM_CONTENT_TYPE = "application/x-www-form-urlencoded";
     private static final int TOPIC_COUNT = 101;
+    private static final int MAX_PAGES = 1000;
 
     private final String prefix = "page-" + UUID.randomUUID().toString().substring(0, 8) + "-";
     private final List<String> topicArns = new ArrayList<>();
@@ -79,6 +80,7 @@ class SnsListPaginationIntegrationTest {
             collected.addAll(page);
             token = emptyToNull(xml.getString("ListTopicsResponse.ListTopicsResult.NextToken"));
             pages++;
+            assertTrue(pages < MAX_PAGES, "NextToken never ended");
         } while (token != null);
 
         assertTrue(pages >= 2);
@@ -101,6 +103,7 @@ class SnsListPaginationIntegrationTest {
             collected.addAll(page);
             token = json.getString("NextToken");
             pages++;
+            assertTrue(pages < MAX_PAGES, "NextToken never ended");
         } while (token != null);
 
         assertTrue(pages >= 2);
@@ -171,6 +174,7 @@ class SnsListPaginationIntegrationTest {
     void listSubscriptionsQueryProtocolPagesAtOneHundred() {
         List<String> collected = new ArrayList<>();
         String token = null;
+        int pages = 0;
         do {
             XmlPath xml = given().contentType(FORM_CONTENT_TYPE)
                     .formParam("Action", "ListSubscriptions")
@@ -181,6 +185,7 @@ class SnsListPaginationIntegrationTest {
             assertTrue(page.size() <= 100);
             collected.addAll(page);
             token = emptyToNull(xml.getString("ListSubscriptionsResponse.ListSubscriptionsResult.NextToken"));
+            assertTrue(++pages < MAX_PAGES, "NextToken never ended");
         } while (token != null);
 
         assertTrue(collected.size() >= TOPIC_COUNT);
