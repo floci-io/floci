@@ -29,6 +29,10 @@ class IamListEntitiesForPolicyIntegrationTest {
     private static final String IAM_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/iam/aws4_request";
 
+    private static final String EC2_TRUST_POLICY =
+            "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+            + "\"Principal\":{\"Service\":\"ec2.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"}]}";
+
     private String iam(String action, String... kv) {
         RequestSpecification req = given()
             .contentType("application/x-www-form-urlencoded")
@@ -74,9 +78,7 @@ class IamListEntitiesForPolicyIntegrationTest {
                 "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:GetObject\",\"Resource\":\"*\"}]}");
         String policyArn = XmlParser.extractFirst(createPolicy, "Arn", null);
         assertNotNull(policyArn, "CreatePolicy should return an ARN");
-        iam("CreateRole", "RoleName", roleName, "AssumeRolePolicyDocument",
-                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                + "\"Principal\":{\"Service\":\"ec2.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"}]}");
+        iam("CreateRole", "RoleName", roleName, "AssumeRolePolicyDocument", EC2_TRUST_POLICY);
         iam("CreateUser", "UserName", userName);
         iam("CreateGroup", "GroupName", groupName);
         return policyArn;
@@ -195,6 +197,63 @@ class IamListEntitiesForPolicyIntegrationTest {
             }
             throw new AssertionError("unexpected member " + member);
         }).sorted().toList();
+    }
+
+    @Test
+    void policyUsageFilterSeparatesAttachmentsFromPermissionsBoundaries() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String roleName = "lefp-usage-role-" + suffix;
+        String userName = "lefp-usage-user-" + suffix;
+        String groupName = "lefp-usage-group-" + suffix;
+        String boundedRole = "lefp-usage-bounded-role-" + suffix;
+        String boundedUser = "lefp-usage-bounded-user-" + suffix;
+        String policyArn = policyAttachedTo(roleName, userName, groupName);
+        iam("CreateRole", "RoleName", boundedRole, "PermissionsBoundary", policyArn, "AssumeRolePolicyDocument", EC2_TRUST_POLICY);
+        iam("CreateUser", "UserName", boundedUser, "PermissionsBoundary", policyArn);
+        String bothUser = "lefp-usage-both-user-" + suffix;
+        iam("CreateUser", "UserName", bothUser, "PermissionsBoundary", policyArn);
+        iam("AttachUserPolicy", "UserName", bothUser, "PolicyArn", policyArn);
+
+        assertEquals(List.of(bothUser, boundedRole, boundedUser),
+                memberNames(iam("ListEntitiesForPolicy", "PolicyArn", policyArn,
+                        "PolicyUsageFilter", "PermissionsBoundary")));
+        assertEquals(List.of(bothUser, groupName, roleName, userName),
+                memberNames(iam("ListEntitiesForPolicy", "PolicyArn", policyArn,
+                        "PolicyUsageFilter", "PermissionsPolicy")));
+        // Without a usage filter both uses are listed, and an entity that has both appears once.
+        assertEquals(List.of(bothUser, boundedRole, boundedUser, groupName, roleName, userName),
+                memberNames(iam("ListEntitiesForPolicy", "PolicyArn", policyArn)));
+        assertEquals(List.of(bothUser, boundedUser),
+                memberNames(iam("ListEntitiesForPolicy", "PolicyArn", policyArn,
+                        "PolicyUsageFilter", "PermissionsBoundary", "EntityFilter", "User")));
+    }
+
+    @Test
+    void pathPrefixKeepsOnlyEntitiesUnderThePath() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String path = "/lefp-path-" + suffix + "/";
+        String policyArn = policyAttachedTo("lefp-path-role-" + suffix, "lefp-path-user-" + suffix,
+                "lefp-path-group-" + suffix);
+        String pathedRole = "lefp-pathed-role-" + suffix;
+        String pathedUser = "lefp-pathed-user-" + suffix;
+        String pathedGroup = "lefp-pathed-group-" + suffix;
+        iam("CreateRole", "RoleName", pathedRole, "Path", path, "AssumeRolePolicyDocument", EC2_TRUST_POLICY);
+        iam("CreateUser", "UserName", pathedUser, "Path", path);
+        iam("CreateGroup", "GroupName", pathedGroup, "Path", path);
+        attachPolicyToAll(policyArn, pathedRole, pathedUser, pathedGroup);
+
+        assertEquals(List.of(pathedGroup, pathedRole, pathedUser),
+                memberNames(iam("ListEntitiesForPolicy", "PolicyArn", policyArn, "PathPrefix", path)));
+        assertEquals(6, memberNames(iam("ListEntitiesForPolicy", "PolicyArn", policyArn, "PathPrefix", "/")).size());
+    }
+
+    /** The role, user and group names a ListEntitiesForPolicy response lists, sorted. */
+    private static List<String> memberNames(String body) {
+        return XmlParser.extractGroups(body, "member").stream()
+                .map(member -> member.getOrDefault("RoleName",
+                        member.getOrDefault("UserName", member.get("GroupName"))))
+                .sorted()
+                .toList();
     }
 
     @Test

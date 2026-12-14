@@ -199,7 +199,7 @@ stands.
 | GetPolicy | Returns metadata for a managed IAM policy. |
 | DeletePolicy | Deletes a managed IAM policy. |
 | ListPolicies | Lists managed IAM policies, including seeded AWS managed policies, with `Marker` and `MaxItems` paging. |
-| ListEntitiesForPolicy | Lists roles, users, and groups with a direct managed-policy attachment. |
+| ListEntitiesForPolicy | Lists the roles, users and groups a managed policy is attached to, and the users and roles using it as a permissions boundary. |
 | CreatePolicyVersion | Creates a new version of a managed policy. |
 | GetPolicyVersion | Returns a managed policy version document. |
 | DeletePolicyVersion | Deletes a non-default managed policy version. |
@@ -209,9 +209,10 @@ stands.
 | UntagPolicy | Removes tags from a managed policy. |
 | ListPolicyTags | Lists tags stored for a managed policy. |
 
-`ListEntitiesForPolicy` currently returns direct permissions-policy attachments, and an
-`EntityFilter` of `User`, `Role` or `Group` narrows them to that one kind. `PathPrefix` and
-`PolicyUsageFilter` are not yet applied.
+`ListEntitiesForPolicy` returns the entities the policy is attached to and the users and roles
+that use it as their permissions boundary. A `PolicyUsageFilter` of `PermissionsPolicy` or
+`PermissionsBoundary` narrows them to that one use, an `EntityFilter` of `User`, `Role` or `Group`
+to that one kind, and `PathPrefix` to the entities whose path starts with it.
 
 `PathPrefix`, `Scope` and `OnlyAttached` filter before paging (see [Pagination](#pagination)).
 `ListPolicies` lists customer managed policies by name, then the AWS managed catalog.
