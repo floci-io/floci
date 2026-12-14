@@ -385,7 +385,7 @@ in AWS's order:
 - `timestamp` is epoch milliseconds.
 - `sessionIdentifier` is a random UUID, the same on the connected and the disconnected event of one session.
 - `principalIdentifier` is the device certificate ID on 8883. It is omitted on 1883, on `/mqtt` (Floci does not verify SigV4) and for a connection admitted by a custom authorizer.
-- `ipAddress`, on the connected event only, is the client's address. A WebSocket client reports its own address, not the bridge's loopback socket; `GetConnection` returns the same address, with the WebSocket client's own port as `sourcePort`.
+- `ipAddress`, on the connected event only, is the client's address. A WebSocket client reports its own address, not the bridge's loopback socket; `GetConnection` returns the same address, with the WebSocket client's own port as `sourcePort`, and a custom authorizer's policy sees it as `aws:SourceIp`. With [TLS](../configuration/tls.md) on, a WebSocket client's address and port are those of the client Floci's TLS proxy accepted, not the proxy's own loopback connection, and a client's own `X-Forwarded-For` doesn't change them.
 - `versionNumber` counts per client id: `0` for a new client id, `+2` when the client id reconnects after its session ended (`0`, `2`, `4`), and `+1` for a session that takes over the client id from a connected one. AWS starts again from `0` after about an hour without a connection; Floci keeps counting, across state resets, until the process restarts.
 
 `clientInitiatedDisconnect` is `true` only for `CLIENT_INITIATED_DISCONNECT`:

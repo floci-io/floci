@@ -24,6 +24,7 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.testing.IotWebSocketSigV4;
+import io.floci.aws.testing.MqttPackets;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.TcpListenerProbe;
 import io.floci.aws.testing.ThreadStates;
@@ -1579,7 +1580,7 @@ class IotMqttBrokerServiceTest {
         startBrokerRecordingPublishes();
         try (Socket socket = rawConnect("undecodable")) {
             byte[] body = new byte[150 * 1024];
-            byte[] frame = packet(0x30, body);
+            byte[] frame = MqttPackets.packet(0x30, body);
             socket.getOutputStream().write(frame, 0, frame.length - body.length);
 
             awaitPresence("disconnected", "undecodable", 1);
@@ -2573,7 +2574,7 @@ class IotMqttBrokerServiceTest {
     /** An MQTT 3.1.1 CONNECT over a plain socket, so the test decides exactly which packets the broker sees. */
     private Socket rawConnect(String clientId) throws IOException {
         Socket socket = rawConnect(clientId, 4, 0, null);
-        assertArrayEquals(new byte[] {0x20, 0x02, 0x00, 0x00}, socket.getInputStream().readNBytes(4), "CONNACK accepted");
+        assertArrayEquals(MqttPackets.CONNACK_ACCEPTED, socket.getInputStream().readNBytes(4), "CONNACK accepted");
         return socket;
     }
 
@@ -2581,46 +2582,25 @@ class IotMqttBrokerServiceTest {
         Socket socket = new Socket();
         socket.connect(new InetSocketAddress("127.0.0.1", plainPort), 5_000);
         socket.setSoTimeout(5_000);
-        ByteArrayOutputStream body = new ByteArrayOutputStream();
-        writeUtf8(body, "MQTT");
-        body.write(version);
-        body.write(willTopic == null ? 0x02 : 0x06 | (willQos << 3));
-        body.write(0x00);
-        body.write(0x3c);
-        if (version == 5) {
-            body.write(0); // No CONNECT properties.
-        }
-        writeUtf8(body, clientId);
-        if (willTopic != null) {
-            if (version == 5) {
-                body.write(0); // No Will properties.
-            }
-            writeUtf8(body, willTopic);
-            writeUtf8(body, "offline");
-        }
-        socket.getOutputStream().write(packet(0x10, body.toByteArray()));
+        MqttPackets.Will will = willTopic == null ? null : new MqttPackets.Will(willQos, willTopic, "offline");
+        socket.getOutputStream().write(MqttPackets.connect(clientId, version, null, null, will));
         return socket;
     }
 
     private static void rawPublish(Socket socket, int qos, String topic, byte[] payload) throws IOException {
         ByteArrayOutputStream body = new ByteArrayOutputStream();
-        writeUtf8(body, topic);
+        MqttPackets.writeUtf8(body, topic);
         if (qos > 0) {
             body.write(0x00);
             body.write(0x01);
         }
         body.writeBytes(payload);
-        socket.getOutputStream().write(packet(0x30 | (qos << 1), body.toByteArray()));
+        socket.getOutputStream().write(MqttPackets.packet(0x30 | (qos << 1), body.toByteArray()));
     }
 
     /** Subscribes a raw client to one filter at QoS 1 and returns its stream once the broker granted it. */
     private static DataInputStream rawSubscribeQos1(Socket socket, String topicFilter) throws IOException {
-        ByteArrayOutputStream subscribe = new ByteArrayOutputStream();
-        subscribe.write(0x00);
-        subscribe.write(0x01);
-        writeUtf8(subscribe, topicFilter);
-        subscribe.write(0x01);
-        socket.getOutputStream().write(packet(0x82, subscribe.toByteArray()));
+        socket.getOutputStream().write(MqttPackets.subscribe(1, topicFilter));
         DataInputStream in = new DataInputStream(socket.getInputStream());
         assertArrayEquals(new byte[] {(byte) 0x90, 0x03, 0x00, 0x01, 0x01}, in.readNBytes(5), "SUBACK granting QoS 1");
         return in;
@@ -2642,29 +2622,6 @@ class IotMqttBrokerServiceTest {
         int packetId = in.readUnsignedShort();
         in.skipNBytes(remaining - topicLength - 4);
         return packetId;
-    }
-
-    private static byte[] packet(int type, byte[] body) {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        out.write(type);
-        int remaining = body.length;
-        do {
-            int encoded = remaining % 128;
-            remaining /= 128;
-            if (remaining > 0) {
-                encoded |= 128;
-            }
-            out.write(encoded);
-        } while (remaining > 0);
-        out.writeBytes(body);
-        return out.toByteArray();
-    }
-
-    private static void writeUtf8(ByteArrayOutputStream out, String value) {
-        byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
-        out.write(bytes.length >>> 8);
-        out.write(bytes.length & 0xff);
-        out.writeBytes(bytes);
     }
 
     /** A client subscribed to one filter whose callback records the topic of every message the broker sends it. */
