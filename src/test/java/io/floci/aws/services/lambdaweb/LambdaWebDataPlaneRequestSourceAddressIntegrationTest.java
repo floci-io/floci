@@ -1,36 +1,27 @@
 package io.floci.aws.services.lambdaweb;
 
-import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.ProxyPeerAddresses;
 import io.floci.aws.config.ProxyPeerConnections;
 import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.lambdaweb.LambdaWebEnvironmentManager.Environment;
 import io.floci.aws.services.s3.S3Service;
-import io.floci.aws.testing.InlineMocks;
-import io.floci.aws.testing.LambdaCodeFixtures;
+import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import jakarta.inject.Inject;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.io.IOException;
-import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
-import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
-import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.when;
 
 /**
  * The client address a Web Function's app gets in {@code X-Forwarded-For}. With TLS on, Floci's TLS proxy relays
@@ -41,7 +32,6 @@ import static org.mockito.Mockito.when;
 @QuarkusTest
 class LambdaWebDataPlaneRequestSourceAddressIntegrationTest {
 
-    private static final String BASE = "/2025-03-07";
     // Documentation addresses (RFC 5737): no real connection of the test has them.
     private static final String CLIENT = "198.51.100.7";
     // What every request claims to be forwarded for, which no address the tests expect matches.
@@ -59,60 +49,20 @@ class LambdaWebDataPlaneRequestSourceAddressIntegrationTest {
     @InjectMock
     LambdaWebEnvironmentManager environments;
 
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+
     private final AtomicReference<List<String>> received = new AtomicReference<>();
-    private HttpServer app;
-    private String functionName;
-    private String bucket;
     private String domain;
 
     @BeforeEach
     void startTheAppAndItsFunction() throws IOException {
-        app = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        app.createContext("/", exchange -> {
-            received.set(exchange.getRequestHeaders().get("X-Forwarded-For"));
-            exchange.sendResponseHeaders(200, -1);
-            exchange.close();
-        });
-        app.start();
-        Environment environment = InlineMocks.inlineMock(Environment.class);
-        when(environment.host()).thenReturn("127.0.0.1");
-        when(environment.port()).thenReturn(app.getAddress().getPort());
-        when(environment.logStream()).thenReturn("stream");
-        when(environments.acquire(anyString(), anyString(), any(), anyString(), any(), any()))
-                .thenReturn(environment);
-
-        functionName = "dp-source-" + Long.toString(System.nanoTime(), 36);
-        bucket = "web-code-" + functionName;
-        String role = "arn:aws:iam::000000000000:role/" + functionName;
-        LambdaWebRoles.trustLambda(iamService, role);
-        LambdaWebCodeBuckets.create(s3Service, bucket);
-        s3Service.putObject(bucket, "app.zip", LambdaCodeFixtures.nodeJsZip(""), "application/zip", Map.of());
-        domain = given().header("Authorization", auth("test", "us-east-1", "lambda"))
-                .contentType("application/json")
-                .body("""
-                        {"functionName": "%s",
-                         "revisionConfig": {
-                           "buildConfig": {"codeConfig": {"s3Object": {"bucket": "%s", "key": "app.zip"}},
-                                           "runtimeConfig": {"runtime": "nodejs24.x"}},
-                           "serviceConfig": {"executionRoleArn": "%s"}},
-                         "endpointConfig": {"endpointName": "dev", "endpointType": "HomeRegion",
-                                            "authType": "ApplicationManaged", "autoDeploymentMode": "LatestRevision"}}
-                        """.formatted(functionName, bucket, role))
-                .when().put(BASE + "/web-functions")
-                .then().statusCode(202)
-                .extract().path("endpoint.domainName");
-    }
-
-    @AfterEach
-    void stopTheAppAndDeleteTheFunction() {
-        try {
-            given().when().delete(BASE + "/web-functions/" + functionName).then().statusCode(204);
-        } finally {
-            app.stop(0);
-            s3Service.deleteObject(bucket, "app.zip", s3Service.headObject(bucket, "app.zip").getVersionId());
-            s3Service.deleteBucket(bucket);
-            iamService.deleteRole(functionName);
-        }
+        domain = LambdaWebLocalApps.create(cleanup, environments, iamService, s3Service,
+                auth("test", "us-east-1", "lambda"), "dp-source-", "ApplicationManaged", exchange -> {
+                    received.set(exchange.getRequestHeaders().get("X-Forwarded-For"));
+                    exchange.sendResponseHeaders(200, -1);
+                    exchange.close();
+                }).domain();
     }
 
     /**
