@@ -68,7 +68,7 @@ format. Validation runs before pool or client lookup.
 |--------|-------------|
 | CreateUserPool | Creates a local user pool, applying supported `floci:*` creation-time overrides from tags. |
 | DescribeUserPool | Returns the stored user pool configuration. |
-| ListUserPools | Lists local user pools visible in the request region. |
+| ListUserPools | Lists local user pools visible in the request region, ordered by pool id. Returns up to `MaxResults` pools (1 to 60) and a `NextToken` while more remain. |
 | UpdateUserPool | Updates mutable user pool settings and persisted user-pool tags. |
 | DeleteUserPool | Deletes a local user pool and everything it owns: users, groups, app clients, resource servers, identity providers, revoked tokens and verification codes. Refused with `InvalidParameterException` while `DeletionProtection` is `ACTIVE` (switch it to `INACTIVE` with `UpdateUserPool` first, as on AWS) or while a domain is still configured. |
 | GetUserPoolMfaConfig | Returns the pool's MFA mode and, once configured, its software-token, SMS and email MFA, and passkey (`WebAuthnConfiguration`) settings. |
@@ -115,7 +115,7 @@ pool's Region rather than the `SourceArn` Region, and does not apply `ReplyToEma
 |--------|-------------|
 | CreateUserPoolClient | Creates an app client for a user pool, including optional generated secret handling. |
 | DescribeUserPoolClient | Returns the stored app client configuration. |
-| ListUserPoolClients | Lists app clients for a user pool. |
+| ListUserPoolClients | Lists app clients for a user pool, ordered by client id. Returns up to `MaxResults` clients (1 to 60; 60 when omitted) and a `NextToken` while more remain. |
 | UpdateUserPoolClient | Updates an app client's settings. As on AWS, a setting the request omits is reset to its default, the one a new client gets. An omitted `ClientName` keeps the client's name, since the API documents no default for it. |
 | DeleteUserPoolClient | Deletes an app client from a user pool. |
 | AddUserPoolClientSecret | Adds a client secret to an app client, up to 2. A supplied `ClientSecret` must be 24 to 64 word characters; without one Floci generates the secret and returns its value. |
@@ -128,7 +128,7 @@ pool's Region rather than the `SourceArn` Region, and does not apply `ReplyToEma
 |--------|-------------|
 | CreateResourceServer | Registers a resource server and scopes for a user pool. |
 | DescribeResourceServer | Returns a registered resource server. |
-| ListResourceServers | Lists resource servers for a user pool. |
+| ListResourceServers | Lists resource servers for a user pool, ordered by identifier. Returns up to `MaxResults` servers (1 to 50; 50 when omitted) and a `NextToken` while more remain. |
 | UpdateResourceServer | Updates a resource server's name and scopes. |
 | DeleteResourceServer | Deletes a resource server from a user pool. |
 
@@ -138,7 +138,7 @@ pool's Region rather than the `SourceArn` Region, and does not apply `ReplyToEma
 |--------|-------------|
 | CreateIdentityProvider | Registers a federated identity provider on a user pool. |
 | DescribeIdentityProvider | Returns a registered identity provider. |
-| ListIdentityProviders | Lists a user pool's providers as name/type/date summaries. |
+| ListIdentityProviders | Lists a user pool's providers as name/type/date summaries, ordered by provider name. Returns up to `MaxResults` providers (0 to 60; 60 when omitted or 0) and a `NextToken` while more remain. |
 | UpdateIdentityProvider | Updates a provider's details, attribute mapping or identifiers. |
 | DeleteIdentityProvider | Deletes an identity provider from a user pool. |
 

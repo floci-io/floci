@@ -135,6 +135,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     private static final int EMAIL_ATTRIBUTE_MAX_LENGTH = 2048;
     private static final int MAX_AUTH_EVENTS_PAGE = 60;
     private static final int MAX_QUERY_LIMIT = 60;
+    private static final int MAX_RESOURCE_SERVERS_PAGE = 50;
     private static final Duration LIST_USERS_TOKEN_LIFETIME = Duration.ofHours(1);
     private static final Pattern EVENT_ID_PATTERN = Pattern.compile("[\\w+-]+");
     private static final int EVENT_ID_MAX_LENGTH = 50;
@@ -1051,6 +1052,13 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 .toList();
     }
 
+    /** One ListUserPools page, ordered by pool id. The token is scoped to the region it was listed in. */
+    public PaginatedResult<UserPool> listUserPools(Integer maxResults, String nextToken) {
+        int pageSize = pageSize(maxResults, 1, MAX_QUERY_LIMIT, nextToken);
+        return Pagination.paginate(listUserPools(), UserPool::getId, pageSize, nextToken,
+                "ListUserPools:" + regionResolver.getRegion(), CognitoService::invalidNextToken);
+    }
+
     /**
      * Refuses a pool from another region as not found, as AWS does: a pool lives in the region its
      * id names. A pool whose region cannot be told stays reachable, as {@link #listUserPools} lists it.
@@ -1424,6 +1432,14 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return clientStore.scan(k -> clientStore.get(k).map(c -> c.getUserPoolId().equals(userPoolId)).orElse(false));
     }
 
+    /** One ListUserPoolClients page, ordered by client id. */
+    public PaginatedResult<UserPoolClient> listUserPoolClients(String userPoolId, Integer maxResults,
+                                                               String nextToken) {
+        int pageSize = pageSize(maxResults, 1, MAX_QUERY_LIMIT, nextToken);
+        return Pagination.paginate(listUserPoolClients(userPoolId), UserPoolClient::getClientId, pageSize,
+                nextToken, "ListUserPoolClients:" + userPoolId, CognitoService::invalidNextToken);
+    }
+
     public void deleteUserPoolClient(String clientId) {
         describeUserPoolClient(clientId);
         clientStore.delete(clientId);
@@ -1749,6 +1765,14 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return resourceServerStore.scan(k -> k.startsWith(prefix));
     }
 
+    /** One ListResourceServers page, ordered by identifier. */
+    public PaginatedResult<ResourceServer> listResourceServers(String userPoolId, Integer maxResults,
+                                                               String nextToken) {
+        int pageSize = pageSize(maxResults, 1, MAX_RESOURCE_SERVERS_PAGE, nextToken);
+        return Pagination.paginate(listResourceServers(userPoolId), ResourceServer::getIdentifier, pageSize,
+                nextToken, "ListResourceServers:" + userPoolId, CognitoService::invalidNextToken);
+    }
+
     public ResourceServer updateResourceServer(String userPoolId, String identifier, String name,
                                                List<ResourceServerScope> scopes) {
         if (userPoolId == null || userPoolId.isBlank()) {
@@ -1830,6 +1854,14 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         describeUserPool(userPoolId);
         String prefix = userPoolId + "::";
         return identityProviderStore.scan(k -> k.startsWith(prefix));
+    }
+
+    /** One ListIdentityProviders page, ordered by provider name. */
+    public PaginatedResult<IdentityProvider> listIdentityProviders(String userPoolId, Integer maxResults,
+                                                                   String nextToken) {
+        int pageSize = pageSize(maxResults, 0, MAX_QUERY_LIMIT, nextToken);
+        return Pagination.paginate(listIdentityProviders(userPoolId), IdentityProvider::getProviderName,
+                pageSize, nextToken, "ListIdentityProviders:" + userPoolId, CognitoService::invalidNextToken);
     }
 
     /**
@@ -3307,8 +3339,18 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
      * 60. Refuses the empty token too, which the model gives a minimum length of 1.
      */
     private static int queryLimitPageSize(Integer limit, String tokenName, String token) {
-        if (limit != null) {
-            String violation = SmithyValidationErrors.outOfRange("limit", limit, 0, MAX_QUERY_LIMIT);
+        return pageSize("limit", limit, 0, MAX_QUERY_LIMIT, tokenName, token);
+    }
+
+    /** The page size of a {@code MaxResults} member bounded {@code min} to {@code max}, paired with a {@code NextToken}. */
+    private static int pageSize(Integer maxResults, int min, int max, String nextToken) {
+        return pageSize("maxResults", maxResults, min, max, "nextToken", nextToken);
+    }
+
+    /** An omitted size, and 0 where the bounds admit it, mean {@code max}. */
+    private static int pageSize(String sizeName, Integer size, int min, int max, String tokenName, String token) {
+        if (size != null) {
+            String violation = SmithyValidationErrors.outOfRange(sizeName, size, min, max);
             if (violation != null) {
                 throw validationError(violation);
             }
@@ -3316,7 +3358,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         if (token != null && token.isEmpty()) {
             throw validationError(SmithyValidationErrors.lengthTooShort(tokenName, token, 1));
         }
-        return limit == null || limit == 0 ? MAX_QUERY_LIMIT : limit;
+        return size == null || size == 0 ? max : size;
     }
 
     private boolean matchesUserFilter(CognitoUser user, String filter) {
