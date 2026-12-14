@@ -255,7 +255,12 @@ public class PreSignedUrlFilter implements ContainerRequestFilter {
         }
     }
 
-    private static boolean isCorsPreflight(ContainerRequestContext requestContext) {
+    /**
+     * Whether the request is a browser's CORS preflight: an {@code OPTIONS} naming its {@code Origin} and the
+     * {@code Access-Control-Request-Method} it asks about. It is signed with nothing, even when its URL is a presigned
+     * one carrying the {@code X-Amz-Credential} of the request it asks about.
+     */
+    public static boolean isCorsPreflight(ContainerRequestContext requestContext) {
         return "OPTIONS".equalsIgnoreCase(requestContext.getMethod())
                 && hasText(requestContext.getHeaderString("Origin"))
                 && hasText(requestContext.getHeaderString("Access-Control-Request-Method"));
