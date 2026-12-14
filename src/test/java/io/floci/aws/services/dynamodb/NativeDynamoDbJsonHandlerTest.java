@@ -25,6 +25,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -4012,6 +4013,47 @@ class NativeDynamoDbJsonHandlerTest {
         assertEquals(List.of("t18x", "t08x", "t16x", "t06x", "t21x", "t11x", "t03x", "t25x", "t15x", "t01x", "t23x",
                 "t13x", "t07x", "t19x", "t05x", "t17x", "t09x", "t10x", "t00x", "t22x", "t20x", "t14x", "t04x", "t12x",
                 "t02x", "t24x"), names);
+    }
+
+    private static final String JAVA_ECHO_PUT = "WriteRequest(putRequest=PutRequest(item={pk=AttributeValue(s=x, n=null, "
+            + "b=null, iNT=null, dECIMAL=null, dOUBLE=null, sS=null, nS=null, bS=null, iNTSET=null, dECIMALSET=null, "
+            + "dOUBLESET=null, m=null, l=null, nULL=null, bOOL=null)}, workloadProfileName=null), deleteRequest=null)";
+
+    @Test
+    void aBatchWriteListsAnOverlongTableNameBeforeTheNameRules() throws Exception {
+        String name = "a".repeat(1025);
+        String put = "[{\"PutRequest\":{\"Item\":{\"pk\":{\"S\":\"x\"}}}}]";
+
+        AwsException ex = assertThrows(AwsException.class, () -> handler.handle("BatchWriteItem",
+                mapper.readTree("{\"RequestItems\":{\"" + name + "\":" + put + ",\"ab\":" + put + "}}"), "eu-west-1"));
+
+        assertEquals("1 validation error detected: Value '{ab=[" + JAVA_ECHO_PUT + "], " + name + "=[" + JAVA_ECHO_PUT
+                + "]}' at 'requestItems' failed to satisfy constraint: Map keys must satisfy constraint: [Member must have "
+                + "length less than or equal to 1024, Member must have length greater than or equal to 1]", ex.getMessage());
+    }
+
+    @Test
+    void aBatchWriteListsALongListBeforeTheNameRules() throws Exception {
+        String puts = String.join(",", Collections.nCopies(26, "{\"PutRequest\":{\"Item\":{\"pk\":{\"S\":\"x\"}}}}"));
+
+        AwsException ex = assertThrows(AwsException.class, () -> handler.handle("BatchWriteItem",
+                mapper.readTree("{\"RequestItems\":{\"ab\":[" + puts + "]}}"), "eu-west-1"));
+
+        assertEquals("1 validation error detected: Value '{ab=[" + String.join(", ", Collections.nCopies(26, JAVA_ECHO_PUT))
+                + "]}' at 'requestItems' failed to satisfy constraint: Map value must satisfy constraint: [Member must have "
+                + "length less than or equal to 25, Member must have length greater than or equal to 1]", ex.getMessage());
+    }
+
+    @Test
+    void aBatchWriteEchoesAContainerWhereTextBelongsWithoutFailing() throws Exception {
+        AwsException ex = assertThrows(AwsException.class, () -> handler.handle("BatchWriteItem", mapper.readTree("""
+                {"RequestItems":{"tbl1":[],"tbl2":[{"PutRequest":{"Item":{"pk":{"S":"x","INT":{"a":1}}},
+                 "WorkloadProfileName":["w"]}}]}}
+                """), "eu-west-1"));
+
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertTrue(ex.getMessage().contains("item={pk=AttributeValue(s=x, n=null, b=null, iNT=, "), ex.getMessage());
+        assertTrue(ex.getMessage().contains("workloadProfileName=), deleteRequest=null)]}"), ex.getMessage());
     }
 
     @Test

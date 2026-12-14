@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JacksonExceptions;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.json.JsonWriteFeature;
@@ -324,7 +325,7 @@ public final class DynamoDbBatchRequestItems {
     }
 
     private static void appendRaw(StringBuilder text, JsonNode value) {
-        text.append(isAbsent(value) ? "null" : value.asString());
+        text.append(isAbsent(value) ? "null" : JsonNodes.asText(value));
     }
 
     private static void appendAttributeMap(StringBuilder text, JsonNode map) {
@@ -370,15 +371,15 @@ public final class DynamoDbBatchRequestItems {
                 case "M" -> appendAttributeMap(text, member);
                 case "L" -> appendAttributeList(text, member);
                 case "NULL", "BOOL" -> text.append(member.isBoolean() ? member.booleanValue()
-                        : Boolean.parseBoolean(member.asString()));
-                default -> text.append(member.asString());
+                        : Boolean.parseBoolean(JsonNodes.asText(member)));
+                default -> text.append(JsonNodes.asText(member));
             }
         }
         text.append(')');
     }
 
     private static void appendBuffer(StringBuilder text, JsonNode member) {
-        String encoded = member.asString();
+        String encoded = JsonNodes.asText(member);
         int significant = 0;
         for (int i = 0; i < encoded.length(); i++) {
             if (encoded.charAt(i) != '=') {
@@ -400,7 +401,7 @@ public final class DynamoDbBatchRequestItems {
             if (buffers) {
                 appendBuffer(text, element);
             } else {
-                text.append(element.asString());
+                text.append(JsonNodes.asText(element));
             }
         }
         text.append(']');
