@@ -29,6 +29,7 @@ import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.core.common.XmlTags;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
+import io.floci.aws.core.common.auth.SigV4RequestValidator;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
@@ -1868,6 +1869,7 @@ public class S3Controller {
             if (hasQueryParam(uriInfo, "select")
                     && "2".equals(ResteasyRequests.queryParameters(uriInfo).getFirst("select-type"))) {
                 authorizeObjectDataRead(httpHeaders, uriInfo, bucket, key, null, authorization);
+                S3SelectService.DuckCredential duckCredential = selectCredential(httpHeaders, uriInfo, bucket);
                 // The object and its metadata are opened as one snapshot, as for GetObject, and the
                 // query reads it as the response is written, so the object is never held in memory. The key
                 // checked is the snapshot's.
@@ -1879,7 +1881,7 @@ public class S3Controller {
                     closeQuietly(selected);
                     throw e;
                 }
-                S3SelectService.EventStream events = s3SelectService.select(selected,
+                S3SelectService.EventStream events = s3SelectService.select(selected, duckCredential,
                         new String(body, StandardCharsets.UTF_8));
                 StreamingOutput entity = events::writeTo;
                 return Response.ok(entity)
@@ -5179,6 +5181,34 @@ public class S3Controller {
      * {@code s3:ListBucket} here against the caller's identity policies, as request-level IAM checks only the
      * read. A version a request names is not covered, nor is an unsigned request, which IAM does not check.
      */
+    /**
+     * The credential a query floci-duck runs for SelectObjectContent reads the object with. Where S3 checks
+     * signatures it is the caller's own, which S3 verified on this request and checks the read against as it
+     * checked the request. An unsigned caller has none: the local {@code test} key, which S3 accepts and which
+     * reads the default account's buckets, reads the object when that account holds it. Elsewhere it is the id of
+     * the account whose bucket holds the object, which routes the read to that account's buckets, as Athena's
+     * reads are routed.
+     */
+    private S3SelectService.DuckCredential selectCredential(HttpHeaders httpHeaders, UriInfo uriInfo, String bucket) {
+        String owner = s3Service.getBucketOwnerAccountId(bucket);
+        if (s3Service.isAuthEnforced() || config.auth().validateSignatures()) {
+            S3Service.RequestAuthorization caller = S3RequestAuthorizationParser.parse(httpHeaders, uriInfo);
+            if (caller.accessKeyId() == null && owner.equals(config.defaultAccountId())) {
+                return new S3SelectService.DuckCredential(SigV4RequestValidator.LEGACY_ACCESS_KEY_ID,
+                        SigV4RequestValidator.LEGACY_SECRET_KEY, null);
+            }
+            if (caller.accessKeyId() != null) {
+                Optional<String> secret = S3PostPolicySigner.resolveSecretKey(iamService, caller.accessKeyId(),
+                        caller.sessionToken());
+                if (secret.isPresent()) {
+                    return new S3SelectService.DuckCredential(caller.accessKeyId(), secret.get(),
+                            caller.sessionToken());
+                }
+            }
+        }
+        return S3SelectService.DuckCredential.account(owner);
+    }
+
     private void authorizeObjectDataRead(HttpHeaders httpHeaders, UriInfo uriInfo, String bucket, String key,
                                          String versionId, S3Service.RequestAuthorization authorization) {
         s3Service.authorizeObjectDataRead(bucket, key, versionId, authorization);
