@@ -264,11 +264,58 @@ class DynamoDbLocalBackendTest {
 
     @Test
     void requestItemsNamingOneTableTwiceRejected() throws Exception {
+        String put = "[{\"PutRequest\":{\"Item\":{\"pk\":{\"S\":\"a\"}}}}]";
         AwsException error = assertThrows(AwsException.class, () -> execute("BatchWriteItem",
-                "{\"RequestItems\":{\"" + ORDERS_ARN + "\":[],\"orders\":[]}}"));
+                "{\"RequestItems\":{\"" + ORDERS_ARN + "\":" + put + ",\"orders\":" + put + "}}"));
 
         assertEquals("ValidationException", error.getErrorCode());
+        assertEquals("Table orders is named more than once in RequestItems", error.getMessage());
         neverSent("BatchWriteItem");
+    }
+
+    @Test
+    void faultyRequestItemsKeysGetTheMapKeysConstraint() throws Exception {
+        String otherRegion = "arn:aws:dynamodb:us-east-1:123456789012:table/orders";
+        String get = "{\"" + otherRegion + "\":{\"Keys\":[{\"pk\":{\"S\":\"a\"}}]}}";
+        AwsException arn = assertThrows(AwsException.class, () -> execute("BatchGetItem",
+                "{\"RequestItems\":" + get + ",\"ReturnConsumedCapacity\":\"BAD\"}"));
+        assertEquals("2 validation errors detected: Value '" + get + "' at 'requestItems' failed to satisfy "
+                + "constraint: Map keys must satisfy constraint: [Valid resource name or resource arn must be given. "
+                + "Valid resource arn format is 'arn:<awsPartition>:<vendor>:<region>:<subscriber>:"
+                + "resourceType/resourceName', where Resource name must have length less than or equal to 255, "
+                + "Resource name must have length greater than or equal to 3, Resource name must satisfy regular "
+                + "expression pattern: [a-zA-Z0-9_.-]+]; Value 'BAD' at 'returnConsumedCapacity' failed to satisfy "
+                + "constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]", arn.getMessage());
+
+        String write = "{\"ab\":[{\"PutRequest\":{\"Item\":{\"pk\":{\"S\":\"a\"}}}}]}";
+        AwsException name = assertThrows(AwsException.class, () -> execute("BatchWriteItem",
+                "{\"RequestItems\":" + write + "}"));
+        assertEquals("1 validation error detected: Value '" + write + "' at 'requestItems' failed to satisfy "
+                + "constraint: Map keys must satisfy constraint: [Member must have length less than or equal to 255, "
+                + "Member must have length greater than or equal to 3, Member must satisfy regular expression "
+                + "pattern: [a-zA-Z0-9_.-]+]", name.getMessage());
+        neverSent("BatchGetItem");
+        neverSent("BatchWriteItem");
+    }
+
+    @Test
+    void requestItemsSizesAreCheckedBeforeTheKeys() throws Exception {
+        AwsException error = assertThrows(AwsException.class, () -> execute("BatchGetItem",
+                "{\"RequestItems\":{\"arn:aws:dynamodb:us-east-1:123456789012:table/orders\":{\"Keys\":[]}}}"));
+
+        assertEquals("1 validation error detected: Value at 'RequestItems.arn:aws:dynamodb:us-east-1:123456789012:"
+                + "table/orders.member.Keys' failed to satisfy constraint: Member must have length greater than or "
+                + "equal to 1", error.getMessage());
+        neverSent("BatchGetItem");
+    }
+
+    @Test
+    void streamsCallNamedLikeABatchIsForwardedUnchecked() throws Exception {
+        answer(Api.DYNAMODB_STREAMS, "BatchGetItem", 200, "{}");
+
+        execute(Api.DYNAMODB_STREAMS, "BatchGetItem", "{\"RequestItems\":{\"ab\":{\"Keys\":[]}}}");
+
+        assertTrue(sent(Api.DYNAMODB_STREAMS, "BatchGetItem").path("RequestItems").has("ab"));
     }
 
     @Test

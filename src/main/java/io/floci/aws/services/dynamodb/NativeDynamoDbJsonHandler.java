@@ -650,7 +650,7 @@ public class NativeDynamoDbJsonHandler {
     private static final Set<String> VALID_RETURN_CONSUMED_CAPACITY = Set.of("INDEXES", "TOTAL", "NONE");
     private static final Set<String> VALID_RETURN_ITEM_COLLECTION_METRICS = Set.of("SIZE", "NONE");
 
-    private static String returnConsumedCapacityError(JsonNode request) {
+    static String returnConsumedCapacityError(JsonNode request) {
         // DynamoDB treats a JSON null here as an absent member.
         JsonNode value = request.get("ReturnConsumedCapacity");
         if (value == null || value.isNull() || VALID_RETURN_CONSUMED_CAPACITY.contains(JsonNodes.asText(value))) {
@@ -660,7 +660,7 @@ public class NativeDynamoDbJsonHandler {
                 + "Member must satisfy enum value set: [INDEXES, TOTAL, NONE]";
     }
 
-    private static String returnItemCollectionMetricsError(JsonNode request) {
+    static String returnItemCollectionMetricsError(JsonNode request) {
         JsonNode value = request.get("ReturnItemCollectionMetrics");
         if (value == null || value.isNull() || VALID_RETURN_ITEM_COLLECTION_METRICS.contains(JsonNodes.asText(value))) {
             return null;
@@ -1952,7 +1952,7 @@ public class NativeDynamoDbJsonHandler {
             throw new AwsException("ValidationException",
                     "The requestItems parameter is required for BatchWriteItem", 400);
         }
-        requireValidBatchMembers(request, region, true);
+        DynamoDbBatchRequestItems.requireValid(request, region, true);
         Map<String, List<JsonNode>> items = new HashMap<>();
         Iterator<Map.Entry<String, JsonNode>> tables = requestItems.properties().iterator();
         while (tables.hasNext()) {
@@ -2056,7 +2056,7 @@ public class NativeDynamoDbJsonHandler {
             throw new AwsException("ValidationException",
                     "The requestItems parameter is required for BatchGetItem", 400);
         }
-        requireValidBatchMembers(request, region, false);
+        DynamoDbBatchRequestItems.requireValid(request, region, false);
         Map<String, JsonNode> items = new HashMap<>();
         Iterator<Map.Entry<String, JsonNode>> tables = requestItems.properties().iterator();
         while (tables.hasNext()) {
@@ -3554,18 +3554,6 @@ public class NativeDynamoDbJsonHandler {
         if (error != null) {
             validationErrors.add(error);
         }
-    }
-
-    private static void requireValidBatchMembers(JsonNode request, String region, boolean write) {
-        JsonNode requestItems = request.get("RequestItems");
-        DynamoDbBatchRequestItems.requireValidLengths(requestItems, write);
-        List<String> validationErrors = new ArrayList<>();
-        addIfPresent(validationErrors, DynamoDbBatchRequestItems.tableNamesViolation(requestItems, region, write));
-        addReturnConsumedCapacityError(request, validationErrors);
-        if (write) {
-            addIfPresent(validationErrors, returnItemCollectionMetricsError(request));
-        }
-        throwValidationErrors(validationErrors);
     }
 
     private static void requireValidReturnConsumedCapacity(JsonNode request) {
