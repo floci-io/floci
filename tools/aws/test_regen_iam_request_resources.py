@@ -951,6 +951,33 @@ def test_the_vendored_reference_gives_the_types_an_action_requires():
         r.required_types("identitystore:DeleteGroupMembership", ["Group", "GroupMembership", "Identitystore"])
 
 
+def test_an_actions_scenarios_give_the_types_its_service_says_a_request_uses():
+    types = ["image", "instance", "key-pair", "network-interface", "security-group", "subnet", "volume"]
+    # Every type a scenario of RunInstances stars, whichever scenario: the request's shape decides which apply.
+    assert r.scenario_types("ec2:RunInstances", types) == {"image", "instance", "network-interface", "security-group",
+                                                           "subnet", "volume"}
+    # An action with no scenario, and a namespace the source is not granted for, have none.
+    assert r.scenario_types("ec2:StartInstances", ["instance"]) == set()
+    assert r.scenario_types("elasticache:CreateCacheCluster", ["cluster", "parametergroup"]) == set()
+    with pytest.raises(ValueError, match="does not give it"):
+        r.scenario_types("ec2:RunInstances", [kind for kind in types if kind != "volume"])
+    # Each one the operation does not make is read as its service uses it; one it makes stays as it is read.
+    named = [{"type": "image", "fill": {"ImageId": "ImageId"}}, {"type": "instance", "fill": {}, "made": True}]
+    assert r.with_used(named, {"image", "instance", "volume"}) == named + [
+        {"type": "image", "fill": {}, "used": True}, {"type": "volume", "fill": {}, "used": True}]
+    assert r.with_used(named, set()) == named
+
+
+def test_a_type_its_service_uses_is_read_no_other_way():
+    types, formats = ["volume"], {"volume": "arn:${Partition}:ec2:${Region}:${Account}:volume/${VolumeId}"}
+    assert r._resource_problems("ec2:RunInstances", {"type": "volume", "fill": {}, "used": True}, types, formats) == []
+    for bad in ({"type": "volume", "fill": {}, "used": False},
+                {"type": "volume", "fill": {"VolumeId": "VolumeId"}, "used": True},
+                {"type": "volume", "fill": {}, "used": True, "made": True},
+                {"type": "volume", "fill": {}, "used": True, "when": {"VolumeId": [None]}}):
+        assert r._resource_problems("ec2:RunInstances", bad, types, formats), bad
+
+
 def test_a_member_holding_another_services_arn_names_nothing_of_the_namespace(tmp_path):
     # Route 53 Resolver's CreateOutpostResolver names the Outpost it runs on in its OutpostArn, an outposts ARN, whose
     # name begins its own outpost resolver's.

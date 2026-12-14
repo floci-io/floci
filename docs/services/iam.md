@@ -2853,7 +2853,23 @@ provider), is checked in that account alone, and so is one its service acts on i
 (the sink an OAM `CreateLink` links to, a RAM invitation sent to the caller or a share another account owns). A
 request leaving out an optional member holding the ARN of a resource its service then uses one of its own for
 is checked on the one the service finds: Resource Explorer's `Search` and `ListResources` with no `ViewArn`
-on the Region's default view. A field of each value of a map of structures, named after a type the action acts
+on the Region's default view. An action whose row the Service Authorization Reference splits into scenarios, one
+for each shape its request may take, is checked on each resource of a type a scenario requires that its service uses
+for the request beside those the request names: EC2's `RunInstances`, whose scenarios (`EC2-VPC-EBS`,
+`EC2-VPC-EBS-Subnet`, `EC2-VPC-InstanceStore` and the others) require a security group in every one, a network
+interface in every VPC one, a volume in each EBS one and a subnet only in the `-Subnet` ones, is checked on
+`volume/*` for the root volume every Floci launch makes, on `network-interface/*` for the interface it makes unless
+it is placed on an existing one, and on the `default` security group of the VPC it is placed in (by its subnet, else
+its zone or its dedicated host's) where it has no group of its own, of its launch template's or of an existing
+interface; a launch naming no subnet is not checked on the default subnet it takes, and is placed in the subnet the
+check took for it, refused if that subnet is gone by then. The EC2 User Guide's policy that "allows users to launch
+instances using only the specified AMIs" lists `volume/*`, `security-group/*` and `network-interface/*` beside the
+images, so it lets a launch through, a policy leaving out either made resource refuses every launch, and one allowing a
+single group refuses a launch taking the VPC's default. `tools/aws/fetch_required_resource_types.py` copies each
+scenario's starred types from the reference's page, `used` in `iam-request-resources.json` marks each type a scenario
+requires that the operation does not make, and EC2 answers which of its resources the launch uses as its handler applies
+the request. The made interface and volume carry none of their own keys yet (`ec2:Subnet`, `ec2:VolumeType`).
+A field of each value of a map of structures, named after a type the action acts
 on, names one resource for each: an FIS experiment template's create and update are checked on each action
 its `actions` map names by `actionId`, `action/<actionId>`. Every other request is checked on `*`, as is an
 operation whose action acts on no resource type or whose request names none, where AWS checks `*` too. `make

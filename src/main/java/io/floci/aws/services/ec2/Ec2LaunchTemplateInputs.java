@@ -86,6 +86,12 @@ final class Ec2LaunchTemplateInputs {
         }
     }
 
+    /** The subnet a launch request names: its {@code SubnetId}, else its first interface's, as the handler reads it. */
+    static String requestSubnetId(MultivaluedMap<String, String> request) {
+        String subnetId = request.getFirst("SubnetId");
+        return subnetId != null ? subnetId : request.getFirst("NetworkInterface.1.SubnetId");
+    }
+
     /** Whether a launch request sends a network interface of its own, which the template's then do not place. */
     static boolean suppliesInterfaces(MultivaluedMap<String, String> request) {
         return request.keySet().stream().anyMatch(name -> name.startsWith("NetworkInterface."));

@@ -900,7 +900,7 @@ public class Ec2QueryHandler {
             throw new AwsException("InvalidParameterValue", "MaxCount must be greater than or equal to MinCount", 400);
         }
         String keyName = p.getFirst("KeyName");
-        String subnetId = p.getFirst("SubnetId");
+        String subnetId = Ec2LaunchTemplateInputs.requestSubnetId(p);
         // The launch-time public-IP override arrives either on the primary
         // network interface spec (the shape Terraform's
         // associate_public_ip_address sends) or as the legacy top-level
@@ -911,9 +911,6 @@ public class Ec2QueryHandler {
             assocParam = p.getFirst("AssociatePublicIpAddress");
         }
         Boolean associatePublicIp = assocParam == null ? null : Boolean.parseBoolean(assocParam);
-        if (subnetId == null) {
-            subnetId = p.getFirst("NetworkInterface.1.SubnetId");
-        }
         // The primary private address arrives in three shapes. Terraform's aws_instance moves
         // private_ip onto the interface spec whenever it sends one, and the AWS CLI moves
         // --private-ip-address there too, as the primary PrivateIpAddresses entry, once an

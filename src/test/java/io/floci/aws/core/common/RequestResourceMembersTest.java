@@ -847,6 +847,17 @@ class RequestResourceMembersTest {
             assertThrows(IllegalStateException.class, () -> parse(document(formats, "{\"type\":\"thing\"," + bad + "}")),
                     bad);
         }
+        // Each of its type its service uses for the request (a launch's security group, the VPC's default where it
+        // names none), read no other way.
+        assertTrue(parseUnchecked(document(formats, "{\"type\":\"thing\",\"fill\":{},\"used\":true}"))
+                .operations().get("a:Op").getFirst().used());
+        assertFalse(parseUnchecked(document(formats, "{\"type\":\"thing\",\"fill\":{}}"))
+                .operations().get("a:Op").getFirst().used());
+        for (String bad : List.of("\"fill\":{},\"used\":false", "\"fill\":{\"ThingName\":\"Name\"},\"used\":true",
+                "\"fill\":{},\"used\":true,\"made\":true", "\"fill\":{},\"used\":true," + absent)) {
+            assertThrows(IllegalStateException.class,
+                    () -> parse(document(formats, "{\"type\":\"thing\"," + bad + "}")), bad);
+        }
         // The resource a create acting on no type makes, of its variables alone; and none for a create acting on one.
         String makes = "\"makes\":[{\"type\":\"thing\",\"fill\":{\"ThingName\":\"Name\"}}]";
         assertEquals(List.of(new Resource(List.of("thing"), null, Map.of("ThingName", new Member("Name", false)), Map.of(),
@@ -911,7 +922,8 @@ class RequestResourceMembersTest {
      * variables open (Redshift's {@code DeleteClusterSnapshot} names {@code cluster:<id>} by the
      * {@code SnapshotClusterIdentifier} that also fills {@code snapshot:<id>/<name>}); one named through another
      * resource of its service's own, the ARN its service gives for that, and so is one its service acts on for a
-     * request naming none of its type (a default view). A member the table locates in a REST request's path, query or
+     * request naming none of its type (a default view), and one of a type its service uses for the request
+     * (RunInstances' security group). A member the table locates in a REST request's path, query or
      * headers is given there, and a body or a form giving it another value names nothing.
      */
     @TestFactory
@@ -928,7 +940,7 @@ class RequestResourceMembersTest {
                     String arn = example(format.format());
                     String account = resource.account() != null ? "111122223333" : "000000000000";
                     String expected = resource.arn() != null || resource.through() != null || resource.byDefault()
-                            || resource.signer() ? arn
+                            || resource.used() || resource.signer() ? arn
                             : expected(format.format(), resource, account) + (format.minted() ? "/*"
                                     : format.mintedSuffix() != null && resource.fill().size() == 1
                                     ? format.mintedSuffix() : "");
@@ -987,7 +999,7 @@ class RequestResourceMembersTest {
                                     .formats().get(namespace).get(other.types().getFirst()).format(), other,
                                     accountGiven(other, given), given.keySet()))), other).stream())
                             .distinct().toList();
-                    StoredResourceArns stored = runningOn(namespace, arn, resource.byDefault());
+                    StoredResourceArns stored = runningOn(namespace, arn, resource.byDefault(), resource.used());
                     // A request whose members its path, query or headers carry is a REST one.
                     WireProtocol protocol = located.isEmpty() ? WireProtocol.AWS_JSON_1_1 : WireProtocol.REST;
                     assertEquals(named, RequestResources.of(operation.getKey(),
@@ -1164,12 +1176,12 @@ class RequestResourceMembersTest {
     /**
      * Whether a request giving these members names a resource no member fills, finds or holds the ARN of, which only
      * its {@code when} and {@code unless} select: Bedrock's default project, for a {@code Converse} with no
-     * {@code projectIdentifier}. A resource its service gives as its default is named only where the test's service
-     * gives one.
+     * {@code projectIdentifier}. A resource its service gives as its default, or as one it uses for the request, is
+     * named only where the test's service gives one.
      */
     private static boolean selectedAlone(Resource resource, Map<Member, String> given) {
         return !named(resource) && resource.arn() == null && resource.fill().isEmpty() && resource.find().isEmpty()
-                && resource.through() == null && !resource.signer() && !resource.byDefault()
+                && resource.through() == null && !resource.signer() && !resource.byDefault() && !resource.used()
                 && resource.whenDefault().isEmpty() && resource.unlessDefault().isEmpty() && selected(resource, given);
     }
 
@@ -1193,7 +1205,8 @@ class RequestResourceMembersTest {
     /** Whether every request of its operation names the resource: no member names it and no member's value selects it. */
     private static boolean named(Resource resource) {
         return resource.arn() == null && resource.fill().isEmpty() && resource.find().isEmpty()
-                && resource.through() == null && resource.when().isEmpty() && resource.unless().isEmpty();
+                && resource.through() == null && resource.when().isEmpty() && resource.unless().isEmpty()
+                && !resource.used();
     }
 
     /**
@@ -1202,7 +1215,17 @@ class RequestResourceMembersTest {
      * service acts on for a request naming none.
      */
     private static StoredResourceArns runningOn(String namespace, String arn, boolean defaults) {
+        return runningOn(namespace, arn, defaults, false);
+    }
+
+    /** As {@link #runningOn(String, String, boolean)}, giving {@code arn} too as each resource the service uses. */
+    private static StoredResourceArns runningOn(String namespace, String arn, boolean defaults, boolean used) {
         return new StoredResourceArns() {
+            @Override
+            public List<String> used(String operation, String type, Map<String, String> request, String region) {
+                return used ? List.of(arn) : List.of();
+            }
+
             @Override
             public Optional<String> signedBy(String accessKeyId) {
                 return Optional.of(arn);

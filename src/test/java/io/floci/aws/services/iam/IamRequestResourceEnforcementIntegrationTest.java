@@ -1397,6 +1397,56 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .post("/").then(), "ec2:RunInstances");
     }
 
+    /**
+     * A launch is checked on what RunInstances uses beside what it names, as the Service Authorization Reference's
+     * scenarios of the action require: the network interface and the root volume it makes, and the VPC's default
+     * security group where it names none. The EC2 user guide's policy allowing launches from two AMIs lists
+     * {@code volume/*}, {@code security-group/*} and {@code network-interface/*} for that, so a policy leaving out
+     * either made resource refuses every launch, and one allowing a single group refuses a launch taking the default.
+     */
+    @Test
+    void runInstancesIsCheckedOnTheResourcesItMakesAndTheDefaultGroupItTakes() {
+        String other = securityGroup("res-used-");
+        String own = "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":";
+        List<String> guide = List.of("arn:aws:ec2:" + REGION + "::image/ami-*", own + "instance/*", own + "volume/*",
+                own + "key-pair/*", own + "security-group/*", own + "subnet/*", own + "network-interface/*");
+        User allowed = user("res-used-guide");
+        allowed.policy(allowOn("ec2:RunInstances", guide));
+        runInstancesDryRun(allowed).post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+        for (String left : List.of(own + "volume/*", own + "network-interface/*")) {
+            User without = user("res-used-" + left.substring(left.lastIndexOf(':') + 1, left.indexOf('/')));
+            without.policy(allowOn("ec2:RunInstances", guide.stream().filter(arn -> !arn.equals(left)).toList()));
+            refused(runInstancesDryRun(without).post("/").then(), "ec2:RunInstances");
+        }
+        User oneGroup = user("res-used-group");
+        oneGroup.policy(allowOn("ec2:RunInstances", guide.stream()
+                .map(arn -> arn.equals(own + "security-group/*") ? own + "security-group/" + other : arn).toList()));
+        refused(runInstancesDryRun(oneGroup).post("/").then(), "ec2:RunInstances");
+        runInstancesDryRun(oneGroup).formParam("SecurityGroupId.1", other)
+                .post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+        // A launch onto an existing interface makes none and takes that interface's groups, not the default.
+        String eni = admin("ec2").formParam("Action", "CreateNetworkInterface").formParam("Version", "2016-11-15")
+                .formParam("SubnetId", Ec2Service.defaultSubnetId(REGION, "a", ACCOUNT)).post("/").then()
+                .statusCode(200).extract().path("CreateNetworkInterfaceResponse.networkInterface.networkInterfaceId");
+        cleanup.register(() -> admin("ec2").formParam("Action", "DeleteNetworkInterface")
+                .formParam("Version", "2016-11-15").formParam("NetworkInterfaceId", eni).post("/").then()
+                .statusCode(200));
+        User onto = user("res-used-eni");
+        onto.policy(allowOn("ec2:RunInstances", guide.stream()
+                .map(arn -> arn.equals(own + "security-group/*") ? own + "security-group/" + other
+                        : arn.equals(own + "network-interface/*") ? own + "network-interface/" + eni : arn).toList()));
+        refused(runInstancesDryRun(onto).post("/").then(), "ec2:RunInstances");
+        runInstancesDryRun(onto).formParam("NetworkInterface.1.DeviceIndex", "0")
+                .formParam("NetworkInterface.1.NetworkInterfaceId", eni)
+                .post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+    }
+
+    /** An Allow of {@code action} on each of {@code resources}. */
+    private static String allowOn(String action, List<String> resources) {
+        return "{\"Effect\":\"Allow\",\"Action\":\"" + action + "\",\"Resource\":[\""
+                + String.join("\",\"", resources) + "\"]}";
+    }
+
     /** A security group the admin makes, named with {@code prefix}, removed after the test. */
     private String securityGroup(String prefix) {
         String group = admin("ec2").formParam("Action", "CreateSecurityGroup").formParam("Version", "2016-11-15")

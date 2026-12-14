@@ -2845,6 +2845,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return region + "::" + id;
     }
 
+    /** The name of the security group EC2 creates with each VPC, which a launch naming no group takes. */
+    private static final String DEFAULT_SECURITY_GROUP_NAME = "default";
+
     private static final String DEFAULT_ACCOUNT_ID = "000000000000";
 
     // Default resource ids must be derived per account and region (lex00/floci#21, #7307): every
@@ -2920,17 +2923,31 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     // may already be on disk. Without this, a region seeded under the old scheme would silently
     // lose its default VPC/security group to every caller that resolves them by computed id.
     public String resolveDefaultVpcId(String region) {
-        String scoped = defaultVpcId(region, callerAccountId());
-        if (vpcs.get(key(region, scoped)).isPresent()) {
+        return defaultVpcIdOnFile(region, callerAccountId(), id -> vpcs.get(key(region, id)).isPresent());
+    }
+
+    /** As {@link #resolveDefaultVpcId}, read without moving a legacy entry, as IAM's reads must. */
+    private String heldDefaultVpcId(String region, String account) {
+        return defaultVpcIdOnFile(region, account,
+                id -> AccountAwareStorageBackend.readInAccount(vpcs, account, key(region, id)).isPresent());
+    }
+
+    /**
+     * The default VPC's account- and region-scoped id where {@code held} holds a VPC under it, else the first legacy
+     * id it holds one under, else the scoped id; {@code held} decides how the store is read.
+     */
+    private static String defaultVpcIdOnFile(String region, String account, Predicate<String> held) {
+        String scoped = defaultVpcId(region, account);
+        if (held.test(scoped)) {
             return scoped;
         }
         // Legacy literals from before ids became account- and region-scoped.
-        for (String legacy : List.of("vpc-" + Ec2Ids.stableHex("vpc::" + region), "vpc-default", "vpc-default-" + region)) {
-            if (vpcs.get(key(region, legacy)).isPresent()) {
-                return legacy;
-            }
-        }
-        return scoped;
+        return legacyDefaultVpcIds(region).stream().filter(held).findFirst().orElse(scoped);
+    }
+
+    /** The default VPC's ids from before ids became account- and region-scoped. */
+    private static List<String> legacyDefaultVpcIds(String region) {
+        return List.of("vpc-" + Ec2Ids.stableHex("vpc::" + region), "vpc-default", "vpc-default-" + region);
     }
 
     public String resolveDefaultSecurityGroupId(String region) {
@@ -5485,11 +5502,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         }
         if (hostId != null && !hostId.isBlank()) {
             Host host = getRequiredAvailableHost(region, hostId);
-            if ((availabilityZone == null || availabilityZone.isBlank())
-                    && (subnetId == null || subnetId.isBlank())
-                    && (networkInterfaceId == null || networkInterfaceId.isBlank())) {
-                availabilityZone = host.getAvailabilityZone();
-            }
+            availabilityZone = launchZone(availabilityZone, subnetId, networkInterfaceId, host::getAvailabilityZone);
             if (tenancy == null || tenancy.isBlank()) {
                 tenancy = "host";
             }
@@ -5524,7 +5537,13 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
         // Resolve subnet
         Subnet subnet = null;
-        if (subnetId != null && !subnetId.isEmpty()) {
+        String authorizedSubnetId = subnetId == null || subnetId.isEmpty()
+                ? pinnedLaunchSubnet(region, availabilityZone) : null;
+        if (authorizedSubnetId != null) {
+            // The subnet the launch's authorization took for a launch naming none, whose VPC's default group it
+            // checked (launchDefaultSecurityGroupId); gone since, the launch is refused rather than placed elsewhere.
+            subnet = requireSubnet(region, authorizedSubnetId);
+        } else if (subnetId != null && !subnetId.isEmpty()) {
             subnet = requireSubnet(region, subnetId);
             if (availabilityZone != null && !availabilityZone.isBlank()
                     && !availabilityZone.equals(subnet.getAvailabilityZone())) {
@@ -5539,10 +5558,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             // Pick the default subnet of the region's first availability zone. Storage order is
             // not the creation order, so a scan's findFirst is whichever entry the map hashes
             // first; the choice has to stay us-east-1a whatever the ids are.
-            subnet = subnets.scan(k -> true).stream()
-                    .filter(s -> s.getRegion().equals(region) && s.isDefaultForAz())
-                    .min(Comparator.comparing(Subnet::getAvailabilityZone))
-                    .orElse(null);
+            subnet = firstDefaultSubnet(subnets.scan(k -> true), region).orElse(null);
         }
 
         String vpcId = subnet != null ? subnet.getVpcId() : resolveDefaultVpcId(region);
@@ -6126,14 +6142,124 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     public Subnet resolveSubnetForAvailabilityZone(String region, String availabilityZone) {
         ensureDefaultResources(region);
-        return subnets.scan(k -> true).stream()
-                .filter(subnet -> region.equals(subnet.getRegion()))
-                .filter(subnet -> availabilityZone.equals(subnet.getAvailabilityZone()))
-                .sorted(Comparator.comparing(Subnet::isDefaultForAz).reversed()
-                        .thenComparing(Subnet::getSubnetId))
-                .findFirst()
+        return subnetForZone(subnets.scan(k -> true), region, availabilityZone)
                 .orElseThrow(() -> new AwsException("InvalidAvailabilityZone.NotFound",
                         "The availability zone '" + availabilityZone + "' has no subnet in this region.", 400));
+    }
+
+    /** Of {@code held}, the subnet a launch into the zone takes: the zone's default subnet, else its first by id. */
+    private static Optional<Subnet> subnetForZone(Collection<Subnet> held, String region, String availabilityZone) {
+        return held.stream()
+                .filter(subnet -> region.equals(subnet.getRegion()))
+                .filter(subnet -> availabilityZone.equals(subnet.getAvailabilityZone()))
+                .min(Comparator.comparing(Subnet::isDefaultForAz).reversed()
+                        .thenComparing(Subnet::getSubnetId));
+    }
+
+    /** Of {@code held}, the subnet a launch naming no subnet and no zone takes: the region's first zone's default. */
+    private static Optional<Subnet> firstDefaultSubnet(Collection<Subnet> held, String region) {
+        return held.stream()
+                .filter(subnet -> region.equals(subnet.getRegion()) && subnet.isDefaultForAz())
+                .min(Comparator.comparing(Subnet::getAvailabilityZone));
+    }
+
+    /**
+     * The security group a launch takes where it names none and is placed on no existing network interface
+     * ({@link #runInstances}): the {@code default} group of the VPC of the subnet {@code subnetId} names, else of the
+     * subnet the zone it is placed in holds (the one it names, else its dedicated host's, {@link #launchZone}), else of
+     * the region's first zone's default subnet, else of the default VPC. Read without creating defaults or changing
+     * what is held: a region not given its default network yet, which the launch gives it first, has the default
+     * group, unless the launch names a subnet or a zone that network has none in. Empty where the subnet or zone the
+     * launch names holds none. The subnet it takes for a launch naming none is the one the launch then takes
+     * ({@link #pinnedLaunchSubnet}).
+     */
+    Optional<String> launchDefaultSecurityGroupId(String region, String subnetId, String availabilityZone,
+                                                  String hostId) {
+        String account = callerAccountId();
+        if (seededAccountRegions.contains(account + "::" + region)) {
+            return launchDefaultGroup(region, account, subnetId, availabilityZone, hostId, false);
+        }
+        // Seeding holds this lock until the default network is whole (ensureDefaultResources), so the network is read
+        // whole or not at all.
+        synchronized (seededAccountRegions) {
+            return launchDefaultGroup(region, account, subnetId, availabilityZone, hostId,
+                    !seededAccountRegions.contains(account + "::" + region));
+        }
+    }
+
+    private Optional<String> launchDefaultGroup(String region, String account, String subnetId,
+                                                String availabilityZone, String hostId, boolean unseeded) {
+        Predicate<String> inRegion = key -> key.startsWith(region + "::");
+        boolean namesSubnet = subnetId != null && !subnetId.isEmpty();
+        String zone = launchZone(availabilityZone, subnetId, null, () -> hostId == null || hostId.isBlank() ? null
+                : AccountAwareStorageBackend.readInAccount(hosts, account, key(region, hostId))
+                        .map(Host::getAvailabilityZone).orElse(null));
+        boolean namesZone = zone != null && !zone.isBlank();
+        if (unseeded && AccountAwareStorageBackend.readAllInAccount(vpcs, account, inRegion).isEmpty()) {
+            // The launch gives the region its default network first: the default VPC, its default group and a
+            // default subnet in each modelled zone (seedDefaultResources).
+            Optional<String> seeded = Arrays.stream(MODELLED_ZONE_SUFFIXES)
+                    .filter(suffix -> namesSubnet ? subnetId.equals(defaultSubnetId(region, suffix, account))
+                            : !namesZone || zone.equals(region + suffix))
+                    .findFirst().map(suffix -> defaultSubnetId(region, suffix, account));
+            if (!namesSubnet) {
+                seeded.ifPresent(found -> pinLaunchSubnet(region, zone, found));
+            }
+            return seeded.map(found -> defaultSecurityGroupId(region, account));
+        }
+        List<Subnet> held = AccountAwareStorageBackend.readAllInAccount(subnets, account, inRegion);
+        String pinned = namesSubnet ? subnetId : pinnedLaunchSubnet(region, zone);
+        Optional<Subnet> subnet = pinned != null
+                ? held.stream().filter(found -> pinned.equals(found.getSubnetId())).findFirst()
+                : namesZone ? subnetForZone(held, region, zone) : firstDefaultSubnet(held, region);
+        if (subnet.isEmpty() && (pinned != null || namesZone)) {
+            return Optional.empty();
+        }
+        if (!namesSubnet) {
+            subnet.ifPresent(found -> pinLaunchSubnet(region, zone, found.getSubnetId()));
+        }
+        String vpcId = subnet.map(Subnet::getVpcId).orElseGet(() -> heldDefaultVpcId(region, account));
+        return AccountAwareStorageBackend.readAllInAccount(securityGroups, account, inRegion).stream()
+                .filter(group -> vpcId.equals(group.getVpcId())
+                        && DEFAULT_SECURITY_GROUP_NAME.equals(group.getGroupName()))
+                .map(SecurityGroup::getGroupId)
+                .findFirst();
+    }
+
+    /**
+     * The zone a launch is placed in: the one it names, else, placed on a dedicated host and naming no subnet and no
+     * existing network interface, the host's ({@code hostZone}, null for none).
+     */
+    private static String launchZone(String availabilityZone, String subnetId, String networkInterfaceId,
+                                     Supplier<String> hostZone) {
+        if ((availabilityZone == null || availabilityZone.isBlank()) && (subnetId == null || subnetId.isBlank())
+                && (networkInterfaceId == null || networkInterfaceId.isBlank())) {
+            String host = hostZone.get();
+            return host != null ? host : availabilityZone;
+        }
+        return availabilityZone;
+    }
+
+    /** Records, for the rest of the request, the subnet a launch naming none placed in {@code zone} takes. */
+    private void pinLaunchSubnet(String region, String zone, String subnetId) {
+        try {
+            if (launchTemplateSelections != null) {
+                launchTemplateSelections.get().pinSubnet(callerAccountId(), region, zone, subnetId);
+            }
+        } catch (ContextNotActiveException expected) {
+            LOG.debug("No active request context for launch subnet selection");
+        }
+    }
+
+    /** The subnet {@link #pinLaunchSubnet} recorded for a launch naming none placed in {@code zone}, or null. */
+    private String pinnedLaunchSubnet(String region, String zone) {
+        try {
+            return launchTemplateSelections == null ? null
+                    : launchTemplateSelections.get().pinnedSubnet(callerAccountId(), region, zone);
+        } catch (ContextNotActiveException expected) {
+            LOG.debug("No active request context for launch subnet selection");
+            return null;
+        }
     }
 
     /**
@@ -10290,7 +10416,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     public Optional<SecurityGroup> defaultSecurityGroupOf(String region, String vpcId) {
         return getSecurityGroupsForVpc(region, vpcId, List.of()).stream()
-                .filter(sg -> "default".equals(sg.getGroupName()))
+                .filter(sg -> DEFAULT_SECURITY_GROUP_NAME.equals(sg.getGroupName()))
                 .findFirst();
     }
 
@@ -12829,8 +12955,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         return AccountAwareStorageBackend.readInAccount(launchTemplates, callerAccountId(), key(region, templateId))
                 .flatMap(template -> {
                     synchronized (template) {
-                        String resolved = selectedVersion(template, version == null || version.isBlank()
-                                ? template.getDefaultVersionNumber() : version);
+                        // A version an earlier read of the request pinned stands, as the launch takes it.
+                        String pinned = pinnedLaunchTemplateVersion(region, templateId, version);
+                        String resolved = pinned != null ? pinned : selectedVersion(template,
+                                version == null || version.isBlank() ? template.getDefaultVersionNumber() : version);
                         pinLaunchTemplateVersion(region, templateId, version, resolved);
                         // A template stored before its versions were kept holds its latest version's data alone.
                         LaunchTemplateData data = !template.getVersions().isEmpty()

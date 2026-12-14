@@ -243,12 +243,35 @@ public final class RequestResources {
                 accountId, stored, signer(resources, ctx, stored));
         Set<String> taken = inheritance(table, operation, resources, sent, form, body, partition, region, accountId,
                 stored).map(Inheritance::taken).orElse(Set.of());
-        if (taken.isEmpty()) {
+        List<String> used = used(operation, resources, formats(table, operation), sent, form, body, region, stored);
+        if (taken.isEmpty() && used.isEmpty()) {
             return named;
         }
         Set<String> all = new LinkedHashSet<>(named);
         all.addAll(taken);
+        all.addAll(used);
         return List.copyOf(all);
+    }
+
+    /**
+     * The ARNs of the resources of each type the table reads as its service uses it ({@code used}) that the service
+     * gives for the request, whose own parameters are {@code sent}, as it applies it: the security group a launch
+     * naming none gets, the network interface and volume it makes.
+     */
+    private static List<String> used(String operation, List<RequestResourceMembers.Resource> resources,
+                                     Map<String, RequestResourceMembers.ArnFormat> formats, Map<String, String> sent,
+                                     Map<String, String> form, JsonNode body, String region,
+                                     StoredResourceArns stored) {
+        if (stored == null) {
+            return List.of();
+        }
+        Set<String> used = new LinkedHashSet<>();
+        for (RequestResourceMembers.Resource resource : resources) {
+            if (resource.used() && applies(resource, form, body, formats)) {
+                used.addAll(stored.used(operation, resource.types().getFirst(), sent, region));
+            }
+        }
+        return List.copyOf(used);
     }
 
     /**
@@ -376,7 +399,7 @@ public final class RequestResources {
     private static boolean inheritable(RequestResourceMembers.Resource resource,
                                        RequestResourceMembers.Inherits inherits) {
         if (resource.made() || resource.fill().isEmpty() && resource.arn() == null || resource.through() != null
-                || !resource.find().isEmpty() || resource.byDefault() || resource.statement() != null
+                || !resource.find().isEmpty() || resource.byDefault() || resource.used() || resource.statement() != null
                 || resource.path() != null || resource.signer() || resource.types().equals(List.of(inherits.type()))) {
             return false;
         }
@@ -822,6 +845,9 @@ public final class RequestResources {
                 through(arns, resource, formats, form, body, region, stored);
             } else if (!resource.find().isEmpty()) {
                 found(arns, resource, formats, form, body, partition, region, accountId, stored);
+            } else if (resource.used()) {
+                // Read apart, from the request as sent, which its service applies (used).
+                continue;
             } else if (resource.byDefault()) {
                 // The one its service acts on for a request naming none, as it finds it; none when it has none.
                 if (stored != null) {

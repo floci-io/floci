@@ -17,6 +17,7 @@ import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -146,6 +147,48 @@ class RequestResourcesTest {
         assertEquals(expected, of("ec2:CreateNetworkInterface", json("""
                 {"SubnetId":"subnet-one","Groups":["sg-one","sg-two"]}
                 """)));
+    }
+
+    /**
+     * A launch is checked on the resources of each type a scenario of RunInstances requires that the service answers
+     * the launch uses, asked with the request's own parameters (the VPC's default group for a launch naming none, the
+     * interface and volume it makes), beside those it names; none where the service answers none.
+     */
+    @Test
+    void aLaunchIsCheckedOnTheResourcesItsServiceSaysItUses() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        Map<String, Map<String, String>> asked = new LinkedHashMap<>();
+        StoredResourceArns stored = new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "ec2";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public List<String> used(String operation, String type, Map<String, String> request, String region) {
+                asked.put(type, request);
+                return switch (type) {
+                    case "security-group" -> List.of(prefix + "security-group/sg-default");
+                    case "volume" -> List.of(prefix + "volume/*");
+                    default -> List.of();
+                };
+            }
+        };
+        String launch = "Action=RunInstances&MinCount=1&MaxCount=1&ImageId=ami-0own";
+        assertEquals(List.of("arn:aws:ec2:us-east-1::image/ami-0own", prefix + "instance/*",
+                prefix + "security-group/sg-default", prefix + "volume/*"),
+                of("ec2:RunInstances", form(launch), stored));
+        // Each type a scenario requires and the launch does not make, as the reference stars them.
+        assertEquals(Set.of("image", "network-interface", "security-group", "subnet", "volume"), asked.keySet());
+        assertEquals("ami-0own", asked.get("security-group").get("ImageId"));
+        // No service, nothing beyond what the request names.
+        assertEquals(List.of("arn:aws:ec2:us-east-1::image/ami-0own", prefix + "instance/*"),
+                of("ec2:RunInstances", form(launch)));
     }
 
     /**

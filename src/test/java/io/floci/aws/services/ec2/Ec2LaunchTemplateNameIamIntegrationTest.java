@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -325,6 +326,121 @@ class Ec2LaunchTemplateNameIamIntegrationTest {
             assertEquals("UnauthorizedOperation", error.awsErrorDetails().errorCode());
             assertPresent(admin, template);
         }
+    }
+
+    /**
+     * A launch from a template's latest version is checked on the default security group that version leaves it,
+     * whatever version the template gains between its authorization's reads, as the launch takes the version the
+     * first read took.
+     */
+    @Test
+    void aLaunchIsCheckedOnTheDefaultGroupOfTheVersionItsAuthorizationRead() throws Exception {
+        try (Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1, endpoint)) {
+            LaunchTemplate template = admin.createLaunchTemplate(r -> r.launchTemplateName("pinned-group-"
+                    + UUID.randomUUID()).launchTemplateData(d -> d.imageId("ami-0abcdef1234567890")
+                    .instanceType("t3.micro"))).launchTemplate();
+            String group = admin.createSecurityGroup(r -> r.groupName("pinned-group-" + UUID.randomUUID())
+                    .description("pinned")).groupId();
+            CountDownLatch read = new CountDownLatch(1);
+            CountDownLatch changed = new CountDownLatch(1);
+            doAnswer(invocation -> {
+                Object found = invocation.callRealMethod();
+                read.countDown();
+                assertTrue(changed.await(15, TimeUnit.SECONDS), "the new version must exist before the next read");
+                return found;
+            }).when(resources).parameters(eq("launch-template"), anyMap(), anyMap(), eq("us-east-1"));
+            ExecutorService worker = Executors.newSingleThreadExecutor();
+            try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "lt-pin-group-", "launch",
+                    denyingTheDefaultGroup(admin, Region.US_EAST_1));
+                    Ec2Client caller = client(user)) {
+                Future<RunInstancesResponse> launch = worker.submit(() -> caller.runInstances(r -> r.minCount(1)
+                        .maxCount(1).dryRun(true).launchTemplate(t -> t.launchTemplateId(
+                                template.launchTemplateId()).version("$Latest"))));
+                assertTrue(read.await(15, TimeUnit.SECONDS), "IAM must read the template's latest version");
+                // The new latest version names a group, which the launch, taking the version read first, does not.
+                admin.createLaunchTemplateVersion(r -> r.launchTemplateId(template.launchTemplateId())
+                        .launchTemplateData(d -> d.imageId("ami-0abcdef1234567890").securityGroupIds(group)));
+                changed.countDown();
+                ExecutionException refused = assertThrows(ExecutionException.class,
+                        () -> launch.get(15, TimeUnit.SECONDS));
+                assertEquals("UnauthorizedOperation",
+                        ((Ec2Exception) refused.getCause()).awsErrorDetails().errorCode());
+            } finally {
+                changed.countDown();
+                worker.shutdownNow();
+                assertTrue(worker.awaitTermination(15, TimeUnit.SECONDS));
+                remove(admin, template.launchTemplateId());
+                admin.deleteSecurityGroup(r -> r.groupId(group));
+            }
+        }
+    }
+
+    /**
+     * A launch naming no subnet is placed in the subnet its authorization took for it, whose VPC's default group it
+     * was checked on, and is refused when that subnet is gone by then, rather than placed in another VPC's subnet with
+     * a group it was never checked on. Runs in a Region no other test launches in, as it deletes a default subnet,
+     * which Floci cannot make again.
+     */
+    @Test
+    void aLaunchNamingNoSubnetIsPlacedInTheSubnetItsAuthorizationTook() throws Exception {
+        Region region = Region.of("ap-east-2");
+        try (Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "test", region, endpoint)) {
+            String vpc = admin.createVpc(r -> r.cidrBlock("10.40.0.0/16")).vpc().vpcId();
+            String other = admin.createSubnet(r -> r.vpcId(vpc).cidrBlock("10.40.1.0/24")
+                    .availabilityZone("ap-east-2b")).subnet().subnetId();
+            String otherDefault = admin.describeSecurityGroups(r -> r.filters(
+                    f -> f.name("vpc-id").values(vpc), f -> f.name("group-name").values("default")))
+                    .securityGroups().getFirst().groupId();
+            CountDownLatch read = new CountDownLatch(1);
+            CountDownLatch changed = new CountDownLatch(1);
+            doAnswer(invocation -> {
+                Object found = invocation.callRealMethod();
+                read.countDown();
+                assertTrue(changed.await(15, TimeUnit.SECONDS), "the subnet must be gone before the launch");
+                return found;
+            }).when(resources).used(eq("ec2:RunInstances"), eq("security-group"), anyMap(), eq("ap-east-2"));
+            String policy = """
+                    {"Version":"2012-10-17","Statement":[
+                      {"Effect":"Allow","Action":"ec2:RunInstances","Resource":"*"},
+                      {"Effect":"Deny","Action":"ec2:RunInstances",
+                       "Resource":"arn:aws:ec2:ap-east-2:*:security-group/%s"}]}
+                    """.formatted(otherDefault);
+            ExecutorService worker = Executors.newSingleThreadExecutor();
+            try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "lt-pin-subnet-", "launch", policy);
+                    Ec2Client caller = AwsTestClients.create(Ec2Client.builder(), user.accessKeyId(),
+                            user.secretAccessKey(), region, endpoint)) {
+                Future<RunInstancesResponse> launch = worker.submit(() -> caller.runInstances(r -> r.minCount(1)
+                        .maxCount(1).dryRun(true).imageId("ami-0abcdef1234567890").instanceType("t3.micro")
+                        .placement(p -> p.availabilityZone("ap-east-2b"))));
+                assertTrue(read.await(15, TimeUnit.SECONDS), "IAM must read the zone's default subnet's group");
+                // The zone then holds the other VPC's subnet alone, whose default group the policy denies.
+                admin.deleteSubnet(r -> r.subnetId(Ec2Service.defaultSubnetId("ap-east-2", "b", "000000000000")));
+                changed.countDown();
+                ExecutionException refused = assertThrows(ExecutionException.class,
+                        () -> launch.get(15, TimeUnit.SECONDS));
+                assertEquals("InvalidSubnetID.NotFound",
+                        ((Ec2Exception) refused.getCause()).awsErrorDetails().errorCode());
+            } finally {
+                changed.countDown();
+                worker.shutdownNow();
+                assertTrue(worker.awaitTermination(15, TimeUnit.SECONDS));
+                admin.deleteSubnet(r -> r.subnetId(other));
+                admin.deleteVpc(r -> r.vpcId(vpc));
+            }
+        }
+    }
+
+    /** A policy allowing every launch but one taking the default security group of the Region's default VPC. */
+    private static String denyingTheDefaultGroup(Ec2Client admin, Region region) {
+        String vpc = admin.describeVpcs(r -> r.filters(f -> f.name("is-default").values("true"))).vpcs().getFirst()
+                .vpcId();
+        String group = admin.describeSecurityGroups(r -> r.filters(f -> f.name("vpc-id").values(vpc),
+                f -> f.name("group-name").values("default"))).securityGroups().getFirst().groupId();
+        return """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"ec2:RunInstances","Resource":"*"},
+                  {"Effect":"Deny","Action":"ec2:RunInstances","Resource":"arn:aws:ec2:%s:*:security-group/%s"}]}
+                """.formatted(region.id(), group);
     }
 
     private Ec2Client client(SignedIamUsers.User user) {
