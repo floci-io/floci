@@ -17,12 +17,12 @@ import org.junit.jupiter.params.provider.CsvSource;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.REGION;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.atExpression;
+import static io.floci.aws.services.scheduler.SchedulerTestHarness.queueArn;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.uniqueName;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -30,7 +30,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 @QuarkusTest
 class SchedulerUniversalSqsIntegrationTest {
 
-    private static final String ACCOUNT = "000000000000";
     private static final String UNIVERSAL_SEND_MESSAGE = "arn:aws:scheduler:::aws-sdk:sqs:sendMessage";
 
     @Inject
@@ -45,7 +44,6 @@ class SchedulerUniversalSqsIntegrationTest {
     @Inject
     EmulatorConfig config;
 
-    private final List<String> queueUrls = new ArrayList<>();
     private SchedulerTestHarness harness;
 
     @BeforeEach
@@ -56,9 +54,6 @@ class SchedulerUniversalSqsIntegrationTest {
     @AfterEach
     void cleanUp() {
         harness.cleanUp();
-        for (String queueUrl : queueUrls) {
-            sqsService.deleteQueue(queueUrl, REGION);
-        }
     }
 
     @ParameterizedTest
@@ -72,9 +67,9 @@ class SchedulerUniversalSqsIntegrationTest {
     })
     void refusedRequestGoesToTheDeadLetterQueueWithSqsErrorAndNothingIsDelivered(
             String members, String errorCode, String errorMessage) {
-        String queueUrl = createQueue(uniqueName("usqs-target"));
+        String queueUrl = harness.createQueue(uniqueName("usqs-target"));
         String dlqName = uniqueName("usqs-dlq");
-        String dlqUrl = createQueue(dlqName);
+        String dlqUrl = harness.createQueue(dlqName);
         String input = "{\"QueueUrl\":\"" + queueUrl + "\"," + members + "}";
 
         fire(input, dlqName);
@@ -90,7 +85,7 @@ class SchedulerUniversalSqsIntegrationTest {
 
     @Test
     void traceHeaderAndBinaryAttributeAreDelivered() {
-        String queueUrl = createQueue(uniqueName("usqs-valid"));
+        String queueUrl = harness.createQueue(uniqueName("usqs-valid"));
         String traceHeader = "Root=1-5759e988-bd862e3fe1be46a994272793";
         String input = "{\"QueueUrl\":\"" + queueUrl + "\",\"MessageBody\":\"hi\","
                 + "\"MessageSystemAttributes\":{\"AWSTraceHeader\":{\"DataType\":\"String\","
@@ -109,7 +104,7 @@ class SchedulerUniversalSqsIntegrationTest {
 
     @Test
     void delaySecondsDelaysTheMessage() {
-        String queueUrl = createQueue(uniqueName("usqs-delay"));
+        String queueUrl = harness.createQueue(uniqueName("usqs-delay"));
         String input = "{\"QueueUrl\":\"" + queueUrl + "\",\"MessageBody\":\"hi\",\"DelaySeconds\":900}";
 
         fire(input, null);
@@ -130,15 +125,5 @@ class SchedulerUniversalSqsIntegrationTest {
             schedule.getTarget().setRetryPolicy(new RetryPolicy(60, 0));
         }
         harness.dispatcherFor(scheduleName).tick(fireAt.plusSeconds(5));
-    }
-
-    private String createQueue(String queueName) {
-        String queueUrl = sqsService.createQueue(queueName, Map.of(), REGION).getQueueUrl();
-        queueUrls.add(queueUrl);
-        return queueUrl;
-    }
-
-    private static String queueArn(String queueName) {
-        return "arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":" + queueName;
     }
 }
