@@ -888,8 +888,8 @@ public class NativeDynamoDbJsonHandler {
         DynamoDbAttributeValueValidator.requireNestingWithinLimit(legacyValues(request.get("Expected")), false);
     }
 
-    // The older validator walks a map in the order of a Java HashMap that starts with one bucket.
-    private static Map<String, JsonNode> inReadOrder(JsonNode map) {
+    // DynamoDB walks a map in the order of a Java HashMap that starts with one bucket.
+    static Map<String, JsonNode> inReadOrder(JsonNode map) {
         Map<String, JsonNode> entries = new HashMap<>(1);
         map.properties().forEach(entry -> entries.put(entry.getKey(), entry.getValue()));
         return entries;

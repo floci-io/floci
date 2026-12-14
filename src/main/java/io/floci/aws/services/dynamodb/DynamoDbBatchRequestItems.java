@@ -15,7 +15,6 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.io.UncheckedIOException;
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -61,14 +60,6 @@ public final class DynamoDbBatchRequestItems {
         }
     }
 
-    private static List<Map.Entry<String, JsonNode>> inAwsOrder(JsonNode requestItems) {
-        Map<String, JsonNode> ordered = new HashMap<>(requestItems.size());
-        for (Map.Entry<String, JsonNode> table : requestItems.properties()) {
-            ordered.put(table.getKey(), table.getValue());
-        }
-        return new ArrayList<>(ordered.entrySet());
-    }
-
     private static boolean isAbsent(JsonNode node) {
         return node == null || node.isNull();
     }
@@ -76,7 +67,7 @@ public final class DynamoDbBatchRequestItems {
     private static void requireKeys(JsonNode request, JsonNode requestItems) {
         boolean nullKeys = false;
         List<String> violations = new ArrayList<>();
-        for (Map.Entry<String, JsonNode> table : inAwsOrder(requestItems)) {
+        for (Map.Entry<String, JsonNode> table : NativeDynamoDbJsonHandler.inReadOrder(requestItems).entrySet()) {
             JsonNode value = table.getValue();
             if (!value.isObject()) {
                 continue;
@@ -105,7 +96,7 @@ public final class DynamoDbBatchRequestItems {
 
     private static List<String> nullMemberViolations(JsonNode requestItems) {
         List<String> violations = new ArrayList<>();
-        for (Map.Entry<String, JsonNode> table : inAwsOrder(requestItems)) {
+        for (Map.Entry<String, JsonNode> table : NativeDynamoDbJsonHandler.inReadOrder(requestItems).entrySet()) {
             if (!table.getValue().isArray()) {
                 continue;
             }
@@ -130,7 +121,7 @@ public final class DynamoDbBatchRequestItems {
     }
 
     private static void requireKeyLists(JsonNode requestItems) {
-        for (Map.Entry<String, JsonNode> table : inAwsOrder(requestItems)) {
+        for (Map.Entry<String, JsonNode> table : NativeDynamoDbJsonHandler.inReadOrder(requestItems).entrySet()) {
             String name = table.getKey();
             JsonNode value = table.getValue();
             if (value.isNull()) {
@@ -151,7 +142,7 @@ public final class DynamoDbBatchRequestItems {
     }
 
     private static void requireWriteRequests(JsonNode requestItems) {
-        for (Map.Entry<String, JsonNode> table : inAwsOrder(requestItems)) {
+        for (Map.Entry<String, JsonNode> table : NativeDynamoDbJsonHandler.inReadOrder(requestItems).entrySet()) {
             JsonNode value = table.getValue();
             if (value.isNull()) {
                 throw new AwsException("ValidationException",
