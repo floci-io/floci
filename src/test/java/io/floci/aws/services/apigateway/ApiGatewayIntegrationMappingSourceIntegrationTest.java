@@ -5,6 +5,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.http.apache5.Apache5HttpClient;
 import software.amazon.awssdk.regions.Region;
@@ -30,8 +32,9 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * An integration maps only method request parameters its method declares, and keys its cache only
- * on them or on the integration request parameters it maps. PutIntegration, an import and an
+ * An integration maps only into a named integration request header, query string or path parameter,
+ * whose name AWS's parameter name expression allows, only from method request parameters its method declares, and keys its cache only on them or on the
+ * integration request parameters it maps. PutIntegration, an import and an
  * UpdateIntegration patch refuse an undeclared source, compared with its case, and an unparseable
  * one, with the messages measured against real AWS; the body, context and stage variables and a
  * static value need no declaration. An imported method may map what the import declares on it: its
@@ -43,6 +46,12 @@ class ApiGatewayIntegrationMappingSourceIntegrationTest {
 
     private static final String MAPPING_ERROR =
             "Invalid mapping expression specified: Validation Result: warnings : [], errors : [";
+
+    private static final String NAME_RULE =
+            "Parameter name should match the following regular expression: ^[a-zA-Z0-9:._$-]+$";
+
+    private static final String IMPORT_ERROR =
+            "Errors found during import:\n\tUnable to put integration on 'GET' for resource at path '/items/{id}': ";
 
     private static final String IMPORT_DEFINITION = """
             openapi: 3.0.0
@@ -202,18 +211,97 @@ class ApiGatewayIntegrationMappingSourceIntegrationTest {
 
     @Test
     void anImportRefusesAnUndeclaredSourceOrCacheKey() {
-        String envelope = "Errors found during import:\n\tUnable to put integration on 'GET' for resource at path "
-                + "'/items/{id}': ";
-
         BadRequestException source = assertThrows(BadRequestException.class,
                 () -> importDefinition("method.request.querystring.nope", "method.request.querystring.shared"));
-        assertEquals(envelope + MAPPING_ERROR
+        assertEquals(IMPORT_ERROR + MAPPING_ERROR
                         + "Invalid mapping expression parameter specified: method.request.querystring.nope]",
                 source.awsErrorDetails().errorMessage());
 
         BadRequestException cacheKey = assertThrows(BadRequestException.class,
                 () -> importDefinition("method.request.querystring.shared", "method.request.querystring.nope"));
-        assertEquals(envelope + "Invalid cache key parameter specified", cacheKey.awsErrorDetails().errorMessage());
+        assertEquals(IMPORT_ERROR + "Invalid cache key parameter specified", cacheKey.awsErrorDetails().errorMessage());
+    }
+
+    @Test
+    void anImportRefusesATargetOutsideTheIntegrationRequest() {
+        String definition = IMPORT_DEFINITION.replace("integration.request.querystring.s:", "integration.request.bogus.s:")
+                .formatted("method.request.querystring.shared", "method.request.querystring.shared");
+
+        BadRequestException error = assertThrows(BadRequestException.class, () -> apigw.putRestApi(b -> b
+                .restApiId(apiId).mode(PutMode.OVERWRITE).body(SdkBytes.fromUtf8String(definition))));
+        assertEquals(IMPORT_ERROR + MAPPING_ERROR + "Invalid mapping expression specified: integration.request.bogus.s]",
+                error.awsErrorDetails().errorMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"integration.request.bogus.X", "integration.request.header.", "integration.request.header",
+            "integration.request.multivalueheader.X", "integration.request.multivaluequerystring.q",
+            "integration.response.header.X", "method.request.header.X-Trace", "foo"})
+    void putIntegrationRefusesATargetThatIsNotANamedRequestHeaderQueryStringOrPathParameter(String target) {
+        assertPutRefused(MAPPING_ERROR + "Invalid mapping expression specified: " + target + "]",
+                Map.of(target, "method.request.header.X-Trace"), List.of());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"integration.request.header.Content-Type ", "integration.request.header. a",
+            "integration.request.header.a b", "integration.request.header.a[b]", "integration.request.header.a,b",
+            "integration.request.header.\u00e4", "integration.request.querystring.a/b",
+            "integration.request.querystring.a=b", "integration.request.path.id+"})
+    void putIntegrationRefusesATargetNameOutsideTheParameterNameExpression(String target) {
+        assertPutRefused(MAPPING_ERROR + NAME_RULE + "]", Map.of(target, "method.request.header.X-Trace"), List.of());
+    }
+
+    @Test
+    void putIntegrationTakesANamedRequestHeaderQueryStringOrPathTarget() {
+        Map<String, String> mappings = Map.of("integration.request.header.a.b", "method.request.header.X-Trace",
+                "integration.request.header.a$:_-.b", "method.request.header.X-Trace",
+                "integration.request.querystring.q", "method.request.header.X-Trace",
+                "integration.request.path.missing", "method.request.header.X-Trace");
+
+        putIntegration(mappings, List.of());
+
+        assertEquals(mappings, getIntegration().requestParameters());
+    }
+
+    @Test
+    void aTargetOutsideTheIntegrationRequestIsTheMappingsOnlyError() {
+        assertPutRefused(MAPPING_ERROR + "Invalid mapping expression specified: integration.request.bogus.X]",
+                Map.of("integration.request.bogus.X", "method.request.header.Undeclared"), List.of());
+        assertPutRefused(MAPPING_ERROR + "Invalid mapping expression specified: integration.request.bogus.a b]",
+                Map.of("integration.request.bogus.a b", "method.request.header.X-Trace"), List.of());
+    }
+
+    @Test
+    void aTargetNameIsAnsweredWithAnUndeclaredSourceButNotWithAnUnparseableOne() {
+        assertPutRefused(MAPPING_ERROR + NAME_RULE
+                        + ", Invalid mapping expression parameter specified: method.request.header.Undeclared]",
+                Map.of("integration.request.header.a b", "method.request.header.Undeclared"), List.of());
+        assertPutRefused(MAPPING_ERROR + "Invalid mapping expression specified: foo]",
+                Map.of("integration.request.header.a b", "foo"), List.of());
+    }
+
+    @Test
+    void theMappingsAreCheckedBeforeTheCacheKeys() {
+        assertPutRefused(MAPPING_ERROR + "Invalid mapping expression specified: integration.request.bogus.X]",
+                Map.of("integration.request.bogus.X", "method.request.header.X-Trace"),
+                List.of("method.request.querystring.nope"));
+        assertPutRefused(MAPPING_ERROR + NAME_RULE + "]",
+                Map.of("integration.request.header.a b", "method.request.header.X-Trace"),
+                List.of("method.request.querystring.nope"));
+    }
+
+    @Test
+    void updateIntegrationRefusesABadTargetOrTargetNameAndAppliesNothing() {
+        putIntegration(Map.of("integration.request.path.id", "method.request.path.id"), List.of());
+
+        assertRefused(MAPPING_ERROR + "Invalid mapping expression specified: foo]",
+                patch(Op.ADD, "/requestParameters/foo", "method.request.header.X-Trace"),
+                patch(Op.ADD, "/requestParameters/integration.request.header.ok", "method.request.header.X-Trace"));
+        assertRefused(MAPPING_ERROR + NAME_RULE + "]",
+                patch(Op.ADD, "/requestParameters/integration.request.header.Content-Type ", "method.request.header.X-Trace"));
+
+        assertEquals(Map.of("integration.request.path.id", "method.request.path.id"),
+                getIntegration().requestParameters());
     }
 
     @Test
@@ -335,6 +423,12 @@ class ApiGatewayIntegrationMappingSourceIntegrationTest {
                 patch(Op.REPLACE, "/timeoutInMillis", "5000"));
         updateIntegration(patch(Op.REMOVE, "/requestParameters/integration.request.header.x", null),
                 patch(Op.REPLACE, "/timeoutInMillis", "5000"));
+    }
+
+    private void assertPutRefused(String message, Map<String, String> requestParameters, List<String> cacheKeys) {
+        BadRequestException error = assertThrows(BadRequestException.class,
+                () -> putIntegration(requestParameters, cacheKeys));
+        assertEquals(message, error.awsErrorDetails().errorMessage());
     }
 
     private void assertRefused(String message, PatchOperation... operations) {
