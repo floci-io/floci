@@ -2490,8 +2490,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                                                  ContainerRequestContext ctx, String resourceArn, String message) {
         Optional<DocumentedAccessDenied> documented = IamActionRegistry.documentedAccessDenied(credentialScope, ctx);
         if (documented.isPresent()) {
-            return ProtocolErrorResponses.wrappedJson(documented.get().errorWrapperMember(), "AccessDeniedException",
-                    message, documented.get().status());
+            DocumentedAccessDenied denial = documented.get();
+            return ProtocolErrorResponses.wrappedJson(denial.errorWrapperMember(), denial.errorType(), message,
+                    denial.status(), denial.errorTypeHeader());
         }
         WireProtocol protocol = claimedProtocol(ctx);
         if (ProtocolErrorResponses.isCbor(protocol)) {

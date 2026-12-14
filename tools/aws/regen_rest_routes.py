@@ -172,6 +172,13 @@ DOCUMENTED: dict[str, dict] = {
                     "events": "CloudTrail EventName"},
         "members": fetch_s3tables_iceberg_rest_members.OUTPUT,
         "translations": fetch_s3tables_iceberg_rest_translations.OUTPUT,
+        # The AWS page has no denial response definition. Wire observation in floci-io/floci#11025.
+        "accessDenied": {
+            "status": 403,
+            "errorWrapperMember": "error",
+            "errorType": "forbidden",
+            "errorTypeHeader": "IrcForbiddenResponse:http://internal.amazon.com/coral/com.amazon.s3tablebuckets.irc/",
+        },
     },
 }
 
@@ -833,7 +840,8 @@ def build_tabulated(spec: dict, fetch=fetch_url, inputs=None) -> dict:
         "documented": {"page": spec["page"], "definitions": [definition], "reference": url,
                        "members": str(Path(spec["members"]).relative_to(REPO_ROOT)),
                        "translations": str(Path(spec["translations"]).relative_to(REPO_ROOT)),
-                       "retrieved": date.today().isoformat()},
+                       "retrieved": date.today().isoformat(),
+                       **({"accessDenied": spec["accessDenied"]} if "accessDenied" in spec else {})},
         "operations": dict(sorted(operations.items())),
     }
 
@@ -1119,6 +1127,9 @@ def build(models: dict[str, dict], provenance: str, documented: dict[str, dict] 
     for name, model in (documented or {}).items():
         if name in routes:
             raise SystemExit(f"error: {name} is both a botocore model and a documented endpoint")
+        refusal = DOCUMENTED.get(name, {}).get("accessDenied")
+        if refusal is not None:
+            model = {**model, "documented": {**model["documented"], "accessDenied": refusal}}
         routes[name] = model
     routes = dict(sorted(routes.items()))
     with_conditions(routes, models)

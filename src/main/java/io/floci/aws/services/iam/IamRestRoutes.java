@@ -728,7 +728,19 @@ final class IamRestRoutes {
                 || JsonNodes.asText(errorWrapperMember, "").isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " gives model " + model + " an invalid documented refusal");
         }
-        return new DocumentedAccessDenied(JsonNodes.asInt(status, 0), JsonNodes.asText(errorWrapperMember));
+        return new DocumentedAccessDenied(JsonNodes.asInt(status, 0), JsonNodes.asText(errorWrapperMember),
+                optionalRefusalText(model, refusal.path("errorType"), "AccessDeniedException"),
+                optionalRefusalText(model, refusal.path("errorTypeHeader"), null));
+    }
+
+    private static String optionalRefusalText(String model, JsonNode value, String fallback) {
+        if (value.isMissingNode()) {
+            return fallback;
+        }
+        if (!value.isString() || JsonNodes.asText(value).isBlank()) {
+            throw new IllegalStateException(RESOURCE_NAME + " gives model " + model + " an invalid documented refusal");
+        }
+        return JsonNodes.asText(value);
     }
 
     /**

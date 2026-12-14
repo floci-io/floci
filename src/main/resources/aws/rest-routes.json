@@ -5389,7 +5389,7 @@
     "s3tables-iceberg-rest": {
       "credentialScope": "s3tables",
       "apiVersion": "main",
-      "documented": {"page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-integrating-open-source.html", "definitions": ["https://raw.githubusercontent.com/apache/iceberg/main/open-api/rest-catalog-open-api.yaml"], "reference": "https://servicereference.us-east-1.amazonaws.com/v1/s3tables/s3tables.json", "members": "tools/aws/sources/s3tables-iceberg-rest-members.json", "translations": "tools/aws/sources/s3tables-iceberg-rest-translations.json", "retrieved": "2026-12-10"},
+      "documented": {"page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/s3-tables-integrating-open-source.html", "definitions": ["https://raw.githubusercontent.com/apache/iceberg/main/open-api/rest-catalog-open-api.yaml"], "reference": "https://servicereference.us-east-1.amazonaws.com/v1/s3tables/s3tables.json", "members": "tools/aws/sources/s3tables-iceberg-rest-members.json", "translations": "tools/aws/sources/s3tables-iceberg-rest-translations.json", "retrieved": "2026-12-10", "accessDenied": {"status": 403, "errorWrapperMember": "error", "errorType": "forbidden", "errorTypeHeader": "IrcForbiddenResponse:http://internal.amazon.com/coral/com.amazon.s3tablebuckets.irc/"}},
       "operations": {
         "CreateNamespace": {"method": "POST", "requestUri": "/iceberg/v1/{prefix}/namespaces", "located": {"tableBucketARN": "{prefix}"}, "inBody": {"namespace": ["namespace"]}},
         "CreateTable": {"method": "POST", "requestUri": "/iceberg/v1/{prefix}/namespaces/{namespace}/tables", "located": {"namespace": "{namespace}", "tableBucketARN": "{prefix}"}, "companions": [{"action": "s3tables:PutTableData", "types": ["Table"]}]},

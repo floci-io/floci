@@ -1461,10 +1461,13 @@ def test_evidence_the_specification_does_not_bear_out_is_refused(s3tables, reque
 
 
 def test_verify_compares_a_listed_endpoint_with_its_page(monkeypatch, s3tables):
-    monkeypatch.setattr(r, "DOCUMENTED", {"s3tables-iceberg-rest": s3tables})
+    refusal = {"status": 403, "errorWrapperMember": "error", "errorType": "forbidden",
+               "errorTypeHeader": "ExampleForbiddenResponse"}
+    monkeypatch.setattr(r, "DOCUMENTED", {"s3tables-iceberg-rest": {**s3tables, "accessDenied": refusal}})
     sources = {S3TABLES_PAGE: LISTED, S3TABLES_RAW: S3TABLES_DEFINITION, S3TABLES_REFERENCE: REFERENCE}
     vendored = r.carried_documented(r.render(r.build({}, "test", {
         "s3tables-iceberg-rest": r.build_documented(s3tables, fetcher(sources), inputs)})))
+    assert vendored["s3tables-iceberg-rest"]["documented"]["accessDenied"] == refusal
     assert r.verify_documented(vendored, fetcher(sources), inputs) == 0
     moved = LISTED.replace("s3tables:GetTableData", "s3tables:PutTableData")
     assert r.verify_documented(vendored, fetcher(dict(sources, **{S3TABLES_PAGE: moved})), inputs) == 1
