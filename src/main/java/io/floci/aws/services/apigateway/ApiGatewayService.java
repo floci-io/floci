@@ -916,7 +916,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
 
     // ──────────────────────────── Integrations ────────────────────────────
 
-    public Integration putIntegration(String region, String apiId, String resourceId, String httpMethod, Map<String, Object> request) {
+    public synchronized Integration putIntegration(String region, String apiId, String resourceId, String httpMethod, Map<String, Object> request) {
         ApiGatewayResource resource = getResource(region, apiId, resourceId);
         MethodConfig method = getMethod(region, apiId, resourceId, httpMethod);
         String sourceError = integrationSourceError(method,
@@ -981,7 +981,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return method.getMethodIntegration();
     }
 
-    public void deleteIntegration(String region, String apiId, String resourceId, String httpMethod) {
+    public synchronized void deleteIntegration(String region, String apiId, String resourceId, String httpMethod) {
         ApiGatewayResource resource = getResource(region, apiId, resourceId);
         MethodConfig method = resource.getResourceMethods().get(httpMethod.toUpperCase());
         if (method == null || method.getMethodIntegration() == null) {
