@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EcrRegistryWarmup;
 import io.floci.aws.testing.KmsTestKeys;
@@ -2362,7 +2363,8 @@ class CloudFormationIntegrationTest {
     // no longer exists (e.g. dropped by a persistent-state restore) must reach DELETE_COMPLETE,
     // not DELETE_FAILED. A missing secret is already gone — AWS treats it as deleted.
     @Test
-    void deleteStack_withAlreadyDeletedSecret_reachesDeleteComplete() throws Exception {
+    void deleteStack_withAlreadyDeletedSecret_reachesDeleteComplete() {
+        String stackName = "cfn-1668-delete-stack";
         String secretName = "cfn-1668-already-deleted-secret";
         String template = """
             {
@@ -2378,33 +2380,7 @@ class CloudFormationIntegrationTest {
             }
             """.formatted(secretName);
 
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "CreateStack")
-            .formParam("StackName", "cfn-1668-delete-stack")
-            .formParam("TemplateBody", template)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .body(containsString("<StackId>"));
-
-        // Wait for CREATE_COMPLETE before deleting the secret out of band.
-        long createDeadline = System.currentTimeMillis() + 10_000;
-        String createStatus = "";
-        while (System.currentTimeMillis() < createDeadline) {
-            String xml = given()
-                .contentType("application/x-www-form-urlencoded")
-                .formParam("Action", "DescribeStacks")
-                .formParam("StackName", "cfn-1668-delete-stack")
-            .when().post("/").then().statusCode(200).extract().asString();
-            if (xml.contains("<StackStatus>CREATE_COMPLETE</StackStatus>")) {
-                createStatus = "CREATE_COMPLETE";
-                break;
-            }
-            Thread.sleep(200);
-        }
-        assertEquals("CREATE_COMPLETE", createStatus, "Stack did not reach CREATE_COMPLETE within timeout");
+        String stackId = createStackAndWait(stackName, template);
 
         // Simulate a persistent-state restore dropping the secret while the stack still tracks it.
         given()
@@ -2416,22 +2392,13 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "DeleteStack")
-            .formParam("StackName", "cfn-1668-delete-stack")
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200);
-
-        awaitStackDeleted("cfn-1668-delete-stack");
+        CfnStackWaits.deleteStackAndVerifyStatus(stackName, stackId, null);
     }
 
     // Regression: issue #1966. A resource removed outside CloudFormation must be treated as
     // already deleted, even when its provisioner does not have a resource-specific safe delete.
     @Test
-    void deleteStack_withAlreadyDeletedApiGatewayRestApi_reachesDeleteComplete() throws Exception {
+    void deleteStack_withAlreadyDeletedApiGatewayRestApi_reachesDeleteComplete() {
         String stackName = "cfn-1966-missing-rest-api";
         String template = """
             {
@@ -2446,44 +2413,12 @@ class CloudFormationIntegrationTest {
             }
             """;
 
-        String createResponse = given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "CreateStack")
-            .formParam("StackName", stackName)
-            .formParam("TemplateBody", template)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .body(containsString("<StackId>"))
-            .extract().asString();
-        String stackArn = createResponse.substring(
-                createResponse.indexOf("<StackId>") + "<StackId>".length(), createResponse.indexOf("</StackId>"));
-
-        boolean created = false;
-        long createDeadline = System.currentTimeMillis() + 10_000;
-        while (System.currentTimeMillis() < createDeadline) {
-            String statusXml = given()
-                .contentType("application/x-www-form-urlencoded")
-                .formParam("Action", "DescribeStacks")
-                .formParam("StackName", stackArn)
-            .when()
-                .post("/")
-            .then()
-                .statusCode(200)
-            .extract().asString();
-            if (statusXml.contains("<StackStatus>CREATE_COMPLETE</StackStatus>")) {
-                created = true;
-                break;
-            }
-            Thread.sleep(200);
-        }
-        assertThat("Stack did not reach CREATE_COMPLETE within timeout", created, equalTo(true));
+        String stackId = createStackAndWait(stackName, template);
 
         String resourcesXml = given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStackResources")
-            .formParam("StackName", stackArn)
+            .formParam("StackName", stackId)
         .when()
             .post("/")
         .then()
@@ -2499,16 +2434,17 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(202);
 
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "DeleteStack")
-            .formParam("StackName", stackName)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200);
+        CfnStackWaits.deleteStackAndVerifyStatus(stackName, stackId, null);
+    }
 
-        awaitStackDeleted(stackArn);
+    private static String createStackAndWait(String stackName, String template) {
+        String stackId = CfnRequests.cfn("CreateStack", stackName)
+                .formParam("TemplateBody", template)
+                .when().post("/").then().statusCode(200)
+                .extract().xmlPath().getString("CreateStackResponse.CreateStackResult.StackId");
+        assertThat(stackId, startsWith("arn:"));
+        CfnStackWaits.awaitStatus(stackId, "CREATE_COMPLETE");
+        return stackId;
     }
 
     @Test
