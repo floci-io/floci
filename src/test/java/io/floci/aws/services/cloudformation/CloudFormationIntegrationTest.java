@@ -4,8 +4,8 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.kms.KmsService;
-import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.CfnTestStack;
 import io.floci.aws.testing.EcrRegistryWarmup;
 import io.floci.aws.testing.KmsTestKeys;
 import io.floci.aws.testing.LambdaCodeFixtures;
@@ -73,6 +73,9 @@ class CloudFormationIntegrationTest {
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
+
+    @RegisterExtension
+    final CfnTestStack missingResourceStack = new CfnTestStack("cfn-missing-resource");
 
     @BeforeAll
     static void configureRestAssured() {
@@ -2364,8 +2367,7 @@ class CloudFormationIntegrationTest {
     // not DELETE_FAILED. A missing secret is already gone — AWS treats it as deleted.
     @Test
     void deleteStack_withAlreadyDeletedSecret_reachesDeleteComplete() {
-        String stackName = "cfn-1668-delete-stack";
-        String secretName = "cfn-1668-already-deleted-secret";
+        String secretName = missingResourceStack.name() + "-secret";
         String template = """
             {
               "Resources": {
@@ -2380,7 +2382,7 @@ class CloudFormationIntegrationTest {
             }
             """.formatted(secretName);
 
-        String stackId = createStackAndWait(stackName, template);
+        String stackId = missingResourceStack.create(template).stackId();
 
         // Simulate a persistent-state restore dropping the secret while the stack still tracks it.
         given()
@@ -2392,28 +2394,27 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        CfnStackWaits.deleteStackAndVerifyStatus(stackName, stackId, null);
+        CfnStackWaits.deleteStackAndVerifyStatus(missingResourceStack.name(), stackId, null);
     }
 
     // Regression: issue #1966. A resource removed outside CloudFormation must be treated as
     // already deleted, even when its provisioner does not have a resource-specific safe delete.
     @Test
     void deleteStack_withAlreadyDeletedApiGatewayRestApi_reachesDeleteComplete() {
-        String stackName = "cfn-1966-missing-rest-api";
         String template = """
             {
               "Resources": {
                 "RestApi": {
                   "Type": "AWS::ApiGateway::RestApi",
                   "Properties": {
-                    "Name": "cfn-1966-missing-rest-api"
+                    "Name": "%s"
                   }
                 }
               }
             }
-            """;
+            """.formatted(missingResourceStack.name() + "-api");
 
-        String stackId = createStackAndWait(stackName, template);
+        String stackId = missingResourceStack.create(template).stackId();
 
         String resourcesXml = given()
             .contentType("application/x-www-form-urlencoded")
@@ -2434,17 +2435,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(202);
 
-        CfnStackWaits.deleteStackAndVerifyStatus(stackName, stackId, null);
-    }
-
-    private static String createStackAndWait(String stackName, String template) {
-        String stackId = CfnRequests.cfn("CreateStack", stackName)
-                .formParam("TemplateBody", template)
-                .when().post("/").then().statusCode(200)
-                .extract().xmlPath().getString("CreateStackResponse.CreateStackResult.StackId");
-        assertThat(stackId, startsWith("arn:"));
-        CfnStackWaits.awaitStatus(stackId, "CREATE_COMPLETE");
-        return stackId;
+        CfnStackWaits.deleteStackAndVerifyStatus(missingResourceStack.name(), stackId, null);
     }
 
     @Test
