@@ -5049,9 +5049,24 @@ floci populates:
   `tools/aws/sources/eventbridge-condition-keys.json`, written by `tools/aws/fetch_eventbridge_conditions.py` from
   that page, gives each: a key whose row is "the literal string for the source field of the event" reads that field
   of `PutRule`'s `EventPattern` ("EventPattern is a mandatory argument to PutRule"), and `events:TargetArn`, "the
-  ARN of the target for the rule", reads `Targets[].Arn`. `PutEvents`, `CreateEventSource` and `UpdateEventSource`
-  take `events:source` too, which the page does not describe, so they are not read there. The actions and members
-  come from the same `request-condition-keys.json`.
+  ARN of the target for the rule", reads `Targets[].Arn`. A `PutEvents` request is checked once for each entry, with
+  that entry's `Source` as `events:source` and its `DetailType` as `events:detail-type`, so every entry must be
+  allowed: the
+  [Custom Event Bus's condition keys](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-custom-bus-access-actions.html)
+  supply both on `PutEvents`, as "The event's source, or the source being forwarded" and "The event's detail type",
+  read from the member of each entry those words name, and the
+  [example policy for a custom bus](https://docs.aws.amazon.com/eventbridge/latest/userguide/eb-event-bus-example-policy-cross-account-custom-bus-source.html)
+  conditions the classic API's `PutEvents` on both, so the vendored source holds those rows too, and both APIs'
+  requests, the classic one's JSON and the Custom Event Bus's CBOR, are read alike. `CreateEventSource` and
+  `UpdateEventSource` take `events:source` too, which no page says the member of, so they are not read there. The
+  actions and members come from the same `request-condition-keys.json`. Each entry is checked with its own values
+  because AWS refuses each entry on its own: botocore documents `PutEventsResultEntry`'s `ErrorCode` with
+  "NotAuthorizedForSourceException You do not have permissions to publish events with this source onto this event
+  bus.", so a plain `StringEquals` on `events:source` holds for every entry, not only the first. `entryLists` in
+  `request-condition-keys.json` gives the list a request's entries are, generated where an operation's keys are read
+  from the fields of a list's entries and its response documents a refusal in each entry's code. Floci refuses the
+  whole request where one entry is refused, while AWS fails that entry alone, and it checks every entry on each bus
+  the request names, while AWS checks an entry on its own bus.
 - `bedrock:GuardrailIdentifier`: the guardrail an `InvokeModel`, `InvokeModelWithResponseStream`, `Converse` or
   `ConverseStream` request applies, as its ARN followed by `:` and its version for a numeric version, and as its ARN
   alone for its `DRAFT` version, read from `InvokeModel`'s `X-Amzn-Bedrock-GuardrailIdentifier` and

@@ -284,15 +284,18 @@ def vendored_service(namespace: str) -> dict:
     key, with the formulas it gives the date by) is read from no member either. A key the page gives as the ARN of a
     resource type the member gives by its ID (`resources`, the type and its ARN) is read from that member, as the ARN
     of the resource of that ID (`arn_key_resources`). A namespace may have several pages,
-    each read in the botocore model of its own SDK client (`models`, by key); a key two pages give is refused."""
+    each read in the botocore model of its own SDK client (`models`, by key); a key two pages give is refused. A key's
+    member is given by the operation it is read from (`request`, by key, None for every operation taking it): a page
+    may give one key another member on each operation it names (EventBridge's `events:source`, PutRule's event pattern
+    and each of PutEvents' entries), but not two on one."""
     request, operations, stored, omitted, models, caller, keys_of = {}, {}, [], {}, {}, [], {}
     names, prefixes, defaults, same, since, values, resources = {}, {}, {}, {}, {}, {}, {}
     for granted in CONDITION_SOURCES[namespace]:
         document = json.loads(granted["source"].read_text(encoding="utf-8"))
-        for entry in document["keys"]:
-            if entry["key"] in models:
-                raise ValueError(f"{entry['key']} is given by two vendored pages")
-            models[entry["key"]] = granted["model"]
+        for key in {entry["key"] for entry in document["keys"]}:
+            if key in models:
+                raise ValueError(f"{key} is given by two vendored pages")
+            models[key] = granted["model"]
         _vendored_entries(document, request, operations, stored, omitted, caller, keys_of,
                           {"names": names, "prefixes": prefixes, "defaults": defaults, "same": same,
                            "since": since, "values": values, "resources": resources})
@@ -340,16 +343,22 @@ def _vendored_entries(document: dict, request: dict, operations: dict, stored: l
             stored.append(entry["key"])
             continue
         if "version" in entry:
-            request[entry["key"]] = f"{{{entry['member']}}}{entry['separator']}{{{entry['version']}}}"
+            member = f"{{{entry['member']}}}{entry['separator']}{{{entry['version']}}}"
             omitted[entry["key"]] = {entry["version"]: list(entry["unversioned"])}
         elif "format" in entry:
-            request[entry["key"]] = FORMAT_VALUE_RE.sub(
-                lambda part: f"{part.group('member')}={{{part.group('member')}}}", entry["format"])
+            member = FORMAT_VALUE_RE.sub(lambda part: f"{part.group('member')}={{{part.group('member')}}}",
+                                         entry["format"])
         else:
-            request[entry["key"]] = entry["member"] + (f"#{entry['field']}.*" if "field" in entry else "")
+            member = entry["member"] + (f"#{entry['field']}.*" if "field" in entry else "")
+        named = entry.get("operations") or ([entry["operation"]] if "operation" in entry else [None])
+        given = request.setdefault(entry["key"], {})
+        for operation in named:
+            if operation in given or given and (None in given) != (operation is None):
+                raise ValueError(f"{entry['key']} is given two members for {operation or 'every operation'}")
+            given[operation] = member
         if "operation" in entry or "operations" in entry:
             # An operation always giving the key a value carries no member of it.
-            operations[entry["key"]] = frozenset(entry.get("operations") or [entry["operation"]]) \
+            operations[entry["key"]] = operations.get(entry["key"], frozenset()) | frozenset(named) \
                 | frozenset(entry.get("always", ()))
 
 
@@ -964,10 +973,14 @@ def _located(namespace: str, model: dict | None, actions: dict[str, list[str]], 
             # A vendored page names the operations it reads a key from; another taking the key is not read.
             if name_of not in service.get("operations", {}).get(key, {name_of}):
                 continue
-            if "{" in service["request"][key]:
-                yield from _formatted(action, key, service["request"][key], model, protocol)
+            given = service["request"][key]
+            member = given.get(name_of, given.get(None))
+            if member is None:
                 continue
-            name, _, document = service["request"][key].partition("#")
+            if "{" in member:
+                yield from _formatted(action, key, member, model, protocol)
+                continue
+            name, _, document = member.partition("#")
             operation = model["operations"].get(name_of)
             if operation is None and key in service.get("vendored", ()) and key not in service.get("operations", {}):
                 # A permission of no request of its own taking a key a vendored page names the member of for every
@@ -1188,6 +1201,14 @@ def validate(document: dict) -> list[str]:
         problems.append("kms:TrailingDaysWithoutKeyUsage is not the whole days since the last use of DisableKey's and "
                         "ScheduleKeyDeletion's key, as GetKeyLastUsage records it, with ReEncrypt recording both of "
                         "its keys")
+    entry_lists = document.get("entryLists", {})
+    if not isinstance(entry_lists, dict) or any(
+            not isinstance(listed, str) or not any(path.startswith(f"{listed}.*.")
+                                                   for paths in members.get(action, {}).values() for path in paths)
+            for action, listed in entry_lists.items()):
+        problems.append("entryLists is not the list of each action's request whose entries' fields its keys read")
+    elif entry_lists.get("events:PutEvents") != "Entries":
+        problems.append("events:PutEvents does not authorize each of its Entries on its own")
     if defaults.get("kms:GetKeyPolicy", {}).get("kms:PolicyName") != "default":
         problems.append("kms:GetKeyPolicy does not give kms:PolicyName the value default without a PolicyName")
     member_values = document.get("memberValues", {})
@@ -1594,7 +1615,66 @@ def _members(actions: dict[str, list[str]], botocore_data: Path | None) -> tuple
             "sameResourceKeys": {action: same for action, keys in sorted(actions.items())
                                  if (same := sorted(set(keys) & set(SERVICES.get(action.split(":", 1)[0],
                                                                                  NO_SERVICE)["same"])))},
-            "elapsedKeys": elapsed_keys(actions, data)}, provenance
+            "elapsedKeys": elapsed_keys(actions, data),
+            "entryLists": entry_lists(members, data)}, provenance
+
+
+# A failure an entry's code is documented with that refuses the entry to its caller: PutEvents' "AccessDeniedException
+# You do not have sufficient access to perform this action." and "NotAuthorizedForSourceException You do not have
+# permissions to publish events with this source onto this event bus." (`PutEventsResultEntry`'s `ErrorCode`).
+ENTRY_REFUSED_RE = re.compile(r"\bAccessDenied|\bNotAuthorized|\bnot authorized\b|\bdo not have permissions?\b",
+                              re.I)
+# A member read from a field of each structure of a top-level list: `Entries.*.Source`.
+ENTRY_FIELD_RE = re.compile(r"^(?P<list>[A-Za-z][A-Za-z0-9]*)\.\*\.")
+
+
+def entry_lists(members: dict[str, dict[str, list[str]]], data: Path) -> dict[str, str]:
+    """The list of an action's request whose entries AWS authorizes one by one, so a key read from a field of each
+    entry holds that entry's value alone and each entry is checked with its own: the one top-level list of structures
+    the action's keys are read from fields of (`Entries.*.Source`), where the operation's response gives each entry's
+    failure with a code its documentation names a refusal in (`ENTRY_REFUSED_RE`; PutEvents' `Entries[].ErrorCode`).
+    None for an action of no such response, whose list's fields are one key's several values (CodeBuild's
+    `secondaryArtifacts.*.location`). Refused where two clients of the action give it different lists."""
+    found: dict[str, str] = {}
+    for action, keys in sorted(members.items()):
+        namespace, operation = action.split(":", 1)
+        lists = {matched.group("list") for paths in keys.values() for path in paths
+                 if (matched := ENTRY_FIELD_RE.match(path))}
+        if not lists:
+            continue
+        for model in _models(data, namespace).values():
+            spec = model["operations"].get(operation, {})
+            if "input" not in spec or "output" not in spec:
+                continue
+            shapes = model["shapes"]
+            request = shapes[spec["input"]["shape"]].get("members", {})
+            entries = sorted(name for name in lists if name in request and _structures(shapes, request[name]["shape"]))
+            if len(entries) != 1 or not _entries_refused(shapes, spec["output"]["shape"]):
+                continue
+            if found.setdefault(action, entries[0]) != entries[0]:
+                raise ValueError(f"{action} authorizes the entries of {found[action]} and of {entries[0]} one by one")
+    return found
+
+
+def _structures(shapes: dict, shape: str) -> bool:
+    """Whether a shape is a list of structures."""
+    return shapes[shape].get("type") == "list" and shapes[shapes[shape]["member"]["shape"]].get("type") == "structure"
+
+
+def _entries_refused(shapes: dict, output: str) -> bool:
+    """Whether a response gives a list of structures each with a code a refusal is documented in (`ENTRY_REFUSED_RE`):
+    the member's or its shape's documentation, or one of its shape's values."""
+    for ref in shapes[output].get("members", {}).values():
+        if not _structures(shapes, ref["shape"]):
+            continue
+        entry = shapes[shapes[ref["shape"]]["member"]["shape"]]
+        for name, member in entry.get("members", {}).items():
+            shape = shapes[member["shape"]]
+            documented = " ".join([member.get("documentation") or "", shape.get("documentation") or "",
+                                   *shape.get("enum", [])])
+            if "code" in name.lower() and ENTRY_REFUSED_RE.search(documented):
+                return True
+    return False
 
 
 def member_value(action: str, key: str, given: str, member_types: set[str | None]) -> str:

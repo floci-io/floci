@@ -158,6 +158,17 @@ final class RequestConditionKeys {
         return protocol.isString() ? JsonNodes.asText(protocol) : null;
     }
 
+    /**
+     * The list of a request for {@code action} whose entries AWS authorizes one by one ({@code Entries} of
+     * {@code events:PutEvents}, whose response gives each entry's own refusal), so a key read from a field of each
+     * entry ({@code Entries.*.Source}) holds one entry's value and each entry is checked with its own; null for an
+     * action of no such list.
+     */
+    static String entryList(String action) {
+        JsonNode list = TABLE.path("entryLists").path(action);
+        return list.isString() ? JsonNodes.asText(list) : null;
+    }
+
     /** The botocore shape of the request member at {@code member} of {@code action}; null when the table has none. */
     static String shape(String action, String member) {
         JsonNode shape = TABLE.path("memberShapes").path(action).path(member);

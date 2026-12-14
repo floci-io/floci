@@ -4736,6 +4736,58 @@ class IamRequestResourceEnforcementIntegrationTest {
         refusedJson(targets(user, rule, queue + "allowed-a", queue + "other"), "events:PutTargets");
     }
 
+    /**
+     * A publish is checked with each entry's source and detail type, as {@code events:source} and
+     * {@code events:detail-type}, as the EventBridge user guide supplies them on {@code PutEvents}. Every entry must
+     * be allowed, and a deny on one entry's source refuses the whole request. Each entry is checked on its own, as
+     * AWS refuses each entry on its own, so a policy with a plain {@code StringEquals} holds for every entry, not only
+     * the first.
+     */
+    @Test
+    void anEventBridgePublishIsCheckedWithEachEntrysSourceAndDetailType() {
+        User user = user("events-publish");
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"events:PutEvents\",\"Resource\":\"*\",\"Condition\":{"
+                + "\"ForAllValues:StringEquals\":{\"events:source\":\"com.example.store\","
+                + "\"events:detail-type\":[\"orderCreated\",\"orderShipped\"]}}}");
+        publish(user, "com.example.store", "orderCreated").statusCode(200);
+        publish(user, "com.example.store", "orderCreated", "com.example.store", "orderShipped").statusCode(200);
+        refusedJson(publish(user, "com.example.store", "orderCreated", "com.example.other", "orderCreated"),
+                "events:PutEvents");
+        refusedJson(publish(user, "com.example.store", "orderCancelled"), "events:PutEvents");
+
+        user.policy(allowOn("events:PutEvents", "*") + ",{\"Effect\":\"Deny\",\"Action\":\"events:PutEvents\","
+                + "\"Resource\":\"*\",\"Condition\":{\"ForAnyValue:StringEquals\":{\"events:source\":"
+                + "\"com.example.blocked\"}}}");
+        publish(user, "com.example.store", "orderCreated").statusCode(200);
+        refusedJson(publish(user, "com.example.store", "orderCreated", "com.example.blocked", "orderCreated"),
+                "events:PutEvents");
+
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"events:PutEvents\",\"Resource\":\"*\",\"Condition\":{"
+                + "\"StringEquals\":{\"events:source\":\"com.example.store\"}}}");
+        publish(user, "com.example.store", "orderCreated", "com.example.store", "orderShipped").statusCode(200);
+        refusedJson(publish(user, "com.example.store", "orderCreated", "com.example.other", "orderCreated"),
+                "events:PutEvents");
+        user.policy(allowOn("events:PutEvents", "*") + ",{\"Effect\":\"Deny\",\"Action\":\"events:PutEvents\","
+                + "\"Resource\":\"*\",\"Condition\":{\"StringEquals\":{\"events:detail-type\":\"orderCancelled\"}}}");
+        refusedJson(publish(user, "com.example.store", "orderCreated", "com.example.store", "orderCancelled"),
+                "events:PutEvents");
+        // An entry giving neither key reaches the handler, which answers for it, as any other does.
+        user.json("events", "AWSEvents.PutEvents", "1.1").body("{\"Entries\":[{\"Source\":\"com.example.store\","
+                + "\"DetailType\":\"orderCreated\",\"Detail\":\"{}\"},{\"Detail\":\"{}\"}]}").post("/").then()
+                .statusCode(200).body("FailedEntryCount", equalTo(1));
+    }
+
+    /** {@code PutEvents} of an entry on the default bus for each source and detail type pair, as {@code user}. */
+    private static ValidatableResponse publish(User user, String... pairs) {
+        StringBuilder entries = new StringBuilder();
+        for (int i = 0; i < pairs.length; i += 2) {
+            entries.append(i == 0 ? "" : ",").append("{\"Source\":\"").append(pairs[i]).append("\",\"DetailType\":\"")
+                    .append(pairs[i + 1]).append("\",\"Detail\":\"{}\"}");
+        }
+        return user.json("events", "AWSEvents.PutEvents", "1.1").body("{\"Entries\":[" + entries + "]}").post("/")
+                .then();
+    }
+
     /** {@code PutRule} of a rule of the name on the default bus with the event pattern, as {@code user}. */
     private static ValidatableResponse patternRule(User user, String name, String pattern) {
         return user.json("events", "AWSEvents.PutRule", "1.1").body("{\"Name\":\"" + name + "\",\"EventPattern\":\""

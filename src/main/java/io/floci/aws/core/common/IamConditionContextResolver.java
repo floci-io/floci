@@ -109,6 +109,7 @@ public class IamConditionContextResolver {
     private static final String NO_MEMBERS = "floci.noRequestMembers";
     /** Prefixes the action whose numbered EC2 targets {@link #heldTargets} looked up for the request. */
     private static final String HELD_TARGETS = "floci.heldTargets.";
+    private static final String ENTRY_CONDITIONS = "floci.entryConditions.";
     private static final String REQUEST_TAG_PREFIX = "aws:RequestTag/";
     private static final String RESOURCE_TAG_PREFIX = "aws:ResourceTag/";
     /**
@@ -805,6 +806,7 @@ public class IamConditionContextResolver {
                 .toList();
         Function<String, List<String>> body;
         Function<String, Map<String, List<String>>> filled = NOTHING_FILLED;
+        JsonNode jsonBody = null;
         boolean cbor = "smithy-rpc-v2-cbor".equals(protocol);
         if ("query".equals(protocol) || "ec2".equals(protocol) || (cbor && IamActionRegistry.isQueryRequest(ctx))) {
             Map<String, String> form = formParameters(ctx);
@@ -826,6 +828,7 @@ public class IamConditionContextResolver {
             if (json == null && !bodyMembers.isEmpty()) {
                 return null;
             }
+            jsonBody = json;
             body = member -> json == null ? List.of()
                     : memberValues(json, member, "boolean".equals(RequestConditionKeys.type(entry, member)));
             filled = member -> json == null ? Map.of()
@@ -864,8 +867,60 @@ public class IamConditionContextResolver {
         Function<RequestResourceMembers.Resource, List<String>> named = resource -> RequestResources.resourceArns(
                 entry, resource, ctx, regionResolver.partitionForRegion(region), region, requestContext.getAccountId(),
                 storedResourceArns(namespace), IamActionRegistry.pathLabels(credentialScope, ctx));
-        return requestConditions(entry, member -> formattedValues(entry, member, values), filled, named,
-                requestConditionSpelling(namespace));
+        RequestConditionSpelling spelling = requestConditionSpelling(namespace);
+        String list = RequestConditionKeys.entryList(entry);
+        JsonNode entries = list == null || jsonBody == null ? null : jsonBody.path(list);
+        if (entries == null || !entries.isArray() || entries.size() < 2) {
+            return requestConditions(entry, member -> formattedValues(entry, member, values), filled, named, spelling);
+        }
+        // Each entry is authorized on its own, so each is read alone: the first's keys are the request's, the others'
+        // are kept for entryContexts.
+        String field = list + ".*.";
+        Set<String> entryKeys = Set.copyOf(keys.stream().filter(key -> RequestConditionKeys.members(entry, key)
+                .stream().anyMatch(member -> member.startsWith(field))).toList());
+        List<Map<String, List<String>>> each = new ArrayList<>();
+        for (JsonNode element : entries) {
+            Function<String, List<String>> own = member -> !member.startsWith(field) ? values.apply(member)
+                    : unselected.contains(member) ? List.of()
+                    : memberValues(element, member.substring(field.length()),
+                            "boolean".equals(RequestConditionKeys.type(entry, member)));
+            // An entry giving none of the keys (no Source and no DetailType) is read as giving none of them.
+            each.add(Objects.requireNonNullElse(requestConditions(entry, member -> formattedValues(entry, member, own),
+                    filled, named, spelling), Map.of()));
+        }
+        ctx.setProperty(ENTRY_CONDITIONS + action, new EntryConditions(entryKeys, List.copyOf(each)));
+        return each.getFirst().isEmpty() ? null : each.getFirst();
+    }
+
+    /**
+     * One condition context for each entry after the first of a request whose entries AWS authorizes one by one
+     * ({@link RequestConditionKeys#entryList}: PutEvents' {@code Entries}, each refused on its own as
+     * {@code NotAuthorizedForSourceException}): {@code context}, the request's, with the keys read from each entry's
+     * fields ({@code events:source}, {@code events:detail-type}) holding that entry's values alone, as the first's do
+     * in {@code context}. Empty for a request of one entry, or an action of no such list.
+     */
+    public List<Map<String, List<String>>> entryContexts(String action, ContainerRequestContext ctx,
+                                                         Map<String, List<String>> context) {
+        if (!(ctx.getProperty(ENTRY_CONDITIONS + action) instanceof EntryConditions entries)) {
+            return List.of();
+        }
+        List<Map<String, List<String>>> contexts = new ArrayList<>();
+        for (Map<String, List<String>> own : entries.each().subList(1, entries.each().size())) {
+            Map<String, List<String>> entryContext = context == null ? new LinkedHashMap<>()
+                    : new LinkedHashMap<>(context);
+            entries.keys().forEach(entryContext::remove);
+            own.forEach((key, value) -> {
+                if (entries.keys().contains(key)) {
+                    entryContext.put(key, value);
+                }
+            });
+            contexts.add(entryContext);
+        }
+        return contexts;
+    }
+
+    /** The keys read from each entry's fields and every entry's own reading, as a request's are kept on it. */
+    private record EntryConditions(Set<String> keys, List<Map<String, List<String>>> each) {
     }
 
     /**
