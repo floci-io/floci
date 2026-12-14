@@ -209,9 +209,11 @@ stands.
 | UntagPolicy | Removes tags from a managed policy. |
 | ListPolicyTags | Lists tags stored for a managed policy. |
 
-`ListEntitiesForPolicy` currently returns direct permissions-policy attachments, and an
-`EntityFilter` of `User`, `Role` or `Group` narrows them to that one kind. `PathPrefix` and
-`PolicyUsageFilter` are not yet applied.
+`ListEntitiesForPolicy` returns direct permissions-policy attachments, and an `EntityFilter` of
+`User`, `Role` or `Group` narrows them to that one kind. A `PolicyUsageFilter` of
+`PermissionsBoundary` lists the users and roles that use the policy as their permissions boundary
+instead, and `PathPrefix` keeps the entities whose path starts with it. Without a
+`PolicyUsageFilter`, boundary entities are not listed.
 
 `PathPrefix`, `Scope` and `OnlyAttached` filter before paging (see [Pagination](#pagination)).
 `ListPolicies` lists customer managed policies by name, then the AWS managed catalog.

@@ -1648,20 +1648,28 @@ public class IamQueryHandler {
     }
 
     private Response handleListEntitiesForPolicy(MultivaluedMap<String, String> params) {
-        IamService.PolicyEntities entities = iamService.listEntitiesForPolicy(getParam(params, "PolicyArn"));
+        String policyArn = getParam(params, "PolicyArn");
+        IamService.PolicyEntities entities = "PermissionsBoundary".equals(getParam(params, "PolicyUsageFilter"))
+                ? iamService.listPermissionsBoundaryEntities(policyArn)
+                : iamService.listEntitiesForPolicy(policyArn);
         String entityFilter = getParam(params, "EntityFilter");
+        String pathPrefix = getParam(params, "PathPrefix");
+        String prefix = pathPrefix != null ? pathPrefix : "/";
         // The three lists page as one, in the paginator's order: groups, users, roles. An
         // EntityFilter keeps the one list it names, so the other two are not read into the page;
         // the two policy kinds the enum also holds name no list, and answer with no entity.
         List<Listed> items = new ArrayList<>();
         if (entityFilter == null || "Group".equals(entityFilter)) {
-            items.addAll(Listed.of(0, entities.groups(), IamGroup::getGroupName));
+            items.addAll(Listed.of(0, entities.groups().stream()
+                    .filter(g -> g.getPath().startsWith(prefix)).toList(), IamGroup::getGroupName));
         }
         if (entityFilter == null || "User".equals(entityFilter)) {
-            items.addAll(Listed.of(1, entities.users(), IamUser::getUserName));
+            items.addAll(Listed.of(1, entities.users().stream()
+                    .filter(u -> u.getPath().startsWith(prefix)).toList(), IamUser::getUserName));
         }
         if (entityFilter == null || "Role".equals(entityFilter)) {
-            items.addAll(Listed.of(2, entities.roles(), IamRole::getRoleName));
+            items.addAll(Listed.of(2, entities.roles().stream()
+                    .filter(r -> r.getPath().startsWith(prefix)).toList(), IamRole::getRoleName));
         }
         return pagedLists("ListEntitiesForPolicy", items, params, (xml, listed) -> {
             XmlBuilder member = switch (listed.item()) {

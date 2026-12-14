@@ -2532,6 +2532,21 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
         return new PolicyEntities(attachedRoles, attachedUsers, attachedGroups);
     }
 
+    /**
+     * The roles and users whose permissions boundary is this managed policy: the read behind
+     * ListEntitiesForPolicy's {@code PermissionsBoundary} usage filter. A group has no boundary.
+     */
+    public PolicyEntities listPermissionsBoundaryEntities(String policyArn) {
+        String canonicalArn = requirePolicy(policyArn, PolicyNotFound.ATTACHABLE).getArn();
+        List<IamRole> boundedRoles = roles.scan(k -> true).stream()
+                .filter(r -> canonicalArn.equals(r.getPermissionsBoundaryArn()))
+                .toList();
+        List<IamUser> boundedUsers = users.scan(k -> true).stream()
+                .filter(u -> canonicalArn.equals(u.getPermissionsBoundaryArn()))
+                .toList();
+        return new PolicyEntities(boundedRoles, boundedUsers, List.of());
+    }
+
     /** The listing an unfiltered request asks for: every policy the scope and path qualify. */
     public List<IamPolicy> listPolicies(String scope, String pathPrefix) {
         return listPolicies(scope, pathPrefix, false);
