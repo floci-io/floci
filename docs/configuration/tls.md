@@ -72,7 +72,9 @@ data plane resolves the accepted client from this same registry for forwarding a
 A request's source address resolves through it too, so CloudTrail's `sourceIPAddress`, S3 server
 access logs, a Lambda function URL event's `requestContext.http.sourceIp`, the client address a Lambda Web Function's
 app gets in `X-Forwarded-For`, CloudFront's viewer address
-(`X-Forwarded-For`, `CloudFront-Viewer-Address`, a signed URL's or cookie's `AWS:SourceIp`) and the EKS private endpoint's caller lookup see the client the proxy accepted rather
+(`X-Forwarded-For`, `CloudFront-Viewer-Address`, a signed URL's or cookie's `AWS:SourceIp`), the address of an IoT MQTT client
+over WebSocket (`GetConnection`, the connected lifecycle event, a custom authorizer's `aws:SourceIp`) and the EKS private
+endpoint's caller lookup see the client the proxy accepted rather
 than loopback. IAM enforcement and S3 bucket policies read it as `aws:SourceIp`
 ([IAM](../services/iam.md)).
 
