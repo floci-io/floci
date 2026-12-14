@@ -124,6 +124,30 @@ class EcsIamIntegrationTest {
                 .statusCode(200).body("taskDefinition.revision", equalTo(2));
     }
 
+    /**
+     * IAM gives a {@code privileged} that is no boolean no {@code ecs:privileged}, as AWS's deserializer refuses it
+     * before authorizing anything; ECS refuses it too, so a deny on privileged containers is never passed by a 1.
+     */
+    @Test
+    void aPrivilegedContainerDenyIsNotPassedByANumber() {
+        String family = family();
+        String user = user("{\"Version\":\"2012-10-17\",\"Statement\":["
+                + "{\"Effect\":\"Allow\",\"Action\":\"ecs:RegisterTaskDefinition\",\"Resource\":\"*\"},"
+                + "{\"Effect\":\"Deny\",\"Action\":\"ecs:RegisterTaskDefinition\",\"Resource\":\"*\","
+                + "\"Condition\":{\"Bool\":{\"ecs:privileged\":\"true\"}}}]}");
+
+        denied(call(user, "RegisterTaskDefinition", privileged(family, true)), "ecs:RegisterTaskDefinition");
+        call(user, "RegisterTaskDefinition", privileged(family, 1)).statusCode(400)
+                .body("__type", containsString("InvalidParameterException"))
+                .body("message", equalTo("NUMBER_VALUE cannot be converted to Boolean"));
+        call(user, "RegisterTaskDefinition", privileged(family, false)).statusCode(200);
+    }
+
+    private static Map<String, Object> privileged(String family, Object privileged) {
+        return Map.of("family", family, "containerDefinitions", List.of(Map.of("name", "runner",
+                "image", "floci-test/runner:latest", "memory", 128, "privileged", privileged)));
+    }
+
     /** A service's deployments are under its cluster and name, as AWS mints them, and checked on those ARNs. */
     @Test
     void aServiceDeploymentIsCheckedOnTheArnEcsMintsUnderItsService() {

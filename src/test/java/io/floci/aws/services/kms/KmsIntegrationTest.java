@@ -110,6 +110,30 @@ class KmsIntegrationTest {
         return callKms("CreateKey", "{\"MultiRegion\": " + value + "}").then();
     }
 
+    /**
+     * Every member KMS's model gives as a boolean is read as its deserializer reads one, before the operation runs:
+     * {@code BypassPolicyLockoutSafetyCheck}, which Floci's operations take no further, refuses a number as
+     * {@code MultiRegion} does, so IAM's {@code kms:BypassPolicyLockoutSafetyCheck}, which gives such a value no key,
+     * never meets a request that goes on.
+     */
+    @Test
+    void bypassPolicyLockoutSafetyCheckRefusesANumberAsEveryKmsBooleanDoes() {
+        String keyId = callKms("CreateKey", "{}").then().statusCode(200).extract().path("KeyMetadata.KeyId");
+        String putPolicy = """
+                {"KeyId":"%s","BypassPolicyLockoutSafetyCheck":%%s,"Policy":"{\\"Version\\":\\"2012-10-17\\",\
+                \\"Statement\\":[{\\"Effect\\":\\"Allow\\",\
+                \\"Principal\\":{\\"AWS\\":\\"arn:aws:iam::000000000000:root\\"},\
+                \\"Action\\":\\"kms:*\\",\\"Resource\\":\\"*\\"}]}"}""".formatted(keyId);
+        for (Map.Entry<String, String> call : Map.of("CreateKey", "{\"BypassPolicyLockoutSafetyCheck\":%s}",
+                "PutKeyPolicy", putPolicy).entrySet()) {
+            callKms(call.getKey(), call.getValue().formatted("1"))
+                    .then().statusCode(400)
+                    .body("__type", equalTo("SerializationException"))
+                    .body("message", equalTo("NUMBER_VALUE can not be converted to a Boolean"));
+            callKms(call.getKey(), call.getValue().formatted("true")).then().statusCode(200);
+        }
+    }
+
     @Test
     void rejectsPolicyPrincipalWhenTheRolePathDoesNotMatch() {
         String roleName = "kms-policy-path-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
