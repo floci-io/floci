@@ -3492,6 +3492,16 @@ class IamRestRouteEnforcementIntegrationTest {
         policy(user, queues + "," + allow("batch:SubmitJob", prefix + "job-definition/" + definition + ":2"));
         as(user, "batch").body(job).post("/v1/submitjob").then().statusCode(not(403));
 
+        // Its tags are checked on the job it makes alone, not on the queue and definition it names.
+        String tagged = "{\"jobName\":\"route-tagged\",\"jobQueue\":\"" + queue + "\",\"jobDefinition\":\""
+                + definition + "\",\"tags\":{\"team\":\"data\"}}";
+        String submits = queues + "," + allow("batch:SubmitJob", prefix + "job-definition/" + definition + ":2");
+        policy(user, submits + "," + allow("batch:TagResource", prefix + "job/*"));
+        as(user, "batch").body(tagged).post("/v1/submitjob").then().statusCode(not(403));
+        policy(user, submits + "," + allow("batch:TagResource", "*") + ","
+                + deny("batch:TagResource", prefix + "job/*"));
+        refused(as(user, "batch").body(tagged).post("/v1/submitjob").then(), "batch:TagResource");
+
         policy(user, allow("batch:DeregisterJobDefinition", prefix + "job-definition/" + definition + ":1"));
         refused(as(user, "batch").body("{\"jobDefinition\":\"" + definition + ":2\"}")
                 .post("/v1/deregisterjobdefinition").then(), "batch:DeregisterJobDefinition");

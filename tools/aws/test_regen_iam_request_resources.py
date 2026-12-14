@@ -3555,6 +3555,26 @@ def test_documented_creation_requires_direct_object_and_new_response_id(document
         [{"type": "elastic-ip", "fill": {}, "made": True}] if expected else [])
 
 
+@pytest.mark.parametrize("operation,inputs,fill,made", [
+    ("SubmitJob", {"jobName": "String"}, {}, True),
+    ("SubmitJob", {"jobName": "String", "jobId": "String"}, {}, False),
+    ("UpdateJob", {"jobIdentifier": "String"}, {"JobId": "jobIdentifier"}, False),
+    ("SubmitJobQueue", {"jobName": "String"}, {}, False),
+])
+def test_an_operation_of_another_verb_makes_the_type_its_name_gives_where_it_answers_a_new_id(operation, inputs,
+                                                                                               fill, made):
+    batch = model({operation: inputs}, "batch")
+    batch["operations"][operation]["output"] = {"shape": "Out"}
+    batch["shapes"]["Out"] = {"type": "structure", "members": {"jobArn": {"shape": "String"},
+                                                               "jobId": {"shape": "String"}}}
+    formats = {"job": "arn:${Partition}:batch:${Region}:${Account}:job/${JobId}",
+               "job-queue": "arn:${Partition}:batch:${Region}:${Account}:job-queue/${JobQueueName}"}
+    job = {"type": "job", "fill": fill}
+    queue = {"type": "job-queue", "fill": {"JobQueueName": "jobQueue"}}
+    assert r.with_made([queue, job], f"batch:{operation}", formats, {"batch": batch}) == (
+        [queue, dict(job, made=True)] if made else [queue, job])
+
+
 def test_ec2_query_names_follow_model_serialization_and_only_read_resource_members():
     ec2 = model({"CreateNetworkInterface": {"Groups": "Strings", "SubnetId": "String", "Ignored": "Strings"}}, "ec2")
     group = ec2["shapes"]["CreateNetworkInterfaceIn"]["members"]["Groups"]
