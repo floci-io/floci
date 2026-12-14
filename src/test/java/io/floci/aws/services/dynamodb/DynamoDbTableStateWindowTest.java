@@ -44,7 +44,7 @@ class DynamoDbTableStateWindowTest {
     private static final long WINDOW_MS = 60_000;
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
-    private ManualTimer timer;
+    private ManualWindowTimer timer;
     private DynamoDbService service;
     private NativeDynamoDbJsonHandler handler;
     private NativeDynamoDbStreamsJsonHandler streamsHandler;
@@ -55,7 +55,7 @@ class DynamoDbTableStateWindowTest {
     }
 
     private void useWindows(long creatingMs, long deletingMs, long updatingMs) {
-        timer = new ManualTimer();
+        timer = new ManualWindowTimer();
         useWindows(creatingMs, deletingMs, updatingMs, timer);
     }
 
@@ -521,7 +521,7 @@ class DynamoDbTableStateWindowTest {
         AccountAwareStorageBackend<TableDefinition> tables =
                 new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "000000000000");
         DynamoDbService before = new DynamoDbService(tables, new InMemoryStorage<>(), resolver, null, null,
-                new DynamoDbService.TableStateWindows(0, WINDOW_MS, WINDOW_MS, new ManualTimer()));
+                new DynamoDbService.TableStateWindows(0, WINDOW_MS, WINDOW_MS, new ManualWindowTimer()));
         for (String name : List.of("Updating", "Deleting")) {
             before.createTable(name, List.of(new KeySchemaElement("pk", "HASH")),
                     List.of(new AttributeDefinition("pk", "S")), 5L, 5L, REGION);
@@ -601,7 +601,7 @@ class DynamoDbTableStateWindowTest {
         DynamoDbStreamService streams = new DynamoDbStreamService(mapper, new InMemoryStorage<>());
         DynamoDbService recording = new DynamoDbService(tables, new InMemoryStorage<>(),
                 new RegionResolver(REGION, "000000000000"), streams, null,
-                new DynamoDbService.TableStateWindows(WINDOW_MS, 0, 0, new ManualTimer()));
+                new DynamoDbService.TableStateWindows(WINDOW_MS, 0, 0, new ManualWindowTimer()));
 
         new NativeDynamoDbJsonHandler(recording, streams, null, mapper)
                 .handle("CreateTable", json(createRequest("Tbl", "")), REGION);
@@ -611,7 +611,7 @@ class DynamoDbTableStateWindowTest {
 
     @Test
     void deleteTable_deletingWindow_keepsTheNameUntilAFailedRemovalIsFinished() throws Exception {
-        ManualTimer failingTimer = new ManualTimer();
+        ManualWindowTimer failingTimer = new ManualWindowTimer();
         AtomicBoolean failNext = new AtomicBoolean(true);
         InMemoryStorage<String, Map<String, JsonNode>> items = new InMemoryStorage<>() {
             @Override
@@ -677,7 +677,7 @@ class DynamoDbTableStateWindowTest {
                 new DynamoDbStreamService.Settings(2, null, false, false), Clock.systemUTC());
         DynamoDbService sharded = new DynamoDbService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new RegionResolver(REGION, "000000000000"), streams, null,
-                new DynamoDbService.TableStateWindows(WINDOW_MS, 0, 0, new ManualTimer()));
+                new DynamoDbService.TableStateWindows(WINDOW_MS, 0, 0, new ManualWindowTimer()));
         JsonNode created = mapper.convertValue(new NativeDynamoDbJsonHandler(sharded, streams, null, mapper)
                 .handle("CreateTable", json(createRequest("Tbl", """
                         , "StreamSpecification": {"StreamEnabled": true, "StreamViewType": "KEYS_ONLY"}
@@ -734,7 +734,7 @@ class DynamoDbTableStateWindowTest {
         DynamoDbStreamService streams = new DynamoDbStreamService(mapper, new InMemoryStorage<>());
         DynamoDbService wiped = new DynamoDbService(tables, new InMemoryStorage<>(),
                 new RegionResolver(REGION, "000000000000"), streams, null,
-                new DynamoDbService.TableStateWindows(WINDOW_MS, 0, 0, new ManualTimer()));
+                new DynamoDbService.TableStateWindows(WINDOW_MS, 0, 0, new ManualWindowTimer()));
         NativeDynamoDbJsonHandler wipedHandler = new NativeDynamoDbJsonHandler(wiped, streams, null, mapper);
         wipedHandler.handle("CreateTable", json(createRequest("Tbl", "")), REGION);
         wiped.suspendTableStateWindows();
@@ -746,38 +746,5 @@ class DynamoDbTableStateWindowTest {
 
         assertThat(wiped.describeTable("Tbl", REGION).getTableStatus(), is("CREATING"));
         assertThat(wiped.pendingWindowCount(), is(1));
-    }
-
-    private static final class ManualTimer implements DynamoDbService.WindowTimer {
-        private final List<Long> delays = new ArrayList<>();
-        private final List<Runnable> tasks = new ArrayList<>();
-
-        @Override
-        public synchronized void schedule(long delayMs, Runnable task) {
-            delays.add(delayMs);
-            tasks.add(task);
-        }
-
-        synchronized List<Long> delays() {
-            return new ArrayList<>(delays);
-        }
-
-        void endWindow(int index) {
-            Runnable task;
-            synchronized (this) {
-                task = tasks.get(index);
-            }
-            task.run();
-        }
-
-        void endWindows() {
-            List<Runnable> copy;
-            synchronized (this) {
-                copy = new ArrayList<>(tasks);
-            }
-            for (Runnable task : copy) {
-                task.run();
-            }
-        }
     }
 }

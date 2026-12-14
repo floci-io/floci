@@ -165,6 +165,8 @@ floci:
       table-creating-ms: 0
       table-deleting-ms: 0
       table-updating-ms: 0
+      gsi-allocation-ms: 0
+      gsi-backfill-ms: 0
       latest-restorable-lag-seconds: 0
       randomize-attribute-order: true
       backend: native

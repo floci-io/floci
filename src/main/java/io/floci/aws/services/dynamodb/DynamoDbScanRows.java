@@ -21,7 +21,7 @@ final class DynamoDbScanRows implements Iterator<DynamoDbScanRows.Row> {
     }
 
     private final Iterator<Map.Entry<String, List<JsonNode>>> partitions;
-    private final List<String> indexKeys;
+    private final DynamoDbAccessPath accessPath;
     private final Comparator<JsonNode> order;
     private final JsonNode exclusiveStartKey;
     private final String startHash;
@@ -30,7 +30,7 @@ final class DynamoDbScanRows implements Iterator<DynamoDbScanRows.Row> {
     private DynamoDbScanRows(Iterator<Map.Entry<String, List<JsonNode>>> partitions, DynamoDbAccessPath accessPath,
                              Comparator<JsonNode> order, JsonNode exclusiveStartKey, String startHash) {
         this.partitions = partitions;
-        this.indexKeys = List.copyOf(accessPath.keyAttributeNames());
+        this.accessPath = accessPath;
         this.order = order;
         this.exclusiveStartKey = exclusiveStartKey;
         this.startHash = startHash;
@@ -58,7 +58,7 @@ final class DynamoDbScanRows implements Iterator<DynamoDbScanRows.Row> {
             boolean holdsStart = hash.equals(startHash);
             List<JsonNode> rows = new ArrayList<>(partition.getValue().size());
             for (JsonNode item : partition.getValue()) {
-                if (inIndex(item) && (!holdsStart || 0 < order.compare(item, exclusiveStartKey))) {
+                if (accessPath.contains(item) && (!holdsStart || 0 < order.compare(item, exclusiveStartKey))) {
                     rows.add(item);
                 }
             }
@@ -70,15 +70,6 @@ final class DynamoDbScanRows implements Iterator<DynamoDbScanRows.Row> {
             }
         }
         return !ready.isEmpty();
-    }
-
-    private boolean inIndex(JsonNode item) {
-        for (String key : indexKeys) {
-            if (!DynamoDbService.hasNonNullAttribute(item, key)) {
-                return false;
-            }
-        }
-        return true;
     }
 
     @Override

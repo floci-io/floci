@@ -187,12 +187,20 @@ public class DynamoDbService {
     private final List<PendingWindow> suspendedWindows = new ArrayList<>();
     private final TableStateWindows tableStateWindows;
 
-    /** The milliseconds the API keeps a table CREATING, DELETING and UPDATING, and the timer that ends them. */
-    record TableStateWindows(long creatingMs, long deletingMs, long updatingMs, WindowTimer timer) {
+    /**
+     * The milliseconds the API keeps a table CREATING, DELETING and UPDATING, keeps an index it adds in
+     * allocation and then backfilling, and the timer that ends them.
+     */
+    record TableStateWindows(long creatingMs, long deletingMs, long updatingMs, long gsiAllocationMs,
+                             long gsiBackfillMs, WindowTimer timer) {
         static final TableStateWindows NONE = new TableStateWindows(0, 0, 0);
 
         TableStateWindows(long creatingMs, long deletingMs, long updatingMs) {
             this(creatingMs, deletingMs, updatingMs, WindowTimer.DELAYED);
+        }
+
+        TableStateWindows(long creatingMs, long deletingMs, long updatingMs, WindowTimer timer) {
+            this(creatingMs, deletingMs, updatingMs, 0, 0, timer);
         }
     }
 
@@ -232,7 +240,10 @@ public class DynamoDbService {
              command -> Thread.ofVirtual().start(command),
              new TableStateWindows(config.services().dynamodb().tableCreatingMs(),
                 config.services().dynamodb().tableDeletingMs(),
-                config.services().dynamodb().tableUpdatingMs()));
+                config.services().dynamodb().tableUpdatingMs(),
+                config.services().dynamodb().gsiAllocationMs(),
+                config.services().dynamodb().gsiBackfillMs(),
+                WindowTimer.DELAYED));
         this.transactionConflicts = DynamoDbTransactionConflicts.of(
                 config.services().dynamodb().transactionConflictsEnabled());
     }
@@ -1198,6 +1209,9 @@ public class DynamoDbService {
         }
         requireNotCreatingOrDeleting(table);
         settleVectorIndexes(storageKey, table);
+        if (table.getGlobalSecondaryIndexes().stream().anyMatch(GlobalSecondaryIndex::creating)) {
+            throw indexesInFlux();
+        }
         if (fromApi && "UPDATING".equals(table.getTableStatus())
                 && pendingWindows.containsKey(scopedItemsKey(storageKey))) {
             throw new AwsException("ResourceInUseException",
@@ -1205,9 +1219,7 @@ public class DynamoDbService {
                     + " is in the process of being updated.", 400);
         }
         if (table.getVectorIndexes().stream().anyMatch(v -> "CREATING".equals(v.getIndexStatus()))) {
-            throw new AwsException("ResourceInUseException",
-                    "Attempt to change a resource which is still in use: Cannot delete table while "
-                    + "indexes are being created, updated, or deleted.", 400);
+            throw indexesInFlux();
         }
         if (table.isPointInTimeRecoveryEnabled()) {
             createSystemBackup(storageKey, table, region);
@@ -1224,11 +1236,19 @@ public class DynamoDbService {
         removeStoredTable(storageKey, table, region);
     }
 
+    private static AwsException indexesInFlux() {
+        return new AwsException("ResourceInUseException",
+                "Attempt to change a resource which is still in use: Cannot delete table while "
+                + "indexes are being created, updated, or deleted.", 400);
+    }
+
     private void removeStoredTable(String storageKey, TableDefinition table, String region) {
         String canonicalTableName = table.getTableName();
         // A DELETING table already refuses writes, so it keeps its name until the rest of it is gone.
         boolean keepsName = "DELETING".equals(table.getTableStatus());
         pendingWindows.remove(scopedItemsKey(storageKey));
+        table.getGlobalSecondaryIndexes().forEach(gsi ->
+                pendingWindows.remove(indexWindowKey(storageKey, gsi.getIndexName())));
         pointInTimeRecovery.drop(regionResolver.getAccountId(), storageKey);
         if (!keepsName) {
             deleteDefinition(storageKey);
@@ -1300,7 +1320,8 @@ public class DynamoDbService {
     private void finishUpdating(String storageKey) {
         tableStore.get(storageKey).ifPresent(table -> {
             Instant now = Instant.now();
-            boolean allocating = table.getVectorIndexes().stream().anyMatch(index -> isAllocating(index, now));
+            boolean allocating = table.getVectorIndexes().stream().anyMatch(index -> isAllocating(index, now))
+                    || table.getGlobalSecondaryIndexes().stream().anyMatch(GlobalSecondaryIndex::inAllocation);
             if ("UPDATING".equals(table.getTableStatus()) && !allocating) {
                 table.setTableStatus("ACTIVE");
                 tableStore.put(storageKey, table);
@@ -1308,16 +1329,80 @@ public class DynamoDbService {
         });
     }
 
+    private String indexWindowKey(String storageKey, String indexName) {
+        return scopedItemsKey(storageKey) + "/index/" + indexName;
+    }
+
+    /**
+     * Starts the window of each index UpdateTable stored as CREATING that has none yet. Run it after the
+     * answer is built, so no window can end before the answer shows the index CREATING.
+     */
+    void startIndexWindows(TableDefinition updated, String region) {
+        String canonicalTableName = updated.getTableName();
+        synchronized (tableControlLock(canonicalTableName, region)) {
+            String storageKey = regionKey(region, canonicalTableName);
+            TableDefinition table = tableStore.get(storageKey).orElse(null);
+            if (table == null || !Objects.equals(table.getTableId(), updated.getTableId())) {
+                return;
+            }
+            for (GlobalSecondaryIndex gsi : table.getGlobalSecondaryIndexes()) {
+                if (gsi.creating() && !pendingWindows.containsKey(indexWindowKey(storageKey, gsi.getIndexName()))) {
+                    startIndexWindow(storageKey, table, gsi);
+                }
+            }
+        }
+    }
+
+    private void startIndexWindow(String storageKey, TableDefinition table, GlobalSecondaryIndex gsi) {
+        String indexName = gsi.getIndexName();
+        String tableId = table.getTableId();
+        String region = storageKey.substring(0, storageKey.indexOf("::"));
+        boolean allocation = gsi.inAllocation();
+        startWindow(indexWindowKey(storageKey, indexName), table.getTableName(), region, tableId,
+                allocation ? tableStateWindows.gsiAllocationMs() : tableStateWindows.gsiBackfillMs(),
+                () -> advanceIndex(storageKey, tableId, indexName, allocation));
+    }
+
+    private void advanceIndex(String storageKey, String tableId, String indexName, boolean fromAllocation) {
+        TableDefinition table = tableStore.get(storageKey)
+                .filter(stored -> Objects.equals(stored.getTableId(), tableId)).orElse(null);
+        GlobalSecondaryIndex gsi = table == null ? null : table.findGsi(indexName)
+                .filter(index -> fromAllocation ? index.inAllocation() : index.inBackfill()).orElse(null);
+        if (gsi == null) {
+            return;
+        }
+        if (fromAllocation && tableStateWindows.gsiBackfillMs() > 0) {
+            gsi.setBackfilling(true);
+            startIndexWindow(storageKey, table, gsi);
+        } else {
+            gsi.setIndexStatus(null);
+            gsi.setBackfilling(null);
+        }
+        if ("UPDATING".equals(table.getTableStatus()) && !holdsTableUpdating(storageKey, table)) {
+            table.setTableStatus("ACTIVE");
+        }
+        tableStore.put(storageKey, table);
+    }
+
+    private boolean holdsTableUpdating(String storageKey, TableDefinition table) {
+        Instant now = Instant.now();
+        return pendingWindows.containsKey(scopedItemsKey(storageKey))
+                || table.getGlobalSecondaryIndexes().stream().anyMatch(GlobalSecondaryIndex::inAllocation)
+                || table.getVectorIndexes().stream().anyMatch(index -> isAllocating(index, now));
+    }
+
     /** A table state transition waiting for the end of its window. Equal only to itself. */
     private static final class PendingWindow {
+        private final String key;
         private final String accountId;
         private final String canonicalTableName;
         private final String region;
         private final String tableId;
         private final Runnable transition;
 
-        PendingWindow(String accountId, String canonicalTableName, String region, String tableId,
+        PendingWindow(String key, String accountId, String canonicalTableName, String region, String tableId,
                       Runnable transition) {
+            this.key = key;
             this.accountId = accountId;
             this.canonicalTableName = canonicalTableName;
             this.region = region;
@@ -1332,9 +1417,14 @@ public class DynamoDbService {
      */
     private void startWindow(String canonicalTableName, String region, String tableId, long delayMs,
                              Runnable transition) {
-        String key = scopedItemsKey(regionKey(region, canonicalTableName));
-        PendingWindow window = new PendingWindow(regionResolver.getAccountId(), canonicalTableName, region, tableId,
-                transition);
+        startWindow(scopedItemsKey(regionKey(region, canonicalTableName)), canonicalTableName, region, tableId,
+                delayMs, transition);
+    }
+
+    private void startWindow(String key, String canonicalTableName, String region, String tableId, long delayMs,
+                             Runnable transition) {
+        PendingWindow window = new PendingWindow(key, regionResolver.getAccountId(), canonicalTableName, region,
+                tableId, transition);
         pendingWindows.put(key, window);
         tableStateWindows.timer().schedule(delayMs, () ->
                 RequestScopes.runAs(window.accountId, () -> {
@@ -1381,7 +1471,7 @@ public class DynamoDbService {
                     boolean sameTable = tableStore.get(storageKey)
                             .filter(table -> Objects.equals(table.getTableId(), window.tableId))
                             .isPresent();
-                    if (sameTable && !pendingWindows.containsKey(scopedItemsKey(storageKey))) {
+                    if (sameTable && !pendingWindows.containsKey(window.key)) {
                         runTransition(window);
                     }
                 }
@@ -2020,11 +2110,7 @@ public class DynamoDbService {
         // Filter out items without GSI key attributes (sparse index behavior).
         // DynamoDB excludes items from a GSI if any key attribute is null/missing.
         if (accessPath.isIndex()) {
-            Set<String> indexKeys = accessPath.keyAttributeNames();
-            results = results.stream()
-                    .filter(item -> indexKeys.stream().allMatch(
-                            key -> item.has(key) && hasNonNullAttribute(item, key)))
-                    .toList();
+            results = results.stream().filter(accessPath::contains).toList();
         }
 
         Comparator<JsonNode> keyOrder = itemOrder(table, accessPath);
@@ -3059,7 +3145,7 @@ public class DynamoDbService {
                                         List<VectorIndexCreate> vectorCreates, List<String> vectorDeletes,
                                         String billingMode, String region) {
         return updateTable(tableName, readCapacity, writeCapacity, gsiCreates, gsiDeletes, List.of(),
-                           newAttrDefs, vectorCreates, vectorDeletes, billingMode, region);
+                           newAttrDefs, vectorCreates, vectorDeletes, billingMode, region, false);
     }
 
     /** @param gsiUpdates the index throughput changes, which the caller applies after this returns */
@@ -3068,13 +3154,17 @@ public class DynamoDbService {
                                         List<GsiThroughputUpdate> gsiUpdates,
                                         List<AttributeDefinition> newAttrDefs,
                                         List<VectorIndexCreate> vectorCreates, List<String> vectorDeletes,
-                                        String billingMode, String region) {
+                                        String billingMode, String region, boolean fromApi) {
         String canonicalTableName = canonicalTableName(region, tableName);
         String storageKey = regionKey(region, canonicalTableName);
         TableDefinition table = tableStore.get(storageKey)
                 .orElseThrow(() -> resourceNotFoundException(canonicalTableName));
         requireNotCreatingOrDeleting(table);
         settleVectorIndexes(storageKey, table);
+        List<VectorIndexCreate> vectorIndexCreates = vectorCreates != null ? vectorCreates : List.of();
+        List<String> vectorIndexDeletes = vectorDeletes != null ? vectorDeletes : List.of();
+        validateVectorIndexMembers(vectorIndexCreates);
+        requireOnlineIndexOperations(table, gsiCreates, gsiDeletes, vectorIndexCreates, vectorIndexDeletes);
 
         if (readCapacity != null && readCapacity <= 0) {
             throw new AwsException("ValidationException",
@@ -3124,15 +3214,12 @@ public class DynamoDbService {
             }
         }
 
-        List<VectorIndexCreate> vectorIndexCreates = vectorCreates != null ? vectorCreates : List.of();
-        List<String> vectorIndexDeletes = vectorDeletes != null ? vectorDeletes : List.of();
         List<AttributeDefinition> knownAttrDefs = new ArrayList<>(table.getAttributeDefinitions());
         if (newAttrDefs != null) {
             knownAttrDefs.addAll(newAttrDefs);
         }
         String newBillingMode = billingMode != null ? billingMode : table.getBillingMode();
-        validateVectorIndexUpdates(table, vectorIndexCreates, vectorIndexDeletes,
-                gsiCreates.size() + gsiDeletes.size(), knownAttrDefs, newBillingMode);
+        validateVectorIndexUpdates(table, vectorIndexCreates, vectorIndexDeletes, knownAttrDefs, newBillingMode);
         if (!"PAY_PER_REQUEST".equals(newBillingMode)) {
             DynamoDbCapacityQuotas.requireUpdateWithinQuotas(table, readCapacity, writeCapacity, gsiCreates,
                     gsiDeletes, gsiUpdates, reservedCapacity(region), region);
@@ -3170,11 +3257,21 @@ public class DynamoDbService {
 
         for (String indexName : gsiDeletes) {
             table.getGlobalSecondaryIndexes().removeIf(g -> indexName.equals(g.getIndexName()));
+            pendingWindows.remove(indexWindowKey(storageKey, indexName));
         }
 
+        boolean allocation = fromApi && tableStateWindows.gsiAllocationMs() > 0;
+        boolean backfill = fromApi && tableStateWindows.gsiBackfillMs() > 0;
         for (GlobalSecondaryIndex gsi : gsiCreates) {
             gsi.setIndexArn(table.getTableArn() + "/index/" + gsi.getIndexName());
+            if (allocation || backfill) {
+                gsi.setIndexStatus("CREATING");
+                gsi.setBackfilling(!allocation);
+            }
             table.getGlobalSecondaryIndexes().add(gsi);
+        }
+        if (allocation && !gsiCreates.isEmpty()) {
+            table.setTableStatus("UPDATING");
         }
 
         for (String indexName : vectorIndexDeletes) {
@@ -3211,20 +3308,13 @@ public class DynamoDbService {
 
     /**
      * Validates the {@code VectorIndexUpdates} of an UpdateTable request against the table's
-     * current lifecycle state.
-     *
-     * <p>AWS allows one online index operation per table at a time. That limit binds the table,
-     * not the request, and GSI creates and deletes count against it too, so two creates in one
-     * request and a create issued while an earlier index
-     * still builds are refused the same way. Deleting an index that is still in its resource
-     * allocation phase is refused with a different error, and the same delete is accepted once
-     * the index reaches backfilling.
+     * current lifecycle state. The members and the online index limit are checked before, in
+     * {@link #validateVectorIndexMembers} and {@link #requireOnlineIndexOperations}.
      */
     private void validateVectorIndexUpdates(TableDefinition table, List<VectorIndexCreate> creates,
-                                            List<String> deletes, int gsiOperations,
+                                            List<String> deletes,
                                             List<AttributeDefinition> attributeDefinitions,
                                             String billingMode) {
-        validateVectorIndexMembers(creates);
         // A table that holds a vector index may not leave PAY_PER_REQUEST, whether or not the
         // request touches its indexes.
         if (!table.getVectorIndexes().isEmpty() && !"PAY_PER_REQUEST".equals(billingMode)) {
@@ -3232,7 +3322,7 @@ public class DynamoDbService {
                     "One or more parameter values were invalid: Vector indexes are only supported "
                     + "for PAY_PER_REQUEST tables", 400);
         }
-        if (creates.isEmpty() && deletes.isEmpty() && gsiOperations == 0) {
+        if (creates.isEmpty() && deletes.isEmpty()) {
             return;
         }
         for (VectorIndexCreate create : creates) {
@@ -3242,36 +3332,102 @@ public class DynamoDbService {
                         + create.index().getIndexName(), 400);
             }
         }
-        int deletesOfBuildingIndexes = 0;
         for (String indexName : deletes) {
-            VectorIndex target = table.findVectorIndex(indexName)
+            table.findVectorIndex(indexName)
                     .orElseThrow(() -> new AwsException("ValidationException",
                             "The table does not have the specified index: " + indexName, 400));
-            if (!"CREATING".equals(target.getIndexStatus())) {
-                continue;
-            }
-            if (!isVectorIndexBackfilling(target)) {
-                throw new AwsException("ResourceInUseException",
-                        "Attempt to change a resource which is still in use: Index creation is in "
-                        + "resource allocation phase. Retry deletion during backfilling phase or "
-                        + "when the index is active. Table: " + table.getTableName()
-                        + " Index: " + indexName, 400);
-            }
-            deletesOfBuildingIndexes++;
         }
-        long building = table.getVectorIndexes().stream()
-                .filter(v -> "CREATING".equals(v.getIndexStatus()))
+        validateVectorIndexes(creates, table.getVectorIndexes(), attributeDefinitions, billingMode);
+    }
+
+    /** Refuses the table changes AWS holds back while an index is in resource allocation. */
+    void requireNoChangeDuringIndexAllocation(String tableName, boolean provisionedThroughput, String billingMode,
+                                              boolean onDemandThroughput, boolean streamSpecification,
+                                              String tableClass, String region) {
+        TableDefinition table = tableStore.get(regionKey(region, canonicalTableName(region, tableName))).orElse(null);
+        if (table == null) {
+            return;
+        }
+        List<String> allocating = table.getGlobalSecondaryIndexes().stream()
+                .filter(GlobalSecondaryIndex::inAllocation).map(GlobalSecondaryIndex::getIndexName).toList();
+        if (allocating.isEmpty()) {
+            return;
+        }
+        String indexes = "[" + String.join(", ", allocating) + "]";
+        String suffix = " Table: " + table.getTableName() + " Indexes: " + indexes;
+        String prefix = "Attempt to change a resource which is still in use: ";
+        String currentBilling = table.getBillingMode() != null ? table.getBillingMode() : "PROVISIONED";
+        String currentClass = table.getTableClass() != null ? table.getTableClass() : "STANDARD";
+        String message;
+        if (provisionedThroughput || (billingMode != null && !billingMode.equals(currentBilling))) {
+            message = prefix + "Can't change table IOPS when an index is being created." + suffix;
+        } else if (onDemandThroughput) {
+            message = prefix + "OnDemandThroughput cannot be updated while index creation is in progress "
+                    + "for indexes: " + indexes;
+        } else if (streamSpecification) {
+            message = prefix + "Can't change stream status when an index is being created." + suffix;
+        } else if (tableClass != null && !tableClass.equals(currentClass)) {
+            message = prefix + "Can't update table class when an index is being created." + suffix;
+        } else {
+            return;
+        }
+        throw new AwsException("ResourceInUseException", message, 400);
+    }
+
+    private static AwsException indexInAllocation(TableDefinition table, String indexName) {
+        return new AwsException("ResourceInUseException",
+                "Attempt to change a resource which is still in use: Index creation is in "
+                + "resource allocation phase. Retry deletion during backfilling phase or "
+                + "when the index is active. Table: " + table.getTableName()
+                + " Index: " + indexName, 400);
+    }
+
+    /**
+     * AWS allows one online index operation per table at a time. That limit binds the table, not the
+     * request: indexes still building, and every create and delete of the request, count against it.
+     * The count runs before any named index is looked up. Deleting an index that is still
+     * backfilling takes over the slot that index already holds, so it does not need one of its own.
+     * Deleting an index that is still in its resource allocation phase is refused with a different
+     * error, and the same delete is accepted once the index reaches backfilling.
+     */
+    private void requireOnlineIndexOperations(TableDefinition table, List<GlobalSecondaryIndex> gsiCreates,
+                                              List<String> gsiDeletes, List<VectorIndexCreate> vectorCreates,
+                                              List<String> vectorDeletes) {
+        for (GlobalSecondaryIndex create : gsiCreates) {
+            if (table.findGsi(create.getIndexName()).filter(GlobalSecondaryIndex::creating).isPresent()) {
+                throw new AwsException("ResourceInUseException",
+                        "Attempt to change a resource which is still in use: Index is being created.  Table: "
+                        + table.getTableName() + " Index: " + create.getIndexName(), 400);
+            }
+        }
+        for (String indexName : gsiDeletes) {
+            if (table.findGsi(indexName).filter(GlobalSecondaryIndex::inAllocation).isPresent()) {
+                throw indexInAllocation(table, indexName);
+            }
+        }
+        for (String indexName : vectorDeletes) {
+            if (table.findVectorIndex(indexName)
+                    .filter(v -> "CREATING".equals(v.getIndexStatus()) && !isVectorIndexBackfilling(v))
+                    .isPresent()) {
+                throw indexInAllocation(table, indexName);
+            }
+        }
+        long building = table.getGlobalSecondaryIndexes().stream().filter(GlobalSecondaryIndex::creating).count()
+                + table.getVectorIndexes().stream().filter(v -> "CREATING".equals(v.getIndexStatus())).count();
+        long takingOver = gsiDeletes.stream()
+                .filter(name -> table.findGsi(name).filter(GlobalSecondaryIndex::inBackfill).isPresent()).count()
+                + vectorDeletes.stream()
+                .filter(name -> table.findVectorIndex(name)
+                        .filter(v -> "CREATING".equals(v.getIndexStatus()) && isVectorIndexBackfilling(v))
+                        .isPresent())
                 .count();
-        // Deleting an index that is still backfilling takes over the slot that index already
-        // holds, so it does not need one of its own.
-        long onlineOperations = building + creates.size() + deletes.size() + gsiOperations
-                - deletesOfBuildingIndexes;
+        long onlineOperations = building + gsiCreates.size() + gsiDeletes.size() + vectorCreates.size()
+                + vectorDeletes.size() - takingOver;
         if (onlineOperations > 1) {
             throw new AwsException("LimitExceededException",
                     "Subscriber limit exceeded: Only 1 online index can be created or deleted "
                     + "simultaneously per table", 400);
         }
-        validateVectorIndexes(creates, table.getVectorIndexes(), attributeDefinitions, billingMode);
     }
 
     /**
@@ -5359,7 +5515,9 @@ public class DynamoDbService {
     private void validateIndexKeyTypes(TableDefinition table, JsonNode item, boolean isUpdate) {
         if (table.getGlobalSecondaryIndexes() != null) {
             for (GlobalSecondaryIndex gsi : table.getGlobalSecondaryIndexes()) {
-                validateIndexKeySchema(table, item, gsi.getIndexName(), gsi.getKeySchema(), isUpdate);
+                if (!gsi.inAllocation()) {
+                    validateIndexKeySchema(table, item, gsi.getIndexName(), gsi.getKeySchema(), isUpdate);
+                }
             }
         }
         if (table.getLocalSecondaryIndexes() != null) {
@@ -5644,10 +5802,9 @@ public class DynamoDbService {
             return true;
         }
         List<String> partitionKeys = accessPath.partitionKeyNames();
-        Set<String> keyAttributes = accessPath.keyAttributeNames();
         for (JsonNode item : partition) {
             if (compareKeyAttributes(item, last, partitionKeys) == 0
-                    && keyAttributes.stream().allMatch(key -> hasNonNullAttribute(item, key))
+                    && accessPath.contains(item)
                     && readOrder.compare(item, last) > 0) {
                 return true;
             }
@@ -6706,10 +6863,21 @@ public class DynamoDbService {
         if (tableStore instanceof AccountAwareStorageBackend<TableDefinition> tables) {
             for (AccountAwareStorageBackend.AccountEntry<TableDefinition> entry : tables.scanAllAccountEntries(k -> true)) {
                 TableDefinition table = entry.value();
-                if ("CREATING".equals(table.getTableStatus())
+                boolean settledIndex = false;
+                for (GlobalSecondaryIndex gsi : table.getGlobalSecondaryIndexes()) {
+                    if (gsi.creating()) {
+                        gsi.setIndexStatus(null);
+                        gsi.setBackfilling(null);
+                        settledIndex = true;
+                    }
+                }
+                boolean interrupted = "CREATING".equals(table.getTableStatus())
                         || ("UPDATING".equals(table.getTableStatus()) && table.getVectorIndexes().stream()
-                                .noneMatch(index -> "CREATING".equals(index.getIndexStatus())))) {
-                    table.setTableStatus("ACTIVE");
+                                .noneMatch(index -> "CREATING".equals(index.getIndexStatus())));
+                if (interrupted || settledIndex) {
+                    if (interrupted) {
+                        table.setTableStatus("ACTIVE");
+                    }
                     tables.putForAccount(entry.accountId(), entry.key(), table);
                 } else if ("DELETING".equals(table.getTableStatus())) {
                     String region = entry.key().substring(0, entry.key().indexOf("::"));

@@ -60,7 +60,8 @@ class DynamoDbPartiQLHandler {
             // The read reports a table name it cannot resolve once the terms pass.
             return;
         }
-        boolean multiAttributeKey = table.filter(found -> found.findGsi(select.index()).isPresent())
+        boolean multiAttributeKey = table
+                .filter(found -> found.findGsi(select.index()).filter(gsi -> !gsi.creating()).isPresent())
                 .map(found -> DynamoDbAccessPath.resolve(found, select.index()).hasMultiAttributeKey())
                 .orElse(false);
         if (multiAttributeKey) {

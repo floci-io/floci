@@ -207,10 +207,8 @@ final class DynamoDbWriteCapacity {
         if (item == null) {
             return null;
         }
-        for (KeySchemaElement element : keySchema) {
-            if (!item.has(element.getAttributeName())) {
-                return null;
-            }
+        if (!DynamoDbAccessPath.ofKeySchema(table, keySchema).contains(item)) {
+            return null;
         }
         if (projectionType == null || "ALL".equals(projectionType)) {
             return item;
