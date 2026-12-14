@@ -532,7 +532,10 @@ These operations store what they are given and return it, so code that manages t
 - The viewer address that `X-Forwarded-For` ends in, that `CloudFront-Viewer-Address` carries with its
   port, and that a signed URL's or cookie's `AWS:SourceIp` condition matches is that of the connection the viewer
   request arrived on. With [TLS](../configuration/tls.md) on, it is the client Floci's TLS proxy
-  accepted, not the proxy's own loopback connection. A viewer's own `X-Forwarded-For` doesn't change it.
+  accepted, not the proxy's own loopback connection. Otherwise it is the request's remote address as Quarkus gives
+  it: behind a trusted reverse proxy set up as in [Behind a reverse proxy](#behind-a-reverse-proxy), the client
+  address that proxy forwards. A forwarding header from anyone else, such as a viewer's own `X-Forwarded-For`,
+  doesn't change it.
 - The eight AWS managed origin request policies are available by their AWS IDs through
   `GetOriginRequestPolicy` and `ListOriginRequestPolicies` (`Type` is `managed` or `custom`), and
   cannot be updated or deleted. The seven AWS managed cache policies with published settings
