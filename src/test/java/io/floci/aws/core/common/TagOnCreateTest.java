@@ -520,6 +520,26 @@ class TagOnCreateTest {
                 .tagKeys());
     }
 
+    /**
+     * Elastic Load Balancing's 2012-06-01 RemoveTags lists its keys as structures holding a key alone, {@code
+     * Tags.member.N.Key}, which ElbClassicQueryHandler reads from 1 to the first number with none; the 2015-12-01 API's
+     * {@code TagKeys.member.N} under the same action is read as before. A key under another spelling is a list apart.
+     */
+    @Test
+    void classicLoadBalancingRemoveTagsIsCheckedWithTheKeysItsStructuresHold() {
+        assertEquals(List.of(List.of("owner", "env"), List.of("owner", "env", "past")),
+                TagOnCreate.of("elasticloadbalancing:RemoveTags", form("Action=RemoveTags&LoadBalancerNames.member.1=lb"
+                        + "&Tags.member.1.Key=owner&Tags.member.2.Key=env&Tags.member.4.Key=past")).orElseThrow()
+                        .tagKeys());
+        assertEquals(List.of(List.of("owner"), List.of("junk")), TagOnCreate.of("elasticloadbalancing:RemoveTags",
+                form("Action=RemoveTags&LoadBalancerNames.member.1=lb&Tags.member.1.Key=owner&tags.member.1.key=junk"))
+                .orElseThrow().tagKeys());
+        assertEquals(List.of(List.of("team")), TagOnCreate.of("elasticloadbalancing:RemoveTags",
+                form("Action=RemoveTags&ResourceArns.member.1=arn&TagKeys.member.1=team")).orElseThrow().tagKeys());
+        assertEquals(List.of(Map.of("aws:TagKeys", List.of("owner"))), contexts("elasticloadbalancing:RemoveTags",
+                json("{\"LoadBalancerNames\":[\"lb\"],\"Tags\":[{\"Key\":\"owner\"}]}")));
+    }
+
     /** A body's list of keys sent as an object is read by its values, as the Logs and KMS handlers iterate it. */
     @Test
     void aListOfKeysSentAsAnObjectIsReadByItsValues() {

@@ -245,11 +245,11 @@ final class TagOnCreate {
             // A list the model gives in the query string is in the body where the operation is sent over the JSON
             // protocol its service also serves it by (Athena's UntagResource), and in a state machine's task.
             if (body != null && body.isObject()) {
-                tagKeys.addAll(keysInBody(body, list.step()));
+                tagKeys.addAll(keysInBody(body, list));
             }
             // No REST-XML service takes a list the model gives in the query string in its body.
             if (xml != null && !list.inQueryString()) {
-                tagKeys.addAll(keysAt(xml, list.step()));
+                tagKeys.addAll(keysAt(xml, list));
             }
         }
         List<Scoped> scopedSets = new ArrayList<>();
@@ -315,8 +315,9 @@ final class TagOnCreate {
      * read them ({@link XmlParser#valuesAt}): CloudFront's at {@code Items/Key}, Route 53's at
      * {@code RemoveTagKeys/Key}. None where the body lists none or does not parse.
      */
-    private static List<List<String>> keysAt(String xml, PassedRoleMembers.Step list) {
-        return PassedRoles.xmlPath(List.of(list)).map(path -> {
+    private static List<List<String>> keysAt(String xml, TagOnCreateMembers.KeyList list) {
+        return PassedRoles.xmlPath(List.of(list.step())).map(elements -> list.key() == null ? elements
+                : elements + "." + list.key()).map(path -> {
             Map<String, List<String>> values = XmlParser.valuesAt(xml, List.of(path));
             List<String> keys = values == null ? List.of() : values.getOrDefault(path, List.of());
             return keys.isEmpty() ? List.<List<String>>of() : List.of(distinct(keys));
@@ -347,7 +348,7 @@ final class TagOnCreate {
             }
         }
         Pattern name = Pattern.compile("(?<spelling>" + anyCase(list.queryStep().name())
-                + "(?:\\.[A-Za-z]+)?)\\.(?<index>\\d+)");
+                + "(?:\\.[A-Za-z]+)?)\\.(?<index>\\d+)" + (list.key() == null ? "" : "\\." + anyCase(list.key())));
         Map<String, List<Map.Entry<String, String>>> spellings = new LinkedHashMap<>();
         form.forEach((parameter, value) -> {
             Matcher matcher = name.matcher(parameter);
@@ -390,7 +391,8 @@ final class TagOnCreate {
             // RedshiftQueryHandler through AwsQueryLists, under the name the list's shape gives its members too.
             case "redshift:DeleteTags" -> List.of(params -> AwsQueryLists.values(params, name,
                     step.key().isEmpty() ? null : step.key()));
-            default -> List.of(params -> toFirstGap(params, sdkPrefix(step, false)));
+            default -> List.of(params -> numberedToFirstGap(params, sdkPrefix(step, false),
+                    list.key() == null ? "" : "." + list.key()));
         };
     }
 
@@ -398,15 +400,26 @@ final class TagOnCreate {
     private static List<String> toFirstGap(MultivaluedMap<String, String> params, String... prefixes) {
         List<String> values = new ArrayList<>();
         for (String prefix : prefixes) {
-            for (int i = 1; ; i++) {
-                String value = params.getFirst(prefix + "." + i);
-                if (value == null) {
-                    break;
-                }
-                values.add(value);
-            }
+            values.addAll(numberedToFirstGap(params, prefix, ""));
         }
         return values;
+    }
+
+    /**
+     * The values of {@code prefix.N} followed by {@code suffix}, from 1 to the first number with none: with a suffix
+     * naming a field, that field of each numbered structure, as ElbClassicQueryHandler reads RemoveTags'
+     * {@code Tags.member.N.Key}.
+     */
+    private static List<String> numberedToFirstGap(MultivaluedMap<String, String> params, String prefix,
+                                                   String suffix) {
+        List<String> values = new ArrayList<>();
+        for (int i = 1; ; i++) {
+            String value = params.getFirst(prefix + "." + i + suffix);
+            if (value == null) {
+                return values;
+            }
+            values.add(value);
+        }
     }
 
     /** The tag keys a query string lists under the list's name in any case: one list for each spelling. */
@@ -424,18 +437,26 @@ final class TagOnCreate {
      * The tag keys a body lists under the list's name in any case, each element as text: a list for each spelling. An
      * object's values are read as its elements, as the CloudWatch Logs and KMS handlers iterate whichever they get.
      */
-    private static List<List<String>> keysInBody(JsonNode body, PassedRoleMembers.Step list) {
+    private static List<List<String>> keysInBody(JsonNode body, TagOnCreateMembers.KeyList list) {
         List<List<String>> found = new ArrayList<>();
         body.properties().forEach(member -> {
-            if (member.getKey().equalsIgnoreCase(list.name()) && member.getValue().isContainer()
+            if (member.getKey().equalsIgnoreCase(list.step().name()) && member.getValue().isContainer()
                     && !member.getValue().isEmpty()) {
                 List<String> keys = new ArrayList<>();
-                member.getValue().forEach(key -> {
-                    if (!key.isNull()) {
-                        keys.add(JsonNodes.asText(key));
+                member.getValue().forEach(element -> {
+                    if (list.key() == null && !element.isNull()) {
+                        keys.add(JsonNodes.asText(element));
+                    } else if (list.key() != null) {
+                        // A structure holding the key alone, under its name in any case.
+                        element.properties().stream().filter(field -> field.getKey().equalsIgnoreCase(list.key())
+                                && !field.getValue().isNull()).forEach(field -> keys.add(JsonNodes.asText(
+                                field.getValue())));
                     }
                 });
-                found.add(distinct(keys));
+                // A list of structures none of which holds a key lists no key to check.
+                if (list.key() == null || !keys.isEmpty()) {
+                    found.add(distinct(keys));
+                }
             }
         });
         return found;
