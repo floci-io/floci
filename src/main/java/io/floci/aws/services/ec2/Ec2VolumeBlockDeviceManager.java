@@ -20,11 +20,13 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Function;
@@ -52,6 +54,9 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
     private final EmulatorConfig config;
 
     private final Map<String, String> activeLoopDevices = new ConcurrentHashMap<>();
+    private final AtomicBoolean shuttingDown = new AtomicBoolean();
+    /** Volume id to the container of the instance it is attached to, as EC2 reported it for the process shutdown. */
+    private final Map<String, String> attachedAtShutdown = new ConcurrentHashMap<>();
 
     private volatile Boolean dockerAvailableCached;
     private volatile long dockerAvailableCheckTime;
@@ -509,10 +514,38 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
         }
     }
 
+    /** Marks the coming teardown as the process shutdown, not a reset or nuke (see {@link #stopManagedContainers}). */
+    @Override
+    public void beginShutdown() {
+        shuttingDown.set(true);
+    }
+
+    /**
+     * Runs after EC2's own teardown, which stops the instance containers it does not keep running: a loop device is
+     * held by the instance a volume is attached to, so whether it is still in use is known only once they have stopped.
+     */
+    @Override
+    public int teardownOrder() {
+        return 1;
+    }
+
+    /**
+     * Tells the coming process shutdown which container each attached volume's instance runs in, so the loop devices
+     * of the instances still running when it releases them are kept (see {@link #stopManagedContainers}).
+     */
+    public void attachedAtShutdown(Map<String, String> volumeContainers) {
+        attachedAtShutdown.putAll(volumeContainers);
+    }
+
     /**
      * Removes the helper container on shutdown and on a state reset. The helper is looked up by
      * name and never created here, so one left behind by an earlier process is collected too.
      * Backing files stay in storage, and the next volume operation recreates the helper.
+     *
+     * <p>On the process shutdown, the loop device of a volume attached to an instance still running (an EKS node
+     * kept running with its cluster) stays bound: detaching a device in use only marks it to be released when it is
+     * last closed, so the instance's next unmount would release it, and its device node, which a restarted Floci
+     * points at the same loop device, would then reach nothing. The restart finds it bound and reuses it.
      */
     @Override
     public synchronized void stopManagedContainers() {
@@ -531,20 +564,27 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
             return;
         }
         if (Boolean.TRUE.equals(helper.getState().getRunning())) {
-            // One pass per file: a loop device still held open by an instance container is
-            // detached lazily and stays listed, so retrying it until it disappears would spin.
-            // Every loop is tried, and one that would not detach fails the script so it is reported.
+            // One pass per file: a loop device something still holds open is only marked to be
+            // released on its last close and stays listed, so retrying it until it disappears would
+            // spin. Every loop is tried, and one that would not detach fails the script so it is
+            // reported. The backing files of the volumes kept in use come as arguments and are skipped.
             String script = SHELL_LOOP_FINDER
                     + "failed=0\n"
                     + "for f in /volumes/*.raw; do\n"
                     + "  [ -f \"$f\" ] || continue\n"
+                    + "  for kept in \"$@\"; do [ \"$f\" = \"$kept\" ] && continue 2; done\n"
                     + "  for loop in $(find_loops \"$f\"); do\n"
                     + "    losetup -d \"$loop\" 2>/dev/null || { echo \"could not detach $loop from $f\"; failed=1; }\n"
                     + "  done\n"
                     + "done\n"
                     + "exit $failed";
+            List<String> command = new ArrayList<>(List.of("sh", "-c", script, "release"));
+            for (String volumeId : volumesInUseAtShutdown()) {
+                LOG.infov("EC2 volume {0} keeps its loop device: its instance keeps running", volumeId);
+                command.add("/volumes/" + volumeId + ".raw");
+            }
             ContainerExec.Result released = execInContainer(helper.getId(),
-                    new String[]{"sh", "-c", script}, DEFAULT_TIMEOUT_SECONDS);
+                    command.toArray(String[]::new), DEFAULT_TIMEOUT_SECONDS);
             if (released.exitCode() != 0) {
                 LOG.warnv("Failed to release loop devices before removing EC2 volume helper container {0}: {1}",
                         helperName, released.summary());
@@ -553,6 +593,21 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
         // The helper only sleeps and would ignore SIGTERM as PID 1, so do not wait on a graceful stop.
         lifecycleManager.stopAndRemove(helper.getId(), null, 0);
         activeLoopDevices.clear();
+    }
+
+    /** On the process shutdown, the volumes attached to an instance whose container is still running; else none. */
+    private List<String> volumesInUseAtShutdown() {
+        if (!shuttingDown.get()) {
+            return List.of();
+        }
+        List<String> inUse = new ArrayList<>();
+        attachedAtShutdown.forEach((volumeId, containerId) -> {
+            if (lifecycleManager.isContainerRunning(containerId)) {
+                inUse.add(volumeId);
+            }
+        });
+        inUse.sort(null);
+        return inUse;
     }
 
     private ContainerExec.Result execInContainer(String containerId, String[] cmd, int timeoutSeconds) {

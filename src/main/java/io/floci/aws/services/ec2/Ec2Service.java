@@ -1599,6 +1599,21 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private void restoreAttachedVolumesOnStartup() {
+        for (BlockDeviceAttachment attachment : blockDeviceAttachments()) {
+            Instance inst = attachment.instance();
+            if (inst.getDockerContainerId() != null
+                    && containerManager.isContainerRunning(inst.getDockerContainerId())) {
+                restoreVolumeDevice(attachment.volume(), inst, attachment.device());
+            }
+        }
+    }
+
+    /** A volume attached to an instance as a block device, at {@code device}. */
+    private record BlockDeviceAttachment(Volume volume, String device, Instance instance) {
+    }
+
+    /** The attachments of every account's volumes to an instance that exists, except root volumes. */
+    private List<BlockDeviceAttachment> blockDeviceAttachments() {
         Map<String, Volume> allVolumes;
         if (volumes instanceof AccountAwareStorageBackend<?> rawAccountAware) {
             @SuppressWarnings("unchecked")
@@ -1611,6 +1626,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
         }
 
+        List<BlockDeviceAttachment> attachments = new ArrayList<>();
         for (Volume vol : allVolumes.values()) {
             if (vol == null || !"in-use".equals(vol.getState()) || vol.getAttachments().isEmpty()) {
                 continue;
@@ -1629,12 +1645,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         || att.getDevice().equals(inst.getRootDeviceName())) {
                     continue;
                 }
-                if (inst.getDockerContainerId() != null
-                        && containerManager.isContainerRunning(inst.getDockerContainerId())) {
-                    restoreVolumeDevice(vol, inst, att.getDevice());
-                }
+                attachments.add(new BlockDeviceAttachment(vol, att.getDevice(), inst));
             }
         }
+        return attachments;
     }
 
     public void restoreAttachedVolumesForInstance(String region, Instance inst) {
@@ -7003,6 +7017,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                 LOG.warnv("Failed to stop EC2 instance container {0} on shutdown: {1}",
                         inst.getDockerContainerId(), e.getMessage());
             }
+        }
+        if (shuttingDown.get() && volumeBlockDeviceManager != null) {
+            // The volume manager tears down after this and keeps the loop devices of the instances still running.
+            Map<String, String> volumeContainers = new HashMap<>();
+            for (BlockDeviceAttachment attachment : blockDeviceAttachments()) {
+                if (attachment.instance().getDockerContainerId() != null) {
+                    volumeContainers.put(attachment.volume().getVolumeId(),
+                            attachment.instance().getDockerContainerId());
+                }
+            }
+            volumeBlockDeviceManager.attachedAtShutdown(volumeContainers);
         }
     }
 
