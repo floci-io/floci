@@ -11,6 +11,7 @@ import io.floci.aws.core.common.AwsQueryResponse;
 import io.floci.aws.core.common.AwsRegionFacts;
 import io.floci.aws.core.common.BackupWindows;
 import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.RdsFamilyQuerySupport;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.common.docker.ContainerRejectedException;
@@ -448,6 +449,14 @@ public class RdsQueryHandler {
                 throw new AwsException("DBInstanceNotFound",
                         "DBInstance " + identifier + " not found.", 404);
             }
+            // The db-cluster-id filter keeps the instances of the named clusters (identifiers or ARNs); without it
+            // a caller asking for one cluster's instances got every instance in the account.
+            List<String> clusterIds = extractRdsFilterValues(params, "db-cluster-id");
+            if (!clusterIds.isEmpty()) {
+                result = result.stream()
+                        .filter(i -> RdsFamilyQuerySupport.inCluster(i.getDbClusterIdentifier(), clusterIds))
+                        .toList();
+            }
             List<String> engines = engineFilter(params);
             XmlBuilder xml = new XmlBuilder().start("DBInstances");
             for (DbInstance i : result) {
@@ -462,12 +471,14 @@ public class RdsQueryHandler {
             boolean listForm = (identifier == null || identifier.isBlank())
                     && extractRdsFilterValues(params, "dbi-resource-id").isEmpty();
             if (listForm && (engines.isEmpty() || engines.contains(DOCDB_ENGINE))) {
-                for (String row : docDbQueryHandler.instanceRowsXml(filterId)) {
+                for (String row : clusterIds.isEmpty() ? docDbQueryHandler.instanceRowsXml(filterId)
+                        : docDbQueryHandler.instanceRowsXml(filterId, clusterIds)) {
                     xml.start("DBInstance").raw(row).end("DBInstance");
                 }
             }
             if (listForm && (engines.isEmpty() || engines.contains(NEPTUNE_ENGINE))) {
-                for (String row : neptuneQueryHandler.instanceRowsXml(filterId, region)) {
+                for (String row : clusterIds.isEmpty() ? neptuneQueryHandler.instanceRowsXml(filterId, region)
+                        : neptuneQueryHandler.instanceRowsXml(filterId, region, clusterIds)) {
                     xml.start("DBInstance").raw(row).end("DBInstance");
                 }
             }

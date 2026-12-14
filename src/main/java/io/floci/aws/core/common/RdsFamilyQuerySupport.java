@@ -4,6 +4,8 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
+import java.util.Collection;
+
 /**
  * Query-protocol operations that RDS, DocumentDB, and Neptune answer identically, since
  * DocumentDB and Neptune both accept the RDS-family wire protocol and claim compatibility for
@@ -13,6 +15,27 @@ import org.jboss.logging.Logger;
 public final class RdsFamilyQuerySupport {
 
     private RdsFamilyQuerySupport() {
+    }
+
+    /**
+     * Whether an instance belongs to one of the clusters a {@code db-cluster-id} filter names, the way
+     * DescribeDBInstances applies it: a value is a cluster identifier (matched without regard to case) or a
+     * cluster ARN. An empty filter matches every instance; an instance outside any cluster matches only that.
+     */
+    public static boolean inCluster(String instanceClusterId, Collection<String> clusterFilter) {
+        if (clusterFilter == null || clusterFilter.isEmpty()) {
+            return true;
+        }
+        if (instanceClusterId == null || instanceClusterId.isBlank()) {
+            return false;
+        }
+        for (String wanted : clusterFilter) {
+            String id = AwsArnUtils.resourceIfArnFor(wanted, "rds", "cluster").orElse(wanted);
+            if (instanceClusterId.equalsIgnoreCase(id)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
