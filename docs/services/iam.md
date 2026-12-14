@@ -3869,7 +3869,10 @@ resource, so its tags are checked on that one, built from the parent's ARN with 
 listeners and rules, holds. A create that names another resource beside the one it makes tags the
 one it makes alone, the resource of the type it is named after: Cloud Map's `CreateService` is
 checked on its namespace and on `service/*`, and its tags on `service/*`; CodePipeline's
-`PutWebhook` on the webhook and the pipeline it connects to, and its tags on the webhook. A create
+`PutWebhook` on the webhook and the pipeline it connects to, and its tags on the webhook. An operation
+named with another verb is such a create where the rest of its name is a type's whole name and its response
+answers that type's id, which its request does not give: Batch's `SubmitJob` is checked on its queue, its job
+definition and `job/*`, and its tags on `job/*`, as `SubmitServiceJob`'s are on `service-job/*`. A create
 whose action acts on no resource type is checked on `*`, and its tags on the resource it makes, of the
 type it is named after with the ids its service mints open, where its tagging action acts on that type:
 Resource Explorer's `CreateView` on `view/<ViewName>/*`, OAM's `CreateSink` on `sink/*`, ACM's
