@@ -17,13 +17,14 @@ import io.floci.aws.services.ec2.model.Volume;
 import io.floci.aws.services.ec2.model.VolumeAttachment;
 import io.floci.aws.testing.HelperShellFixture;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -31,6 +32,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.logging.Level;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -91,7 +93,7 @@ class Ec2VolumeBlockDeviceManagerTest {
     @Test
     void attachVolumeCreatesTheDeviceBeforeReportingSuccess() {
         List<List<String>> helperCommands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID,
-                0, "1 /dev/loop3", "");
+                0, "1 /dev/loop3 0", "");
         List<List<String>> targetCommands = ContainerExecStubs.completeEveryExec(dockerClient, "guest", 0, "", "");
 
         assertEquals(Optional.of("/dev/xvdf"), manager.attachVolume(volume(), runningInstance(), "xvdf"));
@@ -119,7 +121,7 @@ class Ec2VolumeBlockDeviceManagerTest {
     @Test
     void guestDeviceFailureCleansUpAndAllowsRetry() {
         List<List<String>> helperCommands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID,
-                0, "1 /dev/loop3", "");
+                0, "1 /dev/loop3 0", "");
         List<List<String>> targetCommands = ContainerExecStubs.completeEveryExec(dockerClient, "guest",
                 List.of(1L, 0L, 0L), "", "");
         Instance instance = runningInstance();
@@ -133,7 +135,7 @@ class Ec2VolumeBlockDeviceManagerTest {
     @Test
     void failedRestoreDoesNotReleaseTheReusedLoopAndCanBeRetried() {
         List<List<String>> helperCommands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID,
-                0, "0 /dev/loop3", "");
+                0, "0 /dev/loop3 0", "");
         ContainerExecStubs.completeEveryExec(dockerClient, "guest", List.of(1L, 0L, 0L), "", "");
         Volume volume = volume();
         VolumeAttachment attachment = new VolumeAttachment();
@@ -154,11 +156,24 @@ class Ec2VolumeBlockDeviceManagerTest {
         assertEquals(2, helperCommands.size());
     }
 
+    /**
+     * The helper says whether it bound a new loop or reused one, and whether the reused one is marked to be
+     * released at its last close, which it reads from the loop's sysfs autoclear file; a file it cannot read counts
+     * as not marked.
+     */
     @ParameterizedTest
-    @ValueSource(booleans = {true, false})
-    void helperReportsWhetherItAllocatedOrReusedTheLoop(boolean reused, @TempDir Path directory) throws Exception {
+    @CsvSource({
+            "true, 1, 0 /dev/loop3 1",
+            "true, 0, 0 /dev/loop3 0",
+            "true, missing, 0 /dev/loop3 0",
+            "false, 1, 1 /dev/loop3 0",
+            "false, missing, 1 /dev/loop3 0",
+    })
+    void helperReportsWhetherItAllocatedOrReusedTheLoopAndItsAutoclearMark(boolean reused, String autoclear,
+                                                                          String expected, @TempDir Path directory)
+            throws Exception {
         List<List<String>> helperCommands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID,
-                0, "1 /dev/loop3", "");
+                0, "1 /dev/loop3 0", "");
         ContainerExecStubs.completeEveryExec(dockerClient, "guest", 0, "", "");
         manager.attachVolume(volume(), runningInstance(), "/dev/xvdf");
         String script = helperCommands.getFirst().get(2);
@@ -170,19 +185,68 @@ class Ec2VolumeBlockDeviceManagerTest {
                 + "    *) return 1;;\n"
                 + "  esac\n"
                 + "}\n"
-                + "mknod() { :; }\n";
+                + "mknod() { :; }\n"
+                + "cat() {\n"
+                + "  [ \"$1\" = /sys/block/loop3/loop/autoclear ] || { command cat \"$@\"; return; }\n"
+                + ("missing".equals(autoclear)
+                        ? "  echo \"cat: can't open '$1': No such file or directory\" >&2; return 1\n"
+                        : "  echo " + autoclear + "\n")
+                + "}\n";
         Path rawFile = Files.createFile(directory.resolve("volume.raw"));
         int exitCode = HelperShellFixture.run(
                 new String[]{"sh", "-c", fakeCommands + script, "helper", rawFile.toString(), "1"}, directory, Map.of());
         String output = HelperShellFixture.output(directory).trim();
         assertEquals(0, exitCode, output);
-        assertEquals((reused ? "0" : "1") + " /dev/loop3", output);
+        assertEquals(expected, output);
+    }
+
+    /**
+     * A restore that reuses a loop an earlier release marked to be released at its last close warns once, naming
+     * the loop, the volume and the instance, and still restores the device without detaching the loop.
+     */
+    @Test
+    void restoreWarnsOnceWhenTheReusedLoopIsMarkedToBeReleased() {
+        List<List<String>> helperCommands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID,
+                0, "0 /dev/loop3 1", "");
+        ContainerExecStubs.completeEveryExec(dockerClient, "guest", 0, "", "");
+
+        List<String> warnings = restoreWarnings();
+
+        String warning = "Loop device /dev/loop3 of volume vol-1 on instance i-1 was marked to be released by an"
+                + " earlier Floci's shutdown, so the volume loses its device at the instance's next unmount. Stop the"
+                + " instance, or the EKS cluster it belongs to, and restart Floci so the volume gets a new loop device.";
+        assertEquals(List.of(warning), warnings);
+        assertEquals(1, helperCommands.size(), "the restore must not detach the loop");
+    }
+
+    @Test
+    void restoreOfAnUnmarkedLoopDoesNotWarn() {
+        ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "0 /dev/loop3 0", "");
+        ContainerExecStubs.completeEveryExec(dockerClient, "guest", 0, "", "");
+
+        assertEquals(List.of(), restoreWarnings());
+    }
+
+    private List<String> restoreWarnings() {
+        Volume volume = volume();
+        VolumeAttachment attachment = new VolumeAttachment();
+        attachment.setVolumeId(volume.getVolumeId());
+        attachment.setDevice("/dev/xvdf");
+        attachment.setState("attached");
+        Instance instance = runningInstance();
+        return LogCapture.captureFromThisThread(Ec2VolumeBlockDeviceManager.class,
+                        () -> manager.restoreInstanceVolumeDevices(instance, List.of(attachment),
+                                id -> Optional.of(volume)))
+                .stream()
+                .filter(record -> record.getLevel().intValue() >= Level.WARNING.intValue())
+                .map(LogCapture::formatted)
+                .toList();
     }
 
     @Test
     void cleanupFailureStillReportsTheOriginalAttachmentError() {
         List<List<String>> helperCommands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID,
-                List.of(0L, 1L), "1 /dev/loop3", "");
+                List.of(0L, 1L), "1 /dev/loop3 0", "");
         ContainerExecStubs.completeEveryExec(dockerClient, "guest", 1, "", "permission denied");
 
         AwsException error = assertThrows(AwsException.class,
@@ -311,7 +375,7 @@ class Ec2VolumeBlockDeviceManagerTest {
         when(builder.build()).thenReturn(spec);
         when(lifecycleManager.createAndStart(spec))
                 .thenReturn(new ContainerLifecycleManager.ContainerInfo(CREATED_HELPER_ID, Map.of()));
-        ContainerExecStubs.completeEveryExec(dockerClient, CREATED_HELPER_ID, 0, "1 /dev/loop3", "");
+        ContainerExecStubs.completeEveryExec(dockerClient, CREATED_HELPER_ID, 0, "1 /dev/loop3 0", "");
         ContainerExecStubs.completeEveryExec(dockerClient, "guest", 0, "", "");
         return builder;
     }
