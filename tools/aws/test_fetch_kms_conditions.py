@@ -151,8 +151,29 @@ USAGE = ('<h2 id="last-usage">Last usage</h2><p>Intro.</p><h3 id="tracked-crypto
            "encryption. Last usage information is recorded for both keys independently.</p></li></ul>")
 
 
-def pages(rows: str = ROWS, sections: str = SECTIONS, usage: str = USAGE):
-    return {f.PAGE: page(rows), f.GUIDE: guide(sections), f.USAGE: usage}.__getitem__
+# The page on creating multi-Region primary keys, as the guide marks it up.
+ANSWER = ('<code class="computeroutput" copy="false"><span>{</span>\n    "KeyMetadata": <span>{</span>\n'
+          '        "KeyId": "mrk-1234abcd12ab34cd56ef1234567890ab",\n        "MultiRegion": true,\n'
+          '        "MultiRegionConfiguration": <span>{</span> \n            "MultiRegionKeyType": "PRIMARY",\n'
+          '            "ReplicaKeys": [ ]\n      }\n    }\n}</code>')
+SAMPLE = ('<pre class="programlisting"><div class="code-btn-container"></div><code class="bash ">'
+          '<code class="userinput"><code class="prompt" copy="false">$ </code></code>'
+          'aws kms create-key --multi-region\n' + ANSWER + "</code></pre>")
+CREATE_PRIMARY = ('<html><script>var x = "To create a multi-Region primary key, use the Fake operation.";</script>'
+                  '<h1 class="topictitle" id="create-primary-keys">Create multi-Region primary keys</h1><p>To create a '
+                  'multi-Region primary key, the principal needs the <a>same permissions</a> that they need to create '
+                  'any KMS key. You can use the <a href="./conditions-kms.html">kms:MultiRegionKeyType</a> condition '
+                  'key to allow or deny permission to create\n        multi-Region primary keys.</p>'
+                  '<awsui-expandable-section header="Using the AWS KMS API"><p>To create a multi-Region primary key, '
+                  'use the <a>CreateKey</a> operation. Use the\n <code class="code">MultiRegion</code> parameter '
+                  'with a value of <code class="code">True</code>.</p><p>For example, the following command creates a '
+                  'multi-Region primary key.</p>' + SAMPLE + '</awsui-expandable-section>'
+                  '<div class="prev-next"><div>Create multi-Region replica keys</div></div></html>')
+
+
+def pages(rows: str = ROWS, sections: str = SECTIONS, usage: str = USAGE, create_primary: str = CREATE_PRIMARY):
+    return {f.PAGE: page(rows), f.GUIDE: guide(sections), f.USAGE: usage,
+            f.CREATE_PRIMARY: create_primary}.__getitem__
 
 
 def test_each_key_the_rows_give_the_caller_s_account_or_the_key_of_each_pair_is_read():
@@ -171,9 +192,10 @@ def test_each_key_the_rows_give_the_caller_s_account_or_the_key_of_each_pair_is_
 
 def test_each_key_whose_section_of_the_guide_names_its_parameter_is_read_from_it():
     keys = {entry["key"]: entry for entry in f.build(pages())["keys"]}
-    assert "kms:MultiRegionKeyType" not in keys
+    # Its section names no parameter: the key is read from the page on creating multi-Region primary keys alone.
+    assert keys["kms:MultiRegionKeyType"]["command"] == "aws kms create-key --multi-region"
     read = {key: (entry.get("member"), entry.get("operations")) for key, entry in keys.items()
-            if "member" in entry and "prefix" not in entry}
+            if "member" in entry and "prefix" not in entry and "given" not in entry}
     assert read == {
         "kms:DataKeyPairSpec": ("KeyPairSpec", ["GenerateDataKeyPair", "GenerateDataKeyPairWithoutPlaintext"]),
         "kms:EncryptionAlgorithm": ("EncryptionAlgorithm", ["Decrypt", "Encrypt", "ReEncrypt"]),
@@ -270,6 +292,45 @@ def test_a_usage_page_whose_layout_or_wording_changed_is_refused():
             f.build(pages(usage=changed))
 
 
+def test_a_key_allowing_the_creation_of_a_kind_of_kms_key_holds_what_the_sample_creating_it_answers():
+    keys = {entry["key"]: entry for entry in f.build(pages())["keys"]}
+    entry = keys["kms:MultiRegionKeyType"]
+    assert {name: value for name, value in entry.items() if "entence" not in name} == {
+        "key": "kms:MultiRegionKeyType", "member": "MultiRegion", "operations": ["CreateKey"], "given": "True",
+        "value": "PRIMARY", "command": "aws kms create-key --multi-region"}
+    assert entry["sentence"].endswith("allow or deny permission to create multi-Region primary keys.")
+    assert entry["createSentence"] == ("To create a multi-Region primary key, use the CreateKey operation. Use the "
+                                       "MultiRegion parameter with a value of True.")
+    assert f.kebab("CreateKey") == "create-key" and f.kebab("MultiRegion") == "multi-region"
+
+
+def test_a_page_on_creating_a_kind_of_kms_key_saying_it_otherwise_is_refused():
+    for original, reworded, refusal in (
+            ("to allow or deny permission to create", "to allow creating", "does not say once which key"),
+            ("use the <a>CreateKey</a> operation.", "call <a>CreateKey</a>.", "does not say once which key"),
+            ("create\n        multi-Region primary keys.", "create\n        multi-Region keys.",
+             "does not say once which key"),
+            ("parameter with a value of", "parameter set to", "does not give the parameter")):
+        with pytest.raises(ValueError, match=refusal):
+            f.build(pages(create_primary=CREATE_PRIMARY.replace(original, reworded, 1)))
+    # A sample of another command, or answering the property other than once, gives no value.
+    for changed in (CREATE_PRIMARY.replace("create-key --multi-region", "create-key"),
+                    CREATE_PRIMARY.replace("aws kms create-key", "aws kms replicate-key"),
+                    CREATE_PRIMARY.replace('"MultiRegionKeyType": "PRIMARY",', ""),
+                    CREATE_PRIMARY.replace(SAMPLE, SAMPLE + SAMPLE.replace("PRIMARY", "REPLICA"))):
+        with pytest.raises(ValueError, match="no one sample of aws kms create-key --multi-region answering"):
+            f.build(pages(create_primary=changed))
+    # A sample naming the property twice in one object, which a decoder keeps only the last of, is refused.
+    with pytest.raises(ValueError, match="naming a member twice in one object"):
+        f.build(pages(create_primary=CREATE_PRIMARY.replace(
+            '"MultiRegionKeyType": "PRIMARY",', '"MultiRegionKeyType": "REPLICA", "MultiRegionKeyType": "PRIMARY",')))
+    # The key has to be one a row gives a property of the KMS key an operation creates.
+    with pytest.raises(ValueError, match="gives kms:MultiRegionKey no property"):
+        f.build(pages(create_primary=CREATE_PRIMARY.replace(">kms:MultiRegionKeyType<", ">kms:MultiRegionKey<")))
+    with pytest.raises(ValueError, match="has no body"):
+        f.build(pages(create_primary=CREATE_PRIMARY.replace('class="topictitle"', "")))
+
+
 def test_a_page_whose_layout_or_wording_changed_is_refused():
     with pytest.raises(ValueError, match="no section of condition keys"):
         f.build({f.PAGE: ROWS, f.GUIDE: guide()}.__getitem__)
@@ -361,11 +422,14 @@ def test_a_policy_type_is_paired_with_the_operations_of_its_table():
 
 def test_the_file_is_stale_when_a_page_says_something_else():
     vendored = f.build(pages())
-    assert not f.stale(vendored, page(), guide(), USAGE)
-    assert f.stale(vendored, page(ROWS.replace("KeySpec property", "KeySpec value")), guide(), USAGE)
-    assert f.stale(vendored, page(), guide(SECTIONS.replace("PendingWindowInDays", "PendingWindow")), USAGE)
-    assert f.stale(vendored, page(), guide(), USAGE.replace(">Sign<", ">Verify<"))
+    assert not f.stale(vendored, page(), guide(), USAGE, CREATE_PRIMARY)
+    assert f.stale(vendored, page(), guide(), USAGE, CREATE_PRIMARY.replace("PRIMARY", "REPLICA"))
+    assert f.stale(vendored, page(ROWS.replace("KeySpec property", "KeySpec value")), guide(), USAGE, CREATE_PRIMARY)
+    assert f.stale(vendored, page(), guide(SECTIONS.replace("PendingWindowInDays", "PendingWindow")), USAGE,
+                   CREATE_PRIMARY)
+    assert f.stale(vendored, page(), guide(), USAGE.replace(">Sign<", ">Verify<"), CREATE_PRIMARY)
     assert f.stale(vendored, page(), guide(SECTIONS.replace("use an <a>alias name</a>", "use an <a>alias id</a>")),
-                   USAGE)
+                   USAGE, CREATE_PRIMARY)
     assert f.stale(vendored, page(), guide(SECTIONS.replace("<p>IAM policies only</p>",
-                                                            "<p>Key policies and IAM policies</p>")), USAGE)
+                                                            "<p>Key policies and IAM policies</p>")), USAGE,
+                   CREATE_PRIMARY)

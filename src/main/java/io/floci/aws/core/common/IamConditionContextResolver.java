@@ -52,6 +52,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
@@ -719,7 +720,12 @@ public class IamConditionContextResolver {
         Map<String, List<String>> carried = context == null ? new HashMap<>() : new HashMap<>(context);
         for (String key : RequestConditionKeys.requestKeys(action)) {
             if (RequestConditionKeys.members(action, key).contains(member)) {
-                carried.putIfAbsent(key, List.of(value));
+                // A key the table maps the member's value for takes the mapped value, as it does from a request.
+                Map<String, String> taken = RequestConditionKeys.memberValues(action, key);
+                String held = taken.isEmpty() ? value : taken.get(value);
+                if (held != null) {
+                    carried.putIfAbsent(key, List.of(held));
+                }
             }
         }
         return carried;
@@ -978,8 +984,10 @@ public class IamConditionContextResolver {
      * ({@link RequestConditionKeys#memberNames}), only those the request has, a JSON null being none, as KMS reads a
      * null constraint ({@code kms:GrantConstraintType}). A key holding a name ({@link RequestConditionKeys#namePrefix})
      * takes each value that is such a name, or an ARN of the key's own service whose resource is one, as the name
-     * ({@code kms:RequestAlias}). A key the request gives no value for holds the value the table
-     * gives it there ({@link RequestConditionKeys#defaults}).
+     * ({@code kms:RequestAlias}). A key the table gives a value for each of some values of its member
+     * ({@link RequestConditionKeys#memberValues}) takes that value for each, and nothing for another
+     * ({@code kms:MultiRegionKeyType}, {@code PRIMARY} on a CreateKey whose MultiRegion is true). A key the request
+     * gives no value for holds the value the table gives it there ({@link RequestConditionKeys#defaults}).
      */
     private static Map<String, List<String>> requestConditions(String action, Function<String, List<String>> values,
                                                                Function<String, Map<String, List<String>>> filled,
@@ -991,6 +999,13 @@ public class IamConditionContextResolver {
             for (String member : RequestConditionKeys.members(action, key)) {
                 String shape = RequestConditionKeys.shape(action, member);
                 if (!member.contains(FILLING_STEP)) {
+                    Map<String, String> taken = RequestConditionKeys.memberValues(action, key);
+                    if (!taken.isEmpty()) {
+                        // The value the table gives is the key's own, not the member's, so no spelling of its shape.
+                        addConditions(conditions, key, values.apply(member).stream().map(taken::get)
+                                .filter(Objects::nonNull).toList(), arns, null, null, false);
+                        continue;
+                    }
                     String prefix = RequestConditionKeys.namePrefix(key);
                     addConditions(conditions, key, prefix == null ? values.apply(member)
                             : prefixedNames(values.apply(member), prefix, key.substring(0, key.indexOf(':'))), arns,
