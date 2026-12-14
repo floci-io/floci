@@ -31,6 +31,7 @@ import com.github.dockerjava.api.model.WaitContainerCondition;
 import com.github.dockerjava.core.command.WaitContainerResultCallback;
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.StripedLocks;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -75,6 +76,7 @@ public class ContainerLifecycleManager {
      * {@link #createWithRecovery}.
      */
     static final String CREATE_ATTEMPT_LABEL = "floci_create_attempt_id";
+    static final String EFS_ACCESS_POINT_ROOT_LABEL = "io.floci.efs.access-point-root";
 
     // Matches crun/runc's "join keyctl '<id>': Disk quota exceeded" error, which the OCI runtime
     // reports for the kernel session-keyring quota (kernel.keys.maxkeys), not actual disk space.
@@ -103,6 +105,8 @@ public class ContainerLifecycleManager {
 
     /** Volumes whose shared-ownership root has already been initialised this process (run-once guard). */
     private final ConcurrentHashMap<String, Boolean> initializedSharedVolumes = new ConcurrentHashMap<>();
+    private final StripedLocks accessPointVolumeLocks = new StripedLocks(64);
+    private final Set<String> initializedAccessPointVolumes = ConcurrentHashMap.newKeySet();
 
     /** Daemon CPU count, resolved on first use. Null until then, so that empty can mean "unknown". */
     private final AtomicReference<Info> daemonCpuInfo = new AtomicReference<>();
@@ -1147,6 +1151,31 @@ public class ContainerLifecycleManager {
                 Optional.of(rootPermissions), initImage);
     }
 
+    /**
+     * Initializes new Lambda access-point volumes before launch. The Docker label distinguishes
+     * volumes managed by this path from existing volumes, and an on-volume marker records success
+     * across emulator restarts. A failed helper leaves the volume eligible for retry.
+     */
+    public void ensureAccessPointVolume(String volumeName, long ownerUid, long ownerGid,
+                                        String rootPermissions, String initImage) {
+        if (!isValidPermissions(rootPermissions)) {
+            throw new IllegalArgumentException("Access-point root permissions must be 3-4 octal digits");
+        }
+        synchronized (accessPointVolumeLocks.lockFor(volumeName)) {
+            if (createVolumeIfAbsent(volumeName, Map.of(EFS_ACCESS_POINT_ROOT_LABEL, "true"))) {
+                initializedAccessPointVolumes.remove(volumeName);
+            }
+            Map<String, String> labels = tryVolumeLabels(volumeName).orElseThrow(
+                    () -> new IllegalStateException("Could not read access-point volume labels: " + volumeName));
+            if ("true".equals(labels.get(EFS_ACCESS_POINT_ROOT_LABEL))
+                    && !initializedAccessPointVolumes.contains(volumeName)) {
+                initSharedVolumeRoot(volumeName, OptionalLong.of(ownerUid), OptionalLong.of(ownerGid),
+                        Optional.of(rootPermissions), initImage, true);
+                initializedAccessPointVolumes.add(volumeName);
+            }
+        }
+    }
+
     private void ensureSharedVolumeRoot(String volumeName, OptionalLong ownerUid, OptionalLong ownerGid,
                                         Optional<String> rootPermissions, String initImage) {
         // A volume created now is root:root 0755 again, so a memo left by a volume of the same name
@@ -1178,7 +1207,7 @@ public class ContainerLifecycleManager {
         // Returning null on failure leaves the volume unmemoised, so the next launch retries.
         initializedSharedVolumes.computeIfAbsent(volumeName, k -> {
             try {
-                initSharedVolumeRoot(volumeName, ownerUid, ownerGid, rootPermissions, initImage);
+                initSharedVolumeRoot(volumeName, ownerUid, ownerGid, rootPermissions, initImage, false);
                 return Boolean.TRUE;
             } catch (RuntimeException e) {
                 LOG.warnv("Failed to initialise shared volume {0} ownership: {1}", volumeName, e.getMessage());
@@ -1188,9 +1217,13 @@ public class ContainerLifecycleManager {
     }
 
     private void initSharedVolumeRoot(String volumeName, OptionalLong ownerUid, OptionalLong ownerGid,
-                                      Optional<String> rootPermissions, String initImage) {
+                                      Optional<String> rootPermissions, String initImage, boolean initializeOnce) {
         String mount = "/floci-shared-volume";
+        String marker = mount + "/.floci-efs-root-initialized";
         StringBuilder script = new StringBuilder();
+        if (initializeOnce) {
+            script.append("if [ -d ").append(marker).append(" ]; then exit 0; fi; ");
+        }
         // ownerUid and ownerGid are validated to be present together by the caller, so the chown
         // always has both operands (no trailing colon). setgid is expressed via a 4-digit octal
         // rootPermissions (e.g. "2775"), matching CreationInfo.Permissions.
@@ -1199,7 +1232,11 @@ public class ContainerLifecycleManager {
                     .append(' ').append(mount).append(" && ");
         }
         rootPermissions.ifPresent(p -> script.append("chmod ").append(p).append(' ').append(mount).append(" && "));
-        script.append("true");
+        if (initializeOnce) {
+            script.append("mkdir -m 0700 ").append(marker);
+        } else {
+            script.append("true");
+        }
 
         String image = (initImage != null && !initImage.isBlank()) ? initImage : "busybox:stable";
         imageProvider.ensureImageExists(image);
@@ -1209,6 +1246,9 @@ public class ContainerLifecycleManager {
         CreateContainerCmd command = dockerClient.createContainerCmd(image)
                 .withHostConfig(hostConfig)
                 .withCmd("sh", "-c", script.toString());
+        if (initializeOnce) {
+            command.withUser("0");
+        }
         runStorageInitHelper(command, "shared volume " + volumeName);
         LOG.infov("Initialised shared volume {0} root (cmd: {1})", volumeName, script);
     }

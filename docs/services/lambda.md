@@ -1380,11 +1380,23 @@ restarts.
 
 ### File system configs
 
-`FileSystemConfigs` accepts one EFS access point and mounts it under the
-requested `/mnt/...` path for local Lambda containers. As on AWS, the function
-must include VPC subnet and security group configuration. The mounted path uses
-the same shared-volume initialization settings as ECS EFS volumes under
-`floci.storage.efs`.
+`FileSystemConfigs` mounts one EFS access point under the requested `/mnt/...`
+path when using the Docker executor. The function must include VPC subnet and
+security group configuration. The Kubernetes and process executors omit these
+mounts.
+
+Floci initializes a new access-point volume from `RootDirectory.CreationInfo`
+and records completion on the volume, so root permission changes survive
+emulator restarts. Volumes created by older Floci versions keep their existing
+root permissions and can be initialized explicitly. A failed initialization
+stops the launch and retries on the next cold start.
+
+The access point's primary and secondary GIDs become supplementary groups.
+Docker group IDs must be in the range 0 to 2147483647. The process keeps its
+container user by default. For an owner-only root such as `0700`, set
+`FLOCI_STORAGE_EFS_MOUNT_USER` to the owner's `uid:gid` when the image uses a
+different UID. When access-point metadata is absent, `floci.storage.efs`
+provides the same [fallback settings](ecs.md#efs-volume-ownership) as ECS mounts.
 
 This configuration is supported through the Lambda API, `AWS::Lambda::Function`
 resources, and `AWS::Serverless::Function` resources.

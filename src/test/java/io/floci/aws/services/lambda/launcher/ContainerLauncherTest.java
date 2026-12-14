@@ -34,11 +34,17 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
 import io.floci.aws.core.common.docker.DockerExitEvents;
 import io.floci.aws.core.common.docker.DockerHostResolver;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsContainerLogSink;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
+import io.floci.aws.services.efs.EfsService;
+import io.floci.aws.services.efs.model.AccessPointDescription;
+import io.floci.aws.services.efs.model.CreationInfo;
+import io.floci.aws.services.efs.model.PosixUser;
+import io.floci.aws.services.efs.model.RootDirectory;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.LambdaLayerFixtures;
 import io.floci.aws.services.lambda.LambdaLayerService;
@@ -47,6 +53,7 @@ import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.LambdaLayerVersion;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServer;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServerFactory;
+import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParallelLocks;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
@@ -123,6 +130,7 @@ class ContainerLauncherTest {
     @Mock LambdaExecutionRoleCredentials executionRoleCredentials;
     @Mock LambdaLayerService layerService;
     @Mock Ec2Service ec2Service;
+    @Mock EfsService efsService;
 
     @TempDir
     Path tempDir;
@@ -275,7 +283,7 @@ class ContainerLauncherTest {
                 new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer),
                 lifecycleManager, streamingDockerClient, dockerHttp, logStreamer, imageResolver, runtimeApiServerFactory,
                 dockerHostResolver, config, regionResolver, ecrRegistryManager, layers,
-                new LaunchedContainerAwsEnv(endpoint), executionRoleCredentials, ec2Service,
+                new LaunchedContainerAwsEnv(endpoint), executionRoleCredentials, ec2Service, efsService,
                 mock(DockerExitEvents.class));
         LambdaFunction fn = new LambdaFunction();
         fn.setFunctionName("background-layer");
@@ -589,7 +597,7 @@ class ContainerLauncherTest {
         return new ContainerLauncher(builder, lifecycleManager, streamingDockerClient, dockerHttp, logStreamer, selectedResolver,
                 runtimeApiServerFactory, dockerHostResolver, config, regionResolver, ecrRegistryManager,
                 layerService, new LaunchedContainerAwsEnv(endpoint),
-                executionRoleCredentials, ec2Service, mock(DockerExitEvents.class));
+                executionRoleCredentials, ec2Service, efsService, mock(DockerExitEvents.class));
     }
 
     @ParameterizedTest
@@ -1064,6 +1072,55 @@ class ContainerLauncherTest {
         assertEquals(MountType.VOLUME, mount.getType());
         assertEquals(expectedVolumeName, mount.getSource());
         assertTrue(!Boolean.TRUE.equals(mount.getReadOnly()));
+    }
+
+    @Test
+    void backgroundLaunchAppliesAccessPointOwnershipFromOwningAccount() throws Exception {
+        String accessPointId = "fsap-0123456789abcdef0";
+        String owner = "123456789012";
+        String accessPointArn = "arn:aws:elasticfilesystem:us-west-2:" + owner + ":access-point/" + accessPointId;
+        CreationInfo creationInfo = new CreationInfo();
+        creationInfo.setOwnerUid(1000L);
+        creationInfo.setOwnerGid(1001L);
+        creationInfo.setPermissions("2775");
+        RootDirectory rootDirectory = new RootDirectory();
+        rootDirectory.setCreationInfo(creationInfo);
+        PosixUser posixUser = new PosixUser();
+        posixUser.setUid(1000L);
+        posixUser.setGid(1001L);
+        posixUser.setSecondaryGids(List.of(1002L, 1003L));
+        AccessPointDescription accessPoint = new AccessPointDescription();
+        accessPoint.setAccessPointId(accessPointId);
+        accessPoint.setAccessPointArn(accessPointArn);
+        accessPoint.setRootDirectory(rootDirectory);
+        accessPoint.setPosixUser(posixUser);
+        AccountAwareStorageBackend<AccessPointDescription> accessPoints =
+                AccountAwareStorageBackend.inMemory("000000000000");
+        accessPoints.putForAccount(owner, "us-west-2::" + accessPointId, accessPoint);
+        EfsService storedEfs = new EfsService(new InMemoryStorageFactory("000000000000")
+                .withStore("efs-accesspoints.json", accessPoints), regionResolver);
+        when(efsService.findAccessPointByArn(accessPointArn))
+                .thenAnswer(call -> storedEfs.findAccessPointByArn(call.getArgument(0)));
+
+        LambdaFunction fn = new LambdaFunction();
+        fn.setFunctionName("efs-posix-fn");
+        fn.setFunctionArn("arn:aws:lambda:us-west-2:" + owner + ":function:efs-posix-fn");
+        fn.setRuntime("nodejs20.x");
+        fn.setHandler("index.handler");
+        fn.setCodeLocalPath(Files.createDirectory(tempDir.resolve("efs-posix-code")).toString());
+        fn.setFileSystemConfigs(List.of(new LambdaFileSystemConfig(accessPointArn, "/mnt/shared")));
+
+        ContainerHandle handle = CompletableFuture.supplyAsync(() -> launcher.launch(fn)).get(10, TimeUnit.SECONDS);
+
+        try {
+            String volumeName = "floci-aws-" + ContainerLauncher.efsVolumeToken(accessPointArn);
+            verify(lifecycleManager).ensureAccessPointVolume(volumeName, 1000L, 1001L, "2775", "busybox:stable");
+            ContainerSpec spec = captureRealContainerSpec();
+            assertEquals(List.of("1001", "1002", "1003"), spec.groupAdd());
+            assertNull(spec.user());
+        } finally {
+            launcher.stop(handle);
+        }
     }
 
     @Test
@@ -2733,7 +2790,7 @@ class ContainerLauncherTest {
                 ecrRegistryManager,
                 mock(LambdaLayerService.class),
                 new LaunchedContainerAwsEnv(reachableEndpoint),
-                executionRoleCredentials, ec2Service, mock(DockerExitEvents.class));
+                executionRoleCredentials, ec2Service, efsService, mock(DockerExitEvents.class));
 
         stubExtensionDiscovery("otel-collector");
         // Feed a real stdout frame through whatever callback the launcher hands to execStartCmd.

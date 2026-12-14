@@ -60,9 +60,8 @@ import io.floci.aws.services.ecs.model.TaskNetworkInterface;
 import io.floci.aws.services.ecs.model.Volume;
 import io.floci.aws.services.ecs.model.VolumeFrom;
 import io.floci.aws.services.efs.EfsService;
+import io.floci.aws.services.efs.EfsVolumeMount;
 import io.floci.aws.services.efs.model.AccessPointDescription;
-import io.floci.aws.services.efs.model.CreationInfo;
-import io.floci.aws.services.efs.model.PosixUser;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
@@ -2552,52 +2551,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
     private void mountEfsVolume(ContainerBuilder.Builder specBuilder, EfsVolumeConfiguration efs, MountPoint mp,
                                 String region) {
         String efsVolumeName = efsVolumeName(efs.fileSystemId(), efs.accessPointId(), efs.rootDirectory());
-        EmulatorConfig.EfsSharingConfig efsCfg = config.storage().efs();
-        AccessPointDescription accessPoint = resolveEfsAccessPoint(efs, region);
-        CreationInfo creation = accessPoint != null && accessPoint.getRootDirectory() != null
-                ? accessPoint.getRootDirectory().getCreationInfo() : null;
-        if (creation != null) {
-            if (creation.getOwnerUid() == null || creation.getOwnerGid() == null
-                    || creation.getPermissions() == null) {
-                throw new AwsException("ClientException",
-                        "EFS access point " + efs.accessPointId() + " has incomplete CreationInfo", 400);
-            }
-            if (!ContainerLifecycleManager.isValidPermissions(creation.getPermissions())) {
-                throw new AwsException("ClientException",
-                        "EFS access point " + efs.accessPointId() + " has invalid CreationInfo permissions: "
-                                + creation.getPermissions(), 400);
-            }
-            lifecycleManager.ensureSharedVolume(efsVolumeName, creation.getOwnerUid(), creation.getOwnerGid(),
-                    creation.getPermissions(), efsCfg.initImage());
-        } else {
-            lifecycleManager.ensureSharedVolume(efsVolumeName,
-                    efsCfg.ownerUid(), efsCfg.ownerGid(), efsCfg.rootPermissions(), efsCfg.initImage());
-        }
-        specBuilder.withNamedVolume(efsVolumeName, mp.containerPath(), Boolean.TRUE.equals(mp.readOnly()));
-        PosixUser posixUser = accessPoint != null ? accessPoint.getPosixUser() : null;
-        if (posixUser != null) {
-            if (posixUser.getUid() == null || posixUser.getGid() == null) {
-                throw new AwsException("ClientException",
-                        "EFS access point " + efs.accessPointId() + " has incomplete PosixUser", 400);
-            }
-            specBuilder.withGroupAdd(String.valueOf(posixUser.getGid()));
-            if (posixUser.getSecondaryGids() != null) {
-                for (Long gid : posixUser.getSecondaryGids()) {
-                    if (gid != null) {
-                        specBuilder.withGroupAdd(String.valueOf(gid));
-                    }
-                }
-            }
-            return;
-        }
-        efsCfg.mountUser().ifPresent(u -> {
-            if (!u.matches("^\\d+(:\\d+)?$")) {
-                throw new IllegalArgumentException(
-                        "floci.storage.efs.mount-user must be \"uid\" or \"uid:gid\": " + u);
-            }
-            specBuilder.withUser(u);
-        });
-        efsCfg.mountGroupAdd().ifPresent(gid -> specBuilder.withGroupAdd(String.valueOf(gid)));
+        EfsVolumeMount.attach(specBuilder, lifecycleManager, config.storage().efs(), resolveEfsAccessPoint(efs, region),
+                efsVolumeName, mp.containerPath(), Boolean.TRUE.equals(mp.readOnly()));
     }
 
     private AccessPointDescription resolveEfsAccessPoint(EfsVolumeConfiguration efs, String region) {

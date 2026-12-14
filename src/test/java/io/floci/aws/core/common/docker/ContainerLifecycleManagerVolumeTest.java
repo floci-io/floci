@@ -449,6 +449,53 @@ class ContainerLifecycleManagerVolumeTest {
     }
 
     @Test
+    void existingVolumeWithoutAccessPointLabelKeepsItsPermissions() {
+        InspectVolumeCmd inspect = mock(InspectVolumeCmd.class);
+        InspectVolumeResponse volume = mock(InspectVolumeResponse.class);
+        when(dockerClient.inspectVolumeCmd("legacy")).thenReturn(inspect);
+        when(inspect.exec()).thenReturn(volume);
+        when(volume.getLabels()).thenReturn(Map.of());
+
+        manager.ensureAccessPointVolume("legacy", 1000L, 1000L, "0700", "busybox:stable");
+
+        verify(dockerClient, never()).createVolumeCmd();
+        verifyNoInteractions(imageCacheService);
+    }
+
+    @Test
+    void accessPointInitFailurePropagatesAndRetriesOnNextLaunch() {
+        InspectVolumeCmd inspect = mock(InspectVolumeCmd.class);
+        InspectVolumeResponse volume = mock(InspectVolumeResponse.class);
+        when(dockerClient.inspectVolumeCmd("shared")).thenReturn(inspect);
+        when(inspect.exec()).thenReturn(volume);
+        when(volume.getLabels()).thenReturn(Map.of(ContainerLifecycleManager.EFS_ACCESS_POINT_ROOT_LABEL, "true"));
+
+        CreateContainerCmd create = mock(CreateContainerCmd.class, RETURNS_SELF);
+        CreateContainerResponse created = mock(CreateContainerResponse.class);
+        when(dockerClient.createContainerCmd("busybox:stable")).thenReturn(create);
+        when(create.exec()).thenReturn(created);
+        when(created.getId()).thenReturn("helper-id");
+        when(dockerClient.startContainerCmd("helper-id")).thenReturn(mock(StartContainerCmd.class));
+        WaitContainerCmd wait = mock(WaitContainerCmd.class);
+        WaitContainerResultCallback waited = mock(WaitContainerResultCallback.class);
+        when(dockerClient.waitContainerCmd("helper-id")).thenReturn(wait);
+        when(wait.exec(any(WaitContainerResultCallback.class))).thenReturn(waited);
+        when(waited.awaitStatusCode(anyLong(), any())).thenReturn(1, 0);
+        when(dockerClient.removeContainerCmd("helper-id")).thenReturn(mock(RemoveContainerCmd.class, RETURNS_SELF));
+
+        assertThrows(IllegalStateException.class,
+                () -> manager.ensureAccessPointVolume("shared", 1000L, 1000L, "0700", "busybox:stable"));
+        manager.ensureAccessPointVolume("shared", 1000L, 1000L, "0700", "busybox:stable");
+        manager.ensureAccessPointVolume("shared", 1000L, 1000L, "0700", "busybox:stable");
+
+        verify(dockerClient, times(2)).createContainerCmd("busybox:stable");
+        verify(create, times(2)).withCmd("sh", "-c",
+                "if [ -d /floci-shared-volume/.floci-efs-root-initialized ]; then exit 0; fi; "
+                        + "chown 1000:1000 /floci-shared-volume && chmod 0700 /floci-shared-volume && "
+                        + "mkdir -m 0700 /floci-shared-volume/.floci-efs-root-initialized");
+    }
+
+    @Test
     void ensureSharedVolume_volumeRecreated_reinitialisesOwnership() {
         // The volume exists on the first launch, then is removed (e.g. DeleteApplication in memory
         // mode) and recreated root:root on the next one: the run-once guard must not skip the chown.
