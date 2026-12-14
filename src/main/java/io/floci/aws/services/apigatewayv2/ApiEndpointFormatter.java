@@ -3,6 +3,7 @@ package io.floci.aws.services.apigatewayv2;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
+import io.floci.aws.core.common.tls.TlsCertificateGenerator;
 
 import java.net.URI;
 
@@ -72,10 +73,7 @@ public final class ApiEndpointFormatter {
 
     private static String suffixOf(URI base) {
         String host = base.getHost();
-        return host == null || host.isEmpty() || isIpLiteral(host) ? EmbeddedDnsServer.DEFAULT_SUFFIX : host;
-    }
-
-    private static boolean isIpLiteral(String host) {
-        return host.startsWith("[") || host.contains(":") || host.matches("\\d{1,3}(\\.\\d{1,3}){3}");
+        boolean usable = host != null && !host.isEmpty() && !TlsCertificateGenerator.isIpAddress(host);
+        return usable ? host : EmbeddedDnsServer.DEFAULT_SUFFIX;
     }
 }
