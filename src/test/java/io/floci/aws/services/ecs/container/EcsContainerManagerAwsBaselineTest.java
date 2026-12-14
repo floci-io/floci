@@ -14,6 +14,7 @@ import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.ContainerOverride;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.KeyValuePair;
+import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
@@ -23,6 +24,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 
 import java.util.List;
@@ -130,6 +133,23 @@ class EcsContainerManagerAwsBaselineTest {
                 "overridden baseline value should not remain");
         // Task-def-only entries are preserved.
         assertTrue(env.contains("APP_ONLY=1"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"FARGATE, AWS_ECS_FARGATE", "EC2, AWS_ECS_EC2"})
+    void injectsExecutionEnvironmentForTaskLaunchType(LaunchType launchType, String expected) {
+        TaskDefinition taskDef = new TaskDefinition();
+        taskDef.setFamily("test-family");
+        taskDef.setContainerDefinitions(List.of(containerDef("app", "app:latest", List.of())));
+        EcsTask task = new EcsTask();
+        task.setTaskArn("arn:aws:ecs:us-east-1:000000000000:task/test-cluster/abc123");
+        task.setLaunchType(launchType);
+
+        manager.startTask(task, taskDef, null, "us-east-1");
+
+        ArgumentCaptor<List<String>> env = ArgumentCaptor.captor();
+        verify(builder).withEnv(env.capture());
+        assertTrue(env.getValue().contains("AWS_EXECUTION_ENV=" + expected));
     }
 
     @Test

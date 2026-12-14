@@ -48,6 +48,7 @@ import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.EfsVolumeConfiguration;
 import io.floci.aws.services.ecs.model.FirelensConfiguration;
 import io.floci.aws.services.ecs.model.KeyValuePair;
+import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.LogConfiguration;
 import io.floci.aws.services.ecs.model.ManagedAgent;
 import io.floci.aws.services.ecs.model.MountPoint;
@@ -355,7 +356,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 String metadataId = UUID.randomUUID().toString().replace("-", "");
                 metadataIdsByContainer.put(def.getName(), metadataId);
                 envVarsByContainer.put(def, buildEnvVars(def, overridesByName.get(def.getName()), region,
-                        metadataId, taskRoleEndpoint.vending()));
+                        task.getLaunchType(), metadataId, taskRoleEndpoint.vending()));
                 imagesByContainer.put(def,
                         containerBuilder.resolveImage(ecrRegistryManager.rewriteImageUri(def.getImage())));
             }
@@ -2206,7 +2207,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
     }
 
     private List<String> buildEnvVars(ContainerDefinition def, ContainerOverride override, String region,
-                                      String metadataId, boolean vendingTaskRoleCredentials) {
+                                      LaunchType launchType, String metadataId, boolean vendingTaskRoleCredentials) {
         // AWS SDK baseline (endpoint + region + credentials) first so the task can reach the
         // emulator, then the task-def environment, then task-def secrets, then the override
         // environment. Later entries win on key conflict, so an explicit task-def value or
@@ -2217,6 +2218,9 @@ public class EcsContainerManager implements DnsClientVpcSource {
             if (eq > 0) {
                 envMap.put(kv.substring(0, eq), kv.substring(eq + 1));
             }
+        }
+        if (launchType == LaunchType.FARGATE || launchType == LaunchType.EC2) {
+            envMap.put("AWS_EXECUTION_ENV", "AWS_ECS_" + launchType.name());
         }
         if (vendingTaskRoleCredentials) {
             // The SDK credential chain reads the environment before the container-credentials
