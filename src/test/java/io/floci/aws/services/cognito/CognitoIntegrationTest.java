@@ -2491,7 +2491,9 @@ class CognitoIntegrationTest {
         cognitoAction("ListUserPools", "{ \"MaxResults\": 0 }")
                 .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
         cognitoAction("ListUserPools", "{ \"MaxResults\": 61 }")
-                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("1 validation error detected: Value '61' at 'maxResults' failed to "
+                        + "satisfy constraint: Member must have value less than or equal to 60"));
         cognitoAction("ListUserPools", "{ \"MaxResults\": 2, \"NextToken\": \"not-a-token\" }")
                 .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
     }
@@ -2564,6 +2566,39 @@ class CognitoIntegrationTest {
         cognitoAction("ListResourceServers", """
                 { "UserPoolId": "%s", "MaxResults": 51 }
                 """.formatted(pagedPoolId))
+                .then().statusCode(400).body("__type", equalTo("InvalidParameterException"))
+                .body("message", equalTo("1 validation error detected: Value '51' at 'maxResults' failed to "
+                        + "satisfy constraint: Member must have value less than or equal to 50"));
+    }
+
+    @Test
+    @Order(63)
+    void listResourceServersKeepsPoolsWhoseIdsShareAPrefixApart() throws Exception {
+        String pinnedId = "us-east-1_pagedprefix";
+        String prefixedId = pinnedId + "::other";
+        for (String id : List.of(pinnedId, prefixedId)) {
+            cognitoJson("CreateUserPool", """
+                    { "PoolName": "PrefixPool", "UserPoolTags": {"floci:override-id": "%s"} }
+                    """.formatted(id));
+            for (String identifier : List.of("alpha", "beta")) {
+                cognitoJson("CreateResourceServer", """
+                        { "UserPoolId": "%s", "Identifier": "%s", "Name": "%s" }
+                        """.formatted(id, identifier, identifier));
+            }
+        }
+
+        JsonNode servers = cognitoJson("ListResourceServers", """
+                { "UserPoolId": "%s" }
+                """.formatted(pinnedId)).path("ResourceServers");
+        assertEquals(2, servers.size());
+        servers.forEach(server -> assertEquals(pinnedId, server.path("UserPoolId").asString()));
+
+        JsonNode prefixedPage = cognitoJson("ListResourceServers", """
+                { "UserPoolId": "%s", "MaxResults": 1 }
+                """.formatted(prefixedId));
+        cognitoAction("ListResourceServers", """
+                { "UserPoolId": "%s", "NextToken": "%s" }
+                """.formatted(pinnedId, prefixedPage.path("NextToken").asString()))
                 .then().statusCode(400).body("__type", equalTo("InvalidParameterException"));
     }
 

@@ -1052,11 +1052,12 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 .toList();
     }
 
-    /** One ListUserPools page, ordered by pool id. The token is scoped to the region it was listed in. */
+    /** One ListUserPools page, ordered by pool id. The token is scoped to the account and region it was listed in. */
     public PaginatedResult<UserPool> listUserPools(Integer maxResults, String nextToken) {
         int pageSize = pageSize(maxResults, 1, MAX_QUERY_LIMIT, nextToken);
         return Pagination.paginate(listUserPools(), UserPool::getId, pageSize, nextToken,
-                "ListUserPools:" + regionResolver.getRegion(), CognitoService::invalidNextToken);
+                "ListUserPools:" + regionResolver.getAccountId() + ":" + regionResolver.getRegion(),
+                CognitoService::invalidNextToken);
     }
 
     /**
@@ -1437,7 +1438,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                                                                String nextToken) {
         int pageSize = pageSize(maxResults, 1, MAX_QUERY_LIMIT, nextToken);
         return Pagination.paginate(listUserPoolClients(userPoolId), UserPoolClient::getClientId, pageSize,
-                nextToken, "ListUserPoolClients:" + userPoolId, CognitoService::invalidNextToken);
+                nextToken, poolPageScope("ListUserPoolClients", userPoolId), CognitoService::invalidNextToken);
     }
 
     public void deleteUserPoolClient(String clientId) {
@@ -1762,7 +1763,9 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     public List<ResourceServer> listResourceServers(String userPoolId) {
         describeUserPool(userPoolId);
         String prefix = userPoolId + "::";
-        return resourceServerStore.scan(k -> k.startsWith(prefix));
+        return resourceServerStore.scan(k -> k.startsWith(prefix)).stream()
+                .filter(server -> userPoolId.equals(server.getUserPoolId()))
+                .toList();
     }
 
     /** One ListResourceServers page, ordered by identifier. */
@@ -1770,7 +1773,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                                                                String nextToken) {
         int pageSize = pageSize(maxResults, 1, MAX_RESOURCE_SERVERS_PAGE, nextToken);
         return Pagination.paginate(listResourceServers(userPoolId), ResourceServer::getIdentifier, pageSize,
-                nextToken, "ListResourceServers:" + userPoolId, CognitoService::invalidNextToken);
+                nextToken, poolPageScope("ListResourceServers", userPoolId), CognitoService::invalidNextToken);
     }
 
     public ResourceServer updateResourceServer(String userPoolId, String identifier, String name,
@@ -1853,7 +1856,9 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     public List<IdentityProvider> listIdentityProviders(String userPoolId) {
         describeUserPool(userPoolId);
         String prefix = userPoolId + "::";
-        return identityProviderStore.scan(k -> k.startsWith(prefix));
+        return identityProviderStore.scan(k -> k.startsWith(prefix)).stream()
+                .filter(provider -> userPoolId.equals(provider.getUserPoolId()))
+                .toList();
     }
 
     /** One ListIdentityProviders page, ordered by provider name. */
@@ -1861,7 +1866,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                                                                    String nextToken) {
         int pageSize = pageSize(maxResults, 0, MAX_QUERY_LIMIT, nextToken);
         return Pagination.paginate(listIdentityProviders(userPoolId), IdentityProvider::getProviderName,
-                pageSize, nextToken, "ListIdentityProviders:" + userPoolId, CognitoService::invalidNextToken);
+                pageSize, nextToken, poolPageScope("ListIdentityProviders", userPoolId),
+                CognitoService::invalidNextToken);
     }
 
     /**
@@ -3692,6 +3698,15 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         return Pagination.paginate(listUsersInGroup(userPoolId, groupName), CognitoUser::getUsername, pageSize,
                 nextToken, "ListUsersInGroup:" + userPoolId + ":" + Base64Url.encode(groupName),
                 CognitoService::invalidNextToken);
+    }
+
+    /**
+     * The token scope of a list inside one pool. The pool id is encoded because an override id may
+     * contain the scope's {@code :} separator, which would let pool {@code demo} accept a token minted
+     * for {@code demo:zzz}.
+     */
+    private String poolPageScope(String operation, String userPoolId) {
+        return operation + ":" + regionResolver.getAccountId() + ":" + Base64Url.encode(userPoolId);
     }
 
     private static AwsException invalidNextToken(String token) {
