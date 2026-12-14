@@ -75,6 +75,16 @@ Use this only when the socket's permissions require root. Without the option, Fl
 
 The entrypoint needs to start as root to read the socket's group and to honour this option. A container started as a non-root user, with `--user 1001` or a Kubernetes `runAsUser`, skips both, so give it the socket's group yourself: `--group-add "$(stat -c '%g' /var/run/docker.sock)"`.
 
+!!! warning "The mounted socket is root on the host"
+    Whoever controls a Docker daemon can start a container with the host's `/` mounted in it. Access to the socket of a rootful daemon is therefore access to the host as root, and Docker's own guidance is that [only trusted users should control the daemon](https://docs.docker.com/engine/security/#docker-daemon-attack-surface).
+
+    Floci drives that daemon for whoever calls its API, and it accepts any credentials. That includes code running in the containers it starts: a Lambda function or an ECS task reaches Floci over the Docker network, whichever host address port 4566 is published on. Some services also start privileged containers, among them EKS in real mode, [EC2 instances](../services/ec2.md#instance-execution-model) once `FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES` is set and security-group enforcement is off, CodeBuild builds with `privilegedMode` once `FLOCI_SERVICES_CODEBUILD_ALLOW_PRIVILEGED_CONTAINERS` is set, and ECS tasks once `FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS` is set.
+
+    To limit who gets that access:
+
+    - Publish Floci's port on loopback only, as [Network Exposure](environment-variables.md#network-exposure) describes. The ports Floci publishes for the containers it starts then stay on loopback too: see [Published Port Address](#published-port-address).
+    - Run only code you would run as root on that machine, or mount the socket of a daemon that is not root: see [Running on Rootless Docker](#running-on-rootless-docker).
+
 ## Connection Pool
 
 Floci's short Docker calls (create, start, stop, remove and the like) go through one client with a bounded connection pool. When it is full, every other Docker call waits for a connection to free up, and Floci stops making progress. Streams that stay open while they run use the separate streaming pool below, so this pool only fills under a burst of short calls.
@@ -456,6 +466,35 @@ environment:
     Before Docker Engine 28.0.0, hosts on the same local network could reach a port Docker published on a loopback address, and before 28.3.3 they could again after a firewalld reload. On an older engine, a loopback binding keeps these ports off the other interfaces but not out of a neighbour's reach: upgrade Docker, or keep the host off networks you don't trust.
 
 A setting of its own still wins for its port: `FLOCI_SERVICES_UI_BIND_ADDRESS` for the web console, `FLOCI_SERVICES_ECS_HOST_PORT_BIND_ADDRESS` for ECS. A container that an earlier Floci started and kept running keeps the binding it was created with until it is recreated; the web console is recreated when Floci adopts it.
+
+## Running on Rootless Docker
+
+A [rootless Docker daemon](https://docs.docker.com/engine/security/rootless/) runs as an unprivileged user, and so do the containers it starts, privileged ones included. Mounting its socket instead of the system daemon's limits what a caller of Floci can do on the host to what that user can do.
+
+Floci needs no extra settings for it. Mount the rootless daemon's socket where the examples above mount `/var/run/docker.sock`:
+
+```bash
+export DOCKER_HOST="unix://$XDG_RUNTIME_DIR/docker.sock"
+
+docker run -d --name floci \
+  -p 127.0.0.1:4566:4566 \
+  -v "$XDG_RUNTIME_DIR/docker.sock:/var/run/docker.sock" \
+  floci/floci:latest
+```
+
+Leave `FLOCI_RUN_AS_ROOT` unset: inside the container the socket belongs to group `0`, which is the `floci` user's primary group. The default bridge network works too, so the named network of the [Podman setup](#running-on-podman-rootless) is optional here.
+
+The following was measured with Docker Engine 29.9.2 in rootless mode on Ubuntu 26.04 (cgroup v2):
+
+- Lambda, RDS, Aurora, ElastiCache, MemoryDB, ECS, CodeBuild and EC2 instances (UserData and IMDS) worked.
+- A privileged container could not read or mount the host's disk, create a device node, read `/etc/shadow` through a bind mount of `/`, or write to the host's system directories. On the host, container processes belonged to the daemon's user or to its subordinate IDs.
+- The daemon user's own files, its home directory included, were readable from a container. Give the daemon a dedicated user that owns nothing else.
+
+Current limits on a rootless daemon:
+
+- SSH into an EC2 instance fails, because `sshd` does not start. The daemon measured above ran its `containerd` with umask `0000`, so the `/run/sshd` directory that Floci creates in the instance came out world-writable, and `sshd` refuses that: `/run/sshd must be owned by root and not group or world-writable.`
+- EKS real mode does not work. The kubelet in the k3s node stops with `open /dev/kmsg: operation not permitted`. Once the node has exited four times, Floci leaves it stopped and the cluster stays in `CREATING`. Mock mode (`FLOCI_SERVICES_EKS_MOCK=true`) starts no node and is not affected.
+- EBS volumes cannot be attached as block devices: `losetup` is denied in a rootless daemon's containers, so `AttachVolume` fails with `InternalError`. With `FLOCI_SERVICES_EC2_VOLUME_BLOCK_DEVICES=false` the attachment is recorded as [metadata only](../services/ec2.md#volumes).
 
 ## Running on Podman (rootless)
 

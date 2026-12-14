@@ -3,6 +3,7 @@ package io.floci.aws.services.kms;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.AwsRequestIdFilter;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.ElapsedConditionKeys;
 import io.floci.aws.core.common.RegionResolver;
@@ -1633,15 +1634,23 @@ public class KmsService implements ResourceProvider {
 
     // ──────────────────────────── Aliases ────────────────────────────
 
+    /**
+     * Associates {@code aliasName} with the key {@code targetKeyId} names. A name without the {@code alias/} prefix is
+     * refused with ValidationException and one in the reserved {@code alias/aws/} namespace with
+     * NotAuthorizedException, as AWS answers each, its message fixed, naming nothing of the request. botocore's model
+     * says the name "must begin with alias/ followed by a name", so the bare prefix is refused as a name without it.
+     */
     public void createAlias(String aliasName, String targetKeyId, String region) {
-        if (!aliasName.startsWith("alias/")) {
-            throw new AwsException("InvalidAliasNameException", "Alias name must begin with 'alias/'", 400);
+        if (!aliasName.startsWith("alias/") || aliasName.length() == "alias/".length()) {
+            throw new AwsException("ValidationException", "Alias must start with the prefix \"alias/\". Please see "
+                    + "https://docs.aws.amazon.com/kms/latest/developerguide/kms-alias.html", 400);
         }
         if (AwsManagedKeys.isReservedAlias(aliasName)) {
             // AWS reserves the whole alias/aws/ namespace for its own keys and rejects the name
             // outright, so a module that tries to claim one fails here exactly as it would there.
-            throw new AwsException("InvalidAliasNameException",
-                    "Alias name cannot begin with '" + AwsManagedKeys.RESERVED_ALIAS_PREFIX + "'", 400);
+            throw new AwsException("NotAuthorizedException",
+                    "The alias name for a customer managed CMK cannot begin with "
+                            + AwsManagedKeys.RESERVED_ALIAS_PREFIX + ".", 400);
         }
         KmsKey key = resolveKey(targetKeyId, region); // Validate key exists and normalize to plain key ID
         // AWS managed keys already carry the only alias they may have, the reserved one, and
@@ -2641,29 +2650,50 @@ public class KmsService implements ResourceProvider {
     }
 
     /**
-     * Records a successful use of the key {@code keyArn} by {@code operation} as its last one, at the present time,
-     * where the request condition key table gives the operation's use as one the key's record holds
-     * ({@link ElapsedConditionKeys#recordedResources}), in the account and Region of the ARN. The use is a value of its
-     * own, apart from the key, which the next use replaces whole: a policy check reading it
-     * meanwhile reads the last use before or after this one, never this one's operation with another one's date, and
-     * a later use already recorded is kept.
+     * Records a successful use of the key {@code keyArn} by {@code operation}, a KMS request of its own, such as one
+     * another service makes on the caller's behalf, as {@link #recordUses} records one, with its own request ID.
      */
     public void recordUse(String operation, String keyArn) {
-        if (keyArn == null || ElapsedConditionKeys.recordedResources("kms:" + operation).isEmpty()) {
+        recordUses(operation, Collections.singletonList(keyArn), AwsRequestIdFilter.newRequestId());
+    }
+
+    /**
+     * Records a successful use of each key {@code keyArns} names, skipping a null one, by {@code operation} as its last
+     * one, at the present time, where the request condition key table gives the operation's use as one the key's
+     * record holds ({@link ElapsedConditionKeys#recordedResources}), in the account and Region of the ARN. Each use
+     * carries {@code requestId}, the ID of the one KMS request that made them all, and the ID of the request's
+     * CloudTrail event in the key owner's account, one event for every key of an account, as botocore says of
+     * ReEncrypt's two keys: "Usage information is recorded for both keys independently, each with the CloudTrail event
+     * ID from the respective key owner's account". The use is a value of its own, apart from the key, which the next
+     * use replaces whole: a policy check reading it meanwhile reads the last use before or after this one, never this
+     * one's operation with another one's date, and a later use already recorded is kept.
+     */
+    public void recordUses(String operation, List<String> keyArns, String requestId) {
+        if (ElapsedConditionKeys.recordedResources("kms:" + operation).isEmpty()) {
             return;
         }
+        Map<String, String> eventIds = new HashMap<>();
+        for (String keyArn : keyArns) {
+            if (keyArn != null) {
+                recordUse(operation, keyArn, requestId, eventIds);
+            }
+        }
+    }
+
+    private void recordUse(String operation, String keyArn, String requestId, Map<String, String> eventIds) {
         Optional<KmsKey> key = keyAt(keyArn);
         if (key.isEmpty()) {
             LOG.warnv("No KMS key {0} to record its use by {1} on", keyArn, operation);
             return;
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(keyArn);
+        String eventId = eventIds.computeIfAbsent(arn.accountId(), account -> UUID.randomUUID().toString());
         String storageKey = arn.region() + "::" + key.get().getKeyId();
         synchronized (backingKeyMaterialLocks.lockFor(key.get().getKeyId())) {
             long now = Instant.now().toEpochMilli();
             if (ofAccount(usageStore, arn.accountId(), storageKey).map(KmsKeyLastUse::getDate).orElse(0L) <= now) {
                 AccountAwareStorageBackend.putInAccount(usageStore, arn.accountId(), storageKey,
-                        new KmsKeyLastUse(operation, now));
+                        new KmsKeyLastUse(operation, now, requestId, eventId));
             }
         }
     }
@@ -2930,11 +2960,42 @@ public class KmsService implements ResourceProvider {
             // A KMS ARN of neither an alias nor a key names nothing, though its resource may spell an override id.
             String resource = AwsArnUtils.parse(keyIdOrArn).resource();
             if (!resource.startsWith("key/")) {
-                throw new AwsException("NotFoundException", "Invalid keyId " + resource, 400);
+                throw invalidKeyId(keyIdOrArn);
             }
             return resource.substring("key/".length());
         }
         return keyIdOrArn;
+    }
+
+    /**
+     * Refuses an alias in a key member of {@code operation}'s request that takes none, {@code member} giving each
+     * member's value, null where the request has none: with InvalidArnException where the model gives the operation
+     * one, and as a key ID naming no key where it gives NotFoundException alone ({@link KmsRequestShapes}). A request
+     * a CloudFormation stack makes is refused the same way.
+     */
+    public static void refuseAliases(String operation, Function<String, String> member) {
+        if (aliasIn(KmsRequestShapes.aliasRefused(operation), member).isPresent()) {
+            throw new AwsException("InvalidArnException", "Key Aliases are not supported for this operation.", 400);
+        }
+        Optional<String> namesNoKey = aliasIn(KmsRequestShapes.aliasNamesNoKey(operation), member);
+        if (namesNoKey.isPresent()) {
+            throw invalidKeyId(namesNoKey.get());
+        }
+    }
+
+    /** The first value of {@code members} that names an alias, as {@code member} gives each. */
+    private static Optional<String> aliasIn(List<String> members, Function<String, String> member) {
+        return members.stream().map(member).filter(value -> aliasName(value).isPresent()).findFirst();
+    }
+
+    /**
+     * The NotFoundException KMS answers an identifier naming no key with, "Invalid keyId" and the value quoted, or for
+     * a KMS ARN its resource: a KMS ARN of neither a key nor an alias ({@link #resolveStoredKeyId}), and an alias in a
+     * member that takes none where the operation gives no InvalidArnException ({@link #refuseAliases}).
+     */
+    private static AwsException invalidKeyId(String keyIdOrArn) {
+        return new AwsException("NotFoundException", "Invalid keyId " + (AwsArnUtils.isArnFor(keyIdOrArn, "kms")
+                ? AwsArnUtils.parse(keyIdOrArn).resource() : "'" + keyIdOrArn + "'"), 400);
     }
 
     private AwsException aliasNotFound(String aliasName, String region) {

@@ -15,18 +15,21 @@ import java.util.Map;
  * What KMS's requests take, from the vendored {@code aws/kms-request-shapes.json}, generated from botocore's KMS
  * model by {@code tools/aws/regen_kms_shapes.py}: each operation's input members and the ones it requires, and its
  * {@code keyIdentifiers}, the shape of a KMS key identifier and the members KMS refuses an alias in, each documented
- * as naming the key by its "key ID or key ARN" alone, of an operation the model gives {@code InvalidArnException}.
+ * as naming the key by its "key ID or key ARN" alone: those of an operation the model gives
+ * {@code InvalidArnException}, and those of one it gives {@code NotFoundException} alone, where an alias names no key.
  * Beside them, {@code keyPolicyNames}, the key policy names an operation's member documents, the one it reads when
  * none is given and the ones it can set; {@code ranges}, each integer member's range as the model gives it;
- * {@code patterns}, each string member's pattern as the model gives it; and {@code parameterWindows}, the values KMS takes in a member where its API reference gives fewer than its range,
- * vendored by {@code tools/aws/fetch_kms_parameter_windows.py}.
+ * {@code lengths}, each string member's length as the model gives it; {@code patterns}, each string member's pattern
+ * as the model gives it; and {@code parameterWindows}, the values KMS takes in a member where its API reference gives
+ * fewer than its range, vendored by {@code tools/aws/fetch_kms_parameter_windows.py}.
  */
 final class KmsRequestShapes {
 
     private static final String RESOURCE = "aws/kms-request-shapes.json";
     private static final String DESCRIPTION = "KMS request shapes";
 
-    private record KeyIdentifiers(String shape, Map<String, List<String>> aliasRefused) {
+    private record KeyIdentifiers(String shape, Map<String, List<String>> aliasRefused,
+            Map<String, List<String>> aliasNamesNoKey) {
     }
 
     /**
@@ -45,7 +48,8 @@ final class KmsRequestShapes {
     }
 
     private record Readings(Map<String, PolicyNames> policyNames, Map<String, Map<String, Range>> ranges,
-            Map<String, Map<String, String>> patterns, Map<String, Map<String, Window>> windows) {
+            Map<String, Map<String, Range>> lengths, Map<String, Map<String, String>> patterns,
+            Map<String, Map<String, Window>> windows) {
     }
 
     private static final class Holder {
@@ -65,6 +69,12 @@ final class KmsRequestShapes {
         return input != null && input.members().containsKey(member);
     }
 
+    /** Whether the input of {@code operation} requires the member {@code member}. */
+    static boolean requires(String operation, String member) {
+        RequestShapeModel.Shape input = input(operation);
+        return input != null && input.required() != null && input.required().contains(member);
+    }
+
     /** The key identifier members the input of {@code operation} requires, in the order the model requires them. */
     static List<String> requiredKeyMembers(String operation) {
         RequestShapeModel.Shape input = input(operation);
@@ -80,9 +90,17 @@ final class KmsRequestShapes {
         return members;
     }
 
-    /** The members of {@code operation}'s input KMS refuses an alias in. */
+    /** The members of {@code operation}'s input KMS refuses an alias in with {@code InvalidArnException}. */
     static List<String> aliasRefused(String operation) {
         return Holder.KEYS.aliasRefused().getOrDefault(operation, List.of());
+    }
+
+    /**
+     * The members of {@code operation}'s input in which an alias is read as a key ID that names no key, answered with
+     * the {@code NotFoundException} of one ({@link KmsService#refuseAliases}).
+     */
+    static List<String> aliasNamesNoKey(String operation) {
+        return Holder.KEYS.aliasNamesNoKey().getOrDefault(operation, List.of());
     }
 
     /** The key policy names {@code operation} takes; refused for an operation whose model documents none. */
@@ -94,6 +112,15 @@ final class KmsRequestShapes {
     static Range range(String operation, String member) {
         return require(Holder.READINGS.ranges().getOrDefault(operation, Map.of()).get(member),
                 operation + "." + member + " range");
+    }
+
+    /**
+     * The shortest and longest value the model gives {@code operation}'s string {@code member}, either bound open where
+     * it gives none; refused where it gives neither.
+     */
+    static Range length(String operation, String member) {
+        return require(Holder.READINGS.lengths().getOrDefault(operation, Map.of()).get(member),
+                operation + "." + member + " length");
     }
 
     /** The pattern the model gives {@code operation}'s string {@code member}; refused where it gives none. */
@@ -123,16 +150,18 @@ final class KmsRequestShapes {
     private static KeyIdentifiers keyIdentifiers(JsonNode root) {
         JsonNode section = root.path("keyIdentifiers");
         String shape = JsonNodes.asText(section.path("shape"), "");
-        if (shape.isEmpty() || !section.path("aliasRefused").isObject()) {
+        if (shape.isEmpty() || !section.path("aliasRefused").isObject()
+                || !section.path("aliasNamesNoKey").isObject()) {
             throw new IllegalStateException(RESOURCE + " has malformed key identifiers");
         }
-        Map<String, List<String>> refused = new HashMap<>();
-        section.path("aliasRefused").properties().forEach(operation -> {
-            List<String> members = new ArrayList<>();
-            operation.getValue().forEach(member -> members.add(JsonNodes.asText(member)));
-            refused.put(operation.getKey(), List.copyOf(members));
-        });
-        return new KeyIdentifiers(shape, Map.copyOf(refused));
+        return new KeyIdentifiers(shape, membersByOperation(section.path("aliasRefused")),
+                membersByOperation(section.path("aliasNamesNoKey")));
+    }
+
+    private static Map<String, List<String>> membersByOperation(JsonNode section) {
+        Map<String, List<String>> byOperation = new HashMap<>();
+        section.properties().forEach(operation -> byOperation.put(operation.getKey(), texts(operation.getValue())));
+        return Map.copyOf(byOperation);
     }
 
     private static Readings readings(JsonNode root) {
@@ -144,14 +173,8 @@ final class KmsRequestShapes {
             names.put(operation.getKey(), new PolicyNames(JsonNodes.asText(entry.path("member")), valid,
                     JsonNodes.asText(entry.path("default")), settable));
         });
-        Map<String, Map<String, Range>> ranges = new HashMap<>();
-        root.path("ranges").properties().forEach(operation -> {
-            Map<String, Range> members = new HashMap<>();
-            operation.getValue().properties().forEach(member -> members.put(member.getKey(), new Range(
-                    JsonNodes.asLong(member.getValue().path("min"), Long.MIN_VALUE),
-                    JsonNodes.asLong(member.getValue().path("max"), Long.MAX_VALUE))));
-            ranges.put(operation.getKey(), Map.copyOf(members));
-        });
+        Map<String, Map<String, Range>> ranges = rangesByOperation(root.path("ranges"), Long.MIN_VALUE);
+        Map<String, Map<String, Range>> lengths = rangesByOperation(root.path("lengths"), 0);
         Map<String, Map<String, String>> patterns = new HashMap<>();
         root.path("patterns").properties().forEach(operation -> {
             Map<String, String> members = new HashMap<>();
@@ -174,10 +197,23 @@ final class KmsRequestShapes {
             });
             windows.put(operation.getKey(), Map.copyOf(members));
         });
-        if (names.isEmpty() || ranges.isEmpty() || patterns.isEmpty()) {
-            throw new IllegalStateException(RESOURCE + " has no key policy names, ranges or patterns");
+        if (names.isEmpty() || ranges.isEmpty() || lengths.isEmpty() || patterns.isEmpty()) {
+            throw new IllegalStateException(RESOURCE + " has no key policy names, ranges, lengths or patterns");
         }
-        return new Readings(Map.copyOf(names), Map.copyOf(ranges), Map.copyOf(patterns), Map.copyOf(windows));
+        return new Readings(Map.copyOf(names), ranges, lengths, Map.copyOf(patterns), Map.copyOf(windows));
+    }
+
+    /** Each member's {@code min} and {@code max} by operation, a missing {@code min} read as {@code floor}. */
+    private static Map<String, Map<String, Range>> rangesByOperation(JsonNode section, long floor) {
+        Map<String, Map<String, Range>> byOperation = new HashMap<>();
+        section.properties().forEach(operation -> {
+            Map<String, Range> members = new HashMap<>();
+            operation.getValue().properties().forEach(member -> members.put(member.getKey(), new Range(
+                    JsonNodes.asLong(member.getValue().path("min"), floor),
+                    JsonNodes.asLong(member.getValue().path("max"), Long.MAX_VALUE))));
+            byOperation.put(operation.getKey(), Map.copyOf(members));
+        });
+        return Map.copyOf(byOperation);
     }
 
     private static List<String> texts(JsonNode array) {

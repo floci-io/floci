@@ -60,9 +60,20 @@ public final class ContainerExec {
     /** As {@link #run(DockerClient, String, String[], int)}, with {@code env} for this command alone. */
     public static Result run(DockerClient dockerClient, String containerId, String[] cmd, List<String> env,
                              int timeoutSeconds) {
+        return run(dockerClient, dockerClient, containerId, cmd, env, timeoutSeconds);
+    }
+
+    /**
+     * As {@link #run(DockerClient, String, String[], List, int)}, the command's output read over
+     * {@code streamingDockerClient}, so a command that is slow to answer holds a streaming lease rather than a
+     * control-plane one.
+     */
+    public static Result run(DockerClient dockerClient, DockerClient streamingDockerClient, String containerId,
+                             String[] cmd, List<String> env, int timeoutSeconds) {
         ByteArrayOutputStream stdout = new ByteArrayOutputStream();
         ByteArrayOutputStream stderr = new ByteArrayOutputStream();
-        Result result = run(dockerClient, containerId, cmd, env, timeoutSeconds, stdout, stderr);
+        Result result = run(dockerClient, streamingDockerClient, containerId, cmd, env, timeoutSeconds, stdout,
+                stderr);
         return new Result(result.exitCode(), stdout.toString(StandardCharsets.UTF_8),
                 joinLines(stderr.toString(StandardCharsets.UTF_8), result.stderr()), result.timedOut());
     }

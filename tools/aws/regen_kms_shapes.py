@@ -10,9 +10,12 @@ whose documentation names the key by "key ID or key ARN" alone:
 
     To specify a KMS key, use its key ID or key ARN. Alias names are not supported.
 
-where a member KMS takes an alias in names it by "key ID, key ARN, alias name, or alias ARN". Only an operation the
-model gives `InvalidArnException`, which KMS answers such a request with, has its members kept: `CreateAlias` and
-`UpdateAlias` name their `TargetKeyId` the same way but give no such error, so neither is read.
+where a member KMS takes an alias in names it by "key ID, key ARN, alias name, or alias ARN". An operation the
+model gives `InvalidArnException`, which KMS answers such a request with, has its members in `aliasRefused`. An
+operation the model gives no such error but `NotFoundException`, which KMS answers an identifier naming no key with,
+has its members in `aliasNamesNoKey`: an alias there is read as a key ID that names no key. That is the `TargetKeyId`
+of `CreateAlias` and `UpdateAlias`, of which the developer guide says "You cannot use another alias". A member of an
+operation the model gives neither error is refused, as KMS would have no answer for an alias in it.
 
 It also adds `keyPolicyNames`: for each operation whose input documents the key policy names it takes, the member,
 those names, the one a request giving none means, and, where only some can be written, those:
@@ -20,8 +23,8 @@ those names, the one a request giving none means, and, where only some can be wr
     If no policy name is specified, the default value is <code>default</code>. Valid values are <code>default</code>
     and <code>AWS_RAM</code>, but you can set only the <code>default</code> key policy.
 
-`ranges` gives, by operation, each integer member's range as the model states it, `patterns` each string member's
-pattern as the model states it, and `parameterWindows` the values
+`ranges` gives, by operation, each integer member's range as the model states it, `lengths` each string member's
+length and `patterns` each string member's pattern as the model states them, and `parameterWindows` the values
 KMS takes in a member where it takes fewer than its range allows, with the one it reads when none is given, from the
 API reference sentences `tools/aws/fetch_kms_parameter_windows.py` vendors:
 
@@ -50,6 +53,8 @@ MODEL = Path("kms/2014-11-01")
 KEY_ONLY_RE = re.compile(r"\b(?:[Ss]pecify the|use its) key ID or key ARN\b")
 # The error KMS answers an alias with where the member takes none.
 ALIAS_REFUSAL = "InvalidArnException"
+# The error KMS answers an identifier naming no key with, an alias where the operation gives no ALIAS_REFUSAL.
+NO_KEY = "NotFoundException"
 # A member documenting the key policy names it takes, the one a request giving none means, and the ones a request can
 # write: "Valid values are <code>default</code> and <code>AWS_RAM</code>", "the default value is <code>default</code>",
 # "you can set only the <code>default</code> key policy".
@@ -70,24 +75,32 @@ def input_members(model: dict):
 
 def key_identifiers(model: dict, document: dict) -> None:
     """Adds `keyIdentifiers` to `document`: the one shape of every member naming the KMS key by its key ID or key
-    ARN alone, and those members by operation, of each operation the model gives `ALIAS_REFUSAL`. Refused when no
-    member names it so, or when two such members are of different shapes."""
+    ARN alone, and those members by operation, in `aliasRefused` for each operation the model gives `ALIAS_REFUSAL`
+    and in `aliasNamesNoKey` for each it gives `NO_KEY` alone. Refused when no member names it so, when two such
+    members are of different shapes, or when one is of an operation the model gives neither error."""
     refused: dict[str, list[str]] = {}
+    names_no_key: dict[str, list[str]] = {}
     kinds: set[str] = set()
     for name, member, spec in input_members(model):
         words = " ".join(re.sub(r"<[^>]+>", " ", spec.get("documentation", "")).split())
         if KEY_ONLY_RE.search(words) is None:
             continue
         kinds.add(spec["shape"])
-        if ALIAS_REFUSAL in {error["shape"] for error in model["operations"][name].get("errors", [])}:
+        errors = {error["shape"] for error in model["operations"][name].get("errors", [])}
+        if ALIAS_REFUSAL in errors:
             refused.setdefault(name, []).append(member)
+        elif NO_KEY in errors:
+            names_no_key.setdefault(name, []).append(member)
+        else:
+            raise ValueError(f"botocore's KMS {name} names its {member}'s key by its key ID or key ARN alone but "
+                             f"gives neither {ALIAS_REFUSAL} nor {NO_KEY} to answer an alias in it with")
     if not refused:
         raise ValueError("botocore's KMS model names no member's key by its key ID or key ARN alone: its wording "
                          "changed")
     if len(kinds) != 1:
         raise ValueError(f"the members botocore names a KMS key in by its key ID or key ARN alone are of shapes "
                          f"{', '.join(sorted(kinds))}, not one")
-    document["keyIdentifiers"] = {"shape": kinds.pop(), "aliasRefused": refused}
+    document["keyIdentifiers"] = {"shape": kinds.pop(), "aliasRefused": refused, "aliasNamesNoKey": names_no_key}
 
 
 def key_policy_names(model: dict, document: dict) -> None:
@@ -137,6 +150,18 @@ def ranges(model: dict, document: dict) -> None:
     document["ranges"] = {name: dict(sorted(members.items())) for name, members in found.items()}
 
 
+def lengths(model: dict, document: dict) -> None:
+    """Adds `lengths` to `document`: by operation, the `min` and `max` length the model gives each string member of its
+    input that has either."""
+    found: dict[str, dict] = {}
+    for name, member, spec in input_members(model):
+        shape = model["shapes"][spec["shape"]]
+        bounds = {key: shape[key] for key in ("min", "max") if key in shape}
+        if shape.get("type") == "string" and bounds:
+            found.setdefault(name, {})[member] = bounds
+    document["lengths"] = {name: dict(sorted(members.items())) for name, members in found.items()}
+
+
 def patterns(model: dict, document: dict) -> None:
     """Adds `patterns` to `document`: by operation, the `pattern` the model gives each string member of its input that
     has one."""
@@ -168,11 +193,12 @@ def parameter_windows(model: dict, document: dict, windows: list[dict]) -> None:
 
 
 def readings(model: dict, document: dict) -> None:
-    """Adds KMS's own readings of its model to `document`: `keyIdentifiers`, `keyPolicyNames`, `ranges`, `patterns`,
-    and the `parameterWindows` of the vendored API reference."""
+    """Adds KMS's own readings of its model to `document`: `keyIdentifiers`, `keyPolicyNames`, `ranges`, `lengths`,
+    `patterns`, and the `parameterWindows` of the vendored API reference."""
     key_identifiers(model, document)
     key_policy_names(model, document)
     ranges(model, document)
+    lengths(model, document)
     patterns(model, document)
     vendored = json.loads(fetch_kms_parameter_windows.OUTPUT.read_text(encoding="utf-8"))
     parameter_windows(model, document, vendored["windows"])

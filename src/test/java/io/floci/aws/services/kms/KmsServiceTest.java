@@ -73,6 +73,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -1059,6 +1060,15 @@ class KmsServiceTest {
     void createAliasForNonExistentKeyThrows() {
         assertThrows(AwsException.class, () ->
                 kmsService.createAlias("alias/test", "no-such-key", REGION));
+    }
+
+    @Test
+    void refuseAliasesPassesAMemberTheRequestLacks() {
+        assertDoesNotThrow(() -> KmsService.refuseAliases("CreateAlias", member -> null));
+        AwsException refused = assertThrows(AwsException.class, () -> KmsService.refuseAliases("CreateAlias",
+                member -> member.equals("TargetKeyId") ? "alias/other" : null));
+        assertEquals("NotFoundException", refused.getErrorCode());
+        assertEquals("Invalid keyId 'alias/other'", refused.getMessage());
     }
 
     @Test
@@ -4119,11 +4129,14 @@ class KmsServiceTest {
 
             AwsException created = assertThrows(AwsException.class,
                     () -> kmsService.createAlias("alias/aws/s3", mine.getKeyId(), REGION));
-            assertEquals("InvalidAliasNameException", created.getErrorCode());
+            assertEquals("NotAuthorizedException", created.getErrorCode());
+            assertEquals("The alias name for a customer managed CMK cannot begin with alias/aws/.",
+                    created.getMessage());
+            assertEquals(400, created.getHttpStatus());
 
             AwsException fresh = assertThrows(AwsException.class,
                     () -> kmsService.createAlias("alias/aws/not-a-real-service", mine.getKeyId(), REGION));
-            assertEquals("InvalidAliasNameException", fresh.getErrorCode());
+            assertEquals("NotAuthorizedException", fresh.getErrorCode());
 
             AwsException updated = assertThrows(AwsException.class,
                     () -> kmsService.updateAlias("alias/aws/s3", mine.getKeyId(), REGION));
@@ -4402,12 +4415,41 @@ class KmsServiceTest {
         service.recordUse("Encrypt", created.getArn());
         long usedAt = Instant.parse("2021-06-01T12:00:00.750Z").toEpochMilli();
         for (String key : usageStore.keys()) {
-            usageStore.put(key, new KmsKeyLastUse("Encrypt", usedAt));
+            usageStore.put(key, new KmsKeyLastUse("Encrypt", usedAt, null, null));
         }
 
         KmsService.KeyLastUsage usage = service.getKeyLastUsage(created.getKeyId(), REGION);
 
         assertEquals(usedAt, usage.lastUse().getDate());
         assertEquals(Instant.parse("2021-06-01T12:00:00Z").getEpochSecond(), usage.trackingStartDate());
+        // A use stored before its request and event IDs were gives its operation and time alone.
+        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
+        ObjectNode request = objectMapper.createObjectNode().put("KeyId", created.getKeyId());
+        JsonNode lastUsage = ((JsonNode) new KmsJsonHandler(service, objectMapper,
+                new RegionResolver(REGION, "000000000000")).handle("GetKeyLastUsage", request, REGION).getEntity())
+                .path("KeyLastUsage");
+        assertEquals(List.of("Operation", "Timestamp"), List.copyOf(lastUsage.propertyNames()));
+    }
+
+    /**
+     * A use another service makes on the caller's behalf is a KMS request of its own, recorded with a request ID and a
+     * CloudTrail event ID of its own, both UUIDs, which the next use replaces.
+     */
+    @Test
+    void aUseAnotherServiceMakesHasARequestIdAndAnEventIdOfItsOwn() {
+        KmsKey key = kmsService.createKey("for a SecureString", REGION);
+
+        kmsService.encrypt(key.getKeyId(), "a".getBytes(StandardCharsets.UTF_8), REGION);
+        KmsKeyLastUse first = kmsService.getKeyLastUsage(key.getKeyId(), REGION).lastUse();
+        kmsService.encrypt(key.getKeyId(), "b".getBytes(StandardCharsets.UTF_8), REGION);
+        KmsKeyLastUse second = kmsService.getKeyLastUsage(key.getKeyId(), REGION).lastUse();
+
+        for (KmsKeyLastUse use : List.of(first, second)) {
+            assertEquals(use.getKmsRequestId(), UUID.fromString(use.getKmsRequestId()).toString());
+            assertEquals(use.getCloudTrailEventId(), UUID.fromString(use.getCloudTrailEventId()).toString());
+        }
+        assertNotEquals(first.getKmsRequestId(), first.getCloudTrailEventId());
+        assertNotEquals(first.getKmsRequestId(), second.getKmsRequestId());
+        assertNotEquals(first.getCloudTrailEventId(), second.getCloudTrailEventId());
     }
 }
