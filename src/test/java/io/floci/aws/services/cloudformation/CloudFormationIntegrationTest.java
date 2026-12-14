@@ -34,6 +34,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static io.floci.aws.testing.CfnStackWaits.awaitStackDeleted;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.contains;
@@ -85,46 +86,6 @@ class CloudFormationIntegrationTest {
     @BeforeEach
     void resetClock() {
         clock.reset();
-    }
-
-    /**
-     * DeleteStack answers before the stack is gone: the deletion runs on an executor. Waits until
-     * DescribeStacks reports DELETE_COMPLETE or no longer knows the stack, and fails on DELETE_FAILED
-     * or after ten seconds, so a test can assert on the deleted resources afterwards.
-     */
-    private static void awaitStackDeleted(String stackNameOrArn) {
-        awaitStackStatus(stackNameOrArn, "DELETE_COMPLETE");
-    }
-
-    private static void awaitStackStatus(String stackNameOrArn, String expectedStatus) {
-        long deadline = System.currentTimeMillis() + 10_000;
-        String statusXml = "";
-        while (System.currentTimeMillis() < deadline) {
-            statusXml = given()
-                .contentType("application/x-www-form-urlencoded")
-                .formParam("Action", "DescribeStacks")
-                .formParam("StackName", stackNameOrArn)
-            .when()
-                .post("/")
-            .then()
-                .extract().body().asString();
-            if ("DELETE_COMPLETE".equals(expectedStatus)) {
-                assertThat(statusXml, not(containsString("<StackStatus>DELETE_FAILED</StackStatus>")));
-                if (statusXml.contains("<StackStatus>DELETE_COMPLETE</StackStatus>")
-                        || statusXml.contains("does not exist")) {
-                    return;
-                }
-            } else if (statusXml.contains("<StackStatus>" + expectedStatus + "</StackStatus>")) {
-                return;
-            }
-            try {
-                Thread.sleep(50);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new AssertionError("Interrupted while waiting for stack " + stackNameOrArn + " to reach " + expectedStatus, e);
-            }
-        }
-        assertThat(statusXml, containsString("<StackStatus>" + expectedStatus + "</StackStatus>"));
     }
 
     private static String firstPhysicalResourceId(String xml) {
@@ -199,7 +160,7 @@ class CloudFormationIntegrationTest {
             .statusCode(200)
             .body(containsString("<StackId>"));
 
-        awaitStackStatus("test-stack", "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus("test-stack", "CREATE_COMPLETE");
         // 2. Verify S3 Bucket exists
         given()
             .header("Host", "cf-test-bucket.localhost")
@@ -390,7 +351,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200)
             .body(containsString("<StackId>"));
-        awaitStackStatus("cfn-cors-stack", "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus("cfn-cors-stack", "CREATE_COMPLETE");
 
         // The bucket's ?cors subresource should reflect the CloudFormation CorsConfiguration.
         given()
@@ -442,7 +403,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200)
             .body(containsString("<StackId>"));
-        awaitStackStatus("cfn-cors-blank-stack", "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus("cfn-cors-blank-stack", "CREATE_COMPLETE");
 
         // A blank list entry must be skipped rather than emitted as an empty (invalid) element.
         given()
@@ -520,7 +481,7 @@ class CloudFormationIntegrationTest {
             .post("/")
         .then()
             .statusCode(200);
-        awaitStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
 
         given()
         .when()
@@ -539,7 +500,7 @@ class CloudFormationIntegrationTest {
             .post("/")
         .then()
             .statusCode(200);
-        awaitStackStatus(stackName, "UPDATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
 
         given()
         .when()
@@ -559,7 +520,7 @@ class CloudFormationIntegrationTest {
             .post("/")
         .then()
             .statusCode(200);
-        awaitStackStatus(stackName, "UPDATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
 
         given()
         .when()
@@ -597,7 +558,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200)
             .body(containsString("<StackId>"));
-        awaitStackStatus("cfn-versioning-stack", "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus("cfn-versioning-stack", "CREATE_COMPLETE");
 
         // The bucket's ?versioning subresource should reflect the CloudFormation VersioningConfiguration.
         given()
@@ -632,7 +593,7 @@ class CloudFormationIntegrationTest {
             .post("/")
         .then()
             .statusCode(200);
-        awaitStackStatus("cfn-versioning-unset-stack", "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus("cfn-versioning-unset-stack", "CREATE_COMPLETE");
 
         // No VersioningConfiguration in the template → versioning must stay unset (no <Status> element),
         // matching real AWS behavior for a bucket that was never versioned.
@@ -688,7 +649,7 @@ class CloudFormationIntegrationTest {
             .post("/")
         .then()
             .statusCode(200);
-        awaitStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
 
         given()
         .when()
@@ -707,7 +668,7 @@ class CloudFormationIntegrationTest {
             .post("/")
         .then()
             .statusCode(200);
-        awaitStackStatus(stackName, "UPDATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
 
         given()
         .when()
@@ -768,7 +729,7 @@ class CloudFormationIntegrationTest {
             .statusCode(200)
             .body(containsString("<StackId>"));
 
-        awaitStackStatus("cfn-s3code-stack", "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus("cfn-s3code-stack", "CREATE_COMPLETE");
         given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStacks")
@@ -817,7 +778,7 @@ class CloudFormationIntegrationTest {
             .statusCode(200)
             .body(containsString("<StackId>"));
 
-        awaitStackStatus("cfn-nocode-stack", "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus("cfn-nocode-stack", "CREATE_COMPLETE");
         given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStacks")
@@ -865,7 +826,7 @@ class CloudFormationIntegrationTest {
             .statusCode(200)
             .body(containsString("<StackId>"));
 
-        awaitStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
         String createdResourceXml = given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStackResources")
@@ -898,7 +859,7 @@ class CloudFormationIntegrationTest {
             .statusCode(200)
             .body(containsString("<StackId>"));
 
-        awaitStackStatus(stackName, "UPDATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
         String updatedResourceXml = given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStackResources")
@@ -957,7 +918,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200)
             .body(containsString("<StackId>"));
-        awaitStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
 
         String createdResourceXml = given()
             .contentType("application/x-www-form-urlencoded")
@@ -982,7 +943,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200)
             .body(containsString("<StackId>"));
-        awaitStackStatus(stackName, "UPDATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
 
         given()
             .contentType("application/x-www-form-urlencoded")
@@ -1075,7 +1036,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
         String createdResourceXml = given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStackResources")
@@ -1098,7 +1059,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitStackStatus(stackName, "UPDATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
         String updatedResourceXml = given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStackResources")
@@ -1154,7 +1115,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
         given()
         .when()
             .get("/2017-03-31/tags/" + functionArn)
@@ -1198,7 +1159,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitStackStatus(stackName, "UPDATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
         given()
         .when()
             .get("/2017-03-31/tags/" + functionArn)
@@ -1254,7 +1215,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
         given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "UpdateStack")
@@ -1266,7 +1227,7 @@ class CloudFormationIntegrationTest {
             .post("/")
         .then()
             .statusCode(200);
-        awaitStackStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
 
         given()
             .header("X-Amz-Target", "AmazonSSM.GetParameter")
@@ -1313,7 +1274,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
         given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "UpdateStack")
@@ -1325,7 +1286,7 @@ class CloudFormationIntegrationTest {
             .post("/")
         .then()
             .statusCode(200);
-        awaitStackStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
 
         given()
         .when()
@@ -1431,7 +1392,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
         given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "UpdateStack")
@@ -1442,7 +1403,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitStackStatus(stackName, "UPDATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
         String updatedResourceXml = given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStackResources")
@@ -1504,7 +1465,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
         given()
         .when()
             .get("/2015-03-31/functions/" + functionName)
@@ -1523,7 +1484,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitStackStatus(stackName, "UPDATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
         String resourceXml = given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStackResources")
@@ -1582,7 +1543,7 @@ class CloudFormationIntegrationTest {
             .post("/")
         .then()
             .statusCode(200);
-        awaitStackStatus(stackName, "ROLLBACK_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "ROLLBACK_COMPLETE");
 
         given()
             .contentType("application/x-www-form-urlencoded")
@@ -1657,7 +1618,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200)
             .body(containsString("<StackId>"));
-        awaitStackStatus("cfn-kms-override-stack", "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus("cfn-kms-override-stack", "CREATE_COMPLETE");
 
         given()
             .contentType("application/x-amz-json-1.1")
@@ -1716,7 +1677,7 @@ class CloudFormationIntegrationTest {
             .post("/")
         .then()
             .statusCode(200);
-        awaitStackStatus("cfn-http-api-override-stack", "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus("cfn-http-api-override-stack", "CREATE_COMPLETE");
 
         // Infrastructure tools resend the full tag set, override included, on every update.
         given()
@@ -1728,7 +1689,7 @@ class CloudFormationIntegrationTest {
             .post("/")
         .then()
             .statusCode(200);
-        awaitStackStatus("cfn-http-api-override-stack", "UPDATE_COMPLETE");
+        CfnStackWaits.awaitStatus("cfn-http-api-override-stack", "UPDATE_COMPLETE");
 
         given()
             .contentType("application/x-www-form-urlencoded")
@@ -1759,7 +1720,7 @@ class CloudFormationIntegrationTest {
             .post("/")
         .then()
             .statusCode(200);
-        awaitStackStatus("cfn-http-api-override-stack", "UPDATE_ROLLBACK_COMPLETE");
+        CfnStackWaits.awaitStatus("cfn-http-api-override-stack", "UPDATE_ROLLBACK_COMPLETE");
 
         given()
             .contentType("application/x-www-form-urlencoded")
@@ -1815,7 +1776,7 @@ class CloudFormationIntegrationTest {
             .statusCode(200)
             .body(containsString("<StackId>"));
 
-        awaitStackStatus("cfn-env-stack", "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus("cfn-env-stack", "CREATE_COMPLETE");
         given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStacks")
@@ -1866,7 +1827,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200)
             .body(containsString("<StackId>"));
-        awaitStackStatus("cfn-image-stack", "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus("cfn-image-stack", "CREATE_COMPLETE");
 
         given()
             .contentType("application/x-www-form-urlencoded")
@@ -1913,7 +1874,7 @@ class CloudFormationIntegrationTest {
             .statusCode(200)
             .body(containsString("<StackId>"));
 
-        awaitStackStatus("cfn-zipfile-stack", "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus("cfn-zipfile-stack", "CREATE_COMPLETE");
         given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStacks")
@@ -1964,7 +1925,7 @@ class CloudFormationIntegrationTest {
             .statusCode(200)
             .body(containsString("<StackId>"));
 
-        awaitStackStatus("cfn-inline-zipfile-stack", "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus("cfn-inline-zipfile-stack", "CREATE_COMPLETE");
         given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStacks")
@@ -3281,7 +3242,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitStackStatus("sns-auto-stack", "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus("sns-auto-stack", "CREATE_COMPLETE");
         // SNS Ref returns ARN (which contains the auto-generated topic name)
         given()
             .contentType("application/x-www-form-urlencoded")
@@ -3322,7 +3283,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitStackStatus("ECR-Upper-Stack", "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus("ECR-Upper-Stack", "CREATE_COMPLETE");
         // ECR auto-name should be lowercase
         given()
             .contentType("application/x-www-form-urlencoded")
@@ -3365,7 +3326,7 @@ class CloudFormationIntegrationTest {
             .statusCode(200)
             .body(containsString("<StackId>"));
 
-        awaitStackStatus("gen-secret-default", "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus("gen-secret-default", "CREATE_COMPLETE");
         // Verify secret was created and has a generated value (default 32 chars)
         String body = given()
             .header("X-Amz-Target", "secretsmanager.GetSecretValue")
@@ -4019,7 +3980,7 @@ class CloudFormationIntegrationTest {
             .statusCode(200)
             .body(containsString("<StackId>"));
 
-        awaitStackStatus("cfn-eb-fifo-stack", "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus("cfn-eb-fifo-stack", "CREATE_COMPLETE");
         given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStacks")
@@ -4643,7 +4604,7 @@ class CloudFormationIntegrationTest {
             .statusCode(200);
 
         // 4. Stack should reach CREATE_COMPLETE
-        awaitStackStatus("cfn-cs-arn-stack", "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus("cfn-cs-arn-stack", "CREATE_COMPLETE");
     }
 
     @Test
@@ -4755,7 +4716,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitStackStatus("cfn-pipe-update-stack", "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus("cfn-pipe-update-stack", "CREATE_COMPLETE");
         given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "UpdateStack")
@@ -4766,7 +4727,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitStackStatus("cfn-pipe-update-stack", "UPDATE_COMPLETE");
+        CfnStackWaits.awaitStatus("cfn-pipe-update-stack", "UPDATE_COMPLETE");
         given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStacks")
@@ -5187,7 +5148,7 @@ class CloudFormationIntegrationTest {
             .statusCode(200)
             .body(containsString("<StackId>"));
 
-        awaitStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
         // 2. Stack must reach CREATE_COMPLETE
         given()
             .contentType("application/x-www-form-urlencoded")
@@ -5311,7 +5272,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
         given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStacks")
@@ -5403,7 +5364,7 @@ class CloudFormationIntegrationTest {
             .statusCode(200)
             .body(containsString("<StackId>"));
 
-        awaitStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
         // 2. Stack must reach CREATE_COMPLETE
         String describeXml = given()
             .contentType("application/x-www-form-urlencoded")
@@ -5528,7 +5489,7 @@ class CloudFormationIntegrationTest {
             .statusCode(200)
             .body(containsString("<StackId>"));
 
-        awaitStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
         given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStacks")
@@ -5613,7 +5574,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitStackStatus(stackName, "ROLLBACK_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "ROLLBACK_COMPLETE");
         given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStackResources")
@@ -6160,7 +6121,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
         given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStacks")
@@ -6238,7 +6199,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
         given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStacks")
@@ -6575,7 +6536,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
         String resourcesXml = given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStackResources")
@@ -6645,7 +6606,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitStackStatus("cfn-inline-subs-stack", "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus("cfn-inline-subs-stack", "CREATE_COMPLETE");
         String subscriptions = given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "ListSubscriptionsByTopic")
@@ -6792,7 +6753,7 @@ class CloudFormationIntegrationTest {
             .formParam("TemplateBody", template)
         .when().post("/").then().statusCode(200);
 
-        awaitStackStatus("cfn-lambda-inline-subs-stack", "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus("cfn-lambda-inline-subs-stack", "CREATE_COMPLETE");
         given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStacks")
@@ -7132,7 +7093,7 @@ class CloudFormationIntegrationTest {
             .statusCode(200)
             .body(containsString("<StackId>"));
 
-        awaitStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
         // 2. Describe Stacks and capture outputs
         String describeXml = given()
             .contentType("application/x-www-form-urlencoded")
@@ -7258,7 +7219,7 @@ class CloudFormationIntegrationTest {
             .statusCode(200)
             .body(containsString("<StackId>"));
 
-        awaitStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
         // 2. Describe Stacks and capture outputs
         String describeXml = given()
             .contentType("application/x-www-form-urlencoded")
@@ -7665,7 +7626,7 @@ class CloudFormationIntegrationTest {
             .statusCode(200)
             .body(containsString("<StackId>"));
 
-        awaitStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
         String describeXml = given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStacks")
@@ -7774,7 +7735,7 @@ class CloudFormationIntegrationTest {
             .statusCode(200)
             .body(containsString("<StackId>"));
 
-        awaitStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
         String describeXml = given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStacks")
@@ -7848,7 +7809,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
         String createXml = given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStacks")
@@ -7872,7 +7833,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitStackStatus(stackName, "UPDATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
         String updateXml = given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStacks")
@@ -8150,7 +8111,7 @@ class CloudFormationIntegrationTest {
             .statusCode(200)
             .body(containsString("<StackId>"));
 
-        awaitStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
         String describeXml = given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStacks")
@@ -8959,7 +8920,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
         String createXml = apigwv2DescribeStacks(stackName);
         String apiId = apigwOutputValue(createXml, "ApiId");
         String authorizerId = apigwOutputValue(createXml, "AuthorizerId");
@@ -9074,7 +9035,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
         String resourcesXml = given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStackResources")
@@ -9220,7 +9181,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
         String createXml = apigwv2DescribeStacks(stackName);
         String apiId = apigwOutputValue(createXml, "ApiId");
 
@@ -9327,7 +9288,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
         String createXml = apigwv2DescribeStacks(stackName);
         String apiId = apigwOutputValue(createXml, "ApiId");
 
@@ -9555,7 +9516,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
         String createXml = apigwv2DescribeStacks(stackName);
         String apiId = apigwOutputValue(createXml, "ApiId");
 
@@ -9642,7 +9603,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
         String apiId = apigwOutputValue(apigwv2DescribeStacks(stackName), "ApiId");
 
         getRoutes(apiId).body("Items.size()", equalTo(2))
@@ -9793,7 +9754,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
         // Update the definition; the StateMachineName is unchanged, so this is an in-place update.
         given()
             .contentType("application/x-www-form-urlencoded")
@@ -9805,7 +9766,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitStackStatus(stackName, "UPDATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_COMPLETE");
         // The stack update succeeded (no UPDATE_ROLLBACK), and the ARN is stable across the update.
         String describeXml = given()
             .contentType("application/x-www-form-urlencoded")
@@ -10363,7 +10324,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
         given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "UpdateStack")
@@ -10374,7 +10335,7 @@ class CloudFormationIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitStackStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "UPDATE_ROLLBACK_COMPLETE");
         given()
             .contentType("application/x-www-form-urlencoded")
             .formParam("Action", "DescribeStacks")
@@ -11814,7 +11775,7 @@ class CloudFormationIntegrationTest {
             .formParam("ChangeSetName", "deploy-attempt-2")
         .when().post("/").then().statusCode(200);
 
-        awaitStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE");
     }
 
     @Test
