@@ -1,7 +1,7 @@
 # Amazon Bedrock (control plane)
 
 **Protocol:** REST-JSON
-**Endpoint:** `http://localhost:4566/guardrails`, `/foundation-models`, `/inference-profiles` (SigV4 service `bedrock`)
+**Endpoint:** `http://localhost:4566/guardrails`, `/foundation-models`, `/inference-profiles`, `/logging/modelinvocations` (SigV4 service `bedrock`)
 
 This page covers the Bedrock control plane. Model invocation is a separate service
 that shares the same signing name: see [Bedrock Runtime](bedrock-runtime.md).
@@ -20,6 +20,27 @@ patterns, conflicts between multiple configurations in one Region, and cascading
 deletion of a referenced guardrail version are not implemented. Deleting a referenced
 guardrail version, or its whole guardrail, is rejected until callers remove or replace
 every configuration that references it.
+
+## Model invocation logging configuration
+
+`PUT /logging/modelinvocations` stores the calling account and Region's
+`loggingConfig`, replacing any configuration already there. `GET` returns it, and
+answers 200 without `loggingConfig` when none is stored, as the AWS model allows.
+`DELETE` removes it and also succeeds when none is stored, since the AWS model marks the
+operation idempotent.
+
+Only the configuration is stored. Floci delivers no invocation logs: Bedrock Runtime
+calls write nothing to the CloudWatch Logs group or the S3 bucket the configuration
+names. The log group, bucket and role are not looked up, so they need not exist.
+
+The request is checked against the AWS model before anything is stored, and a
+violation is rejected with `ValidationException`: `loggingConfig` is required,
+`cloudWatchConfig` needs `logGroupName` (1 to 512 characters) and `roleArn` (an IAM
+role ARN in any partition, at most 2048 characters), each S3 configuration
+(`s3Config` and `cloudWatchConfig.largeDataDeliveryS3Config`) needs `bucketName` (3 to
+63 characters) and takes an optional `keyPrefix` of at most 1024 characters, and the
+`*DataDeliveryEnabled` flags are booleans. The configuration is returned exactly as it
+was stored.
 
 ## Supported Actions
 
@@ -44,6 +65,9 @@ every configuration that references it.
 | `PutEnforcedGuardrailConfiguration` | Create or replace an account and Region configuration referencing a numerical guardrail version |
 | `ListEnforcedGuardrailsConfiguration` | List the calling account and Region's configurations, one per page |
 | `DeleteEnforcedGuardrailConfiguration` | Delete a configuration by its `configId` |
+| `PutModelInvocationLoggingConfiguration` | Store the account and Region's invocation logging configuration; no logs are delivered |
+| `GetModelInvocationLoggingConfiguration` | Read the stored configuration; no `loggingConfig` when none is stored |
+| `DeleteModelInvocationLoggingConfiguration` | Remove the stored configuration; succeeds when none is stored |
 | `TagResource` | Tag a guardrail or application inference profile (`POST /tagResource`) |
 | `UntagResource` | Remove tags from a guardrail or application inference profile (`POST /untagResource`) |
 | `ListTagsForResource` | List a guardrail's or application inference profile's tags (`POST /listTagsForResource`) |
@@ -215,8 +239,10 @@ emulating it faithfully would require behaviour Floci has no way to model:
 - Model evaluation and evaluation jobs. These depend on real inference.
 - Provisioned throughput and prompt routers. These describe real capacity reservations
   and routing.
-- Model invocation logging, batch inference and async invoke. These are data-plane
-  operations backed by real model execution.
+- Batch inference and async invoke. These are data-plane operations backed by real
+  model execution.
+- Delivery of model invocation logs. The logging configuration is stored and returned
+  (see above), but no invocation is ever logged.
 
 ## Configuration
 
