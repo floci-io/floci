@@ -698,6 +698,22 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         return version;
     }
 
+    public PaginatedResult<StateMachineVersion> listStateMachineVersions(
+            String stateMachineArn, Integer maxResults, String nextToken) {
+        int pageSize = StepFunctionsPaging.pageSize(maxResults, nextToken);
+        return Pagination.paginate(listStateMachineVersions(stateMachineArn),
+                StepFunctionsService::versionPaginationCursor, pageSize, nextToken,
+                "states:versions:" + stateMachineArn,
+                token -> new AwsException("InvalidToken", "Invalid nextToken.", 400));
+    }
+
+    private static String versionPaginationCursor(StateMachineVersion version) {
+        // Pagination sorts cursors ascending; invert both keys to keep the newest-first order.
+        long creationMillis = (long) (version.getCreationDate() * 1000);
+        return String.format(Locale.ROOT, "%020d:%010d",
+                Long.MAX_VALUE - creationMillis, Integer.MAX_VALUE - version.getVersion());
+    }
+
     public List<StateMachineVersion> listStateMachineVersions(String stateMachineArn) {
         // AWS returns InvalidArn for a non-existent state machine here — StateMachineDoesNotExist is
         // not one of ListStateMachineVersions' declared errors (Publish, which does declare it, keeps

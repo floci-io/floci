@@ -197,13 +197,19 @@ public class StepFunctionsJsonHandler {
     }
 
     private Response handleListStateMachineVersions(JsonNode request) {
-        List<StateMachineVersion> versions = service.listStateMachineVersions(JsonNodes.asText(request.path("stateMachineArn")));
+        Integer maxResults = parseOptionalInt(request, "maxResults");
+        String nextToken = optionalText(request, "nextToken");
+        PaginatedResult<StateMachineVersion> page = service.listStateMachineVersions(
+                JsonNodes.asText(request.path("stateMachineArn")), maxResults, nextToken);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode array = response.putArray("stateMachineVersions");
-        for (StateMachineVersion v : versions) {
+        for (StateMachineVersion v : page.items()) {
             ObjectNode item = array.addObject();
             item.put("stateMachineVersionArn", v.getStateMachineVersionArn());
             item.put("creationDate", v.getCreationDate());
+        }
+        if (page.nextToken() != null) {
+            response.put("nextToken", page.nextToken());
         }
         return Response.ok(response).build();
     }
