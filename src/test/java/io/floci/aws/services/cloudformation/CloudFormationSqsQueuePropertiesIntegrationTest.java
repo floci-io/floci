@@ -35,6 +35,7 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
     private static final String POLICY_STACK = "cfn-sqs-queue-policy-malformed";
     private static final String POLICY_ID_STACK = "cfn-sqs-queue-policy-id";
     private static final String POLICY_ROLLBACK_STACK = "cfn-sqs-queue-policy-rollback";
+    private static final String POLICY_PARTIAL_STACK = "cfn-sqs-queue-policy-partial";
 
     @Test
     void declaredPropertiesReachTheQueueAndDroppedOnesReturnToTheirDefaults() {
@@ -359,6 +360,32 @@ class CloudFormationSqsQueuePropertiesIntegrationTest {
 
         assertEquals("{\"Version\":\"2008-10-17\"}", queueAttributes(queueUrl).get("Policy"));
         cloudFormation(POLICY_ROLLBACK_STACK, "DeleteStack", null);
+    }
+
+    @Test
+    void aQueuePolicyUpdateThatFailsOnALaterQueueRestoresTheQueueItWrote() {
+        String template = """
+                {
+                  "Resources": {
+                    "Queue": {"Type": "AWS::SQS::Queue"},
+                    "Policy": {
+                      "Type": "AWS::SQS::QueuePolicy",
+                      "Properties": {"Queues": [{"Ref": "Queue"}%s], "PolicyDocument": {"Version": "%s"}}
+                    }
+                  },
+                  "Outputs": {"QueueUrl": {"Value": {"Ref": "Queue"}}}
+                }
+                """;
+        cloudFormation(POLICY_PARTIAL_STACK, "CreateStack", template.formatted("", "2008-10-17"));
+        String queueUrl = XmlParser.extractPairs(describeStacks(POLICY_PARTIAL_STACK, "CREATE_COMPLETE"), "Outputs",
+                "OutputKey", "OutputValue").get("QueueUrl");
+
+        cloudFormation(POLICY_PARTIAL_STACK, "UpdateStack", template.formatted(
+                ", \"http://localhost:4566/000000000000/cfn-sqs-queue-policy-partial-missing\"", "2012-10-17"));
+        describeStacks(POLICY_PARTIAL_STACK, "UPDATE_ROLLBACK_COMPLETE");
+
+        assertEquals("{\"Version\":\"2008-10-17\"}", queueAttributes(queueUrl).get("Policy"));
+        cloudFormation(POLICY_PARTIAL_STACK, "DeleteStack", null);
     }
 
     private static void cloudFormation(String stack, String action, String templateBody) {
