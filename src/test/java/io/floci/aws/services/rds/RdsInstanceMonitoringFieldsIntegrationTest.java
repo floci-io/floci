@@ -77,6 +77,39 @@ class RdsInstanceMonitoringFieldsIntegrationTest {
     }
 
     @Test
+    void createDBInstance_roundTripsThePerformanceInsightsKmsKey() {
+        String key = "arn:aws:kms:us-east-1:000000000000:key/11111111-2222-3333-4444-555555555555";
+        create()
+                .formParam("EnablePerformanceInsights", "true")
+                .formParam("PerformanceInsightsKMSKeyId", key)
+                .when().post("/").then().statusCode(200);
+
+        describe()
+                .body(RESULT + "PerformanceInsightsEnabled", equalTo("true"))
+                .body(RESULT + "PerformanceInsightsKMSKeyId", equalTo(key));
+    }
+
+    @Test
+    void createDBInstance_withoutAPerformanceInsightsKey_reportsNone() {
+        create().formParam("EnablePerformanceInsights", "true").when().post("/").then().statusCode(200);
+
+        describe().body(not(containsString("PerformanceInsightsKMSKeyId")));
+    }
+
+    @Test
+    void modifyDBInstance_changesThePerformanceInsightsKmsKey() {
+        create().formParam("EnablePerformanceInsights", "true").when().post("/").then().statusCode(200);
+        String key = "arn:aws:kms:us-east-1:000000000000:key/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+
+        rds("ModifyDBInstance").formParam("DBInstanceIdentifier", ID)
+                .formParam("PerformanceInsightsKMSKeyId", key)
+                .formParam("ApplyImmediately", "true")
+                .when().post("/").then().statusCode(200);
+
+        describe().body(RESULT + "PerformanceInsightsKMSKeyId", equalTo(key));
+    }
+
+    @Test
     void createDBInstance_withoutTheMembers_reportsTheirDocumentedDefaults() {
         create().when().post("/").then().statusCode(200);
 
