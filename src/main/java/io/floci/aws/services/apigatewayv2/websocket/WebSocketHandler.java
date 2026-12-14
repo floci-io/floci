@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestConnection;
 import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.RequestSourceAddress;
@@ -297,7 +298,8 @@ public class WebSocketHandler {
         // Extract source IP and user agent from the upgrade request
         String sourceIp = sourceIp(ctx.request());
         String userAgent = ctx.request().getHeader("User-Agent");
-        boolean secureTransport = ctx.request().isSSL();
+        RequestConnection connection = new RequestConnection(sourceIp, ctx.request().isSSL(),
+                RequestConnection.headerKeys(ctx.request()));
 
         // Load stage variables (default to empty map if null)
         Map<String, String> stageVariables = stage.getStageVariables() != null
@@ -326,7 +328,7 @@ public class WebSocketHandler {
                 vertx.<WebSocketAuthorizerService.AuthorizerResult>executeBlocking(() -> {
                     return authorizerService.invokeAndEvaluate(region, apiId, stageName,
                             connectRoute.getAuthorizerId(), finalConnectionId, finalConnectedAt,
-                            headers, queryParams, finalSourceIp, secureTransport, finalUserAgent, finalStageVariables);
+                            headers, queryParams, connection, finalUserAgent, finalStageVariables);
                 }).onSuccess(authResult -> {
                     if (!authResult.allowed()) {
                         ctx.response().setStatusCode(authResult.statusCode()).end();

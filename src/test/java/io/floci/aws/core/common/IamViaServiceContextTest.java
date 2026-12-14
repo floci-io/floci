@@ -8,6 +8,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class IamViaServiceContextTest {
@@ -74,6 +75,39 @@ class IamViaServiceContextTest {
         IamConditionContextResolver.putDirectCallValues(forwarded);
         IamGlobalConditionKeys.forwardedCallValues().forEach(
                 (key, value) -> assertEquals(List.of(value), forwarded.get(key)));
+    }
+
+    @Test
+    void aServicesOwnPolicyCheckTakesTheConnectionKeysAndTheRequestTimeFromTheTable() {
+        Map<String, String> headerKeys = Map.of("aws:UserAgent", "agent/1.0");
+        Map<String, List<String>> context = IamConditionContextResolver.connectionContext(
+                new RequestConnection("192.0.2.10", true, headerKeys));
+        assertTrue(IamGlobalConditionKeys.requesterAddressKeys().contains("aws:SourceIp"));
+        IamGlobalConditionKeys.requesterAddressKeys().forEach(
+                key -> assertEquals(List.of("192.0.2.10"), context.get(key)));
+        IamGlobalConditionKeys.sentOverTlsKeys().forEach(key -> assertEquals(List.of("true"), context.get(key)));
+        assertEquals(List.of("agent/1.0"), context.get("aws:UserAgent"));
+        assertTrue(context.containsKey("aws:CurrentTime"));
+        assertTrue(context.containsKey("aws:EpochTime"));
+
+        Map<String, List<String>> noAddress = IamConditionContextResolver.connectionContext(
+                new RequestConnection(null, false, Map.of()));
+        IamGlobalConditionKeys.requesterAddressKeys().forEach(key -> assertFalse(noAddress.containsKey(key)));
+        IamGlobalConditionKeys.sentOverTlsKeys().forEach(key -> assertEquals(List.of("false"), noAddress.get(key)));
+    }
+
+    @Test
+    void theRegionCalledIsPutAndReadUnderTheKeysTheTableGivesIt() {
+        assertTrue(IamGlobalConditionKeys.regionCalledKeys().contains("aws:RequestedRegion"));
+        Map<String, List<String>> context = IamConditionContextResolver.regionCalledContext("eu-west-1");
+        assertEquals(IamGlobalConditionKeys.regionCalledKeys(), context.keySet());
+        assertEquals("eu-west-1", IamConditionContextResolver.regionCalled(context));
+        assertEquals("eu-west-1", IamConditionContextResolver.regionCalled(Map.of("AWS:REQUESTEDREGION",
+                List.of("eu-west-1"))));
+
+        assertTrue(IamConditionContextResolver.regionCalledContext(null).isEmpty());
+        assertNull(IamConditionContextResolver.regionCalled(Map.of()));
+        assertNull(IamConditionContextResolver.regionCalled(null));
     }
 
     @Test

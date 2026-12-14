@@ -1271,6 +1271,39 @@ public class IamConditionContextResolver {
         IamGlobalConditionKeys.regionCalledKeys().forEach(key -> putIfPresent(conditions, key, region));
     }
 
+    /** A context holding only {@code region} as the Region the request was called in ({@link #putRegionCalled}). */
+    public static Map<String, List<String>> regionCalledContext(String region) {
+        Map<String, List<String>> conditions = new HashMap<>();
+        putRegionCalled(conditions, region);
+        return conditions;
+    }
+
+    /**
+     * The Region {@code conditions} say the request was called in, under the first key the IAM user guide says takes
+     * it ({@link IamGlobalConditionKeys#regionCalledKeys}) that holds a value; null when none does.
+     */
+    public static String regionCalled(Map<String, List<String>> conditions) {
+        for (String key : IamGlobalConditionKeys.regionCalledKeys()) {
+            List<String> values = conditionValues(conditions, key);
+            if (!values.isEmpty()) {
+                return values.getFirst();
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The keys {@code connection} gives a request ({@link #putConnectionKeys}) and the time of the request
+     * ({@link #putRequestTime}), for a policy a service evaluates on its own against the request, such as the one a
+     * Lambda authorizer returns.
+     */
+    public static Map<String, List<String>> connectionContext(RequestConnection connection) {
+        Map<String, List<String>> conditions = new HashMap<>();
+        putConnectionKeys(conditions, connection);
+        putRequestTime(conditions);
+        return conditions;
+    }
+
     private static void putConnectionKey(Map<String, List<String>> conditions, String key, String value,
                                          boolean viaService) {
         if (value != null && !value.isBlank()

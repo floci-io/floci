@@ -503,12 +503,14 @@ Who the caller is depends on the method's `authorizationType`:
 | `NONE` | Anonymous, even when the request is signed | The API's policy alone, through a statement whose `Principal` is `"*"` |
 | `CUSTOM`, `COGNITO_USER_POOLS` | Not checked against the policy | The authorizer decides |
 
-The request carries the caller's address as `aws:SourceIp`, and a signed caller's principal keys
+The request carries the keys its connection gives every IAM check: the caller's address as
+`aws:SourceIp`, whether it was sent over TLS as `aws:SecureTransport`, and `aws:UserAgent` and
+`aws:referer` from the headers that carry them. It also carries a signed caller's principal keys
 such as `aws:PrincipalArn`, which is the role's ARN for a role session. With
 [TLS](../configuration/tls.md) on, the address is that of the client Floci's TLS proxy accepted,
 not the proxy's own loopback connection; a request whose connection names no address carries no
-`aws:SourceIp`. `aws:SecureTransport`, `aws:SourceVpc` and `aws:SourceVpce` are not set, so a
-statement conditioned on one of them sees a request without that key.
+`aws:SourceIp`. `aws:SourceVpc` and `aws:SourceVpce` are not set, so a statement conditioned on
+one of them sees a request without that key.
 
 A `PRIVATE` REST API's policy is evaluated like any other API's: the check depends on the method's
 `authorizationType`, on the API having a policy and on IAM enforcement, not on the endpoint type.
@@ -1242,9 +1244,11 @@ and actions and resources may be strings or arrays with wildcards. No matching A
 returns 403; a malformed policy returns 500. HTTP API simple responses continue to
 use `isAuthorized` instead of an IAM policy.
 
-Conditions can test `aws:SourceIp` (IPv4 and IPv6 CIDR ranges), `aws:SecureTransport` and
-`aws:CurrentTime`. The source IP is the connection's transport address, so a
-caller-supplied `X-Forwarded-For` header does not override it. An empty `Condition`
+Conditions can test the keys the request's connection gives every IAM check, `aws:SourceIp`
+(IPv4 and IPv6 CIDR ranges), `aws:SecureTransport`, and `aws:UserAgent` and `aws:referer` from
+the headers that carry them, as well as `aws:CurrentTime` and `aws:EpochTime`. The source IP is
+the connection's transport address, so a caller-supplied `X-Forwarded-For` header does not
+override it. An empty `Condition`
 object places no condition on its statement, as in IAM.
 
 ### HTTP API private integrations
