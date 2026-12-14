@@ -11,6 +11,7 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.services.ec2.model.Instance;
@@ -21,6 +22,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -55,8 +57,11 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
 
     private final Map<String, String> activeLoopDevices = new ConcurrentHashMap<>();
     private final AtomicBoolean shuttingDown = new AtomicBoolean();
-    /** Volume id to the container of the instance it is attached to, as EC2 reported it for the process shutdown. */
-    private final Map<String, String> attachedAtShutdown = new ConcurrentHashMap<>();
+    /**
+     * Volume id to the container of the instance it is attached to, as EC2 reported it for the process shutdown; null
+     * until it does, when which loop devices are in use is unknown.
+     */
+    private volatile Map<String, String> attachedAtShutdown;
 
     private volatile Boolean dockerAvailableCached;
     private volatile long dockerAvailableCheckTime;
@@ -534,7 +539,7 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
      * of the instances still running when it releases them are kept (see {@link #stopManagedContainers}).
      */
     public void attachedAtShutdown(Map<String, String> volumeContainers) {
-        attachedAtShutdown.putAll(volumeContainers);
+        attachedAtShutdown = Map.copyOf(volumeContainers);
     }
 
     /**
@@ -545,7 +550,9 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
      * <p>On the process shutdown, the loop device of a volume attached to an instance still running (an EKS node
      * kept running with its cluster) stays bound: detaching a device in use only marks it to be released when it is
      * last closed, so the instance's next unmount would release it, and its device node, which a restarted Floci
-     * points at the same loop device, would then reach nothing. The restart finds it bound and reuses it.
+     * points at the same loop device, would then reach nothing. The restart finds it bound and reuses it. A container
+     * whose state Docker could not tell counts as running, and a shutdown EC2 sent no list of attachments for keeps
+     * every loop device: one left bound is reused, one released while in use is lost.
      */
     @Override
     public synchronized void stopManagedContainers() {
@@ -563,7 +570,11 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
             LOG.warnv("Failed to inspect EC2 volume helper container {0}: {1}", helperName, e.getMessage());
             return;
         }
-        if (Boolean.TRUE.equals(helper.getState().getRunning())) {
+        boolean inventoryUnknown = shuttingDown.get() && attachedAtShutdown == null;
+        if (inventoryUnknown) {
+            LOG.warn("EC2 reported no attached volumes for the shutdown, so every loop device is kept");
+        }
+        if (!inventoryUnknown && Boolean.TRUE.equals(helper.getState().getRunning())) {
             // One pass per file: a loop device something still holds open is only marked to be
             // released on its last close and stays listed, so retrying it until it disappears would
             // spin. Every loop is tried, and one that would not detach fails the script so it is
@@ -580,7 +591,8 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
                     + "exit $failed";
             List<String> command = new ArrayList<>(List.of("sh", "-c", script, "release"));
             for (String volumeId : volumesInUseAtShutdown()) {
-                LOG.infov("EC2 volume {0} keeps its loop device: its instance keeps running", volumeId);
+                LOG.infov("EC2 volume {0} keeps its loop device: its instance is running, or Docker could not tell",
+                        volumeId);
                 command.add("/volumes/" + volumeId + ".raw");
             }
             ContainerExec.Result released = execInContainer(helper.getId(),
@@ -595,14 +607,19 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
         activeLoopDevices.clear();
     }
 
-    /** On the process shutdown, the volumes attached to an instance whose container is still running; else none. */
+    /**
+     * On the process shutdown, the volumes attached to an instance whose container Docker does not report stopped or
+     * gone; else none. Each container is probed once, however many volumes it holds.
+     */
     private List<String> volumesInUseAtShutdown() {
-        if (!shuttingDown.get()) {
+        Map<String, String> attached = attachedAtShutdown;
+        if (!shuttingDown.get() || attached == null) {
             return List.of();
         }
+        Map<String, ContainerLiveness> liveness = new HashMap<>();
         List<String> inUse = new ArrayList<>();
-        attachedAtShutdown.forEach((volumeId, containerId) -> {
-            if (lifecycleManager.isContainerRunning(containerId)) {
+        attached.forEach((volumeId, containerId) -> {
+            if (liveness.computeIfAbsent(containerId, lifecycleManager::probeContainer) != ContainerLiveness.NOT_RUNNING) {
                 inUse.add(volumeId);
             }
         });

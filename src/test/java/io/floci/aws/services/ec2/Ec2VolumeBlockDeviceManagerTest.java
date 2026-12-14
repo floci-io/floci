@@ -9,6 +9,7 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerExecStubs;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
@@ -44,6 +45,7 @@ import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.RETURNS_SELF;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
@@ -392,8 +394,8 @@ class Ec2VolumeBlockDeviceManagerTest {
     @Test
     void shutdownKeepsTheLoopDevicesOfVolumesWhoseInstanceStillRuns(@TempDir Path directory) throws Exception {
         List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
-        when(lifecycleManager.isContainerRunning("node")).thenReturn(true);
-        when(lifecycleManager.isContainerRunning("stopped")).thenReturn(false);
+        when(lifecycleManager.probeContainer("node")).thenReturn(ContainerLiveness.RUNNING);
+        when(lifecycleManager.probeContainer("stopped")).thenReturn(ContainerLiveness.NOT_RUNNING);
 
         manager.beginShutdown();
         manager.attachedAtShutdown(Map.of("vol-kept", "node", "vol-released", "stopped"));
@@ -409,7 +411,7 @@ class Ec2VolumeBlockDeviceManagerTest {
     @Test
     void aResetReleasesTheLoopDevicesOfRunningInstancesToo(@TempDir Path directory) throws Exception {
         List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
-        when(lifecycleManager.isContainerRunning("node")).thenReturn(true);
+        when(lifecycleManager.probeContainer("node")).thenReturn(ContainerLiveness.RUNNING);
 
         manager.attachedAtShutdown(Map.of("vol-kept", "node"));
         manager.stopManagedContainers();
@@ -418,6 +420,52 @@ class Ec2VolumeBlockDeviceManagerTest {
         assertEquals(List.of("release"), command.subList(3, command.size()));
         assertEquals(List.of("detached /dev/loop-kept", "detached /dev/loop-released"),
                 runReleaseScript(command, directory));
+    }
+
+    /**
+     * A container Docker could not inspect, as on a timeout, may still hold its volume mounted: its loop device is kept.
+     * Only a container Docker reports stopped or gone has its volumes' loop devices released.
+     */
+    @Test
+    void shutdownKeepsTheLoopDeviceOfAContainerDockerCouldNotTellAbout() {
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+        when(lifecycleManager.probeContainer("unknown")).thenReturn(ContainerLiveness.UNKNOWN);
+        when(lifecycleManager.probeContainer("stopped")).thenReturn(ContainerLiveness.NOT_RUNNING);
+
+        manager.beginShutdown();
+        manager.attachedAtShutdown(Map.of("vol-kept", "unknown", "vol-released", "stopped"));
+        manager.stopManagedContainers();
+
+        List<String> command = commands.getFirst();
+        assertEquals(List.of("release", "/volumes/vol-kept.raw"), command.subList(3, command.size()));
+    }
+
+    /** Docker is asked once per container, however many of the volumes its instance holds. */
+    @Test
+    void shutdownProbesEachContainerOnce() {
+        List<List<String>> commands = ContainerExecStubs.completeEveryExec(dockerClient, HELPER_ID, 0, "", "");
+        when(lifecycleManager.probeContainer("node")).thenReturn(ContainerLiveness.RUNNING);
+
+        manager.beginShutdown();
+        manager.attachedAtShutdown(Map.of("vol-a", "node", "vol-b", "node"));
+        manager.stopManagedContainers();
+
+        verify(lifecycleManager, times(1)).probeContainer("node");
+        List<String> command = commands.getFirst();
+        assertEquals(List.of("release", "/volumes/vol-a.raw", "/volumes/vol-b.raw"), command.subList(3, command.size()));
+    }
+
+    /**
+     * A shutdown EC2 sent no list of attachments for, as when listing them failed, cannot tell which loop devices are in
+     * use: it releases none of them, and still removes the helper.
+     */
+    @Test
+    void shutdownWithoutAListOfAttachmentsKeepsEveryLoopDevice() {
+        manager.beginShutdown();
+        manager.stopManagedContainers();
+
+        verify(dockerClient, never()).execCreateCmd(anyString());
+        verify(lifecycleManager).stopAndRemove(HELPER_ID, null, 0);
     }
 
     /** It releases loop devices once EC2's teardown has stopped the instance containers it does not keep. */

@@ -14,7 +14,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.Path;
+import java.util.ConcurrentModificationException;
 import java.util.Map;
+import java.util.Optional;
 
 import static io.floci.aws.testing.Ec2LifecycleFixtures.ACCOUNT;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.REGION;
@@ -23,6 +25,7 @@ import static io.floci.aws.testing.Ec2LifecycleFixtures.instance;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.persistedState;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.seed;
 import static io.floci.aws.testing.Ec2LifecycleFixtures.seedVolumes;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.argThat;
@@ -33,6 +36,8 @@ import static org.mockito.Mockito.when;
 
 /** What Floci's shutdown does to the instances still running: each stops, unless EKS keeps its node running. */
 class Ec2ShutdownTest {
+
+    private static final String OTHER_ACCOUNT = "111111111111";
 
     @TempDir
     Path dir;
@@ -97,6 +102,71 @@ class Ec2ShutdownTest {
         service.stopManagedContainers();
 
         verify(volumeManager).attachedAtShutdown(Map.of("vol-node", "c-node", "vol-plain", "c-plain"));
+    }
+
+    /**
+     * A volume of another account attached to a node only its cluster serves (EC2 stores no copy of it) is read in the
+     * volume's account, so the node's container is reported too.
+     */
+    @Test
+    void shutdownReportsANodeOnlyItsClusterServesInTheVolumesAccount() throws Exception {
+        Ec2VolumeBlockDeviceManager volumeManager = mock(Ec2VolumeBlockDeviceManager.class);
+        seedVolumes(config(dir, false, true), OTHER_ACCOUNT, attachedVolume("vol-cluster", "i-cluster", "/dev/xvdf"));
+        Ec2Service service = service(true, mock(Ec2ContainerManager.class), volumeManager);
+        ClusterNodeInstanceProvider nodes = mock(ClusterNodeInstanceProvider.class);
+        when(nodes.findInstance(OTHER_ACCOUNT, REGION, "i-cluster"))
+                .thenReturn(Optional.of(instance("i-cluster", InstanceState.running(), "c-cluster")));
+        service.setClusterNodeInstanceProvider(nodes);
+
+        service.beginShutdown();
+        service.stopManagedContainers();
+
+        verify(volumeManager).attachedAtShutdown(Map.of("vol-node", "c-node", "vol-plain", "c-plain",
+                "vol-cluster", "c-cluster"));
+    }
+
+    /**
+     * EC2's stored copy of a cluster node keeps the container the node had when the copy was stored; the node its
+     * cluster serves now, which may have been replaced since, gives the container reported.
+     */
+    @Test
+    void shutdownReportsTheContainerTheClusterServesNowForAStoredNodeCopy() throws Exception {
+        Ec2VolumeBlockDeviceManager volumeManager = mock(Ec2VolumeBlockDeviceManager.class);
+        Instance copy = instance("i-copy", InstanceState.running(), "c-replaced");
+        copy.setClusterNodeCopy(true);
+        EmulatorConfig config = config(dir, false, true);
+        seed(config, OTHER_ACCOUNT, copy);
+        seedVolumes(config, OTHER_ACCOUNT, attachedVolume("vol-copy", "i-copy", "/dev/xvdf"));
+        Ec2Service service = service(true, mock(Ec2ContainerManager.class), volumeManager);
+        ClusterNodeInstanceProvider nodes = mock(ClusterNodeInstanceProvider.class);
+        when(nodes.findInstance(OTHER_ACCOUNT, REGION, "i-copy"))
+                .thenReturn(Optional.of(instance("i-copy", InstanceState.running(), "c-current")));
+        service.setClusterNodeInstanceProvider(nodes);
+
+        service.beginShutdown();
+        service.stopManagedContainers();
+
+        verify(volumeManager).attachedAtShutdown(argThat(reported -> "c-current".equals(reported.get("vol-copy"))));
+    }
+
+    /**
+     * Listing the attachments can fail, as when a node's attachments change while they are read. EC2 then reports
+     * nothing, so the volume manager keeps every loop device instead of releasing ones still in use, and the shutdown
+     * goes on.
+     */
+    @Test
+    void aFailedListOfAttachmentsIsNotReported() throws Exception {
+        Ec2VolumeBlockDeviceManager volumeManager = mock(Ec2VolumeBlockDeviceManager.class);
+        seedVolumes(config(dir, false, true), ACCOUNT, attachedVolume("vol-moving", "i-moving", "/dev/xvdg"));
+        Ec2Service service = service(true, mock(Ec2ContainerManager.class), volumeManager);
+        ClusterNodeInstanceProvider nodes = mock(ClusterNodeInstanceProvider.class);
+        when(nodes.findInstance(ACCOUNT, REGION, "i-moving")).thenThrow(new ConcurrentModificationException());
+        service.setClusterNodeInstanceProvider(nodes);
+
+        service.beginShutdown();
+        assertDoesNotThrow(service::stopManagedContainers);
+
+        verify(volumeManager, never()).attachedAtShutdown(anyMap());
     }
 
     /** A reset or nuke releases every loop device, so EC2 reports nothing for it to keep. */
