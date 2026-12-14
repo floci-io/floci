@@ -13,9 +13,9 @@ import io.floci.aws.services.efs.model.AccessPointDescription;
 import io.floci.aws.services.efs.model.CreationInfo;
 import io.floci.aws.services.efs.model.PosixUser;
 import io.floci.aws.services.efs.model.RootDirectory;
+import io.floci.aws.testing.ScopedServiceSettingsProfile;
 import io.floci.aws.testing.TestImages;
 import io.quarkus.test.junit.QuarkusTest;
-import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Assumptions;
@@ -32,10 +32,8 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 @QuarkusTest
-@TestProfile(LambdaEfsVolumeDockerIntegrationTest.Profile.class)
+@TestProfile(ScopedServiceSettingsProfile.class)
 class LambdaEfsVolumeDockerIntegrationTest {
-
-    private static final String NAMESPACE = "lambda-efs-it-" + UUID.randomUUID();
 
     @Inject DockerClient dockerClient;
     @Inject ContainerBuilder containerBuilder;
@@ -44,17 +42,11 @@ class LambdaEfsVolumeDockerIntegrationTest {
     @Inject ImageProvider imageProvider;
     @Inject EmulatorConfig config;
 
-    public static final class Profile implements QuarkusTestProfile {
-        @Override
-        public Map<String, String> getConfigOverrides() {
-            return Map.of("floci.docker.resource-namespace", NAMESPACE);
-        }
-    }
-
     @Test
     void ownerOnlyMountIsEmptyAndModeChangesSurviveManagerRestart() {
         Assumptions.assumeTrue(dockerAvailable(), "Docker is required for the Lambda EFS mount test");
         String volume = "lambda-efs-test-" + UUID.randomUUID();
+        String stateVolume = ContainerStorageHelper.dockerName(config, "efs-access-point-state");
         EmulatorConfig.EfsSharingConfig efsConfig = mock(EmulatorConfig.EfsSharingConfig.class);
         when(efsConfig.mountUser()).thenReturn(Optional.of("1000:1000"));
         when(efsConfig.initImage()).thenReturn(TestImages.BUSYBOX);
@@ -68,6 +60,8 @@ class LambdaEfsVolumeDockerIntegrationTest {
                     echo persisted > /mnt/test/data &&
                     chmod 0710 /mnt/test
                     """));
+            assertEquals(Map.of(), lifecycle.tryVolumeLabels(stateVolume).orElseThrow(),
+                    "the state volume must survive Floci's label-based volume prune");
             ContainerLifecycleManager restarted = new ContainerLifecycleManager(
                     dockerClient, dockerClient, imageProvider, containerDetector, config);
             assertEquals(0, runWithMount(restarted, efsConfig, accessPoint, volume, """
@@ -84,7 +78,7 @@ class LambdaEfsVolumeDockerIntegrationTest {
             try {
                 lifecycle.removeVolumeStrict(volume);
             } finally {
-                lifecycle.removeVolumeStrict(ContainerStorageHelper.dockerName(config, "efs-access-point-state"));
+                lifecycle.removeVolumeStrict(stateVolume);
             }
         }
     }

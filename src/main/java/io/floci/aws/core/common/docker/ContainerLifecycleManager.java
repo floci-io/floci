@@ -1066,11 +1066,10 @@ public class ContainerLifecycleManager {
     }
 
     /**
-     * {@link #ensureVolume} for a volume an operator named, created when absent without any
-     * Floci label, the umbrella and extra ones alike. The operator named the volume, so its
-     * lifecycle is theirs: nothing that sweeps Floci-labelled volumes may collect it, neither
-     * a floci-scoped {@code docker volume prune} nor a testcontainers module reaping a run's
-     * labelled child resources through labels injected into {@code floci.docker.extra-labels}.
+     * Creates a named volume without Floci's cleanup labels. The caller owns its lifecycle.
+     * This excludes the volume from a Floci-scoped {@code docker volume prune} and from a
+     * testcontainers module reaping a run's labelled child resources through labels injected
+     * into {@code floci.docker.extra-labels}.
      */
     public void ensureUnmanagedVolume(String volumeName) {
         if (volumeExists(volumeName)) {
@@ -1078,7 +1077,7 @@ public class ContainerLifecycleManager {
         }
         dockerClient.createVolumeCmd()
                 .withName(volumeName)
-                // An explicit empty map, never mergedLabels: the operator-named volume
+                // An explicit empty map, never mergedLabels: the caller-owned volume
                 // carries no Floci label, so no label-based sweep collects it.
                 .withLabels(Map.of())
                 .exec();
@@ -1230,7 +1229,9 @@ public class ContainerLifecycleManager {
         mounts.add(rootMount);
         if (generation != null) {
             String stateVolume = ContainerStorageHelper.dockerName(config, EFS_ACCESS_POINT_STATE_VOLUME);
-            ensureVolume(stateVolume);
+            // The helper releases this volume between launches. A Floci-labelled prune must
+            // preserve its records even when it skips data volumes still mounted by functions.
+            ensureUnmanagedVolume(stateVolume);
             rootMount.withVolumeOptions(new VolumeOptions().withNoCopy(true));
             mounts.add(new Mount().withType(MountType.VOLUME).withSource(stateVolume).withTarget(stateMount)
                     .withVolumeOptions(new VolumeOptions().withNoCopy(true)));
