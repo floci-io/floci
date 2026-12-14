@@ -276,15 +276,21 @@ class CloudFormationSesReceiptRuleIntegrationTest {
         String initial = template("store", true);
         Stack created = createStack(initial);
         assertTrue(ses.describeReceiptRule(ruleSet, "store", "us-east-1").isEnabled());
-        assertTrue(created.outputs().stream().allMatch(o -> "store".equals(o.outputValue())));
+        assertRuleOutputs(created, "store");
 
         String updated = template("store", false);
         cfn.updateStack(r -> r.stackName(stackName).templateBody(updated));
-        CfnStackWaits.awaitStatus(cfn, stackName, "UPDATE_COMPLETE");
+        Stack updatedStack = CfnStackWaits.awaitStatus(cfn, stackName, "UPDATE_COMPLETE");
         assertFalse(ses.describeReceiptRule(ruleSet, "store", "us-east-1").isEnabled());
+        assertRuleOutputs(updatedStack, "store");
 
         deleteStack();
         assertRuleMissing(ruleSet, "store");
+    }
+
+    private void assertRuleOutputs(Stack stack, String expectedName) {
+        assertEquals(expectedName, CfnStackWaits.output(stack, "RuleRef"));
+        assertEquals(expectedName, CfnStackWaits.output(stack, "RuleName"));
     }
 
     private Stack createStack(String template, Parameter... parameters) {
