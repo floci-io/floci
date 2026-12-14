@@ -81,10 +81,7 @@ class StepFunctionsStopExecutionIntegrationTest {
         assertEquals("Manual", described.jsonPath().getString("error"));
         assertEquals("probe", described.jsonPath().getString("cause"));
 
-        List<Map<String, Object>> events = getExecutionHistory(executionArn).jsonPath().getList("events");
-        Map<String, Object> aborted = events.getLast();
-        assertEquals("ExecutionAborted", aborted.get("type"));
-        assertEquals(Map.of("error", "Manual", "cause", "probe"), aborted.get("executionAbortedEventDetails"));
+        assertAbortedEventDetails(executionArn, Map.of("error", "Manual", "cause", "probe"));
     }
 
     /**
@@ -145,11 +142,14 @@ class StepFunctionsStopExecutionIntegrationTest {
         assertFalse(described.containsKey("error"), "DescribeExecution kept error: " + described);
         assertFalse(described.containsKey("cause"), "DescribeExecution kept cause: " + described);
 
-        List<Map<String, Object>> events =
-                getExecutionHistory(executionArn).jsonPath().getList("events");
-        Map<String, Object> aborted = events.get(events.size() - 1);
+        assertAbortedEventDetails(executionArn, Map.of());
+    }
+
+    private void assertAbortedEventDetails(String executionArn, Map<String, String> expectedDetails) {
+        List<Map<String, Object>> events = getExecutionHistory(executionArn).jsonPath().getList("events");
+        Map<String, Object> aborted = events.getLast();
         assertEquals("ExecutionAborted", aborted.get("type"));
-        assertEquals(Map.of(), aborted.get("executionAbortedEventDetails"));
+        assertEquals(expectedDetails, aborted.get("executionAbortedEventDetails"));
     }
 
     private String startWaitingExecution(String namePrefix, long waitSeconds) {
