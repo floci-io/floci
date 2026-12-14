@@ -848,7 +848,7 @@ public class CloudFormationTemplateEngine {
                 return true;
             }
             if (node.has("Fn::FindInMap")) {
-                return findMappedValue(node.get("Fn::FindInMap")).isArray();
+                return isListValuedIntrinsic(findMappedValue(node.get("Fn::FindInMap")));
             }
             if (node.has("Fn::If")) {
                 JsonNode branch = selectIfBranch(node.get("Fn::If"));

@@ -171,6 +171,14 @@ class CloudFormationTemplateEngineTest {
         assertEquals(json("[\"a\",\"b\"]"), e.resolveNode(listDefault));
         assertEquals("a|b", e.resolve(mapper.createObjectNode()
                 .set("Fn::Join", mapper.createArrayNode().add("|").add(listDefault))));
+
+        JsonNode splitDefault = json("""
+                {"Fn::FindInMap":["Sizes","prod","Zones",{"DefaultValue":{"Fn::Split":[",","a,b"]}}]}
+                """);
+        assertEquals("a|b|c", e.resolve(mapper.createObjectNode()
+                .set("Fn::Join", mapper.createArrayNode().add("|")
+                        .add(mapper.createArrayNode().add(splitDefault).add("c")))));
+        assertEquals(List.of("a", "b", "c"), e.resolveStringList(mapper.createArrayNode().add(splitDefault).add("c")));
     }
 
     @Test
