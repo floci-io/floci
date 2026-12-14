@@ -219,5 +219,8 @@ class CidrCanonicalizerTest {
         assertFalse(CidrCanonicalizer.sameAddress("203.0.113.42/32", "203.0.113.42"));
         assertFalse(CidrCanonicalizer.sameAddress(null, null));
         assertFalse(CidrCanonicalizer.sameAddress("", "203.0.113.42"));
+        assertFalse(CidrCanonicalizer.sameAddress("fe80::1%1", "fe80::1"));
+        assertFalse(CidrCanonicalizer.sameAddress("fe80::1%1", "fe80::1%2"));
+        assertFalse(CidrCanonicalizer.sameAddress("fe80::1%1", "fe80::1%1"));
     }
 }

@@ -112,6 +112,7 @@ class IamPolicyConditionMatchingTest {
             "2001:db8::42, 2001:db8::43, DENY",
             "203.0.113.42, 2001:db8::42, DENY",
             "::ffff:203.0.113.42, 203.0.113.42, DENY",
+            "fe80::1%1, fe80::1, DENY",
             "example.com, example.com, DENY",
             "2001:db8::42, invalid, DENY"
     })
