@@ -336,7 +336,7 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
                 + "    exit 1\n"
                 + "  fi\n"
                 + "fi\n"
-                // A reused loop an earlier release detached while in use is marked to go at its last close.
+                // A reused loop detached while in use (an earlier release's shutdown, or a detach) goes at its last close.
                 + "autoclear=0\n"
                 + "if [ \"$allocated\" -eq 0 ]; then\n"
                 + "  [ \"$(cat \"/sys/block/${loop##*/}/loop/autoclear\" 2>/dev/null)\" = 1 ] && autoclear=1\n"
@@ -363,9 +363,12 @@ public class Ec2VolumeBlockDeviceManager implements ContainerTeardown, Resettabl
         String loopDev = allocation[1];
         String allocatedLoop = "1".equals(allocation[0]) ? loopDev : null;
         if ("1".equals(allocation[2])) {
-            LOG.warnv("Loop device {0} of volume {1} on instance {2} was marked to be released by an earlier Floci''s"
-                    + " shutdown, so the volume loses its device at the instance''s next unmount. Stop the instance,"
-                    + " or the EKS cluster it belongs to, and restart Floci so the volume gets a new loop device.",
+            // The flag says only that the loop goes at its last close, not who set it.
+            LOG.warnv("The reused loop device {0} of volume {1} on instance {2} is marked to be released when it is"
+                    + " last closed, so the volume loses its device at the instance''s next unmount. An earlier"
+                    + " Floci''s shutdown, or a detach while the volume was mounted, marks it this way. Stop the"
+                    + " instance, or the EKS cluster it belongs to, and restart Floci so the volume gets a new loop"
+                    + " device.",
                     loopDev, volume.getVolumeId(), instance.getInstanceId());
         }
         activeLoopDevices.put(volume.getVolumeId(), loopDev);

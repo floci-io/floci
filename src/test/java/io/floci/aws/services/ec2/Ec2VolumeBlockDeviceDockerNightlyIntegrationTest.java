@@ -34,7 +34,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.logging.Level;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -337,9 +336,9 @@ class Ec2VolumeBlockDeviceDockerNightlyIntegrationTest {
     }
 
     /**
-     * A loop an earlier release detached while its instance had it mounted is only marked to be released at its last
-     * close. The restore reuses it as it is, never detaching it, and warns that it goes at the instance's next
-     * unmount.
+     * A loop detached while its instance had it mounted, as an older release's shutdown did, is only marked to be
+     * released at its last close. The restore reuses it as it is, never detaching it, points the instance's device
+     * node at it again, and warns that it goes at the instance's next unmount.
      */
     @Test
     void restoreWarnsAboutAReusedLoopMarkedToBeReleasedAndKeepsItBound() {
@@ -349,40 +348,52 @@ class Ec2VolumeBlockDeviceDockerNightlyIntegrationTest {
         volumesToClean.add(volume.getVolumeId());
         ec2Service.attachVolume("us-east-1", volume.getVolumeId(), instance.getInstanceId(), "/dev/xvdf");
         String targetContainerId = instance.getDockerContainerId();
-        ContainerExec.Result mounted = execIn(targetContainerId,
-                "mkfs.ext4 -F /dev/xvdf && mkdir -p /mnt/vol && mount /dev/xvdf /mnt/vol && echo kept > /mnt/vol/a.txt");
-        assertEquals(0, mounted.exitCode(), mounted.summary());
+        try {
+            ContainerExec.Result mounted = execIn(targetContainerId, "mkfs.ext4 -F /dev/xvdf && mkdir -p /mnt/vol"
+                    + " && mount /dev/xvdf /mnt/vol && echo kept > /mnt/vol/a.txt");
+            assertEquals(0, mounted.exitCode(), mounted.summary());
 
-        // What an older release's shutdown did: detaching the mounted loop only marks it to go at its last close.
-        String helperName = ContainerStorageHelper.resourceName(config, "ec2", null, "volume-helper");
-        String findLoop = "losetup -a | grep -E \"[ (]/volumes/" + volume.getVolumeId() + ".raw[) ]?$\""
-                + " | cut -d: -f1 | head -n1";
-        String loop = execIn(helperName, findLoop).stdout().trim();
-        assertTrue(loop.matches("/dev/loop[0-9]+"), "no loop bound to the volume: " + loop);
-        ContainerExec.Result marked = execIn(helperName, "losetup -d " + loop
-                + " && cat /sys/block/" + loop.substring("/dev/".length()) + "/loop/autoclear");
-        assertEquals(0, marked.exitCode(), marked.summary());
-        assertEquals("1", marked.stdout().trim(), "detaching a mounted loop should only mark it");
-        execIn(targetContainerId, "rm -f /dev/xvdf");
+            // What an older release's shutdown did: detaching the mounted loop only marks it to go at its last close.
+            String helperName = ContainerStorageHelper.resourceName(config, "ec2", null, "volume-helper");
+            String findLoop = "losetup -a | grep -E \"[ (]/volumes/" + volume.getVolumeId() + ".raw[) ]?$\""
+                    + " | cut -d: -f1 | head -n1";
+            String loop = execIn(helperName, findLoop).stdout().trim();
+            assertTrue(loop.matches("/dev/loop[0-9]+"), "no loop bound to the volume: " + loop);
+            String loopSysfs = "/sys/block/" + loop.substring("/dev/".length());
+            ContainerExec.Result marked = execIn(helperName, "losetup -d " + loop
+                    + " && cat " + loopSysfs + "/loop/autoclear");
+            assertEquals(0, marked.exitCode(), marked.summary());
+            assertEquals("1", marked.stdout().trim(), "detaching a mounted loop should only mark it");
+            ContainerExec.Result removed = execIn(targetContainerId, "rm -f /dev/xvdf && test ! -e /dev/xvdf");
+            assertEquals(0, removed.exitCode(), "the device node should be gone before the restore: "
+                    + removed.summary());
 
-        List<String> warnings = LogCapture.capture(Ec2VolumeBlockDeviceManager.class,
-                        () -> volumeBlockDeviceManager.restoreInstanceVolumeDevices(instance, volume.getAttachments(),
-                                volId -> Optional.of(volume)))
-                .stream()
-                .filter(record -> record.getLevel().intValue() >= Level.WARNING.intValue())
-                .map(LogCapture::formatted)
-                .toList();
+            List<String> warnings = LogCapture.warnings(LogCapture.capture(Ec2VolumeBlockDeviceManager.class,
+                    () -> volumeBlockDeviceManager.restoreInstanceVolumeDevices(instance, volume.getAttachments(),
+                            volId -> Optional.of(volume))));
 
-        String warning = "Loop device " + loop + " of volume " + volume.getVolumeId() + " on instance "
-                + instance.getInstanceId() + " was marked to be released by an earlier Floci's shutdown, so the volume"
-                + " loses its device at the instance's next unmount. Stop the instance, or the EKS cluster it belongs"
-                + " to, and restart Floci so the volume gets a new loop device.";
-        assertTrue(warnings.contains(warning), String.valueOf(warnings));
-        assertEquals(loop, execIn(helperName, findLoop).stdout().trim(),
-                "the restore must reuse the marked loop, not detach it");
-        ContainerExec.Result usable = execIn(targetContainerId, "test -b /dev/xvdf && cat /mnt/vol/a.txt");
-        assertEquals(0, usable.exitCode(), usable.summary());
-        assertEquals("kept", usable.stdout().trim());
+            String warning = "The reused loop device " + loop + " of volume " + volume.getVolumeId() + " on instance "
+                    + instance.getInstanceId() + " is marked to be released when it is last closed, so the volume"
+                    + " loses its device at the instance's next unmount. An earlier Floci's shutdown, or a detach"
+                    + " while the volume was mounted, marks it this way. Stop the instance, or the EKS cluster it"
+                    + " belongs to, and restart Floci so the volume gets a new loop device.";
+            assertTrue(warnings.contains(warning), String.valueOf(warnings));
+            assertEquals(loop, execIn(helperName, findLoop).stdout().trim(),
+                    "the restore must reuse the marked loop, not detach it");
+            ContainerExec.Result loopNumbers = execIn(helperName, "cat " + loopSysfs + "/dev");
+            assertEquals(0, loopNumbers.exitCode(), loopNumbers.summary());
+            ContainerExec.Result nodeNumbers = execIn(targetContainerId,
+                    "set -- $(stat -L -c '%t %T' /dev/xvdf) && printf '%d:%d' 0x$1 0x$2");
+            assertEquals(0, nodeNumbers.exitCode(), nodeNumbers.summary());
+            assertEquals(loopNumbers.stdout().trim(), nodeNumbers.stdout().trim(),
+                    "the restored device node should reach the marked loop");
+            ContainerExec.Result usable = execIn(targetContainerId, "cat /mnt/vol/a.txt");
+            assertEquals(0, usable.exitCode(), usable.summary());
+            assertEquals("kept", usable.stdout().trim());
+        } finally {
+            // A loop still mounted would keep the cleanup's delete detaching it until its command times out.
+            execIn(targetContainerId, "umount /mnt/vol 2>/dev/null || true");
+        }
     }
 
     @Test

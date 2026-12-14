@@ -32,7 +32,6 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.logging.Level;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -201,8 +200,9 @@ class Ec2VolumeBlockDeviceManagerTest {
     }
 
     /**
-     * A restore that reuses a loop an earlier release marked to be released at its last close warns once, naming
-     * the loop, the volume and the instance, and still restores the device without detaching the loop.
+     * A restore that reuses a loop marked to be released at its last close (by an earlier release's shutdown, or a
+     * detach while the volume was mounted) warns once, naming the loop, the volume and the instance, and still
+     * restores the device without detaching the loop.
      */
     @Test
     void restoreWarnsOnceWhenTheReusedLoopIsMarkedToBeReleased() {
@@ -212,9 +212,10 @@ class Ec2VolumeBlockDeviceManagerTest {
 
         List<String> warnings = restoreWarnings();
 
-        String warning = "Loop device /dev/loop3 of volume vol-1 on instance i-1 was marked to be released by an"
-                + " earlier Floci's shutdown, so the volume loses its device at the instance's next unmount. Stop the"
-                + " instance, or the EKS cluster it belongs to, and restart Floci so the volume gets a new loop device.";
+        String warning = "The reused loop device /dev/loop3 of volume vol-1 on instance i-1 is marked to be released"
+                + " when it is last closed, so the volume loses its device at the instance's next unmount. An earlier"
+                + " Floci's shutdown, or a detach while the volume was mounted, marks it this way. Stop the instance,"
+                + " or the EKS cluster it belongs to, and restart Floci so the volume gets a new loop device.";
         assertEquals(List.of(warning), warnings);
         assertEquals(1, helperCommands.size(), "the restore must not detach the loop");
     }
@@ -234,13 +235,8 @@ class Ec2VolumeBlockDeviceManagerTest {
         attachment.setDevice("/dev/xvdf");
         attachment.setState("attached");
         Instance instance = runningInstance();
-        return LogCapture.captureFromThisThread(Ec2VolumeBlockDeviceManager.class,
-                        () -> manager.restoreInstanceVolumeDevices(instance, List.of(attachment),
-                                id -> Optional.of(volume)))
-                .stream()
-                .filter(record -> record.getLevel().intValue() >= Level.WARNING.intValue())
-                .map(LogCapture::formatted)
-                .toList();
+        return LogCapture.warnings(LogCapture.captureFromThisThread(Ec2VolumeBlockDeviceManager.class,
+                () -> manager.restoreInstanceVolumeDevices(instance, List.of(attachment), id -> Optional.of(volume))));
     }
 
     @Test
