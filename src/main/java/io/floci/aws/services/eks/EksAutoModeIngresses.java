@@ -150,7 +150,8 @@ final class EksAutoModeIngresses {
     /**
      * Makes and updates the load balancers of the cluster's ALB Ingresses, and deletes those of gone ones.
      * {@code podPrefixes} are the VPC prefixes the running node hands its pods, none when it runs another pod
-     * network: only then are pods reached, so only then is an Ingress served as {@code ip}.
+     * network: only then are pods reached, so only then is an Ingress served as {@code ip}. Null when the node's pod
+     * network can't be read: the Ingresses that want {@code ip} are then left as they are for the pass.
      */
     void reconcile(Cluster cluster, String region, Instance node, List<String> podPrefixes) {
         JsonNode classes = kubectl.list(cluster, "ingressclasses");
@@ -161,7 +162,12 @@ final class EksAutoModeIngresses {
         // Without an ALB class no Ingress gets a load balancer, so the other lists aren't read.
         List<AlbIngress> ingresses = !anyAlbClass ? List.of() : albIngresses(kubectl.list(cluster, "ingresses"),
                 classes, ingressClassParams(cluster), kubectl.list(cluster, "services"));
-        boolean podsReachable = podPrefixes != null && !podPrefixes.isEmpty();
+        boolean networkKnown = podPrefixes != null;
+        if (!networkKnown && ingresses.stream().anyMatch(ingress -> !ingress.held() && "ip".equals(ingress.targetType()))) {
+            LOG.warnv("EKS cluster {0}''s ip Ingresses are left as they are this pass: its node''s pod network "
+                    + "can''t be read", cluster.getName());
+        }
+        boolean podsReachable = networkKnown && !podPrefixes.isEmpty();
         // Only an Ingress served as ip needs the Services' endpoints.
         boolean anyIp = podsReachable
                 && ingresses.stream().anyMatch(ingress -> !ingress.held() && "ip".equals(ingress.targetType()));
@@ -184,7 +190,8 @@ final class EksAutoModeIngresses {
         Map<String, LoadBalancer> existing = resources.loadBalancersOf(cluster, region, STACK_TAG, KIND, "application");
         for (AlbIngress ingress : ingresses) {
             LoadBalancer lb = existing.remove(ingress.stack());
-            if (ingress.held()) {
+            // Without the node's pod network, an ip Ingress can't be told apart from one served as instance.
+            if (ingress.held() || (!networkKnown && "ip".equals(ingress.targetType()))) {
                 continue;
             }
             // One Ingress ELBv2 refuses, for its subnets say, leaves the others served.

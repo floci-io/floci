@@ -932,8 +932,9 @@ class EksClusterManagerTest {
                     "{\"Id\":\"cid-1\",\"Labels\":{\"io.floci.eks.pod-network\":\"flannel\"}}")));
             assertEquals(List.of(), manager.runningPodPrefixes(cluster));
 
+            // Not found, as a failed Docker lookup is too: unknown, not k3s's network.
             when(lifecycleManager.findByName("floci-eks-demo")).thenReturn(Optional.empty());
-            assertEquals(List.of(), manager.runningPodPrefixes(cluster));
+            assertNull(manager.runningPodPrefixes(cluster));
         }
 
         private void stubFreshStart(String containerId, int allocatedPort) {

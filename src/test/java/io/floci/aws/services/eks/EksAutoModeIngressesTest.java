@@ -741,6 +741,36 @@ class EksAutoModeIngressesTest {
                 argThat(cmd -> cmd.length > 2 && "endpointslices".equals(cmd[2])), anyInt());
     }
 
+    /**
+     * When the node's pod network can't be read, as when a Docker lookup fails, an ip Ingress is left as it is: its
+     * groups aren't replaced by instance ones, nor its ClusterIP routes dropped. A gone Ingress still goes.
+     */
+    @Test
+    void anUnreadablePodNetworkLeavesTheIpIngressesAsTheyAre() throws Exception {
+        Cluster cluster = vpcPodCluster();
+        objects(cluster, INGRESSES);
+        holdElb();
+        ingresses.reconcile(cluster, REGION, node(), podPrefixes);
+        List<String> before = groups.stream().map(TargetGroup::getTargetGroupName).toList();
+        String plainLb = lbs.get(1).getLoadBalancerArn();
+        objects(cluster, INGRESSES.replace(
+                "\"spec\": {\"defaultBackend\": {\"service\": {\"name\": \"web\", \"port\": {\"number\": 80}}}}}",
+                "\"spec\": {\"ingressClassName\": \"nginx\"}}"));
+
+        ingresses.reconcile(cluster, REGION, node(), null);
+
+        // Only plain's group went, with its load balancer; front's and pods' ip groups stay.
+        String plainGroup = EksAutoModeIngresses.ipGroupName(cluster, "shop/plain",
+                new EksAutoModeIngresses.Backend("web", 80, 30080));
+        assertEquals(before.stream().filter(name -> !name.equals(plainGroup)).toList(),
+                groups.stream().map(TargetGroup::getTargetGroupName).toList());
+        verify(elb, never()).createTargetGroup(any(), any(), any(), any(), anyInt(), any(), eq("instance"), any(),
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(elb, never()).deleteRule(any(), any());
+        verify(elb).deleteLoadBalancer(REGION, plainLb);
+        verify(elb, times(1)).deleteLoadBalancer(any(), any());
+    }
+
     /** A failed endpoints read leaves the ip groups' targets as they are, and the rest of the pass goes on. */
     @Test
     void aFailedEndpointsReadKeepsTheIpTargetsAndServesTheOtherIngresses() throws Exception {

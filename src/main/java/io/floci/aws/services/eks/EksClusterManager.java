@@ -1906,12 +1906,16 @@ public class EksClusterManager
      * The VPC prefixes the cluster's running node hands its pods, by the pod network it was started with: none when
      * it runs k3s's own network, leaves the pod network to an external CNI ({@code disable-cni}), or isn't there. A
      * prefix the cluster leases is not enough: a node that declined the VPC pod network still holds its lease.
+     * Null when the node can't be looked up, as a failed Docker lookup finds nothing too: the caller then can't tell
+     * which pod network it runs, and should leave what depends on it as it is.
      */
     public List<String> runningPodPrefixes(Cluster cluster) {
-        return cluster.getDockerName() == null ? List.of() : lifecycleManager.findByName(cluster.getDockerName())
-                .map(Container::getLabels)
-                .map(labels -> labelPodPrefixes(startedPodNetwork(labels)))
-                .orElse(List.of());
+        if (cluster.getDockerName() == null) {
+            return null;
+        }
+        return lifecycleManager.findByName(cluster.getDockerName())
+                .map(container -> labelPodPrefixes(startedPodNetwork(container.getLabels())))
+                .orElse(null);
     }
 
     /**
