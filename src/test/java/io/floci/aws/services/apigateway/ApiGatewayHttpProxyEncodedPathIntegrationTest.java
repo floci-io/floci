@@ -319,6 +319,23 @@ class ApiGatewayHttpProxyEncodedPathIntegrationTest {
         assertEquals("/backend/NIFTY%2050", lastRawPath.get());
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "/index/{proxy+}, /backend/{proxy}, proxy, /index/a/b, /backend/a/b",
+            "/files/{key+}, /backend/{key}, key, /files/x/y.txt, /backend/x/y.txt",
+            "/catalog/{kind}/{proxy+}, /backend/{kind}/{proxy}, proxy, /catalog/scopes/a%2Fb/c, /backend/scopes/a%2Fb/c"
+    })
+    void restNonProxyIntegrationMapsTheGreedyVariableItsResourceCaptures(String resourcePath, String targetPath,
+                                                                         String variable, String requestPath,
+                                                                         String expectedPath) throws IOException {
+        String apiId = createRestApi("HTTP", resourcePath, targetPath,
+                "{\"integration.request.path." + variable + "\":\"method.request.path." + variable + "\"}");
+
+        getVerbatim(RestAssured.port, "127.0.0.1", "/execute-api/" + apiId + "/test" + requestPath);
+
+        assertEquals(expectedPath, lastRawPath.get());
+    }
+
     @Test
     void restNonProxyIntegrationKeepsTheCallersEncoding() {
         String apiId = createRestApi("HTTP", "/index/{name}", "/backend/{name}", null);
