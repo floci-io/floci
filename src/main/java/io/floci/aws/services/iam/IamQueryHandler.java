@@ -1654,22 +1654,18 @@ public class IamQueryHandler {
                 : iamService.listEntitiesForPolicy(policyArn);
         String entityFilter = getParam(params, "EntityFilter");
         String pathPrefix = getParam(params, "PathPrefix");
-        String prefix = pathPrefix != null ? pathPrefix : "/";
         // The three lists page as one, in the paginator's order: groups, users, roles. An
         // EntityFilter keeps the one list it names, so the other two are not read into the page;
         // the two policy kinds the enum also holds name no list, and answer with no entity.
         List<Listed> items = new ArrayList<>();
         if (entityFilter == null || "Group".equals(entityFilter)) {
-            items.addAll(Listed.of(0, entities.groups().stream()
-                    .filter(g -> g.getPath().startsWith(prefix)).toList(), IamGroup::getGroupName));
+            items.addAll(Listed.of(0, underPath(entities.groups(), pathPrefix, IamGroup::getPath), IamGroup::getGroupName));
         }
         if (entityFilter == null || "User".equals(entityFilter)) {
-            items.addAll(Listed.of(1, entities.users().stream()
-                    .filter(u -> u.getPath().startsWith(prefix)).toList(), IamUser::getUserName));
+            items.addAll(Listed.of(1, underPath(entities.users(), pathPrefix, IamUser::getPath), IamUser::getUserName));
         }
         if (entityFilter == null || "Role".equals(entityFilter)) {
-            items.addAll(Listed.of(2, entities.roles().stream()
-                    .filter(r -> r.getPath().startsWith(prefix)).toList(), IamRole::getRoleName));
+            items.addAll(Listed.of(2, underPath(entities.roles(), pathPrefix, IamRole::getPath), IamRole::getRoleName));
         }
         return pagedLists("ListEntitiesForPolicy", items, params, (xml, listed) -> {
             XmlBuilder member = switch (listed.item()) {
@@ -1683,6 +1679,14 @@ public class IamQueryHandler {
             };
             xml.start("member").raw(member.build()).end("member");
         });
+    }
+
+    /** The entities whose path starts with {@code pathPrefix}; all of them when it is absent. */
+    private static <T> List<T> underPath(List<T> entities, String pathPrefix, Function<T, String> pathOf) {
+        if (pathPrefix == null) {
+            return entities;
+        }
+        return entities.stream().filter(entity -> pathOf.apply(entity).startsWith(pathPrefix)).toList();
     }
 
     private Response handleGetAccountSummary(MultivaluedMap<String, String> params) {
