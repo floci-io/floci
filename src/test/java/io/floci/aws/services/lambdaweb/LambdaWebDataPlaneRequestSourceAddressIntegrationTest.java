@@ -42,8 +42,6 @@ import static org.mockito.Mockito.when;
 class LambdaWebDataPlaneRequestSourceAddressIntegrationTest {
 
     private static final String BASE = "/2025-03-07";
-    private static final String BUCKET = "web-code-source-address";
-    private static final String ROLE = "arn:aws:iam::000000000000:role/web";
     // Documentation addresses (RFC 5737): no real connection of the test has them.
     private static final String CLIENT = "198.51.100.7";
     // What every request claims to be forwarded for, which no address the tests expect matches.
@@ -64,6 +62,7 @@ class LambdaWebDataPlaneRequestSourceAddressIntegrationTest {
     private final AtomicReference<List<String>> received = new AtomicReference<>();
     private HttpServer app;
     private String functionName;
+    private String bucket;
     private String domain;
 
     @BeforeEach
@@ -83,9 +82,11 @@ class LambdaWebDataPlaneRequestSourceAddressIntegrationTest {
                 .thenReturn(environment);
 
         functionName = "dp-source-" + Long.toString(System.nanoTime(), 36);
-        LambdaWebRoles.trustLambda(iamService, ROLE);
-        LambdaWebCodeBuckets.create(s3Service, BUCKET);
-        s3Service.putObject(BUCKET, "app.zip", LambdaCodeFixtures.nodeJsZip(""), "application/zip", Map.of());
+        bucket = "web-code-" + functionName;
+        String role = "arn:aws:iam::000000000000:role/" + functionName;
+        LambdaWebRoles.trustLambda(iamService, role);
+        LambdaWebCodeBuckets.create(s3Service, bucket);
+        s3Service.putObject(bucket, "app.zip", LambdaCodeFixtures.nodeJsZip(""), "application/zip", Map.of());
         domain = given().header("Authorization", auth("test", "us-east-1", "lambda"))
                 .contentType("application/json")
                 .body("""
@@ -96,7 +97,7 @@ class LambdaWebDataPlaneRequestSourceAddressIntegrationTest {
                            "serviceConfig": {"executionRoleArn": "%s"}},
                          "endpointConfig": {"endpointName": "dev", "endpointType": "HomeRegion",
                                             "authType": "ApplicationManaged", "autoDeploymentMode": "LatestRevision"}}
-                        """.formatted(functionName, BUCKET, ROLE))
+                        """.formatted(functionName, bucket, role))
                 .when().put(BASE + "/web-functions")
                 .then().statusCode(202)
                 .extract().path("endpoint.domainName");
@@ -108,6 +109,9 @@ class LambdaWebDataPlaneRequestSourceAddressIntegrationTest {
             given().when().delete(BASE + "/web-functions/" + functionName).then().statusCode(204);
         } finally {
             app.stop(0);
+            s3Service.deleteObject(bucket, "app.zip", s3Service.headObject(bucket, "app.zip").getVersionId());
+            s3Service.deleteBucket(bucket);
+            iamService.deleteRole(functionName);
         }
     }
 
