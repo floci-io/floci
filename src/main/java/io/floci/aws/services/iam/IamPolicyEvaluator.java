@@ -2235,11 +2235,15 @@ public class IamPolicyEvaluator {
         return LocalDate.parse(trimmed).atStartOfDay(ZoneOffset.UTC).toInstant();
     }
 
+    /**
+     * A policy value with a prefix is a CIDR block; one without names a single address, which AWS reads as
+     * {@code /32} for IPv4 and {@code /128} for IPv6, so its spelling does not matter.
+     */
     private boolean matchesIpAddress(String condValue, String ctxValue) {
         if (condValue.contains("/")) {
             return CidrCanonicalizer.contains(condValue, ctxValue);
         }
-        return condValue.equals(ctxValue);
+        return CidrCanonicalizer.sameAddress(condValue, ctxValue);
     }
 
     // -----------------------------------------------------------------------

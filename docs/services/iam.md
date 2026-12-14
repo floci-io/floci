@@ -4466,6 +4466,11 @@ trust policy and the value it sits in matches nothing.
 - `NumericEquals`, `NumericNotEquals`, `NumericLessThan`, `NumericGreaterThan` (and Equals variants)
 - `DateEquals`, `DateNotEquals`, `DateLessThan`, `DateGreaterThan` (and Equals variants)
 - `Bool`, `IpAddress`, `NotIpAddress`, `Null`
+- `IpAddress` and `NotIpAddress` take a CIDR block or a single address. A single address matches
+  only that address, however either side spells it (`2001:db8::42` is `2001:0db8:0:0:0:0:0:0042`),
+  as IAM's policy simulator answers. Written in IPv6 it is a different address from IPv4, so
+  `::ffff:203.0.113.42` does not match `203.0.113.42`, and a value that is not an address matches
+  nothing.
 - Supports `...IfExists` variants for all operators except `Null`.
 - Set operators `ForAllValues:` and `ForAnyValue:` over multi-valued condition keys, in AWS's
   own spelling (the prefix match is case-sensitive). They compose with `IfExists`

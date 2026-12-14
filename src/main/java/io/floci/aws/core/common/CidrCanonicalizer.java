@@ -98,6 +98,33 @@ public final class CidrCanonicalizer {
                         maskHostBits(addressBytes, block.prefixLength()));
     }
 
+    /**
+     * Tests whether two literal addresses are the same address, however each is spelled, so
+     * {@code 2001:db8::42} and {@code 2001:0db8:0:0:0:0:0:42} are one address. Malformed inputs
+     * and addresses from different families are not the same, as written: the IPv4-mapped
+     * {@code ::ffff:203.0.113.42} is not {@code 203.0.113.42}, although {@link InetAddress}
+     * parses both to the same IPv4 address. Neither input triggers DNS resolution.
+     */
+    public static boolean sameAddress(String a, String b) {
+        Optional<InetAddress> first = literal(a);
+        Optional<InetAddress> second = literal(b);
+        return first.isPresent() && second.isPresent()
+                && (a.indexOf(':') >= 0) == (b.indexOf(':') >= 0)
+                && Arrays.equals(first.get().getAddress(), second.get().getAddress());
+    }
+
+    private static Optional<InetAddress> literal(String ip) {
+        if (ip == null || ip.isBlank()) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(InetAddress.ofLiteral(ip));
+        } catch (IllegalArgumentException ignored) {
+            // Not a literal address.
+            return Optional.empty();
+        }
+    }
+
     private static Optional<ParsedCidr> parse(String cidr) {
         if (cidr == null || cidr.isBlank()) {
             return Optional.empty();
