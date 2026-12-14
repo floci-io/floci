@@ -163,7 +163,14 @@ public class FirehoseJsonHandler {
                     throw new AwsException("ValidationException",
                             "ExclusiveStartDeliveryStreamName must be a valid delivery stream name.", 400);
                 }
-                FirehoseService.DeliveryStreamPage page = firehoseService.listDeliveryStreams(limit, startName);
+                JsonNode typeNode = request.get("DeliveryStreamType");
+                String typeFilter = typeNode == null || typeNode.isNull() ? null : JsonNodes.asText(typeNode);
+                if (typeFilter != null && (!typeNode.isString() || !DELIVERY_STREAM_TYPES.contains(typeFilter))) {
+                    throw new AwsException("ValidationException",
+                            "DeliveryStreamType must be one of " + DELIVERY_STREAM_TYPES + ".", 400);
+                }
+                FirehoseService.DeliveryStreamPage page =
+                        firehoseService.listDeliveryStreams(limit, startName, typeFilter);
                 yield Response.ok(Map.of(
                         "DeliveryStreamNames", page.names(),
                         "HasMoreDeliveryStreams", page.hasMore())).build();

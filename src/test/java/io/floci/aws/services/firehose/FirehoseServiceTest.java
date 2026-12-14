@@ -107,13 +107,13 @@ class FirehoseServiceTest {
         firehoseService.createDeliveryStream("m-stream", null);
 
         assertEquals(new FirehoseService.DeliveryStreamPage(List.of("a-stream"), true),
-                firehoseService.listDeliveryStreams(1, null));
+                firehoseService.listDeliveryStreams(1, null, null));
         assertEquals(new FirehoseService.DeliveryStreamPage(List.of("m-stream"), true),
-                firehoseService.listDeliveryStreams(1, "a-stream"));
+                firehoseService.listDeliveryStreams(1, "a-stream", null));
         assertEquals(new FirehoseService.DeliveryStreamPage(List.of("m-stream", "z-stream"), false),
-                firehoseService.listDeliveryStreams(10, "b-stream"));
+                firehoseService.listDeliveryStreams(10, "b-stream", null));
         assertEquals(new FirehoseService.DeliveryStreamPage(List.of(), false),
-                firehoseService.listDeliveryStreams(1, "z-stream"));
+                firehoseService.listDeliveryStreams(1, "z-stream", null));
     }
 
     /**

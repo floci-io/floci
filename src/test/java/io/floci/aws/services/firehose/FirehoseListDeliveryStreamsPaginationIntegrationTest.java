@@ -121,4 +121,60 @@ class FirehoseListDeliveryStreamsPaginationIntegrationTest {
                     .then().statusCode(400).body("__type", equalTo("ValidationException"));
         }
     }
+
+    @Test
+    void deliveryStreamTypeFiltersTheListing() {
+        String prefix = "type-" + UUID.randomUUID() + "-";
+        String directPut = prefix + "direct";
+        String msk = prefix + "msk";
+        try {
+            given()
+                    .header("X-Amz-Target", TARGET_PREFIX + "CreateDeliveryStream")
+                    .contentType(CONTENT_TYPE)
+                    .body(Map.of("DeliveryStreamName", directPut))
+                    .post("/")
+                    .then().statusCode(200);
+            given()
+                    .header("X-Amz-Target", TARGET_PREFIX + "CreateDeliveryStream")
+                    .contentType(CONTENT_TYPE)
+                    .body(Map.of("DeliveryStreamName", msk, "DeliveryStreamType", "MSKAsSource"))
+                    .post("/")
+                    .then().statusCode(200);
+
+            List<String> mskNames = given()
+                    .header("X-Amz-Target", TARGET_PREFIX + "ListDeliveryStreams")
+                    .contentType(CONTENT_TYPE)
+                    .body(Map.of("DeliveryStreamType", "MSKAsSource", "ExclusiveStartDeliveryStreamName", prefix))
+                    .post("/")
+                    .then().statusCode(200).extract().jsonPath().getList("DeliveryStreamNames");
+            assertEquals(List.of(msk), mskNames.stream().filter(n -> n.startsWith(prefix)).toList());
+
+            List<String> directNames = given()
+                    .header("X-Amz-Target", TARGET_PREFIX + "ListDeliveryStreams")
+                    .contentType(CONTENT_TYPE)
+                    .body(Map.of("DeliveryStreamType", "DirectPut", "ExclusiveStartDeliveryStreamName", prefix))
+                    .post("/")
+                    .then().statusCode(200).extract().jsonPath().getList("DeliveryStreamNames");
+            assertEquals(List.of(directPut), directNames.stream().filter(n -> n.startsWith(prefix)).toList());
+        } finally {
+            for (String name : List.of(directPut, msk)) {
+                given()
+                        .header("X-Amz-Target", TARGET_PREFIX + "DeleteDeliveryStream")
+                        .contentType(CONTENT_TYPE)
+                        .body(Map.of("DeliveryStreamName", name))
+                        .post("/")
+                        .then().statusCode(200);
+            }
+        }
+    }
+
+    @Test
+    void rejectsAnUnknownDeliveryStreamTypeFilter() {
+        given()
+                .header("X-Amz-Target", TARGET_PREFIX + "ListDeliveryStreams")
+                .contentType(CONTENT_TYPE)
+                .body(Map.of("DeliveryStreamType", "Bogus"))
+                .post("/")
+                .then().statusCode(400).body("__type", equalTo("ValidationException"));
+    }
 }
