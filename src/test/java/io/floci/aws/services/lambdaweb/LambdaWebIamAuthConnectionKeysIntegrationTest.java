@@ -1,30 +1,24 @@
 package io.floci.aws.services.lambdaweb;
 
-import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.ProxyPeerAddresses;
 import io.floci.aws.config.ProxyPeerConnections;
 import io.floci.aws.services.iam.IamService;
-import io.floci.aws.services.lambdaweb.LambdaWebEnvironmentManager.Environment;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.EnforcementFixtures.UserCredentials;
 import io.floci.aws.testing.IamEnforcementProfile;
-import io.floci.aws.testing.InlineMocks;
-import io.floci.aws.testing.LambdaCodeFixtures;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
 import io.restassured.RestAssured;
-import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.io.IOException;
-import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -35,9 +29,6 @@ import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.when;
 
 /**
  * Under IAM enforcement an {@code IamAuth} endpoint evaluates {@code lambda:InvokeWebFunctionEndpoint} with the keys
@@ -84,50 +75,16 @@ class LambdaWebIamAuthConnectionKeysIntegrationTest {
 
     @BeforeEach
     void startTheAppAndItsFunction() throws IOException {
-        HttpServer app = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        app.createContext("/", exchange -> {
-            received.incrementAndGet();
-            exchange.sendResponseHeaders(200, -1);
-            exchange.close();
-        });
-        app.start();
-        cleanup.register(() -> app.stop(0));
-        Environment environment = InlineMocks.inlineMock(Environment.class);
-        when(environment.host()).thenReturn("127.0.0.1");
-        when(environment.port()).thenReturn(app.getAddress().getPort());
-        when(environment.logStream()).thenReturn("stream");
-        when(environments.acquire(anyString(), anyString(), any(), anyString(), any(), any()))
-                .thenReturn(environment);
-
-        String functionName = "iam-conn-" + Long.toString(System.nanoTime(), 36);
-        String bucket = "web-code-" + functionName;
-        String role = "arn:aws:iam::" + ACCOUNT + ":role/" + functionName;
-        LambdaWebRoles.trustLambda(iamService, role);
-        cleanup.register(() -> iamService.deleteRole(functionName));
-        LambdaWebCodeBuckets.create(s3Service, bucket);
-        cleanup.register(() -> s3Service.deleteBucket(bucket));
-        s3Service.putObject(bucket, "app.zip", LambdaCodeFixtures.nodeJsZip(""), "application/zip", Map.of());
-        cleanup.register(() -> s3Service.deleteObject(bucket, "app.zip",
-                s3Service.headObject(bucket, "app.zip").getVersionId()));
-        int port = baseUri.getPort();
-        cleanup.register(() -> given().port(port).header("Authorization", ROOT)
-                .delete(BASE + "/web-functions/" + functionName).then().statusCode(204));
-        ValidatableResponse created = given().header("Authorization", ROOT).contentType("application/json")
-                .body("""
-                        {"functionName": "%s",
-                         "revisionConfig": {
-                           "buildConfig": {"codeConfig": {"s3Object": {"bucket": "%s", "key": "app.zip"}},
-                                           "runtimeConfig": {"runtime": "nodejs24.x"}},
-                           "serviceConfig": {"executionRoleArn": "%s"}},
-                         "endpointConfig": {"endpointName": "prod", "endpointType": "HomeRegion",
-                                            "authType": "IamAuth", "autoDeploymentMode": "LatestRevision"}}
-                        """.formatted(functionName, bucket, role))
-                .when().put(BASE + "/web-functions")
-                .then().statusCode(202);
-        functionArn = created.extract().path("functionArn");
-        domain = created.extract().path("endpoint.domainName");
-        userName = functionName;
-        user = EnforcementFixtures.createUser(cleanup, port, IAM_ROOT, userName);
+        LambdaWebLocalApps.LocalApp app = LambdaWebLocalApps.create(cleanup, environments, iamService, s3Service,
+                ROOT, "iam-conn-", "IamAuth", exchange -> {
+                    received.incrementAndGet();
+                    exchange.sendResponseHeaders(200, -1);
+                    exchange.close();
+                });
+        functionArn = app.functionArn();
+        domain = app.domain();
+        userName = app.functionName();
+        user = EnforcementFixtures.createUser(cleanup, baseUri.getPort(), IAM_ROOT, userName);
     }
 
     /**
@@ -161,9 +118,10 @@ class LambdaWebIamAuthConnectionKeysIntegrationTest {
         String policy = """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
                  "Principal":{"AWS":"arn:aws:iam::%s:user/%s"},
-                 "Action":"lambda:InvokeWebFunctionEndpoint","Resource":"%s/endpoint/prod",
+                 "Action":"lambda:InvokeWebFunctionEndpoint","Resource":"%s/endpoint/%s",
                  "Condition":{"%s":{"%s":"%s"}}}]}"""
-                .formatted(ACCOUNT, userName, functionArn, operator, conditionKey, conditionValue);
+                .formatted(ACCOUNT, userName, functionArn, LambdaWebLocalApps.ENDPOINT, operator, conditionKey,
+                        conditionValue);
         given().header("Authorization", ROOT).contentType("application/json").body(Map.of("Policy", policy))
                 .when().put(BASE + "/resource-policy/" + functionArn)
                 .then().statusCode(200);
