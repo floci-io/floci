@@ -256,10 +256,13 @@ class EventBridgeV2UniversalTargetServiceTest {
         service.createSubscriber(universal("aws-sdk:sqs:sendMessage", "{% {} %}"), REGION);
     }
 
-    @Test
-    void createSubscriber_aTransformer_isRefused() {
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"Type\":\"RAW\"}", "{\"Type\":\"JSONATA\"}", "{}",
+            "{\"Type\":\"RAW\",\"JsonataConfiguration\":{\"Expression\":\"{% $ %}\"}}",
+            "{\"Type\":\"JSONATA\",\"JsonataConfiguration\":{\"Expression\":\"{% $$( %}\"}}"})
+    void createSubscriber_anyTransformer_isRefusedBeforeItsOwnChecks(String transformer) {
         ObjectNode request = sendMessage();
-        request.putObject("Transformer").put("Type", "RAW");
+        request.set("Transformer", MAPPER.readTree(transformer));
 
         assertRefused(TRANSFORMER_REFUSAL, request);
     }

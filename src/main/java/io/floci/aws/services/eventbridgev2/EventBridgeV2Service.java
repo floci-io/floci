@@ -1656,13 +1656,8 @@ public class EventBridgeV2Service implements Resettable {
         subscriber.setDescription(optionalDescription(request));
         subscriber.setInvokeConfiguration(invokeConfiguration(request, region, subscriber.getEventBusArn()));
         subscriber.setFilterConfiguration(filterConfiguration);
-        subscriber.setTransformer(transformer(request));
         boolean universal = TargetType.of(subscriber) == TargetType.UNIVERSAL;
-        if (universal && subscriber.getTransformer() != null) {
-            throw invalidInput("Transformer can't be set for a Universal target. Specify input transformation in "
-                    + "UniversalTargetParameters.Input instead. JSONata expressions are supported using {% ... %} "
-                    + "syntax.");
-        }
+        subscriber.setTransformer(transformer(request, universal));
         JsonNode batchConfiguration = boundedIntegers(request, "BatchConfiguration",
                 Map.of("MaxBatchSize", new int[] {1, 500}, "MaxBatchWindowInSeconds", new int[] {0, 300}));
         if (batchConfiguration != null && !batchConfiguration.equals(subscriber.getBatchConfiguration())) {
@@ -1923,7 +1918,7 @@ public class EventBridgeV2Service implements Resettable {
         }
     }
 
-    private static JsonNode transformer(JsonNode request) {
+    private static JsonNode transformer(JsonNode request, boolean universal) {
         JsonNode transformer = optionalStructure(request, "Transformer");
         if (transformer == null) {
             return null;
@@ -1932,6 +1927,11 @@ public class EventBridgeV2Service implements Resettable {
         JsonNode configuration = optionalStructure(transformer, "JsonataConfiguration");
         if (configuration != null) {
             requireExpressionShape(configuration);
+        }
+        if (universal) {
+            throw invalidInput("Transformer can't be set for a Universal target. Specify input transformation in "
+                    + "UniversalTargetParameters.Input instead. JSONata expressions are supported using {% ... %} "
+                    + "syntax.");
         }
         if (type == null) {
             throw invalidInput("Transformer.Type is required when Transformer is provided");
