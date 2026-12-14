@@ -75,6 +75,11 @@ Floci supports both CloudWatch Logs and CloudWatch Metrics.
 Set `limit` to an integer from 1 to 50 and pass the returned `nextToken` with the same region
 and name prefix to continue. The final page omits `nextToken`.
 
+`logGroupNamePattern` keeps the groups whose names contain it, case-sensitively, and each group
+then carries only `arn`, `creationTime` and `logGroupName`, as on AWS. It cannot be combined with
+`logGroupNamePrefix`: that request is an `InvalidParameterException`. Continue a page with the
+same pattern.
+
 `CreateLogGroup` stores `logGroupClass` as `STANDARD` (the default), `INFREQUENT_ACCESS`, or
 `DELIVERY`. `DescribeLogGroups` returns the stored class and applies an optional `logGroupClass`
 filter before pagination. Continue with the same class filter when using `nextToken`.
