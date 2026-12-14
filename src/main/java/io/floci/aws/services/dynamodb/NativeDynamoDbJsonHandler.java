@@ -2365,24 +2365,22 @@ public class NativeDynamoDbJsonHandler {
         TableDefinition before = dynamoDbService.findTable(tableName, region).orElse(null);
         boolean startsWindow = before != null && changesTableState(before, throughput, settings);
         ObjectNode tableNode;
-        try {
-            TableDefinition table = tableService.updateTable(new UpdateTableRequest(tableName,
-                    throughput, newAttrDefs, gsiCreates, gsiDeletes, gsiThroughputUpdates, vectorCreates,
-                    vectorDeletes, addRegions, removeRegions, updateRegions, settings,
-                    parseWarmThroughput(request.path("WarmThroughput")), true), region);
-            if (startsWindow) {
-                // The window's timer takes this lock too, so it cannot end the window before the answer is built.
-                synchronized (dynamoDbService.tableControlLock(table.getTableName(), region)) {
+        // The windows' timers take this lock too, so none can end a window before the answer is built.
+        synchronized (dynamoDbService.tableControlLock(tableName, region)) {
+            try {
+                TableDefinition table = tableService.updateTable(new UpdateTableRequest(tableName,
+                        throughput, newAttrDefs, gsiCreates, gsiDeletes, gsiThroughputUpdates, vectorCreates,
+                        vectorDeletes, addRegions, removeRegions, updateRegions, settings,
+                        parseWarmThroughput(request.path("WarmThroughput")), true), region);
+                if (startsWindow) {
                     table = dynamoDbService.startUpdatingWindow(table, region);
-                    tableNode = tableToNode(table);
                 }
-            } else {
                 tableNode = tableToNode(table);
-            }
-        } finally {
-            // An update that fails after it stored a new index still leaves that index a window to end.
-            if (before != null) {
-                dynamoDbService.startIndexWindows(before, region);
+            } finally {
+                // An update that fails after it stored a new index still leaves that index a window to end.
+                if (before != null) {
+                    dynamoDbService.startIndexWindows(before, region);
+                }
             }
         }
         markWarmThroughputUpdating(tableNode, request);

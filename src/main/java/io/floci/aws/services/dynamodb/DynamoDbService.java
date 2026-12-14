@@ -185,6 +185,8 @@ public class DynamoDbService {
     private final Map<String, PendingWindow> pendingWindows = new ConcurrentHashMap<>();
     // Guarded by the pendingWindows monitor.
     private final List<PendingWindow> suspendedWindows = new ArrayList<>();
+    // Guarded by the pendingWindows monitor.
+    private boolean windowsSuspended;
     private final TableStateWindows tableStateWindows;
 
     /**
@@ -1319,10 +1321,7 @@ public class DynamoDbService {
 
     private void finishUpdating(String storageKey) {
         tableStore.get(storageKey).ifPresent(table -> {
-            Instant now = Instant.now();
-            boolean allocating = table.getVectorIndexes().stream().anyMatch(index -> isAllocating(index, now))
-                    || table.getGlobalSecondaryIndexes().stream().anyMatch(GlobalSecondaryIndex::inAllocation);
-            if ("UPDATING".equals(table.getTableStatus()) && !allocating) {
+            if ("UPDATING".equals(table.getTableStatus()) && !holdsIndexInAllocation(table)) {
                 table.setTableStatus("ACTIVE");
                 tableStore.put(storageKey, table);
             }
@@ -1333,10 +1332,7 @@ public class DynamoDbService {
         return scopedItemsKey(storageKey) + "/index/" + indexName;
     }
 
-    /**
-     * Starts the window of each index UpdateTable stored as CREATING that has none yet. Run it after the
-     * answer is built, so no window can end before the answer shows the index CREATING.
-     */
+    /** Starts the window of each index UpdateTable stored as CREATING that has none yet. */
     void startIndexWindows(TableDefinition updated, String region) {
         String canonicalTableName = updated.getTableName();
         synchronized (tableControlLock(canonicalTableName, region)) {
@@ -1385,9 +1381,12 @@ public class DynamoDbService {
     }
 
     private boolean holdsTableUpdating(String storageKey, TableDefinition table) {
+        return pendingWindows.containsKey(scopedItemsKey(storageKey)) || holdsIndexInAllocation(table);
+    }
+
+    private boolean holdsIndexInAllocation(TableDefinition table) {
         Instant now = Instant.now();
-        return pendingWindows.containsKey(scopedItemsKey(storageKey))
-                || table.getGlobalSecondaryIndexes().stream().anyMatch(GlobalSecondaryIndex::inAllocation)
+        return table.getGlobalSecondaryIndexes().stream().anyMatch(GlobalSecondaryIndex::inAllocation)
                 || table.getVectorIndexes().stream().anyMatch(index -> isAllocating(index, now));
     }
 
@@ -1430,7 +1429,12 @@ public class DynamoDbService {
                 RequestScopes.runAs(window.accountId, () -> {
                     synchronized (tableControlLock(canonicalTableName, region)) {
                         synchronized (pendingWindows) {
-                            if (pendingWindows.remove(key, window)) {
+                            if (!pendingWindows.remove(key, window)) {
+                                return;
+                            }
+                            if (windowsSuspended) {
+                                suspendedWindows.add(window);
+                            } else {
                                 runTransition(window);
                             }
                         }
@@ -1446,9 +1450,13 @@ public class DynamoDbService {
         }
     }
 
-    /** Before a reset wipes the storage: holds back every window, after one that is still running. */
+    /**
+     * Before a reset wipes the storage: holds back every window, after one that is still running, and each
+     * window that ends before the reset does.
+     */
     public void suspendTableStateWindows() {
         synchronized (pendingWindows) {
+            windowsSuspended = true;
             suspendedWindows.addAll(pendingWindows.values());
             pendingWindows.clear();
         }
@@ -1461,6 +1469,7 @@ public class DynamoDbService {
     public void finishSuspendedTableStateWindows() {
         List<PendingWindow> windows;
         synchronized (pendingWindows) {
+            windowsSuspended = false;
             windows = List.copyOf(suspendedWindows);
             suspendedWindows.clear();
         }

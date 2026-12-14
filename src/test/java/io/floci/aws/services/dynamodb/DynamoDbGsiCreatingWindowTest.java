@@ -16,6 +16,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -116,13 +117,21 @@ class DynamoDbGsiCreatingWindowTest {
         return call("DescribeTable", "{\"TableName\": \"Tbl\"}").path("Table");
     }
 
-    private JsonNode index(JsonNode table, String name) {
+    private static Optional<JsonNode> findIndex(JsonNode table, String name) {
         for (JsonNode index : table.path("GlobalSecondaryIndexes")) {
             if (name.equals(index.path("IndexName").asText())) {
-                return index;
+                return Optional.of(index);
             }
         }
-        throw new AssertionError("no index " + name);
+        return Optional.empty();
+    }
+
+    private JsonNode index(JsonNode table, String name) {
+        return findIndex(table, name).orElseThrow(() -> new AssertionError("no index " + name));
+    }
+
+    private boolean hasIndex(JsonNode table, String name) {
+        return findIndex(table, name).isPresent();
     }
 
     private String tableStatus() {
@@ -365,13 +374,19 @@ class DynamoDbGsiCreatingWindowTest {
         assertThat(hasIndex(describe(), "byG"), is(false));
     }
 
-    private boolean hasIndex(JsonNode table, String name) {
-        for (JsonNode index : table.path("GlobalSecondaryIndexes")) {
-            if (name.equals(index.path("IndexName").asText())) {
-                return true;
-            }
-        }
-        return false;
+    @Test
+    void updateTable_anIndexCreatedAgainIsNotAdvancedByTheWindowOfTheDeletedOne() {
+        build();
+        timer.endWindow(0);
+        call("UpdateTable", deleteIndex("byG"));
+        build();
+
+        timer.endWindow(1);
+
+        assertThat(tableStatus(), is("UPDATING"));
+        assertPhase(describe(), "CREATING", false, null);
+        timer.endWindow(2);
+        assertPhase(describe(), "CREATING", true, "UPDATING");
     }
 
     @Test
@@ -496,6 +511,20 @@ class DynamoDbGsiCreatingWindowTest {
         assertThat(tableStatus(), is("ACTIVE"));
         assertPhase(describe(), "CREATING", true, "UPDATING");
         assertThat(service.pendingWindowCount(), is(1));
+    }
+
+    @Test
+    void reset_aWindowEndingDuringTheResetWaitsForTheResetToFinish() {
+        service.suspendTableStateWindows();
+        build();
+
+        timer.endWindow(0);
+
+        assertThat(tableStatus(), is("UPDATING"));
+        assertPhase(describe(), "CREATING", false, null);
+        service.finishSuspendedTableStateWindows();
+        assertThat(tableStatus(), is("ACTIVE"));
+        assertPhase(describe(), "CREATING", true, "UPDATING");
     }
 
     @Test
