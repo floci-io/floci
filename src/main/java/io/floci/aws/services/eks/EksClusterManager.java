@@ -2313,7 +2313,37 @@ public class EksClusterManager
      * node plugin or an external CNI, will fail later in a much more confusing way.
      */
     static final List<String> RSHARE_ENTRYPOINT = List.of("sh", "-c",
-            SharedMounts.thenExec("/bin/k3s", "CSI drivers and an external CNI may not work"));
+            nodeEntrypointScript("/proc/self/uid_map", "/sys/fs/cgroup", "/bin/k3s"));
+
+    /**
+     * The script of {@link #RSHARE_ENTRYPOINT}. The files it reads are parameters so a test can give it its own.
+     * In a user namespace, where a rootless Docker daemon starts its containers, k3s does not bring the node
+     * up by itself, for two reasons this removes before it hands over to {@code program}:
+     * <ul>
+     *   <li>k3s moves itself out of the root cgroup only outside a user namespace, and the kubelet cannot
+     *       create {@code kubepods} beside processes there ("cannot enter cgroupv2 ... with domain
+     *       controllers -- it is in an invalid state"). The processes move to {@code init} and the
+     *       controllers are delegated to the subtree, as k3d's entrypoint does.</li>
+     *   <li>the kubelet cannot open {@code /dev/kmsg} and exits ("open /dev/kmsg: operation not
+     *       permitted") unless {@code KubeletInUserNamespace} is on, which k3s turns on only in its own
+     *       rootless mode.</li>
+     * </ul>
+     * The test for a user namespace is the one kind's entrypoint uses: a {@code uid_map} that is not the
+     * initial namespace's identity map.
+     */
+    static String nodeEntrypointScript(String uidMap, String cgroupRoot, String program) {
+        return """
+                if grep -Eqv '0[[:space:]]+0[[:space:]]+4294967295' '%1$s'; then
+                  if [ -f '%2$s/cgroup.controllers' ]; then
+                    mkdir -p '%2$s/init'
+                    xargs -rn1 < '%2$s/cgroup.procs' > '%2$s/init/cgroup.procs' || :
+                    sed -e 's/ / +/g' -e 's/^/+/' < '%2$s/cgroup.controllers' > '%2$s/cgroup.subtree_control'
+                  fi
+                  set -- "$@" --kubelet-arg=feature-gates=KubeletInUserNamespace=true
+                fi
+                """.formatted(uidMap, cgroupRoot)
+                + SharedMounts.thenExec(program, "CSI drivers and an external CNI may not work");
+    }
 
     /**
      * {@link #RSHARE_ENTRYPOINT}, preceded by the node's side of the VPC pod network, from what

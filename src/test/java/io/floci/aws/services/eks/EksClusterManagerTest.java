@@ -70,6 +70,7 @@ import io.floci.aws.services.eks.model.Nodegroup;
 import io.floci.aws.services.eks.model.OidcIdentity;
 import io.floci.aws.services.eks.model.ResourcesVpcConfig;
 import io.floci.aws.services.eks.model.StorageConfig;
+import io.floci.aws.testing.HelperShellFixture;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ThreadStates;
 import io.floci.aws.testutil.LogCapture;
@@ -458,6 +459,53 @@ class EksClusterManagerTest {
         assertTrue(script.contains("mount --make-rshared /"));
         assertTrue(script.contains("exec /bin/k3s"));
         assertFalse(script.contains("bash"), "the k3s image has no bash, only busybox sh");
+    }
+
+    @Test
+    void nodeEntrypointInAUserNamespaceLeavesTheRootCgroupAndSetsTheKubeletGate(@TempDir Path dir) throws Exception {
+        int exit = runNodeEntrypoint(dir, "         0       1001          1\n         1     165536      65536\n");
+
+        assertEquals(0, exit, HelperShellFixture.output(dir));
+        assertEquals(List.of("server", "--disable=traefik",
+                        "--kubelet-arg=feature-gates=KubeletInUserNamespace=true"),
+                Files.readAllLines(dir.resolve("k3s-args")), HelperShellFixture.output(dir));
+        // The kubelet cannot create kubepods beside processes in the root cgroup, and k3s does not
+        // move them itself in a user namespace.
+        assertEquals(List.of("1", "7"), Files.readAllLines(dir.resolve("cgroup/init/cgroup.procs")));
+        assertEquals("+cpuset +cpu +io +memory +pids\n",
+                Files.readString(dir.resolve("cgroup/cgroup.subtree_control")));
+    }
+
+    @Test
+    void nodeEntrypointOutsideAUserNamespaceOnlyStartsK3s(@TempDir Path dir) throws Exception {
+        int exit = runNodeEntrypoint(dir, "         0          0 4294967295\n");
+
+        assertEquals(0, exit, HelperShellFixture.output(dir));
+        assertEquals(List.of("server", "--disable=traefik"), Files.readAllLines(dir.resolve("k3s-args")),
+                HelperShellFixture.output(dir));
+        // On a rootful daemon k3s moves itself out of the root cgroup.
+        assertFalse(Files.exists(dir.resolve("cgroup/init")));
+        assertFalse(Files.exists(dir.resolve("cgroup/cgroup.subtree_control")));
+    }
+
+    /**
+     * Runs the node entrypoint as Floci starts it, with {@code uidMap} as the process's uid map, a cgroup v2
+     * root holding two processes, a mount that succeeds and a k3s that records its arguments.
+     */
+    private static int runNodeEntrypoint(Path dir, String uidMap) throws Exception {
+        Path cgroup = Files.createDirectory(dir.resolve("cgroup"));
+        Files.writeString(cgroup.resolve("cgroup.controllers"), "cpuset cpu io memory pids\n");
+        Files.writeString(cgroup.resolve("cgroup.procs"), "1\n7\n");
+        Path bin = Files.createDirectory(dir.resolve("bin"));
+        // echo is what xargs runs.
+        HelperShellFixture.linkHostTools(bin, List.of("grep", "mkdir", "xargs", "echo", "sed"));
+        HelperShellFixture.writeTool(bin, "mount", "exit 0\n");
+        HelperShellFixture.writeTool(bin, "k3s", "printf '%s\\n' \"$@\" > '" + dir.resolve("k3s-args") + "'\n");
+        String script = EksClusterManager.nodeEntrypointScript(
+                Files.writeString(dir.resolve("uid_map"), uidMap).toString(), cgroup.toString(),
+                bin.resolve("k3s").toString());
+        return HelperShellFixture.run(new String[]{"sh", "-c", script, "floci-k3s", "server", "--disable=traefik"},
+                dir, Map.of("PATH", bin.toString()));
     }
 
     @Test
