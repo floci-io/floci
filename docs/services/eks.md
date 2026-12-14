@@ -718,20 +718,26 @@ spec:
   a rule's `host` adds a host header condition. The rules are ordered as the AWS Load Balancer Controller orders them:
   the Ingress's rules as listed, and within each, `Exact` paths first, then `Prefix` paths longest first, then
   `ImplementationSpecific` ones as listed.
-- **Target groups.** One per backend Service port, on the Service's NodePort, with the cluster's node registered by
-  instance ID, and an HTTP health check on the traffic port at the `alb.ingress.kubernetes.io/healthcheck-path`
-  annotation's path (`/` by default), every 15 seconds with a 5 second timeout.
+- **Target groups.** One per backend Service port, of the Ingress's target type: the class's
+  `IngressClassParams.targetType`, else the `alb.ingress.kubernetes.io/target-type` annotation, else `ip`, Auto Mode's
+  default. An `ip` group registers the Service's ready endpoints, from its EndpointSlices, at their pod addresses and
+  ports, and follows them as pods come and go. An `instance` group sits on the Service's NodePort, with the cluster's
+  node registered by instance ID. Each has an HTTP health check on the traffic port at the
+  `alb.ingress.kubernetes.io/healthcheck-path` annotation's path (`/` by default), every 15 seconds with a 5 second
+  timeout. A target group's type can't change, so an Ingress that changes type gets new groups and its old ones are
+  deleted once its rules have moved.
 - **Tags and status.** The tags Auto Mode sets: `eks:eks-cluster-name`, `ingress.eks.amazonaws.com/stack`
-  (`<namespace>/<name>`) and `ingress.eks.amazonaws.com/resource`. Once the node is registered, the load balancer's DNS
-  name is written to the Ingress's `status.loadBalancer.ingress[0].hostname`. Floci checks every 10 seconds, sets the
-  rules again when the Ingress changes, and deletes the load balancer with the Ingress, with the cluster, and when load
-  balancing is turned off.
+  (`<namespace>/<name>`) and `ingress.eks.amazonaws.com/resource`. Once the load balancer can serve (at once for
+  target type `ip`, once the node is registered for `instance`), its DNS name is written to the Ingress's
+  `status.loadBalancer.ingress[0].hostname`. Floci checks every 10 seconds, sets the rules again when the Ingress
+  changes, and deletes the load balancer with the Ingress, with the cluster, and when load balancing is turned off.
 
-Floci's load balancers reach the cluster's node, not the pods inside it, so a backend is served through its Service's
-NodePort: a backend Service without one (a `ClusterIP` Service) is left out, and an Ingress whose target type is
-`ip` (`IngressClassParams.targetType` or the `alb.ingress.kubernetes.io/target-type` annotation) gets no load
-balancer. Only HTTP on port 80 is served: HTTPS listeners, certificates and the other `IngressClassParams` fields
-are kept but not applied.
+Floci's load balancers reach pods only on the [VPC pod network](#vpc-pod-network)
+(`FLOCI_SERVICES_EKS_VPC_POD_NETWORK=true`), where pods hold addresses of the node's VPC prefixes: only endpoints at
+those addresses, or at the node's own (`hostNetwork` pods), are registered. On k3s's own pod network, the default, an
+Ingress of target type `ip` is served as `instance`, through its Services' NodePorts, which is logged once, and a
+route whose Service has no NodePort (a `ClusterIP` Service) is left out with a warning. Only HTTP on port 80 is
+served: HTTPS listeners, certificates and the other `IngressClassParams` fields are kept but not applied.
 Floci's load balancers share one address, so a TCP listener needs its local port to itself
 ([Elastic Load Balancing](elb.md)): while a `LoadBalancer` Service of the cluster serves TCP port 80, an Ingress's
 ALB is made and its address written, but its listener serves no traffic until that Service's listener is gone.

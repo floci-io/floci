@@ -31,6 +31,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -42,6 +43,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -73,6 +75,22 @@ class EksAutoModeIngressesTest {
               {"metadata": {"namespace": "shop", "name": "internal"},
                "spec": {"type": "ClusterIP", "ports": [{"port": 80}]}}
             ]}""";
+    /** The Services' EndpointSlices: pods on the node's VPC prefix {@code 10.0.1.240/28}, one not ready, one off it. */
+    private static final String SLICES = """
+            {"items": [
+              {"metadata": {"namespace": "shop", "name": "web-1", "labels": {"kubernetes.io/service-name": "web"}},
+               "addressType": "IPv4", "ports": [{"name": "http", "port": 80, "protocol": "TCP"}],
+               "endpoints": [{"addresses": ["10.0.1.242"], "conditions": {"ready": true}},
+                             {"addresses": ["10.0.1.243"], "conditions": {"ready": false}},
+                             {"addresses": ["10.42.0.9"], "conditions": {"ready": true}}]},
+              {"metadata": {"namespace": "shop", "name": "api-1", "labels": {"kubernetes.io/service-name": "api"}},
+               "addressType": "IPv4", "ports": [{"name": "", "port": 8080, "protocol": "TCP"}],
+               "endpoints": [{"addresses": ["10.0.1.244"]}]},
+              {"metadata": {"namespace": "shop", "name": "internal-1", "labels": {"kubernetes.io/service-name": "internal"}},
+               "addressType": "IPv4", "ports": [{"port": 80}],
+               "endpoints": [{"addresses": ["10.0.1.245"], "conditions": {"ready": true}},
+                             {"addresses": ["10.0.1.10"], "conditions": {"ready": true}}]}
+            ]}""";
     private static final String INGRESSES = """
             {"items": [
               {"metadata": {"namespace": "shop", "name": "front", "uid": "uid-front",
@@ -101,6 +119,7 @@ class EksAutoModeIngressesTest {
             new EksAutoModeKubectl(clusterManager));
     private final List<LoadBalancer> lbs = new ArrayList<>();
     private final List<TargetGroup> groups = new ArrayList<>();
+    private final AtomicInteger groupsMade = new AtomicInteger();
     private final List<Rule> rules = new ArrayList<>();
     private final Map<String, Map<String, String>> tags = new HashMap<>();
     private final Map<String, Subnet> subnetDetails = new HashMap<>();
@@ -120,15 +139,19 @@ class EksAutoModeIngressesTest {
                 json(CLASSES), json(PARAMS), json(SERVICES));
 
         EksAutoModeIngresses.Backend api = new EksAutoModeIngresses.Backend("api", 8080, 30081);
-        EksAutoModeIngresses.Backend web = new EksAutoModeIngresses.Backend("web", 80, 30080);
-        // The class's IngressClassParams give the scheme and subnets; the ClusterIP backend has no NodePort to
-        // serve; the class-less Ingress takes the default ALB class; target type ip and another controller get none.
+        EksAutoModeIngresses.Backend web = new EksAutoModeIngresses.Backend("web", 80, 30080, "http", 80);
+        EksAutoModeIngresses.Backend internal = new EksAutoModeIngresses.Backend("internal", 80, 0);
+        // The class's IngressClassParams give the scheme and subnets; the ClusterIP backend has no NodePort but is
+        // kept, as target type ip, Auto Mode's default, serves it; the class-less Ingress takes the default ALB
+        // class; another controller's Ingress gets none.
         assertEquals(List.of(
                 new EksAutoModeIngresses.AlbIngress("shop", "front", "uid-front", "internet-facing",
-                        List.of("subnet-pub1", "subnet-pub2"), "/healthz", List.of(
+                        List.of("subnet-pub1", "subnet-pub2"), "/healthz", "ip", List.of(
+                        new EksAutoModeIngresses.Route("shop.example.com", List.of("/hidden"), internal),
                         new EksAutoModeIngresses.Route("shop.example.com", List.of("/api", "/api/*"), api),
                         new EksAutoModeIngresses.Route("shop.example.com", List.of("/*"), web)), null),
-                new EksAutoModeIngresses.AlbIngress("shop", "plain", "", "internal", List.of(), "/", List.of(), web)),
+                new EksAutoModeIngresses.AlbIngress("shop", "plain", "", "internal", List.of(), "/", "ip", List.of(), web),
+                new EksAutoModeIngresses.AlbIngress("shop", "pods", "", "internal", List.of(), "/", "ip", List.of(), web)),
                 found);
     }
 
@@ -158,11 +181,14 @@ class EksAutoModeIngressesTest {
                 eq("/healthz"), eq(15), eq(5), isNull(), isNull(), isNull(), eq("ipv4"),
                 eq(Map.of(EksAutoModeElb.CLUSTER_TAG, "prod", EksAutoModeIngresses.STACK_TAG, "shop/front",
                         EksAutoModeIngresses.RESOURCE_TAG, "shop/front-api:8080")));
-        // front forwards to api and web, plain to web: three target groups, each with the node.
-        verify(elb, times(3)).registerTargets(eq(REGION), anyString(),
+        // Without the VPC pod network target type ip is served as instance: front forwards to api and web, and
+        // leaves out its ClusterIP route, plain and pods to web: four target groups, each with the node.
+        verify(elb, times(4)).registerTargets(eq(REGION), anyString(),
                 argThat(targets -> "i-0node".equals(targets.getFirst().getId())));
+        verify(elb, never()).createTargetGroup(any(), any(), any(), any(), anyInt(), any(), eq("ip"), any(), any(),
+                any(), any(), any(), any(), any(), any(), any(), any(), any());
         ArgumentCaptor<List<Action>> defaults = ArgumentCaptor.forClass(List.class);
-        verify(elb, times(2)).createListener(eq(REGION), anyString(), eq("HTTP"), eq(80), isNull(), isNull(),
+        verify(elb, times(3)).createListener(eq(REGION), anyString(), eq("HTTP"), eq(80), isNull(), isNull(),
                 defaults.capture(), isNull(), any());
         Action notFound = defaults.getAllValues().getFirst().getFirst();
         assertEquals(List.of("fixed-response", "404", "text/plain"), List.of(notFound.getType(),
@@ -196,7 +222,8 @@ class EksAutoModeIngressesTest {
         verify(elb).createLoadBalancer(eq(REGION), eq(EksAutoModeElb.resourceName(cluster,
                 EksAutoModeIngresses.KIND, "shop/plain", "")), eq("internal"), eq("application"), eq("ipv4"),
                 eq(List.of("subnet-priv1", "subnet-priv2")), eq(List.of()), any());
-        verify(ec2).subnetMetadata(eq(REGION), eq(cluster.getResourcesVpcConfig().getSubnetIds()));
+        // plain and pods, both internal without explicit subnets, each look the cluster's subnets up.
+        verify(ec2, times(2)).subnetMetadata(eq(REGION), eq(cluster.getResourcesVpcConfig().getSubnetIds()));
     }
 
     @Test
@@ -507,12 +534,27 @@ class EksAutoModeIngressesTest {
 
         verify(elb).modifyListener(eq(REGION), eq("arn:listener-" + plain.getLoadBalancerArn()), isNull(), isNull(),
                 isNull(), isNull(), argThat(actions -> "fixed-response".equals(actions.getFirst().getType())), isNull());
-        // front's two target groups, api and web, both take the new health check path.
-        verify(elb, times(2)).modifyTargetGroup(eq(REGION), anyString(), isNull(), isNull(), isNull(), eq("/ready"), isNull(),
-                isNull(), isNull(), isNull(), isNull());
         verify(elb).deleteLoadBalancer(REGION, frontLb);
         verify(elb).createLoadBalancer(eq(REGION), eq(EksAutoModeElb.resourceName(cluster, EksAutoModeIngresses.KIND,
                 "shop/front", "")), eq("internal"), eq("application"), anyString(), anyList(), anyList(), any());
+        // front's target groups went with its load balancer: api and web are made again with the new path.
+        verify(elb, times(2)).createTargetGroup(eq(REGION), anyString(), anyString(), any(), anyInt(), any(),
+                anyString(), any(), any(), any(), eq("/ready"), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void aChangedHealthCheckPathReachesTheTargetGroups() throws Exception {
+        Cluster cluster = cluster();
+        objects(cluster, INGRESSES);
+        holdElb();
+        ingresses.reconcile(cluster, REGION, node());
+
+        objects(cluster, INGRESSES.replace("/healthz", "/ready"));
+        ingresses.reconcile(cluster, REGION, node());
+
+        // front's two target groups, api and web, both take the new health check path.
+        verify(elb, times(2)).modifyTargetGroup(eq(REGION), anyString(), isNull(), isNull(), isNull(), eq("/ready"), isNull(),
+                isNull(), isNull(), isNull(), isNull());
     }
 
     @Test
@@ -540,10 +582,140 @@ class EksAutoModeIngressesTest {
         verify(clusterManager, never()).execInContainerForResult(any(), argThat(cmd -> "patch".equals(cmd[1])), anyInt());
     }
 
+    /** Of each Service port, the ready endpoints the load balancers reach: on the node's prefixes, or the node's own. */
+    @Test
+    void readyEndpointsAreThoseOnTheNodesPrefixesOrItsOwnAddress() throws Exception {
+        Map<String, List<EksAutoModeIngresses.Endpoint>> found = EksAutoModeIngresses.readyEndpoints(json(SLICES),
+                List.of("10.0.1.240/28"), node());
+
+        assertEquals(Map.of(
+                "shop/web:http", List.of(new EksAutoModeIngresses.Endpoint("10.0.1.242", 80)),
+                "shop/api:", List.of(new EksAutoModeIngresses.Endpoint("10.0.1.244", 8080)),
+                "shop/internal:", List.of(new EksAutoModeIngresses.Endpoint("10.0.1.245", 80),
+                        new EksAutoModeIngresses.Endpoint("10.0.1.10", 80))), found);
+    }
+
+    /** The issue's case: on the VPC pod network a ClusterIP backend gets an ip target group of its pods, and a rule. */
+    @Test
+    void onTheVpcPodNetworkAnIngressGetsIpTargetGroupsOfItsServicesReadyPods() throws Exception {
+        Cluster cluster = vpcPodCluster();
+        objects(cluster, INGRESSES);
+        holdElb();
+
+        ingresses.reconcile(cluster, REGION, node());
+
+        EksAutoModeIngresses.Backend internal = new EksAutoModeIngresses.Backend("internal", 80, 0);
+        String internalGroup = EksAutoModeIngresses.ipGroupName(cluster, "shop/front", internal);
+        verify(elb).createTargetGroup(eq(REGION), eq(internalGroup), eq("HTTP"), isNull(), eq(80), eq("vpc-1"),
+                eq("ip"), eq("HTTP"), eq("traffic-port"), eq(true), eq("/healthz"), eq(15), eq(5), isNull(), isNull(),
+                isNull(), eq("ipv4"), eq(Map.of(EksAutoModeElb.CLUSTER_TAG, "prod", EksAutoModeIngresses.STACK_TAG,
+                        "shop/front", EksAutoModeIngresses.RESOURCE_TAG, "shop/front-internal:80")));
+        assertEquals(List.of("10.0.1.245:80", "10.0.1.10:80"), targets(groupNamed(internalGroup)));
+        assertEquals(List.of("10.0.1.244:8080"), targets(groupNamed(EksAutoModeIngresses.ipGroupName(cluster,
+                "shop/front", new EksAutoModeIngresses.Backend("api", 8080, 30081)))));
+        verify(elb, never()).createTargetGroup(any(), any(), any(), any(), anyInt(), any(), eq("instance"), any(),
+                any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(elb, never()).registerTargets(any(), any(), argThat(t -> "i-0node".equals(t.getFirst().getId())));
+        // front's Exact /hidden rule comes first, then /api and /, as the Load Balancer Controller orders them.
+        ArgumentCaptor<List<RuleCondition>> conditions = ArgumentCaptor.forClass(List.class);
+        ArgumentCaptor<List<Action>> actions = ArgumentCaptor.forClass(List.class);
+        verify(elb).createRule(eq(REGION), anyString(), conditions.capture(), eq(1), actions.capture(), any());
+        assertEquals(List.of("/hidden"), conditions.getValue().get(1).getValues());
+        assertEquals(groupNamed(internalGroup).getTargetGroupArn(), actions.getValue().getFirst().getTargetGroupArn());
+        verify(elb, times(3)).createRule(eq(REGION), eq("arn:listener-arn:lb-1"), anyList(), anyInt(), anyList(), any());
+    }
+
+    @Test
+    void ipTargetsFollowTheServicesReadyPods() throws Exception {
+        Cluster cluster = vpcPodCluster();
+        objects(cluster, INGRESSES);
+        holdElb();
+        ingresses.reconcile(cluster, REGION, node());
+        String webGroup = EksAutoModeIngresses.ipGroupName(cluster, "shop/plain",
+                new EksAutoModeIngresses.Backend("web", 80, 30080, "http", 80));
+
+        // The ready pod is replaced, and the one that wasn't ready becomes ready.
+        objects(cluster, INGRESSES, SLICES.replace("\"10.0.1.242\"", "\"10.0.1.246\"").replace("\"ready\": false", "\"ready\": true"));
+        ingresses.reconcile(cluster, REGION, node());
+
+        assertEquals(List.of("10.0.1.246:80", "10.0.1.243:80"), targets(groupNamed(webGroup)));
+        verify(elb).deregisterTargets(eq(REGION), eq(groupNamed(webGroup).getTargetGroupArn()),
+                argThat(t -> t.size() == 1 && "10.0.1.242".equals(t.getFirst().getId())));
+    }
+
+    /** Without its pods, the load balancer still has its address: an ip target group needs no node. */
+    @Test
+    void anIpIngressGetsItsAddressWithoutTheNode() throws Exception {
+        Cluster cluster = vpcPodCluster();
+        objects(cluster, INGRESSES);
+        holdElb();
+
+        ingresses.reconcile(cluster, REGION, null);
+
+        verify(clusterManager).execInContainerForResult(eq("k3s-prod"),
+                argThat(cmd -> "patch".equals(cmd[1]) && "front".equals(cmd[3])), anyInt());
+    }
+
+    /** A target group's type can't change: the ip groups are made, the rules moved to them, then the old ones go. */
+    @Test
+    void aNodeThatGainsTheVpcPodNetworkMovesItsIngressesToIpTargetGroups() throws Exception {
+        Cluster cluster = cluster();
+        objects(cluster, INGRESSES);
+        holdElb();
+        ingresses.reconcile(cluster, REGION, node());
+        String instanceGroup = groupNamed(EksAutoModeElb.resourceName(cluster, EksAutoModeIngresses.KIND, "shop/front",
+                "-30081")).getTargetGroupArn();
+
+        cluster.setNodePodPrefixes(List.of("10.0.1.240/28"));
+        ingresses.reconcile(cluster, REGION, node());
+
+        verify(elb).deleteTargetGroup(REGION, instanceGroup);
+        assertEquals(List.of("ip"), groups.stream().map(TargetGroup::getTargetType).distinct().toList());
+        assertEquals(List.of("10.0.1.244:8080"), targets(groupNamed(EksAutoModeIngresses.ipGroupName(cluster,
+                "shop/front", new EksAutoModeIngresses.Backend("api", 8080, 30081)))));
+
+        // A gone Ingress takes its ip target groups with it.
+        objects(cluster, "{\"items\": []}");
+        ingresses.reconcile(cluster, REGION, node());
+
+        assertEquals(List.of(), groups);
+    }
+
+    /** Two Services of one Ingress serving one port number get two ip target groups. */
+    @Test
+    void ipTargetGroupsOfOnePortNumberAreNamedByTheirService() {
+        Cluster cluster = cluster();
+        assertNotEquals(EksAutoModeIngresses.ipGroupName(cluster, "shop/front", new EksAutoModeIngresses.Backend("web", 80, 0)),
+                EksAutoModeIngresses.ipGroupName(cluster, "shop/front", new EksAutoModeIngresses.Backend("internal", 80, 0)));
+    }
+
+    /** IngressClassParams' targetType outranks the annotation, which outranks Auto Mode's default, ip. */
+    @Test
+    void theTargetTypeIsTheClassParamssElseTheAnnotationsElseIp() throws Exception {
+        String params = PARAMS.replace("\"scheme\"", "\"targetType\": \"instance\", \"scheme\"");
+        String ingress = """
+                {"items": [{"metadata": {"namespace": "shop", "name": "a",
+                                         "annotations": {"alb.ingress.kubernetes.io/target-type": "ip"}},
+                            "spec": {"ingressClassName": "alb", "rules": []}},
+                           {"metadata": {"namespace": "shop", "name": "b",
+                                         "annotations": {"alb.ingress.kubernetes.io/target-type": "instance"}},
+                            "spec": {"ingressClassName": "alb-default", "rules": []}},
+                           {"metadata": {"namespace": "shop", "name": "c"},
+                            "spec": {"ingressClassName": "alb-default", "rules": []}}]}""";
+
+        assertEquals(List.of("instance", "instance", "ip"), EksAutoModeIngresses.albIngresses(json(ingress),
+                json(CLASSES), json(params), json(SERVICES)).stream()
+                .map(EksAutoModeIngresses.AlbIngress::targetType).toList());
+    }
+
     /** The cluster's objects, by the kind {@code kubectl get} asks for. */
     private void objects(Cluster cluster, String ingressList) {
+        objects(cluster, ingressList, SLICES);
+    }
+
+    private void objects(Cluster cluster, String ingressList, String slices) {
         Map<String, String> lists = Map.of("ingresses", ingressList, "ingressclasses", CLASSES,
-                "ingressclassparams", PARAMS, "services", SERVICES);
+                "ingressclassparams", PARAMS, "services", SERVICES, "endpointslices", slices);
         when(clusterManager.execInContainerForResult(eq(cluster.getContainerId()),
                 argThat(cmd -> cmd.length > 2 && "get".equals(cmd[1])), anyInt())).thenAnswer(inv -> {
                     String[] cmd = inv.getArgument(1);
@@ -587,15 +759,28 @@ class EksAutoModeIngressesTest {
         when(elb.createTargetGroup(anyString(), anyString(), anyString(), any(), anyInt(), any(), anyString(), any(),
                 any(), any(), any(), any(), any(), any(), any(), any(), any(), any())).thenAnswer(inv -> {
                     TargetGroup group = new TargetGroup();
-                    group.setTargetGroupArn("arn:tg-" + (groups.size() + 1));
+                    group.setTargetGroupArn("arn:tg-" + groupsMade.incrementAndGet());
                     group.setTargetGroupName(inv.getArgument(1));
                     group.setPort(inv.getArgument(4));
+                    group.setTargetType(inv.getArgument(6));
                     group.setHealthCheckPath(inv.getArgument(10));
                     group.setTargets(new ArrayList<TargetDescription>());
                     groups.add(group);
                     tags.put(group.getTargetGroupArn(), inv.getArgument(17));
                     return group;
                 });
+        doAnswer(inv -> {
+            group(inv.getArgument(1)).getTargets().addAll(inv.<List<TargetDescription>>getArgument(2));
+            return null;
+        }).when(elb).registerTargets(anyString(), anyString(), anyList());
+        doAnswer(inv -> {
+            List<TargetDescription> gone = inv.getArgument(2);
+            group(inv.getArgument(1)).getTargets().removeIf(t -> gone.stream()
+                    .anyMatch(g -> g.getId().equals(t.getId()) && Objects.equals(g.getPort(), t.getPort())));
+            return null;
+        }).when(elb).deregisterTargets(anyString(), anyString(), anyList());
+        doAnswer(inv -> groups.removeIf(g -> g.getTargetGroupArn().equals(inv.getArgument(1))))
+                .when(elb).deleteTargetGroup(anyString(), anyString());
         Map<String, List<Listener>> listeners = new HashMap<>();
         when(elb.createListener(anyString(), anyString(), anyString(), anyInt(), any(), any(), anyList(), any(), any()))
                 .thenAnswer(inv -> {
@@ -625,7 +810,27 @@ class EksAutoModeIngressesTest {
     private static Instance node() {
         Instance node = new Instance();
         node.setInstanceId("i-0node");
+        node.setPrivateIpAddress("10.0.1.10");
         return node;
+    }
+
+    private TargetGroup group(String arn) {
+        return groups.stream().filter(g -> g.getTargetGroupArn().equals(arn)).findFirst().orElseThrow();
+    }
+
+    private TargetGroup groupNamed(String name) {
+        return groups.stream().filter(g -> g.getTargetGroupName().equals(name)).findFirst().orElseThrow();
+    }
+
+    private static List<String> targets(TargetGroup group) {
+        return group.getTargets().stream().map(t -> t.getId() + ":" + t.getPort()).toList();
+    }
+
+    /** A cluster whose node runs the VPC pod network, its pods holding addresses of {@code 10.0.1.240/28}. */
+    private static Cluster vpcPodCluster() {
+        Cluster cluster = cluster();
+        cluster.setNodePodPrefixes(List.of("10.0.1.240/28"));
+        return cluster;
     }
 
     private void subnet(String id, String zone, String role, String value) {
