@@ -85,17 +85,21 @@ public final class RequestScopes {
      * account when {@code accountId} is non-null and the region and its partition when
      * {@code region} is non-null; a region outside every published partition leaves the partition
      * unset, so {@link RegionResolver#getPartition()} falls back to the deployment's, as it does for
-     * a request. Runs the body directly when both are null or Arc is not running; restores the
-     * previous values when the request scope was already active, and terminates the scope it
-     * activated.
+     * a request. The body is no API request ({@link RequestContext#isApiRequest}). Runs the body
+     * directly when Arc is not running, or when both are null and no request scope is active;
+     * restores the previous values when the request scope was already active, and terminates the
+     * scope it activated.
      */
     public static <T> T callAsChecked(String accountId, String region, Callable<T> body) throws Exception {
         ArcContainer container = Arc.container();
-        if ((accountId == null && region == null) || container == null || !container.isRunning()) {
+        if (container == null || !container.isRunning()) {
             return body.call();
         }
         ManagedContext requestContext = container.requestContext();
         boolean alreadyActive = requestContext.isActive();
+        if (accountId == null && region == null && !alreadyActive) {
+            return body.call();
+        }
         if (!alreadyActive) {
             requestContext.activate();
         }
@@ -103,6 +107,8 @@ public final class RequestScopes {
         String previousAccountId = alreadyActive ? ctx.getAccountId() : null;
         String previousRegion = alreadyActive ? ctx.getRegion() : null;
         String previousPartition = alreadyActive ? ctx.getPartition() : null;
+        boolean previousApiRequest = ctx.isApiRequest();
+        ctx.setApiRequest(false);
         try {
             if (accountId != null) {
                 ctx.setAccountId(accountId);
@@ -119,6 +125,7 @@ public final class RequestScopes {
                 ctx.setAccountId(previousAccountId);
                 ctx.setRegion(previousRegion);
                 ctx.setPartition(previousPartition);
+                ctx.setApiRequest(previousApiRequest);
             }
         }
     }

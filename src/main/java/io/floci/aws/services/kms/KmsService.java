@@ -86,7 +86,9 @@ public class KmsService implements ResourceProvider {
     // Guards the scan-and-mint sequence in ensureAwsManagedKeys so two concurrent first reads of
     // a region's alias namespace cannot each mint a key for the same alias/aws/* name.
     private final Object awsManagedKeyLock = new Object();
-    private final Object aliasCreateLock = new Object();
+    // Guards each alias write from reading the alias through storing it, so an UpdateAlias or DeleteAlias finds the
+    // alias where its check found it when it writes, and CreateAlias finds no alias of the name.
+    private final Object aliasWriteLock = new Object();
 
     @Inject
     public KmsService(StorageFactory storageFactory, RegionResolver regionResolver, IamService iamService) {
@@ -1543,6 +1545,7 @@ public class KmsService implements ResourceProvider {
                 return;
             }
             aliasStore.putAll(newAliases);
+            newAliases.values().forEach(alias -> forgetAliasRead(region, alias.getAliasName()));
             keyStore.putAll(newKeys);
             LOG.debugv("Minted {0} AWS managed keys in {1}", newKeys.size(), region);
         }
@@ -1653,48 +1656,68 @@ public class KmsService implements ResourceProvider {
         String aliasArn = regionResolver.buildArn("kms", region, aliasName);
         KmsAlias alias = new KmsAlias(aliasName, aliasArn, key.getKeyId());
         String storageKey = region + "::" + aliasName;
-        synchronized (aliasCreateLock) {
+        synchronized (aliasWriteLock) {
             if (aliasStore.get(storageKey).isPresent()) {
                 throw new AwsException("AlreadyExistsException",
                         "An alias with the name " + aliasArn + " already exists", 400);
             }
             aliasStore.put(storageKey, alias);
         }
+        forgetAliasRead(region, aliasName);
         LOG.infov("Created KMS alias: {0} -> {1}", aliasName, key.getKeyId());
     }
 
     public void updateAlias(String aliasName, String targetKeyId, String region) {
         requireUnreservedAlias(aliasName, "kms:UpdateAlias");
         String storageKey = region + "::" + aliasName;
-        KmsAlias existing = aliasStore.get(storageKey)
-                .orElseThrow(() -> aliasNotFound(aliasName, region));
+        KmsKey newKey;
+        synchronized (aliasWriteLock) {
+            KmsAlias existing = checkedAlias(aliasName, region);
 
-        KmsKey currentKey = resolveKey(existing.getTargetKeyId(), region);
-        KmsKey newKey = resolveKey(targetKeyId, region); // Validate key exists and normalize to plain key ID
+            KmsKey currentKey = resolveKey(existing.getTargetKeyId(), region);
+            newKey = resolveKey(targetKeyId, region); // Validate key exists and normalize to plain key ID
 
-        // Same reason as CreateAlias: repointing a customer alias at an AWS managed key would
-        // succeed here and fail against AWS.
-        requireCustomerManaged(newKey, "kms:UpdateAlias");
-        requireNotPendingDeletion(newKey);
-        if (currentKey.getKeyUsage() != newKey.getKeyUsage() || !sameKeyFamily(currentKey.getKeySpec(), newKey.getKeySpec())) {
-            throw new AwsException("ValidationException",
-                    "The replacement KMS key must have the same key usage and key type "
-                            + "(symmetric, asymmetric, or HMAC) as the alias's current target key.",
-                    400);
+            // Same reason as CreateAlias: repointing a customer alias at an AWS managed key would
+            // succeed here and fail against AWS.
+            requireCustomerManaged(newKey, "kms:UpdateAlias");
+            requireNotPendingDeletion(newKey);
+            if (currentKey.getKeyUsage() != newKey.getKeyUsage()
+                    || !sameKeyFamily(currentKey.getKeySpec(), newKey.getKeySpec())) {
+                throw new AwsException("ValidationException",
+                        "The replacement KMS key must have the same key usage and key type "
+                                + "(symmetric, asymmetric, or HMAC) as the alias's current target key.",
+                        400);
+            }
+
+            existing.setTargetKeyId(newKey.getKeyId());
+            aliasStore.put(storageKey, existing);
         }
-
-        existing.setTargetKeyId(newKey.getKeyId());
-        aliasStore.put(storageKey, existing);
+        forgetAliasRead(region, aliasName);
         LOG.infov("Updated KMS alias: {0} -> {1}", aliasName, newKey.getKeyId());
     }
 
     public void deleteAlias(String aliasName, String region) {
         requireUnreservedAlias(aliasName, "kms:DeleteAlias");
-        String key = region + "::" + aliasName;
-        if (aliasStore.get(key).isEmpty()) {
-            throw aliasNotFound(aliasName, region);
+        synchronized (aliasWriteLock) {
+            checkedAlias(aliasName, region);
+            aliasStore.delete(region + "::" + aliasName);
         }
-        aliasStore.delete(key);
+        forgetAliasRead(region, aliasName);
+    }
+
+    /**
+     * The caller's alias {@code aliasName}, which has to point where the request's check found it pointing
+     * ({@link KmsAliasReads}): NotFoundException when the alias was missing then, or another request has moved or
+     * deleted it since, as the AWS KMS developer guide says a change not yet visible throughout AWS KMS can cause
+     * ("You might get unexpected errors, such as a NotFoundException"). An UpdateAlias or DeleteAlias so never takes
+     * the alias off a key it was not checked on. Called holding {@link #aliasWriteLock}.
+     */
+    private KmsAlias checkedAlias(String aliasName, String region) {
+        Optional<KmsAlias> stored = aliasStore.get(region + "::" + aliasName);
+        Optional<String> checked = KmsAliasReads.target(regionResolver.getAccountId(), region, aliasName,
+                () -> stored.map(KmsAlias::getTargetKeyId));
+        return stored.filter(alias -> checked.filter(alias.getTargetKeyId()::equals).isPresent())
+                .orElseThrow(() -> aliasNotFound(aliasName, region));
     }
 
     public List<KmsAlias> listAliases(String region) {
@@ -2584,7 +2607,10 @@ public class KmsService implements ResourceProvider {
                 // AWS's own key under alias/aws/<service> is in every account, read or not, as listKeys finds it.
                 ensureAwsManagedKeys(inRegion);
             }
-            Optional<String> target = ofAccount(aliasStore, account, inRegion + "::" + id).map(KmsAlias::getTargetKeyId);
+            String owner = account;
+            String aliasStorageKey = inRegion + "::" + id;
+            Optional<String> target = KmsAliasReads.target(account, inRegion, id,
+                    () -> ofAccount(aliasStore, owner, aliasStorageKey).map(KmsAlias::getTargetKeyId));
             if (target.isEmpty()) {
                 return Optional.empty();
             }
@@ -2864,6 +2890,11 @@ public class KmsService implements ResourceProvider {
                 .findFirst();
     }
 
+    /** Drops the request's read of the caller's alias {@code aliasName}, which it has just written. */
+    private void forgetAliasRead(String region, String aliasName) {
+        KmsAliasReads.forget(regionResolver.getAccountId(), region, aliasName);
+    }
+
     /**
      * The stored key id a request's identifier names, resolving an alias name or an alias ARN to
      * the key it points at and a key ARN to the id after its {@code key/}, and refusing an ARN from
@@ -2889,8 +2920,8 @@ public class KmsService implements ResourceProvider {
         }
         if (aliasName.isPresent()) {
             String name = aliasName.get();
-            return aliasStore.get(region + "::" + name)
-                    .map(KmsAlias::getTargetKeyId)
+            return KmsAliasReads.target(regionResolver.getAccountId(), region, name,
+                    () -> aliasStore.get(region + "::" + name).map(KmsAlias::getTargetKeyId))
                     .orElseThrow(() -> aliasNotFound(name, region));
         }
         if (AwsArnUtils.isArnFor(keyIdOrArn, "kms")) {
