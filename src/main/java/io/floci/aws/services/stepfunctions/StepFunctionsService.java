@@ -132,6 +132,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     private final StepFunctionsKeyAuthorizer keyAuthorizer;
     private final Clock clock;
     private final SignedMarkers listExecutionTokens = new SignedMarkers();
+    private final SignedMarkers listVersionTokens = new SignedMarkers();
 
     // Fields that are valid only in JSONPath mode. Validated against real AWS:
     // creating a JSONata state machine with any of these fields returns SCHEMA_VALIDATION_FAILED.
@@ -701,9 +702,9 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     public PaginatedResult<StateMachineVersion> listStateMachineVersions(
             String stateMachineArn, Integer maxResults, String nextToken) {
         int pageSize = StepFunctionsPaging.pageSize(maxResults, nextToken);
-        return Pagination.paginate(listStateMachineVersions(stateMachineArn),
+        return Pagination.slice(listStateMachineVersions(stateMachineArn),
                 StepFunctionsService::versionPaginationCursor, pageSize, nextToken,
-                "states:versions:" + stateMachineArn,
+                listVersionTokens, "states:versions:" + stateMachineArn,
                 token -> new AwsException("InvalidToken", "Invalid nextToken.", 400));
     }
 

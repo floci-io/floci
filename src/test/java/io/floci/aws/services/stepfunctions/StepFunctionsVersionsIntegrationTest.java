@@ -116,6 +116,28 @@ class StepFunctionsVersionsIntegrationTest {
     }
 
     @Test
+    void listVersionsDefaultsToOneHundredPerPageAndWalksEveryVersionNewestFirst() {
+        String arn = stateMachineWithVersions("ver-page-default-", 101);
+
+        call("ListStateMachineVersions", "{\"stateMachineArn\":\"" + arn + "\"}")
+                .then().statusCode(200)
+                .body("stateMachineVersions.size()", is(100))
+                .body("nextToken", not(emptyOrNullString()));
+        Response first = call("ListStateMachineVersions", "{\"stateMachineArn\":\"" + arn + "\",\"maxResults\":0}");
+        first.then().statusCode(200)
+                .body("stateMachineVersions.size()", is(100))
+                .body("stateMachineVersions[0].stateMachineVersionArn", is(arn + ":101"))
+                .body("stateMachineVersions[99].stateMachineVersionArn", is(arn + ":2"));
+
+        call("ListStateMachineVersions", "{\"stateMachineArn\":\"" + arn + "\",\"nextToken\":\""
+                + first.jsonPath().getString("nextToken") + "\"}")
+                .then().statusCode(200)
+                .body("stateMachineVersions.size()", is(1))
+                .body("stateMachineVersions[0].stateMachineVersionArn", is(arn + ":1"))
+                .body("nextToken", nullValue());
+    }
+
+    @Test
     void listVersionsRejectsAnOutOfRangeMaxResultsAndForeignOrMalformedTokens() {
         String arn = stateMachineWithThreeVersions("ver-page-bad-");
         String other = stateMachineWithThreeVersions("ver-page-other-");
@@ -134,11 +156,15 @@ class StepFunctionsVersionsIntegrationTest {
     }
 
     private static String stateMachineWithThreeVersions(String prefix) {
+        return stateMachineWithVersions(prefix, 3);
+    }
+
+    private static String stateMachineWithVersions(String prefix, int count) {
         String arn = call("CreateStateMachine",
                 "{\"name\":\"" + prefix + System.nanoTime() + "\",\"definition\":\"" + DEF
                         + "\",\"roleArn\":\"arn:aws:iam::000000000000:role/r1\",\"publish\":true}")
                 .then().statusCode(200).extract().jsonPath().getString("stateMachineArn");
-        for (int i = 2; i <= 3; i++) {
+        for (int i = 2; i <= count; i++) {
             call("UpdateStateMachine", "{\"stateMachineArn\":\"" + arn
                     + "\",\"roleArn\":\"arn:aws:iam::000000000000:role/r" + i + "\",\"publish\":true}")
                     .then().statusCode(200).body("stateMachineVersionArn", is(arn + ":" + i));
