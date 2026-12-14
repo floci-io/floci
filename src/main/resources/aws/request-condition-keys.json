@@ -10363,6 +10363,30 @@
     "events:PutEvents": "Entries"
   },
   "arnKeyResources": {
+    "bedrock:Converse": {
+      "bedrock:GuardrailIdentifier": {
+        "type": "guardrail",
+        "place": "guardrailConfig.guardrailIdentifier"
+      }
+    },
+    "bedrock:ConverseStream": {
+      "bedrock:GuardrailIdentifier": {
+        "type": "guardrail",
+        "place": "guardrailConfig.guardrailIdentifier"
+      }
+    },
+    "bedrock:InvokeModel": {
+      "bedrock:GuardrailIdentifier": {
+        "type": "guardrail",
+        "place": "^X-Amzn-Bedrock-GuardrailIdentifier"
+      }
+    },
+    "bedrock:InvokeModelWithResponseStream": {
+      "bedrock:GuardrailIdentifier": {
+        "type": "guardrail",
+        "place": "^X-Amzn-Bedrock-GuardrailIdentifier"
+      }
+    },
     "ecs:CreateService": {
       "ecs:namespace": {
         "namespace": "servicediscovery",

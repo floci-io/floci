@@ -296,6 +296,23 @@ class IamAuthorizedActionEnforcementIntegrationTest {
     }
 
     @Test
+    void aGuardrailNamedByItsIdIsCheckedAsTheArnOfTheCallersGuardrailOfThatId() {
+        // The key holds "the GuardrailArn", so a request naming the guardrail by its ID alone is checked with the ARN
+        // of the caller's guardrail of that ID in the request's Region, followed by the version as by its ARN.
+        String guardrail = "arn:aws:bedrock:us-east-1:%s:guardrail/gr1".formatted(ACCOUNT_ID);
+        String draftOnly = guardedBy("StringEquals", guardrail);
+        invokeModel(draftOnly, "gr1", "DRAFT").statusCode(200);
+        invokeModel(draftOnly, "gr2", "DRAFT").statusCode(403);
+        converse(draftOnly, "converse", guardrailConfig("gr1", "DRAFT")).statusCode(200);
+        converse(draftOnly, "converse", guardrailConfig("gr1", "1")).statusCode(403);
+
+        String versionOne = guardedBy("ArnEquals", guardrail + ":1");
+        invokeModel(versionOne, "gr1", "1").statusCode(200);
+        converse(versionOne, "converse-stream", guardrailConfig("gr1", "1")).statusCode(200);
+        converse(versionOne, "converse", guardrailConfig("gr2", "1")).statusCode(403);
+    }
+
+    @Test
     void aServiceTierIsCheckedAsInvokeModelsHeaderAndConversesServiceTierTypeName() {
         // InvokeModel sends its tier as its X-Amzn-Bedrock-Service-Tier header and Converse as its serviceTier's one
         // type, both authorized as bedrock:InvokeModel, whose bedrock:ServiceTier key takes it.
