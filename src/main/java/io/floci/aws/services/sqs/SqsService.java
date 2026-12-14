@@ -61,6 +61,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 
 @ApplicationScoped
@@ -884,26 +885,27 @@ public class SqsService implements Resettable, ResourceProvider {
      */
     public PaginatedResult<Queue> listQueues(String namePrefix, Integer maxResults, String nextToken,
                                              String region) {
-        PaginatedResult<Queue> page = Pagination.paginate(listQueues(namePrefix, region), Queue::getQueueName,
-                listLimit(maxResults), nextToken, LIST_QUEUES_TOKEN_NAMESPACE,
-                token -> new AwsException("InvalidParameterValue", "Invalid NextToken value.", 400));
-        if (maxResults == null) {
-            return new PaginatedResult<>(page.items(), null);
-        }
-        return page;
+        int limit = listLimit(maxResults);
+        return pageByName(listQueues(namePrefix, region), Queue::getQueueName, limit, maxResults, nextToken,
+                LIST_QUEUES_TOKEN_NAMESPACE);
     }
 
     /**
      * ListDeadLetterSourceQueues with the same paging as ListQueues: without {@code maxResults} the response
-     * holds at most 1,000 source queues and never a token. Queues are ordered by name.
+     * holds at most 1,000 source queues and never a token. Queues are ordered by name, and a token belongs to
+     * the dead-letter queue it was issued for.
      */
     public PaginatedResult<String> listDeadLetterSourceQueues(String queueUrl, Integer maxResults,
                                                               String nextToken, String region) {
         int limit = listLimit(maxResults);
-        List<String> sources = new ArrayList<>(listDeadLetterSourceQueues(queueUrl, region));
-        PaginatedResult<String> page = Pagination.paginate(sources,
-                url -> url.substring(url.lastIndexOf('/') + 1), limit, nextToken,
-                LIST_DEAD_LETTER_SOURCES_TOKEN_NAMESPACE,
+        List<String> sources = listDeadLetterSourceQueues(queueUrl, region);
+        return pageByName(sources, url -> url.substring(url.lastIndexOf('/') + 1), limit, maxResults, nextToken,
+                LIST_DEAD_LETTER_SOURCES_TOKEN_NAMESPACE + ":" + queueUrl);
+    }
+
+    private static <T> PaginatedResult<T> pageByName(List<T> items, Function<T, String> name, int limit,
+                                                     Integer maxResults, String nextToken, String namespace) {
+        PaginatedResult<T> page = Pagination.paginate(items, name, limit, nextToken, namespace,
                 token -> new AwsException("InvalidParameterValue", "Invalid NextToken value.", 400));
         if (maxResults == null) {
             return new PaginatedResult<>(page.items(), null);
