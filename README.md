@@ -370,7 +370,7 @@ For operation-level compatibility, see the [Services Overview](https://floci.io/
 | AppConfig | In-process | Applications, environments, profiles, hosted versions, deployments |
 | AppConfigData | In-process | Configuration sessions and dynamic configuration retrieval |
 | Bedrock | In-process | Guardrail lifecycle, versions, and tags, plus a seeded foundation model and inference profile catalog, on the control plane |
-| Bedrock Runtime | In-process stub | Dummy Converse and InvokeModel responses for local development |
+| Bedrock Runtime | In-process stub, OpenAI-compatible proxy, or a local command | Converse, ConverseStream and InvokeModel; with the `cli` backend also InvokeModelWithResponseStream |
 | Bedrock AgentCore | In-process stub | Stateful control plane (agent runtimes, gateways, memory, workload identity); canned InvokeAgentRuntime responses |
 | EKS | Real Docker, mock mode available | k3s clusters with live Kubernetes API server |
 | MWAA | Real Docker, mock mode available | Real Apache Airflow (LocalExecutor) + Postgres metadata DB per environment; web/CLI proxy; S3-backed DAG sync |

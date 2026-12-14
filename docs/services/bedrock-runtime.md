@@ -11,7 +11,7 @@ Three backends are available, selected via `floci.services.bedrock-runtime.backe
 - `proxy`: forwards `Converse` and `ConverseStream` requests to any OpenAI-compatible `/chat/completions` endpoint (Ollama, OpenRouter, LiteLLM, vLLM, ...), translating request/response shapes including tool use. `InvokeModel` is not supported in this mode and returns `400 ValidationException`. See [Proxy Backend](#proxy-backend) below.
 - `cli`: runs a command you configure once per `Converse`, `ConverseStream`, `InvokeModel` or `InvokeModelWithResponseStream` request, on the machine Floci runs on, and reads the answer from its output. Off unless you select it. See [CLI Backend](#cli-backend) below.
 
-The Bedrock management plane (`aws bedrock ...`: `ListFoundationModels`, `GetFoundationModel`, customization) is not yet emulated.
+The Bedrock control plane (`aws bedrock ...`) is a separate service: foundation models, inference profiles and guardrails are covered in [Bedrock](bedrock.md). Model customization is not emulated.
 
 ## Supported Operations
 
@@ -108,7 +108,7 @@ Every request starts its own process. At most `FLOCI_SERVICES_BEDROCK_RUNTIME_CL
   "protocolVersion": 1,
   "operation": "ConverseStream",
   "requestId": "6f1c2a9e-...",
-  "modelId": "us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+  "modelId": "us.anthropic.claude-sonnet-4-6",
   "request": { "messages": [ ... ], "system": [ ... ], "inferenceConfig": { ... }, "toolConfig": { ... } }
 }
 ```
@@ -483,5 +483,6 @@ print(resp["output"]["message"]["content"][0]["text"])
 - `InvokeModel` against the `cli` backend for model families other than Anthropic Claude and OpenAI (returns `400 ValidationException`).
 - `InvokeModelWithResponseStream` against the `stub` and `proxy` backends (returns 501 `UnsupportedOperationException`).
 - `ConverseStream` tool calls are still accumulated across chunks and emitted as a single complete `contentBlockDelta` once the stream ends, rather than as incremental argument fragments — SDKs consume both the same way, since they concatenate `delta.toolUse.input` across events for a given `contentBlockIndex` before parsing it as JSON.
-- Bedrock management plane (`ListFoundationModels`, `GetFoundationModel`, model customisation).
-- Bedrock Agents, Knowledge Bases, Guardrails, provisioned throughput.
+- Model customization on the Bedrock control plane (see [Bedrock](bedrock.md) for what the control plane covers).
+- Applying a guardrail to a request: `guardrailConfig` and the guardrail headers are not evaluated. Guardrails themselves are managed through [Bedrock](bedrock.md).
+- Bedrock Agents, Knowledge Bases, provisioned throughput.
