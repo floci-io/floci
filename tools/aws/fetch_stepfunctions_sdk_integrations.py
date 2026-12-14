@@ -42,6 +42,7 @@ LIST_HEADING = "## Supported AWS SDK service integrations"
 BLOCK_RE = re.compile(r"^\*\*(?P<name>[^*\n]+)\*\*  \n(?P<body>.*?)(?=\n\n|\Z)", re.M | re.S)
 RESOURCE_RE = re.compile(r"^Task state resource: `arn:aws:states:::aws-sdk:(?P<service>[a-z0-9]+):\{\{\[apiAction\]\}\}`",
                          re.M)
+RESOURCE_LINE_RE = re.compile(r"^Task state resource:", re.M)
 UNSUPPORTED_RE = re.compile(r"^\*\*Unsupported operations:\*\* (?P<operations>`[A-Za-z0-9]+`(?:, `[A-Za-z0-9]+`)*)$",
                             re.M)
 
@@ -71,6 +72,8 @@ def integrations(page: str) -> tuple[list[str], dict[str, list[str]]]:
                 raise ValueError(f"{PAGE} lists the unsupported operations of '{block.group('name')}' in a layout "
                                  f"it did not use: its layout changed")
             unsupported[service] = sorted(re.findall(r"`([A-Za-z0-9]+)`", found.group("operations")))
+    if len(RESOURCE_LINE_RE.findall(listed)) != len(services):
+        raise ValueError(f"{PAGE} gives a task state resource outside a service heading it reads: its layout changed")
     if listed.count("Unsupported operations") != len(unsupported):
         raise ValueError(f"{PAGE} lists unsupported operations outside a service it gives a task state resource: its "
                          f"layout changed")

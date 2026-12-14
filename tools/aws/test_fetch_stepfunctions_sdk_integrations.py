@@ -65,6 +65,7 @@ def test_the_note_before_the_list_and_the_last_service_are_not_mistaken():
     (lambda page: page.replace("aws-sdk:signer:", "aws-sdk:sts:"), "twice"),
     (lambda page: page.replace("`AssumeRole`, `AssumeRoleWithSAML`", "`AssumeRole` and `AssumeRoleWithSAML`"),
      "in a layout it did not use"),
+    (lambda page: page.replace("**AWS Signer**  \n", "**AWS Signer**\n"), "outside a service heading"),
     (lambda page: page + "\n**Unsupported operations:** `Chat`\n", "outside a service"),
     (lambda page: page.split(f.LIST_HEADING)[0] + f.LIST_HEADING + "\n", "lists no service"),
 ])
