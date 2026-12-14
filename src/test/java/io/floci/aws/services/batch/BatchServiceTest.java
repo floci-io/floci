@@ -15,6 +15,8 @@ import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -208,8 +210,13 @@ class BatchServiceTest {
         verify(runner, times(2)).run(any(BatchJob.class), anyInt(), nullable(String.class));
     }
 
-    @Test
-    void listJobsUsesStableJobIdTiebreakerForSameCreatedAt() throws Exception {
+    @ParameterizedTest
+    @CsvSource({
+            "123, 123, a-job, b-job",
+            "123, 124, b-job, a-job"
+    })
+    void listJobsOrdersPagesByNewestCreationTimeThenJobId(long firstCreatedAt, long secondCreatedAt,
+                                                          String expectedFirstId, String expectedLastId) throws Exception {
         ReverseScanJobStorage jobStore = new ReverseScanJobStorage();
         BatchService service = immediateService(jobStore);
 
@@ -242,20 +249,20 @@ class BatchServiceTest {
         assertEquals(2, jobs.size());
         BatchJob secondInserted = jobs.get(0);
         BatchJob firstInserted = jobs.get(1);
-        secondInserted.setCreatedAt(123L);
+        secondInserted.setCreatedAt(secondCreatedAt);
         secondInserted.setJobId("b-job");
-        firstInserted.setCreatedAt(123L);
+        firstInserted.setCreatedAt(firstCreatedAt);
         firstInserted.setJobId("a-job");
 
         JsonNode firstPage = service.listJobs(json("""
                 {"jobQueue":"%s","jobStatus":"SUCCEEDED","maxResults":1}
                 """.formatted(queueArn)));
-        assertEquals("a-job", firstPage.path("jobSummaryList").get(0).path("jobId").asString());
+        assertEquals(expectedFirstId, firstPage.path("jobSummaryList").get(0).path("jobId").asString());
 
         JsonNode secondPage = service.listJobs(json("""
                 {"jobQueue":"%s","jobStatus":"SUCCEEDED","maxResults":1,"nextToken":"%s"}
                 """.formatted(queueArn, firstPage.path("nextToken").asString())));
-        assertEquals("b-job", secondPage.path("jobSummaryList").get(0).path("jobId").asString());
+        assertEquals(expectedLastId, secondPage.path("jobSummaryList").get(0).path("jobId").asString());
     }
 
     @Test
