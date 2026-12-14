@@ -492,7 +492,6 @@ The following was measured with Docker Engine 29.9.2 in rootless mode on Ubuntu 
 
 Current limits on a rootless daemon:
 
-- SSH into an EC2 instance fails, because `sshd` does not start. The daemon measured above ran its `containerd` with umask `0000`, so the `/run/sshd` directory that Floci creates in the instance came out world-writable, and `sshd` refuses that: `/run/sshd must be owned by root and not group or world-writable.`
 - EKS real mode does not work. The kubelet in the k3s node stops with `open /dev/kmsg: operation not permitted`. Once the node has exited four times, Floci leaves it stopped and the cluster stays in `CREATING`. Mock mode (`FLOCI_SERVICES_EKS_MOCK=true`) starts no node and is not affected.
 - EBS volumes cannot be attached as block devices: `losetup` is denied in a rootless daemon's containers, so `AttachVolume` fails with `InternalError`. With `FLOCI_SERVICES_EC2_VOLUME_BLOCK_DEVICES=false` the attachment is recorded as [metadata only](../services/ec2.md#volumes).
 
