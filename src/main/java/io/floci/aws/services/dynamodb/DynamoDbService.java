@@ -183,9 +183,13 @@ public class DynamoDbService {
     private final int vectorIndexAllocationSeconds;
     private final int vectorIndexBackfillSeconds;
     private final Map<String, Object> pendingWindows = new ConcurrentHashMap<>();
-    private long tableCreatingMs;
-    private long tableDeletingMs;
-    private long tableUpdatingMs;
+    private final TableStateWindows tableStateWindows;
+
+    /** The milliseconds the API keeps a table CREATING, DELETING and UPDATING. */
+    record TableStateWindows(long creatingMs, long deletingMs, long updatingMs) {
+        static final TableStateWindows NONE = new TableStateWindows(0, 0, 0);
+    }
+
     static final long MAX_DYNAMODB_LIST_INDEX = 4_294_967_294L;
 
     @Inject
@@ -209,19 +213,13 @@ public class DynamoDbService {
              regionResolver, streamService, kinesisForwarder, s3Service, objectMapper,
              config.services().dynamodb().vectorIndexAllocationSeconds(),
              config.services().dynamodb().vectorIndexBackfillSeconds(),
-             config.services().dynamodb().latestRestorableLagSeconds(), Clock.systemUTC());
+             config.services().dynamodb().latestRestorableLagSeconds(), Clock.systemUTC(),
+             command -> Thread.ofVirtual().start(command),
+             new TableStateWindows(config.services().dynamodb().tableCreatingMs(),
+                config.services().dynamodb().tableDeletingMs(),
+                config.services().dynamodb().tableUpdatingMs()));
         this.transactionConflicts = DynamoDbTransactionConflicts.of(
                 config.services().dynamodb().transactionConflictsEnabled());
-        useTableStateWindows(config.services().dynamodb().tableCreatingMs(),
-                config.services().dynamodb().tableDeletingMs(),
-                config.services().dynamodb().tableUpdatingMs());
-    }
-
-    /** Package-private for tests: the milliseconds the API keeps a table CREATING, DELETING and UPDATING. */
-    void useTableStateWindows(long creatingMs, long deletingMs, long updatingMs) {
-        this.tableCreatingMs = creatingMs;
-        this.tableDeletingMs = deletingMs;
-        this.tableUpdatingMs = updatingMs;
     }
 
     /** Package-private for tests: the transaction conflict emulation this service applies. */
@@ -264,6 +262,17 @@ public class DynamoDbService {
                     DynamoDbStreamService streamService,
                     KinesisStreamingForwarder kinesisForwarder) {
         this(tableStore, itemStore, null, null, regionResolver, streamService, kinesisForwarder, null, null);
+    }
+
+    DynamoDbService(StorageBackend<String, TableDefinition> tableStore,
+                    StorageBackend<String, Map<String, JsonNode>> itemStore,
+                    RegionResolver regionResolver,
+                    DynamoDbStreamService streamService,
+                    KinesisStreamingForwarder kinesisForwarder,
+                    TableStateWindows tableStateWindows) {
+        this(tableStore, itemStore, null, null, new InMemoryStorage<>(), new InMemoryStorage<>(), regionResolver,
+             streamService, kinesisForwarder, null, null, 0, 0, 0, Clock.systemUTC(),
+             command -> Thread.ofVirtual().start(command), tableStateWindows);
     }
 
     DynamoDbService(StorageBackend<String, TableDefinition> tableStore,
@@ -329,7 +338,8 @@ public class DynamoDbService {
                     Clock clock) {
         this(tableStore, itemStore, exportStore, importStore, backupStore, pointInTimeStore, regionResolver,
              streamService, kinesisForwarder, s3Service, objectMapper, vectorIndexAllocationSeconds,
-             vectorIndexBackfillSeconds, latestRestorableLagSeconds, clock, command -> Thread.ofVirtual().start(command));
+             vectorIndexBackfillSeconds, latestRestorableLagSeconds, clock, command -> Thread.ofVirtual().start(command),
+             TableStateWindows.NONE);
     }
 
     DynamoDbService(StorageBackend<String, TableDefinition> tableStore,
@@ -348,6 +358,29 @@ public class DynamoDbService {
                     int latestRestorableLagSeconds,
                     Clock clock,
                     Executor exportExecutor) {
+        this(tableStore, itemStore, exportStore, importStore, backupStore, pointInTimeStore, regionResolver,
+             streamService, kinesisForwarder, s3Service, objectMapper, vectorIndexAllocationSeconds,
+             vectorIndexBackfillSeconds, latestRestorableLagSeconds, clock, exportExecutor, TableStateWindows.NONE);
+    }
+
+    DynamoDbService(StorageBackend<String, TableDefinition> tableStore,
+                    StorageBackend<String, Map<String, JsonNode>> itemStore,
+                    StorageBackend<String, ExportDescription> exportStore,
+                    StorageBackend<String, ImportTableDescription> importStore,
+                    StorageBackend<String, TableBackup> backupStore,
+                    StorageBackend<String, PointInTimeChange> pointInTimeStore,
+                    RegionResolver regionResolver,
+                    DynamoDbStreamService streamService,
+                    KinesisStreamingForwarder kinesisForwarder,
+                    S3Service s3Service,
+                    ObjectMapper objectMapper,
+                    int vectorIndexAllocationSeconds,
+                    int vectorIndexBackfillSeconds,
+                    int latestRestorableLagSeconds,
+                    Clock clock,
+                    Executor exportExecutor,
+                    TableStateWindows tableStateWindows) {
+        this.tableStateWindows = tableStateWindows;
         this.tableStore = tableStore;
         this.itemStore = itemStore;
         this.exportStore = exportStore;
@@ -368,6 +401,16 @@ public class DynamoDbService {
         loadPersistedItems(persistedTables);
         rekeyPointInTimeChanges(persistedTables);
         recoverInterruptedJobs();
+    }
+
+    /** For tests: the token the pending window of a table holds, or null. */
+    Object pendingWindowToken(String tableName, String region) {
+        return pendingWindows.get(scopedItemsKey(regionKey(region, canonicalTableName(region, tableName))));
+    }
+
+    /** For tests: the number of pending windows. */
+    int pendingWindowCount() {
+        return pendingWindows.size();
     }
 
     /** Emulator reset: drops the in-process item cache and idempotency tokens, and stream state. */
@@ -1156,10 +1199,10 @@ public class DynamoDbService {
         }
         // A write still in flight on this table object stops recording once the flag is off.
         table.setPointInTimeRecoveryEnabled(false);
-        if (fromApi && tableDeletingMs > 0) {
+        if (fromApi && tableStateWindows.deletingMs() > 0) {
             table.setTableStatus("DELETING");
             tableStore.put(storageKey, table);
-            startWindow(canonicalTableName, region, tableDeletingMs,
+            startWindow(canonicalTableName, region, tableStateWindows.deletingMs(),
                     () -> removeStoredTable(storageKey, tableStore.get(storageKey).orElse(table), region));
             return;
         }
@@ -1201,14 +1244,14 @@ public class DynamoDbService {
 
     /** The status CreateTable gives a new table: CREATING while its window is on. */
     String apiCreateStatus() {
-        return tableCreatingMs > 0 ? "CREATING" : "ACTIVE";
+        return tableStateWindows.creatingMs() > 0 ? "CREATING" : "ACTIVE";
     }
 
     /** Starts the CREATING window of a table CreateTable stored as CREATING. */
     void startCreatingWindow(TableDefinition table, String region) {
-        if (tableCreatingMs > 0 && "CREATING".equals(table.getTableStatus())) {
+        if (tableStateWindows.creatingMs() > 0 && "CREATING".equals(table.getTableStatus())) {
             String tableName = table.getTableName();
-            startWindow(tableName, region, tableCreatingMs, () -> activateTable(tableName, region));
+            startWindow(tableName, region, tableStateWindows.creatingMs(), () -> activateTable(tableName, region));
         }
     }
 
@@ -1227,11 +1270,11 @@ public class DynamoDbService {
             if (table == null || !Objects.equals(table.getTableId(), updated.getTableId())) {
                 return updated;
             }
-            if (tableUpdatingMs > 0
+            if (tableStateWindows.updatingMs() > 0
                     && ("ACTIVE".equals(table.getTableStatus()) || "UPDATING".equals(table.getTableStatus()))) {
                 table.setTableStatus("UPDATING");
                 tableStore.put(storageKey, table);
-                startWindow(canonicalTableName, region, tableUpdatingMs, () -> finishUpdating(storageKey));
+                startWindow(canonicalTableName, region, tableStateWindows.updatingMs(), () -> finishUpdating(storageKey));
             }
             return table;
         }

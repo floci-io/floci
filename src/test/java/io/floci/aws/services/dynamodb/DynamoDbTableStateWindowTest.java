@@ -29,6 +29,8 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -49,9 +51,14 @@ class DynamoDbTableStateWindowTest {
 
     @BeforeEach
     void setUp() {
+        useWindows(0, 0, 0);
+    }
+
+    private void useWindows(long creatingMs, long deletingMs, long updatingMs) {
         DynamoDbStreamService streams = new DynamoDbStreamService(mapper, new InMemoryStorage<>());
         service = new DynamoDbService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new RegionResolver(REGION, "000000000000"), streams, null);
+                new RegionResolver(REGION, "000000000000"), streams, null,
+                new DynamoDbService.TableStateWindows(creatingMs, deletingMs, updatingMs));
         handler = new NativeDynamoDbJsonHandler(service, streams, null, mapper);
         streamsHandler = new NativeDynamoDbStreamsJsonHandler(streams, service,
                 new RegionResolver(REGION, "000000000000"), mapper);
@@ -144,7 +151,7 @@ class DynamoDbTableStateWindowTest {
 
     @Test
     void createTable_creatingWindow_answersCreatingThenActive() {
-        service.useTableStateWindows(SHORT_WINDOW, 0, 0);
+        useWindows(SHORT_WINDOW, 0, 0);
 
         JsonNode answer = call("CreateTable", createRequest("Tbl", ""));
 
@@ -156,7 +163,7 @@ class DynamoDbTableStateWindowTest {
 
     @Test
     void createTable_creatingWindow_reportsGsiCreatingWithoutBackfilling() {
-        service.useTableStateWindows(LONG_WINDOW, 0, 0);
+        useWindows(LONG_WINDOW, 0, 0);
 
         JsonNode created = call("CreateTable", createRequest("Tbl", GSI)).path("TableDescription");
         JsonNode described = call("DescribeTable", named("Tbl")).path("Table");
@@ -170,7 +177,7 @@ class DynamoDbTableStateWindowTest {
 
     @Test
     void createTable_creatingWindow_reportsVectorIndexCreatingUntilTheTableIsActive() {
-        service.useTableStateWindows(SHORT_WINDOW, 0, 0);
+        useWindows(SHORT_WINDOW, 0, 0);
 
         JsonNode created = call("CreateTable", VECTOR_TABLE).path("TableDescription");
         JsonNode index = created.path("VectorIndexes").get(0);
@@ -185,7 +192,7 @@ class DynamoDbTableStateWindowTest {
 
     @Test
     void createTable_creatingWindow_refusesItemCallsAndTableChanges() {
-        service.useTableStateWindows(LONG_WINDOW, 0, 0);
+        useWindows(LONG_WINDOW, 0, 0);
         call("CreateTable", createRequest("Tbl", ""));
 
         assertThat(refused("PutItem", "{\"TableName\": \"Tbl\", \"Item\": {\"pk\": {\"S\": \"a\"}}}").getMessage(),
@@ -200,7 +207,7 @@ class DynamoDbTableStateWindowTest {
 
     @Test
     void createTable_creatingWindow_describeStreamAnswersEnablingWithNoShards() {
-        service.useTableStateWindows(LONG_WINDOW, 0, 0);
+        useWindows(LONG_WINDOW, 0, 0);
         String streamArn = call("CreateTable", createRequest("Tbl", """
                 , "StreamSpecification": {"StreamEnabled": true, "StreamViewType": "KEYS_ONLY"}
                 """)).path("TableDescription").path("LatestStreamArn").asText();
@@ -213,7 +220,7 @@ class DynamoDbTableStateWindowTest {
 
     @Test
     void createTable_creatingWindow_describeStreamShowsShardsOnceActive() {
-        service.useTableStateWindows(SHORT_WINDOW, 0, 0);
+        useWindows(SHORT_WINDOW, 0, 0);
         String streamArn = call("CreateTable", createRequest("Tbl", """
                 , "StreamSpecification": {"StreamEnabled": true, "StreamViewType": "KEYS_ONLY"}
                 """)).path("TableDescription").path("LatestStreamArn").asText();
@@ -227,7 +234,7 @@ class DynamoDbTableStateWindowTest {
 
     @Test
     void deleteTable_deletingWindow_keepsTableDeletingThenRemovesIt() {
-        service.useTableStateWindows(0, SHORT_WINDOW, 0);
+        useWindows(0, SHORT_WINDOW, 0);
         call("CreateTable", createRequest("Tbl", ""));
         putItem("Tbl");
 
@@ -242,7 +249,7 @@ class DynamoDbTableStateWindowTest {
 
     @Test
     void deleteTable_deletingWindow_describeTableAnswersTheDeletedShape() {
-        service.useTableStateWindows(0, LONG_WINDOW, 0);
+        useWindows(0, LONG_WINDOW, 0);
         call("CreateTable", createRequest("Tbl", GSI));
         JsonNode deleted = call("DeleteTable", named("Tbl")).path("TableDescription");
 
@@ -256,7 +263,7 @@ class DynamoDbTableStateWindowTest {
 
     @Test
     void deleteTable_deletingWindow_refusesRepeatedAndConflictingCalls() {
-        service.useTableStateWindows(0, LONG_WINDOW, 0);
+        useWindows(0, LONG_WINDOW, 0);
         call("CreateTable", createRequest("Tbl", ""));
         call("DeleteTable", named("Tbl"));
 
@@ -279,7 +286,7 @@ class DynamoDbTableStateWindowTest {
 
     @Test
     void deleteTable_deletingWindow_refusesEveryItemCallWithTheBareMessage() {
-        service.useTableStateWindows(0, LONG_WINDOW, 0);
+        useWindows(0, LONG_WINDOW, 0);
         call("CreateTable", createRequest("Tbl", ""));
         call("DeleteTable", named("Tbl"));
         String key = "{\"pk\": {\"S\": \"a\"}}";
@@ -310,7 +317,7 @@ class DynamoDbTableStateWindowTest {
 
     @Test
     void deleteTable_deletingWindow_batchExecuteStatementReportsNotFoundPerStatement() {
-        service.useTableStateWindows(0, LONG_WINDOW, 0);
+        useWindows(0, LONG_WINDOW, 0);
         call("CreateTable", createRequest("Tbl", ""));
         call("DeleteTable", named("Tbl"));
 
@@ -323,7 +330,7 @@ class DynamoDbTableStateWindowTest {
 
     @Test
     void deleteTable_deletingWindow_executeTransactionCancelsWithResourceNotFound() {
-        service.useTableStateWindows(0, LONG_WINDOW, 0);
+        useWindows(0, LONG_WINDOW, 0);
         call("CreateTable", createRequest("Tbl", ""));
         call("DeleteTable", named("Tbl"));
 
@@ -339,7 +346,7 @@ class DynamoDbTableStateWindowTest {
 
     @Test
     void deleteTable_deletingWindow_keepsListTablesListingTheTable() {
-        service.useTableStateWindows(0, LONG_WINDOW, 0);
+        useWindows(0, LONG_WINDOW, 0);
         call("CreateTable", createRequest("Tbl", ""));
         call("DeleteTable", named("Tbl"));
 
@@ -348,7 +355,7 @@ class DynamoDbTableStateWindowTest {
 
     @Test
     void deleteTable_deletingWindow_stillRefusesAProtectedTable() {
-        service.useTableStateWindows(0, LONG_WINDOW, 0);
+        useWindows(0, LONG_WINDOW, 0);
         call("CreateTable", createRequest("Tbl", ", \"DeletionProtectionEnabled\": true"));
 
         assertThat(refused("DeleteTable", named("Tbl")).getErrorCode(), is("ValidationException"));
@@ -357,7 +364,7 @@ class DynamoDbTableStateWindowTest {
 
     @Test
     void updateTable_updatingWindow_throughputChangeAnswersUpdatingThenActive() {
-        service.useTableStateWindows(0, 0, SHORT_WINDOW);
+        useWindows(0, 0, SHORT_WINDOW);
         call("CreateTable", createRequest("Tbl", ""));
 
         JsonNode answer = call("UpdateTable", "{\"TableName\": \"Tbl\", \"ProvisionedThroughput\": "
@@ -369,7 +376,7 @@ class DynamoDbTableStateWindowTest {
 
     @Test
     void updateTable_updatingWindow_billingStreamAndClassChangesAnswerUpdating() {
-        service.useTableStateWindows(0, 0, LONG_WINDOW);
+        useWindows(0, 0, LONG_WINDOW);
         call("CreateTable", createRequest("Stream", ""));
         call("CreateTable", createRequest("Class", ""));
 
@@ -383,7 +390,7 @@ class DynamoDbTableStateWindowTest {
 
     @Test
     void updateTable_updatingWindow_protectionOnlyAndSameClassStayActive() {
-        service.useTableStateWindows(0, 0, LONG_WINDOW);
+        useWindows(0, 0, LONG_WINDOW);
         call("CreateTable", createRequest("Tbl", ""));
 
         assertThat(call("UpdateTable", "{\"TableName\": \"Tbl\", \"DeletionProtectionEnabled\": true}")
@@ -394,7 +401,7 @@ class DynamoDbTableStateWindowTest {
 
     @Test
     void updateTable_updatingWindow_refusesOnlyDeleteTable() {
-        service.useTableStateWindows(0, 0, LONG_WINDOW);
+        useWindows(0, 0, LONG_WINDOW);
         call("CreateTable", createRequest("Tbl", ""));
         call("UpdateTable", "{\"TableName\": \"Tbl\", \"ProvisionedThroughput\": "
                 + "{\"ReadCapacityUnits\": 6, \"WriteCapacityUnits\": 6}}");
@@ -411,40 +418,37 @@ class DynamoDbTableStateWindowTest {
     }
 
     @Test
-    void updateTable_newerWindow_staleTimerDoesNotEndIt() {
-        service.useTableStateWindows(0, 0, SHORT_WINDOW);
+    void updateTable_newerWindow_replacesTheHeldToken() {
+        useWindows(0, 0, LONG_WINDOW);
         call("CreateTable", createRequest("Tbl", ""));
-        call("CreateTable", createRequest("Probe", ""));
-        String update = "{\"TableName\": \"%s\", \"ProvisionedThroughput\": "
+        String update = "{\"TableName\": \"Tbl\", \"ProvisionedThroughput\": "
                 + "{\"ReadCapacityUnits\": %d, \"WriteCapacityUnits\": 6}}";
-        call("UpdateTable", update.formatted("Tbl", 6));
-        service.useTableStateWindows(0, 0, 1_500);
-        call("UpdateTable", update.formatted("Tbl", 7));
-        service.useTableStateWindows(0, 0, 600);
-        call("UpdateTable", update.formatted("Probe", 6));
+        call("UpdateTable", update.formatted(6));
+        Object first = service.pendingWindowToken("Tbl", REGION);
+        call("UpdateTable", update.formatted(7));
+        Object second = service.pendingWindowToken("Tbl", REGION);
 
-        awaitStatus("Probe", "ACTIVE");
-
+        assertNotNull(first);
+        assertNotNull(second);
+        assertNotSame(first, second);
+        assertThat(service.pendingWindowCount(), is(1));
         assertThat(statusOf("Tbl"), is("UPDATING"));
-        awaitStatus("Tbl", "ACTIVE");
     }
 
     @Test
-    void reset_staleTimerDoesNotActivateTheTable() {
-        service.useTableStateWindows(SHORT_WINDOW, 0, 0);
+    void reset_dropsTheWindowAndLeavesTheTableCreating() {
+        useWindows(LONG_WINDOW, 0, 0);
         call("CreateTable", createRequest("Tbl", ""));
+        assertThat(service.pendingWindowCount(), is(1));
         service.clearProcessState();
-        service.useTableStateWindows(600, 0, 0);
-        call("CreateTable", createRequest("Probe", ""));
 
-        awaitStatus("Probe", "ACTIVE");
-
+        assertThat(service.pendingWindowCount(), is(0));
         assertThat(statusOf("Tbl"), is("CREATING"));
     }
 
     @Test
     void windowsOfZero_keepTablesActiveAtOnceAndGoneAtOnce() {
-        service.useTableStateWindows(0, 0, 0);
+        useWindows(0, 0, 0);
 
         assertThat(call("CreateTable", createRequest("Tbl", GSI)).path("TableDescription")
                 .path("TableStatus").asText(), is("ACTIVE"));
@@ -461,7 +465,7 @@ class DynamoDbTableStateWindowTest {
 
     @Test
     void internalCallers_ignoreTheWindowsAndStayActiveOrGoneAtOnce() {
-        service.useTableStateWindows(LONG_WINDOW, LONG_WINDOW, LONG_WINDOW);
+        useWindows(LONG_WINDOW, LONG_WINDOW, LONG_WINDOW);
 
         TableDefinition table = service.createTable("Tbl", List.of(new KeySchemaElement("pk", "HASH")),
                 List.of(new AttributeDefinition("pk", "S")), 5L, 5L, REGION);
@@ -504,9 +508,9 @@ class DynamoDbTableStateWindowTest {
         RegionResolver resolver = new RegionResolver(REGION, "000000000000");
         AccountAwareStorageBackend<TableDefinition> tables =
                 new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "000000000000");
-        DynamoDbService before = new DynamoDbService(tables, new InMemoryStorage<>(), resolver);
-        before.useTableStateWindows(0, LONG_WINDOW, LONG_WINDOW);
-        for (String name : List.of("Updating", "Deleting")) {
+        DynamoDbService before = new DynamoDbService(tables, new InMemoryStorage<>(), resolver, null, null,
+                new DynamoDbService.TableStateWindows(0, LONG_WINDOW, LONG_WINDOW));
+                for (String name : List.of("Updating", "Deleting")) {
             before.createTable(name, List.of(new KeySchemaElement("pk", "HASH")),
                     List.of(new AttributeDefinition("pk", "S")), 5L, 5L, REGION);
         }
@@ -515,7 +519,8 @@ class DynamoDbTableStateWindowTest {
         assertEquals("UPDATING", before.describeTable("Updating", REGION).getTableStatus());
         assertEquals("DELETING", before.describeTable("Deleting", REGION).getTableStatus());
 
-        DynamoDbService restarted = new DynamoDbService(tables, new InMemoryStorage<>(), resolver);
+        DynamoDbService restarted = new DynamoDbService(tables, new InMemoryStorage<>(), resolver, null, null,
+                DynamoDbService.TableStateWindows.NONE);
 
         assertEquals("ACTIVE", restarted.describeTable("Updating", REGION).getTableStatus());
         assertThat(restarted.findTable("Deleting", REGION).isPresent(), is(false));
@@ -523,7 +528,7 @@ class DynamoDbTableStateWindowTest {
 
     @Test
     void listTables_afterRemoval_noLongerListsTheTable() {
-        service.useTableStateWindows(0, SHORT_WINDOW, 0);
+        useWindows(0, SHORT_WINDOW, 0);
         call("CreateTable", createRequest("Tbl", ""));
         call("DeleteTable", named("Tbl"));
 
@@ -534,7 +539,7 @@ class DynamoDbTableStateWindowTest {
 
     @Test
     void startUpdatingWindow_afterAConcurrentDelete_leavesTheDeletionAlone() {
-        service.useTableStateWindows(0, SHORT_WINDOW, LONG_WINDOW);
+        useWindows(0, SHORT_WINDOW, LONG_WINDOW);
         call("CreateTable", createRequest("Raced", ""));
         TableDefinition updated = service.describeTable("Raced", REGION);
         service.deleteTableFromApi("Raced", REGION);
@@ -547,7 +552,7 @@ class DynamoDbTableStateWindowTest {
 
     @Test
     void startUpdatingWindow_forATableDeletedAndCreatedAgain_leavesTheNewTableActive() {
-        service.useTableStateWindows(0, 0, LONG_WINDOW);
+        useWindows(0, 0, LONG_WINDOW);
         call("CreateTable", createRequest("Again", ""));
         TableDefinition updated = service.describeTable("Again", REGION);
         call("DeleteTable", named("Again"));
@@ -582,8 +587,8 @@ class DynamoDbTableStateWindowTest {
         };
         DynamoDbStreamService streams = new DynamoDbStreamService(mapper, new InMemoryStorage<>());
         DynamoDbService recording = new DynamoDbService(tables, new InMemoryStorage<>(),
-                new RegionResolver(REGION, "000000000000"), streams, null);
-        recording.useTableStateWindows(LONG_WINDOW, 0, 0);
+                new RegionResolver(REGION, "000000000000"), streams, null,
+                new DynamoDbService.TableStateWindows(LONG_WINDOW, 0, 0));
 
         new NativeDynamoDbJsonHandler(recording, streams, null, mapper)
                 .handle("CreateTable", json(createRequest("Tbl", "")), REGION);
@@ -605,8 +610,8 @@ class DynamoDbTableStateWindowTest {
         };
         DynamoDbStreamService streams = new DynamoDbStreamService(mapper, new InMemoryStorage<>());
         DynamoDbService failing = new DynamoDbService(new InMemoryStorage<>(), items,
-                new RegionResolver(REGION, "000000000000"), streams, null);
-        failing.useTableStateWindows(0, SHORT_WINDOW, 0);
+                new RegionResolver(REGION, "000000000000"), streams, null,
+                new DynamoDbService.TableStateWindows(0, SHORT_WINDOW, 0));
         NativeDynamoDbJsonHandler failingHandler = new NativeDynamoDbJsonHandler(failing, streams, null, mapper);
         failingHandler.handle("CreateTable", json(createRequest("Tbl", "")), REGION);
         failingHandler.handle("DeleteTable", json(named("Tbl")), REGION);
@@ -623,7 +628,7 @@ class DynamoDbTableStateWindowTest {
 
     @Test
     void searchVectors_creatingWindow_answersNotFoundEvenForAnUnknownIndex() {
-        service.useTableStateWindows(LONG_WINDOW, 0, 0);
+        useWindows(LONG_WINDOW, 0, 0);
         call("CreateTable", VECTOR_TABLE);
 
         assertThat(refused("SearchVectors", search("vix")).getMessage(), is("Requested resource not found"));
@@ -632,7 +637,7 @@ class DynamoDbTableStateWindowTest {
 
     @Test
     void searchVectors_deletingWindow_stillSearches() {
-        service.useTableStateWindows(0, LONG_WINDOW, 0);
+        useWindows(0, LONG_WINDOW, 0);
         call("CreateTable", VECTOR_TABLE);
         call("DeleteTable", named("Vec"));
 
@@ -641,7 +646,7 @@ class DynamoDbTableStateWindowTest {
 
     @Test
     void tinyWindows_stillAnswerCreatingAndUpdating() {
-        service.useTableStateWindows(1, 0, 1);
+        useWindows(1, 0, 1);
 
         assertThat(call("CreateTable", createRequest("Tbl", "")).path("TableDescription").path("TableStatus")
                 .asText(), is("CREATING"));
@@ -656,8 +661,8 @@ class DynamoDbTableStateWindowTest {
         DynamoDbStreamService streams = new DynamoDbStreamService(mapper, new InMemoryStorage<>(),
                 new DynamoDbStreamService.Settings(2, null, false, false), Clock.systemUTC());
         DynamoDbService sharded = new DynamoDbService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new RegionResolver(REGION, "000000000000"), streams, null);
-        sharded.useTableStateWindows(LONG_WINDOW, 0, 0);
+                new RegionResolver(REGION, "000000000000"), streams, null,
+                new DynamoDbService.TableStateWindows(LONG_WINDOW, 0, 0));
         JsonNode created = mapper.convertValue(new NativeDynamoDbJsonHandler(sharded, streams, null, mapper)
                 .handle("CreateTable", json(createRequest("Tbl", """
                         , "StreamSpecification": {"StreamEnabled": true, "StreamViewType": "KEYS_ONLY"}
@@ -675,14 +680,12 @@ class DynamoDbTableStateWindowTest {
 
     @Test
     void cancelTableStateWindows_leavesTheTableInItsState() {
-        service.useTableStateWindows(SHORT_WINDOW, 0, 0);
+        useWindows(LONG_WINDOW, 0, 0);
         call("CreateTable", createRequest("Tbl", ""));
+        assertThat(service.pendingWindowCount(), is(1));
         service.cancelTableStateWindows();
-        service.useTableStateWindows(600, 0, 0);
-        call("CreateTable", createRequest("Probe", ""));
 
-        awaitStatus("Probe", "ACTIVE");
-
+        assertThat(service.pendingWindowCount(), is(0));
         assertThat(statusOf("Tbl"), is("CREATING"));
     }
 }
