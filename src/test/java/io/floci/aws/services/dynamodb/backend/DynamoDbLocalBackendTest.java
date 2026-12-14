@@ -290,7 +290,10 @@ class DynamoDbLocalBackendTest {
         String write = "{\"ab\":[{\"PutRequest\":{\"Item\":{\"pk\":{\"S\":\"a\"}}}}]}";
         AwsException name = assertThrows(AwsException.class, () -> execute("BatchWriteItem",
                 "{\"RequestItems\":" + write + "}"));
-        assertEquals("1 validation error detected: Value '" + write + "' at 'requestItems' failed to satisfy "
+        String writeEcho = "{ab=[WriteRequest(putRequest=PutRequest(item={pk=AttributeValue(s=a, n=null, b=null, "
+                + "iNT=null, dECIMAL=null, dOUBLE=null, sS=null, nS=null, bS=null, iNTSET=null, dECIMALSET=null, "
+                + "dOUBLESET=null, m=null, l=null, nULL=null, bOOL=null)}, workloadProfileName=null), deleteRequest=null)]}";
+        assertEquals("1 validation error detected: Value '" + writeEcho + "' at 'requestItems' failed to satisfy "
                 + "constraint: Map keys must satisfy constraint: [Member must have length less than or equal to 255, "
                 + "Member must have length greater than or equal to 3, Member must satisfy regular expression "
                 + "pattern: [a-zA-Z0-9_.-]+]", name.getMessage());
