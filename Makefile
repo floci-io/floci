@@ -121,7 +121,7 @@ ARCH := $(shell uname -m | sed -e 's/x86_64/amd64/' -e 's/aarch64/arm64/')
 NATIVE_BUILDER ?= quay.io/quarkus/ubi9-quarkus-mandrel-builder-image:jdk-25
 NATIVE_ARGS ?= -Ob,-H:-AOTSingleCallsiteInline
 NATIVE_IMAGE ?= floci:local-native
-COMPOSE_NATIVE := docker compose -f docker-compose.yml -f docker/compose.native.yml
+COMPOSE_NATIVE := docker compose -f docker-compose.yml -f docker/compose.hot-reload.yml -f docker/compose.native.yml
 SUITES ?= sdk-test-java
 
 # Host builds (make native-host): the installed GraalVM or Mandrel, found the way Quarkus finds

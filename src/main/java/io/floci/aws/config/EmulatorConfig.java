@@ -4399,10 +4399,11 @@ public interface EmulatorConfig {
             boolean enabled();
 
             /**
-             * Optional allow-list of absolute directories. When set, the S3Key supplied to a
-             * hot-reload CreateFunction/UpdateFunctionCode must be one of these directories or
-             * inside one, compared after {@code .} and {@code ..} segments are resolved.
-             * Unset = all absolute paths are accepted.
+             * Allow-list of absolute directories, required when hot reload is enabled. The S3Key
+             * supplied to a hot-reload CreateFunction/UpdateFunctionCode must be one of these
+             * directories or inside one, compared after {@code .} and {@code ..} segments are
+             * resolved, and a stored hot-reload function is checked again each time it starts.
+             * Unset or empty = every hot-reload path is refused.
              *
              * Env var: FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ALLOWED_PATHS
              */

@@ -218,7 +218,8 @@ build:
 
 Faster for iteration: `make native native-image` builds the binary once and packages it as
 `floci:local-native`, and `make native-up` runs that image through the `docker/compose.native.yml`
-overlay, which also sets the variables the compatibility workflow passes. `make compat
+and `docker/compose.hot-reload.yml` overlays, which also set the variables the compatibility
+workflow passes, Lambda hot reload and its allow-list among them. `make compat
 SUITES="sdk-test-java compat-cdk"` then runs the named suites from `compatibility-tests/` in Docker
 against it. The suites expect a fresh emulator: `make clean-sidecars clean-volumes` first removes
 the containers and named volumes Floci left behind (the ECR registry's volume in particular, whose

@@ -148,6 +148,11 @@ class ContainerLauncherTest {
         when(lambda.dockerNetwork()).thenReturn(Optional.empty());
         lenient().when(lambda.extraHosts()).thenReturn(Optional.empty());
         lenient().when(lambda.awsConfigPath()).thenReturn(Optional.empty());
+        // The hot-reload directories the tests below mount, checked again at every launch.
+        EmulatorConfig.LambdaServiceConfig.HotReload hotReload = mock(EmulatorConfig.LambdaServiceConfig.HotReload.class);
+        lenient().when(lambda.hotReload()).thenReturn(hotReload);
+        lenient().when(hotReload.enabled()).thenReturn(true);
+        lenient().when(hotReload.allowedPaths()).thenReturn(Optional.of(List.of("/home/ci/code", tempDir.toString())));
         when(config.docker()).thenReturn(docker);
         when(docker.logMaxSize()).thenReturn("10m");
         when(docker.logMaxFile()).thenReturn("3");

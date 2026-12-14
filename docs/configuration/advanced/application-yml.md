@@ -204,9 +204,8 @@ floci:
       unreserved-concurrency-min: 100         # Minimum unreserved capacity PutFunctionConcurrency must leave
       hot-reload:
         enabled: false                        # true = enable bind-mount hot-reload via S3Bucket=hot-reload
-        # allowed-paths:                      # Optional allowlist of host paths that may be bind-mounted
+        # allowed-paths:                      # Required with enabled: true; host paths that may be bind-mounted
         #   - /home/user/projects
-        #   - /tmp
       reactive-s3-sync:
         enabled: true                         # Re-deploy a function when the S3 object it was deployed from is overwritten
         async: false                          # true = re-deploy in the background so the upload does not wait
@@ -420,7 +419,7 @@ All keys in this table are declared on `EmulatorConfig` and accept environment v
 | `FLOCI_SERVICES_LAMBDA_HONOUR_ARCHITECTURES`       | `false`          | Select the declared Lambda architecture for Docker image pulls and containers |
 | `FLOCI_SERVICES_LAMBDA_ZIP_MAX_ENTRIES`            | `100000`         | Maximum number of entries accepted in a Lambda ZIP archive |
 | `FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ENABLED`         | `false`          | Enable bind-mount hot-reload mode (`S3Bucket=hot-reload`)     |
-| `FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ALLOWED_PATHS`   | *(unset)*        | Comma-separated list of host paths allowed as bind-mount roots; unset = any absolute path |
+| `FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ALLOWED_PATHS`   | *(unset)*        | Comma-separated list of host paths allowed as bind-mount roots; required with hot-reload on, unset = every path refused |
 
 Enable `FLOCI_SERVICES_LAMBDA_HONOUR_ARCHITECTURES` only when the Docker host can run the
 function architecture. Foreign architectures require Docker Desktop support or host emulation
