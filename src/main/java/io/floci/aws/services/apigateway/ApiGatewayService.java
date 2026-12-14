@@ -5924,11 +5924,11 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return parentId;
     }
 
-    @SuppressWarnings("unchecked")
     /**
      * Imports an operation's integration. An unknown type is skipped before its sources are checked: AWS
      * ignores it with only the warning, whatever it maps (measured, us-east-1).
      */
+    @SuppressWarnings("unchecked")
     private void applyIntegration(String region, String apiId, String resourceId, String httpMethod,
                                   String path, MethodConfig method, Map<String, Object> integrationExt) {
         Map<String, Object> integrationRequest = new HashMap<>();

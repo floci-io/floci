@@ -327,6 +327,54 @@ class ApiGatewayVpcLinkAndCachingTest {
     }
 
     @Test
+    void aMappedKeyReadsTheValueTheMappingGivesWhateverItsSource() {
+        backendHits.set(0);
+        String apiId = createApi("cache-mapped-context",
+                ",\"requestParameters\":{\"integration.request.header.x-agent\":\"context.identity.userAgent\","
+                        + "\"integration.request.querystring.ts\":\"method.request.multivaluequerystring.tenant\"}"
+                        + ",\"cacheKeyParameters\":[\"integration.request.header.x-agent\","
+                        + "\"integration.request.querystring.ts\"]",
+                ",\"cacheClusterEnabled\":true");
+        enableMethodCaching(apiId, 300);
+
+        given().header("User-Agent", "a").when().get("/execute-api/" + apiId + "/test/widget?tenant=x").then().statusCode(200);
+        given().header("User-Agent", "a").when().get("/execute-api/" + apiId + "/test/widget?tenant=x").then().statusCode(200);
+        given().header("User-Agent", "b").when().get("/execute-api/" + apiId + "/test/widget?tenant=x").then().statusCode(200);
+        given().header("User-Agent", "a").when().get("/execute-api/" + apiId + "/test/widget?tenant=x&tenant=y")
+                .then().statusCode(200);
+
+        assertEquals(3, backendHits.get(), "a new user agent or a second tenant value should miss");
+    }
+
+    @Test
+    void aKeyKeepsValueBoundariesAndAbsenceApart() {
+        backendHits.set(0);
+        String apiId = createApi("cache-key-boundaries",
+                ",\"requestParameters\":{\"integration.request.header.x-agent\":\"context.identity.userAgent\","
+                        + "\"integration.request.querystring.ts\":\"method.request.multivaluequerystring.tenant\"}"
+                        + ",\"cacheKeyParameters\":[\"integration.request.header.x-agent\","
+                        + "\"integration.request.querystring.ts\"]",
+                ",\"cacheClusterEnabled\":true");
+        enableMethodCaching(apiId, 300);
+        String url = "/execute-api/" + apiId + "/test/widget";
+
+        // Two tenant values, then one value holding a comma.
+        given().header("User-Agent", "a").when().get(url + "?tenant=x&tenant=y").then().statusCode(200);
+        given().header("User-Agent", "a").queryParam("tenant", "x,y").when().get(url).then().statusCode(200);
+        // No tenant, then the text "null".
+        given().header("User-Agent", "a").when().get(url).then().statusCode(200);
+        given().header("User-Agent", "a").queryParam("tenant", "null").when().get(url).then().statusCode(200);
+        // A value spelling out the next parameter, then the next parameter carrying the rest.
+        given().header("User-Agent", "a|integration.request.querystring.ts=b").when().get(url).then().statusCode(200);
+        given().header("User-Agent", "a").queryParam("tenant", "b|integration.request.querystring.ts=null")
+                .when().get(url).then().statusCode(200);
+        assertEquals(6, backendHits.get(), "each request the backend sees differently should miss");
+
+        given().header("User-Agent", "a").when().get(url + "?tenant=x&tenant=y").then().statusCode(200);
+        assertEquals(6, backendHits.get(), "a repeated request should still be served from the cache");
+    }
+
+    @Test
     void aGreedyPathParameterSeparatesEntries() {
         backendHits.set(0);
         String apiId = given().contentType(ContentType.JSON)
