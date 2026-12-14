@@ -397,8 +397,8 @@ class EventBridgeV2UniversalDeliveryTest {
 
     @Test
     void theRoleIsAskedForSendMessageOnTheQueue_andARefusalOfTheRequestIsCustomerValidation() throws Exception {
-        when(role.access(any(), eq("sqs:SendMessage"), any())).thenReturn(
-                EventBridgeV2DeliveryRole.Access.REQUEST_REFUSED);
+        when(role.access(any(), eq("sqs:SendMessage"), any())).thenReturn(refused(
+                "because no identity-based policy allows the sqs:SendMessage action"));
         SubscriberV2 subscriber = subscribe(send(""));
 
         put("one");
@@ -418,8 +418,30 @@ class EventBridgeV2UniversalDeliveryTest {
     }
 
     @Test
+    void aRefusalRecordNamesThePolicyThatRefusedTheRequest() {
+        when(role.access(any(), any(), any())).thenReturn(refused(
+                "with an explicit deny in a resource-based policy"));
+        subscribe(send(""));
+
+        put("one");
+
+        String message = record().path("errorMessage").asString();
+        assertTrue(message.matches("User: arn:aws:sts::000000000000:assumed-role/EventBusDelivery/"
+                + "AssumedByEventBridge\\.[A-Za-z0-9_-]{43} is not authorized to perform: sqs:sendmessage on "
+                + "resource: " + QUEUE_ARN + " with an explicit deny in a resource-based policy\\. \\(Service: Sqs, "
+                + "Status Code: 403, Request ID: [0-9a-f-]{36}\\) \\(SDK Attempt Count: 1\\)"), message);
+    }
+
+    private static EventBridgeV2DeliveryRole.Access refused(String reason) {
+        return new EventBridgeV2DeliveryRole.Access(EventBridgeV2DeliveryRole.Access.Outcome.REQUEST_REFUSED,
+                "User: arn:aws:sts::000000000000:assumed-role/EventBusDelivery is not authorized to perform: "
+                        + "sqs:SendMessage on resource: " + QUEUE_ARN + " " + reason);
+    }
+
+    @Test
     void aRoleEventBridgeCannotAssume_leavesTheAccessDeniedRecord() throws Exception {
-        when(role.access(any(), any(), any())).thenReturn(EventBridgeV2DeliveryRole.Access.ROLE_NOT_TRUSTED);
+        when(role.access(any(), any(), any())).thenReturn(new EventBridgeV2DeliveryRole.Access(
+                EventBridgeV2DeliveryRole.Access.Outcome.ROLE_NOT_TRUSTED, "The role may not be assumed"));
         SubscriberV2 subscriber = subscribe(send(""));
 
         put("one");

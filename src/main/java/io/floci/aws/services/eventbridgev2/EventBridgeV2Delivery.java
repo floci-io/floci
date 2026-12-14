@@ -43,6 +43,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
@@ -80,6 +81,7 @@ public class EventBridgeV2Delivery {
     // AWS retries a dead-letter send that fails five times, with the waits of a delivery's retries.
     private static final int DEAD_LETTER_RETRIES = 5;
     private static final String SEND_MESSAGE = "sqs:SendMessage";
+    private static final String NOT_AUTHORIZED = " is not authorized to perform: ";
 
     sealed interface Batch permits LambdaBatch, MessageBatch, UniversalBatch {
 
@@ -795,12 +797,11 @@ public class EventBridgeV2Delivery {
         String queueUrl = request.get("QueueUrl").stringValue(null);
         AwsArnUtils.Arn owner = AwsArnUtils.parse(subscriber.getArn());
         EventBridgeV2DeliveryRole.Access access = role.access(subscriber, SEND_MESSAGE, queueRequest(queueUrl));
-        if (access == EventBridgeV2DeliveryRole.Access.ROLE_NOT_TRUSTED) {
+        if (access.outcome() == EventBridgeV2DeliveryRole.Access.Outcome.ROLE_NOT_TRUSTED) {
             return accessDenied(JsonNodes.asText(subscriber.getInvokeConfiguration().path("TargetArn")));
         }
-        if (access == EventBridgeV2DeliveryRole.Access.REQUEST_REFUSED) {
-            return requestRefused(subscriber, SqsService.queueArn(queueUrl, owner.partition(), owner.region(),
-                    owner.accountId()));
+        if (access.outcome() == EventBridgeV2DeliveryRole.Access.Outcome.REQUEST_REFUSED) {
+            return requestRefused(subscriber, access.refusal());
         }
         try {
             RequestScopes.callAsChecked(owner.accountId(), owner.region(),
@@ -828,7 +829,11 @@ public class EventBridgeV2Delivery {
         return UniversalSqsSendMessage.request(document == null ? JsonNodeFactory.instance.objectNode() : document);
     }
 
-    private Failure requestRefused(SubscriberV2 subscriber, String queueArn) {
+    /**
+     * The failure of a request the role may not make, as SQS refuses it: {@code refusal}, IAM's access denied message,
+     * names the session EventBridge assumes the role in and the action in lower case.
+     */
+    private Failure requestRefused(SubscriberV2 subscriber, String refusal) {
         AwsArnUtils.Arn owner = AwsArnUtils.parse(subscriber.getArn());
         String roleName = AwsArnShapes.roleName(AwsArnUtils.parse(
                 JsonNodes.asText(subscriber.getInvokeConfiguration().path("RoleArn")))).orElseThrow();
@@ -837,9 +842,10 @@ public class EventBridgeV2Delivery {
         AwsArnUtils.Arn user = AwsArnUtils.Arn.global(owner.partition(), "sts", owner.accountId(), "assumed-role/"
                 + roleName + "/AssumedByEventBridge." + Base64.getUrlEncoder().withoutPadding().encodeToString(session));
         String requestId = UUID.randomUUID().toString();
-        return new Failure("CUSTOMER_VALIDATION", "User: " + user + " is not authorized to perform: sqs:sendmessage "
-                + "on resource: " + queueArn + " because no identity-based policy allows the sqs:sendmessage action. "
-                + "(Service: Sqs, Status Code: 403, Request ID: " + requestId + ") (SDK Attempt Count: 1)", requestId);
+        String denied = refusal.substring(refusal.indexOf(NOT_AUTHORIZED))
+                .replace(SEND_MESSAGE, SEND_MESSAGE.toLowerCase(Locale.ROOT));
+        return new Failure("CUSTOMER_VALIDATION", "User: " + user + denied + ". (Service: Sqs, Status Code: 403, "
+                + "Request ID: " + requestId + ") (SDK Attempt Count: 1)", requestId);
     }
 
     private Entry transform(SubscriberV2 subscriber, PublishedEvent event) {

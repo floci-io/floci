@@ -32,9 +32,17 @@ public class EventBridgeV2DeliveryRole {
         this.roleAccess = roleAccess;
     }
 
-    /** Whether the role may make a call, and when it may not, whether EventBridge may assume it at all. */
-    enum Access {
-        ALLOWED, ROLE_NOT_TRUSTED, REQUEST_REFUSED
+    /**
+     * Whether the role may make a call, and when it may not, whether EventBridge may assume it at all and the access
+     * denied message of the refusal.
+     */
+    record Access(Outcome outcome, String refusal) {
+
+        static final Access ALLOWED = new Access(Outcome.ALLOWED, null);
+
+        enum Outcome {
+            ALLOWED, ROLE_NOT_TRUSTED, REQUEST_REFUSED
+        }
     }
 
     /**
@@ -49,7 +57,7 @@ public class EventBridgeV2DeliveryRole {
 
     /** As {@link #mayCall(SubscriberV2, String, JsonNode)}, with the request made in {@code region}. */
     boolean mayCall(SubscriberV2 subscriber, String operation, JsonNode request, String region) {
-        return access(subscriber, operation, request, region) == Access.ALLOWED;
+        return access(subscriber, operation, request, region).outcome() == Access.Outcome.ALLOWED;
     }
 
     /** As {@link #mayCall(SubscriberV2, String, JsonNode)}, telling a role EventBridge may not assume from a refused request. */
@@ -65,14 +73,17 @@ public class EventBridgeV2DeliveryRole {
         AwsArnUtils.Arn owner = AwsArnUtils.parse(subscriber.getArn());
         Optional<String> refusal = serviceRoles.refusal(roleArn, owner.accountId(), ServicePrincipals.of("events"),
                 subscriber.getArn(), List.of());
-        Access access = refusal.isPresent() ? Access.ROLE_NOT_TRUSTED : Access.ALLOWED;
+        Access.Outcome outcome = Access.Outcome.ROLE_NOT_TRUSTED;
         if (refusal.isEmpty()) {
             refusal = roleAccess.requestRefusal(roleArn, operation, request, owner.partition(), region,
                     owner.accountId());
-            access = refusal.isPresent() ? Access.REQUEST_REFUSED : Access.ALLOWED;
+            outcome = Access.Outcome.REQUEST_REFUSED;
         }
-        refusal.ifPresent(reason -> LOG.infov("EventBridge V2 subscriber {0} may not call {1}: {2}",
-                subscriber.getArn(), operation, reason));
-        return access;
+        if (refusal.isEmpty()) {
+            return Access.ALLOWED;
+        }
+        LOG.infov("EventBridge V2 subscriber {0} may not call {1}: {2}", subscriber.getArn(), operation,
+                refusal.get());
+        return new Access(outcome, refusal.get());
     }
 }

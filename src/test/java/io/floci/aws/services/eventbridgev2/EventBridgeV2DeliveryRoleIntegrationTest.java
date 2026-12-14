@@ -127,6 +127,23 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
     }
 
     @Test
+    void universalTarget_queuePolicyThatDeniesTheRole_namesTheResourceBasedPolicy() {
+        Scenario scenario = start(true, true);
+        setQueuePolicy(scenario, "Deny", "{\"AWS\":\"" + scenario.roleArn() + "\"}");
+
+        put(scenario);
+
+        JsonNode record = body(receive(scenario.deadUrl()).getFirst());
+        assertEquals("CUSTOMER_VALIDATION", record.path("errorCode").asString());
+        assertTrue(record.path("errorMessage").asString().matches("User: arn:aws:sts::" + ACCOUNT
+                + ":assumed-role/" + scenario.roleName() + "/AssumedByEventBridge\\.[A-Za-z0-9_-]{43} is not "
+                + "authorized to perform: sqs:sendmessage on resource: " + scenario.targetArn() + " with an "
+                + "explicit deny in a resource-based policy\\. \\(Service: Sqs, Status Code: 403, Request ID: "
+                + "[0-9a-f-]{36}\\) \\(SDK Attempt Count: 1\\)"), record.toString());
+        assertEquals(List.of(), sqs.receiveMessage(r -> r.queueUrl(scenario.targetUrl())).messages());
+    }
+
+    @Test
     void queuePolicyThatAllowsTheRole_deliversWithoutAnIdentityPolicy() {
         Scenario scenario = start(false);
         setQueuePolicy(scenario, "{\"AWS\":\"" + scenario.roleArn() + "\"}");
@@ -354,8 +371,13 @@ class EventBridgeV2DeliveryRoleIntegrationTest {
     }
 
     private static void setQueuePolicy(Scenario scenario, String principal) {
-        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":" + principal
-                + ",\"Action\":\"sqs:SendMessage\",\"Resource\":\"" + scenario.targetArn() + "\"}]}";
+        setQueuePolicy(scenario, "Allow", principal);
+    }
+
+    private static void setQueuePolicy(Scenario scenario, String effect, String principal) {
+        String policy = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"" + effect
+                + "\",\"Principal\":" + principal + ",\"Action\":\"sqs:SendMessage\",\"Resource\":\""
+                + scenario.targetArn() + "\"}]}";
         sqs.setQueueAttributes(r -> r.queueUrl(scenario.targetUrl())
                 .attributes(Map.of(QueueAttributeName.POLICY, policy)));
     }
