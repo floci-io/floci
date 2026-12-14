@@ -5,10 +5,15 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -62,8 +67,25 @@ class BedrockInvocationLoggingServiceTest {
                 {"loggingConfig":{"s3Config":{"bucketName":"second"}}}
                 """), REGION);
 
-        assertEquals(mapper.readTree("{\"s3Config\":{\"bucketName\":\"second\"}}"),
-                service.getConfiguration(REGION).orElseThrow());
+        assertEquals(mapper.readTree("""
+                {"s3Config":{"bucketName":"second"},"textDataDeliveryEnabled":true,
+                 "imageDataDeliveryEnabled":true,"embeddingDataDeliveryEnabled":true,"videoDataDeliveryEnabled":true}
+                """), service.getConfiguration(REGION).orElseThrow());
+    }
+
+    /** Measured on AWS: four flags default to true and audio stays absent; a flag sent keeps its value. */
+    @Test
+    void flagsLeftOutAreStoredAsTrueExceptAudio() {
+        service.putConfiguration(mapper.readTree("""
+                {"loggingConfig":{"s3Config":{"bucketName":"bucket"},"imageDataDeliveryEnabled":false}}
+                """), REGION);
+
+        ObjectNode stored = service.getConfiguration(REGION).orElseThrow();
+        assertEquals(mapper.readTree("""
+                {"s3Config":{"bucketName":"bucket"},"imageDataDeliveryEnabled":false,"textDataDeliveryEnabled":true,
+                 "embeddingDataDeliveryEnabled":true,"videoDataDeliveryEnabled":true}
+                """), stored);
+        assertFalse(stored.has("audioDataDeliveryEnabled"));
     }
 
     @Test
@@ -122,8 +144,8 @@ class BedrockInvocationLoggingServiceTest {
                 {"loggingConfig":{"cloudWatchConfig":{"logGroupName":"g","roleArn":"arn:aws:iam::000000000000:user/u"}}}
                 """);
 
-        assertTrue(e.getMessage().contains("'loggingConfig.cloudWatchConfig.roleArn' failed to satisfy constraint: "
-                + "Member must satisfy regular expression pattern"), e.getMessage());
+        assertEquals("ValidationException", e.getErrorCode());
+        assertEquals("The provided role ARN is invalid.", e.getMessage());
     }
 
     @Test
@@ -142,8 +164,8 @@ class BedrockInvocationLoggingServiceTest {
                 {"loggingConfig":{"cloudWatchConfig":{"logGroupName":"%s","roleArn":"%s"}}}
                 """.formatted("g".repeat(513), ROLE_ARN));
 
-        assertTrue(e.getMessage().contains("'loggingConfig.cloudWatchConfig.logGroupName' failed to satisfy "
-                + "constraint: Member must have length less than or equal to 512"), e.getMessage());
+        assertEquals("1 validation error detected: Value at 'loggingConfig.cloudWatchConfig.logGroupName' "
+                + "failed to satisfy constraint: Member must have length less than or equal to 512", e.getMessage());
     }
 
     @Test
@@ -154,11 +176,21 @@ class BedrockInvocationLoggingServiceTest {
                   "s3Config":{"bucketName":"%s"}}}
                 """.formatted(ROLE_ARN, "b".repeat(64)));
 
-        assertTrue(e.getMessage().startsWith("2 validation errors detected: "), e.getMessage());
-        assertTrue(e.getMessage().contains("'loggingConfig.cloudWatchConfig.largeDataDeliveryS3Config.bucketName' "
-                + "failed to satisfy constraint: Member must have length greater than or equal to 3"), e.getMessage());
-        assertTrue(e.getMessage().contains("'loggingConfig.s3Config.bucketName' failed to satisfy constraint: "
-                + "Member must have length less than or equal to 63"), e.getMessage());
+        assertEquals("2 validation errors detected: "
+                + "Value at 'loggingConfig.cloudWatchConfig.largeDataDeliveryS3Config.bucketName' "
+                + "failed to satisfy constraint: Member must have length greater than or equal to 3; "
+                + "Value at 'loggingConfig.s3Config.bucketName' failed to satisfy constraint: "
+                + "Member must have length less than or equal to 63", e.getMessage());
+    }
+
+    /** Measured on AWS, word for word. */
+    @Test
+    void bucketNameShorterThanThreeNamesTheMemberWithoutItsValue() {
+        AwsException e = rejected("{\"loggingConfig\":{\"s3Config\":{\"bucketName\":\"ab\"}}}");
+
+        assertEquals("ValidationException", e.getErrorCode());
+        assertEquals("1 validation error detected: Value at 'loggingConfig.s3Config.bucketName' failed to satisfy "
+                + "constraint: Member must have length greater than or equal to 3", e.getMessage());
     }
 
     @Test
@@ -175,16 +207,81 @@ class BedrockInvocationLoggingServiceTest {
                 {"loggingConfig":{"s3Config":{"bucketName":"bucket","keyPrefix":"%s"}}}
                 """.formatted("p".repeat(1025)));
 
-        assertTrue(e.getMessage().contains("'loggingConfig.s3Config.keyPrefix' failed to satisfy constraint: "
-                + "Member must have length less than or equal to 1024"), e.getMessage());
+        assertEquals("1 validation error detected: Value at 'loggingConfig.s3Config.keyPrefix' failed to satisfy "
+                + "constraint: Member must have length less than or equal to 1024", e.getMessage());
+    }
+
+    /** Measured on AWS: a configuration naming neither destination, whatever flags it holds. */
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"loggingConfig\":{}}",
+            "{\"loggingConfig\":{\"textDataDeliveryEnabled\":true,\"audioDataDeliveryEnabled\":false}}"})
+    void configurationWithoutDestinationIsRejected(String json) {
+        AwsException e = rejected(json);
+
+        assertEquals("ValidationException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals("At least one logging config must be specified.", e.getMessage());
+    }
+
+    /**
+     * The number and string cases are measured on AWS. AWS reads some strings as booleans
+     * ("yes", "no", "false"); Floci refuses every string where a flag belongs.
+     */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "{\"loggingConfig\":{\"s3Config\":{\"bucketName\":\"b\"},\"textDataDeliveryEnabled\":1}}"
+                    + "|NUMBER_VALUE cannot be converted to Boolean",
+            "{\"loggingConfig\":{\"s3Config\":{\"bucketName\":\"bucket\"},\"textDataDeliveryEnabled\":\"abc\"}}"
+                    + "|Unexpected token received from parser",
+            "{\"loggingConfig\":{\"textDataDeliveryEnabled\":\"yes\"}}|Unexpected token received from parser",
+            "{\"loggingConfig\":{\"s3Config\":{\"bucketName\":\"bucket\"},\"videoDataDeliveryEnabled\":\"false\"}}"
+                    + "|Unexpected token received from parser",
+            "{\"loggingConfig\":{\"cloudWatchConfig\":{\"logGroupName\":123,\"roleArn\":\"x\"}}}"
+                    + "|NUMBER_VALUE cannot be converted to String",
+            "{\"loggingConfig\":{\"s3Config\":{\"bucketName\":true}}}|TRUE_VALUE cannot be converted to String",
+            "{\"loggingConfig\":{\"s3Config\":{\"bucketName\":\"bucket\",\"keyPrefix\":{\"a\":1}}}}"
+                    + "|Start of structure or map found where not expected",
+            "{\"loggingConfig\":\"text\"}|Unexpected token received from parser",
+            "{\"loggingConfig\":{\"s3Config\":\"bucket\"}}|Unexpected token received from parser"
+    })
+    void wrongJsonTypeIsASerializationException(String json, String message) {
+        AwsException e = rejected(json);
+
+        assertEquals("SerializationException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertEquals(message, e.getMessage());
+    }
+
+    /** Measured on AWS for a flag: an array is refused with no message. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"loggingConfig\":{\"s3Config\":{\"bucketName\":\"bucket\"},\"textDataDeliveryEnabled\":[true]}}",
+            "{\"loggingConfig\":{\"s3Config\":{\"bucketName\":[\"bucket\"]}}}",
+            "{\"loggingConfig\":{\"cloudWatchConfig\":[]}}"})
+    void arrayWhereAMemberBelongsIsASerializationExceptionWithoutMessage(String json) {
+        AwsException e = rejected(json);
+
+        assertEquals("SerializationException", e.getErrorCode());
+        assertNull(e.getMessage());
     }
 
     @Test
-    void wrongJsonTypesAreRejected() {
-        assertEquals(400, rejected("{\"loggingConfig\":\"text\"}").getHttpStatus());
-        assertEquals(400, rejected("{\"loggingConfig\":{\"textDataDeliveryEnabled\":\"yes\"}}").getHttpStatus());
-        assertEquals(400, rejected("{\"loggingConfig\":{\"s3Config\":{\"bucketName\":123}}}").getHttpStatus());
-        assertEquals(400, rejected("{\"loggingConfig\":{\"cloudWatchConfig\":[]}}").getHttpStatus());
+    void wrongJsonTypeIsReportedBeforeConstraintViolations() {
+        AwsException e = rejected("""
+                {"loggingConfig":{"s3Config":{"bucketName":"ab"},"textDataDeliveryEnabled":1}}
+                """);
+
+        assertEquals("SerializationException", e.getErrorCode());
+    }
+
+    @Test
+    void constraintViolationsAreReportedBeforeTheRoleArn() {
+        AwsException e = rejected("""
+                {"loggingConfig":{"cloudWatchConfig":{"logGroupName":"","roleArn":"not-a-role"}}}
+                """);
+
+        assertEquals("1 validation error detected: Value at 'loggingConfig.cloudWatchConfig.logGroupName' "
+                + "failed to satisfy constraint: Member must have length greater than or equal to 1", e.getMessage());
     }
 
     @Test

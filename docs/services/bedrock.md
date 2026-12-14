@@ -31,16 +31,37 @@ operation idempotent.
 
 Only the configuration is stored. Floci delivers no invocation logs: Bedrock Runtime
 calls write nothing to the CloudWatch Logs group or the S3 bucket the configuration
-names. The log group, bucket and role are not looked up, so they need not exist.
+names. The log group, bucket and role are not looked up, so they need not exist. This
+is an intentional deviation: AWS checks that the S3 bucket exists, answering
+`ValidationException` with `The specified bucket does not exist in this region.` when it
+does not, and writes `amazon-bedrock-logs-permission-check` objects into it.
 
-The request is checked against the AWS model before anything is stored, and a
-violation is rejected with `ValidationException`: `loggingConfig` is required,
-`cloudWatchConfig` needs `logGroupName` (1 to 512 characters) and `roleArn` (an IAM
-role ARN in any partition, at most 2048 characters), each S3 configuration
-(`s3Config` and `cloudWatchConfig.largeDataDeliveryS3Config`) needs `bucketName` (3 to
-63 characters) and takes an optional `keyPrefix` of at most 1024 characters, and the
-`*DataDeliveryEnabled` flags are booleans. The configuration is returned exactly as it
-was stored.
+The request is checked before anything is stored, in the order AWS answers:
+
+1. A member of the wrong JSON type is rejected with `SerializationException`, for
+   example `NUMBER_VALUE cannot be converted to Boolean` for a number given as a
+   `*DataDeliveryEnabled` flag, `NUMBER_VALUE cannot be converted to String` for a number
+   given as `logGroupName`, and `Unexpected token received from parser` for a string
+   given as a flag.
+2. A constraint violation of the AWS model is rejected with `ValidationException`:
+   `loggingConfig` is required, `cloudWatchConfig` needs `logGroupName` (1 to 512
+   characters) and `roleArn` (at most 2048 characters), and each S3 configuration
+   (`s3Config` and `cloudWatchConfig.largeDataDeliveryS3Config`) needs `bucketName` (3 to
+   63 characters) and takes an optional `keyPrefix` of at most 1024 characters. A length
+   violation names the member without quoting its value, as AWS does.
+3. A `roleArn` that is not an IAM role ARN (in any partition) is rejected with
+   `ValidationException` and `The provided role ARN is invalid.`
+4. A configuration with neither `cloudWatchConfig` nor `s3Config` is rejected with
+   `ValidationException` and `At least one logging config must be specified.`
+
+AWS reads some strings as booleans where a flag belongs (`"yes"`, `"no"`, `"false"`).
+Floci refuses every string there with `SerializationException`, an intentional
+deviation: the AWS SDKs, the AWS CLI and Terraform always send JSON booleans.
+
+The configuration is returned as it was stored, except that `textDataDeliveryEnabled`,
+`imageDataDeliveryEnabled`, `embeddingDataDeliveryEnabled` and `videoDataDeliveryEnabled`
+are stored as `true` when the request leaves them out, as AWS does.
+`audioDataDeliveryEnabled` gets no default.
 
 ## Supported Actions
 

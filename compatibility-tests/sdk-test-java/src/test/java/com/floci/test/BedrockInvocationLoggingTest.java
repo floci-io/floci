@@ -71,13 +71,40 @@ class BedrockInvocationLoggingTest {
     void invalidRoleArnIsRejectedAndKeepsTheStoredConfiguration() {
         assertThatThrownBy(() -> bedrock.putModelInvocationLoggingConfiguration(r -> r.loggingConfig(c -> c
                 .cloudWatchConfig(w -> w.logGroupName("g").roleArn("not-a-role-arn")))))
-                .isInstanceOf(ValidationException.class);
+                .isInstanceOf(ValidationException.class)
+                .hasMessageStartingWith("The provided role ARN is invalid.");
 
         assertThat(read()).isEqualTo(CONFIG);
     }
 
     @Test
     @Order(4)
+    void configurationWithoutDestinationIsRejected() {
+        assertThatThrownBy(() -> bedrock.putModelInvocationLoggingConfiguration(r -> r.loggingConfig(c -> c
+                .textDataDeliveryEnabled(true))))
+                .isInstanceOf(ValidationException.class)
+                .hasMessageStartingWith("At least one logging config must be specified.");
+
+        assertThat(read()).isEqualTo(CONFIG);
+    }
+
+    @Test
+    @Order(5)
+    void flagsLeftOutReadBackAsTrueExceptAudio() {
+        bedrock.putModelInvocationLoggingConfiguration(r -> r.loggingConfig(c -> c
+                .s3Config(s -> s.bucketName("sdk-compat-logs"))));
+
+        assertThat(read()).isEqualTo(LoggingConfig.builder()
+                .s3Config(s -> s.bucketName("sdk-compat-logs"))
+                .textDataDeliveryEnabled(true)
+                .imageDataDeliveryEnabled(true)
+                .embeddingDataDeliveryEnabled(true)
+                .videoDataDeliveryEnabled(true)
+                .build());
+    }
+
+    @Test
+    @Order(6)
     void deleteRemovesTheConfigurationAndIsIdempotent() {
         bedrock.deleteModelInvocationLoggingConfiguration(r -> { });
         assertThat(read()).isNull();

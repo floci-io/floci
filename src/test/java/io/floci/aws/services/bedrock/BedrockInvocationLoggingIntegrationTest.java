@@ -3,18 +3,21 @@ package io.floci.aws.services.bedrock;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.bedrock.BedrockClient;
 import software.amazon.awssdk.services.bedrock.model.BedrockException;
 import software.amazon.awssdk.services.bedrock.model.GetModelInvocationLoggingConfigurationRequest;
 import software.amazon.awssdk.services.bedrock.model.LoggingConfig;
+import software.amazon.awssdk.services.bedrock.model.ValidationException;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class BedrockInvocationLoggingIntegrationTest {
@@ -104,13 +107,80 @@ class BedrockInvocationLoggingIntegrationTest {
                                 .s3Config(s -> s.bucketName("ab")))));
                 assertEquals(400, e.statusCode());
                 assertEquals("ValidationException", e.awsErrorDetails().errorCode());
-                assertTrue(e.awsErrorDetails().errorMessage().startsWith("2 validation errors detected: "),
+                assertEquals("1 validation error detected: Value at 'loggingConfig.s3Config.bucketName' failed to "
+                        + "satisfy constraint: Member must have length greater than or equal to 3",
                         e.awsErrorDetails().errorMessage());
                 assertEquals(fullConfig(), read(client));
             } finally {
                 client.deleteModelInvocationLoggingConfiguration(r -> { });
             }
         }
+    }
+
+    @Test
+    void flagsLeftOutReadBackAsTrueExceptAudio() {
+        try (BedrockClient client = client(ACCOUNT, Region.AP_NORTHEAST_1)) {
+            client.putModelInvocationLoggingConfiguration(r -> r.loggingConfig(c -> c
+                    .s3Config(s -> s.bucketName("invocation-logs")).videoDataDeliveryEnabled(false)));
+            try {
+                assertEquals(LoggingConfig.builder().s3Config(s -> s.bucketName("invocation-logs"))
+                        .textDataDeliveryEnabled(true).imageDataDeliveryEnabled(true)
+                        .embeddingDataDeliveryEnabled(true).videoDataDeliveryEnabled(false).build(), read(client));
+            } finally {
+                client.deleteModelInvocationLoggingConfiguration(r -> { });
+            }
+        }
+    }
+
+    @Test
+    void invalidRoleArnIsRejectedWithAwsMessage() {
+        try (BedrockClient client = client(ACCOUNT, Region.US_EAST_2)) {
+            ValidationException e = assertThrows(ValidationException.class,
+                    () -> client.putModelInvocationLoggingConfiguration(r -> r.loggingConfig(c -> c
+                            .cloudWatchConfig(w -> w.logGroupName("g").roleArn("not-a-role")))));
+            assertEquals("The provided role ARN is invalid.", e.awsErrorDetails().errorMessage());
+            assertNull(read(client));
+        }
+    }
+
+    @Test
+    void configurationWithoutDestinationIsRejected() {
+        try (BedrockClient client = client(ACCOUNT, Region.US_EAST_2)) {
+            ValidationException e = assertThrows(ValidationException.class,
+                    () -> client.putModelInvocationLoggingConfiguration(r -> r.loggingConfig(c -> c
+                            .textDataDeliveryEnabled(true))));
+            assertEquals("At least one logging config must be specified.", e.awsErrorDetails().errorMessage());
+        }
+    }
+
+    /** Measured on AWS, except that AWS reads some strings as booleans where Floci refuses all of them. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "{\"loggingConfig\":{\"s3Config\":{\"bucketName\":\"bucket\"},\"textDataDeliveryEnabled\":1}}"
+                    + "|NUMBER_VALUE cannot be converted to Boolean",
+            "{\"loggingConfig\":{\"s3Config\":{\"bucketName\":\"bucket\"},\"textDataDeliveryEnabled\":\"abc\"}}"
+                    + "|Unexpected token received from parser",
+            "{\"loggingConfig\":{\"cloudWatchConfig\":{\"logGroupName\":123,\"roleArn\":\"%s\"}}}"
+                    + "|NUMBER_VALUE cannot be converted to String"
+    })
+    void wrongJsonTypeIsASerializationException(String body, String message) {
+        given().header("Authorization", AUTHORIZATION)
+                .contentType("application/json").body(body.formatted(ROLE_ARN))
+                .when().put("/logging/modelinvocations")
+                .then().statusCode(400)
+                .body("__type", equalTo("SerializationException"))
+                .body("message", equalTo(message));
+    }
+
+    @Test
+    void arrayWhereAFlagBelongsIsASerializationExceptionWithoutMessage() {
+        given().header("Authorization", AUTHORIZATION)
+                .contentType("application/json")
+                .body("{\"loggingConfig\":{\"s3Config\":{\"bucketName\":\"bucket\"},\"textDataDeliveryEnabled\":[]}}")
+                .when().put("/logging/modelinvocations")
+                .then().statusCode(400)
+                .body("__type", equalTo("SerializationException"))
+                .body("message", nullValue());
     }
 
     @Test
