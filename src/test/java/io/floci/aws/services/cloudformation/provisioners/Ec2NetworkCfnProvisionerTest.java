@@ -108,7 +108,10 @@ class Ec2NetworkCfnProvisionerTest {
         doAnswer(call -> {
             List<String> resourceIds = call.getArgument(1);
             List<Tag> tags = call.getArgument(2);
-            tags.forEach(tag -> liveTags.getOrDefault(resourceIds.getFirst(), Map.of()).remove(tag.getKey()));
+            Map<String, String> live = liveTags.getOrDefault(resourceIds.getFirst(), Map.of());
+            // As EC2 does: a tag named with a value goes only when it holds that value.
+            tags.forEach(tag -> live.entrySet().removeIf(entry -> entry.getKey().equals(tag.getKey())
+                    && (tag.getValue() == null || tag.getValue().equals(entry.getValue()))));
             return null;
         }).when(ec2).deleteTags(eq(REGION), any(), any());
     }

@@ -66,8 +66,13 @@ final class Ec2Tags {
      */
     static boolean reconcileOwned(Ec2Service ec2Service, String region, String resourceId, Set<String> owned,
                                   Map<String, String> desired) {
+        return reconcileOwned(ec2Service, region, resourceId, owned, desired, current(ec2Service, region, resourceId));
+    }
+
+    /** As above, for a caller that already read {@code current} with {@link #current}, so it is read once. */
+    static boolean reconcileOwned(Ec2Service ec2Service, String region, String resourceId, Set<String> owned,
+                                  Map<String, String> desired, Map<String, String> current) {
         List<Tag> add = validatedTags(desired);
-        Map<String, String> current = current(ec2Service, region, resourceId);
         boolean changed = changesOwnedTags(owned, desired, current);
         List<Tag> remove = new ArrayList<>();
         for (String key : owned) {

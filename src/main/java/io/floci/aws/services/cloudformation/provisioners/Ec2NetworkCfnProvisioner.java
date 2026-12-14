@@ -326,16 +326,15 @@ public class Ec2NetworkCfnProvisioner implements CfnResourceProvisioner {
         }
         Map<String, String> desired = ctx.resolveTags(props, "Tags");
         Set<String> owned = reused && ctx.isUpdate() ? Ec2Tags.ownedKeys(r, TAG_KEYS_ATTR, ctx) : Set.of();
-        if (reused && ctx.isUpdate()) {
-            Map<String, String> current = Ec2Tags.current(ec2Service, ctx.region(), resourceId);
-            if (Ec2Tags.changesOwned(owned, desired, current)) {
-                ObjectNode prior = inPlacePrior(r, resourceId, ctx);
-                Ec2Tags.snapshotOwned(prior, owned, desired, current, r.getAttributes().get(TAG_KEYS_ATTR));
-                writeInPlacePrior(r, prior);
-            }
+        // An entity this provision created carries no user tag yet, so only a reused one is read.
+        Map<String, String> current = reused ? Ec2Tags.current(ec2Service, ctx.region(), resourceId) : Map.of();
+        if (reused && ctx.isUpdate() && Ec2Tags.changesOwned(owned, desired, current)) {
+            ObjectNode prior = inPlacePrior(r, resourceId, ctx);
+            Ec2Tags.snapshotOwned(prior, owned, desired, current, r.getAttributes().get(TAG_KEYS_ATTR));
+            writeInPlacePrior(r, prior);
         }
         Ec2Tags.recordKeys(r, TAG_KEYS_ATTR, desired);
-        Ec2Tags.reconcileOwned(ec2Service, ctx.region(), resourceId, owned, desired);
+        Ec2Tags.reconcileOwned(ec2Service, ctx.region(), resourceId, owned, desired, current);
     }
 
     private static List<Tag> tagList(JsonNode props, ProvisionContext ctx) {
