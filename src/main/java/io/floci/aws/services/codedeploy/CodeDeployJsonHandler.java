@@ -1,6 +1,7 @@
 package io.floci.aws.services.codedeploy;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsJsonTimestamp;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -16,6 +17,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -258,7 +260,10 @@ public class CodeDeployJsonHandler {
         String groupName = req.has("deploymentGroupName") ? JsonNodes.asText(req.path("deploymentGroupName")) : null;
         List<String> statuses = new ArrayList<>();
         req.path("includeOnlyStatuses").forEach(n -> statuses.add(JsonNodes.asText(n)));
-        List<String> ids = service.listDeployments(region, appName, groupName, statuses);
+        JsonNode createTimeRange = req.path("createTimeRange");
+        Instant createdFrom = AwsJsonTimestamp.epochSeconds(createTimeRange, "start", "InvalidTimeRangeException");
+        Instant createdTo = AwsJsonTimestamp.epochSeconds(createTimeRange, "end", "InvalidTimeRangeException");
+        List<String> ids = service.listDeployments(region, appName, groupName, statuses, createdFrom, createdTo);
         return Response.ok(Map.of("deployments", ids)).build();
     }
 

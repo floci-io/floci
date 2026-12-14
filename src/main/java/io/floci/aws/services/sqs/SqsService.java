@@ -925,6 +925,28 @@ public class SqsService implements Resettable, ResourceProvider {
         return queueUrl;
     }
 
+    public void requireQueue(String queueUrl, String region) {
+        if (!queueExists(queueUrl, region)) {
+            throw nonExistentQueue();
+        }
+    }
+
+    public static void requireMessageBody(String body) {
+        if (body == null || body.isEmpty()) {
+            throw new AwsException("MissingParameter", "The request must contain the parameter MessageBody.", 400);
+        }
+    }
+
+    public static void requireBatchEntryBody(String body, int position) {
+        String parameter = "SendMessageBatchRequestEntry." + position + ".MessageBody";
+        if (body == null) {
+            throw new AwsException("MissingParameter", "The request must contain the parameter " + parameter + ".", 400);
+        }
+        if (body.isEmpty()) {
+            throw new AwsException("EmptyValue", "No Value Found for " + parameter + ".", 400);
+        }
+    }
+
     public boolean queueExists(String queueUrl, String region) {
         return getQueueByUrl(regionKey(region, queueUrl), queueUrl).isPresent();
     }
@@ -1038,16 +1060,16 @@ public class SqsService implements Resettable, ResourceProvider {
     public Message sendMessage(String queueUrl, String body, Integer delaySeconds,
                                String messageGroupId, String messageDeduplicationId,
                                Map<String, MessageAttributeValue> messageAttributes,
-                               String awsTraceHeader,
+                               List<SqsSystemAttributes.Attribute> systemAttributes,
                                String region) {
         return sendMessage(queueUrl, body, delaySeconds, messageGroupId, messageDeduplicationId,
-                messageAttributes, awsTraceHeader, null, region);
+                messageAttributes, systemAttributes, null, region);
     }
 
     public Message sendMessage(String queueUrl, String body, Integer delaySeconds,
                                String messageGroupId, String messageDeduplicationId,
                                Map<String, MessageAttributeValue> messageAttributes,
-                               String awsTraceHeader,
+                               List<SqsSystemAttributes.Attribute> systemAttributes,
                                String senderId,
                                String region) {
         String storageKey = regionKey(region, queueUrl);
@@ -1062,6 +1084,7 @@ public class SqsService implements Resettable, ResourceProvider {
                     "One or more parameters are invalid. " +
                             "Reason: Message must be shorter than " + queueMaxMessageSize + " bytes.", 400);
         }
+        SqsSystemAttributes.checkSize(systemAttributes);
 
         if (delaySeconds != null && (delaySeconds < 0 || delaySeconds > MAX_DELAY_SECONDS)) {
             throw new AwsException("InvalidParameterValue",
@@ -1070,7 +1093,9 @@ public class SqsService implements Resettable, ResourceProvider {
         }
 
         rejectFifoMessageDelay(queue, delaySeconds);
+        SqsSystemAttributes.validate(systemAttributes);
 
+        String awsTraceHeader = SqsSystemAttributes.traceHeader(systemAttributes);
         int queueDelaySeconds = parseNonNegativeSecondsAttribute(queue.getAttributes().get("DelaySeconds"));
         String effectiveSenderId = senderId != null ? senderId : senderIdFor(queueUrl);
 
@@ -1410,7 +1435,7 @@ public class SqsService implements Resettable, ResourceProvider {
                 .orElseThrow(() -> new AwsException("AWS.SimpleQueueService.NonExistentQueue",
                         "The specified queue does not exist.", 400));
         if (totalBytes > maxAllowedMessageSize) {
-            throw new AwsException("BatchRequestTooLong",
+            throw new AwsException("AWS.SimpleQueueService.BatchRequestTooLong",
                     "Batch requests cannot be longer than " + maxAllowedMessageSize + " bytes. "
                             + "You have sent " + totalBytes + " bytes.", 400);
         }

@@ -3292,7 +3292,11 @@ An S3 object operation is checked as the action the S3 documentation gives it:
   in the caller's account, as the `PutBucketEncryption` reference says AWS KMS resolves a default's alias "within
   the requester's account", an upload's in its initiator's and an object's in its owner's. The AWS managed key needs
   neither action, a disabled key is refused, and a key KMS holds nothing under is left to S3, as with IAM
-  enforcement off. Step Functions operations have `forwarded` entries too, from the two tables of its developer guide,
+  enforcement off. Parameter Store's four reads have one each for `kms:Decrypt`, which applies only to a request
+  whose `WithDecryption` is true ("When you use WithDecryption, Parameter Store calls the AWS KMS Decrypt operation
+  on your behalf"), the operations botocore gives that member, with the parameter's ARN as the encryption context
+  under `PARAMETER_ARN`: see [Parameter Types](ssm.md#parameter-types). Step Functions operations have `forwarded`
+  entries too, from the two tables of its developer guide,
   and `executionRole` gives what an execution's role needs on the key, from the guide's sentences on it:
   see [Customer managed keys under IAM enforcement](step-functions.md#customer-managed-keys-under-iam-enforcement).
 - **Object lock:**
@@ -3826,7 +3830,10 @@ own action is checked with them as `aws:TagKeys`, so "deny `sqs:UntagQueue` when
 in the request or in the model (QuickSight's `UntagResource` sends its `TagKeys` as `keys`), in the
 body, a Query form (SQS's `TagKey.N`) or the query string (Lambda's `tagKeys`), or one named otherwise
 where its API reference says it lists them: Glue's `TagsToRemove`, "Tags to remove from this
-resource.", and Service Catalog's `UpdatePortfolio` `RemoveTags`, "The tags to remove." An XML body's keys are
+resource.", and Service Catalog's `UpdatePortfolio` `RemoveTags`, "The tags to remove." A list of structures each
+holding nothing but one string named as a key is read for that string: Elastic Load Balancing's 2012-06-01
+`RemoveTags` sends its `Tags` as `Tags.member.N.Key`, "The list of tag keys to remove.", so removing a Classic Load
+Balancer's tags is checked with their keys as the 2015-12-01 API's `TagKeys` are. An XML body's keys are
 read at their elements below its document element, where the handlers removing them read them: CloudFront's
 `UntagResource` sends its `TagKeys` as the body, the keys at `Items/Key`, and Route 53's `ChangeTagsForResource`
 lists them at `RemoveTagKeys/Key`, so the keys of the tags it adds are not keys it removes. An operation that adds
@@ -4468,6 +4475,16 @@ trust policy and the value it sits in matches nothing.
   equals **any** of them; a negated operator (`StringNotEquals`, `ArnNotLike`, `NotIpAddress`,
   …) matches only if the request value differs from **all** of them. This is what makes
   `ForAllValues:StringNotEquals` on `dynamodb:Attributes` a usable deny-list.
+- Condition key names match without regard to letter case, but a request can carry one key in
+  two spellings with different values, as KMS keeps the encryption context pairs `Stage` and
+  `stage` apart. The [IAM User Guide](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_condition-keys.html)
+  says such a condition "matches a resource tag key named either TagKey1 or tagkey1, but not
+  both", without saying which. Floci reads the request as allowed only where it would be
+  whichever spelling is compared: an `Allow` statement's condition must hold for every
+  spelling, and a `Deny` statement's applies where a single spelling meets every comparison
+  of the key, across all the statement's operators, in whatever order the request sends them.
+  Trust policies are read the same way. This is Floci's reading, which AWS's
+  documentation does not settle.
 
 #### Condition keys floci populates
 

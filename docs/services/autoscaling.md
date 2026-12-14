@@ -10,7 +10,12 @@ Floci implements the EC2 Auto Scaling API — stored-state management for launch
 
 - `arn:aws:autoscaling:<region>:<account>:autoScalingGroup:<uuid>:autoScalingGroupName/<name>`
 - `arn:aws:autoscaling:<region>:<account>:launchConfiguration:<uuid>:launchConfigurationName/<name>`
-- `arn:aws:autoscaling:<region>:<account>:scalingPolicy:<uuid>:autoScalingGroupName/<group>/policyName/<name>`
+- `arn:aws:autoscaling:<region>:<account>:scalingPolicy:<uuid>:autoScalingGroupName/<group>:policyName/<name>`
+- `arn:aws:autoscaling:<region>:<account>:scheduledUpdateGroupAction:<uuid>:autoScalingGroupName/<group>:scheduledActionName/<name>`
+
+A scaling policy's or scheduled action's id is minted when it is created and kept when it is
+updated, so a CloudWatch alarm or a stack naming its ARN keeps naming it. One stored before this
+format was used keeps its earlier ARN.
 
 ## Supported Operations (55 total)
 

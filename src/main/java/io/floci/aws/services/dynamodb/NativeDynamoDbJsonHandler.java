@@ -226,7 +226,8 @@ public class NativeDynamoDbJsonHandler {
     private Response handleCreateTable(JsonNode request, String region) {
         String tableName = DynamoDbTableNames.resolveForCreate(textOrNull(request, "TableName"), region);
         throwValidationErrors(createTableViolations(request));
-        TableDefinition table = createTableFromSpec(request, tableName, "", region, "ACTIVE");
+        TableDefinition table = createTableFromSpec(request, tableName, "", region,
+                dynamoDbService.apiCreateStatus());
 
         ObjectNode tableNode = tableToNode(table);
         reportRequestedWarmThroughput(tableNode, request);
@@ -239,6 +240,7 @@ public class NativeDynamoDbJsonHandler {
         }
         ObjectNode response = objectMapper.createObjectNode();
         response.set("TableDescription", tableNode);
+        dynamoDbService.startCreatingWindow(table, region);
         return Response.ok(response).build();
     }
 
@@ -496,13 +498,17 @@ public class NativeDynamoDbJsonHandler {
                     "Table " + tableName + " is protected against deletion. To delete the table, "
                     + "DeletionProtectionEnabled must be set to false.", 400);
         }
+        ObjectNode response = objectMapper.createObjectNode();
+        response.set("TableDescription", deletingTableNode(table));
+        dynamoDbService.deleteTableFromApi(tableName, region);
+        return Response.ok(response).build();
+    }
+
+    private ObjectNode deletingTableNode(TableDefinition table) {
         ObjectNode description = tableToNode(table);
         description.remove(MEMBERS_LEFT_OUT_OF_A_DELETED_TABLE);
         description.put("TableStatus", "DELETING");
-        ObjectNode response = objectMapper.createObjectNode();
-        response.set("TableDescription", description);
-        dynamoDbService.deleteTable(tableName, region);
-        return Response.ok(response).build();
+        return description;
     }
 
     private static final List<String> MEMBERS_LEFT_OUT_OF_A_DELETED_TABLE = List.of("KeySchema",
@@ -612,7 +618,8 @@ public class NativeDynamoDbJsonHandler {
         TableDefinition table = dynamoDbService.describeTable(tableName, region);
 
         ObjectNode response = objectMapper.createObjectNode();
-        response.set("Table", tableToNode(table));
+        response.set("Table", "DELETING".equals(table.getTableStatus())
+                ? deletingTableNode(table) : tableToNode(table));
         return Response.ok(response).build();
     }
 
@@ -2349,16 +2356,35 @@ public class NativeDynamoDbJsonHandler {
             }
         }
 
+        TableDefinition before = dynamoDbService.findTable(tableName, region).orElse(null);
+        boolean startsWindow = before != null && changesTableState(before, throughput, settings);
         TableDefinition table = tableService.updateTable(new UpdateTableRequest(tableName,
                 throughput, newAttrDefs, gsiCreates, gsiDeletes, gsiThroughputUpdates, vectorCreates, vectorDeletes,
                 addRegions, removeRegions, updateRegions, settings,
                 parseWarmThroughput(request.path("WarmThroughput"))), region);
-
-        ObjectNode tableNode = tableToNode(table);
+        ObjectNode tableNode;
+        if (startsWindow) {
+            // The window's timer takes this lock too, so it cannot end the window before the answer is built.
+            synchronized (dynamoDbService.tableControlLock(table.getTableName(), region)) {
+                table = dynamoDbService.startUpdatingWindow(table, region);
+                tableNode = tableToNode(table);
+            }
+        } else {
+            tableNode = tableToNode(table);
+        }
         markWarmThroughputUpdating(tableNode, request);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("TableDescription", tableNode);
         return Response.ok(response).build();
+    }
+
+    private static boolean changesTableState(TableDefinition before, Throughput throughput, TableSettings settings) {
+        String billingBefore = before.getBillingMode() != null ? before.getBillingMode() : "PROVISIONED";
+        String classBefore = before.getTableClass() != null ? before.getTableClass() : "STANDARD";
+        return throughput != null
+                || (settings.billingMode() != null && !settings.billingMode().equals(billingBefore))
+                || settings.streamEnabled() != null
+                || (settings.tableClass() != null && !settings.tableClass().equals(classBefore));
     }
 
     private static Throughput parseThroughput(JsonNode pt) {
@@ -2376,6 +2402,11 @@ public class NativeDynamoDbJsonHandler {
     private Response handleDescribeTimeToLive(JsonNode request, String region) {
         String tableName = JsonNodes.asText(request.path("TableName"));
         TableDefinition table = dynamoDbService.describeTable(tableName, region);
+        String tableStatus = table.getTableStatus();
+        if ("CREATING".equals(tableStatus) || "DELETING".equals(tableStatus)) {
+            throw new AwsException("ValidationException", "Cannot describe time to live while table is in "
+                    + tableStatus + " state: Current table state is " + tableStatus, 400);
+        }
 
         ObjectNode response = objectMapper.createObjectNode();
         ObjectNode ttlDesc = objectMapper.createObjectNode();
@@ -4362,7 +4393,7 @@ public class NativeDynamoDbJsonHandler {
                 ObjectNode gsiNode = objectMapper.createObjectNode();
                 gsiNode.put("IndexName", gsi.getIndexName());
                 gsiNode.put("IndexArn", gsi.getIndexArn());
-                gsiNode.put("IndexStatus", "ACTIVE");
+                gsiNode.put("IndexStatus", "CREATING".equals(table.getTableStatus()) ? "CREATING" : "ACTIVE");
 
                 ArrayNode gsiKeySchema = objectMapper.createArrayNode();
                 for (KeySchemaElement ks : gsi.getKeySchema()) {
@@ -4445,7 +4476,11 @@ public class NativeDynamoDbJsonHandler {
         if (!vectorIndexes.isEmpty()) {
             ArrayNode vectorIndexArray = objectMapper.createArrayNode();
             for (VectorIndex vectorIndex : vectorIndexes) {
-                vectorIndexArray.add(vectorIndexToNode(vectorIndex));
+                ObjectNode vectorIndexNode = vectorIndexToNode(vectorIndex);
+                if ("CREATING".equals(table.getTableStatus())) {
+                    vectorIndexNode.put("IndexStatus", "CREATING");
+                }
+                vectorIndexArray.add(vectorIndexNode);
             }
             node.set("VectorIndexes", vectorIndexArray);
         }

@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-13",
+    "retrieved": "2026-12-14",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -3088,6 +3088,76 @@
           "context": {
             "member": "EncryptionContext",
             "key": "aws:states:stateMachineArn",
+            "arn": "resource"
+          }
+        }
+      ]
+    },
+    "ssm": {
+      "GetParameter": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "ssm",
+          "when": {
+            "member": "WithDecryption",
+            "value": true
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "key": "PARAMETER_ARN",
+            "arn": "resource"
+          }
+        }
+      ],
+      "GetParameterHistory": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "ssm",
+          "when": {
+            "member": "WithDecryption",
+            "value": true
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "key": "PARAMETER_ARN",
+            "arn": "resource"
+          }
+        }
+      ],
+      "GetParameters": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "ssm",
+          "when": {
+            "member": "WithDecryption",
+            "value": true
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "key": "PARAMETER_ARN",
+            "arn": "resource"
+          }
+        }
+      ],
+      "GetParametersByPath": [
+        {
+          "action": "kms:Decrypt",
+          "type": "key",
+          "viaService": "kms:ViaService",
+          "endpoint": "ssm",
+          "when": {
+            "member": "WithDecryption",
+            "value": true
+          },
+          "context": {
+            "member": "EncryptionContext",
+            "key": "PARAMETER_ARN",
             "arn": "resource"
           }
         }

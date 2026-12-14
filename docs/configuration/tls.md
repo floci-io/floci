@@ -70,7 +70,8 @@ cannot remove a newer connection using the same tuple. Forwarding
 headers do not populate this registry. SNI pins hold only the selected route; the ELBv2
 data plane resolves the accepted client from this same registry for forwarding and access logs.
 A request's source address resolves through it too, so CloudTrail's `sourceIPAddress`, S3 server
-access logs, a Lambda function URL event's `requestContext.http.sourceIp` and the EKS private endpoint's caller lookup see the client the proxy accepted rather
+access logs, a Lambda function URL event's `requestContext.http.sourceIp`, CloudFront's viewer address
+(`X-Forwarded-For`, `CloudFront-Viewer-Address`, a signed URL's or cookie's `AWS:SourceIp`) and the EKS private endpoint's caller lookup see the client the proxy accepted rather
 than loopback. IAM enforcement and S3 bucket policies read it as `aws:SourceIp`
 ([IAM](../services/iam.md)).
 

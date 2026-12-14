@@ -4381,8 +4381,8 @@ public class EksClusterManager
     }
 
     /**
-     * What a read of a service account found: the service account as {@code kubectl get --output json} prints it,
-     * null for one that does not exist; or that the read failed, which says nothing about the service account.
+     * What a read of a cluster's service accounts found: the list as {@code kubectl get --output json} prints it,
+     * null for a cluster with no container to ask; or that the read failed, which says nothing about them.
      */
     record ServiceAccountRead(boolean succeeded, String json) {
 
@@ -4400,34 +4400,29 @@ public class EksClusterManager
     }
 
     /**
-     * Reads the service account {@code name} in {@code namespace} with kubectl in the cluster's server container,
-     * for the pod identity webhook, which is handed only the pod. A cluster with no container has none to read. A
-     * failed read is logged as a warning, and a service account that does not exist at debug level.
+     * Reads the service accounts of every namespace with kubectl in the cluster's server container, for the pod
+     * identity webhook, which is handed only the pod. A cluster with no container has none to read. A failed read is
+     * logged as a warning.
      */
-    ServiceAccountRead serviceAccount(Cluster cluster, String namespace, String name, int timeoutSeconds) {
+    ServiceAccountRead serviceAccounts(Cluster cluster, int timeoutSeconds) {
         String containerId = cluster.getContainerId();
         if (containerId == null) {
             return ServiceAccountRead.absent();
         }
         try {
             ContainerExec.Result result = execInContainerSeparatingStderr(containerId,
-                    new String[]{"kubectl", "--request-timeout=" + timeoutSeconds + "s", "get", "serviceaccount", name,
-                            "--namespace", namespace, "--output", "json"}, timeoutSeconds);
+                    new String[]{"kubectl", "--request-timeout=" + timeoutSeconds + "s", "get", "serviceaccounts",
+                            "--all-namespaces", "--output", "json"}, timeoutSeconds);
             if (!result.timedOut() && result.exitCode() == 0) {
                 return ServiceAccountRead.found(result.stdout());
             }
-            if (!result.timedOut() && result.stderr() != null && result.stderr().contains("(NotFound)")) {
-                LOG.debugv("Service account {0}/{1} does not exist in cluster {2}", namespace, name,
-                        cluster.getName());
-                return ServiceAccountRead.absent();
-            }
-            LOG.warnv("Could not read service account {0}/{1} in cluster {2}, so its pods get no IAM role "
-                    + "injected: {3}", namespace, name, cluster.getName(),
+            LOG.warnv("Could not read the service accounts of cluster {0}, so pods of the ones created or changed "
+                    + "since the last read get no IAM role injected: {1}", cluster.getName(),
                     result.timedOut() ? "kubectl did not answer in " + timeoutSeconds + "s" : result.summary());
             return ServiceAccountRead.failed();
         } catch (RuntimeException e) {
-            LOG.warnv(e, "Could not read service account {0}/{1} in cluster {2}, so its pods get no IAM role "
-                    + "injected", namespace, name, cluster.getName());
+            LOG.warnv(e, "Could not read the service accounts of cluster {0}, so pods of the ones created or "
+                    + "changed since the last read get no IAM role injected", cluster.getName());
             return ServiceAccountRead.failed();
         }
     }
@@ -5553,9 +5548,15 @@ public class EksClusterManager
         return ContainerExec.runMerged(lifecycleManager.getDockerClient(), containerId, cmd, timeoutSeconds);
     }
 
-    /** {@link #execInContainerForResult} keeping stderr out of stdout, for output that is parsed. */
+    /**
+     * {@link #execInContainerForResult} keeping stderr out of stdout, for output that is parsed. The output is read
+     * over the streaming client, so a command that is slow to answer does not hold a control-plane connection.
+     */
     ContainerExec.Result execInContainerSeparatingStderr(String containerId, String[] cmd, int timeoutSeconds) {
-        return ContainerExec.run(lifecycleManager.getDockerClient(), containerId, cmd, timeoutSeconds);
+        DockerClient docker = lifecycleManager.getDockerClient();
+        DockerClient streaming = lifecycleManager.getStreamingDockerClient();
+        return ContainerExec.run(docker, streaming != null ? streaming : docker, containerId, cmd, List.of(),
+                timeoutSeconds);
     }
 
     /**

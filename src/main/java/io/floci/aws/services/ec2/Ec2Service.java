@@ -1599,28 +1599,35 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private void restoreAttachedVolumesOnStartup() {
-        Map<String, Volume> allVolumes;
-        if (volumes instanceof AccountAwareStorageBackend<?> rawAccountAware) {
-            @SuppressWarnings("unchecked")
-            AccountAwareStorageBackend<Volume> accountAware = (AccountAwareStorageBackend<Volume>) rawAccountAware;
-            allVolumes = accountAware.scanAllAccountsAsMap();
-        } else {
-            allVolumes = new LinkedHashMap<>();
-            for (String k : volumes.keys()) {
-                volumes.get(k).ifPresent(v -> allVolumes.put(k, v));
+        for (BlockDeviceAttachment attachment : blockDeviceAttachments()) {
+            Instance inst = attachment.instance();
+            if (inst.getDockerContainerId() != null
+                    && containerManager.isContainerRunning(inst.getDockerContainerId())) {
+                restoreVolumeDevice(attachment.volume(), inst, attachment.device());
             }
         }
+    }
 
-        for (Volume vol : allVolumes.values()) {
-            if (vol == null || !"in-use".equals(vol.getState()) || vol.getAttachments().isEmpty()) {
+    /** A volume attached to an instance as a block device, at {@code device}. */
+    private record BlockDeviceAttachment(Volume volume, String device, Instance instance) {
+    }
+
+    /**
+     * The attachments of every account's volumes to an instance that exists, except root volumes. Each instance is read
+     * in its volume's account, as that account's requests read it (see {@link #findInstanceInAccount}), so it runs
+     * outside any request too: at startup and on the shutdown.
+     */
+    private List<BlockDeviceAttachment> blockDeviceAttachments() {
+        List<BlockDeviceAttachment> attachments = new ArrayList<>();
+        for (AccountAwareStorageBackend.AccountEntry<Volume> entry : entriesOfEveryAccount(volumes)) {
+            Volume vol = entry.value();
+            if (vol == null || !"in-use".equals(vol.getState())) {
                 continue;
             }
-            for (VolumeAttachment att : vol.getAttachments()) {
-                String reg = vol.getRegion() != null ? vol.getRegion() : config.defaultRegion();
-                Instance inst = findAnyInstance(key(reg, att.getInstanceId())).orElse(null);
-                if (inst == null) {
-                    inst = findExternalInstance(defaultAccountId, reg, att.getInstanceId()).orElse(null);
-                }
+            String account = entry.accountId() != null ? entry.accountId() : defaultAccountId;
+            String reg = vol.getRegion() != null ? vol.getRegion() : config.defaultRegion();
+            for (VolumeAttachment att : List.copyOf(vol.getAttachments())) {
+                Instance inst = findInstanceInAccount(account, reg, att.getInstanceId()).orElse(null);
                 if (inst == null) {
                     continue;
                 }
@@ -1629,12 +1636,23 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         || att.getDevice().equals(inst.getRootDeviceName())) {
                     continue;
                 }
-                if (inst.getDockerContainerId() != null
-                        && containerManager.isContainerRunning(inst.getDockerContainerId())) {
-                    restoreVolumeDevice(vol, inst, att.getDevice());
-                }
+                attachments.add(new BlockDeviceAttachment(vol, att.getDevice(), inst));
             }
         }
+        return attachments;
+    }
+
+    /**
+     * The instance {@code instanceId} of {@code accountId}, read as {@link #getRequiredInstance} reads it for that
+     * account's requests but without a request context: the stored record, a cluster node's copy brought up to date
+     * with the node its cluster serves now (which may have replaced its container), else the node itself.
+     */
+    private Optional<Instance> findInstanceInAccount(String accountId, String region, String instanceId) {
+        Optional<Instance> stored = AccountAwareStorageBackend.readInAccount(instances, accountId, key(region, instanceId));
+        if (stored.isPresent()) {
+            return stored.map(inst -> withCurrentClusterNode(accountId, region, inst));
+        }
+        return findExternalInstance(accountId, region, instanceId);
     }
 
     public void restoreAttachedVolumesForInstance(String region, Instance inst) {
@@ -7004,6 +7022,36 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                         inst.getDockerContainerId(), e.getMessage());
             }
         }
+        if (shuttingDown.get() && volumeBlockDeviceManager != null) {
+            reportAttachedVolumesForShutdown();
+        }
+    }
+
+    /**
+     * Tells the volume manager, which tears down after this, which container each attached volume's instance runs in,
+     * so it keeps the loop devices of those still running. A cluster's own node is left out unless EKS keeps its
+     * clusters running on shutdown: EKS removes it only after this teardown, so it still runs here, but it does not
+     * outlive the shutdown, and its loop devices are released with the rest. An inventory that fails, such as a node's
+     * attachments changing while it is read, is not reported: the manager then keeps every loop device rather than
+     * release ones still in use.
+     */
+    private void reportAttachedVolumesForShutdown() {
+        boolean clustersKeepRunning = config.services().eks().keepRunningOnShutdown();
+        Map<String, String> volumeContainers = new HashMap<>();
+        try {
+            for (BlockDeviceAttachment attachment : blockDeviceAttachments()) {
+                Instance inst = attachment.instance();
+                if (inst.getDockerContainerId() == null || (inst.isClusterNodeCopy() && !clustersKeepRunning)) {
+                    continue;
+                }
+                volumeContainers.put(attachment.volume().getVolumeId(), inst.getDockerContainerId());
+            }
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not list the attached EC2 volumes on shutdown, so every loop device is kept: {0}",
+                    e.toString());
+            return;
+        }
+        volumeBlockDeviceManager.attachedAtShutdown(volumeContainers);
     }
 
     /** Whether {@code principal} manages the instance, as its operator says. */

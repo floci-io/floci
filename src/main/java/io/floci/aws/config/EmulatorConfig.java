@@ -1799,6 +1799,28 @@ public interface EmulatorConfig {
         int vectorIndexBackfillSeconds();
 
         /**
+         * Milliseconds CreateTable keeps a table CREATING. 0 makes it ACTIVE at once.
+         * Env: FLOCI_SERVICES_DYNAMODB_TABLE_CREATING_MS
+         */
+        @WithDefault("0")
+        long tableCreatingMs();
+
+        /**
+         * Milliseconds DeleteTable keeps a table DELETING. 0 removes it at once.
+         * Env: FLOCI_SERVICES_DYNAMODB_TABLE_DELETING_MS
+         */
+        @WithDefault("0")
+        long tableDeletingMs();
+
+        /**
+         * Milliseconds an UpdateTable that changes throughput, billing mode, stream or table class
+         * keeps the table UPDATING. 0 keeps it ACTIVE.
+         * Env: FLOCI_SERVICES_DYNAMODB_TABLE_UPDATING_MS
+         */
+        @WithDefault("0")
+        long tableUpdatingMs();
+
+        /**
          * Seconds LatestRestorableDateTime of point-in-time recovery trails the current time. AWS
          * keeps it about five minutes behind.
          * Env: FLOCI_SERVICES_DYNAMODB_LATEST_RESTORABLE_LAG_SECONDS

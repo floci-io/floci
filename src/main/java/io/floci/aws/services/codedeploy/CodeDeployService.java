@@ -37,6 +37,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -760,13 +761,28 @@ public class CodeDeployService {
         return d;
     }
 
-    public List<String> listDeployments(String region, String appName, String groupName, List<String> statuses) {
+    /** A null {@code createdFrom} or {@code createdTo} leaves that end of the creation time range open. */
+    public List<String> listDeployments(String region, String appName, String groupName, List<String> statuses,
+                                        Instant createdFrom, Instant createdTo) {
         return deploymentsFor(region).values().stream()
                 .filter(d -> appName == null || appName.equals(d.getApplicationName()))
                 .filter(d -> groupName == null || groupName.equals(d.getDeploymentGroupName()))
                 .filter(d -> statuses == null || statuses.isEmpty() || statuses.contains(d.getStatus()))
+                .filter(d -> createdWithin(d, createdFrom, createdTo))
                 .map(Deployment::getDeploymentId)
                 .collect(Collectors.toList());
+    }
+
+    private static boolean createdWithin(Deployment deployment, Instant from, Instant to) {
+        if (from == null && to == null) {
+            return true;
+        }
+        if (deployment.getCreateTime() == null) {
+            return false;
+        }
+        double created = deployment.getCreateTime();
+        return (from == null || created >= EpochSeconds.fromInstant(from))
+                && (to == null || created <= EpochSeconds.fromInstant(to));
     }
 
     public Map<String, String> stopDeployment(String region, String deploymentId) {

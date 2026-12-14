@@ -37,12 +37,21 @@ public final class RequestSourceAddress {
 
     /** As above, with {@code peers} the registry of the clients Floci's TLS proxy carries, or null for none. */
     public static String of(HttpServerRequest request, ProxyPeerAddresses peers) {
+        SocketAddress client = socketAddressOf(request, peers);
+        return client == null ? null : client.host();
+    }
+
+    /**
+     * The socket address the request was made from, its port included: the client Floci's TLS proxy accepted, or
+     * the request's remote address. Null when the connection names none.
+     */
+    public static SocketAddress socketAddressOf(HttpServerRequest request) {
+        return socketAddressOf(request, proxyPeerAddresses());
+    }
+
+    private static SocketAddress socketAddressOf(HttpServerRequest request, ProxyPeerAddresses peers) {
         SocketAddress client = proxyClient(request, peers);
-        if (client != null) {
-            return client.host();
-        }
-        SocketAddress remote = request.remoteAddress();
-        return remote == null ? null : remote.host();
+        return client != null ? client : request.remoteAddress();
     }
 
     /**

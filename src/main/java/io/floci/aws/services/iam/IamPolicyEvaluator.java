@@ -26,7 +26,9 @@ import java.time.OffsetDateTime;
 import java.time.YearMonth;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.AbstractList;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -37,6 +39,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.IntPredicate;
+import java.util.function.Predicate;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -916,7 +919,7 @@ public class IamPolicyEvaluator {
 
     /**
      * Whether this operator answers for a key the request carries no value for, which is the same
-     * reading {@link #evaluateConditionBlock} applies when it meets one: an {@code ...IfExists}
+     * reading {@link #keyHolds} applies when it meets one: an {@code ...IfExists}
      * suffix, a {@code Null} asking for absence, a {@code ForAllValues} quantifier, and a negated
      * operator a missing key cannot match.
      */
@@ -1404,21 +1407,67 @@ public class IamPolicyEvaluator {
         return kept;
     }
 
+    /**
+     * The request context as a statement reads it: each key in lowercase, as condition key names are not case
+     * sensitive. A key the request spells more than one way with different values, as KMS keeps the encryption
+     * context pairs {@code Stage} and {@code stage} apart, holds each spelling's values ({@link Spellings}).
+     */
     private Map<String, List<String>> normalizeConditionContext(Map<String, List<String>> conditionCtx) {
         if (conditionCtx == null || conditionCtx.isEmpty()) {
             return Map.of();
         }
-        Map<String, List<String>> normalized = new LinkedHashMap<>();
+        Map<String, List<List<String>>> spellings = new LinkedHashMap<>();
         for (Map.Entry<String, List<String>> entry : conditionCtx.entrySet()) {
             if (entry.getKey() == null || entry.getValue() == null) {
                 continue;
             }
-            List<String> values = entry.getValue().stream()
-                    .filter(Objects::nonNull)
-                    .toList();
-            normalized.putIfAbsent(entry.getKey().toLowerCase(Locale.ROOT), values);
+            List<List<String>> spelled = spellings.computeIfAbsent(entry.getKey().toLowerCase(Locale.ROOT),
+                    key -> new ArrayList<>());
+            // A context normalized once already holds a key's spellings in one entry.
+            for (List<String> spelling : Spellings.of(entry.getValue())) {
+                List<String> values = spelling.stream()
+                        .filter(Objects::nonNull)
+                        .toList();
+                if (!spelled.contains(values)) {
+                    spelled.add(values);
+                }
+            }
         }
+        Map<String, List<String>> normalized = new LinkedHashMap<>();
+        spellings.forEach((key, spelled) ->
+                normalized.put(key, spelled.size() == 1 ? spelled.getFirst() : new Spellings(spelled)));
         return normalized;
+    }
+
+    /**
+     * The values of a condition key the request spells more than one way, each spelling's apart. The IAM User Guide
+     * says a tag condition "matches a resource tag key named either TagKey1 or tagkey1, but not both", without saying
+     * which, so {@link #matchesConditions} reads every spelling, and a statement holds only where it holds
+     * whichever one is read: an Allow's condition for every spelling, a Deny's for some spelling that meets every
+     * comparison of the key. As a list it holds the first spelling's values, which is what the context's other readers
+     * (a policy variable, a key's presence) see.
+     */
+    private static final class Spellings extends AbstractList<String> {
+        private final List<List<String>> spellings;
+
+        private Spellings(List<List<String>> spellings) {
+            this.spellings = List.copyOf(spellings);
+        }
+
+        /** Each spelling's values {@code values} holds, or {@code values} alone, null included, if it holds one. */
+        private static List<List<String>> of(List<String> values) {
+            return values instanceof Spellings spelled ? spelled.spellings : Collections.singletonList(values);
+        }
+
+        @Override
+        public String get(int index) {
+            return spellings.getFirst().get(index);
+        }
+
+        @Override
+        public int size() {
+            return spellings.getFirst().size();
+        }
     }
 
     /**
@@ -1554,7 +1603,7 @@ public class IamPolicyEvaluator {
         }
         return matchesAction(stmt, action)
                 && matchesResource(stmt, action, resource, ctx)
-                && matchesConditions(stmt.getConditions(), ctx, policyVariables(stmt));
+                && matchesConditions(stmt.getConditions(), ctx, policyVariables(stmt), stmt.isDeny());
     }
 
     private boolean conditionDirectlyMatchesPrincipalArn(Map<String, Map<String, List<String>>> conditions, String principalArn) {
@@ -1590,7 +1639,7 @@ public class IamPolicyEvaluator {
         if (match == PrincipalMatch.NONE
                 || !matchesAction(stmt, action)
                 || !matchesResource(stmt, action, resource, ctx)
-                || !matchesConditions(stmt.getConditions(), ctx, policyVariables(stmt))) {
+                || !matchesConditions(stmt.getConditions(), ctx, policyVariables(stmt), stmt.isDeny())) {
             return PrincipalMatch.NONE;
         }
         return match;
@@ -1759,7 +1808,7 @@ public class IamPolicyEvaluator {
                                       Map<String, List<String>> ctx) {
         return matchesAction(stmt, action)
                 && matchesResource(stmt, action, resource, ctx)
-                && matchesConditions(stmt.getConditions(), ctx, policyVariables(stmt));
+                && matchesConditions(stmt.getConditions(), ctx, policyVariables(stmt), stmt.isDeny());
     }
 
     /** Whether this statement's document declares the version that gives {@code ${...}} meaning. */
@@ -1869,35 +1918,56 @@ public class IamPolicyEvaluator {
     // -----------------------------------------------------------------------
 
     /**
-     * Evaluates one statement's {@code Condition} element against a request context, with the
-     * same operator semantics as every other policy this class reads. For policies this class
+     * Evaluates the {@code Condition} element of the statement {@code statement} against a request context, with the
+     * same operator semantics as every other policy this class reads, reading its {@code Effect} as they do
+     * ({@link Spellings}). For policies this class
      * does not match statements for itself: trust policies carry no {@code Resource} element, so
      * {@link AssumeRolePolicyEvaluator} matches their principal and action and asks here for the
      * condition. {@code policyVersion} is that document's own {@code Version} element, since a
      * {@code ${...}} is only a policy variable under the version that introduced them.
      */
-    boolean conditionMatches(JsonNode condition, Map<String, List<String>> conditionCtx,
+    boolean conditionMatches(JsonNode statement, Map<String, List<String>> conditionCtx,
                              String policyVersion) {
-        return matchesConditions(parseConditions(condition), normalizeConditionContext(conditionCtx),
-                PolicyVariableResolver.enabledFor(policyVersion));
+        return matchesConditions(parseConditions(statement.get("Condition")), normalizeConditionContext(conditionCtx),
+                PolicyVariableResolver.enabledFor(policyVersion), TrustPolicyStatements.denies(statement));
     }
 
     /**
      * Evaluates all condition blocks. AND between blocks, OR within each block's value list.
-     * Returns true if ALL blocks pass (or there are no conditions).
+     * Returns true if ALL blocks pass (or there are no conditions); a block whose operator Floci does not evaluate
+     * never passes. {@code deny} says the statement is a Deny, which decides how a key the request spells more than
+     * one way is read ({@link Spellings}): every comparison of a key, across all its blocks, reads the same spelling,
+     * an Allow's holding for every spelling and a Deny's for at least one.
      */
     private boolean matchesConditions(Map<String, Map<String, List<String>>> conditions,
-                                       Map<String, List<String>> ctx, boolean policyVariables) {
+                                       Map<String, List<String>> ctx, boolean policyVariables, boolean deny) {
         if (conditions == null || conditions.isEmpty()) {
             return true;
         }
-        for (Map.Entry<String, Map<String, List<String>>> entry : conditions.entrySet()) {
-            if (!evaluateConditionBlock(entry.getKey(), entry.getValue(), ctx, policyVariables)) {
+        Map<String, List<KeyComparison>> comparisonsByKey = new LinkedHashMap<>();
+        for (Map.Entry<String, Map<String, List<String>>> block : conditions.entrySet()) {
+            if (!isSupportedConditionOperator(block.getKey())) {
+                return false;
+            }
+            ParsedOperator parsed = parseOperator(block.getKey());
+            boolean substitute = policyVariables && VARIABLE_CONDITION_OPERATORS.contains(parsed.baseOp());
+            block.getValue().forEach((key, condValues) -> comparisonsByKey
+                    .computeIfAbsent(key.toLowerCase(Locale.ROOT), lowered -> new ArrayList<>())
+                    .add(new KeyComparison(parsed, condValues, substitute)));
+        }
+        for (Map.Entry<String, List<KeyComparison>> key : comparisonsByKey.entrySet()) {
+            Predicate<List<String>> holds = ctxValues -> key.getValue().stream().allMatch(comparison ->
+                    keyHolds(comparison.parsed(), comparison.condValues(), ctxValues, ctx, comparison.substitute()));
+            List<List<String>> spellings = Spellings.of(ctx.get(key.getKey()));
+            if (deny ? spellings.stream().noneMatch(holds) : !spellings.stream().allMatch(holds)) {
                 return false;
             }
         }
         return true;
     }
+
+    /** One operator's comparison of one condition key, {@code substitute} saying its values take policy variables. */
+    private record KeyComparison(ParsedOperator parsed, List<String> condValues, boolean substitute) {}
 
     /**
      * AWS set-operator quantifier. {@code ForAllValues:} requires every value the request
@@ -2031,78 +2101,48 @@ public class IamPolicyEvaluator {
         };
     }
 
-    private boolean evaluateConditionBlock(String operator,
-                                            Map<String, List<String>> keyValueMap,
-                                            Map<String, List<String>> ctx,
-                                            boolean policyVariables) {
-        if (!isSupportedConditionOperator(operator)) {
-            return false;
-        }
-        ParsedOperator parsed = parseOperator(operator);
+    /**
+     * Whether one operator's comparison of a key holds for the values {@code ctxValues} the request context has for
+     * it, null when it has none.
+     */
+    private boolean keyHolds(ParsedOperator parsed, List<String> condValues, List<String> ctxValues,
+                             Map<String, List<String>> ctx, boolean substitute) {
         String baseOp = parsed.baseOp();
-        boolean ifExists = parsed.ifExists();
-        boolean substitute = policyVariables && VARIABLE_CONDITION_OPERATORS.contains(baseOp);
-
-        for (Map.Entry<String, List<String>> entry : keyValueMap.entrySet()) {
-            String condKey = entry.getKey().toLowerCase(Locale.ROOT);
-            List<String> condValues = entry.getValue();
-            List<String> ctxValues = ctx.get(condKey);
-
-            if (ctxValues == null) {
-                if ("Null".equalsIgnoreCase(baseOp)) {
-                    // Null: {key: "true"} → key must be absent → pass when any condValue is "true"
-                    boolean expectAbsent = condValues.stream().anyMatch("true"::equalsIgnoreCase);
-                    if (!expectAbsent) {
-                        return false;
-                    }
-                    continue;
-                }
-                if (ifExists) {
-                    continue; // key missing + IfExists → pass this key
-                }
-                if (parsed.quantifier() == SetQuantifier.FOR_ALL_VALUES) {
-                    continue;
-                }
-                // A negated operator asks for the key not to match, and an absent key matches
-                // nothing, so the condition holds (IAM User Guide, condition operators). The set
-                // operators keep their own rule for an absent key.
-                if (parsed.quantifier() == SetQuantifier.NONE && isNegatedOperator(baseOp)) {
-                    continue;
-                }
-                return false; // key missing, no IfExists → fail entire block
-            }
-
+        if (ctxValues == null) {
             if ("Null".equalsIgnoreCase(baseOp)) {
-                // Key is present. An empty set counts as nonexistent for Null, matching AWS,
-                // so the Null:{key:"false"} guard that policies pair with ForAllValues still
-                // blocks a vacuous match. Null:{key:"true"} passes only when effectively absent.
-                boolean expectAbsent = condValues.stream().anyMatch("true"::equalsIgnoreCase);
-                boolean effectivelyAbsent = ctxValues.isEmpty();
-                if (expectAbsent != effectivelyAbsent) {
-                    return false;
-                }
-                continue;
+                // Null: {key: "true"} → key must be absent → pass when any condValue is "true"
+                return condValues.stream().anyMatch("true"::equalsIgnoreCase);
             }
-
-            boolean keyMatch = switch (parsed.quantifier()) {
-                // Every request value must match at least one policy value. An empty set
-                // matches vacuously, which is why real policies pair ForAllValues with a
-                // Null:{key:"false"} guard.
-                case FOR_ALL_VALUES -> ctxValues.stream()
-                        .allMatch(ctxValue -> matchesCondValues(baseOp, ctxValue, condValues, ctx, substitute));
-                // At least one request value must match. An empty set never matches.
-                case FOR_ANY_VALUE -> ctxValues.stream()
-                        .anyMatch(ctxValue -> matchesCondValues(baseOp, ctxValue, condValues, ctx, substitute));
-                // A bare operator against a multi-valued key is a policy authoring error in
-                // AWS; mirror that by comparing only the first value.
-                case NONE -> !ctxValues.isEmpty()
-                        && matchesCondValues(baseOp, ctxValues.getFirst(), condValues, ctx, substitute);
-            };
-            if (!keyMatch) {
-                return false;
-            }
+            // A key missing passes under IfExists and ForAllValues. A negated operator asks for the key not to
+            // match, and an absent key matches nothing, so the condition holds (IAM User Guide, condition
+            // operators). The set operators keep their own rule for an absent key. Anything else fails.
+            return parsed.ifExists()
+                    || parsed.quantifier() == SetQuantifier.FOR_ALL_VALUES
+                    || parsed.quantifier() == SetQuantifier.NONE && isNegatedOperator(baseOp);
         }
-        return true;
+
+        if ("Null".equalsIgnoreCase(baseOp)) {
+            // Key is present. An empty set counts as nonexistent for Null, matching AWS,
+            // so the Null:{key:"false"} guard that policies pair with ForAllValues still
+            // blocks a vacuous match. Null:{key:"true"} passes only when effectively absent.
+            boolean expectAbsent = condValues.stream().anyMatch("true"::equalsIgnoreCase);
+            return expectAbsent == ctxValues.isEmpty();
+        }
+
+        return switch (parsed.quantifier()) {
+            // Every request value must match at least one policy value. An empty set
+            // matches vacuously, which is why real policies pair ForAllValues with a
+            // Null:{key:"false"} guard.
+            case FOR_ALL_VALUES -> ctxValues.stream()
+                    .allMatch(ctxValue -> matchesCondValues(baseOp, ctxValue, condValues, ctx, substitute));
+            // At least one request value must match. An empty set never matches.
+            case FOR_ANY_VALUE -> ctxValues.stream()
+                    .anyMatch(ctxValue -> matchesCondValues(baseOp, ctxValue, condValues, ctx, substitute));
+            // A bare operator against a multi-valued key is a policy authoring error in
+            // AWS; mirror that by comparing only the first value.
+            case NONE -> !ctxValues.isEmpty()
+                    && matchesCondValues(baseOp, ctxValues.getFirst(), condValues, ctx, substitute);
+        };
     }
 
 

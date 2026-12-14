@@ -856,6 +856,35 @@ def test_a_client_served_over_query_names_its_list_of_tag_keys_as_its_last_query
         {"member": "TagKeys[]", "query": "TagKey[]"}]
 
 
+def test_a_list_of_structures_each_holding_a_key_alone_is_read_for_that_key(corrections, tmp_path):
+    """Elastic Load Balancing's 2012-06-01 RemoveTags sends `Tags` of `TagKeyOnly`, each with its `Key` alone: "The
+    list of tag keys to remove." """
+    models = untag(Tags="KeyOnlyList")
+    models["svc"]["shapes"]["KeyOnlyList"] = {"type": "list", "member": {"shape": "KeyOnly"}}
+    models["svc"]["shapes"]["KeyOnly"] = structure(Key="String")
+    descriptions(corrections, tmp_path, keys={("svc:UntagThing", "Tags"): True})
+    assert r.entry_for("svc:UntagThing", upstream(request_tags=True), models)["tagKeys"] == [
+        {"member": "Tags[]", "key": "Key"}]
+    assert r.validate(with_tag_keys({"member": "Tags[]", "key": "Key"})) == []
+
+
+@pytest.mark.parametrize("fields", [{"Key": "String", "Value": "String"}, {"Arn": "String"}, {"Key": "KeyList"}])
+def test_a_list_of_structures_holding_more_than_a_key_or_no_key_is_no_list_of_tag_keys(corrections, tmp_path, fields):
+    models = untag(Tags="Elements")
+    models["svc"]["shapes"]["Elements"] = {"type": "list", "member": {"shape": "Element"}}
+    models["svc"]["shapes"]["Element"] = structure(**fields)
+    descriptions(corrections, tmp_path, keys={("svc:UntagThing", "Tags"): True})
+    assert "tagKeys" not in r.entry_for("svc:UntagThing", upstream(request_tags=True), models)
+
+
+@pytest.mark.parametrize("member", [{"member": "Tags[]", "key": "Key Name"}, {"member": "Tags[]", "key": 1},
+                                    {"member": "Tags[]", "key": "Key\n"}, {"member": "Tags[]", "key": "Kéy"},
+                                    {"member": "Tags[]", "key": "Key", "location": "querystring"}])
+def test_a_key_of_listed_structures_that_is_no_member_or_is_in_the_query_string_is_refused(member):
+    problems = r._key_member_problems("svc:UntagThing", member)
+    assert any("each a structure's" in problem for problem in problems)
+
+
 def test_a_flattened_list_of_tag_keys_naming_its_elements_in_a_query_model_is_refused(corrections):
     models = untag(TagKeys="Flat")
     models["svc"]["metadata"]["protocol"] = "query"
@@ -1298,7 +1327,8 @@ def test_a_document_reading_lists_of_tag_keys_validates():
     (with_tag_keys({"member": "TagKeys{}"}), "no path to a top-level list of tag keys"),
     (with_tag_keys({"member": "TagKeys[]", "query": "TagKey{}"}), "in the Query protocol"),
     (with_tag_keys({"member": "TagKeys[]", "location": "header"}), "which this file does not read"),
-    (with_tag_keys({"member": "TagKeys[]", "key": "Key"}), "unknown field"),
+    (with_tag_keys({"member": "TagKeys[]", "value": "Value"}), "unknown field"),
+    (with_tag_keys({"member": "Tags[]", "key": "Key Name"}), "each a structure's"),
     (with_tag_keys(), "reads no list of tag keys"),
     (with_tag_keys({"member": "TagKeys[]"}, notRead="x"), "or is both"),
 ])

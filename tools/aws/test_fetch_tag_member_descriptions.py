@@ -125,6 +125,8 @@ def test_a_member_saying_its_tags_need_no_tagging_action_answers_nothing_and_bui
 @pytest.mark.parametrize("sentence", [
     "The tag keys.",
     "A list of tag keys to remove.",
+    # Elastic Load Balancing's 2012-06-01 RemoveTags `Tags`.
+    "The list of tag keys to remove.",
     "The tag keys that are associated with the resource ARN.",
     "A list of tag keys associated with tags that need to be removed from the resource.",
     "Specifies the keys in the tags that you want to remove.",

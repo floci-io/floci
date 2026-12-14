@@ -86,7 +86,7 @@ Stack deletion removes the owned configuration.
 | `GetDeployment` | Returns current deployment state; poll `status` until `Succeeded`, `Failed`, or `Stopped` |
 | `StopDeployment` | Signals an in-progress deployment to stop; transitions to `Stopped` |
 | `ContinueDeployment` | Accepted (no-op for fully automated deployments) |
-| `ListDeployments` | Returns deployment IDs filtered by application, group, or status |
+| `ListDeployments` | Returns deployment IDs filtered by application, group, status, or creation time range |
 | `BatchGetDeployments` | Returns info for multiple deployments |
 | `ListDeploymentTargets` | Returns target IDs for a deployment |
 | `BatchGetDeploymentTargets` | Returns target details including lifecycle event status |
