@@ -9,6 +9,8 @@ import org.junit.jupiter.api.Test;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
+import static io.floci.aws.core.common.AwsJsonController.CONTENT_TYPE_AWS_JSON_1_0;
+import static io.floci.aws.testing.RestAssuredJsonUtils.awsAction;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -19,7 +21,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 @QuarkusTest
 class SqsSendMessageChecksIntegrationTest {
 
-    private static final String JSON = "application/x-amz-json-1.0";
     private static final String FORM = "application/x-www-form-urlencoded";
     private static final String ROOT = "Root=1-5759e988-bd862e3fe1be46a994272793";
     private static final String MISSING_BODY = "The request must contain the parameter MessageBody.";
@@ -37,15 +38,12 @@ class SqsSendMessageChecksIntegrationTest {
     }
 
     private static String jsonQueue(String name) {
-        return given().contentType(JSON).header("X-Amz-Target", "AmazonSQS.CreateQueue")
-                .body("{\"QueueName\":\"" + name + "\"}")
-                .when().post("/").then().statusCode(200)
+        return json("CreateQueue", "{\"QueueName\":\"" + name + "\"}").statusCode(200)
                 .extract().jsonPath().getString("QueueUrl");
     }
 
-    private static ValidatableResponse json(String target, String body) {
-        return given().contentType(JSON).header("X-Amz-Target", "AmazonSQS." + target).body(body)
-                .when().post("/").then();
+    private static ValidatableResponse json(String action, String body) {
+        return awsAction("AmazonSQS", action, body, CONTENT_TYPE_AWS_JSON_1_0).then();
     }
 
     private static String queryQueue(String name) {
