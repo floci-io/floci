@@ -77,7 +77,7 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
         } else {
             String name = physicalName(props, "VectorBucketName", resource, ctx);
             rejectSameNameReplacement(ctx, updatesEntity, "bucket/" + name);
-            bucket = service.createVectorBucket(name, encryption(props, ctx, "AES256"), tags, ctx.region());
+            bucket = service.createVectorBucket(name, encryption(props, ctx, "AES256", true), tags, ctx.region());
         }
         resource.setPhysicalId(bucket.getVectorBucketArn());
         resource.getAttributes().put("VectorBucketArn", bucket.getVectorBucketArn());
@@ -115,7 +115,7 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
                 }
             }
             index = service.createIndex(bucketName, name, dimension, dataType, distanceMetric,
-                    keys, encryption(props, ctx, null), tags, ctx.region());
+                    keys, encryption(props, ctx, null, false), tags, ctx.region());
         }
         resource.setPhysicalId(index.getIndexArn());
         resource.getAttributes().put("IndexArn", index.getIndexArn());
@@ -157,7 +157,12 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
         return S3VectorsService.arnParts(arn, index, "ValidationError");
     }
 
-    private static Object encryption(JsonNode props, ProvisionContext ctx, String defaultType) {
+    /**
+     * The encryption configuration {@code props} give, with {@code defaultType} for a left-out SseType. A KmsKeyArn
+     * goes only with aws:kms, and with {@code keyWithKms} it is required there too, as the reference says of a
+     * vector bucket's: "required if and only if SseType is set to aws:kms".
+     */
+    private static Object encryption(JsonNode props, ProvisionContext ctx, String defaultType, boolean keyWithKms) {
         JsonNode config = props.path("EncryptionConfiguration");
         if (config.isMissingNode() || config.isNull()) {
             return null;
@@ -170,6 +175,9 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
         if ((type != null && !"AES256".equals(type) && !"aws:kms".equals(type))
                 || (key != null && !"aws:kms".equals(type))) {
             throw validation("EncryptionConfiguration requires AES256 or aws:kms; KmsKeyArn requires aws:kms.");
+        }
+        if (keyWithKms && key == null && "aws:kms".equals(type)) {
+            throw validation("KmsKeyArn is required when SseType is aws:kms.");
         }
         if (type == null) {
             return null;

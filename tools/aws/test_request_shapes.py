@@ -45,6 +45,7 @@ import regen_pricing_shapes
 import regen_logs_delivery_shapes
 import regen_resource_groups_shapes
 import regen_rekognition_shapes
+import regen_s3vectors_shapes
 import regen_securityhub_shapes
 import regen_sesv2_shapes
 import regen_sts_shapes
@@ -461,6 +462,7 @@ def test_build_constraints_output_is_stable():
     (regen_sts_shapes, "sts/2011-06-15", "sts-request-shapes.json", {}),
     (regen_account_shapes, "account/2021-02-01", "account-request-shapes.json", {}),
     (regen_kinesisvideo_shapes, "kinesisvideo/2017-09-30", "kinesisvideo-request-shapes.json", {}),
+    (regen_s3vectors_shapes, "s3vectors/2025-07-15", "s3vectors-request-shapes.json", {}),
     (regen_securityhub_shapes, "securityhub/2018-10-26", "securityhub-request-shapes.json",
      {"prepare": regen_securityhub_shapes.prepare}),
     (regen_ecr_shapes, "ecr/2015-09-21", "ecr-request-shapes.json", {}),
@@ -529,6 +531,7 @@ def vendored(script) -> tuple[str, ...]:
     regen_account_shapes,
     regen_kinesisvideo_shapes,
     regen_eventbridgev2_shapes,
+    regen_s3vectors_shapes,
 ])
 def test_each_vendored_constraints_file_carries_its_operations_and_resolves_its_shapes(script):
     doc = json.loads(script.OUTPUT.read_text(encoding="utf-8"))
