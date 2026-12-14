@@ -77,10 +77,7 @@ public class FirehoseJsonHandler {
                 }
                 String deliveryStreamType = request.has("DeliveryStreamType")
                         ? JsonNodes.asText(request.get("DeliveryStreamType")) : null;
-                if (deliveryStreamType != null && !DELIVERY_STREAM_TYPES.contains(deliveryStreamType)) {
-                    throw new AwsException("InvalidArgumentException",
-                            "DeliveryStreamType must be one of " + DELIVERY_STREAM_TYPES + ".", 400);
-                }
+                requireDeliveryStreamType(deliveryStreamType, "InvalidArgumentException");
                 KinesisStreamSource source = request.has("KinesisStreamSourceConfiguration")
                         ? mapper.treeToValue(request.get("KinesisStreamSourceConfiguration"), KinesisStreamSource.class)
                         : null;
@@ -165,10 +162,10 @@ public class FirehoseJsonHandler {
                 }
                 JsonNode typeNode = request.get("DeliveryStreamType");
                 String typeFilter = typeNode == null || typeNode.isNull() ? null : JsonNodes.asText(typeNode);
-                if (typeFilter != null && (!typeNode.isString() || !DELIVERY_STREAM_TYPES.contains(typeFilter))) {
-                    throw new AwsException("ValidationException",
-                            "DeliveryStreamType must be one of " + DELIVERY_STREAM_TYPES + ".", 400);
+                if (typeFilter != null && !typeNode.isString()) {
+                    throw deliveryStreamTypeError("ValidationException");
                 }
+                requireDeliveryStreamType(typeFilter, "ValidationException");
                 FirehoseService.DeliveryStreamPage page =
                         firehoseService.listDeliveryStreams(limit, startName, typeFilter);
                 yield Response.ok(Map.of(
@@ -298,6 +295,16 @@ public class FirehoseJsonHandler {
     /** DeliveryStreamType values the 2015-08-04 model enumerates. */
     private static final Set<String> DELIVERY_STREAM_TYPES = Set.of(
             "DirectPut", "KinesisStreamAsSource", "MSKAsSource", "DatabaseAsSource");
+
+    private static void requireDeliveryStreamType(String deliveryStreamType, String errorCode) {
+        if (deliveryStreamType != null && !DELIVERY_STREAM_TYPES.contains(deliveryStreamType)) {
+            throw deliveryStreamTypeError(errorCode);
+        }
+    }
+
+    private static AwsException deliveryStreamTypeError(String errorCode) {
+        return new AwsException(errorCode, "DeliveryStreamType must be one of " + DELIVERY_STREAM_TYPES + ".", 400);
+    }
 
     /**
      * Enforces a modeled list min/max. A missing member on the tag operations is
