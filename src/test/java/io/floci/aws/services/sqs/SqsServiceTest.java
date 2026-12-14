@@ -2743,7 +2743,7 @@ class SqsServiceTest {
         Queue queue = sqsService.createQueue("batch-q", null, "us-east-1");
         AwsException ex = assertThrows(AwsException.class, () ->
                 sqsService.validateBatchPayloadSize(queue.getQueueUrl(), "us-east-1", 1_100_000));
-        assertEquals("BatchRequestTooLong", ex.getErrorCode());
+        assertEquals("AWS.SimpleQueueService.BatchRequestTooLong", ex.getErrorCode());
         assertTrue(ex.getMessage().contains("1048576"));
     }
 
@@ -2754,7 +2754,7 @@ class SqsServiceTest {
         sqsService.validateBatchPayloadSize(queue.getQueueUrl(), "us-east-1", 1_000_000);
         AwsException ex = assertThrows(AwsException.class, () ->
                 sqsService.validateBatchPayloadSize(queue.getQueueUrl(), "us-east-1", 1_048_577));
-        assertEquals("BatchRequestTooLong", ex.getErrorCode());
+        assertEquals("AWS.SimpleQueueService.BatchRequestTooLong", ex.getErrorCode());
     }
 
     @Test
@@ -2765,7 +2765,7 @@ class SqsServiceTest {
         sqsService.validateBatchPayloadSize(queue.getQueueUrl(), "us-east-1", 1_048_576);
         AwsException ex = assertThrows(AwsException.class, () ->
                 sqsService.validateBatchPayloadSize(queue.getQueueUrl(), "us-east-1", 1_048_577));
-        assertEquals("BatchRequestTooLong", ex.getErrorCode());
+        assertEquals("AWS.SimpleQueueService.BatchRequestTooLong", ex.getErrorCode());
     }
 
     @Test
@@ -2775,17 +2775,18 @@ class SqsServiceTest {
         raised.validateBatchPayloadSize(queue.getQueueUrl(), "us-east-1", 1_572_864);
         AwsException ex = assertThrows(AwsException.class, () ->
                 raised.validateBatchPayloadSize(queue.getQueueUrl(), "us-east-1", 2_097_153));
-        assertEquals("BatchRequestTooLong", ex.getErrorCode());
+        assertEquals("AWS.SimpleQueueService.BatchRequestTooLong", ex.getErrorCode());
     }
 
     @Test
     void sendMessage_withAwsTraceHeader_isStoredAndReturnedOnReceive() {
         Queue q = sqsService.createQueue("traced", null, "us-east-1");
         sqsService.sendMessage(q.getQueueUrl(), "hi", 0, null, null, null,
-                "Root=1-abc-def", "us-east-1");
+                List.of(new SqsSystemAttributes.Attribute("AWSTraceHeader", "String",
+                        "Root=1-5759e988-bd862e3fe1be46a994272793", null)), "us-east-1");
         List<Message> received = sqsService.receiveMessage(q.getQueueUrl(), 1, 30, 0, "us-east-1");
         assertEquals(1, received.size());
-        assertEquals("Root=1-abc-def", received.get(0).getAwsTraceHeader());
+        assertEquals("Root=1-5759e988-bd862e3fe1be46a994272793", received.get(0).getAwsTraceHeader());
     }
 
     @Test
