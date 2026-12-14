@@ -1,6 +1,7 @@
 package io.floci.aws.services.codedeploy;
 
 import io.restassured.response.Response;
+import org.hamcrest.FeatureMatcher;
 import org.hamcrest.Matcher;
 
 import java.time.Duration;
@@ -11,7 +12,13 @@ import static org.hamcrest.Matchers.oneOf;
 
 final class CodeDeployTestWaits {
 
-    private static final Matcher<String> TERMINAL_STATUS = oneOf("Succeeded", "Failed", "Stopped");
+    private static final Matcher<Response> TERMINAL_DEPLOYMENT =
+            new FeatureMatcher<>(oneOf("Succeeded", "Failed", "Stopped"), "a deployment with status", "status") {
+                @Override
+                protected String featureValueOf(Response response) {
+                    return response.jsonPath().getString("deploymentInfo.status");
+                }
+            };
 
     private CodeDeployTestWaits() {
     }
@@ -24,6 +31,6 @@ final class CodeDeployTestWaits {
                 .atMost(timeout)
                 .until(() -> awsAction("CodeDeploy_20141006", "GetDeployment", request)
                                 .then().statusCode(200).extract().response(),
-                        response -> TERMINAL_STATUS.matches(response.jsonPath().getString("deploymentInfo.status")));
+                        TERMINAL_DEPLOYMENT);
     }
 }
