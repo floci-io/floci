@@ -1137,21 +1137,88 @@ class IamConditionContextResolverTest {
     }
 
     /**
+     * A key holding the ARN of another service's resource the request names by its name holds the ARN that service
+     * finds it by: {@code ecs:namespace} the ARN of the Cloud Map namespace of that name a Service Connect
+     * configuration names, or ListServicesByNamespace lists the services of; in a request a service makes for a
+     * caller, the caller's namespace, found in the caller's account alone. An ARN given is kept as it is, and a name
+     * that matches none of the caller's namespaces gives none.
+     */
+    @Test
+    void anArnKeyNamingAnotherServicesResourceByItsNameHoldsTheArnThatServiceFindsItBy() throws Exception {
+        String namespace = "arn:aws:servicediscovery:us-east-1:123456789012:namespace/ns-blue";
+        String callers = "arn:aws:servicediscovery:us-east-1:222222222222:namespace/ns-callers";
+        IamConditionContextResolver reading = resolverReading(new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "servicediscovery";
+            }
+
+            // Cloud Map's own requests give a namespace's id, which is never looked up as a name.
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public Optional<String> findNamedByOtherService(String type, String name, String region) {
+                return "namespace".equals(type) && "blue".equals(name) && "us-east-1".equals(region)
+                        ? Optional.of(namespace) : Optional.empty();
+            }
+
+            @Override
+            public Optional<String> findNamedByOtherServiceInAccount(String type, String name, String account,
+                                                                    String region) {
+                return "namespace".equals(type) && "blue".equals(name) && "222222222222".equals(account)
+                        ? Optional.of(callers) : Optional.empty();
+            }
+        });
+        assertEquals(List.of(namespace), reading.resolve("ecs", "ecs:ListServicesByNamespace",
+                webRequest("POST", "/", "{\"namespace\":\"blue\"}")).get("ecs:namespace"));
+        String other = "arn:aws:servicediscovery:us-east-1:123456789012:namespace/ns-other";
+        assertEquals(List.of(other), reading.resolve("ecs", "ecs:ListServicesByNamespace",
+                webRequest("POST", "/", "{\"namespace\":\"" + other + "\"}")).get("ecs:namespace"));
+        Map<String, List<String>> gone = reading.resolve("ecs", "ecs:ListServicesByNamespace",
+                webRequest("POST", "/", "{\"namespace\":\"gone\"}"));
+        assertTrue(gone == null || !gone.containsKey("ecs:namespace"), String.valueOf(gone));
+        String service = "{\"serviceName\":\"api\",\"taskDefinition\":\"web\","
+                + "\"serviceConnectConfiguration\":{\"enabled\":true,\"namespace\":\"blue\"}}";
+        assertEquals(List.of(namespace), reading.resolve("ecs", "ecs:CreateService",
+                webRequest("POST", "/", service)).get("ecs:namespace"));
+        assertEquals(List.of(namespace), reading.resolve("ecs", "ecs:UpdateService",
+                webRequest("POST", "/", service.replace("serviceName", "service"))).get("ecs:namespace"));
+        assertEquals(List.of(callers), reading.jsonRequestConditions("ecs:CreateService", mapper.readTree(service),
+                "us-east-1", "222222222222").get("ecs:namespace"));
+    }
+
+    /**
      * Every resource the request condition key table gives a key holding an ARN reads as the request resources table
-     * reads one, of the type it names, and none is of an action whose request is read from a form or parameters alone.
+     * reads one, of the type it names, or as the type of another service it names, which that service finds; none is
+     * of an action whose request is read from a form or parameters alone.
      */
     @Test
     void everyResourceTheTableGivesAnArnKeyIsOneTheRequestResourcesTableReads() {
         int read = 0;
+        int found = 0;
         for (Map.Entry<String, JsonNode> action : RequestConditionKeys.section("arnKeyResources").properties()) {
             for (Map.Entry<String, JsonNode> key : action.getValue().properties()) {
+                String type = JsonNodes.asText(key.getValue().path("type"));
                 RequestResourceMembers.Resource resource = RequestConditionKeys.arnResource(action.getKey(),
                         key.getKey());
-                assertEquals(List.of(JsonNodes.asText(key.getValue().path("type"))), resource.types());
+                if (key.getValue().has("namespace")) {
+                    assertNull(resource);
+                    assertEquals(new RequestConditionKeys.FoundResource(
+                            JsonNodes.asText(key.getValue().path("namespace")), type),
+                            RequestConditionKeys.foundResource(action.getKey(), key.getKey()));
+                    found++;
+                    continue;
+                }
+                assertNull(RequestConditionKeys.foundResource(action.getKey(), key.getKey()));
+                assertEquals(List.of(type), resource.types());
                 read++;
             }
         }
         assertEquals(49, read);
+        assertEquals(3, found);
         assertNull(RequestConditionKeys.arnResource("ecs:RunTask", "ecs:task"));
         // The requests read from a Query form or a URL's parameters alone name none by a name: STS's trust forms,
         // EC2 Instance Connect's tunnels and Session Manager's channels.

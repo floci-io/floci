@@ -1417,14 +1417,64 @@ def test_a_vendored_page_gives_an_arn_key_the_resource_its_actions_own_resources
         r.arn_key_resources({"svc:UpdateService": {"svc:cluster": ["cluster"]}}, key_types)
 
 
+def test_a_vendored_page_gives_an_arn_key_the_type_of_another_service_that_finds_what_it_names(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    namespace = "arn:${Partition}:other:${Region}:${Account}:namespace/${NamespaceId}"
+    table = arn_key_table(tmp_path, {"svc:UpdateService": {"resources": [SERVICE]}})
+    formats = json.loads(table.read_text())
+    formats["arnFormats"]["other"] = {"namespace": namespace}
+    table.write_text(json.dumps(formats))
+    monkeypatch.setattr(r, "REQUEST_RESOURCES", table)
+    members = {"svc:ListServicesByNamespace": {"svc:namespace": ["namespace"]},
+               "svc:CreateService": {"svc:namespace": ["serviceConnectConfiguration.namespace"]}}
+    key_types = {"svc:namespace": ["ARN"], "svc:cluster": ["ARN"]}
+
+    def paged(page):
+        monkeypatch.setitem(r.SERVICES, "svc", {**r.NO_SERVICE, "resources": page})
+
+    # The other service's type, with nothing filled from the member, which gives the resource as that service finds it.
+    paged({"svc:namespace": {"type": "namespace", "arn": namespace, "namespace": "other"}})
+    found = {"namespace": "other", "type": "namespace"}
+    assert r.arn_key_resources(members, key_types) == {
+        "svc:CreateService": {"svc:namespace": found}, "svc:ListServicesByNamespace": {"svc:namespace": found}}
+    # A page's ARN the other service's table gives otherwise, or none of, is refused.
+    paged({"svc:namespace": {"type": "namespace", "arn": namespace.replace("namespace/", "namespaces/"),
+                             "namespace": "other"}})
+    with pytest.raises(ValueError, match="which the request resources table gives as"):
+        r.arn_key_resources(members, key_types)
+    paged({"svc:namespace": {"type": "namespace", "arn": namespace, "namespace": "unknown"}})
+    with pytest.raises(ValueError, match="gives as None"):
+        r.arn_key_resources(members, key_types)
+    # So is a member the action's own resources fill a variable from.
+    paged({"svc:cluster": {"type": "namespace", "arn": namespace, "namespace": "other"}})
+    with pytest.raises(ValueError, match="in its own resources, and a vendored page as other's namespace"):
+        r.arn_key_resources({"svc:UpdateService": {"svc:cluster": ["cluster"]}}, key_types)
+
+
+def test_a_vendored_page_giving_another_services_type_reads_the_member_botocore_names_as_the_key():
+    import regen_request_condition_keys as r
+    # The page names no member: the key is read from the one botocore names as it is, as any other key.
+    ecs = r.vendored_service("ecs")
+    assert ecs["resources"] == {"ecs:namespace": {
+        "type": "namespace", "arn": "arn:${Partition}:servicediscovery:${Region}:${Account}:namespace/${NamespaceId}",
+        "namespace": "servicediscovery"}}
+    assert "ecs:namespace" not in ecs["request"]
+
+
 def test_the_vendored_table_gives_a_name_or_an_id_the_arn_of_what_it_names():
     import regen_request_condition_keys as r
     document = json.loads(OUTPUT.read_text())
     resources = document["arnKeyResources"]
     cluster = {"type": "cluster", "fill": {"ClusterName": "cluster"}}
     assert sorted({key for keys in resources.values() for key in keys}) == [
-        "ecs:cluster", "ecs:service", "ecs:task", "emr-containers:JobTemplateArn", "secretsmanager:SecretId"]
-    assert sum(len(keys) for keys in resources.values()) == 49
+        "ecs:cluster", "ecs:namespace", "ecs:service", "ecs:task", "emr-containers:JobTemplateArn",
+        "secretsmanager:SecretId"]
+    assert sum(len(keys) for keys in resources.values()) == 52
+    # The Cloud Map namespace a Service Connect configuration, or ListServicesByNamespace, names by its name or ARN.
+    assert {action: keys["ecs:namespace"] for action, keys in resources.items() if "ecs:namespace" in keys} == {
+        action: {"namespace": "servicediscovery", "type": "namespace"}
+        for action in ("ecs:CreateService", "ecs:ListServicesByNamespace", "ecs:UpdateService")}
+    assert document["members"]["ecs:CreateService"]["ecs:namespace"] == ["serviceConnectConfiguration.namespace"]
     # The job template StartJobRun's jobTemplateId gives by its ID, as the vendored reference names it.
     assert resources["emr-containers:StartJobRun"] == {"emr-containers:JobTemplateArn": {
         "type": "jobTemplate", "fill": {"JobTemplateId": "jobTemplateId"}}}

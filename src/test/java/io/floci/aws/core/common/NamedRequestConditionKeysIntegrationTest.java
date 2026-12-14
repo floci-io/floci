@@ -61,6 +61,7 @@ class NamedRequestConditionKeysIntegrationTest {
 
     private static final String ACCOUNT = "000000000000";
     private static final String ECS = "AmazonEC2ContainerServiceV20141113.";
+    private static final String CLOUD_MAP = "Route53AutoNaming_v20170314.";
 
     @TestHTTPResource("/")
     URI endpoint;
@@ -373,6 +374,74 @@ class NamedRequestConditionKeysIntegrationTest {
                 .body(containsString("emr-containers:StartJobRun")).body(containsString("with an explicit deny"));
         rest(user.accessKeyId(), "emr-containers").body(run.formatted(suffix(), otherId))
                 .post("/virtualclusters/" + cluster + "/jobruns").then().statusCode(200);
+    }
+
+    /**
+     * {@code ecs:namespace} of a request naming the Cloud Map namespace of its Service Connect configuration, or the
+     * one whose services it lists, by its name is the ARN Cloud Map holds that namespace under, so a condition on that
+     * ARN refuses a request naming the namespace either way, and serves one naming another namespace.
+     */
+    @Test
+    void anEcsNamespaceNamedByItsNameIsCheckedOnTheArnCloudMapHoldsItUnder() {
+        String held = "held-" + suffix();
+        String other = "other-" + suffix();
+        String heldArn = cloudMapNamespace(held);
+        cloudMapNamespace(other);
+        UserCredentials listing = deniedWhen("ecs:ListServicesByNamespace",
+                "{\"ArnEquals\":{\"ecs:namespace\":\"" + heldArn + "\"}}");
+        String byNamespace = "{\"namespace\":\"%s\"}";
+        for (String named : List.of(held, heldArn)) {
+            json("ecs", ECS + "ListServicesByNamespace", listing.accessKeyId(), byNamespace.formatted(named))
+                    .statusCode(400).body(containsString("AccessDenied"))
+                    .body(containsString("with an explicit deny"));
+        }
+        json("ecs", ECS + "ListServicesByNamespace", listing.accessKeyId(), byNamespace.formatted(other))
+                .body(not(containsString("AccessDenied")));
+        UserCredentials creating = deniedWhen("ecs:CreateService",
+                "{\"ArnEquals\":{\"ecs:namespace\":\"" + heldArn + "\"}}");
+        String service = "{\"cluster\":\"named-keys-%s\",\"serviceName\":\"api\",\"taskDefinition\":\"web\","
+                + "\"serviceConnectConfiguration\":{\"enabled\":true,\"namespace\":\"%s\"}}";
+        json("ecs", ECS + "CreateService", creating.accessKeyId(), service.formatted(suffix(), held)).statusCode(400)
+                .body(containsString("AccessDenied")).body(containsString("with an explicit deny"));
+        json("ecs", ECS + "CreateService", creating.accessKeyId(), service.formatted(suffix(), other))
+                .body(not(containsString("AccessDenied")));
+    }
+
+    /**
+     * Cloud Map's own requests name a namespace by its ID, which is never looked up as a name: a GetNamespace naming
+     * one namespace's ID is checked on that namespace's ARN even where another namespace has that ID as its name, so a
+     * deny on the ARN refuses it, and serves a GetNamespace naming the other namespace's ID.
+     */
+    @Test
+    void aCloudMapNamespaceNamedByItsIdIsCheckedOnItsOwnArnWhereAnotherHasThatIdAsItsName() {
+        String held = cloudMapNamespace("held-" + suffix());
+        String id = held.substring(held.lastIndexOf('/') + 1);
+        String other = cloudMapNamespace(id);
+        String otherId = other.substring(other.lastIndexOf('/') + 1);
+        UserCredentials user = deniedOn("servicediscovery:GetNamespace", held, null);
+        json("servicediscovery", CLOUD_MAP + "GetNamespace", user.accessKeyId(), "{\"Id\":\"" + id + "\"}")
+                .statusCode(400).body(containsString("AccessDenied")).body(containsString("with an explicit deny"));
+        json("servicediscovery", CLOUD_MAP + "GetNamespace", user.accessKeyId(), "{\"Id\":\"" + otherId + "\"}")
+                .statusCode(200);
+    }
+
+    /** The ARN of a new HTTP namespace of Cloud Map named {@code name}, deleted after the test. */
+    private String cloudMapNamespace(String name) {
+        json("servicediscovery", CLOUD_MAP + "CreateHttpNamespace", ACCOUNT, "{\"Name\":\"" + name + "\"}")
+                .statusCode(200);
+        cleanup.register(() -> {
+            String id = cloudMapNamespaceField(name, "Id");
+            if (id != null) {
+                json("servicediscovery", CLOUD_MAP + "DeleteNamespace", ACCOUNT, "{\"Id\":\"" + id + "\"}");
+            }
+        });
+        return cloudMapNamespaceField(name, "Arn");
+    }
+
+    /** {@code field} of the caller's Cloud Map namespace named {@code name}; null when it has none of that name. */
+    private String cloudMapNamespaceField(String name, String field) {
+        return json("servicediscovery", CLOUD_MAP + "ListNamespaces", ACCOUNT, "{}").statusCode(200).extract()
+                .jsonPath().getString("Namespaces.find { it.Name == '" + name + "' }." + field);
     }
 
     /** A job template EMR on EKS holds, by its ARN, deleted after the test. */
@@ -958,12 +1027,21 @@ class NamedRequestConditionKeysIntegrationTest {
 
     /** A new user allowed everything, but denied {@code action} under {@code condition}. */
     private UserCredentials deniedWhen(String action, String condition) {
+        return deniedOn(action, "*", condition);
+    }
+
+    /**
+     * A new user allowed everything, but denied {@code action} on {@code resource}, under {@code condition} where one
+     * is given.
+     */
+    private UserCredentials deniedOn(String action, String resource, String condition) {
         String name = "named-keys-" + suffix();
         String authorization = auth(ACCOUNT, "iam");
         UserCredentials user = EnforcementFixtures.createUser(cleanup, endpoint.getPort(), authorization, name);
         EnforcementFixtures.putUserPolicy(endpoint.getPort(), authorization, name, "named-keys", """
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"},
-                {"Effect":"Deny","Action":"%s","Resource":"*","Condition":%s}]}""".formatted(action, condition));
+                {"Effect":"Deny","Action":"%s","Resource":"%s"%s}]}""".formatted(action, resource,
+                condition == null ? "" : ",\"Condition\":" + condition));
         return user;
     }
 
