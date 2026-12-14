@@ -577,6 +577,44 @@ class SqsServiceTest {
     }
 
     @Test
+    void listDeadLetterSourceQueuesPagesInNameOrder() {
+        String region = "eu-west-1";
+        sqsService.createQueue("dlq-target", null, region);
+        String redrive = "{\"deadLetterTargetArn\":\"" + "arn:aws:sqs:eu-west-1:000000000000:dlq-target"
+                + "\",\"maxReceiveCount\":\"2\"}";
+        sqsService.createQueue("src-b", Map.of("RedrivePolicy", redrive), region);
+        sqsService.createQueue("src-a", Map.of("RedrivePolicy", redrive), region);
+        String dlqUrl = BASE_URL + "/000000000000/dlq-target";
+
+        PaginatedResult<String> first = sqsService.listDeadLetterSourceQueues(dlqUrl, 1, null, region);
+        assertEquals(List.of(BASE_URL + "/000000000000/src-a"), first.items());
+        assertNotNull(first.nextToken());
+        PaginatedResult<String> second =
+                sqsService.listDeadLetterSourceQueues(dlqUrl, 1, first.nextToken(), region);
+        assertEquals(List.of(BASE_URL + "/000000000000/src-b"), second.items());
+        assertNull(second.nextToken());
+        assertNull(sqsService.listDeadLetterSourceQueues(dlqUrl, null, null, region).nextToken());
+    }
+
+    @Test
+    void listDeadLetterSourceQueuesRefusesATokenIssuedForAnotherQueue() {
+        String region = "eu-west-1";
+        for (String target : List.of("dlq-one", "dlq-two")) {
+            sqsService.createQueue(target, null, region);
+            String redrive = "{\"deadLetterTargetArn\":\"arn:aws:sqs:eu-west-1:000000000000:" + target
+                    + "\",\"maxReceiveCount\":\"2\"}";
+            sqsService.createQueue("src-" + target + "-a", Map.of("RedrivePolicy", redrive), region);
+            sqsService.createQueue("src-" + target + "-b", Map.of("RedrivePolicy", redrive), region);
+        }
+        String token = sqsService.listDeadLetterSourceQueues(BASE_URL + "/000000000000/dlq-one", 1, null, region)
+                .nextToken();
+
+        AwsException refused = assertThrows(AwsException.class, () -> sqsService.listDeadLetterSourceQueues(
+                BASE_URL + "/000000000000/dlq-two", 1, token, region));
+        assertEquals("InvalidParameterValue", refused.getErrorCode());
+    }
+
+    @Test
     void listQueuesOmitsNextTokenOnLastPage() {
         String region = "eu-west-1";
         sqsService.createQueue("last-a", null, region);

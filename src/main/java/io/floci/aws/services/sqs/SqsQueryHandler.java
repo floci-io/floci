@@ -505,10 +505,15 @@ public class SqsQueryHandler {
 
     private Response handleListDeadLetterSourceQueues(MultivaluedMap<String, String> params, String region) {
         String queueUrl = getParam(params, "QueueUrl");
-        List<String> queues = sqsService.listDeadLetterSourceQueues(queueUrl, region);
+        Integer maxResults = getOptionalIntParam(params, "MaxResults");
+        String nextToken = getParam(params, "NextToken");
+        PaginatedResult<String> page = sqsService.listDeadLetterSourceQueues(queueUrl, maxResults, nextToken, region);
         XmlBuilder xml = new XmlBuilder();
-        for (String q : queues) {
+        for (String q : page.items()) {
             xml.elem("QueueUrl", q);
+        }
+        if (page.nextToken() != null) {
+            xml.elem("NextToken", page.nextToken());
         }
         return Response.ok(AwsQueryResponse.envelope("ListDeadLetterSourceQueues", null, xml.build())).build();
     }

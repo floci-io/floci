@@ -530,11 +530,16 @@ public class SqsJsonHandler {
 
     private Response handleListDeadLetterSourceQueues(JsonNode request, String region) {
         String queueUrl = JsonNodes.asText(request.path("QueueUrl"), null);
-        List<String> queues = sqsService.listDeadLetterSourceQueues(queueUrl, region);
+        Integer maxResults = getOptionalIntField(request, "MaxResults");
+        String nextToken = JsonNodes.asText(request.path("NextToken"), null);
+        PaginatedResult<String> page = sqsService.listDeadLetterSourceQueues(queueUrl, maxResults, nextToken, region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode urls = response.putArray("queueUrls");
-        for (String q : queues) {
+        for (String q : page.items()) {
             urls.add(q);
+        }
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
         }
         return Response.ok(response).build();
     }
