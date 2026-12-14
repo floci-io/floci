@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -46,6 +47,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class OrganizationsCfnIntegrationTest {
 
     private static final String MANAGEMENT_ACCOUNT = "666666666666";
+    private static final String CFN_AUTHORIZATION = "AWS4-HMAC-SHA256 Credential=" + MANAGEMENT_ACCOUNT
+            + "/20260823/us-east-1/cloudformation/aws4_request, SignedHeaders=host, Signature=abc";
     private static final String STACK_NAME = "organizations-stack";
     private static final String ORGANIZATIONS_TARGET = "AWSOrganizationsV20161128.";
     private static final String JSON_1_1 = "application/x-amz-json-1.1";
@@ -149,8 +152,7 @@ class OrganizationsCfnIntegrationTest {
 
     private static Response cloudFormation(String action, String... formParams) {
         RequestSpecification request = given()
-                .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + MANAGEMENT_ACCOUNT
-                        + "/20260823/us-east-1/cloudformation/aws4_request, SignedHeaders=host, Signature=abc")
+                .header("Authorization", CFN_AUTHORIZATION)
                 .contentType("application/x-www-form-urlencoded")
                 .formParam("Action", action);
         for (int i = 0; i < formParams.length; i += 2) {
@@ -361,10 +363,7 @@ class OrganizationsCfnIntegrationTest {
     @Test
     @Order(9)
     void deleteStackTearsTheOrganizationDown() {
-        cloudFormation("DeleteStack", "StackName", STACK_NAME).then().statusCode(200);
-
-        await().atMost(Duration.ofSeconds(30)).pollInterval(200, TimeUnit.MILLISECONDS).until(() ->
-                organizations("DescribeOrganization", "{}").statusCode() == 400);
+        CfnStackWaits.deleteStack(STACK_NAME, CFN_AUTHORIZATION, Duration.ofSeconds(30));
 
         organizations("DescribeOrganization", "{}")
                 .then().statusCode(400)
