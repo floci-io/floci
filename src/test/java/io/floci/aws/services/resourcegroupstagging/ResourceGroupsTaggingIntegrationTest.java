@@ -1,0 +1,587 @@
+package io.floci.aws.services.resourcegroupstagging;
+
+import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.MethodOrderer;
+import org.junit.jupiter.api.Order;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestMethodOrder;
+
+import java.util.Collections;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
+
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.*;
+
+/**
+ * Integration tests for the Resource Groups Tagging API.
+ * Uses JSON 1.1 protocol (X-Amz-Target: ResourceGroupsTaggingAPI_20170126.*).
+ * Unscoped queries also return tagged resources other test classes left in the shared
+ * application, so they assert on this class's ARNs rather than on result counts.
+ */
+@QuarkusTest
+@TestMethodOrder(MethodOrderer.OrderAnnotation.class)
+class ResourceGroupsTaggingIntegrationTest {
+
+    private static final String CONTENT_TYPE = "application/x-amz-json-1.1";
+    private static final String TARGET_PREFIX = "ResourceGroupsTaggingAPI_20170126.";
+
+    private static final String ARN_INSTANCE = "arn:aws:ec2:us-east-1:000000000000:instance/i-abc123";
+    private static final String ARN_BUCKET   = "arn:aws:s3:::my-test-bucket";
+    private static final String ARN_FUNCTION = "arn:aws:lambda:us-east-1:000000000000:function/my-func";
+
+    @BeforeAll
+    static void configureRestAssured() {
+        RestAssuredJsonUtils.configureAwsContentTypes();
+    }
+
+    // ─── TagResources ──────────────────────────────────────────────────────────
+
+    @Test
+    @Order(1)
+    void tagResources() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {
+                  "ResourceARNList": ["%s", "%s"],
+                  "Tags": {"Environment": "prod", "Team": "platform"}
+                }
+                """.formatted(ARN_INSTANCE, ARN_BUCKET))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("FailedResourcesMap", anEmptyMap());
+    }
+
+    @Test
+    @Order(2)
+    void tagResourcesSecond() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {
+                  "ResourceARNList": ["%s"],
+                  "Tags": {"Environment": "staging", "Team": "data"}
+                }
+                """.formatted(ARN_FUNCTION))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("FailedResourcesMap", anEmptyMap());
+    }
+
+    // ─── GetResources ──────────────────────────────────────────────────────────
+
+    @Test
+    @Order(3)
+    void getResourcesAll() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetResources")
+            .contentType(CONTENT_TYPE)
+            .body("{}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("ResourceTagMappingList.size()", greaterThanOrEqualTo(3))
+            .body("ResourceTagMappingList.ResourceARN", hasItems(ARN_INSTANCE, ARN_BUCKET, ARN_FUNCTION));
+    }
+
+    @Test
+    @Order(4)
+    void getResourcesByArnList() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": ["%s"]}
+                """.formatted(ARN_INSTANCE))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("ResourceTagMappingList.size()", equalTo(1))
+            .body("ResourceTagMappingList[0].ResourceARN", equalTo(ARN_INSTANCE))
+            .body("ResourceTagMappingList[0].Tags.size()", equalTo(2));
+    }
+
+    @Test
+    @Order(5)
+    void getResourcesByTagFilter() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {
+                  "TagFilters": [
+                    {"Key": "Environment", "Values": ["prod"]}
+                  ]
+                }
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("ResourceTagMappingList.ResourceARN", hasItems(ARN_INSTANCE, ARN_BUCKET))
+            .body("ResourceTagMappingList.ResourceARN", not(hasItem(ARN_FUNCTION)));
+    }
+
+    @Test
+    @Order(6)
+    void getResourcesByTagFilterKeyOnly() {
+        // Values empty → match any resource that has the key
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {
+                  "TagFilters": [
+                    {"Key": "Team", "Values": []}
+                  ]
+                }
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("ResourceTagMappingList.ResourceARN", hasItems(ARN_INSTANCE, ARN_BUCKET, ARN_FUNCTION));
+    }
+
+    @Test
+    @Order(7)
+    void getResourcesByResourceTypeFilter() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceTypeFilters": ["ec2:instance"]}
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("ResourceTagMappingList.ResourceARN", hasItem(ARN_INSTANCE))
+            .body("ResourceTagMappingList.ResourceARN",
+                    everyItem(startsWith("arn:aws:ec2:us-east-1:000000000000:instance/")));
+    }
+
+    @Test
+    @Order(8)
+    void getResourcesByServiceTypeFilter() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceTypeFilters": ["lambda"]}
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("ResourceTagMappingList.ResourceARN", hasItem(ARN_FUNCTION))
+            .body("ResourceTagMappingList.ResourceARN", everyItem(startsWith("arn:aws:lambda:")));
+    }
+
+    @Test
+    @Order(9)
+    void getResourcesPagination() {
+        // ResourcesPerPage=1 → first page has 1 item and a pagination token
+        String paginationToken = given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourcesPerPage": 1}
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("ResourceTagMappingList.size()", equalTo(1))
+            .body("PaginationToken", not(emptyString()))
+        .extract().path("PaginationToken");
+
+        // Second page using the token
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourcesPerPage": 1, "PaginationToken": "%s"}
+                """.formatted(paginationToken))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("ResourceTagMappingList.size()", equalTo(1));
+    }
+
+    // ─── GetTagKeys ────────────────────────────────────────────────────────────
+
+    @Test
+    @Order(10)
+    void getTagKeys() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetTagKeys")
+            .contentType(CONTENT_TYPE)
+            .body("{}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("TagKeys", hasItems("Environment", "Team"))
+            .body("PaginationToken", notNullValue());
+    }
+
+    // ─── GetTagValues ──────────────────────────────────────────────────────────
+
+    @Test
+    @Order(11)
+    void getTagValues() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetTagValues")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"Key": "Environment"}
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("TagValues", hasItems("prod", "staging"));
+    }
+
+    // ─── UntagResources ────────────────────────────────────────────────────────
+
+    @Test
+    @Order(12)
+    void untagResources() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "UntagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {
+                  "ResourceARNList": ["%s"],
+                  "TagKeys": ["Team"]
+                }
+                """.formatted(ARN_INSTANCE))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("FailedResourcesMap", anEmptyMap());
+    }
+
+    @Test
+    @Order(13)
+    void getResourcesAfterUntag() {
+        // ARN_INSTANCE should now only have "Environment" tag
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": ["%s"]}
+                """.formatted(ARN_INSTANCE))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("ResourceTagMappingList[0].Tags.size()", equalTo(1))
+            .body("ResourceTagMappingList[0].Tags[0].Key", equalTo("Environment"))
+            .body("ResourceTagMappingList[0].Tags[0].Value", equalTo("prod"));
+    }
+
+    @Test
+    @Order(14)
+    void getResourcesRejectsAnEmptyArnList() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetResources")
+            .contentType(CONTENT_TYPE)
+            .body("{\"ResourceARNList\": []}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterException"));
+    }
+
+    @Test
+    @Order(15)
+    void getResourcesAcceptsOneHundredArns() {
+        String arns = String.join(",", Collections.nCopies(100, "\"" + ARN_INSTANCE + "\""));
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetResources")
+            .contentType(CONTENT_TYPE)
+            .body("{\"ResourceARNList\": [%s]}".formatted(arns))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("ResourceTagMappingList.size()", equalTo(1));
+    }
+
+    @Test
+    @Order(16)
+    void getResourcesRejectsMoreThanOneHundredArns() {
+        String arns = String.join(",", Collections.nCopies(101, "\"" + ARN_INSTANCE + "\""));
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetResources")
+            .contentType(CONTENT_TYPE)
+            .body("{\"ResourceARNList\": [%s]}".formatted(arns))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("InvalidParameterException"));
+    }
+
+    // ─── Write request validation ──────────────────────────────────────────────
+
+    /** AWS declares ResourceARNList for TagResources and UntagResources as a required list of 1 to 20 ARNs,
+     *  and Tags and TagKeys as required collections of 1 to 50 entries. A body outside those bounds is
+     *  refused by Smithy's validation layer, which answers ValidationException rather than the
+     *  InvalidParameterException the two operations declare. */
+    @Test
+    @Order(21)
+    void tagResourcesRejectsAMissingArnList() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"Tags": {"Environment": "prod"}}
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value null at 'resourceARNList' "
+                    + "failed to satisfy constraint: Member must not be null"));
+    }
+
+    @Test
+    @Order(22)
+    void tagResourcesRejectsAnEmptyArnList() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": [], "Tags": {"Environment": "prod"}}
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value at 'resourceARNList' "
+                    + "failed to satisfy constraint: Member must have length greater than or equal to 1"));
+    }
+
+    @Test
+    @Order(23)
+    void tagResourcesAcceptsTwentyArns() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": [%s], "Tags": {"Environment": "prod"}}
+                """.formatted(arnList(20)))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("FailedResourcesMap", anEmptyMap());
+    }
+
+    @Test
+    @Order(24)
+    void tagResourcesRejectsTwentyOneArns() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": [%s], "Tags": {"Environment": "prod"}}
+                """.formatted(arnList(21)))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value at 'resourceARNList' "
+                    + "failed to satisfy constraint: Member must have length less than or equal to 20"));
+    }
+
+    @Test
+    @Order(25)
+    void tagResourcesRejectsAMissingTags() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": ["%s"]}
+                """.formatted(ARN_INSTANCE))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value null at 'tags' "
+                    + "failed to satisfy constraint: Member must not be null"));
+    }
+
+    @Test
+    @Order(26)
+    void tagResourcesRejectsAnEmptyTagsMap() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": ["%s"], "Tags": {}}
+                """.formatted(ARN_INSTANCE))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value '{}' at 'tags' "
+                    + "failed to satisfy constraint: Member must have length greater than or equal to 1"));
+    }
+
+    /** The recorded refusal of 51 tags quotes the map the call handed AWS, in that map's own order. */
+    @Test
+    @Order(27)
+    void tagResourcesRejectsFiftyOneTags() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": ["%s"], "Tags": %s}
+                """.formatted(ARN_INSTANCE, tags(51)))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value '"
+                    + IntStream.rangeClosed(1, 51).mapToObj(i -> "k" + i + "=v" + i)
+                            .collect(Collectors.joining(", ", "{", "}"))
+                    + "' at 'tags' failed to satisfy constraint: "
+                    + "Member must have length less than or equal to 50"));
+    }
+
+    @Test
+    @Order(28)
+    void untagResourcesRejectsAMissingTagKeys() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "UntagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": ["%s"]}
+                """.formatted(ARN_INSTANCE))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value null at 'tagKeys' "
+                    + "failed to satisfy constraint: Member must not be null"));
+    }
+
+    @Test
+    @Order(29)
+    void untagResourcesRejectsAnEmptyTagKeysList() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "UntagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": ["%s"], "TagKeys": []}
+                """.formatted(ARN_INSTANCE))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value at 'tagKeys' "
+                    + "failed to satisfy constraint: Member must have length greater than or equal to 1"));
+    }
+
+    @Test
+    @Order(30)
+    void untagResourcesRejectsTwentyOneArns() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "UntagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": [%s], "TagKeys": ["Team"]}
+                """.formatted(arnList(21)))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value at 'resourceARNList' "
+                    + "failed to satisfy constraint: Member must have length less than or equal to 20"));
+    }
+
+    /** A rejected request tags none of the ARNs it named, so one of them keeps the tags it already had. */
+    @Test
+    @Order(31)
+    void rejectedWritesLeaveTheTagsUntouched() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "TagResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": ["%s", %s], "Tags": {"Extra": "value"}}
+                """.formatted(ARN_INSTANCE, arnList(20)))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400);
+
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "GetResources")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"ResourceARNList": ["%s"]}
+                """.formatted(ARN_INSTANCE))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("ResourceTagMappingList[0].Tags.size()", equalTo(1))
+            .body("ResourceTagMappingList[0].Tags[0].Key", equalTo("Environment"));
+    }
+
+    private static String arnList(int count) {
+        return IntStream.rangeClosed(1, count)
+                .mapToObj(i -> "\"arn:aws:ec2:us-east-1:000000000000:instance/i-" + i + "\"")
+                .collect(Collectors.joining(", "));
+    }
+
+    private static String tags(int count) {
+        return IntStream.rangeClosed(1, count)
+                .mapToObj(i -> "\"k" + i + "\": \"v" + i + "\"")
+                .collect(Collectors.joining(", ", "{", "}"));
+    }
+
+    // ─── Unsupported action ────────────────────────────────────────────────────
+
+    @Test
+    @Order(20)
+    void unsupportedAction() {
+        given()
+            .header("X-Amz-Target", TARGET_PREFIX + "UnknownAction")
+            .contentType(CONTENT_TYPE)
+            .body("{}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("UnsupportedOperation"));
+    }
+}

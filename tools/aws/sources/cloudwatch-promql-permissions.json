@@ -1,0 +1,92 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-PromQL.html",
+      "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-PromQL-APIs.html",
+      "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-PromQL-API-QueryMetrics.html",
+      "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-PromQL-API-GetSeries.html",
+      "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-PromQL-API-GetLabels.html"
+    ],
+    "fetcher": "tools/aws/fetch_cloudwatch_promql_permissions.py",
+    "retrieved": "2026-12-02",
+    "note": "The user guide's table of the actions each PromQL API path requires, and the paths each operation's page gives as its valid URIs, copied as they stand."
+  },
+  "permissions": [
+    {
+      "path": "/api/v1/query",
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "actions": [
+        "cloudwatch:GetMetricData",
+        "cloudwatch:ListMetrics"
+      ]
+    },
+    {
+      "path": "/api/v1/query_range",
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "actions": [
+        "cloudwatch:GetMetricData",
+        "cloudwatch:ListMetrics"
+      ]
+    },
+    {
+      "path": "/api/v1/series",
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "actions": [
+        "cloudwatch:ListMetrics"
+      ]
+    },
+    {
+      "path": "/api/v1/labels",
+      "methods": [
+        "GET",
+        "POST"
+      ],
+      "actions": [
+        "cloudwatch:ListMetrics"
+      ]
+    },
+    {
+      "path": "/api/v1/label/{label_name}/values",
+      "methods": [
+        "GET"
+      ],
+      "actions": [
+        "cloudwatch:ListMetrics"
+      ]
+    }
+  ],
+  "operations": [
+    {
+      "operation": "QueryMetrics",
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-PromQL-API-QueryMetrics.html",
+      "uris": [
+        "/api/v1/query",
+        "/api/v1/query_range"
+      ]
+    },
+    {
+      "operation": "GetSeries",
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-PromQL-API-GetSeries.html",
+      "uris": [
+        "/api/v1/series"
+      ]
+    },
+    {
+      "operation": "GetLabels",
+      "page": "https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-PromQL-API-GetLabels.html",
+      "uris": [
+        "/api/v1/labels",
+        "/api/v1/label/{label_name}/values"
+      ]
+    }
+  ]
+}

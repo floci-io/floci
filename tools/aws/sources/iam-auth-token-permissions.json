@@ -1,0 +1,160 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/aurora-dsql/latest/userguide/authentication-authorization.html",
+      "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/auth-iam.html",
+      "https://docs.aws.amazon.com/memorydb/latest/devguide/auth-iam.html",
+      "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.IAMDBAuth.IAMPolicy.html",
+      "https://docs.aws.amazon.com/aurora-dsql/latest/userguide/resource-based-policies.html"
+    ],
+    "fetcher": "tools/aws/fetch_iam_auth_token_permissions.py",
+    "retrieved": "2026-12-11",
+    "note": "For each namespace whose users sign in with an IAM authentication token, its guide's sentence naming the action the connection needs and what it is granted on, its sentences naming another action for a database role of its own, its example identity policies' statements granting those actions, and its sentences listing the global condition keys a connection to each kind of resource carries, copied as they stand."
+  },
+  "namespaces": [
+    {
+      "namespace": "dsql",
+      "page": "https://docs.aws.amazon.com/aurora-dsql/latest/userguide/authentication-authorization.html",
+      "sentence": "Use dsql:DbConnect if you're using a custom database role.",
+      "action": "dsql:DbConnect",
+      "roles": [
+        {
+          "sentence": "Use dsql:DbConnectAdmin if you're using the admin role.",
+          "role": "admin",
+          "action": "dsql:DbConnectAdmin"
+        }
+      ],
+      "example": [
+        {
+          "Effect": "Allow",
+          "Action": "dsql:DbConnectAdmin",
+          "Resource": "arn:aws:dsql:us-east-1:123456789012:cluster/my-cluster"
+        },
+        {
+          "Effect": "Allow",
+          "Action": "dsql:DbConnect",
+          "Resource": "arn:aws:dsql:us-east-1:123456789012:cluster/my-cluster"
+        }
+      ],
+      "contextKeys": [
+        {
+          "sentence": "Network-based access control \u2014 Restrict access based on the VPC or IP address that requests originate from, or block public internet access entirely. Use condition keys like aws:SourceVpc and aws:SourceIp to control network access.",
+          "resources": "cluster",
+          "resourcesSentence": "When someone tries to connect to your Aurora DSQL cluster, AWS evaluates your resource-based policy as part of the authorization context",
+          "keys": [
+            "aws:SourceVpc",
+            "aws:SourceIp"
+          ]
+        }
+      ]
+    },
+    {
+      "namespace": "elasticache",
+      "page": "https://docs.aws.amazon.com/AmazonElastiCache/latest/dg/auth-iam.html",
+      "sentence": "The IAM identity needs an associated policy to grant the elasticache:Connect action to the ElastiCache cache and ElastiCache user.",
+      "action": "elasticache:Connect",
+      "roles": [],
+      "example": [
+        {
+          "Effect": "Allow",
+          "Action": [
+            "elasticache:Connect"
+          ],
+          "Resource": [
+            "arn:aws:elasticache:us-east-1:123456789012:serverlesscache:cache-01",
+            "arn:aws:elasticache:us-east-1:123456789012:user:iam-user-01"
+          ]
+        }
+      ],
+      "contextKeys": [
+        {
+          "sentence": "When using IAM authentication with serverless caches with a VPC endpoint, aws:VpcSourceIp, aws:SourceVpc, aws:SourceVpce, aws:CurrentTime, aws:EpochTime, and aws:ResourceTag/%s (from associated serverless caches and users) are supported.",
+          "resources": "serverless caches with a VPC endpoint",
+          "keys": [
+            "aws:VpcSourceIp",
+            "aws:SourceVpc",
+            "aws:SourceVpce",
+            "aws:CurrentTime",
+            "aws:EpochTime",
+            "aws:ResourceTag/%s"
+          ]
+        },
+        {
+          "sentence": "When using IAM authentication with replication groups, aws:SourceIp and aws:ResourceTag/%s (from associated replication groups and users) are supported.",
+          "resources": "replication groups",
+          "keys": [
+            "aws:SourceIp",
+            "aws:ResourceTag/%s"
+          ]
+        }
+      ]
+    },
+    {
+      "namespace": "memorydb",
+      "page": "https://docs.aws.amazon.com/memorydb/latest/devguide/auth-iam.html",
+      "sentence": "The IAM identity needs an associated policy to grant the memorydb:Connect action to the MemoryDB cluster and MemoryDB user.",
+      "action": "memorydb:Connect",
+      "roles": [],
+      "example": [
+        {
+          "Effect": "Allow",
+          "Action": [
+            "memorydb:connect"
+          ],
+          "Resource": [
+            "arn:aws:memorydb:us-east-1:123456789012:cluster/cluster-01",
+            "arn:aws:memorydb:us-east-1:123456789012:user/iam-user-01"
+          ]
+        }
+      ],
+      "contextKeys": []
+    },
+    {
+      "namespace": "rds-db",
+      "page": "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/UsingWithRDS.IAMDBAuth.IAMPolicy.html",
+      "sentence": "Action \u2013 Specify rds-db:connect to allow connections to the DB instance.",
+      "action": "rds-db:connect",
+      "roles": [],
+      "example": [
+        {
+          "Effect": "Allow",
+          "Action": [
+            "rds-db:connect"
+          ],
+          "Resource": [
+            "arn:aws:rds-db:us-east-2:111122223333:dbuser:db-ABCDEFGHIJKL01234/db_user"
+          ]
+        },
+        {
+          "Effect": "Allow",
+          "Action": [
+            "rds-db:connect"
+          ],
+          "Resource": [
+            "arn:aws:rds-db:us-east-2:123456789012:dbuser:db-ABCDEFGHIJKL01234/jane_doe",
+            "arn:aws:rds-db:us-east-2:123456789012:dbuser:db-ABCDEFGHIJKL01234/mary_roe"
+          ]
+        },
+        {
+          "Effect": "Allow",
+          "Action": [
+            "rds-db:connect"
+          ],
+          "Resource": [
+            "arn:aws:rds-db:us-east-2:111122223333:dbuser:*/*"
+          ]
+        },
+        {
+          "Effect": "Allow",
+          "Action": [
+            "rds-db:connect"
+          ],
+          "Resource": [
+            "arn:aws:rds-db:us-east-2:123456789012:dbuser:*/jane_doe"
+          ]
+        }
+      ],
+      "contextKeys": []
+    }
+  ]
+}

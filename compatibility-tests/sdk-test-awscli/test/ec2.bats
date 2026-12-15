@@ -493,9 +493,12 @@ create_attachment_fixture() {
     run aws_cmd ec2 delete-transit-gateway-peering-attachment --transit-gateway-attachment-id "$id"
     assert_success
 
+    # As on AWS, a deleted attachment stays describable in state deleted, and deleting it again is a no-op.
     run aws_cmd ec2 describe-transit-gateway-peering-attachments --transit-gateway-attachment-ids "$id"
-    assert_failure
-    assert_output --partial "InvalidTransitGatewayAttachmentID.NotFound"
+    assert_success
+    [ "$(json_get "$output" '.TransitGatewayPeeringAttachments[0].State')" = "deleted" ]
+    run aws_cmd ec2 delete-transit-gateway-peering-attachment --transit-gateway-attachment-id "$id"
+    assert_success
 
     run aws_cmd ec2 delete-transit-gateway --transit-gateway-id "$peer_tgw"
     assert_success

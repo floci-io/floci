@@ -1,0 +1,1611 @@
+"""Action coverage and request members for the condition keys read from requests and the resources they act on."""
+import json
+import subprocess
+
+import pytest
+
+from regen_request_condition_keys import (OUTPUT, action_keys, carried_member, member_shapes, named_candidates,
+                                          named_carried, named_member, request_members, validate)
+
+
+def test_resource_and_action_keys_are_combined():
+    reference = {"Name": "lambda", "Resources": [{"Name": "webFunctionEndpoint",
+                                                  "ConditionKeys": ["lambda:Resource/WebFunctionAuthType"]}],
+                 "Actions": [{"Name": "UpdateWebFunctionEndpoint",
+                              "ActionConditionKeys": ["lambda:Request/WebFunctionAuthType", "aws:TagKeys"],
+                              "Resources": [{"Name": "webFunctionEndpoint"}]},
+                             {"Name": "GetWebFunction", "ActionConditionKeys": ["aws:ResourceTag/${TagKey}"]}]}
+    assert action_keys("lambda", reference) == {"lambda:UpdateWebFunctionEndpoint": [
+        "lambda:Request/WebFunctionAuthType", "lambda:Resource/WebFunctionAuthType"]}
+
+
+def test_only_the_keys_a_request_names_are_kept():
+    reference = {"Name": "redshift", "Resources": [{"Name": "dbuser"}],
+                 "Actions": [{"Name": "GetClusterCredentials",
+                              "ActionConditionKeys": ["redshift:DbName", "redshift:DbUser",
+                                                      "redshift:DurationSeconds"],
+                              "Resources": [{"Name": "dbuser"}]},
+                             {"Name": "JoinGroup", "Resources": [{"Name": "dbgroup"}]}]}
+    model = {"metadata": {"protocol": "query"}, "operations": {
+        "GetClusterCredentials": {"input": {"shape": "Input"}}}, "shapes": {
+        "Input": {"members": {"DbUser": {"shape": "String"}, "ClusterIdentifier": {"shape": "String"}}},
+        "String": {"type": "string"}}}
+    assert action_keys("redshift", reference, {"redshift": model}) == {
+        "redshift:GetClusterCredentials": ["redshift:DbUser"]}
+    # Without the namespace's models, nothing is read by name.
+    assert action_keys("redshift", reference) == {}
+
+
+def test_a_nested_member_is_found_and_a_resource_key_has_none():
+    model = {"metadata": {"protocol": "rest-json"},
+             "operations": {"CreateWebFunction": {"input": {"shape": "Input"}},
+                            "GetWebFunctionEndpoint": {"input": {"shape": "Get"}}}, "shapes": {
+        "Input": {"members": {"endpointConfig": {"shape": "Config"}, "functionName": {"shape": "String"}}},
+        "Config": {"members": {"authType": {"shape": "AuthType"}}},
+        "Get": {"members": {"endpointName": {"shape": "String"}}}, "AuthType": {}, "String": {}}}
+    assert request_members("lambda", model, {
+        "lambda:CreateWebFunction": ["lambda:Request/WebFunctionAuthType"],
+        "lambda:GetWebFunctionEndpoint": ["lambda:Resource/WebFunctionAuthType"]}) == {
+        "lambda:CreateWebFunction": {"lambda:Request/WebFunctionAuthType": ["endpointConfig.authType"]}}
+
+
+def test_another_namespaces_actions_are_left_to_it():
+    model = {"metadata": {"protocol": "rest-xml"}, "operations": {}, "shapes": {}}
+    assert request_members("route53", model, {
+        "lambda:CreateWebFunction": ["lambda:Request/WebFunctionAuthType"]}) == {}
+
+
+def test_a_request_without_the_member_a_vendored_page_names_carries_no_value():
+    model = {"metadata": {"protocol": "rest-json"},
+             "operations": {"CreateWebFunctionEndpoint": {"input": {"shape": "Input"}}},
+             "shapes": {"Input": {"members": {"endpointName": {"shape": "String"}}}, "String": {}}}
+    assert request_members("lambda", model,
+                           {"lambda:CreateWebFunctionEndpoint": ["lambda:Request/WebFunctionAuthType"]}) == {}
+
+
+def test_a_vendored_member_is_found_by_its_name_letter_case_aside():
+    model = {"metadata": {"protocol": "rest-json"},
+             "operations": {"CreateWebFunctionEndpoint": {"input": {"shape": "Input"}}},
+             "shapes": {"Input": {"members": {"AuthType": {"shape": "AuthType"}}}, "AuthType": {"type": "string"}}}
+    assert request_members("lambda", model, {"lambda:CreateWebFunctionEndpoint": [
+        "lambda:Request/WebFunctionAuthType"]}) == {"lambda:CreateWebFunctionEndpoint": {
+        "lambda:Request/WebFunctionAuthType": ["AuthType"]}}
+
+
+def test_a_namespace_reads_each_of_its_pages_in_its_own_client_s_model():
+    # Lambda Web Functions' page is read in botocore's lambda-web model, and the function URL page in its lambda model.
+    import regen_request_condition_keys as r
+    assert r.SERVICES["lambda"]["models"]["lambda:FunctionUrlAuthType"] == "lambda"
+    assert r.SERVICES["lambda"]["models"]["lambda:Request/WebFunctionAuthType"] == "lambda-web"
+    model = {"metadata": {"protocol": "rest-json"},
+             "operations": {"CreateFunctionUrlConfig": {"input": {"shape": "Url"}},
+                            "CreateWebFunctionEndpoint": {"input": {"shape": "Web"}}},
+             "shapes": {"Url": {"members": {"AuthType": {"shape": "FunctionUrlAuthType"}}},
+                        "Web": {"members": {"authType": {"shape": "FunctionUrlAuthType"}}},
+                        "FunctionUrlAuthType": {"type": "string"}}}
+    actions = {"lambda:CreateFunctionUrlConfig": ["lambda:FunctionUrlAuthType"],
+               "lambda:CreateWebFunctionEndpoint": ["lambda:Request/WebFunctionAuthType"]}
+    assert request_members("lambda", model, actions, "lambda") == {
+        "lambda:CreateFunctionUrlConfig": {"lambda:FunctionUrlAuthType": ["AuthType"]}}
+    assert request_members("lambda", model, actions, "lambda-web") == {
+        "lambda:CreateWebFunctionEndpoint": {"lambda:Request/WebFunctionAuthType": ["authType"]}}
+
+
+def test_a_key_two_pages_give_is_refused(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    page = tmp_path / "keys.json"
+    page.write_text(json.dumps({"keys": [{"key": "lambda:FunctionUrlAuthType", "member": "AuthType"}]}))
+    monkeypatch.setitem(r.CONDITION_SOURCES, "lambda", [{"model": "lambda", "source": page},
+                                                        {"model": "lambda-web", "source": page}])
+    with pytest.raises(ValueError, match="given by two vendored pages"):
+        r.vendored_service("lambda")
+
+
+def test_a_key_a_page_gives_the_caller_s_account_or_the_key_of_each_pair_is_read_from_no_member_of_its_own(
+        monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    page = tmp_path / "keys.json"
+    page.write_text(json.dumps({"keys": [
+        {"key": "kms:CallerAccount", "callerAccount": True},
+        {"key": "kms:EncryptionContextKeys", "keysOf": "kms:EncryptionContext:${EncryptionContextKey}"}]}))
+    monkeypatch.setitem(r.CONDITION_SOURCES, "kms", [{"model": "kms", "source": page}])
+    service = r.vendored_service("kms")
+    assert service["caller"] == ("kms:CallerAccount",)
+    assert service["keysOf"] == {"kms:EncryptionContextKeys": "kms:EncryptionContext:${EncryptionContextKey}"}
+    assert service["request"] == {} and service["stored"] == ()
+    monkeypatch.setitem(r.SERVICES, "kms", service)
+    # Neither is read by name, nor refused for having no member of its name.
+    assert r.page_reads("kms", "kms:CallerAccount", "DescribeKey")
+    assert r.page_reads("kms", "kms:EncryptionContextKeys", "Encrypt")
+    model = {"metadata": {"protocol": "json"}, "operations": {
+        "Encrypt": {"input": {"shape": "EncryptInput"}}, "DescribeKey": {"input": {"shape": "DescribeInput"}}},
+        "shapes": {"EncryptInput": {"type": "structure", "members": {"KeyId": {"shape": "String"},
+                                                                     "EncryptionContext": {"shape": "Context"}}},
+                   "DescribeInput": {"type": "structure", "members": {"KeyId": {"shape": "String"}}},
+                   "Context": {"type": "map", "key": {"shape": "String"}, "value": {"shape": "String"}},
+                   "String": {"type": "string"}}}
+    context = "kms:EncryptionContext:${EncryptionContextKey}"
+    reference = {"Name": "kms", "Resources": [{"Name": "key"}], "Actions": [
+        {"Name": "Encrypt", "ActionConditionKeys": ["kms:CallerAccount", context, "kms:EncryptionContextKeys"],
+         "Resources": [{"Name": "key"}]},
+        # A key of each pair is taken only where the action reads the pairs.
+        {"Name": "DescribeKey", "ActionConditionKeys": ["kms:CallerAccount", "kms:EncryptionContextKeys"],
+         "Resources": [{"Name": "key"}]}]}
+    assert action_keys("kms", reference, {"kms": model}) == {
+        "kms:DescribeKey": ["kms:CallerAccount"],
+        "kms:Encrypt": ["kms:CallerAccount", context, "kms:EncryptionContextKeys"]}
+
+
+def test_the_vendored_table_reads_the_kms_caller_s_account_and_the_key_of_each_encryption_context_pair():
+    document = json.loads(OUTPUT.read_text())
+    assert document["callerAccountKeys"] == ["kms:CallerAccount"]
+    assert "kms:CallerAccount" in document["actions"]["kms:Decrypt"]
+    # The caller's account is no member's.
+    assert "kms:CallerAccount" not in document["members"].get("kms:DescribeKey", {})
+    for operation in ("Encrypt", "Decrypt", "GenerateDataKey", "GenerateDataKeyWithoutPlaintext", "GenerateDataKeyPair",
+                      "GenerateDataKeyPairWithoutPlaintext"):
+        read = document["members"][f"kms:{operation}"]
+        assert read["kms:EncryptionContextKeys"] == read["kms:EncryptionContext:${EncryptionContextKey}"] == [
+            "EncryptionContext.*()"]
+
+
+def test_a_page_s_names_name_prefix_and_default_are_read_where_it_says(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    page = tmp_path / "keys.json"
+    page.write_text(json.dumps({"keys": [
+        {"key": "kms:GrantConstraintType", "names": ["EncryptionContextEquals", "EncryptionContextSubset"],
+         "operations": ["CreateGrant"]},
+        {"key": "kms:RequestAlias", "member": "KeyId", "prefix": "alias/"},
+        {"key": "kms:EncryptionAlgorithm", "member": "EncryptionAlgorithm", "operations": ["Encrypt", "ReEncrypt"],
+         "default": "SYMMETRIC_DEFAULT", "always": ["GenerateDataKey"], "alwaysValue": "SYMMETRIC_DEFAULT"},
+        {"key": "kms:ReEncryptOnSameKey", "same": True, "operations": ["ReEncrypt"]}]}))
+    monkeypatch.setitem(r.CONDITION_SOURCES, "kms", [{"model": "kms", "source": page}])
+    service = r.vendored_service("kms")
+    assert service["names"] == {"kms:GrantConstraintType": ["EncryptionContextEquals", "EncryptionContextSubset"]}
+    assert service["prefixes"] == {"kms:RequestAlias": "alias/"}
+    assert service["request"] == {"kms:RequestAlias": {None: "KeyId"},
+                                  "kms:EncryptionAlgorithm": {"Encrypt": "EncryptionAlgorithm",
+                                                              "ReEncrypt": "EncryptionAlgorithm"}}
+    # An operation always giving the key its value is one of the key's, though its request carries no member of it.
+    assert service["operations"]["kms:EncryptionAlgorithm"] == {"Encrypt", "ReEncrypt", "GenerateDataKey"}
+    assert service["defaults"]["kms:EncryptionAlgorithm"]["value"] == "SYMMETRIC_DEFAULT"
+    # A key of whether the operation's resources are one is read from no member, wherever it is taken.
+    assert service["same"] == {"kms:ReEncryptOnSameKey": {"ReEncrypt"}}
+    assert "kms:ReEncryptOnSameKey" not in service["request"]
+    monkeypatch.setitem(r.SERVICES, "kms", service)
+    assert r.page_reads("kms", "kms:ReEncryptOnSameKey", "ReEncryptTo")
+    # The names are read on the operation the page names alone.
+    assert r.page_reads("kms", "kms:GrantConstraintType", "CreateGrant")
+    assert not r.page_reads("kms", "kms:GrantConstraintType", "RetireGrant")
+    model = {"metadata": {"protocol": "json"}, "operations": {
+        "CreateGrant": {"input": {"shape": "GrantInput"}}, "ReEncrypt": {"input": {"shape": "ReEncryptInput"}}},
+        "shapes": {"GrantInput": {"type": "structure", "members": {"Constraints": {"shape": "Constraints"},
+                                                                   "Name": {"shape": "String"}}},
+                   "Constraints": {"type": "structure", "members": {
+                       "EncryptionContextEquals": {"shape": "String"}, "EncryptionContextSubset": {"shape": "String"},
+                       "SourceArn": {"shape": "String"}}},
+                   "ReEncryptInput": {"type": "structure", "members": {
+                       "SourceEncryptionAlgorithm": {"shape": "String"}}},
+                   "String": {"type": "string"}}}
+    assert r.names_member("kms:CreateGrant", model, ["EncryptionContextEquals", "EncryptionContextSubset"]) == \
+        "Constraints"
+    with pytest.raises(ValueError, match="0 members holding"):
+        r.names_member("kms:CreateGrant", model, ["EncryptionContextEquals", "Missing"])
+    # ReEncrypt, which the request resources table checks as kms:ReEncryptFrom and kms:ReEncryptTo, is read where
+    # both of them take the key, and unread where one does not.
+    taken = {"kms:Encrypt": ["kms:EncryptionAlgorithm"], "kms:GenerateDataKey": ["kms:EncryptionAlgorithm"],
+             "kms:CreateGrant": ["kms:GrantConstraintType"],
+             "kms:ReEncryptFrom": ["kms:EncryptionAlgorithm", "kms:ReEncryptOnSameKey"],
+             "kms:ReEncryptTo": ["kms:EncryptionAlgorithm", "kms:ReEncryptOnSameKey"]}
+    assert [unread for unread in r.unread_operations(taken) if unread.split(" on ")[1].startswith("kms:")] == []
+    del taken["kms:ReEncryptTo"]
+    assert [unread for unread in r.unread_operations(taken) if unread.split(" on ")[1].startswith("kms:")] == [
+        "kms:EncryptionAlgorithm on kms:ReEncrypt", "kms:ReEncryptOnSameKey on kms:ReEncrypt"]
+
+
+def test_a_part_of_an_operation_reads_the_member_of_its_own_side(monkeypatch):
+    # ReEncrypt has no EncryptionAlgorithm or KeyId: each of its parts reads the one of the source and destination
+    # members botocore documents as used to do what its key's member is, or the one the other part leaves.
+    import regen_request_condition_keys as r
+    monkeypatch.setattr(r, "parts", lambda: {
+        "kms:ReEncryptFrom": {"kms:ReEncrypt": ["SourceKeyId"]},
+        "kms:ReEncryptTo": {"kms:ReEncrypt": ["DestinationKeyId"]},
+        "kms:CreateKey": {"kms:ReplicateKey": []}})
+    model = {"metadata": {"protocol": "json"}, "operations": {
+        "Encrypt": {"input": {"shape": "EncryptInput"}}, "ReEncrypt": {"input": {"shape": "ReEncryptInput"}},
+        "CreateKey": {"input": {"shape": "EncryptInput"}}},
+        "shapes": {"EncryptInput": {"type": "structure", "members": {
+            "KeyId": {"shape": "KeyIdType"}, "EncryptionAlgorithm": {"shape": "Algorithm"}}},
+            "ReEncryptInput": {"type": "structure", "members": {
+                "SourceKeyId": {"shape": "KeyIdType", "documentation": "<p>The KMS key that KMS will use to "
+                                                                       "decrypt the ciphertext.</p>"},
+                "DestinationKeyId": {"shape": "KeyIdType", "documentation": "<p>The KMS key that is used to "
+                                                                            "reencrypt the data.</p>"},
+                "SourceEncryptionAlgorithm": {"shape": "Algorithm", "documentation": "<p>The algorithm that KMS "
+                                                                                     "will use to decrypt it.</p>"},
+                "DestinationEncryptionAlgorithm": {"shape": "Algorithm", "documentation": "<p>The algorithm KMS "
+                                                                                          "will use to reecrypt it."
+                                                                                          "</p>"}}},
+            "KeyIdType": {"type": "string"}, "Algorithm": {"type": "string"}}}
+    assert r.part_operation("kms:ReEncryptFrom", model) == "ReEncrypt"
+    # An action of its own operation is read from its own request.
+    assert r.part_operation("kms:CreateKey", model) is None
+    assert r.part_member("kms:ReEncryptFrom", "ReEncrypt", "KeyId", model) == "SourceKeyId"
+    assert r.part_member("kms:ReEncryptTo", "ReEncrypt", "KeyId", model) == "DestinationKeyId"
+    assert r.part_member("kms:ReEncryptFrom", "ReEncrypt", "EncryptionAlgorithm", model) == "SourceEncryptionAlgorithm"
+    # "use to reecrypt" names no verb DestinationKeyId's does: the algorithm the source side leaves.
+    assert r.part_member("kms:ReEncryptTo", "ReEncrypt", "EncryptionAlgorithm", model) == \
+        "DestinationEncryptionAlgorithm"
+    # A key read by its own name, of a member the operation's request lacks, is read from the part's own; one whose
+    # name the request has, or whose shape it holds none of for each part, is left as it is.
+    assert r._part_named("kms:ReEncryptFrom", "ReEncrypt", "EncryptionAlgorithm", model) == "SourceEncryptionAlgorithm"
+    assert r._part_named("kms:ReEncryptTo", "ReEncrypt", "KeyId:${Name}", model) == "DestinationKeyId:${Name}"
+    assert r._part_named("kms:ReEncryptFrom", "ReEncrypt", "SourceKeyId", model) == "SourceKeyId"
+    assert r._part_named("kms:ReEncryptFrom", "ReEncrypt", "GrantTokens", model) == "GrantTokens"
+    assert r.request_operations("kms:ReEncryptFrom", model) == ["ReEncrypt"]
+    assert r.request_operations("kms:CreateKey", model) == ["CreateKey"]
+    del model["shapes"]["ReEncryptInput"]["members"]["DestinationEncryptionAlgorithm"]
+    assert not r.part_holds("kms:ReEncryptTo", "ReEncrypt", "EncryptionAlgorithm", model)
+    assert r._part_named("kms:ReEncryptTo", "ReEncrypt", "EncryptionAlgorithm", model) == "EncryptionAlgorithm"
+    with pytest.raises(ValueError, match="2 parts hold 1 members"):
+        r.part_member("kms:ReEncryptTo", "ReEncrypt", "EncryptionAlgorithm", model)
+
+
+def test_the_vendored_table_reads_the_kms_keys_the_developer_guide_names_the_parameters_of():
+    document = json.loads(OUTPUT.read_text())
+    members = document["members"]
+    assert members["kms:GenerateDataKeyPair"]["kms:DataKeyPairSpec"] == ["KeyPairSpec"]
+    assert members["kms:CreateKey"]["kms:KeyOrigin"] == ["Origin"]
+    assert members["kms:ScheduleKeyDeletion"]["kms:ScheduleKeyDeletionPendingWindowInDays"] == ["PendingWindowInDays"]
+    assert members["kms:CreateGrant"]["kms:GrantOperations"] == ["Operations.*"]
+    assert members["kms:CreateGrant"]["kms:GrantConstraintSourceArn"] == ["Constraints.SourceArn"]
+    assert members["kms:CreateGrant"]["kms:GrantConstraintType"] == ["Constraints.*()"]
+    assert document["memberNames"] == {"kms:GrantConstraintType": ["EncryptionContextEquals",
+                                                                   "EncryptionContextSubset"]}
+    assert document["namePrefixes"] == {"kms:RequestAlias": "alias/"}
+    for operation in ("Decrypt", "DescribeKey", "GetPublicKey", "Sign"):
+        assert members[f"kms:{operation}"]["kms:RequestAlias"] == ["KeyId"]
+    defaults = document["memberDefaults"]
+    for operation in ("Encrypt", "Decrypt", "GenerateDataKey", "GenerateDataKeyPair",
+                      "GenerateDataKeyPairWithoutPlaintext", "GenerateDataKeyWithoutPlaintext"):
+        assert defaults[f"kms:{operation}"] == {"kms:EncryptionAlgorithm": "SYMMETRIC_DEFAULT"}
+    # A data key's request carries no algorithm; each of ReEncrypt's parts reads its own side's.
+    assert "kms:EncryptionAlgorithm" not in members["kms:GenerateDataKey"]
+    for part, side in (("kms:ReEncryptFrom", "Source"), ("kms:ReEncryptTo", "Destination")):
+        assert members[part]["kms:EncryptionAlgorithm"] == [f"{side}EncryptionAlgorithm"]
+        assert members[part]["kms:RequestAlias"] == [f"{side}KeyId"]
+    assert defaults["kms:ReEncryptFrom"] == defaults["kms:ReEncryptTo"] == {
+        "kms:EncryptionAlgorithm": "SYMMETRIC_DEFAULT"}
+    assert document["sameResourceKeys"] == {"kms:ReEncryptFrom": ["kms:ReEncryptOnSameKey"],
+                                            "kms:ReEncryptTo": ["kms:ReEncryptOnSameKey"]}
+    # The encryption context keys, read by the key's own name, read each part's own context too.
+    context = "kms:EncryptionContext:${EncryptionContextKey}"
+    for part, side in (("kms:ReEncryptFrom", "Source"), ("kms:ReEncryptTo", "Destination")):
+        assert members[part][context] == members[part]["kms:EncryptionContextKeys"] == [
+            f"{side}EncryptionContext.*()"]
+    assert defaults["kms:GetKeyPolicy"] == defaults["kms:PutKeyPolicy"] == {"kms:PolicyName": "default"}
+    # A parameter's default the guide does not give the key is not its value: BypassPolicyLockoutSafetyCheck's.
+    assert "kms:CreateKey" not in defaults
+
+
+def test_the_vendored_table_gives_kms_multi_region_key_type_primary_on_a_create_key_making_a_multi_region_key():
+    # The guide's page on creating multi-Region primary keys: CreateKey with MultiRegion True makes one, its sample
+    # answers PRIMARY. The key is read from MultiRegion, true as the reader reads a boolean, and only on CreateKey.
+    import regen_request_condition_keys as r
+    document = json.loads(OUTPUT.read_text())
+    assert "kms:MultiRegionKeyType" in document["actions"]["kms:CreateKey"]
+    assert document["members"]["kms:CreateKey"]["kms:MultiRegionKeyType"] == ["MultiRegion"]
+    assert document["memberValues"] == {"kms:CreateKey": {"kms:MultiRegionKeyType": {"true": "PRIMARY"}}}
+    assert not any("kms:MultiRegionKeyType" in keys for action, keys in document["members"].items()
+                   if action != "kms:CreateKey")
+    assert r.member_value("kms:CreateKey", "kms:MultiRegionKeyType", "True", {"boolean"}) == "true"
+    assert r.member_value("kms:CreateKey", "kms:MultiRegionKeyType", "False", {"boolean"}) == "false"
+    assert r.member_value("svc:Op", "svc:Key", "Given", {"string"}) == "Given"
+    with pytest.raises(ValueError, match="which is no boolean"):
+        r.member_value("kms:CreateKey", "kms:MultiRegionKeyType", "Yes", {"boolean"})
+    # A table whose values name a key no member gives, or give no value, is refused.
+    for broken in ({"kms:CreateKey": {"kms:Missing": {"true": "PRIMARY"}}},
+                   {"kms:CreateKey": {"kms:MultiRegionKeyType": {}}},
+                   {"kms:CreateKey": {"kms:MultiRegionKeyType": {"true": "REPLICA"}}}):
+        assert any("kms:MultiRegionKeyType" in problem or "memberValues" in problem
+                   for problem in r.validate({**document, "memberValues": broken}))
+    assert not r.validate(document)
+
+
+def test_a_key_a_page_gives_for_its_operations_is_read_by_name_on_the_others_where_granted():
+    # Lambda's guide gives lambda:FunctionUrlAuthType the AuthType of the two requests configuring a URL; AddPermission's
+    # request names it FunctionUrlAuthType, which is read by name.
+    import regen_request_condition_keys as r
+    assert r.page_reads("lambda", "lambda:FunctionUrlAuthType", "CreateFunctionUrlConfig")
+    assert not r.page_reads("lambda", "lambda:FunctionUrlAuthType", "AddPermission")
+    assert named_candidates("lambda", {"Name": "AddPermission", "ActionConditionKeys": [
+        "lambda:FunctionUrlAuthType", "lambda:Principal"]}) == ["lambda:FunctionUrlAuthType", "lambda:Principal"]
+    assert named_candidates("lambda", {"Name": "UpdateFunctionUrlConfig", "ActionConditionKeys": [
+        "lambda:FunctionUrlAuthType", "lambda:FunctionArn"]}) == ["lambda:FunctionArn"]
+    # Another namespace's key a page gives is read from no other action's request: EventBridge's events:source is
+    # PutRule's event pattern's and PutEvents' entries' alone, not CreateEventSource's.
+    assert r.page_reads("events", "events:source", "CreateEventSource")
+    assert named_candidates("events", {"Name": "CreateEventSource", "ActionConditionKeys": ["events:source"]}) == []
+
+
+def test_the_vendored_table_reads_a_function_url_s_auth_type():
+    document = json.loads(OUTPUT.read_text())
+    for action in ("lambda:CreateFunctionUrlConfig", "lambda:UpdateFunctionUrlConfig"):
+        assert document["members"][action] == {"lambda:FunctionUrlAuthType": ["AuthType"]}
+    assert document["members"]["lambda:AddPermission"]["lambda:FunctionUrlAuthType"] == ["FunctionUrlAuthType"]
+    # GetFunctionUrlConfig takes the key, and its request carries no auth type.
+    assert "lambda:FunctionUrlAuthType" in document["actions"]["lambda:GetFunctionUrlConfig"]
+    assert "lambda:GetFunctionUrlConfig" not in document["members"]
+
+
+UNSIGNED = {"authtype": "none", "auth": ["smithy.api#noAuth"]}
+STS = {"metadata": {"protocol": "query"}, "operations": {
+    "AssumeRole": {"input": {"shape": "AssumeRoleRequest"}},
+    # It carries a member of the key's name, and the other carries none: neither is read, nor refused.
+    "AssumeRoleWithWebIdentity": {"input": {"shape": "AssumeRoleWithWebIdentityRequest"}, **UNSIGNED},
+    "AssumeRoleWithSAML": {"input": {"shape": "AssumeRoleWithSAMLRequest"}, **UNSIGNED}}, "shapes": {
+    "AssumeRoleRequest": {"members": {"RoleSessionName": {"shape": "String"}}},
+    "AssumeRoleWithWebIdentityRequest": {"members": {"RoleSessionName": {"shape": "String"}}},
+    "AssumeRoleWithSAMLRequest": {"members": {"SAMLAssertion": {"shape": "String"}}},
+    "String": {"type": "string"}}}
+
+
+LAMBDA = {"metadata": {"protocol": "rest-json"}, "operations": {
+    "CreateFunction": {"input": {"shape": "CreateFunctionRequest"}},
+    "PublishLayer": {"input": {"shape": "PublishLayerRequest"}},
+    "PutLayer": {"input": {"shape": "PutLayerRequest"}},
+    "TagLayer": {"input": {"shape": "TagLayerRequest"}}}, "shapes": {
+    "CreateFunctionRequest": {"type": "structure", "members": {"Layers": {"shape": "LayerList"}}},
+    # A value of the plural name, deeper in, names nothing beside the list of that name.
+    "PublishLayerRequest": {"type": "structure", "members": {"Layers": {"shape": "LayerList"},
+                                                             "Content": {"shape": "LayerContent"}}},
+    "LayerContent": {"type": "structure", "members": {"Layers": {"shape": "String"}}},
+    # A member of the key's own name is read in place of the list of its plural name.
+    "PutLayerRequest": {"type": "structure", "members": {"Layer": {"shape": "String"},
+                                                         "Layers": {"shape": "LayerList"}}},
+    # A member of the plural name that is no list names nothing.
+    "TagLayerRequest": {"type": "structure", "members": {"Layers": {"shape": "String"}}},
+    "LayerList": {"type": "list", "member": {"shape": "String"}}, "String": {"type": "string"}}}
+
+
+def test_a_key_holding_a_list_is_read_from_the_list_named_as_it_is_in_the_plural():
+    import regen_request_condition_keys as r
+    models = {"lambda": LAMBDA}
+    assert r.listed(["ArrayOfString"]) and r.listed(["ArrayOfARN"])
+    assert not r.listed(["String"]) and not r.listed(["ArrayOfString", "String"]) and not r.listed(None)
+    assert named_member("lambda:CreateFunction", "lambda:Layer", models, True) == ("lambda", "Layers")
+    # A key the reference types as one value is named by no list of its plural name.
+    assert named_member("lambda:CreateFunction", "lambda:Layer", models) is None
+    assert named_member("lambda:PublishLayer", "lambda:Layer", models, True) == ("lambda", "Layers")
+    assert named_member("lambda:PutLayer", "lambda:Layer", models, True) == ("lambda", "Layer")
+    assert named_member("lambda:TagLayer", "lambda:Layer", models, True) is None
+
+
+def test_the_vendored_table_reads_a_list_key_from_its_plural_member():
+    document = json.loads(OUTPUT.read_text())
+    assert document["members"]["lambda:CreateFunction"]["lambda:Layer"] == ["Layers.*"]
+    assert document["members"]["ecs:CreateService"]["ecs:subnet"] == [
+        "networkConfiguration.awsvpcConfiguration.subnets.*"]
+    assert document["members"]["elasticloadbalancing:CreateLoadBalancer"]["elasticloadbalancing:Subnet"] == [
+        "Subnets.member.*"]
+
+
+def test_an_operation_botocore_serves_without_credentials_is_read_for_no_key():
+    assert named_member("sts:AssumeRole", "sts:RoleSessionName", {"sts": STS}) == ("sts", "RoleSessionName")
+    assert named_member("sts:AssumeRoleWithWebIdentity", "sts:RoleSessionName", {"sts": STS}) is None
+    assert named_member("sts:AssumeRoleWithSAML", "sts:RoleSessionName", {"sts": STS}) is None
+
+
+def json_model(members: dict, protocol: str = "json", payload: str | None = None) -> dict:
+    """A request of one operation, CreateThing, with `members`, its nested structure Settings holding Mode."""
+    return {"metadata": {"protocol": protocol}, "operations": {"CreateThing": {"input": {"shape": "Input"}}},
+            "shapes": {"Input": {"members": members, **({"payload": payload} if payload else {})},
+                       "Settings": {"type": "structure", "members": {"Mode": {"shape": "String"}}},
+                       "Names": {"type": "list", "member": {"shape": "String"}},
+                       "Document": {"type": "string", "jsonvalue": True},
+                       "String": {"type": "string"}}}
+
+
+def test_a_key_is_read_from_the_one_member_of_its_name_at_any_depth_letter_case_aside():
+    model = json_model({"Settings": {"shape": "Settings"}, "Name": {"shape": "String"}})
+    assert named_member("svc:CreateThing", "svc:mode", {"svc": model}) == ("svc", "Settings.Mode")
+    assert named_member("svc:CreateThing", "svc:Name", {"svc": model}) == ("svc", "Name")
+    assert named_member("svc:CreateThing", "svc:Other", {"svc": model}) is None
+    assert named_member("svc:DeleteThing", "svc:Name", {"svc": model}) is None
+
+
+def test_a_key_several_members_are_named_as_is_not_read():
+    model = json_model({"Settings": {"shape": "Settings"}, "Mode": {"shape": "String"}})
+    assert named_member("svc:CreateThing", "svc:Mode", {"svc": model}) is None
+
+
+def test_a_shape_two_members_share_names_the_key_under_each_so_it_is_not_read():
+    # Current and Next both hold a Settings, so Mode is named twice: Current.Mode and Next.Mode.
+    model = json_model({"Current": {"shape": "Settings"}, "Next": {"shape": "Settings"}})
+    assert named_member("svc:CreateThing", "svc:Mode", {"svc": model}) is None
+    assert named_member("svc:CreateThing", "svc:Mode", {"svc": json_model({"Current": {"shape": "Settings"}})}) == (
+        "svc", "Current.Mode")
+
+
+@pytest.mark.parametrize("member, protocol, payload", [
+    # A member of the path, for a namespace PATH_MEMBER_NAMESPACES does not grant.
+    ({"shape": "String", "location": "uri", "locationName": "Mode"}, "rest-json", None),
+    # A map of the headers a prefix names, a list in a header, joined by commas, and a JSON document in one.
+    ({"shape": "String", "location": "headers", "locationName": "x-mode-"}, "rest-json", None),
+    ({"shape": "Names", "location": "header", "locationName": "x-mode"}, "rest-json", None),
+    ({"shape": "Document", "location": "header", "locationName": "x-mode"}, "rest-json", None),
+    # The member that is the whole body, which is no value of it.
+    ({"shape": "String"}, "rest-json", "Mode"),
+    # A JSON body sends a member under its locationName.
+    ({"shape": "String", "locationName": "mode"}, "json", None),
+    # EC2's form sends a member under its queryName.
+    ({"shape": "String", "queryName": "ModeName"}, "ec2", None),
+])
+def test_a_member_the_reader_does_not_read_as_named_is_not_read(member, protocol, payload):
+    model = json_model({"Mode": member}, protocol, payload)
+    assert named_member("svc:CreateThing", "svc:Mode", {"svc": model}) is None
+
+
+def test_a_member_of_the_query_string_and_a_list_in_a_json_body_are_read():
+    query = json_model({"Mode": {"shape": "String", "location": "querystring", "locationName": "mode"}}, "rest-json")
+    assert named_member("svc:CreateThing", "svc:Mode", {"svc": query}) == ("svc", "Mode")
+    listed = json_model({"Names": {"shape": "Names"}})
+    assert named_member("svc:CreateThing", "svc:Names", {"svc": listed}) == ("svc", "Names")
+
+
+def s3_listing_model() -> dict:
+    """S3's ListObjectsV2 and HeadBucket, as botocore gives them: the listing sends MaxKeys and Prefix in the query
+    string as `max-keys` and `prefix`, and HeadBucket names the bucket alone."""
+    return {"metadata": {"protocol": "rest-xml"},
+            "operations": {"ListObjectsV2": {"input": {"shape": "ListInput"}},
+                           "HeadBucket": {"input": {"shape": "HeadInput"}}},
+            "shapes": {"ListInput": {"members": {
+                "Bucket": {"shape": "String", "location": "uri", "locationName": "Bucket"},
+                "MaxKeys": {"shape": "Integer", "location": "querystring", "locationName": "max-keys"},
+                "Prefix": {"shape": "String", "location": "querystring", "locationName": "prefix"}}},
+                       "HeadInput": {"members": {
+                           "Bucket": {"shape": "String", "location": "uri", "locationName": "Bucket"}}},
+                       "Integer": {"type": "integer"}, "String": {"type": "string"}}}
+
+
+def test_an_s3_key_is_read_from_the_query_member_sent_under_its_name_in_the_operations_authorized_as_it(monkeypatch):
+    # s3:ListBucket names no operation: its keys are read in the requests of the operations AWS authorizes as it, and
+    # s3:max-keys from MaxKeys, which botocore sends as `max-keys`. Each operation's own entry carries its members, and
+    # HeadBucket, authorized the same, carries none.
+    import regen_request_condition_keys as r
+    monkeypatch.setattr(r, "SERVICES", {})
+    monkeypatch.setattr(r, "authorized_as", lambda: {"s3": {"ListObjectsV2": "s3:ListBucket",
+                                                            "HeadBucket": "s3:ListBucket"}})
+    models = {"s3": s3_listing_model()}
+    assert r.request_operations("s3:ListBucket", models["s3"]) == ["HeadBucket", "ListObjectsV2"]
+    assert named_member("s3:ListBucket", "s3:max-keys", models) == ("s3", "MaxKeys")
+    assert named_member("s3:ListObjectsV2", "s3:max-keys", models) == ("s3", "MaxKeys")
+    assert named_carried(models["s3"], "ListInput", "MaxKeys") == ("?max-keys", "Integer")
+    assert named_member("s3:HeadBucket", "s3:max-keys", models) is None
+    actions = {"s3:ListBucket": ["s3:max-keys", "s3:prefix"]}
+    assert r.operation_entries(actions, {}, lambda namespace: models) == {
+        "s3:HeadBucket": [], "s3:ListObjectsV2": ["s3:max-keys", "s3:prefix"]}
+
+
+def s3_copy_model() -> dict:
+    """PutObject and CopyObject as botocore models them, each header under its own name."""
+    def header(name: str) -> dict:
+        return {"shape": "String", "location": "header", "locationName": name}
+    return {"metadata": {"protocol": "rest-xml"},
+            "operations": {"PutObject": {"input": {"shape": "PutInput"}},
+                           "CopyObject": {"input": {"shape": "CopyInput"}}},
+            "shapes": {"PutInput": {"members": {"ACL": header("x-amz-acl")}},
+                       "CopyInput": {"members": {"ACL": header("x-amz-acl"),
+                                                 "CopySource": header("x-amz-copy-source"),
+                                                 "MetadataDirective": header("x-amz-metadata-directive")}},
+                       "String": {"type": "string"}}}
+
+
+def test_an_s3_key_is_read_from_the_header_sent_under_its_name(monkeypatch):
+    # s3:x-amz-acl is read from PutObject's ACL, which botocore sends as the x-amz-acl header. s3:PutObject also takes
+    # s3:x-amz-copy-source, which only CopyObject's request sends: CopyObject, authorized as s3:PutObject, takes it in
+    # its own entry, and PutObject's own request is not read for it.
+    import regen_request_condition_keys as r
+    monkeypatch.setattr(r, "SERVICES", {})
+    monkeypatch.setattr(r, "authorized_as", lambda: {"s3": {"CopyObject": "s3:PutObject"}})
+    models = {"s3": s3_copy_model()}
+    assert named_member("s3:PutObject", "s3:x-amz-acl", models) == ("s3", "ACL")
+    assert named_carried(models["s3"], "PutInput", "ACL") == ("^x-amz-acl", "String")
+    assert named_member("s3:PutObject", "s3:x-amz-copy-source", models) is None
+    assert named_member("s3:CopyObject", "s3:x-amz-copy-source", models) == ("s3", "CopySource")
+    actions = {"s3:PutObject": ["s3:x-amz-acl"]}
+    candidates = {"s3:PutObject": {"s3:x-amz-acl", "s3:x-amz-copy-source", "s3:x-amz-metadata-directive",
+                                   "s3:x-amz-storage-class"}}
+    assert r.operation_entries(actions, {}, lambda namespace: models, candidates) == {
+        "s3:CopyObject": ["s3:x-amz-acl", "s3:x-amz-copy-source", "s3:x-amz-metadata-directive"]}
+    assert r.operation_entries(actions, {}, lambda namespace: models) == {"s3:CopyObject": ["s3:x-amz-acl"]}
+
+
+def test_another_namespace_reads_no_key_from_a_header_by_its_name(monkeypatch):
+    # A namespace HEADER_NAMED_NAMESPACES does not grant reads no member under its header's name.
+    import regen_request_condition_keys as r
+    monkeypatch.setattr(r, "SERVICES", {})
+    assert named_member("svc:PutObject", "svc:x-amz-acl", {"svc": s3_copy_model()}) is None
+    assert named_member("svc:PutObject", "svc:acl", {"svc": s3_copy_model()}) == ("svc", "ACL")
+
+
+def test_the_vendored_table_reads_s3_keys_from_their_headers():
+    document = json.loads(OUTPUT.read_text())
+    assert document["members"]["s3:PutObjectAcl"]["s3:x-amz-acl"] == ["^x-amz-acl"]
+    assert document["members"]["s3:PutBucketAcl"]["s3:x-amz-grant-read"] == ["^x-amz-grant-read"]
+    assert document["members"]["s3:CopyObject"]["s3:x-amz-copy-source"] == ["^x-amz-copy-source"]
+    assert document["members"]["s3:CopyObject"]["s3:x-amz-metadata-directive"] == ["^x-amz-metadata-directive"]
+    assert "s3:x-amz-copy-source" not in document["members"].get("s3:PutObject", {})
+
+
+def test_another_namespace_reads_a_key_under_its_members_own_name_alone(monkeypatch):
+    # A namespace QUERY_NAMED_NAMESPACES does not grant reads no member under its query string name, and no action
+    # through the operations authorized as it.
+    import regen_request_condition_keys as r
+    monkeypatch.setattr(r, "authorized_as", lambda: {"svc": {"ListObjectsV2": "svc:ListBucket"}})
+    model = s3_listing_model()
+    assert r.request_operations("svc:ListBucket", model) == []
+    assert named_member("svc:ListObjectsV2", "svc:max-keys", {"svc": model}) is None
+    assert named_member("svc:ListObjectsV2", "svc:prefix", {"svc": model}) == ("svc", "Prefix")
+
+
+@pytest.mark.parametrize("protocol", ["rest-json", "rest-xml"])
+def test_a_member_in_a_header_holding_one_value_is_read_from_the_header_in_any_protocol(protocol):
+    model = json_model({"Mode": {"shape": "String", "location": "header", "locationName": "X-Amzn-Mode"}}, protocol)
+    assert named_member("svc:CreateThing", "svc:Mode", {"svc": model}) == ("svc", "Mode")
+    assert named_carried(model, "Input", "Mode") == ("^X-Amzn-Mode", "String")
+
+
+@pytest.mark.parametrize("protocol, carried", [("rest-json", "Mode"), ("rest-xml", "Mode")])
+def test_a_member_of_the_member_that_is_the_whole_body_is_read_as_the_bodys_own(protocol, carried):
+    model = json_model({"Settings": {"shape": "Settings"}}, protocol, payload="Settings")
+    assert named_member("svc:CreateThing", "svc:Mode", {"svc": model}) == ("svc", "Settings.Mode")
+    assert named_carried(model, "Input", "Settings.Mode") == (carried, "String")
+
+
+def test_a_list_is_read_value_by_value_as_each_protocol_carries_it():
+    xml = json_model({"Names": {"shape": "Names"}}, "rest-xml")
+    assert named_carried(xml, "Input", "Names") == ("Names.member", "String")
+    query = json_model({"Names": {"shape": "Names", "location": "querystring", "locationName": "name"}}, "rest-json")
+    assert named_carried(query, "Input", "Names") == ("?name", "Names")
+    assert named_carried(json_model({"Names": {"shape": "Names"}}), "Input", "Names") == ("Names.*", "String")
+
+
+@pytest.mark.parametrize("protocol, names, carried", [
+    # A Query form numbers a list's values under its member's name, `member` unless botocore names one.
+    ("query", {"type": "list", "member": {"shape": "String"}}, "Names.member.*"),
+    ("query", {"type": "list", "member": {"shape": "String", "locationName": "Name"}}, "Names.Name.*"),
+    # A flattened list numbers them under its member's name alone, or the list's.
+    ("query", {"type": "list", "member": {"shape": "String", "locationName": "Name"}, "flattened": True}, "Name.*"),
+    ("query", {"type": "list", "member": {"shape": "String"}, "flattened": True}, "Names.*"),
+    # EC2's form numbers them under the list's own name.
+    ("ec2", {"type": "list", "member": {"shape": "String", "locationName": "Name"}}, "Names.*"),
+])
+def test_a_top_level_list_of_a_flat_form_is_read_as_its_numbered_values(protocol, names, carried):
+    model = json_model({"Names": {"shape": "Names"}}, protocol)
+    model["shapes"]["Names"] = names
+    assert named_member("svc:CreateThing", "svc:Names", {"svc": model}) == ("svc", "Names")
+    assert named_carried(model, "Input", "Names") == (carried, "String")
+
+
+def test_a_list_of_structures_in_a_flat_form_is_not_read():
+    model = json_model({"Names": {"shape": "Names"}}, "query")
+    model["shapes"]["Names"] = {"type": "list", "member": {"shape": "Settings"}}
+    assert named_member("svc:CreateThing", "svc:Names", {"svc": model}) is None
+
+
+def test_a_nested_member_of_a_flat_form_is_not_read():
+    model = json_model({"Settings": {"shape": "Settings"}}, "query")
+    assert named_member("svc:CreateThing", "svc:Mode", {"svc": model}) is None
+
+
+def test_a_member_two_clients_send_in_two_protocols_is_not_read():
+    first, second = json_model({"Mode": {"shape": "String"}}), json_model({"Mode": {"shape": "String"}}, "query")
+    assert named_member("svc:CreateThing", "svc:Mode", {"a": first, "b": second}) is None
+    assert named_member("svc:CreateThing", "svc:Mode", {"a": first, "b": json_model({"Mode": {"shape": "String"}})}) \
+        == ("a", "Mode")
+
+
+def test_the_keys_a_request_may_name_by_their_own_names():
+    action = {"Name": "UpdateWebFunctionEndpoint", "ActionConditionKeys": [
+        "lambda:Request/WebFunctionAuthType", "lambda:FunctionArn", "lambda:RequestTag/${TagKey}", "aws:TagKeys",
+        "iam:PassedToService"]}
+    assert named_candidates("lambda", action) == ["lambda:FunctionArn"]
+    # A tag key is one by its own name: a key that only holds tag keys in its name is read by name.
+    assert named_candidates("sts", {"Name": "AssumeRole", "ActionConditionKeys": [
+        "sts:TransitiveTagKeys", "sts:TagKeys", "sts:RequestTag/${TagKey}", "sts:ResourceTag/${TagKey}"]}) == [
+        "sts:TransitiveTagKeys"]
+    # A key another condition key table gives for the action is left to it.
+    assert named_candidates("iam", {"Name": "AttachRolePolicy", "ActionConditionKeys": ["iam:PolicyARN"]}) == []
+    assert named_candidates("dynamodb", {"Name": "Query", "ActionConditionKeys": ["dynamodb:Select"]}) == []
+    # A key `SERVICES` reads is not read by name.
+    assert named_candidates("route53", {"Name": "ChangeResourceRecordSets", "ActionConditionKeys": [
+        "route53:ChangeResourceRecordSetsActions",
+                                                                "route53:Other"]}) == ["route53:Other"]
+
+
+def xml_model(location=None, flattened=False):
+    """A REST-XML request whose list names its elements, as Route 53's change batch does."""
+    batch = {"shape": "Batch", **({"location": location} if location else {})}
+    return {"metadata": {"protocol": "rest-xml"},
+            "operations": {"ChangeResourceRecordSets": {"input": {"shape": "Input"}}}, "shapes": {
+                "Input": {"members": {"ChangeBatch": batch}},
+                "Batch": {"members": {"Changes": {"shape": "Changes"}}},
+                "Changes": {"type": "list", "member": {"shape": "Change", "locationName": "Change"},
+                            **({"flattened": True} if flattened else {})},
+                "Change": {"members": {"Action": {"shape": "ChangeAction"},
+                                       "ResourceRecordSet": {"shape": "Record"}}},
+                "Record": {"members": {"Name": {"shape": "DNSName"}, "Type": {"shape": "RRType"}}},
+                "ChangeAction": {}, "DNSName": {}, "RRType": {}}}
+
+
+ROUTE53_ACTIONS = {"route53:ChangeResourceRecordSets": ["route53:ChangeResourceRecordSetsActions",
+                                                        "route53:ChangeResourceRecordSetsNormalizedRecordNames",
+                                                        "route53:ChangeResourceRecordSetsRecordTypes"]}
+
+
+def test_an_xml_member_is_carried_by_its_elements_with_its_shape():
+    assert request_members("route53", xml_model(), ROUTE53_ACTIONS) == {"route53:ChangeResourceRecordSets": {
+        "route53:ChangeResourceRecordSetsActions": ["ChangeBatch.Changes.Change.Action"],
+        "route53:ChangeResourceRecordSetsNormalizedRecordNames": ["ChangeBatch.Changes.Change.ResourceRecordSet.Name"],
+        "route53:ChangeResourceRecordSetsRecordTypes": ["ChangeBatch.Changes.Change.ResourceRecordSet.Type"]}}
+    assert member_shapes("route53", xml_model(), ROUTE53_ACTIONS) == {"route53:ChangeResourceRecordSets": {
+        "ChangeBatch.Changes.Change.Action": "ChangeAction",
+        "ChangeBatch.Changes.Change.ResourceRecordSet.Name": "DNSName",
+        "ChangeBatch.Changes.Change.ResourceRecordSet.Type": "RRType"}}
+
+
+def test_a_json_member_keeps_its_member_names_and_has_a_shape():
+    model = {"metadata": {"protocol": "rest-json"},
+             "operations": {"CreateWebFunctionEndpoint": {"input": {"shape": "Input"}}},
+             "shapes": {"Input": {"members": {"authType": {"shape": "AuthType"}}}, "AuthType": {}}}
+    assert member_shapes("lambda", model, {"lambda:CreateWebFunctionEndpoint": [
+        "lambda:Request/WebFunctionAuthType"]}) == {"lambda:CreateWebFunctionEndpoint": {"authType": "AuthType"}}
+
+
+def test_a_member_of_the_uri_s_path_is_read_from_its_label_where_its_namespace_is_granted(monkeypatch):
+    # A request carries a member in its path at the top level, which the reader takes from the label of the route the
+    # request matches: `/` and the label, as `?` and the parameter name spell one of its query string.
+    import regen_request_condition_keys as r
+    model = json_model({"Mode": {"shape": "String", "location": "uri", "locationName": "mode"}}, "rest-json")
+    assert named_member("svc:CreateThing", "svc:Mode", {"svc": model}) is None
+    monkeypatch.setattr(r, "PATH_MEMBER_NAMESPACES", ("svc",))
+    assert named_member("svc:CreateThing", "svc:Mode", {"svc": model}) == ("svc", "Mode")
+    assert carried_member(model, "Input", "Mode", False) == ("/mode", "String")
+    assert named_carried(model, "Input", "Mode") == ("/mode", "String")
+
+
+def test_a_key_of_another_prefix_its_namespace_defines_is_read_where_the_namespace_is_granted(monkeypatch):
+    # The IoT Jobs data plane defines iot:JobId, the jobId its DescribeJobExecution carries in its path.
+    import regen_request_condition_keys as r
+    reference = {"Name": "svc", "ConditionKeys": [{"Name": "other:JobId", "Types": ["String"]}],
+                 "Actions": [{"Name": "CreateThing", "ActionConditionKeys": ["other:JobId", "other:Mode"]}]}
+    model = json_model({"jobId": {"shape": "String", "location": "uri", "locationName": "jobId"},
+                        "Mode": {"shape": "String"}}, "rest-json")
+    monkeypatch.setattr(r, "PATH_MEMBER_NAMESPACES", ("svc",))
+    assert action_keys("svc", reference, {"svc": model}) == {}
+    monkeypatch.setattr(r, "DEFINED_KEY_NAMESPACES", ("svc",))
+    # other:Mode, which the namespace does not define, is the other service's to fill.
+    assert action_keys("svc", reference, {"svc": model}) == {"svc:CreateThing": ["other:JobId"]}
+    assert named_candidates("svc", reference["Actions"][0], frozenset({"other:jobid"})) == ["other:JobId"]
+    assert named_member("svc:CreateThing", "other:JobId", {"svc": model}) == ("svc", "jobId")
+
+
+def test_the_vendored_table_reads_the_iot_jobs_data_planes_job_id_from_its_path():
+    document = json.loads(OUTPUT.read_text())
+    for action in ("iotjobsdata:DescribeJobExecution", "iotjobsdata:UpdateJobExecution"):
+        assert document["actions"][action] == ["iot:JobId"]
+        assert document["members"][action] == {"iot:JobId": ["/jobId"]}
+
+
+def test_an_xml_member_the_body_does_not_nest_fails():
+    with pytest.raises(ValueError, match="a map or a flattened list"):
+        request_members("route53", xml_model(flattened=True), ROUTE53_ACTIONS)
+
+
+def test_an_xml_member_outside_the_body_carries_no_value():
+    assert request_members("route53", xml_model(location="uri"), ROUTE53_ACTIONS) == {}
+
+
+def test_the_vendored_table_covers_its_namespaces():
+    document = json.loads(OUTPUT.read_text())
+    assert validate(document) == []
+    assert document["actions"]["lambda:UpdateWebFunctionEndpoint"] == [
+        "lambda:Request/WebFunctionAuthType", "lambda:Resource/WebFunctionAuthType"]
+    assert document["members"]["lambda:CreateWebFunction"] == {
+        "lambda:Request/WebFunctionAuthType": ["endpointConfig.authType"]}
+    # CreateClusterUser has no operation of its own, so no request names its DbUser.
+    assert "redshift:CreateClusterUser" not in document["actions"]
+    assert document["members"]["redshift:GetClusterCredentials"]["redshift:DbUser"] == ["DbUser"]
+    assert document["actions"]["route53:ChangeResourceRecordSets"] == ROUTE53_ACTIONS[
+        "route53:ChangeResourceRecordSets"]
+    assert document["memberShapes"]["route53:ChangeResourceRecordSets"][
+        "ChangeBatch.Changes.Change.ResourceRecordSet.Name"] == "DNSName"
+    assert document["members"]["cloudwatch:UpdateResourceMetricsConfiguration"] == {
+        "cloudwatch:ResourceArn": ["ResourceArn"]}
+    # A boolean member is typed as one, so it is read as a handler reads one; each key has the reference's types,
+    # looked up letter case aside.
+    assert document["memberTypes"]["ecs:RegisterTaskDefinition"] == {"containerDefinitions.*.privileged": "boolean"}
+    assert document["keyTypes"]["ecs:cluster"] == ["ARN"]
+    assert document["keyTypes"]["ec2-instance-connect:MaxTunnelDuration"] == ["Numeric"]
+    assert set(document["memberTypes"]) == set(document["memberShapes"])
+    # Each action is read in the protocol of the client whose model gives its members; OpenTunnel's WebSocket upgrade
+    # has no model, and its handler reads its parameters itself.
+    assert set(document["protocols"]) == set(document["members"]) - {"ec2-instance-connect:OpenTunnel"}
+    assert {document["protocols"][action] for action in ("cloudwatch:UpdateResourceMetricsConfiguration",
+                                                         "eks:CreateCluster", "events:PutRule",
+                                                         "lambda:CreateWebFunction", "redshift:GetClusterCredentials",
+                                                         "route53:ChangeResourceRecordSets", "sts:AssumeRole")} == {
+        "smithy-rpc-v2-cbor", "rest-json", "json", "query", "rest-xml"}
+    assert document["protocols"]["cloudformation:CreateStack"] == "query"
+
+
+@pytest.mark.parametrize("changed", [
+    "src/main/resources/aws/request-condition-keys.json",
+    "tools/aws/regen_request_condition_keys.py",
+    "tools/aws/test_regen_request_condition_keys.py",
+    "tools/aws/regen_dynamodb_condition_keys.py",
+    "tools/aws/regen_iam_tag_on_create.py",
+    "tools/aws/sources/eventbridge-condition-keys.json",
+    "tools/aws/fetch_eventbridge_conditions.py",
+    "tools/aws/test_fetch_eventbridge_conditions.py",
+    "tools/aws/sources/eks-condition-keys.json",
+    "tools/aws/fetch_eks_conditions.py",
+    "tools/aws/test_fetch_eks_conditions.py",
+    "tools/aws/sources/route53-condition-keys.json",
+    "tools/aws/fetch_route53_conditions.py",
+    "tools/aws/test_fetch_route53_conditions.py",
+    "tools/aws/sources/sts-source-identity.json",
+    "tools/aws/fetch_sts_source_identity.py",
+    "tools/aws/test_fetch_sts_source_identity.py",
+    "tools/aws/sources/lambda-condition-keys.json",
+    "tools/aws/fetch_lambda_conditions.py",
+    "tools/aws/test_fetch_lambda_conditions.py",
+    "tools/aws/sources/ec2-instance-connect-tunnel-parameters.json",
+    "tools/aws/fetch_eic_tunnel_parameters.py",
+    "tools/aws/test_fetch_eic_tunnel_parameters.py",
+    "tools/aws/sources/bedrock-guardrail-condition-keys.json",
+    "tools/aws/fetch_bedrock_guardrail_conditions.py",
+    "tools/aws/test_fetch_bedrock_guardrail_conditions.py",
+    # The tables whose namespaces are read by name, and whose keys are left to them, and the one giving the action an
+    # operation a vendored page names is authorized as.
+    "src/main/resources/aws/iam-request-resources.json",
+    "src/main/resources/aws/iam-condition-keys.json",
+    "src/main/resources/aws/dynamodb-condition-keys.json",
+    "src/main/resources/aws/iam-authorized-actions.json",
+    "tools/aws/regen_iam_passed_roles.py",
+    "tools/aws/regen_partitions.py",
+    "tools/aws/regen_query_services.py",
+    "",
+])
+def test_aggregate_gate_checks_the_table_and_its_imports(tmp_path, changed):
+    result = run_aggregate_gate(tmp_path, changed, fail=True)
+    assert "checked:request-condition-keys-verify" in result.stdout
+    assert result.returncode != 0
+    assert "the request condition key table" in result.stdout
+
+
+@pytest.mark.parametrize("changed", [
+    "docs/services/lambda-web-functions.md",
+    "docs/services/redshift.md",
+    "src/main/resources/aws/s3control-tag-condition-keys.json",
+    "src/main/resources/aws/request-condition-keys.json.bak",
+])
+def test_aggregate_gate_does_not_check_unrelated_data(tmp_path, changed):
+    result = run_aggregate_gate(tmp_path, changed, fail=True)
+    assert "checked:request-condition-keys-verify" not in result.stdout
+    assert result.returncode == 0
+
+
+def test_aggregate_gate_accepts_a_successful_check(tmp_path):
+    result = run_aggregate_gate(tmp_path, "src/main/resources/aws/request-condition-keys.json", fail=False)
+    assert "checked:request-condition-keys-verify" in result.stdout
+    assert result.returncode == 0
+
+
+def run_aggregate_gate(tmp_path, changed, fail):
+    recursive_make = tmp_path / "check-gate"
+    recursive_make.write_text(
+        '#!/bin/sh\nprintf "checked:%s\\n" "$2"\n'
+        + ('[ "$2" != request-condition-keys-verify ]\n' if fail else 'exit 0\n'))
+    recursive_make.chmod(0o700)
+    return subprocess.run(
+        ["make", "--no-print-directory", "iam-data-verify", "CHANGED=" + changed,
+         "MAKE=" + str(recursive_make)],
+        cwd=OUTPUT.parents[4], capture_output=True, text=True, check=False)
+
+
+def test_eks_cluster_request_members_and_create_only_bootstrap_key():
+    document = json.loads(OUTPUT.read_text())
+    create = document["members"]["eks:CreateCluster"]
+    # Each key named as its one request member, at any depth.
+    assert create == {
+        "eks:authenticationMode": ["accessConfig.authenticationMode"],
+        "eks:bootstrapClusterCreatorAdminPermissions": ["accessConfig.bootstrapClusterCreatorAdminPermissions"],
+        "eks:bootstrapSelfManagedAddons": ["bootstrapSelfManagedAddons"],
+        "eks:controlPlaneEgressMode": ["resourcesVpcConfig.controlPlaneEgressMode"],
+        "eks:deletionProtection": ["deletionProtection"],
+        "eks:endpointPrivateAccess": ["resourcesVpcConfig.endpointPrivateAccess"],
+        "eks:endpointPublicAccess": ["resourcesVpcConfig.endpointPublicAccess"],
+        "eks:supportType": ["upgradePolicy.supportType"],
+    }
+    assert document["members"]["eks:UpdateClusterConfig"] == {
+        key: paths for key, paths in create.items()
+        if key not in ("eks:bootstrapClusterCreatorAdminPermissions", "eks:bootstrapSelfManagedAddons")
+    }
+    assert "eks:DescribeCluster" not in document["actions"]
+
+
+def test_assume_role_reads_its_session_name_external_id_source_identity_and_transitive_tag_keys():
+    document = json.loads(OUTPUT.read_text())
+    assert document["members"]["sts:AssumeRole"] == {
+        "sts:ExternalId": ["ExternalId"], "sts:RoleSessionName": ["RoleSessionName"],
+        "sts:SourceIdentity": ["SourceIdentity"], "sts:TransitiveTagKeys": ["TransitiveTagKeys.member.*"]}
+    assert document["memberTypes"]["sts:AssumeRole"]["TransitiveTagKeys.member.*"] == "string"
+    # CloudFormation's ResourceTypes, a list in a Query form as well.
+    for action in ("cloudformation:CreateStack", "cloudformation:UpdateStack", "cloudformation:CreateChangeSet"):
+        assert document["members"][action]["cloudformation:ResourceTypes"] == ["ResourceTypes.member.*"], action
+    # The federated operations take the reference's keys, but botocore marks both served without credentials, so no
+    # identity-based policy is checked with their requests' members, and neither is read by name: only the source
+    # identity page's key stays listed for them.
+    assert document["actions"]["sts:AssumeRoleWithSAML"] == ["sts:SourceIdentity"]
+    assert document["actions"]["sts:AssumeRoleWithWebIdentity"] == ["sts:SourceIdentity"]
+    assert "sts:AssumeRoleWithSAML" not in document["members"]
+    assert "sts:AssumeRoleWithWebIdentity" not in document["members"]
+    assert "sts:GetCallerIdentity" not in document["actions"]
+
+
+EVENTS = {"metadata": {"protocol": "json"}, "operations": {
+    "PutRule": {"input": {"shape": "PutRuleRequest"}}, "PutTargets": {"input": {"shape": "PutTargetsRequest"}},
+    "PutEvents": {"input": {"shape": "PutEventsRequest"}}}, "shapes": {
+    "PutRuleRequest": {"type": "structure", "members": {"Name": {"shape": "RuleName"},
+                                                        "EventPattern": {"shape": "EventPattern"}}},
+    "PutTargetsRequest": {"type": "structure", "members": {"Rule": {"shape": "RuleName"},
+                                                           "Targets": {"shape": "TargetList"}}},
+    "TargetList": {"type": "list", "member": {"shape": "Target"}},
+    "Target": {"type": "structure", "members": {"Arn": {"shape": "TargetArn"},
+                                                "DeadLetterConfig": {"shape": "DeadLetterConfig"}}},
+    "DeadLetterConfig": {"type": "structure", "members": {"Arn": {"shape": "ResourceArn"}}},
+    "PutEventsRequest": {"type": "structure", "members": {"Entries": {"shape": "Entries"}}},
+    "Entries": {"type": "list", "member": {"shape": "Entry"}},
+    "Entry": {"type": "structure", "members": {"Source": {"shape": "String"}}},
+    "RuleName": {"type": "string"}, "EventPattern": {"type": "string"}, "TargetArn": {"type": "string"},
+    "ResourceArn": {"type": "string"}, "String": {"type": "string"}}}
+
+
+def test_a_vendored_key_is_read_from_its_member_in_each_operation_its_page_names():
+    # EventBridge's user guide reads events:source from the field of PutRule's event pattern, a JSON document the
+    # string member holds, from each of PutEvents' entries' Source, and events:TargetArn from each target's own ARN,
+    # not its dead-letter queue's; CreateEventSource takes events:source too, which the pages do not describe, so it is
+    # not read there.
+    actions = {"events:PutRule": ["events:source"], "events:PutTargets": ["events:TargetArn"],
+               "events:PutEvents": ["events:source"], "events:CreateEventSource": ["events:source"]}
+    assert request_members("events", EVENTS, actions) == {
+        "events:PutRule": {"events:source": ["EventPattern#source.*"]},
+        "events:PutTargets": {"events:TargetArn": ["Targets.*.Arn"]},
+        "events:PutEvents": {"events:source": ["Entries.*.Source"]}}
+    assert member_shapes("events", EVENTS, actions)["events:PutRule"] == {"EventPattern#source.*": "EventPattern"}
+
+
+def test_a_vendored_member_its_request_does_not_have_or_a_document_that_is_no_string_fails(monkeypatch):
+    import regen_request_condition_keys as r
+    entry = r.SERVICES["events"]
+    monkeypatch.setitem(r.SERVICES, "events", {**entry, "request": {**entry["request"], "events:TargetArn":
+                                                                    {"PutTargets": "Targets.*.Missing"}}})
+    with pytest.raises(ValueError, match="Targets.*.Missing, which its request does not have"):
+        request_members("events", EVENTS, {"events:PutTargets": ["events:TargetArn"]})
+    monkeypatch.setitem(r.SERVICES, "events", {**entry, "request": {**entry["request"], "events:source":
+                                                                    {"PutRule": "Targets#source.*"}}})
+    with pytest.raises(ValueError, match="not a string"):
+        request_members("events", {**EVENTS, "operations": {"PutRule": {"input": {"shape": "PutTargetsRequest"}}}},
+                        {"events:PutRule": ["events:source"]})
+
+
+def test_the_vendored_table_reads_eventbridge_rules_targets_and_published_events():
+    document = json.loads(OUTPUT.read_text())
+    assert document["members"]["events:PutRule"]["events:source"] == ["EventPattern#source.*"]
+    assert document["members"]["events:PutRule"]["events:detail.service"] == ["EventPattern#detail.service.*"]
+    assert document["members"]["events:PutTargets"] == {"events:TargetArn": ["Targets.*.Arn"]}
+    # Each entry's source and detail type, as the guide supplies the keys on PutEvents.
+    assert document["members"]["events:PutEvents"] == {"events:detail-type": ["Entries.*.DetailType"],
+                                                       "events:source": ["Entries.*.Source"]}
+    assert "events:CreateEventSource" not in document["members"]
+
+
+EKS = {"metadata": {"protocol": "rest-json"}, "operations": {
+    "CreateAccessEntry": {"input": {"shape": "Create"}}, "UpdateAccessEntry": {"input": {"shape": "Update"}},
+    "AssociateAccessPolicy": {"input": {"shape": "Associate"}},
+    "DisassociateAccessPolicy": {"input": {"shape": "Disassociate"}}}, "shapes": {
+    "Create": {"type": "structure", "members": {"principalArn": {"shape": "String"},
+                                                "kubernetesGroups": {"shape": "Groups"}}},
+    "Update": {"type": "structure", "members": {"principalArn": {"shape": "String", "location": "uri"},
+                                                "kubernetesGroups": {"shape": "Groups"}}},
+    "Associate": {"type": "structure", "members": {"policyArn": {"shape": "String"},
+                                                   "accessScope": {"shape": "Scope"}}},
+    "Disassociate": {"type": "structure", "members": {"policyArn": {"shape": "String", "location": "uri"}}},
+    "Scope": {"type": "structure", "members": {"type": {"shape": "String"}, "namespaces": {"shape": "Groups"}}},
+    "Groups": {"type": "list", "member": {"shape": "String"}}, "String": {"type": "string"}}}
+
+
+def test_a_vendored_key_is_read_where_the_request_carries_its_member_in_the_body():
+    # The Service Authorization Reference gives EKS's access entry keys as what the requests carry: a list's values
+    # are read each, a member in the URI's path from its label, and a structure, which the page does not say which
+    # value of holds the key, is not read.
+    actions = {"eks:CreateAccessEntry": ["eks:kubernetesGroups", "eks:principalArn"],
+               "eks:AssociateAccessPolicy": ["eks:accessScope", "eks:namespaces", "eks:policyArn"],
+               "eks:DisassociateAccessPolicy": ["eks:accessScope", "eks:namespaces", "eks:policyArn"]}
+    assert request_members("eks", EKS, actions) == {
+        "eks:CreateAccessEntry": {"eks:kubernetesGroups": ["kubernetesGroups.*"], "eks:principalArn": ["principalArn"]},
+        "eks:AssociateAccessPolicy": {"eks:namespaces": ["accessScope.namespaces.*"], "eks:policyArn": ["policyArn"]},
+        "eks:DisassociateAccessPolicy": {"eks:policyArn": ["/policyArn"]}}
+
+
+BEDROCK = {"metadata": {"protocol": "rest-json"}, "operations": {
+    "InvokeModel": {"input": {"shape": "Invoke"}}, "Converse": {"input": {"shape": "Converse"}},
+    "StartAsyncInvoke": {"input": {"shape": "StartAsync"}}}, "shapes": {
+    "Invoke": {"type": "structure", "members": {
+        "guardrailIdentifier": {"shape": "String", "location": "header",
+                                "locationName": "X-Amzn-Bedrock-GuardrailIdentifier"},
+        "guardrailVersion": {"shape": "String", "location": "header",
+                             "locationName": "X-Amzn-Bedrock-GuardrailVersion"},
+        "serviceTier": {"shape": "String", "location": "header", "locationName": "X-Amzn-Bedrock-Service-Tier"},
+        "body": {"shape": "Blob"}}, "payload": "body"},
+    "Converse": {"type": "structure", "members": {"guardrailConfig": {"shape": "Config"},
+                                                  "serviceTier": {"shape": "ServiceTier"}}},
+    "Config": {"type": "structure", "members": {"guardrailIdentifier": {"shape": "String"},
+                                                "guardrailVersion": {"shape": "String"}}},
+    "ServiceTier": {"type": "structure", "members": {"type": {"shape": "String"}}},
+    "StartAsync": {"type": "structure", "members": {"modelId": {"shape": "String"}}},
+    "Blob": {"type": "blob"}, "String": {"type": "string"}}}
+
+
+def test_a_vendored_key_of_a_versioned_member_is_its_format_leaving_out_the_unversioned(monkeypatch):
+    # The Bedrock pages give bedrock:GuardrailIdentifier as the guardrail's ARN, followed by ':' and its version for a
+    # numeric one, and alone for DRAFT: read from InvokeModel's headers, and from Converse's guardrailConfig, which
+    # AWS authorizes as bedrock:InvokeModel, under Converse's own name.
+    import regen_request_condition_keys as r
+    service = {"model": "bedrock-runtime", "request": {"bedrock:GuardrailIdentifier": {
+                   operation: "{guardrailIdentifier}:{guardrailVersion}" for operation in ("InvokeModel", "Converse")}},
+               "stored": (), "operations": {"bedrock:GuardrailIdentifier": frozenset({"InvokeModel", "Converse"})},
+               "omitted": {"bedrock:GuardrailIdentifier": {"guardrailVersion": ["DRAFT"]}},
+               "vendored": frozenset({"bedrock:GuardrailIdentifier"})}
+    monkeypatch.setitem(r.SERVICES, "bedrock", service)
+    monkeypatch.setattr(r, "authorized_as", lambda: {"bedrock": {"Converse": "bedrock:InvokeModel"}})
+    actions = {"bedrock:InvokeModel": ["bedrock:GuardrailIdentifier"]}
+    actions.update(r.operation_entries(actions, {}, lambda namespace: {"bedrock-runtime": BEDROCK}))
+    assert actions["bedrock:Converse"] == ["bedrock:GuardrailIdentifier"]
+    assert request_members("bedrock", BEDROCK, actions) == {
+        "bedrock:InvokeModel": {"bedrock:GuardrailIdentifier": [
+            "{^X-Amzn-Bedrock-GuardrailIdentifier}:{^X-Amzn-Bedrock-GuardrailVersion}"]},
+        "bedrock:Converse": {"bedrock:GuardrailIdentifier": [
+            "{guardrailConfig.guardrailIdentifier}:{guardrailConfig.guardrailVersion}"]}}
+    assert r.omitted_places("bedrock", BEDROCK, actions) == {
+        "bedrock:InvokeModel": {"^X-Amzn-Bedrock-GuardrailVersion": ["DRAFT"]},
+        "bedrock:Converse": {"guardrailConfig.guardrailVersion": ["DRAFT"]}}
+    # An operation authorized under its own name, or under an action not taking the key, gets no entry of its own.
+    monkeypatch.setattr(r, "authorized_as", lambda: {"bedrock": {"Converse": "bedrock:ApplyGuardrail"}})
+    assert r.operation_entries({"bedrock:InvokeModel": ["bedrock:GuardrailIdentifier"]}, {},
+                               lambda namespace: {"bedrock-runtime": BEDROCK}) == {}
+
+
+def test_an_operation_authorized_under_another_action_takes_the_keys_its_own_request_names(monkeypatch):
+    # Converse, authorized as bedrock:InvokeModel, carries the tier InvokeModel sends as its X-Amzn-Bedrock-Service-
+    # Tier header in its serviceTier, a structure of one type; StartAsyncInvoke, authorized the same, carries none, so
+    # its own entry takes no key and InvokeModel's header is not read for it.
+    import regen_request_condition_keys as r
+    monkeypatch.setattr(r, "SERVICES", {})
+    monkeypatch.setattr(r, "authorized_as", lambda: {"bedrock": {"Converse": "bedrock:InvokeModel",
+                                                                 "StartAsyncInvoke": "bedrock:InvokeModel"}})
+    actions = {"bedrock:InvokeModel": ["bedrock:ServiceTier"]}
+    entries = r.operation_entries(actions, {"bedrock:servicetier": ["String"]},
+                                  lambda namespace: {"bedrock-runtime": BEDROCK})
+    assert entries == {"bedrock:Converse": ["bedrock:ServiceTier"], "bedrock:StartAsyncInvoke": []}
+    models = {"bedrock-runtime": BEDROCK}
+    assert named_carried(BEDROCK, "Invoke", named_member("bedrock:InvokeModel", "bedrock:ServiceTier", models)[1])[0] \
+        == "^X-Amzn-Bedrock-Service-Tier"
+    assert named_carried(BEDROCK, "Converse", named_member("bedrock:Converse", "bedrock:ServiceTier", models)[1])[0] \
+        == "serviceTier.type"
+    assert named_member("bedrock:StartAsyncInvoke", "bedrock:ServiceTier", models) is None
+
+
+def test_an_operation_a_vendored_page_names_that_no_action_reads_is_reported(monkeypatch):
+    # A page misspelling an operation, or naming one AWS renamed, would leave its key unread there without a word.
+    import regen_request_condition_keys as r
+    actions = {"bedrock:InvokeModel": ["bedrock:GuardrailIdentifier"],
+               "bedrock:Converse": ["bedrock:GuardrailIdentifier"]}
+    service = {**r.SERVICES["bedrock"], "operations": {"bedrock:GuardrailIdentifier": frozenset({"InvokeModel",
+                                                                                                  "Converse"})}}
+    monkeypatch.setattr(r, "SERVICES", {"bedrock": service})
+    assert r.unread_operations(actions) == []
+    service["operations"] = {"bedrock:GuardrailIdentifier": frozenset({"InvokeModel", "Convers"})}
+    assert r.unread_operations(actions) == ["bedrock:GuardrailIdentifier on bedrock:Convers"]
+
+
+def test_the_vendored_page_reads_a_versioned_member_as_its_format():
+    import regen_request_condition_keys as r
+    service = r.SERVICES["bedrock"]
+    assert set(service["request"]["bedrock:GuardrailIdentifier"].values()) == {
+        "{guardrailIdentifier}:{guardrailVersion}"}
+    assert service["omitted"]["bedrock:GuardrailIdentifier"] == {"guardrailVersion": ["DRAFT"]}
+    assert service["operations"]["bedrock:GuardrailIdentifier"] == {
+        "Converse", "ConverseStream", "InvokeModel", "InvokeModelWithResponseStream"}
+
+
+def test_the_vendored_table_reads_bedrock_guardrails_and_sagemaker_target_models():
+    document = json.loads(OUTPUT.read_text())
+    assert document["members"]["bedrock:InvokeModel"]["bedrock:GuardrailIdentifier"] == [
+        "{^X-Amzn-Bedrock-GuardrailIdentifier}:{^X-Amzn-Bedrock-GuardrailVersion}"]
+    assert document["members"]["bedrock:Converse"]["bedrock:GuardrailIdentifier"] == [
+        "{guardrailConfig.guardrailIdentifier}:{guardrailConfig.guardrailVersion}"]
+    assert document["omittedPlaces"]["bedrock:ConverseStream"] == {"guardrailConfig.guardrailVersion": ["DRAFT"]}
+    assert document["members"]["sagemaker:InvokeEndpoint"] == {
+        "sagemaker:TargetModel": ["^X-Amzn-SageMaker-Target-Model"]}
+
+
+def test_a_vendored_key_on_a_resource_type_alone_is_not_read_from_the_request():
+    # eks:kubernetesGroups is the access entry's own on UpdateAccessEntry, which takes it from its resource type
+    # alone, not what the update asks for.
+    reference = {"Name": "eks", "Resources": [{"Name": "access-entry", "ConditionKeys": ["eks:kubernetesGroups"]}],
+                 "Actions": [{"Name": "UpdateAccessEntry", "Resources": [{"Name": "access-entry"}]},
+                             {"Name": "CreateAccessEntry", "ActionConditionKeys": ["eks:kubernetesGroups"],
+                              "Resources": [{"Name": "cluster"}]}]}
+    assert action_keys("eks", reference) == {"eks:CreateAccessEntry": ["eks:kubernetesGroups"]}
+
+
+def test_the_vendored_table_reads_eks_access_entries_and_policies():
+    document = json.loads(OUTPUT.read_text())
+    assert document["members"]["eks:CreateAccessEntry"] == {
+        "eks:accessEntryType": ["type"], "eks:kubernetesGroups": ["kubernetesGroups.*"],
+        "eks:principalArn": ["principalArn"], "eks:username": ["username"]}
+    assert document["members"]["eks:AssociateAccessPolicy"] == {
+        "eks:namespaces": ["accessScope.namespaces.*"], "eks:policyArn": ["policyArn"]}
+    assert document["members"]["eks:DisassociateAccessPolicy"] == {"eks:policyArn": ["/policyArn"]}
+    assert "eks:UpdateAccessEntry" not in document["actions"]
+
+
+S3TABLES = {"metadata": {"protocol": "rest-json"}, "operations": {
+    "RenameTable": {"input": {"shape": "Rename"}}, "GetTable": {"input": {"shape": "Get"}}}, "shapes": {
+    "Rename": {"type": "structure", "members": {
+        "namespace": {"shape": "String", "location": "uri", "locationName": "namespace"},
+        "name": {"shape": "String", "location": "uri", "locationName": "name"},
+        "newName": {"shape": "String"}}},
+    "Get": {"type": "structure", "members": {
+        "name": {"shape": "String", "location": "querystring", "locationName": "name"}}},
+    "String": {"type": "string"}}}
+
+
+def test_a_vendored_key_of_a_namespace_granted_path_members_is_read_from_the_label_or_query_carrying_it():
+    # The Service Authorization Reference gives s3tables:tableName as the name of the tables, which RenameTable
+    # carries in its path and GetTable in its query; GetTableData, a permission of no request of its own, which the
+    # reference lists the key on, carries none.
+    actions = {"s3tables:RenameTable": ["s3tables:tableName"], "s3tables:GetTable": ["s3tables:tableName"],
+               "s3tables:GetTableData": ["s3tables:tableName"]}
+    assert request_members("s3tables", S3TABLES, actions) == {
+        "s3tables:RenameTable": {"s3tables:tableName": ["/name"]},
+        "s3tables:GetTable": {"s3tables:tableName": ["?name"]}}
+
+
+@pytest.mark.parametrize("changed", [
+    # An operation a vendored page names for the key.
+    {"operations": {"s3tables:tableName": frozenset({"GetTableData"})}},
+    # A key read otherwise than from a vendored page.
+    {"vendored": frozenset()},
+])
+def test_an_operation_taking_a_key_has_to_be_botocore_s_unless_a_page_names_its_member_for_every_one(monkeypatch,
+                                                                                                    changed):
+    import regen_request_condition_keys as r
+    monkeypatch.setitem(r.SERVICES, "s3tables", {**r.SERVICES["s3tables"], **changed})
+    with pytest.raises(ValueError, match="botocore has no request for it"):
+        request_members("s3tables", S3TABLES, {"s3tables:GetTableData": ["s3tables:tableName"]})
+
+
+def test_the_vendored_table_reads_s3tables_namespaces_and_table_names():
+    document = json.loads(OUTPUT.read_text())
+    assert document["members"]["s3tables:RenameTable"] == {"s3tables:namespace": ["/namespace"],
+                                                          "s3tables:tableName": ["/name"]}
+    assert document["members"]["s3tables:GetTable"] == {"s3tables:namespace": ["?namespace"],
+                                                       "s3tables:tableName": ["?name"]}
+    assert document["members"]["s3tables:CreateTable"]["s3tables:namespace"] == ["/namespace"]
+    assert "s3tables:GetTableData" not in document["members"]
+
+
+ROUTE53 = {"metadata": {"protocol": "rest-xml"}, "operations": {
+    "AssociateVPCWithHostedZone": {"input": {"shape": "Associate"}},
+    "ListHostedZonesByVPC": {"input": {"shape": "ByVpc"}}}, "shapes": {
+    "Associate": {"type": "structure", "members": {"HostedZoneId": {"shape": "String", "location": "uri"},
+                                                   "VPC": {"shape": "VPC"}}},
+    "VPC": {"type": "structure", "members": {"VPCRegion": {"shape": "String"}, "VPCId": {"shape": "String"}}},
+    "ByVpc": {"type": "structure", "members": {
+        "VPCId": {"shape": "String", "location": "querystring", "locationName": "vpcid"},
+        "VPCRegion": {"shape": "String", "location": "querystring", "locationName": "vpcregion"}}},
+    "String": {"type": "string"}}}
+
+
+def test_a_vendored_format_composes_the_members_each_request_carries():
+    # Route 53's developer guide gives route53:VPCs "in the format of VPCId=<vpc-id>,VPCRegion=<region>": each member's
+    # place holds where the request carries it, in an XML body or in the query string.
+    actions = {"route53:AssociateVPCWithHostedZone": ["route53:VPCs"], "route53:ListHostedZonesByVPC": ["route53:VPCs"]}
+    assert request_members("route53", ROUTE53, actions) == {
+        "route53:AssociateVPCWithHostedZone": {"route53:VPCs": ["VPCId={VPC.VPCId},VPCRegion={VPC.VPCRegion}"]},
+        "route53:ListHostedZonesByVPC": {"route53:VPCs": ["VPCId={?vpcid},VPCRegion={?vpcregion}"]}}
+    assert member_shapes("route53", ROUTE53, actions) == {}
+
+
+def test_the_vendored_table_reads_route53_vpcs():
+    document = json.loads(OUTPUT.read_text())
+    assert document["members"]["route53:CreateHostedZone"] == {
+        "route53:VPCs": ["VPCId={VPC.VPCId},VPCRegion={VPC.VPCRegion}"]}
+    assert document["members"]["route53:ListHostedZonesByVPC"] == {
+        "route53:VPCs": ["VPCId={?vpcid},VPCRegion={?vpcregion}"]}
+
+
+def test_a_table_giving_a_key_no_types_is_refused():
+    document = json.loads(OUTPUT.read_text())
+    del document["keyTypes"]["ecs:cluster"]
+    assert validate(document) == ["keyTypes gives no types for ecs:cluster"]
+
+
+def path_model(protocol: str = "json") -> dict:
+    """A request of CreateThing holding a structure, a map of strings and a list of structures each with an
+    identifier."""
+    return {"metadata": {"protocol": protocol}, "operations": {"CreateThing": {"input": {"shape": "Input"}}},
+            "shapes": {"Input": {"type": "structure", "members": {
+                "Settings": {"shape": "Settings"}, "Context": {"shape": "Context"}, "Sources": {"shape": "Sources"}}},
+                "Settings": {"type": "structure", "members": {"Mode": {"shape": "String"},
+                                                              "Names": {"shape": "Names"}}},
+                "Context": {"type": "map", "key": {"shape": "String"}, "value": {"shape": "String"}},
+                "Sources": {"type": "list", "member": {"shape": "Source"}},
+                "Source": {"type": "structure", "members": {"sourceIdentifier": {"shape": "String"},
+                                                            "location": {"shape": "String"},
+                                                            "insecure": {"shape": "Boolean"}}},
+                "Names": {"type": "list", "member": {"shape": "String"}},
+                "String": {"type": "string"}, "Boolean": {"type": "boolean"}}}
+
+
+def test_a_key_naming_a_path_is_read_from_the_top_of_the_request_where_its_namespace_is_granted(monkeypatch):
+    import regen_request_condition_keys as r
+    model = path_model()
+    assert named_member("svc:CreateThing", "svc:Settings.Mode", {"svc": model}) is None
+    monkeypatch.setattr(r, "PATH_KEY_NAMESPACES", ("svc",))
+    assert named_member("svc:CreateThing", "svc:settings.mode", {"svc": model}) == ("svc", "Settings.Mode")
+    # A list on the way is stepped into, and one where the path ends is read value by value.
+    assert named_member("svc:CreateThing", "svc:Sources.location", {"svc": model}) == ("svc", "Sources.*.location")
+    assert named_member("svc:CreateThing", "svc:Settings.Names", {"svc": model}) == ("svc", "Settings.Names")
+    assert named_carried(model, "Input", "Settings.Names") == ("Settings.Names.*", "String")
+    # Each step is a member of the one before, from the top: no step is skipped.
+    assert named_member("svc:CreateThing", "svc:Mode.Other", {"svc": model}) is None
+    assert named_member("svc:CreateThing", "svc:Input.Settings.Mode", {"svc": model}) is None
+
+
+def test_a_variable_is_filled_from_each_entry_of_a_map_or_element_of_a_list(monkeypatch):
+    import regen_request_condition_keys as r
+    monkeypatch.setattr(r, "PATH_KEY_NAMESPACES", ("svc",))
+    model = path_model()
+    assert named_member("svc:CreateThing", "svc:Context:${ContextKey}", {"svc": model}) == ("svc", "Context.*()")
+    assert named_member("svc:CreateThing", "svc:Sources/${sourceIdentifier}.location", {"svc": model}) == (
+        "svc", "Sources.*(sourceIdentifier).location")
+    assert named_carried(model, "Input", "Sources.*(sourceIdentifier).location") == (
+        "Sources.*(sourceIdentifier).location", "String")
+    assert named_carried(model, "Input", "Context.*()") == ("Context.*()", "String")
+    # A list whose elements have no member of the variable's name, or a structure, fills none.
+    assert named_member("svc:CreateThing", "svc:Sources/${id}.location", {"svc": model}) is None
+    assert named_member("svc:CreateThing", "svc:Settings/${id}.Mode", {"svc": model}) is None
+    # A variable is read in a JSON or CBOR body alone; a path without one in any body.
+    assert named_member("svc:CreateThing", "svc:Context:${ContextKey}", {"svc": path_model("smithy-rpc-v2-cbor")}) \
+        == ("svc", "Context.*()")
+    assert named_member("svc:CreateThing", "svc:Context:${ContextKey}", {"svc": path_model("rest-xml")}) is None
+    assert named_member("svc:CreateThing", "svc:Settings.Mode", {"svc": path_model("rest-xml")}) == (
+        "svc", "Settings.Mode")
+
+
+def test_a_key_holding_a_variable_is_named_by_its_request_where_its_namespace_is_granted():
+    keys = ["codebuild:secondarySources/${sourceIdentifier}.location", "codebuild:vpcConfig.vpcId",
+            "codebuild:RequestTag/${TagKey}"]
+    assert named_candidates("codebuild", {"Name": "CreateProject", "ActionConditionKeys": keys}) == [
+        "codebuild:secondarySources/${sourceIdentifier}.location", "codebuild:vpcConfig.vpcId"]
+    assert named_candidates("events", {"Name": "PutRawEvents", "ActionConditionKeys": [
+        "events:Metadata/${MetadataKey}"]}) == []
+
+
+def test_a_key_typed_as_a_boolean_is_read_only_from_a_boolean_member(monkeypatch):
+    import regen_request_condition_keys as r
+    monkeypatch.setattr(r, "PATH_KEY_NAMESPACES", ("svc",))
+    keys = {"svc:Settings.Mode": ["Bool"], "svc:Sources/${sourceIdentifier}.insecure": ["Bool"],
+            "svc:Sources/${sourceIdentifier}.location": ["String"]}
+    reference = {"Name": "svc", "Resources": [],
+                 "Actions": [{"Name": "CreateThing", "ActionConditionKeys": list(keys)}],
+                 "ConditionKeys": [{"Name": key, "Types": types} for key, types in keys.items()]}
+    assert action_keys("svc", reference, {"svc": path_model()}) == {"svc:CreateThing": [
+        "svc:Sources/${sourceIdentifier}.insecure", "svc:Sources/${sourceIdentifier}.location"]}
+
+
+def test_the_vendored_table_reads_codebuild_paths_and_kms_encryption_context_pairs():
+    document = json.loads(OUTPUT.read_text())
+    project = document["members"]["codebuild:CreateProject"]
+    assert project["codebuild:vpcConfig.vpcId"] == ["vpcConfig.vpcId"]
+    assert project["codebuild:secondarySources/${sourceIdentifier}.location"] == [
+        "secondarySources.*(sourceIdentifier).location"]
+    assert document["memberTypes"]["codebuild:CreateProject"][
+        "secondarySources.*(sourceIdentifier).insecureSsl"] == "boolean"
+    # CodeBuild types its buildspec keys as booleans, of a string member: "It doesn't evaluate the content of the
+    # buildspec."
+    assert not [key for key in document["actions"]["codebuild:CreateProject"] if "buildspec" in key]
+    assert document["members"]["kms:Decrypt"]["kms:EncryptionContext:${EncryptionContextKey}"] == [
+        "EncryptionContext.*()"]
+    assert document["members"]["sagemaker:CreateModelPackage"][
+        "sagemaker:CustomerMetadataProperties/${MetadataKey}"] == ["CustomerMetadataProperties.*()"]
+
+
+def test_a_table_reading_a_key_typed_as_a_boolean_from_another_member_is_refused():
+    document = json.loads(OUTPUT.read_text())
+    document["keyTypes"]["codebuild:vpcConfig.vpcId"] = ["Bool"]
+    assert validate(document) == ["a key typed as a boolean is read from a member that holds none: "
+                                  "codebuild:CreateFleet codebuild:vpcConfig.vpcId, "
+                                  "codebuild:CreateProject codebuild:vpcConfig.vpcId, "
+                                  "codebuild:UpdateFleet codebuild:vpcConfig.vpcId, "
+                                  "codebuild:UpdateProject codebuild:vpcConfig.vpcId"]
+
+
+FORMULAS = [{"member": "KeyCreationDate", "used": False, "created": "on or after", "than": "TrackingStartDate"},
+            {"member": "TrackingStartDate", "used": False, "created": "before", "than": "TrackingStartDate"},
+            {"member": "KeyLastUsage.Timestamp", "used": True}]
+TRACKED = {"operations": ["Decrypt", "ReEncrypt"], "twoKeys": {"ReEncrypt": "Recorded for both keys."}}
+
+
+def usage_model() -> dict:
+    """A model in botocore's shape of a record of a key's last usage, and two operations whose use it records."""
+    def output(*members):
+        return {"type": "structure", "members": {member: {"shape": "KeyIdType"} for member in members}}
+    return {"metadata": {"protocol": "json"}, "operations": {
+        "GetKeyLastUsage": {"input": {"shape": "UsageRequest"}, "output": {"shape": "UsageResponse"}},
+        "Decrypt": {"input": {"shape": "UsageRequest"}, "output": {"shape": "DecryptResponse"}},
+        "ReEncrypt": {"input": {"shape": "UsageRequest"}, "output": {"shape": "ReEncryptResponse"}}},
+        "shapes": {
+            "UsageRequest": {"type": "structure", "required": ["KeyId"], "members": {"KeyId": {"shape": "KeyIdType"}}},
+            "UsageResponse": {"type": "structure", "members": {
+                "KeyId": {"shape": "KeyIdType"}, "KeyLastUsage": {"shape": "UsageData"},
+                "TrackingStartDate": {"shape": "DateType", "documentation": "<p>The date tracking began.</p>"},
+                "KeyCreationDate": {"shape": "DateType",
+                                    "documentation": "<p>The date and time when the KMS key was created.</p>"}}},
+            "UsageData": {"type": "structure", "members": {
+                "Operation": {"shape": "Tracked"},
+                "Timestamp": {"shape": "DateType", "documentation": "<p>When the key was last used. Absent if the "
+                                                                    "key has not been used since KMS began tracking."
+                                                                    "</p>"}}},
+            "Tracked": {"type": "string", "enum": ["Decrypt", "ReEncrypt"]},
+            "DecryptResponse": output("KeyId"), "ReEncryptResponse": output("SourceKeyId", "KeyId"),
+            "KeyIdType": {"type": "string"}, "DateType": {"type": "timestamp"}}}
+
+
+def test_a_key_of_the_time_since_a_date_reads_the_one_record_of_every_member_its_formulas_name():
+    import regen_request_condition_keys as r
+    assert r.elapsed_record("kms:TrailingDaysWithoutKeyUsage", FORMULAS, TRACKED, usage_model()) == {
+        "record": "GetKeyLastUsage", "created": "KeyCreationDate",
+        # Each operation the usage page tracks records the keys its output names, ReEncrypt both of its own.
+        "recordedBy": {"Decrypt": ["KeyId"], "ReEncrypt": ["KeyId", "SourceKeyId"]}}
+
+
+def test_a_record_botocore_does_not_document_as_the_usage_page_tracks_it_is_refused():
+    import regen_request_condition_keys as r
+    key = "kms:TrailingDaysWithoutKeyUsage"
+    with pytest.raises(ValueError, match="not one for a resource used"):
+        r.elapsed_record(key, FORMULAS[:2], TRACKED, usage_model())
+    model = usage_model()
+    model["operations"]["DescribeUsage"] = model["operations"]["GetKeyLastUsage"]
+    with pytest.raises(ValueError, match="2 operations give"):
+        r.elapsed_record(key, FORMULAS, TRACKED, model)
+    model = usage_model()
+    model["shapes"]["UsageData"]["members"]["Timestamp"]["documentation"] = "<p>When the key was last used.</p>"
+    with pytest.raises(ValueError, match="absent while the resource is unused"):
+        r.elapsed_record(key, FORMULAS, TRACKED, model)
+    model = usage_model()
+    del model["shapes"]["UsageResponse"]["members"]["KeyCreationDate"]["documentation"]
+    with pytest.raises(ValueError, match="0 members as when the resource was created"):
+        r.elapsed_record(key, FORMULAS, TRACKED, model)
+    with pytest.raises(ValueError, match="no enumeration of the operations"):
+        r.elapsed_record(key, FORMULAS, {**TRACKED, "operations": ["Decrypt"]}, usage_model())
+    model = usage_model()
+    model["shapes"]["ReEncryptResponse"]["members"].pop("SourceKeyId")
+    with pytest.raises(ValueError, match="ReEncrypt's output names 1 keys"):
+        r.elapsed_record(key, FORMULAS, TRACKED, model)
+
+
+def test_the_vendored_table_reads_the_trailing_days_without_key_usage_from_the_last_usage_record():
+    elapsed = json.loads(OUTPUT.read_text())["elapsedKeys"]["kms:TrailingDaysWithoutKeyUsage"]
+    assert elapsed["actions"] == ["kms:DisableKey", "kms:ScheduleKeyDeletion"]
+    assert (elapsed["unit"], elapsed["rounding"], elapsed["record"], elapsed["created"]) == (
+        "day", "down", "GetKeyLastUsage", "KeyCreationDate")
+    assert sorted((formula["used"], formula.get("created"), formula["member"]) for formula in elapsed["formulas"]) == [
+        (False, "before", "TrackingStartDate"), (False, "on or after", "KeyCreationDate"),
+        (True, None, "KeyLastUsage.Timestamp")]
+    assert len(elapsed["recordedBy"]) == 14
+    assert elapsed["recordedBy"]["ReEncrypt"] == ["KeyId", "SourceKeyId"]
+    assert {operation: keys for operation, keys in elapsed["recordedBy"].items() if keys != ["KeyId"]} == {
+        "ReEncrypt": ["KeyId", "SourceKeyId"]}
+
+
+def arn_key_table(tmp_path, operations):
+    table = tmp_path / "iam-request-resources.json"
+    table.write_text(json.dumps({"arnFormats": {"svc": {
+        "cluster": "arn:${Partition}:svc:${Region}:${Account}:cluster/${ClusterName}",
+        "service": "arn:${Partition}:svc:${Region}:${Account}:service/${ClusterName}/${ServiceName}",
+        "task-definition": "arn:${Partition}:svc:${Region}:${Account}:task-definition/${Family}:${Revision}",
+        "template": "arn:${Partition}:svc:${Region}:${Account}:template/${TemplateId}"}},
+        "operations": operations}))
+    return table
+
+
+SERVICE_ARN = "arn:${Partition}:svc:${Region}:${Account}:service/${ClusterName}/${ServiceName}"
+SERVICE = {"type": "service", "fill": {"ClusterName": "cluster", "ServiceName": "service"},
+           "arnOf": {"cluster": "cluster"}, "defaults": {"cluster": "cluster"}, "apis": ["json/2014-11-13"]}
+
+
+def test_an_arn_key_takes_the_resource_whose_arn_ends_in_what_its_member_fills(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    monkeypatch.setattr(r, "REQUEST_RESOURCES", arn_key_table(tmp_path, {
+        "svc:UpdateService": {"resources": [{**SERVICE, "made": True}]},
+        "svc:ListTasks": {"resources": [{**SERVICE, "unless": {"service": [None]}}]},
+        "svc:Validate": {"resources": [{**SERVICE, "action": "svc:Validate"},
+                                       {**SERVICE, "action": "svc:Put", "arnOf": {}}]},
+        "svc:RunTask": {"resources": [{"type": "task-definition", "fill": {}, "find": ["taskDefinition"]}]}}))
+    members = {"svc:UpdateService": {"svc:cluster": ["cluster"], "svc:service": ["service"],
+                                     "svc:name": ["service"]},
+               "svc:ListTasks": {"svc:cluster": ["cluster"]},
+               "svc:Validate": {"svc:service": ["service"]},
+               "svc:RunTask": {"svc:cluster": ["cluster"], "svc:taskDefinition": ["taskDefinition"]},
+               "svc:ListTaskSets": {"svc:service": ["service"]}}
+    key_types = {"svc:cluster": ["ARN"], "svc:service": ["ARN"], "svc:name": ["String"],
+                 "svc:taskDefinition": ["ArrayOfARN"]}
+    cluster = {"type": "cluster", "fill": {"ClusterName": "cluster"}}
+    service = {"type": "service", "fill": {"ClusterName": "cluster", "ServiceName": "service"},
+               "arnOf": {"cluster": "cluster"}, "defaults": {"cluster": "cluster"}}
+    # The service's own type for its name, the cluster's for the cluster it is in, whatever else the resource says of
+    # when it is checked or for another part; RunTask, whose resources fill nothing from its cluster, the type every
+    # one filling ClusterName from cluster gives; none for a key of another type, a member filling no variable at all,
+    # or ListTaskSets' service, whose type the namespace's resources fill another variable of too.
+    assert r.arn_key_resources(members, key_types) == {
+        "svc:ListTasks": {"svc:cluster": cluster},
+        "svc:RunTask": {"svc:cluster": cluster},
+        "svc:UpdateService": {"svc:cluster": cluster, "svc:service": service},
+        "svc:Validate": {"svc:service": service}}
+
+
+def test_an_arn_key_whose_member_names_two_resources_or_one_read_otherwise_is_refused(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    members = {"svc:UpdateService": {"svc:service": ["service"]}}
+    key_types = {"svc:service": ["ARN"]}
+    monkeypatch.setattr(r, "REQUEST_RESOURCES", arn_key_table(tmp_path, {"svc:UpdateService": {"resources": [
+        SERVICE, {**SERVICE, "arnOf": {}}]}}))
+    with pytest.raises(ValueError, match="names svc:service's resource from service as each of"):
+        r.arn_key_resources(members, key_types)
+    monkeypatch.setattr(r, "REQUEST_RESOURCES", arn_key_table(tmp_path, {"svc:UpdateService": {"resources": [
+        {**SERVICE, "account": "owner"}]}}))
+    with pytest.raises(ValueError, match=r"giving \['account'\], which no key's resource reads"):
+        r.arn_key_resources(members, key_types)
+    # An action's own resource naming the service with its cluster unfilled is refused, not left to the namespace.
+    monkeypatch.setattr(r, "REQUEST_RESOURCES", arn_key_table(tmp_path, {"svc:UpdateService": {"resources": [
+        {"type": "service", "fill": {"ServiceName": "service"}}]}}))
+    with pytest.raises(ValueError, match=r"only in \['service'\], none of whose ARN ends in what it fills"):
+        r.arn_key_resources(members, key_types)
+
+
+def test_a_vendored_page_gives_an_arn_key_the_resource_its_actions_own_resources_do_not(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    template = "arn:${Partition}:svc:${Region}:${Account}:template/${TemplateId}"
+    monkeypatch.setattr(r, "REQUEST_RESOURCES", arn_key_table(tmp_path, {
+        "svc:UpdateService": {"resources": [SERVICE]}}))
+    members = {"svc:StartJobRun": {"svc:TemplateArn": ["templateId"]}}
+    key_types = {"svc:TemplateArn": ["ARN"], "svc:cluster": ["ARN"]}
+
+    def paged(page):
+        monkeypatch.setitem(r.SERVICES, "svc", {**r.NO_SERVICE, "resources": page})
+
+    # The page's type, its one variable filled by the member, where the action's own resources read nothing from it.
+    paged({"svc:TemplateArn": {"type": "template", "arn": template}})
+    assert r.arn_key_resources(members, key_types) == {
+        "svc:StartJobRun": {"svc:TemplateArn": {"type": "template", "fill": {"TemplateId": "templateId"}}}}
+    # A page's ARN the table gives otherwise, or of a type of two variables, is refused.
+    paged({"svc:TemplateArn": {"type": "template", "arn": template.replace("template/", "templates/")}})
+    with pytest.raises(ValueError, match="which the request resources table gives as"):
+        r.arn_key_resources(members, key_types)
+    paged({"svc:TemplateArn": {"type": "service", "arn": SERVICE_ARN}})
+    with pytest.raises(ValueError, match="not that ARN of one variable"):
+        r.arn_key_resources(members, key_types)
+    # So is a page naming another resource than the action's own resources do.
+    paged({"svc:cluster": {"type": "template", "arn": template}})
+    with pytest.raises(ValueError, match="and a vendored page as"):
+        r.arn_key_resources({"svc:UpdateService": {"svc:cluster": ["cluster"]}}, key_types)
+
+
+def test_a_vendored_page_gives_an_arn_key_the_type_of_another_service_that_finds_what_it_names(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    namespace = "arn:${Partition}:other:${Region}:${Account}:namespace/${NamespaceId}"
+    table = arn_key_table(tmp_path, {"svc:UpdateService": {"resources": [SERVICE]}})
+    formats = json.loads(table.read_text())
+    formats["arnFormats"]["other"] = {"namespace": namespace}
+    table.write_text(json.dumps(formats))
+    monkeypatch.setattr(r, "REQUEST_RESOURCES", table)
+    members = {"svc:ListServicesByNamespace": {"svc:namespace": ["namespace"]},
+               "svc:CreateService": {"svc:namespace": ["serviceConnectConfiguration.namespace"]}}
+    key_types = {"svc:namespace": ["ARN"], "svc:cluster": ["ARN"]}
+
+    def paged(page):
+        monkeypatch.setitem(r.SERVICES, "svc", {**r.NO_SERVICE, "resources": page})
+
+    # The other service's type, with nothing filled from the member, which gives the resource as that service finds it.
+    paged({"svc:namespace": {"type": "namespace", "arn": namespace, "namespace": "other"}})
+    found = {"namespace": "other", "type": "namespace"}
+    assert r.arn_key_resources(members, key_types) == {
+        "svc:CreateService": {"svc:namespace": found}, "svc:ListServicesByNamespace": {"svc:namespace": found}}
+    # A page's ARN the other service's table gives otherwise, or none of, is refused.
+    paged({"svc:namespace": {"type": "namespace", "arn": namespace.replace("namespace/", "namespaces/"),
+                             "namespace": "other"}})
+    with pytest.raises(ValueError, match="which the request resources table gives as"):
+        r.arn_key_resources(members, key_types)
+    paged({"svc:namespace": {"type": "namespace", "arn": namespace, "namespace": "unknown"}})
+    with pytest.raises(ValueError, match="gives as None"):
+        r.arn_key_resources(members, key_types)
+    # So is a member the action's own resources fill a variable from.
+    paged({"svc:cluster": {"type": "namespace", "arn": namespace, "namespace": "other"}})
+    with pytest.raises(ValueError, match="in its own resources, and a vendored page as other's namespace"):
+        r.arn_key_resources({"svc:UpdateService": {"svc:cluster": ["cluster"]}}, key_types)
+
+
+def test_a_vendored_page_gives_a_formatted_arn_key_the_type_whose_id_its_first_place_holds(monkeypatch, tmp_path):
+    import regen_request_condition_keys as r
+    template = "arn:${Partition}:svc:${Region}:${Account}:template/${TemplateId}"
+    monkeypatch.setattr(r, "REQUEST_RESOURCES", arn_key_table(tmp_path, {
+        "svc:UpdateService": {"resources": [SERVICE]}}))
+    members = {"svc:Invoke": {"svc:TemplateIdentifier": ["{config.templateIdentifier}:{config.templateVersion}"]},
+               "svc:InvokeModel": {"svc:TemplateIdentifier": ["{^X-Template}:{^X-Template-Version}"]}}
+    key_types = {"svc:TemplateIdentifier": ["ARN"]}
+
+    def paged(page):
+        monkeypatch.setitem(r.SERVICES, "svc", {**r.NO_SERVICE, "resources": page})
+
+    # The page's type, in the format's first place, a body's member or a header, the resolver renders the ID it holds.
+    paged({"svc:TemplateIdentifier": {"type": "template", "arn": template}})
+    assert r.arn_key_resources(members, key_types) == {
+        "svc:Invoke": {"svc:TemplateIdentifier": {"type": "template", "place": "config.templateIdentifier"}},
+        "svc:InvokeModel": {"svc:TemplateIdentifier": {"type": "template", "place": "^X-Template"}}}
+    # A page's ARN the table gives otherwise, or of a type of two variables, is refused.
+    paged({"svc:TemplateIdentifier": {"type": "template", "arn": template.replace("template/", "templates/")}})
+    with pytest.raises(ValueError, match="which the request resources table gives as"):
+        r.arn_key_resources(members, key_types)
+    paged({"svc:TemplateIdentifier": {"type": "service", "arn": SERVICE_ARN}})
+    with pytest.raises(ValueError, match="not that ARN of one variable"):
+        r.arn_key_resources(members, key_types)
+    # So is a place the action's own resources fill a variable from.
+    paged({"svc:cluster": {"type": "template", "arn": template}})
+    with pytest.raises(ValueError, match="names svc:cluster's resource from cluster in its own resources"):
+        r.arn_key_resources({"svc:UpdateService": {"svc:cluster": ["{cluster}:{version}"]}},
+                            {"svc:cluster": ["ARN"]})
+
+
+def test_a_vendored_page_giving_another_services_type_reads_the_member_botocore_names_as_the_key():
+    import regen_request_condition_keys as r
+    # The page names no member: the key is read from the one botocore names as it is, as any other key.
+    ecs = r.vendored_service("ecs")
+    assert ecs["resources"] == {"ecs:namespace": {
+        "type": "namespace", "arn": "arn:${Partition}:servicediscovery:${Region}:${Account}:namespace/${NamespaceId}",
+        "namespace": "servicediscovery"}}
+    assert "ecs:namespace" not in ecs["request"]
+    s3 = r.vendored_service("s3")
+    assert s3["resources"] == {"s3:x-amz-server-side-encryption-aws-kms-key-id": {
+        "type": "key", "arn": "arn:${Partition}:kms:${Region}:${Account}:key/${KeyId}", "namespace": "kms"}}
+    assert s3["request"] == {}
+
+
+def test_the_vendored_table_gives_a_name_or_an_id_the_arn_of_what_it_names():
+    import regen_request_condition_keys as r
+    document = json.loads(OUTPUT.read_text())
+    resources = document["arnKeyResources"]
+    cluster = {"type": "cluster", "fill": {"ClusterName": "cluster"}}
+    assert sorted({key for keys in resources.values() for key in keys}) == [
+        "bedrock:GuardrailIdentifier", "ecs:cluster", "ecs:namespace", "ecs:service", "ecs:task",
+        "emr-containers:JobTemplateArn", "s3:x-amz-server-side-encryption-aws-kms-key-id", "secretsmanager:SecretId"]
+    assert sum(len(keys) for keys in resources.values()) == 59
+    # The KMS key a write encrypts with, which its header names by its ID, an alias or an ARN, as KMS finds it.
+    sse_kms = "s3:x-amz-server-side-encryption-aws-kms-key-id"
+    assert {action: keys[sse_kms] for action, keys in resources.items() if sse_kms in keys} == {
+        action: {"namespace": "kms", "type": "key"}
+        for action in ("s3:CopyObject", "s3:CreateMultipartUpload", "s3:PutObject")}
+    assert document["members"]["s3:PutObject"][sse_kms] == ["^x-amz-server-side-encryption-aws-kms-key-id"]
+    # The guardrail an inference request names by its ID or ARN ahead of its version, in a header or the body.
+    assert {action: keys["bedrock:GuardrailIdentifier"] for action, keys in resources.items()
+            if "bedrock:GuardrailIdentifier" in keys} == {
+        **{action: {"type": "guardrail", "place": "guardrailConfig.guardrailIdentifier"}
+           for action in ("bedrock:Converse", "bedrock:ConverseStream")},
+        **{action: {"type": "guardrail", "place": "^X-Amzn-Bedrock-GuardrailIdentifier"}
+           for action in ("bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream")}}
+    # The Cloud Map namespace a Service Connect configuration, or ListServicesByNamespace, names by its name or ARN.
+    assert {action: keys["ecs:namespace"] for action, keys in resources.items() if "ecs:namespace" in keys} == {
+        action: {"namespace": "servicediscovery", "type": "namespace"}
+        for action in ("ecs:CreateService", "ecs:ListServicesByNamespace", "ecs:UpdateService")}
+    assert document["members"]["ecs:CreateService"]["ecs:namespace"] == ["serviceConnectConfiguration.namespace"]
+    # The job template StartJobRun's jobTemplateId gives by its ID, as the vendored reference names it.
+    assert resources["emr-containers:StartJobRun"] == {"emr-containers:JobTemplateArn": {
+        "type": "jobTemplate", "fill": {"JobTemplateId": "jobTemplateId"}}}
+    assert document["members"]["emr-containers:StartJobRun"]["emr-containers:JobTemplateArn"] == ["jobTemplateId"]
+    # The section is what the vendored pages and the request resources table give it now.
+    assert r.arn_key_resources(document["members"], document["keyTypes"]) == resources
+    assert {action for action, keys in resources.items() if keys.get("ecs:cluster") == cluster} >= {
+        "ecs:RunTask", "ecs:StartTask", "ecs:ListServices", "ecs:ListTasks", "ecs:DescribeServices"}
+    assert resources["ecs:CreateTaskSet"]["ecs:service"] == {
+        "type": "service", "fill": {"ClusterName": "cluster", "ServiceName": "service"},
+        "arnOf": {"cluster": "cluster"}}
+    assert resources["ecs:ExecuteCommand"]["ecs:task"] == {
+        "type": "task", "fill": {"ClusterName": "cluster", "TaskId": "task"}, "arnOf": {"cluster": "cluster"},
+        "defaults": {"cluster": "cluster"}}
+    assert all(keys.get("secretsmanager:SecretId") == {"type": "Secret", "fill": {"SecretId": "SecretId"}}
+               for action, keys in resources.items() if action.startswith("secretsmanager:"))
+    assert len([action for action in resources if action.startswith("secretsmanager:")]) == 22
+    assert not r.validate(document)
+    broken = {**resources, "ecs:RunTask": {}}
+    assert any("ecs:RunTask's cluster" in problem for problem in r.validate({**document, "arnKeyResources": broken}))
+    unread = {**resources, "ecs:RunTask": {"ecs:namespace": cluster}}
+    assert any("arnKeyResources is not" in problem
+               for problem in r.validate({**document, "arnKeyResources": unread}))
+    misplaced = {**resources, "bedrock:Converse": {"bedrock:GuardrailIdentifier": {
+        "type": "guardrail", "place": "^X-Amzn-Bedrock-GuardrailIdentifier"}}}
+    assert any("arnKeyResources is not" in problem
+               for problem in r.validate({**document, "arnKeyResources": misplaced}))
+    # A key read from more than one member, which the resolver refuses to load, is refused here too.
+    converse = document["members"]["bedrock:Converse"]
+    two = {**document["members"], "bedrock:Converse": {**converse, "bedrock:GuardrailIdentifier": [
+        *converse["bedrock:GuardrailIdentifier"], "guardrailConfig.guardrailIdentifier"]}}
+    assert any("arnKeyResources is not" in problem for problem in r.validate({**document, "members": two}))
+    unplaced = {**resources, "bedrock:Converse": {}}
+    assert any("bedrock:Converse does not give" in problem
+               for problem in r.validate({**document, "arnKeyResources": unplaced}))
+    unfound = {**resources, "s3:PutObject": {}}
+    assert any("s3:PutObject does not give" in problem
+               for problem in r.validate({**document, "arnKeyResources": unfound}))
+
+
+def _publishing_model(code_doc: str) -> dict:
+    """A model whose Publish sends Entries, each with a Source, beside Tags, and answers each entry with a code
+    documented `code_doc`."""
+    shapes = {"String": {"type": "string"},
+              "Entry": {"type": "structure", "members": {"Source": {"shape": "String"}}},
+              "Entries": {"type": "list", "member": {"shape": "Entry"}},
+              "Tag": {"type": "structure", "members": {"Key": {"shape": "String"}}},
+              "Tags": {"type": "list", "member": {"shape": "Tag"}},
+              "Result": {"type": "structure", "members": {"ErrorCode": {"shape": "String", "documentation": code_doc}}},
+              "Results": {"type": "list", "member": {"shape": "Result"}},
+              "PublishIn": {"type": "structure", "members": {"Entries": {"shape": "Entries"},
+                                                             "Tags": {"shape": "Tags"}}},
+              "PublishOut": {"type": "structure", "members": {"Entries": {"shape": "Results"}}}}
+    return {"metadata": {"protocol": "json"}, "shapes": shapes,
+            "operations": {"Publish": {"input": {"shape": "PublishIn"}, "output": {"shape": "PublishOut"}}}}
+
+
+def test_a_list_whose_entries_are_refused_one_by_one_is_read_entry_by_entry(monkeypatch):
+    # PutEvents' PutEventsResultEntry: "NotAuthorizedForSourceException You do not have permissions to publish events
+    # with this source onto this event bus." Each entry is authorized on its own, so a key read from each entry's
+    # field holds that entry's value alone.
+    import regen_request_condition_keys as r
+    refusing = _publishing_model("<p>NotAuthorizedForSourceException</p> <p>You do not have permissions to publish "
+                                 "events with this source onto this event bus.</p>")
+    monkeypatch.setattr(r, "_models", lambda data, namespace: {"svc": refusing})
+    members = {"svc:Publish": {"svc:source": ["Entries.*.Source"], "svc:TagKeys": ["Tags.*.Key"]}}
+    # One list only: two lists of structures read beside each other name no one list the entries are.
+    assert r.entry_lists({"svc:Publish": {"svc:source": ["Entries.*.Source"]}}, None) == {"svc:Publish": "Entries"}
+    assert r.entry_lists(members, None) == {}
+    # A response giving each entry's failure without a refusal is one whose list's fields are a key's several values.
+    failing = _publishing_model("<p>InternalFailure</p> <p>The request processing has failed.</p>")
+    monkeypatch.setattr(r, "_models", lambda data, namespace: {"svc": failing})
+    assert r.entry_lists({"svc:Publish": {"svc:source": ["Entries.*.Source"]}}, None) == {}
+    # A key read from no list's fields names no entries.
+    monkeypatch.setattr(r, "_models", lambda data, namespace: {"svc": refusing})
+    assert r.entry_lists({"svc:Publish": {"svc:source": ["Source"]}}, None) == {}
+
+
+def test_the_vendored_table_checks_each_put_events_entry_with_its_own_source_and_detail_type():
+    document = json.loads(OUTPUT.read_text())
+    assert document["entryLists"] == {"events:PutEvents": "Entries"}
+    broken = json.loads(json.dumps(document))
+    broken["entryLists"] = {"events:PutEvents": "Tags"}
+    assert "entryLists is not the list of each action's request whose entries' fields its keys read" in validate(broken)
+    broken["entryLists"] = {}
+    assert "events:PutEvents does not authorize each of its Entries on its own" in validate(broken)

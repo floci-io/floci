@@ -1,5 +1,7 @@
 package com.floci.test;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.SdkBytes;
@@ -21,6 +23,7 @@ import software.amazon.awssdk.services.apigatewayv2.ApiGatewayV2Client;
 import software.amazon.awssdk.services.appconfig.AppConfigClient;
 import software.amazon.awssdk.services.appconfigdata.AppConfigDataClient;
 import software.amazon.awssdk.services.appintegrations.AppIntegrationsClient;
+import software.amazon.awssdk.services.applicationautoscaling.ApplicationAutoScalingClient;
 import software.amazon.awssdk.services.appsync.AppSyncClient;
 import software.amazon.awssdk.services.athena.AthenaClient;
 import software.amazon.awssdk.services.athena.model.GetQueryExecutionRequest;
@@ -50,12 +53,14 @@ import software.amazon.awssdk.services.databasemigration.DatabaseMigrationClient
 import software.amazon.awssdk.services.datasync.DataSyncClient;
 import software.amazon.awssdk.services.detective.DetectiveClient;
 import software.amazon.awssdk.services.dlm.DlmClient;
+import software.amazon.awssdk.services.docdb.DocDbClient;
 import software.amazon.awssdk.services.dsql.DsqlClient;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.streams.DynamoDbStreamsClient;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Subnet;
 import software.amazon.awssdk.services.ec2.model.Vpc;
+import software.amazon.awssdk.services.ec2instanceconnect.Ec2InstanceConnectClient;
 import software.amazon.awssdk.services.ecr.EcrClient;
 import software.amazon.awssdk.services.ecs.EcsClient;
 import software.amazon.awssdk.services.efs.EfsClient;
@@ -64,6 +69,7 @@ import software.amazon.awssdk.services.elasticache.ElastiCacheClient;
 import software.amazon.awssdk.services.elasticbeanstalk.ElasticBeanstalkClient;
 import software.amazon.awssdk.services.elasticloadbalancingv2.ElasticLoadBalancingV2Client;
 import software.amazon.awssdk.services.emr.EmrClient;
+import software.amazon.awssdk.services.emrcontainers.EmrContainersClient;
 import software.amazon.awssdk.services.emrserverless.EmrServerlessClient;
 import software.amazon.awssdk.services.eventbridge.EventBridgeClient;
 import software.amazon.awssdk.services.eventbridgev2.EventBridgeV2Client;
@@ -82,7 +88,9 @@ import software.amazon.awssdk.services.kafka.KafkaClient;
 import software.amazon.awssdk.services.kinesis.KinesisAsyncClient;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
 import software.amazon.awssdk.services.kinesisanalyticsv2.KinesisAnalyticsV2Client;
+import software.amazon.awssdk.services.kinesisvideo.KinesisVideoClient;
 import software.amazon.awssdk.services.kms.KmsClient;
+import software.amazon.awssdk.services.lambda.LambdaAsyncClient;
 import software.amazon.awssdk.services.lambda.LambdaClient;
 import software.amazon.awssdk.services.lambda.model.CreateFunctionRequest;
 import software.amazon.awssdk.services.lambda.model.DeleteFunctionRequest;
@@ -103,13 +111,18 @@ import software.amazon.awssdk.services.marketplacemetering.MarketplaceMeteringCl
 import software.amazon.awssdk.services.marketplacereporting.MarketplaceReportingClient;
 import software.amazon.awssdk.services.mq.MqClient;
 import software.amazon.awssdk.services.neptune.NeptuneClient;
+import software.amazon.awssdk.services.networkfirewall.NetworkFirewallClient;
 import software.amazon.awssdk.services.oam.OamClient;
+import software.amazon.awssdk.services.observabilityadmin.ObservabilityAdminClient;
 import software.amazon.awssdk.services.opensearch.OpenSearchClient;
 import software.amazon.awssdk.services.organizations.OrganizationsClient;
 import software.amazon.awssdk.services.paymentcryptography.PaymentCryptographyClient;
+import software.amazon.awssdk.services.paymentcryptographydata.PaymentCryptographyDataClient;
 import software.amazon.awssdk.services.pipes.PipesClient;
+import software.amazon.awssdk.services.quicksight.QuickSightClient;
 import software.amazon.awssdk.services.ram.RamClient;
 import software.amazon.awssdk.services.rds.RdsClient;
+import software.amazon.awssdk.services.rds.model.DescribeDbInstancesRequest;
 import software.amazon.awssdk.services.redshift.RedshiftClient;
 import software.amazon.awssdk.services.redshiftdata.RedshiftDataClient;
 import software.amazon.awssdk.services.redshiftserverless.RedshiftServerlessClient;
@@ -156,6 +169,9 @@ import software.amazon.awssdk.services.sesv2.model.CreateEmailIdentityRequest;
 import software.amazon.awssdk.services.sesv2.model.CreateEmailIdentityResponse;
 import software.amazon.awssdk.services.sesv2.model.GetEmailIdentityRequest;
 import software.amazon.awssdk.services.sfn.SfnClient;
+import software.amazon.awssdk.services.sfn.model.DescribeExecutionResponse;
+import software.amazon.awssdk.services.sfn.model.ExecutionStatus;
+import software.amazon.awssdk.services.signer.SignerClient;
 import software.amazon.awssdk.services.signin.SigninClient;
 import software.amazon.awssdk.services.sns.SnsClient;
 import software.amazon.awssdk.services.sqs.SqsClient;
@@ -169,6 +185,7 @@ import software.amazon.awssdk.services.timestreaminfluxdb.TimestreamInfluxDbClie
 import software.amazon.awssdk.services.transfer.TransferClient;
 import software.amazon.awssdk.services.verifiedpermissions.VerifiedPermissionsClient;
 import software.amazon.awssdk.services.wafv2.Wafv2Client;
+import software.amazon.awssdk.services.xray.XRayClient;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.TrustManager;
@@ -179,6 +196,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -193,7 +211,9 @@ import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
@@ -226,6 +246,8 @@ public final class TestFixtures {
      * the same suite exercises a non-commercial partition end to end.
      */
     private static final Region REGION = resolveRegion();
+
+    private static final ObjectMapper JSON = new ObjectMapper();
 
     private static final StaticCredentialsProvider CREDENTIALS =
             StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test"));
@@ -351,6 +373,34 @@ public final class TestFixtures {
         return metadata == null ? "aws" : metadata.partition().id();
     }
 
+    /**
+     * The DNS suffix of {@link #region()}'s partition ({@code amazonaws.com}, {@code amazonaws.com.cn}, ...), from
+     * the SDK's own region metadata. A region the SDK does not know is taken as commercial.
+     */
+    public static String dnsSuffix() {
+        RegionMetadata metadata = REGION.metadata();
+        return metadata == null ? "amazonaws.com" : metadata.partition().dnsSuffix();
+    }
+
+    /**
+     * The implicit global region of {@link #partition()}, where a partition-global resource such as a
+     * certificate CloudFront requests lives ({@code us-east-1}, {@code cn-northwest-1}, ...). The SDK's
+     * region metadata does not carry it, so the values come from the published partitions data.
+     */
+    public static Region globalRegion() {
+        return Region.of(switch (partition()) {
+            case "aws" -> "us-east-1";
+            case "aws-cn" -> "cn-northwest-1";
+            case "aws-us-gov" -> "us-gov-west-1";
+            case "aws-eusc" -> "eusc-de-east-1";
+            case "aws-iso" -> "us-iso-east-1";
+            case "aws-iso-b" -> "us-isob-east-1";
+            case "aws-iso-e" -> "eu-isoe-west-1";
+            case "aws-iso-f" -> "us-isof-south-1";
+            default -> throw new IllegalStateException("no global region known for partition " + partition());
+        });
+    }
+
     /** A regional ARN in the fixture partition and region. */
     public static String arn(String service, String accountId, String resource) {
         return arn(service, REGION.id(), accountId, resource);
@@ -411,6 +461,25 @@ public final class TestFixtures {
         } catch (GeneralSecurityException e) {
             throw new IllegalStateException("Unable to configure emulator HTTP client", e);
         }
+    }
+
+    /**
+     * The texts Floci sent to a phone number, oldest first, from its SMS inspection endpoint. The endpoint
+     * keeps an SMS for the account that sent it and answers this unsigned request for the default account,
+     * the one the fixture clients act as. Its order is the store's, hence the sort by timestamp.
+     */
+    public static List<String> textedMessages(String phoneNumber) throws IOException, InterruptedException {
+        URI uri = ENDPOINT.resolve("/_aws/sns?phone=" + URLEncoder.encode(phoneNumber, StandardCharsets.UTF_8));
+        HttpResponse<String> response = emulatorHttpClient().send(
+                HttpRequest.newBuilder(uri).GET().timeout(Duration.ofSeconds(10)).build(),
+                HttpResponse.BodyHandlers.ofString());
+        if (response.statusCode() != 200) {
+            throw new IllegalStateException("GET " + uri + " answered " + response.statusCode());
+        }
+        List<JsonNode> messages = new ArrayList<>();
+        JSON.readTree(response.body()).path("messages").forEach(messages::add);
+        messages.sort(Comparator.comparing(message -> Instant.parse(message.path("Timestamp").asText())));
+        return messages.stream().map(message -> message.path("Message").asText()).toList();
     }
 
     /**
@@ -544,10 +613,14 @@ public final class TestFixtures {
     }
 
     public static AccountClient accountClient() {
+        return accountClient("test");
+    }
+
+    public static AccountClient accountClient(String accountId) {
         return AccountClient.builder()
                 .endpointOverride(ENDPOINT)
                 .region(REGION)
-                .credentialsProvider(CREDENTIALS)
+                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(accountId, "test")))
                 .build();
     }
 
@@ -637,6 +710,22 @@ public final class TestFixtures {
 
     public static ControlCatalogClient controlCatalogClient() {
         return ControlCatalogClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(CREDENTIALS)
+                .build();
+    }
+
+    public static QuickSightClient quickSightClient() {
+        return QuickSightClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(CREDENTIALS)
+                .build();
+    }
+
+    public static NetworkFirewallClient networkFirewallClient() {
+        return NetworkFirewallClient.builder()
                 .endpointOverride(ENDPOINT)
                 .region(REGION)
                 .credentialsProvider(CREDENTIALS)
@@ -927,6 +1016,16 @@ public final class TestFixtures {
                 .build();
     }
 
+    public static LambdaAsyncClient lambdaAsyncClient() {
+        return LambdaAsyncClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(CREDENTIALS)
+                .httpClientBuilder(NettyNioAsyncHttpClient.builder()
+                        .protocol(Protocol.HTTP1_1))
+                .build();
+    }
+
     public static LambdaWebClient lambdaWebClient() {
         return LambdaWebClient.builder()
                 .endpointOverride(ENDPOINT)
@@ -960,6 +1059,14 @@ public final class TestFixtures {
                 .endpointOverride(ENDPOINT)
                 .region(REGION)
                 .credentialsProvider(CREDENTIALS)
+                .build();
+    }
+
+    public static StsClient stsClient(String accountId) {
+        return StsClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(accountId, "test")))
                 .build();
     }
 
@@ -1042,6 +1149,28 @@ public final class TestFixtures {
         }
     }
 
+    /**
+     * The execution's description once it is no longer {@code RUNNING}, or its last description at the
+     * timeout. It checks every 50 ms against Floci and every 500 ms against real AWS, like
+     * {@link #awaitStackTerminal}.
+     */
+    public static DescribeExecutionResponse awaitExecutionTerminal(SfnClient sfn, String executionArn, Duration timeout)
+            throws InterruptedException {
+        long pollMillis = isRealAws() ? 500 : 50;
+        long deadline = System.nanoTime() + timeout.toNanos();
+        while (true) {
+            DescribeExecutionResponse execution = sfn.describeExecution(request -> request.executionArn(executionArn));
+            if (execution.status() != ExecutionStatus.RUNNING) {
+                return execution;
+            }
+            long remainingNanos = deadline - System.nanoTime();
+            if (remainingNanos <= 0) {
+                return execution;
+            }
+            Thread.sleep(Math.min(pollMillis, Math.max(1, Duration.ofNanos(remainingNanos).toMillis())));
+        }
+    }
+
     public static GlueClient glueClient() {
         return GlueClient.builder()
                 .endpointOverride(ENDPOINT)
@@ -1103,6 +1232,18 @@ public final class TestFixtures {
                 .build();
     }
 
+    /**
+     * The Payment Cryptography data plane. The real service is a rest-json service of its
+     * own, at its own host, so the client talks to it over the paths of that protocol.
+     */
+    public static PaymentCryptographyDataClient paymentCryptographyDataClient() {
+        return PaymentCryptographyDataClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(CREDENTIALS)
+                .build();
+    }
+
     public static SecretsManagerClient secretsManagerClient() {
         return SecretsManagerClient.builder()
                 .endpointOverride(ENDPOINT)
@@ -1121,6 +1262,22 @@ public final class TestFixtures {
 
     public static KinesisClient kinesisClient() {
         return KinesisClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(CREDENTIALS)
+                .build();
+    }
+
+    public static KinesisVideoClient kinesisVideoClient() {
+        return KinesisVideoClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(CREDENTIALS)
+                .build();
+    }
+
+    public static ObservabilityAdminClient observabilityAdminClient() {
+        return ObservabilityAdminClient.builder()
                 .endpointOverride(ENDPOINT)
                 .region(REGION)
                 .credentialsProvider(CREDENTIALS)
@@ -1215,6 +1372,14 @@ public final class TestFixtures {
 
     public static EmrClient emrClient() {
         return EmrClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(CREDENTIALS)
+                .build();
+    }
+
+    public static EmrContainersClient emrContainersClient() {
+        return EmrContainersClient.builder()
                 .endpointOverride(ENDPOINT)
                 .region(REGION)
                 .credentialsProvider(CREDENTIALS)
@@ -1384,6 +1549,13 @@ public final class TestFixtures {
                 .build();
     }
 
+    public static void waitForAvailableDbInstance(RdsClient client, String id) {
+        Duration timeout = Duration.ofMinutes(isRealAws() ? 30 : 2);
+        DescribeDbInstancesRequest request = DescribeDbInstancesRequest.builder().dbInstanceIdentifier(id).build();
+        client.waiter().waitUntilDBInstanceAvailable(request, waiterOverride(timeout))
+                .matched().response().orElseThrow();
+    }
+
     public static DatabaseMigrationClient databaseMigrationClient() {
         return DatabaseMigrationClient.builder()
                 .endpointOverride(ENDPOINT)
@@ -1434,6 +1606,14 @@ public final class TestFixtures {
 
     public static CodeartifactClient codeArtifactClient() {
         return CodeartifactClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(CREDENTIALS)
+                .build();
+    }
+
+    public static DocDbClient docDbClient() {
+        return DocDbClient.builder()
                 .endpointOverride(ENDPOINT)
                 .region(REGION)
                 .credentialsProvider(CREDENTIALS)
@@ -1502,9 +1682,17 @@ public final class TestFixtures {
     }
 
     public static AcmClient acmClient() {
+        return acmClient(REGION);
+    }
+
+    /**
+     * An ACM client signing for {@code region}: a certificate CloudFront requests lives in the partition's
+     * global region ({@code us-east-1}, {@code cn-northwest-1}), which need not be {@link #region()}.
+     */
+    public static AcmClient acmClient(Region region) {
         return AcmClient.builder()
                 .endpointOverride(ENDPOINT)
-                .region(REGION)
+                .region(region)
                 .credentialsProvider(CREDENTIALS)
                 .build();
     }
@@ -1535,6 +1723,14 @@ public final class TestFixtures {
 
     public static SchedulerClient schedulerClient() {
         return SchedulerClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(CREDENTIALS)
+                .build();
+    }
+
+    public static ApplicationAutoScalingClient applicationAutoScalingClient() {
+        return ApplicationAutoScalingClient.builder()
                 .endpointOverride(ENDPOINT)
                 .region(REGION)
                 .credentialsProvider(CREDENTIALS)
@@ -1573,8 +1769,24 @@ public final class TestFixtures {
                 .build();
     }
 
+    public static XRayClient xrayClient() {
+        return XRayClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(CREDENTIALS)
+                .build();
+    }
+
     public static DlmClient dlmClient() {
         return DlmClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(CREDENTIALS)
+                .build();
+    }
+
+    public static SignerClient signerClient() {
+        return SignerClient.builder()
                 .endpointOverride(ENDPOINT)
                 .region(REGION)
                 .credentialsProvider(CREDENTIALS)
@@ -1594,6 +1806,14 @@ public final class TestFixtures {
                 .endpointOverride(ENDPOINT)
                 .region(REGION)
                 .credentialsProvider(CREDENTIALS)
+                .build();
+    }
+
+    public static BedrockClient bedrockClient(String accountId) {
+        return BedrockClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(accountId, "test")))
                 .build();
     }
 
@@ -1632,10 +1852,18 @@ public final class TestFixtures {
     }
 
     public static IotClient iotClient() {
+        return iotClient(CREDENTIALS);
+    }
+
+    public static IotClient iotClient(String accountId) {
+        return iotClient(StaticCredentialsProvider.create(AwsBasicCredentials.create(accountId, "test")));
+    }
+
+    private static IotClient iotClient(StaticCredentialsProvider credentials) {
         return IotClient.builder()
                 .endpointOverride(ENDPOINT)
                 .region(REGION)
-                .credentialsProvider(CREDENTIALS)
+                .credentialsProvider(credentials)
                 .build();
     }
 
@@ -1800,6 +2028,14 @@ public final class TestFixtures {
                 .build();
     }
 
+    public static Ec2InstanceConnectClient ec2InstanceConnectClient() {
+        return Ec2InstanceConnectClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(CREDENTIALS)
+                .build();
+    }
+
     public static EfsClient efsClient() {
         return EfsClient.builder()
                 .endpointOverride(ENDPOINT)
@@ -1814,6 +2050,37 @@ public final class TestFixtures {
                 .region(REGION)
                 .credentialsProvider(CREDENTIALS)
                 .build();
+    }
+
+    public static RedshiftClient redshiftClient(String accountId) {
+        return RedshiftClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(accountId, "test")))
+                .build();
+    }
+
+    /** Connects to the PostgreSQL database {@code dev} behind a Redshift cluster, retrying for up to a minute while it starts. */
+    public static Connection awaitRedshiftConnection(String host, int port, String username, String password)
+            throws Exception {
+        Instant deadline = Instant.now().plus(Duration.ofSeconds(60));
+        SQLException lastFailure = null;
+        while (Instant.now().isBefore(deadline)) {
+            try {
+                Properties properties = new Properties();
+                properties.setProperty("user", username);
+                properties.setProperty("password", password);
+                properties.setProperty("sslmode", "disable");
+                properties.setProperty("connectTimeout", "5");
+                return DriverManager.getConnection("jdbc:postgresql://" + host + ":" + port + "/dev", properties);
+            } catch (SQLException e) {
+                lastFailure = e;
+                Thread.sleep(1000);
+            }
+        }
+        throw lastFailure != null
+                ? lastFailure
+                : new SQLException("Timed out waiting for Redshift connection at " + host + ":" + port);
     }
 
     public static RedshiftDataClient redshiftDataClient() {

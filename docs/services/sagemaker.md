@@ -13,6 +13,19 @@ Floci emulates SageMaker control-plane APIs and runs real Docker containers for 
 | Tags | `AddTags`, `ListTags`, `DeleteTags` |
 | Runtime | `POST /endpoints/{EndpointName}/invocations` |
 
+With IAM enforcement on, each action is checked on the resources the AWS Service Authorization
+Reference lists for it, read from the request: a model, an endpoint configuration, an endpoint or a
+training job by its name, as `arn:aws:sagemaker:<region>:<account>:<type>/<name>`, the ARN Floci
+mints, and a tag call on its `ResourceArn`. `CreateEndpoint` and `UpdateEndpoint` are checked on the
+endpoint their `EndpointName` names and the configuration their `EndpointConfigName` names, and
+`ListTags` on the resource its `ResourceArn` names; the other list actions name no resource and are
+checked on `*`. A create carrying `Tags` also needs `sagemaker:AddTags`. A runtime invocation is
+checked as `sagemaker:InvokeEndpoint` on the endpoint its path names, by the route botocore's
+SageMaker Runtime model gives it, and on the inference component its
+`X-Amzn-SageMaker-Inference-Component` header names. The model of a multi-model endpoint its
+`X-Amzn-SageMaker-Target-Model` header names is its `sagemaker:TargetModel` condition key, so a
+policy can allow `company_a/*` alone, as the SageMaker guide's example does.
+
 ## Supported Actions
 
 <!-- floci:actions:start -->
@@ -21,7 +34,7 @@ Floci emulates SageMaker control-plane APIs and runs real Docker containers for 
 | `CreateModel` | Registers a model from `PrimaryContainer` or `Containers`; rejects an empty `Containers` array rather than dereferencing it. |
 | `DescribeModel` | Returns a model by name, scoped to the calling region. |
 | `DeleteModel` | Deletes a model by name, scoped to the calling region. |
-| `ListModels` | Lists models for the calling region; supports `NameContains`, `MaxResults` (1-100), and `NextToken` pagination. |
+| `ListModels` | Lists models for the calling region; supports `NameContains`, `CreationTimeAfter`, `CreationTimeBefore`, `MaxResults` (1-100), and `NextToken` pagination. |
 | `CreateEndpointConfig` | Creates an endpoint configuration; every `ProductionVariants[].ModelName` must already exist. |
 | `DescribeEndpointConfig` | Returns an endpoint configuration by name, scoped to the calling region. |
 | `DeleteEndpointConfig` | Deletes an endpoint configuration by name, scoped to the calling region. |
@@ -65,7 +78,9 @@ floci:
 | --- | --- |
 | `enabled` | Off by default. While off, every training container is CPU-only, exactly as before. |
 | `mode` | How the request reaches the daemon. `cdi` names [Container Device Interface](https://github.com/cncf-tags/container-device-interface) devices, `device-ids` uses daemon device ids, and `count` asks for a number and lets the daemon choose. |
-| `devices` | The devices Floci may use, for `cdi` and `device-ids`. Unset allows none, so a shared machine does not hand over every GPU by default. Ignored by `count`. |
+| `devices` | The devices Floci may use, for `cdi` and `device-ids`. Unset allows none, so a shared machine does not hand over every GPU by default. Name every device the same way, all by index or all by GPU UUID: a list that mixes them could name one card twice, which would count it as two, and is refused, as is one that mixes whole cards with slices of cards (`MIG-` UUIDs) or writes one index two ways (`0` and `00`). Ignored by `count`. |
+
+EC2 instances have settings of their own under `floci.services.ec2.gpu`, so enabling one service never hands GPUs to the other (see [EC2 GPU instance types](ec2.md#gpu-instance-types)).
 
 `mode` defaults to `cdi` because daemons differ: Podman resolves only CDI and will accept a count request while attaching no device ([containers/podman#22645](https://github.com/containers/podman/issues/22645)). Choosing CDI means a misconfiguration fails the container start rather than quietly training on CPU. Use `count` or `device-ids` against Docker.
 
@@ -76,6 +91,7 @@ A training job fails with an explanatory `FailureReason`, rather than running on
 - the instance type belongs to a GPU family (`ml.g*`, `ml.p*`, `ml.inf*`, `ml.trn*`) that the catalog does not list, so its accelerator count is unknown
 - fewer devices are allowed than the instance type needs
 - `cdi` or `device-ids` is selected with no `devices` configured
+- `devices` names its devices in more than one way
 - `InstanceCount` is above one, since Floci runs a job as a single container
 
 Only the accelerator is substituted. An instance type also implies vCPU and memory, which Floci does not emulate for any service: EC2 instance types are metadata for `DescribeInstanceTypes` and do not size containers, and RDS records `DBInstanceClass` without acting on it. Resource limits are applied only where an API supplies an explicit number, as Lambda's `MemorySize` does.
@@ -85,6 +101,8 @@ Only the accelerator is substituted. An instance type also implies vCPU and memo
 `CreateEndpoint` starts the model image as a long-lived Docker container with command `serve`, port `8080`, `/ping` health checks, and `/invocations` runtime proxying. `ModelDataUrl` artifacts are downloaded from S3 and placed in `/opt/ml/model`.
 
 Endpoint containers are CPU-only for now; the `gpu` settings above apply to training jobs.
+
+Floci stops endpoint containers when it shuts down. With persistent storage, each endpoint that was `InService` or still `Creating` goes back to `Creating` when Floci starts again. Its container is started afresh from its endpoint config and model, `ModelDataUrl` included, and the endpoint reports `InService` once `/ping` answers. If the container can't be started, the endpoint reports `Failed` with the reason, for instance when its model was deleted. A container a crash left running is replaced, a `Failed` endpoint stays as it is, and one a crash left `Deleting` is deleted with its container. Endpoint containers are named after the endpoint's account, Region and name, so endpoints of the same name in two accounts or Regions don't share one.
 
 ## Examples
 

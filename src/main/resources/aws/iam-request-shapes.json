@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_iam_shapes.py",
-    "botocore": "botocore 1.43.118 (local/aws/botocore)"
+    "botocore": "botocore 1.44.22 (local/aws/botocore)"
   },
   "operations": {
     "AcceptDelegationRequest": "AcceptDelegationRequestRequest",
@@ -115,6 +115,11 @@
     "ListUserTags": "ListUserTagsRequest",
     "ListUsers": "ListUsersRequest",
     "ListVirtualMFADevices": "ListVirtualMFADevicesRequest",
+    "ListWorkloadIdentityProviderOutboundSigners": "ListWorkloadIdentityProviderOutboundSignersRequest",
+    "ListWorkloadIdentityProviderTags": "ListWorkloadIdentityProviderTagsRequest",
+    "ListWorkloadIdentityProviders": "ListWorkloadIdentityProvidersRequest",
+    "ListWorkloadIdentityTemplateTags": "ListWorkloadIdentityTemplateTagsRequest",
+    "ListWorkloadIdentityTemplates": "ListWorkloadIdentityTemplatesRequest",
     "PutAccountProperties": "PutAccountPropertiesRequest",
     "PutGroupPolicy": "PutGroupPolicyRequest",
     "PutRolePermissionsBoundary": "PutRolePermissionsBoundaryRequest",
@@ -154,6 +159,7 @@
     "UpdateDelegationRequest": "UpdateDelegationRequestRequest",
     "UpdateGroup": "UpdateGroupRequest",
     "UpdateLoginProfile": "UpdateLoginProfileRequest",
+    "UpdateOpenIDConnectProvider": "UpdateOpenIDConnectProviderRequest",
     "UpdateOpenIDConnectProviderThumbprint": "UpdateOpenIDConnectProviderThumbprintRequest",
     "UpdateRole": "UpdateRoleRequest",
     "UpdateRoleDescription": "UpdateRoleDescriptionRequest",
@@ -336,6 +342,28 @@
     "ContextKeyValueType": {
       "type": "string"
     },
+    "ContextProvider": {
+      "type": "structure",
+      "required": [
+        "SubjectSourceKey"
+      ],
+      "members": {
+        "KeyDefinitionList": "keyDefinitionListType",
+        "SubjectSourceKey": "contextProviderSourceKeyType",
+        "SubjectTypeValue": "subjectTypeValueType",
+        "SubjectTypeSourceKey": "contextProviderSourceKeyType"
+      }
+    },
+    "ContextProviderKeyDefinition": {
+      "type": "structure",
+      "required": [
+        "SourceKey"
+      ],
+      "members": {
+        "SourceKey": "contextProviderSourceKeyType",
+        "TargetKey": "contextProviderTargetKeyType"
+      }
+    },
     "CreateAccessKeyRequest": {
       "type": "structure",
       "members": {
@@ -389,7 +417,8 @@
       "members": {
         "UserName": "userNameType",
         "Password": "passwordType",
-        "PasswordResetRequired": "booleanType"
+        "PasswordResetRequired": "booleanType",
+        "MaxSigninSessionDuration": "maxSigninSessionDurationType"
       }
     },
     "CreateOpenIDConnectProviderRequest": {
@@ -398,7 +427,9 @@
         "Url": "OpenIDConnectProviderUrlType",
         "ClientIDList": "clientIDListType",
         "ThumbprintList": "thumbprintListType",
-        "Tags": "tagListType"
+        "Tags": "tagListType",
+        "ContextProvider": "ContextProvider",
+        "IdentityCenterInstanceArn": "identityCenterInstanceArnType"
       }
     },
     "CreatePolicyRequest": {
@@ -439,6 +470,7 @@
         "AssumeRolePolicyDocument": "policyDocumentType",
         "Description": "roleDescriptionType",
         "MaxSessionDuration": "roleMaxSessionDurationType",
+        "MaxSigninSessionDuration": "maxSigninSessionDurationType",
         "PermissionsBoundary": "arnType",
         "Tags": "tagListType"
       }
@@ -454,7 +486,9 @@
         "Name": "SAMLProviderNameType",
         "Tags": "tagListType",
         "AssertionEncryptionMode": "assertionEncryptionModeType",
-        "AddPrivateKey": "privateKeyType"
+        "AddPrivateKey": "privateKeyType",
+        "ContextProvider": "ContextProvider",
+        "IdentityCenterInstanceArn": "identityCenterInstanceArnType"
       }
     },
     "CreateServiceLinkedRoleRequest": {
@@ -1233,11 +1267,13 @@
     "ListPoliciesGrantingServiceAccessRequest": {
       "type": "structure",
       "required": [
-        "Arn"
+        "Arn",
+        "ServiceNamespaces"
       ],
       "members": {
         "Marker": "markerType",
-        "Arn": "arnType"
+        "Arn": "arnType",
+        "ServiceNamespaces": "serviceNamespaceListType"
       }
     },
     "ListPoliciesRequest": {
@@ -1395,6 +1431,60 @@
         "AssignmentStatus": "assignmentStatusType",
         "Marker": "markerType",
         "MaxItems": "maxItemsType"
+      }
+    },
+    "ListWorkloadIdentityProviderOutboundSignersRequest": {
+      "type": "structure",
+      "required": [
+        "WorkloadIdentityProviderArn"
+      ],
+      "members": {
+        "WorkloadIdentityProviderArn": "arnType",
+        "Marker": "markerType",
+        "MaxItems": "maxItemsType"
+      }
+    },
+    "ListWorkloadIdentityProviderTagsRequest": {
+      "type": "structure",
+      "required": [
+        "WorkloadIdentityProviderArn"
+      ],
+      "members": {
+        "WorkloadIdentityProviderArn": "arnType",
+        "Marker": "markerType",
+        "MaxItems": "maxItemsType"
+      }
+    },
+    "ListWorkloadIdentityProvidersRequest": {
+      "type": "structure",
+      "members": {
+        "ResourceScope": "workloadIdentityProviderScopeType",
+        "Marker": "markerType",
+        "MaxItems": "maxItemsType"
+      }
+    },
+    "ListWorkloadIdentityTemplateTagsRequest": {
+      "type": "structure",
+      "required": [
+        "WorkloadIdentityTemplateArn"
+      ],
+      "members": {
+        "WorkloadIdentityTemplateArn": "arnType",
+        "Marker": "markerType",
+        "MaxItems": "maxItemsType"
+      }
+    },
+    "ListWorkloadIdentityTemplatesRequest": {
+      "type": "structure",
+      "required": [
+        "WorkloadIdentityProviderArn"
+      ],
+      "members": {
+        "WorkloadIdentityProviderArn": "arnType",
+        "ResourceScope": "WorkloadIdentityResourceScopeType",
+        "Marker": "markerType",
+        "MaxItems": "maxItemsType",
+        "Filter": "workloadIdentityTemplateFilterType"
       }
     },
     "OpenIDConnectProviderUrlType": {
@@ -1674,6 +1764,7 @@
     "SimulatePrincipalPolicyRequest": {
       "type": "structure",
       "members": {
+        "PolicyInputList": "SimulationPolicyListType",
         "PermissionsBoundaryPolicyInputList": "SimulationPolicyListType",
         "PolicyExclusionList": "PolicyExclusionsListType",
         "ResourceArns": "ResourceNameListType",
@@ -1924,7 +2015,22 @@
       "members": {
         "UserName": "userNameType",
         "Password": "passwordType",
-        "PasswordResetRequired": "booleanObjectType"
+        "PasswordResetRequired": "booleanObjectType",
+        "MaxSigninSessionDuration": "maxSigninSessionDurationType",
+        "ResetMaxSigninSessionDuration": "booleanObjectType"
+      }
+    },
+    "UpdateOpenIDConnectProviderRequest": {
+      "type": "structure",
+      "required": [
+        "OpenIDConnectProviderArn"
+      ],
+      "members": {
+        "OpenIDConnectProviderArn": "arnType",
+        "ContextProvider": "ContextProvider",
+        "IdentityCenterInstanceArn": "identityCenterInstanceArnType",
+        "RemoveContextProvider": "booleanType",
+        "RemoveIdentityCenterInstance": "booleanType"
       }
     },
     "UpdateOpenIDConnectProviderThumbprintRequest": {
@@ -1953,7 +2059,9 @@
       "members": {
         "RoleName": "roleNameType",
         "Description": "roleDescriptionType",
-        "MaxSessionDuration": "roleMaxSessionDurationType"
+        "MaxSessionDuration": "roleMaxSessionDurationType",
+        "MaxSigninSessionDuration": "maxSigninSessionDurationType",
+        "ResetMaxSigninSessionDuration": "booleanObjectType"
       }
     },
     "UpdateSAMLProviderRequest": {
@@ -1966,7 +2074,11 @@
         "SAMLProviderArn": "arnType",
         "AssertionEncryptionMode": "assertionEncryptionModeType",
         "AddPrivateKey": "privateKeyType",
-        "RemovePrivateKey": "privateKeyIdType"
+        "RemovePrivateKey": "privateKeyIdType",
+        "ContextProvider": "ContextProvider",
+        "IdentityCenterInstanceArn": "identityCenterInstanceArnType",
+        "RemoveContextProvider": "booleanType",
+        "RemoveIdentityCenterInstance": "booleanType"
       }
     },
     "UpdateSSHPublicKeyRequest": {
@@ -2052,6 +2164,13 @@
         "UserName": "existingUserNameType",
         "CertificateBody": "certificateBodyType"
       }
+    },
+    "WorkloadIdentityResourceScopeType": {
+      "type": "string",
+      "enum": [
+        "ACCOUNT",
+        "ORGANIZATION"
+      ]
     },
     "aWSServiceNameType": {
       "type": "string",
@@ -2148,6 +2267,16 @@
       "min": 1,
       "max": 255
     },
+    "contextProviderSourceKeyType": {
+      "type": "string",
+      "min": 1,
+      "max": 128
+    },
+    "contextProviderTargetKeyType": {
+      "type": "string",
+      "min": 1,
+      "max": 128
+    },
     "credentialAgeDays": {
       "type": "integer",
       "min": 1,
@@ -2187,6 +2316,11 @@
       "max": 128,
       "pattern": "[\\w+=,.@-]+"
     },
+    "identityCenterInstanceArnType": {
+      "type": "string",
+      "min": 10,
+      "max": 1224
+    },
     "instanceProfileNameType": {
       "type": "string",
       "min": 1,
@@ -2200,6 +2334,12 @@
       "type": "string",
       "min": 36,
       "max": 36
+    },
+    "keyDefinitionListType": {
+      "type": "list",
+      "min": 0,
+      "max": 10,
+      "member": "ContextProviderKeyDefinition"
     },
     "localeType": {
       "type": "string",
@@ -2227,6 +2367,11 @@
       "type": "integer",
       "min": 1,
       "max": 1095
+    },
+    "maxSigninSessionDurationType": {
+      "type": "integer",
+      "min": 3600,
+      "max": 7776000
     },
     "minimumPasswordLengthType": {
       "type": "integer",
@@ -2417,6 +2562,12 @@
     "serviceName": {
       "type": "string"
     },
+    "serviceNamespaceListType": {
+      "type": "list",
+      "min": 1,
+      "max": 200,
+      "member": "serviceNamespaceType"
+    },
     "serviceNamespaceType": {
       "type": "string",
       "min": 1,
@@ -2454,6 +2605,11 @@
     "stringType": {
       "type": "string"
     },
+    "subjectTypeValueType": {
+      "type": "string",
+      "min": 0,
+      "max": 128
+    },
     "tagKeyType": {
       "type": "string",
       "min": 1,
@@ -2490,6 +2646,18 @@
       "type": "string",
       "min": 1,
       "pattern": "[\\w+=,.@-]+"
+    },
+    "workloadIdentityProviderScopeType": {
+      "type": "string",
+      "enum": [
+        "ACCOUNT",
+        "ORGANIZATION"
+      ]
+    },
+    "workloadIdentityTemplateFilterType": {
+      "type": "string",
+      "min": 1,
+      "max": 256
     }
   }
 }

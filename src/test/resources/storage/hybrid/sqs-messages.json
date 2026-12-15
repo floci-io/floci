@@ -1,0 +1,70 @@
+{
+  "000000000000/us-east-1/empty" : [ ],
+  "000000000000/us-east-1/orders.fifo" : [ {
+    "messageId" : "6a1b2c3d-0000-4000-8000-000000000001",
+    "body" : "{\"order\":42,\"total\":12.50}",
+    "messageAttributes" : {
+      "blob" : {
+        "stringValue" : null,
+        "binaryValue" : "AAEC/v8=",
+        "dataType" : "Binary"
+      },
+      "count" : {
+        "stringValue" : "3",
+        "binaryValue" : null,
+        "dataType" : "Number"
+      }
+    },
+    "sentTimestamp" : "2026-03-14T15:09:26.535897932Z",
+    "firstReceiveTimestamp" : "2026-06-30T23:59:59.120Z",
+    "receiveCount" : 2,
+    "md5OfBody" : "0f343b0931126a20f133d67c2b018a3b",
+    "md5OfMessageAttributes" : null,
+    "messageGroupId" : "group-1",
+    "messageDeduplicationId" : "dedup-1",
+    "sequenceNumber" : 18000000000000000,
+    "originalSourceQueueUrl" : null,
+    "awsTraceHeader" : null,
+    "senderId" : "AIDAEXAMPLE",
+    "retentionStartTimestamp" : "2026-03-14T15:09:26.535897932Z",
+    "receiptHandle" : "handle-1",
+    "visibleAt" : "2026-07-01T00:00:29.120Z"
+  }, {
+    "messageId" : "6a1b2c3d-0000-4000-8000-000000000002",
+    "body" : "plain body with emoji \uD83D\uDE00",
+    "messageAttributes" : { },
+    "sentTimestamp" : "2026-01-01T00:00:00Z",
+    "firstReceiveTimestamp" : null,
+    "receiveCount" : 0,
+    "md5OfBody" : null,
+    "md5OfMessageAttributes" : null,
+    "messageGroupId" : null,
+    "messageDeduplicationId" : null,
+    "sequenceNumber" : 0,
+    "originalSourceQueueUrl" : null,
+    "awsTraceHeader" : null,
+    "senderId" : null,
+    "retentionStartTimestamp" : null,
+    "receiptHandle" : null,
+    "visibleAt" : null
+  } ],
+  "111111111111/eu-west-1/standard" : [ {
+    "messageId" : "6a1b2c3d-0000-4000-8000-000000000003",
+    "body" : "",
+    "messageAttributes" : { },
+    "sentTimestamp" : "2026-06-30T23:59:59.120Z",
+    "firstReceiveTimestamp" : null,
+    "receiveCount" : 0,
+    "md5OfBody" : null,
+    "md5OfMessageAttributes" : null,
+    "messageGroupId" : null,
+    "messageDeduplicationId" : null,
+    "sequenceNumber" : 0,
+    "originalSourceQueueUrl" : null,
+    "awsTraceHeader" : "Root=1-5759e988-bd862e3fe1be46a994272793",
+    "senderId" : null,
+    "retentionStartTimestamp" : null,
+    "receiptHandle" : null,
+    "visibleAt" : null
+  } ]
+}

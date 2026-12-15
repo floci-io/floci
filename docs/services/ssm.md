@@ -19,17 +19,63 @@
 | `DescribeParameters` | List parameters with optional filters |
 | `LabelParameterVersion` | Attach a label to a specific version |
 | `UnlabelParameterVersion` | Remove labels from a specific version |
-| `AddTagsToResource` | Tag a parameter |
-| `ListTagsForResource` | List tags on a parameter |
-| `RemoveTagsFromResource` | Remove tags from a parameter |
+| `AddTagsToResource` | Tag a parameter, a document (by name) or an association (by ID), picked by `ResourceType` |
+| `ListTagsForResource` | List tags on a parameter, a document or an association |
+| `RemoveTagsFromResource` | Remove tags from a parameter, a document or an association |
 | `PutResourcePolicy` | Attach or update the resource policy of an Advanced-tier parameter |
 | `GetResourcePolicies` | List the resource policy attached to a parameter |
 | `DeleteResourcePolicy` | Remove a parameter's resource policy |
 | `DescribePatchBaselines` | List AWS-owned predefined patch baselines (filter by `OWNER`, `OPERATING_SYSTEM`, `NAME_PREFIX`) |
 | `GetDefaultPatchBaseline` | Get the default patch baseline id for an operating system |
 
+`CreateDocument` and `CreateAssociation` keep their `Tags`. A document's tags are also returned in
+the `DocumentDescription` of `CreateDocument`, `UpdateDocument` and `DescribeDocument`, and in each
+`ListDocuments` entry. With IAM enforcement on, the tag calls are checked against the resource their
+`ResourceType` and `ResourceId` name: `document/<name>`, `association/<id>` or `parameter/<name>`
+without its leading `/`. `CreateDocument` is checked against `document/<name>`, and `CreateAssociation` against the
+association and the `document/<name>` its `Name` gives.
+
+`CreateAssociation` also runs a document another account shared with the caller through
+`ModifyDocumentPermission`, given in `Name` by its ARN. With IAM enforcement on, the caller's policy must allow
+that ARN. A document the owner did not share is `InvalidDocument`.
+
+`GetParameters` returns successful parameters alphabetically by `Name`, preserving
+the selected versions and labels.
+
 `DescribeParameters` includes the stored parameter's `ARN` in each metadata entry, matching
 `GetParameter`. This applies to filtered and paginated results as well.
+
+`DescribeParameters` and `GetParameterHistory` report `LastModifiedUser`, the ARN of the caller whose
+`PutParameter` wrote the version, as `GetCallerIdentity` names it: an IAM user, a role session's
+`assumed-role` ARN, or the account root for credentials no IAM identity holds. Each history entry keeps
+its own writer, and a refused overwrite leaves the current one. Versions Floci wrote itself, such as
+CloudFormation's `AWS::SSM::Parameter` and key pair parameters, and versions stored by older Floci
+versions, have no `LastModifiedUser`.
+
+Retained flat-name parameters from older Floci versions expose canonical
+`parameter/<name>` ARNs on reads without a `PutParameter` overwrite. Normalization
+preserves the ARN's partition, region and account, along with the parameter's value,
+version, tags and history. Refresh cached Terraform outputs or policies that consumed
+the old malformed ARN; malformed policy resources do not grant access to the canonical ARN.
+The tagging actions still accept that old `parameter<name>` form as `ResourceId` when it names
+the request's partition, region and account, and read it as `parameter/<name>`.
+
+`PutParameter` removes leading and trailing spaces from `Name` before it validates and stores it,
+as AWS does; a tab, newline or other whitespace is not removed. The name must then consist of
+letters, numbers, `.`, `-`, `_` and the `/` separator, so a colon or an interior space fails with
+a `ValidationException`. Parameters stored under invalid names by older Floci versions can
+still be read, restored during CloudFormation rollback and deleted.
+
+`GetParameter`, `GetParameters`, `GetParameterHistory`, `LabelParameterVersion` and
+`GetParametersByPath` remove leading and trailing ASCII spaces from the requested name
+or path before lookup, labeling or pagination. An interior space fails the complete
+request with `ValidationException` unless the name addresses a stored parameter, or the
+path contains stored descendants, in the caller's account and region. This exception
+preserves access to legacy Floci data; it does not allow new names with interior spaces.
+Secret-reference authorization uses the trimmed name;
+ARN, version and label selectors retain their normal scope and permission checks.
+Missing batch names are returned in `InvalidParameters` after this trimming. History
+and path pagination tokens work with either the padded or canonical name.
 
 `GetParametersByPath` supports `Type` and `KeyId` entries in `ParameterFilters`, with `Equals`
 (the default) or `BeginsWith`. Values within one filter combine with OR; multiple
@@ -56,6 +102,85 @@ without a label filter continue to return the latest version of each parameter.
 | `ListCommandInvocations` | List command invocation records |
 | `CancelCommand` | Cancel pending or in-progress command invocations |
 
+### Session Manager
+
+| Action | Description |
+|---|---|
+| `StartSession` | Start a session on a connected managed instance and return a stream URL and token |
+| `ResumeSession` | Return a fresh stream token for an existing session |
+| `TerminateSession` | End a session |
+| `DescribeSessions` | List active sessions or session history for the caller's account and region |
+| `GetConnectionStatus` | Report whether the target has an open agent control channel |
+
+### Documents
+
+| Action | Description |
+|---|---|
+| `CreateDocument` | Create a document with its content, type and tags |
+| `GetDocument` | Get a document's content, the default version or the one `DocumentVersion` names |
+| `DescribeDocument` | Get a document's description, tags included |
+| `UpdateDocument` | Store new content as the next document version; unchanged content is refused with `DuplicateDocumentContent` |
+| `DeleteDocument` | Delete a document and the accounts it was shared with |
+| `ListDocuments` | List documents, filtered by `Filters` or `DocumentFilterList` |
+| `ModifyDocumentPermission` | Share a document with other accounts, or stop sharing it |
+| `DescribeDocumentPermission` | List the accounts a document is shared with |
+
+Floci also serves AWS-managed documents, which a client references without creating them. `DescribeDocument`
+and `GetDocument` answer them, `ListDocuments` lists them under `Owner` `Amazon`, and `CreateDocument` refuses
+their names with `InvalidDocumentName`.
+
+| AWS-managed document | Type | Behaviour |
+|---|---|---|
+| `AWS-UpdateSSMAgent` | `Command` | The document State Manager associates to update the agent. Floci has no agent to update, so the document is available and associable but never runs. |
+
+With IAM enforcement on, creating an Automation runbook whose content names its `assumeRole` as a role ARN also needs
+`iam:PassRole` on that role for `ssm.amazonaws.com`, as AWS checks it at creation. The content is read as JSON, or as
+YAML when `DocumentFormat` is `YAML`. A runbook
+parameter there, such as `{{ AutomationAssumeRole }}`, names no role until the automation starts, so creating the
+runbook checks none. Floci does not run automations yet, but with IAM enforcement on a `StartAutomationExecution`
+request is checked first: for a runbook AWS owns, such as `AWS-RestartEC2Instance`, it needs `iam:PassRole` for
+`ssm.amazonaws.com` on the role the request gives the runbook's role parameter, as the Automation Runbook Reference
+describes it. A role ARN written with `{{global:ACCOUNT_ID}}` in place of the account is checked in the account the
+request is made in.
+
+### Associations
+
+| Action | Description |
+|---|---|
+| `CreateAssociation` | Associate a document with an instance or with targets. Floci does not run it, so the association reports `Success` at once |
+| `DescribeAssociation` | Get an association by ID, or by document name and instance |
+| `UpdateAssociation` | Change an association's name, document version, targets, parameters or schedule, and raise its version |
+| `DeleteAssociation` | Delete an association by ID, or by document name and instance |
+| `ListAssociations` | List associations, filtered by `AssociationFilterList` |
+
+`CreateAssociation` resolves `Name` against the AWS-managed documents as well as the caller's own, so an
+association to `AWS-UpdateSSMAgent` needs no document of its own. Only a managed `Command` document takes that
+path; a managed session document still answers `InvalidDocument`.
+
+### Service settings and maintenance windows
+
+| Action | Description |
+|---|---|
+| `GetServiceSetting` | Get a service setting's value, or its default when it was never changed |
+| `UpdateServiceSetting` | Change a service setting's value |
+| `ResetServiceSetting` | Return a service setting to its default |
+| `DescribeMaintenanceWindows` | Always returns an empty list; maintenance windows are not modeled |
+
+The service settings Floci knows are `/ssm/documents/console/public-sharing-permission`,
+`/ssm/parameter-store/default-parameter-tier`, `/ssm/parameter-store/high-throughput-enabled`,
+`/ssm/managed-instance/activation-tier` and the Default Host Management Configuration's
+`/ssm/managed-instance/default-ec2-instance-management-role`, which reads `$None` until a role is named. With IAM
+enforcement on, naming that role also needs `iam:PassRole` on it. `SettingId` takes either the bare ID or the setting's ARN
+(`arn:<partition>:ssm:<region>:<account>:servicesetting/ssm/...`), as the Terraform
+`aws_ssm_service_setting` resource sends it. An unknown setting ID is refused with
+`ServiceSettingNotFound`. An ARN is refused with `ValidationException`, as AWS does, when it is
+malformed, its resource does not start with `servicesetting`, or it names a partition, service,
+region or account other than the request's.
+With IAM enforcement on, a setting call is checked against the setting's ARN, `servicesetting/ssm/...`, whether
+`SettingId` gives the bare ID or the ARN, and a tag call naming an OpsMetadata object by its `ResourceId` against
+`opsmetadata/<id>`, with or without the ID's leading `/`: botocore's documented example ARN of each drops the ID's
+leading `/`.
+
 ### ec2messages Agent Protocol
 
 | Action | Description |
@@ -63,10 +188,75 @@ without a label filter continue to return the latest version of each parameter.
 | `GetMessages` | Agent polls for pending command messages |
 | `AcknowledgeMessage` | Agent acknowledges receipt of a command message |
 | `SendReply` | Agent reports command output and status |
+| `FailMessage` | Agent reports that it could not run a command message; the invocation becomes `Failed` |
+| `DeleteMessage` | Agent discards a command message |
+| `GetEndpoint` | Returns Floci's own base URL as the endpoint for the requested protocol |
+
+## Use Session Manager with a Linux EC2 guest
+
+1. Enable [TLS](../configuration/tls.md) on Floci. Launch a Linux guest in EC2 Docker mode with the
+   stock Amazon SSM Agent installed. Attach an instance profile with `AmazonSSMManagedInstanceCore`
+   so the agent can sign requests with the instance credentials from IMDS.
+2. In `/etc/amazon/ssm/amazon-ssm-agent.json`, point `Ssm.Endpoint` and `Mgs.Endpoint` at the Floci HTTPS
+   endpoint the guest can reach, for example `https://host.docker.internal:4566`.
+   Set `Mds.Endpoint` to the same URL if the agent also uses `ec2messages`.
+   Set `SSL_CERT_FILE=/etc/floci-ca-bundle.pem` in the agent service environment and restart the agent.
+3. Install the AWS CLI and a Session Manager plugin with support for `AWS_SSM_PLUGIN_ADDITIONAL_STREAM_HOSTS`.
+   Set that variable to the hostname or IP address in the client's Floci endpoint, without the port.
+   For HTTPS, trust the Floci CA in both tools. On Linux, use `AWS_CA_BUNDLE` for the CLI and
+   `SSL_CERT_FILE` for the plugin. See [TLS client configuration](../configuration/tls.md#quick-start).
+4. Use credentials in the guest's account and select the guest's region. Run `get-connection-status` first.
+   Once the response says `connected`, start a shell.
+
+```bash
+export AWS_SSM_PLUGIN_ADDITIONAL_STREAM_HOSTS=localhost
+export AWS_CA_BUNDLE="$PWD/floci-root-ca.pem"
+export SSL_CERT_FILE="$AWS_CA_BUNDLE"
+export FLOCI_ENDPOINT=https://localhost:4566
+export INSTANCE_ID=i-0123456789abcdef0
+
+aws --endpoint-url "$FLOCI_ENDPOINT" --region us-east-1 ssm get-connection-status \
+	--target "$INSTANCE_ID"
+aws --endpoint-url "$FLOCI_ENDPOINT" --region us-east-1 ssm start-session \
+	--target "$INSTANCE_ID"
+```
+
+With IAM enforcement on, `ssm:StartSession` requires permission on both the target EC2 instance
+and the session document. `ssm:GetConnectionStatus` requires permission on the target EC2 instance.
+If the caller omits `DocumentName`, grant access to `document/SSM-SessionManagerRunShell` in the
+caller's account and request region, even when the document has yet to be created. Grant the other
+Session Manager actions the caller uses. For a client that signs its stream upgrade, grant
+`ssmmessages:OpenDataChannel` on the session ARN.
+
+### Session documents and transport
+
+When `DocumentName` is omitted, `StartSession` uses the account's `SSM-SessionManagerRunShell` document
+if it exists in the request region. Otherwise it starts a standard shell with default settings.
+An explicit `DocumentName` must exist. Custom documents use the `Session` type and schema `1.0`.
+Floci accepts `Standard_Stream` and `Port` documents, with `String` and `StringList` parameters.
+
+| AWS-owned document | Behaviour |
+|---|---|
+| `AWS-StartSSHSession` | Carries SSH to the guest. The guest needs an SSH server and its own SSH credentials. |
+| `AWS-StartPortForwardingSession` | Forwards a local TCP port to a port on the guest. |
+| `AWS-StartPortForwardingSessionToRemoteHost` | Forwards a local TCP port to a host and port that the guest can reach. |
+
+The Session Manager plugin opens the stream URL returned by Floci. The URL uses the address and
+port of the caller's API endpoint. Its scheme is `ws` for HTTP and `wss` for HTTPS. The agent uses the
+`ssmmessages` control and data channels on its configured endpoint.
+
+The Session Manager plugin calls `ResumeSession` when it reconnects after losing its connection.
+`ResumeSession` issues a new token for the existing session ID.
+The message gateway keeps live channels and tokens in memory. Restarting Floci ends live sessions.
+With an SSM storage mode that persists metadata, completed session records survive restart and
+recovered active records appear as `Failed`.
+
+Session Manager supports Linux EC2 guests. Windows guests, hybrid managed nodes, interactive command
+documents, KMS session encryption, and S3 or CloudWatch session logging are outside the supported scope.
 
 ## Run Command Execution
 
-`SendCommand` supports the `AWS-RunShellScript` document. For EC2 instances launched by Floci in real Docker mode, Floci creates the command invocation, returns the command response, and then runs the script asynchronously inside the target instance container. Callers observe completion through `GetCommandInvocation`. `stdout`, `stderr`, response code, start time, and end time are recorded on the invocation.
+`SendCommand` supports the `AWS-RunShellScript` document. For EC2 instances launched by Floci in real Docker mode, Floci creates the command invocation, returns the command response, and then runs the script asynchronously inside the target instance container, with that container's privileges: unprivileged unless the operator allows privileged instances ([EC2: Instance Execution Model](ec2.md#instance-execution-model)). Callers observe completion through `GetCommandInvocation`. `stdout`, `stderr`, response code, start time, and end time are recorded on the invocation.
 
 For public `SendCommand`, set `TimeoutSeconds` to a delivery/start allowance from 30 to
 2,592,000 seconds. The default is 3,600 seconds. Floci does not automatically expire
@@ -110,7 +300,7 @@ coercion/upper-bound handling are not a complete document-schema implementation.
 
 | Variable | Default | Description |
 |---|---|---|
-| `FLOCI_SERVICES_SSM_ENABLED` | `true` | Enable or disable the service |
+| `FLOCI_SERVICES_SSM_ENABLED` | `true` | Enable SSM and its `ec2messages` and `ssmmessages` routes |
 | `FLOCI_SERVICES_SSM_MAX_PARAMETER_HISTORY` | `5` | Number of parameter versions retained per parameter |
 | `FLOCI_STORAGE_SERVICES_SSM_MODE` | *(global default)* | Storage mode override for SSM (`memory`, `persistent`, `hybrid`, `wal`) |
 | `FLOCI_STORAGE_SERVICES_SSM_FLUSH_INTERVAL_MS` | `5000` | Flush interval for `hybrid`/`wal` storage modes (milliseconds) |
@@ -155,19 +345,27 @@ architectures and Kubernetes versions, so `GetParameter`, `GetParameters` and `G
 resolve them to the catalog's AMI ids. As on AWS they are read-only and belong to no account,
 so they do not appear in `DescribeParameters`.
 
+Each recommended EKS optimized AMI path also has a `recommended/release_version` leaf, which
+the EKS managed node group Terraform module reads by default. As on AWS its value is the
+Kubernetes patch version and the AMI build date, such as `1.34.1-20230315`: the patch version
+Floci runs for that Kubernetes version and the catalog image's creation date.
+
 Floci also answers the Amazon Linux 2023 ECS optimized AMI `recommended/image_id` and
 `recommended` parameters under `/aws/service/ecs/optimized-ami/`. The image ID points to
 the catalog's x86_64 Amazon Linux 2023 image. The `recommended` value is JSON with the
 matching image ID and name; its ECS agent and runtime versions are `unknown` because
 the catalog image is synthetic and does not represent an installed ECS runtime.
 
-Canonical's Ubuntu Server AMI parameters under `/aws/service/canonical/ubuntu/server/` resolve
-too, by version or codename: `24.04`/`noble` (amd64 and arm64, `ebs-gp3`) and `22.04`/`jammy`
-and `20.04`/`focal` (amd64, `ebs-gp2`), each at `stable/current`.
+Canonical's Ubuntu Server AMI parameters under `/aws/service/canonical/ubuntu/server/`
+resolve too, by version or codename, each at `stable/current`:
+
+- `26.04`/`resolute` and `24.04`/`noble`: amd64 and arm64, `ebs-gp3`
+- `22.04`/`jammy` and `20.04`/`focal`: amd64, `ebs-gp2`
 
 ```bash
 aws ssm get-parameter --name /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
 aws ssm get-parameter --name /aws/service/eks/optimized-ami/1.31/amazon-linux-2023/x86_64/standard/recommended/image_id
+aws ssm get-parameter --name /aws/service/eks/optimized-ami/1.31/amazon-linux-2023/x86_64/standard/recommended/release_version
 aws ssm get-parameter --name /aws/service/ecs/optimized-ami/amazon-linux-2023/recommended/image_id
 aws ssm get-parameter --name /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id
 ```
@@ -195,12 +393,14 @@ aws ssm get-parameter --name /aws/reference/secretsmanager/my-app/api-key --with
 A parameter's ARN is `arn:<partition>:ssm:<region>:<account>:parameter/<name without leading slash>`
 for both a top-level name such as `db-host` and a path such as `/app/db/host`, as on AWS.
 The CloudFormation `Arn` attribute of an `AWS::SSM::Parameter` is the same ARN, and
-`AddTagsToResource`, `ListTagsForResource` and `RemoveTagsFromResource` accept it as `ResourceId`.
-An ECS container secret's `valueFrom` accepts it too.
+`AddTagsToResource`, `ListTagsForResource` and `RemoveTagsFromResource` accept it as `ResourceId`
+when it names the request's partition, region and account; an ARN naming another one fails with
+`InvalidResourceId`. An ECS container secret's `valueFrom` accepts it too.
 
 `GetParameter` and `GetParameters` accept the returned ARN, optionally followed by
 `:version` or `:label`, for parameters in the caller's account and request region.
 Batch reads keep unresolved inputs in `InvalidParameters` in their original form.
+An ARN whose resource is `parameter//<name>` names `//<name>`, never `/<name>`.
 ARNs naming another account, region or partition never resolve to a same-name local
 parameter. Cross-account shared parameters are not modeled. Secrets Manager
 references continue to use `/aws/reference/secretsmanager/<secret-id>`, not a
@@ -224,13 +424,35 @@ or create the AWS RAM resource share AWS makes for a shared parameter.
 ## Parameter Types
 
 All AWS parameter types are accepted: `String`, `StringList`, `SecureString`.
+An overwrite that omits `Type` keeps the parameter's stored type, as on AWS.
+AWS requires `Type` when a parameter is created. Floci differs here: a create without a
+`Type` is accepted and stored as a `String`.
 
 `PutParameter` encrypts a `SecureString` with Floci's KMS under the parameter's key
 (`alias/aws/ssm` when none was given), with the encryption context `PARAMETER_ARN` set to the
 parameter's ARN, as AWS does. A read without `WithDecryption` (`GetParameter`, `GetParameters`,
 `GetParametersByPath`, `GetParameterHistory`) returns that ciphertext, the same one on every read
 of a version, and KMS `Decrypt` with that context returns the plaintext. With `WithDecryption`
-the plaintext is returned.
+the plaintext is returned: Parameter Store has KMS decrypt the value, which is the key's use
+`GetKeyLastUsage` reports.
+
+With `FLOCI_SERVICES_IAM_ENFORCEMENT_ENABLED=true`, a read with `WithDecryption` needs the
+caller's `kms:Decrypt` on the key, whichever of the four reads it is. The AWS KMS developer guide:
+"When you use WithDecryption, Parameter Store calls the AWS KMS Decrypt operation on your behalf",
+and "To decrypt either type of SecureString parameter value, the user needs kms:Decrypt
+permission". The request is checked as one Parameter Store makes for the caller, with
+`kms:ViaService` naming Parameter Store's endpoint in the Region and
+`kms:EncryptionContext:PARAMETER_ARN` the parameter's ARN, against the caller's policies and the
+key's. A caller without it gets `AccessDeniedException` with status 400, as the Systems Manager
+user guide gives the error. The `aws/ssm` key needs no permission: the user guide says it "grants
+Decrypt permission to all IAM principals in the AWS account". A key KMS refuses to use, disabled
+or pending deletion, fails the read with `InvalidKeyId` and KMS's message ("Parameter Store
+returns an InvalidKeyId exception with a detailed error message from AWS KMS"), and
+`GetParameters` lists such a parameter in
+`InvalidParameters` instead: "A SecureString whose KMS key is disabled or deleted is listed in
+InvalidParameters instead". Which reads need what, when, and the context
+come from the generated table's `forwarded` entries ([IAM](iam.md)), from the developer guide's
+Parameter Store page (`tools/aws/fetch_ssm_kms_permissions.py` vendors its sentences).
 
 !!! note
     The encryption applies to what the API returns, not to storage: Floci saves each
@@ -239,7 +461,9 @@ the plaintext is returned.
 
     A `KeyId` that Floci's KMS cannot use, which AWS would refuse on `PutParameter`, is accepted,
     and such a parameter is returned unencrypted. So is a value over KMS's 4096-byte limit, and a
-    parameter version stored before Floci encrypted `SecureString` values.
+    parameter version stored before Floci encrypted `SecureString` values. A read with
+    `WithDecryption` returns such a value as stored where KMS holds no key by that `KeyId`; one KMS
+    holds but refuses, such as a disabled key, fails the read with `InvalidKeyId` as above.
 
     AWS encrypts every Advanced `SecureString` with the AWS Encryption SDK, so its value is the
     SDK's encrypted message. Floci encrypts an Advanced value up to 4096 bytes with a plain KMS

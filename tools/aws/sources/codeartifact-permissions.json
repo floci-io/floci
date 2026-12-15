@@ -1,0 +1,771 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/codeartifact/latest/ug/copy-package.html",
+      "https://docs.aws.amazon.com/codeartifact/latest/ug/repo-policies.html",
+      "https://docs.aws.amazon.com/codeartifact/latest/ug/auth-and-access-control-permissions-reference.html"
+    ],
+    "fetcher": "tools/aws/fetch_codeartifact_permissions.py",
+    "retrieved": "2026-12-13",
+    "note": "Each sentence of the copy page giving the permissions a command is checked as, copied as it stands, with the operation its command calls and each permission it names and the resource it names it on; each example ARN of the repository policies page with the paragraph it follows; its sentence giving the action a publish is checked for and the resource it is on, with the action and the resource, and each item of the list after the sentence leading what a format's publish needs beside it, with its format, its action and the resource it names where it names one; and each row of the permissions reference, its operation, each action with the sentences saying what it is required for, and each resource's ARN as the page writes it."
+  },
+  "callerPermissions": [
+    {
+      "operation": "CopyPackageVersions",
+      "sentence": "The user calling copy-package-versions must have the ReadFromRepository permission on the source repository and the CopyPackageVersions permission on the destination repository.",
+      "permissions": [
+        {
+          "action": "codeartifact:ReadFromRepository",
+          "resource": "source repository"
+        },
+        {
+          "action": "codeartifact:CopyPackageVersions",
+          "resource": "destination repository"
+        }
+      ]
+    }
+  ],
+  "arnExamples": [
+    {
+      "paragraph": "The ARN for an npm package without a scope has the empty string for the namespace field. For example, the following is the ARN for a package without a scope and with name react in the my_repo repository in domain my_domain .",
+      "arn": "arn:aws:codeartifact:region-id:111122223333:package/my_domain/my_repo/npm//react"
+    }
+  ],
+  "publishPermissions": {
+    "sentence": "The codeartifact:PublishPackageVersion action is used to control permission to publish new versions of a package. The resource used with this action must be a package.",
+    "action": "codeartifact:PublishPackageVersion",
+    "resource": "package",
+    "formats": {
+      "lead": "To grant permission to publish Maven and NuGet package versions, add the following permissions in addition to codeartifact:PublishPackageVersion .",
+      "permissions": [
+        {
+          "sentence": "NuGet: codeartifact:ReadFromRepository and specify the repository resource",
+          "format": "NuGet",
+          "action": "codeartifact:ReadFromRepository",
+          "resource": "repository"
+        },
+        {
+          "sentence": "Maven: codeartifact:PutPackageMetadata",
+          "format": "Maven",
+          "action": "codeartifact:PutPackageMetadata"
+        }
+      ]
+    }
+  },
+  "permissionsReference": [
+    {
+      "operation": "AssociateExternalConnection",
+      "permissions": [
+        {
+          "action": "codeartifact:AssociateExternalConnection",
+          "sentences": [
+            "Required to add an external connection to a repository."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:repository/my_domain/my_repo"
+      ]
+    },
+    {
+      "operation": "CopyPackageVersions",
+      "lead": "To copy package versions from a source repository to a destination repository:",
+      "permissions": [
+        {
+          "action": "codeartifact:CopyPackageVersions",
+          "sentences": [
+            "Required on the destination repository."
+          ]
+        },
+        {
+          "action": "codeartifact:ReadFromRepository",
+          "sentences": [
+            "Required on the source repository."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:repository/my_domain/my_repo"
+      ]
+    },
+    {
+      "operation": "CreateDomain",
+      "permissions": [
+        {
+          "action": "codeartifact:CreateDomain",
+          "sentences": [
+            "Required to create domains.",
+            "kms:DescribeKey and kms:CreateGrant",
+            "Required on the supplied KMS key when specifying a non-default encryptionKey ."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:domain/my_domain"
+      ]
+    },
+    {
+      "operation": "CreatePackageGroup",
+      "permissions": [
+        {
+          "action": "codeartifact:CreatePackageGroup",
+          "sentences": [
+            "Required to create package groups."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:package-group/my_domain/encoded_package_group_pattern"
+      ]
+    },
+    {
+      "operation": "CreateRepository",
+      "permissions": [
+        {
+          "action": "codeartifact:CreateRepository",
+          "sentences": [
+            "Required to create repositories."
+          ]
+        },
+        {
+          "action": "codeartifact:AssociateWithDownstreamRepository",
+          "sentences": [
+            "Required on a repository so it can be added as an upstream repository to downstream repositories."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:repository/my_domain/my_repo"
+      ]
+    },
+    {
+      "operation": "DeleteDomain",
+      "permissions": [
+        {
+          "action": "codeartifact:DeleteDomain",
+          "sentences": [
+            "Required to delete domains."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:domain/my_domain"
+      ]
+    },
+    {
+      "operation": "DeleteDomainPermissionsPolicy",
+      "permissions": [
+        {
+          "action": "codeartifact:DeleteDomainPermissionsPolicy",
+          "sentences": [
+            "Required to delete a domain's resource policy."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:domain/my_domain"
+      ]
+    },
+    {
+      "operation": "DeletePackage",
+      "permissions": [
+        {
+          "action": "codeartifact:DeletePackage",
+          "sentences": [
+            "Required to delete a package."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:package/my_domain/my_repo/package-format/namespace/my_package"
+      ]
+    },
+    {
+      "operation": "DeletePackageGroup",
+      "permissions": [
+        {
+          "action": "codeartifact:DeletePackageGroup",
+          "sentences": [
+            "Required to delete a package group."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:package-group/my_domain/encoded_package_group_pattern"
+      ]
+    },
+    {
+      "operation": "DeletePackageVersions",
+      "permissions": [
+        {
+          "action": "codeartifact:DeletePackageVersions",
+          "sentences": [
+            "Required to delete versions of a package."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:package/my_domain/my_repo/package-format/namespace/my_package"
+      ]
+    },
+    {
+      "operation": "DeleteRepository",
+      "permissions": [
+        {
+          "action": "codeartifact:DeleteRepository",
+          "sentences": [
+            "Required to delete a repository."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:repository/my_domain/my_repo"
+      ]
+    },
+    {
+      "operation": "DeleteRepositoryPermissionsPolicy",
+      "permissions": [
+        {
+          "action": "codeartifact:DeleteRepositoryPermissionsPolicy",
+          "sentences": [
+            "Required to delete a repository's resource policy."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:repository/my_domain/my_repo"
+      ]
+    },
+    {
+      "operation": "DescribeDomain",
+      "permissions": [
+        {
+          "action": "codeartifact:DescribeDomain",
+          "sentences": [
+            "Required to get information about a domain."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:domain/my_domain"
+      ]
+    },
+    {
+      "operation": "DescribePackage",
+      "permissions": [
+        {
+          "action": "codeartifact:DescribePackage",
+          "sentences": [
+            "Required to get information about a package."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:package/my_domain/my_repo/package-format/namespace/my_package"
+      ]
+    },
+    {
+      "operation": "DescribePackageGroup",
+      "permissions": [
+        {
+          "action": "codeartifact:DescribePackageGroup",
+          "sentences": [
+            "Required to get information about a package group."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:package-group/my_domain/encoded_package_group_pattern"
+      ]
+    },
+    {
+      "operation": "DescribePackageVersion",
+      "permissions": [
+        {
+          "action": "codeartifact:DescribePackageVersion",
+          "sentences": [
+            "Required to get information about a package version."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:package/my_domain/my_repo/package-format/namespace/my_package"
+      ]
+    },
+    {
+      "operation": "DescribeRepository",
+      "permissions": [
+        {
+          "action": "codeartifact:DescribeRepository",
+          "sentences": [
+            "Required to get information about a repository."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:repository/my_domain/my_repo"
+      ]
+    },
+    {
+      "operation": "DisassociateExternalConnection",
+      "permissions": [
+        {
+          "action": "codeartifact:DisassociateExternalConnection",
+          "sentences": [
+            "Required to remove an external connection from a repository."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:repository/my_domain/my_repo"
+      ]
+    },
+    {
+      "operation": "DisposePackageVersions",
+      "permissions": [
+        {
+          "action": "codeartifact:DisposePackageVersions",
+          "sentences": [
+            "Required to dispose versions of a package."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:package/my_domain/my_repo/package-format/namespace/my_package"
+      ]
+    },
+    {
+      "operation": "GetAssociatedPackageGroup",
+      "permissions": [
+        {
+          "action": "codeartifact:GetAssociatedPackageGroup",
+          "sentences": [
+            "Required to get the associated package group of a package."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:package-group/my_domain/encoded_package_group_pattern"
+      ]
+    },
+    {
+      "operation": "GetAuthorizationToken",
+      "permissions": [
+        {
+          "action": "codeartifact:GetAuthorizationToken",
+          "sentences": []
+        },
+        {
+          "action": "sts:GetServiceBearerToken",
+          "sentences": [
+            "Required to get a temporary authorization token for accessing repositories."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:domain/my_domain"
+      ]
+    },
+    {
+      "operation": "GetDomainPermissionsPolicy",
+      "permissions": [
+        {
+          "action": "codeartifact:GetDomainPermissionsPolicy",
+          "sentences": [
+            "Required to get a domain resource policy."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:domain/my_domain"
+      ]
+    },
+    {
+      "operation": "GetPackageVersionAsset",
+      "permissions": [
+        {
+          "action": "codeartifact:GetPackageVersionAsset",
+          "sentences": [
+            "Required to get assets in a package version."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:package/my_domain/my_repo/package-format/namespace/my_package"
+      ]
+    },
+    {
+      "operation": "GetPackageVersionReadme",
+      "permissions": [
+        {
+          "action": "codeartifact:GetPackageVersionReadme",
+          "sentences": [
+            "Required to get the readme of a package version."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:package/my_domain/my_repo/package-format/namespace/my_package"
+      ]
+    },
+    {
+      "operation": "GetRepositoryEndpoint",
+      "permissions": [
+        {
+          "action": "codeartifact:GetRepositoryEndpoint",
+          "sentences": [
+            "Required to get a repository endpoint."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:repository/my_domain/my_repo"
+      ]
+    },
+    {
+      "operation": "GetRepositoryPermissionsPolicy",
+      "permissions": [
+        {
+          "action": "codeartifact:GetRepositoryPermissionsPolicy",
+          "sentences": [
+            "Required to get a repository resource policy."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:repository/my_domain/my_repo"
+      ]
+    },
+    {
+      "operation": "ListAssociatedPackages",
+      "permissions": [
+        {
+          "action": "codeartifact:ListAssociatedPackages",
+          "sentences": [
+            "Required to return a list of packages associated with a package group."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:package-group/my_domain/encoded_package_group_pattern"
+      ]
+    },
+    {
+      "operation": "ListDomains",
+      "permissions": [
+        {
+          "action": "codeartifact:ListDomains",
+          "sentences": [
+            "Required to return a paginated list of domains in an AWS account."
+          ]
+        }
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "operation": "ListPackageGroups",
+      "permissions": [
+        {
+          "action": "codeartifact:ListPackageGroups",
+          "sentences": [
+            "Required to return a paginated list of package groups in a domain."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:domain/my_domain"
+      ]
+    },
+    {
+      "operation": "ListPackages",
+      "permissions": [
+        {
+          "action": "codeartifact:ListPackages",
+          "sentences": [
+            "Required to return a paginated list of packages in a repository."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:repository/my_domain/my_repo"
+      ]
+    },
+    {
+      "operation": "ListPackageVersionAssets",
+      "permissions": [
+        {
+          "action": "codeartifact:ListPackageVersionAssets",
+          "sentences": [
+            "Required to return a paginated list of assets in a package version."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:package/my_domain/my_repo/package-format/namespace/my_package"
+      ]
+    },
+    {
+      "operation": "ListPackageVersionDependencies",
+      "permissions": [
+        {
+          "action": "codeartifact:ListPackageVersionDependencies",
+          "sentences": [
+            "Required to return a paginated list of a package version's dependencies."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:package/my_domain/my_repo/package-format/namespace/my_package"
+      ]
+    },
+    {
+      "operation": "ListPackageVersions",
+      "permissions": [
+        {
+          "action": "codeartifact:ListPackageVersions",
+          "sentences": [
+            "Required to return a paginated list of package versions in a repository."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:package/my_domain/my_repo/package-format/namespace/my_package"
+      ]
+    },
+    {
+      "operation": "ListRepositories",
+      "permissions": [
+        {
+          "action": "codeartifact:ListRepositories",
+          "sentences": [
+            "Required to return a paginated list of repositories in an AWS account."
+          ]
+        }
+      ],
+      "resources": [
+        "*"
+      ]
+    },
+    {
+      "operation": "ListRepositoriesInDomain",
+      "permissions": [
+        {
+          "action": "codeartifact:ListRepositoriesInDomain",
+          "sentences": [
+            "Required to return a paginated list of repositories in a domain."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:domain/my_domain"
+      ]
+    },
+    {
+      "operation": "ListSubPackageGroups",
+      "permissions": [
+        {
+          "action": "codeartifact:ListSubPackageGroups",
+          "sentences": [
+            "Required to return a list of direct child package groups of a package group."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:package-group/my_domain/encoded_package_group_pattern"
+      ]
+    },
+    {
+      "operation": "ListTagsForResource",
+      "permissions": [
+        {
+          "action": "codeartifact:ListTagsForResource",
+          "sentences": [
+            "Required to list tags for a specified resource."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:domain/my_domain",
+        "arn:aws:codeartifact:region-ID:account-ID:repository/my_domain/my_repo"
+      ]
+    },
+    {
+      "operation": "PublishPackageVersion",
+      "permissions": [
+        {
+          "action": "codeartifact:PublishPackageVersion",
+          "sentences": [
+            "Required to publish a package version to a repository."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:package/my_domain/my_repo/package-format/namespace/my_package"
+      ]
+    },
+    {
+      "operation": "PutDomainPermissionsPolicy",
+      "permissions": [
+        {
+          "action": "codeartifact:PutDomainPermissionsPolicy",
+          "sentences": [
+            "Required to add a resource policy to a domain."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:domain/my_domain"
+      ]
+    },
+    {
+      "operation": "PutPackageMetadata",
+      "permissions": [
+        {
+          "action": "codeartifact:PutPackageMetadata",
+          "sentences": [
+            "Required to publish Maven package versions to a repository, or to add or remove npm tags from npm package versions."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:package/my_domain/my_repo/package-format/namespace/my_package"
+      ]
+    },
+    {
+      "operation": "PutPackageOriginConfiguration",
+      "permissions": [
+        {
+          "action": "codeartifact:PutPackageOriginConfiguration",
+          "sentences": [
+            "Required to update a package's origin configuration."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:package/my_domain/my_repo/package-format/namespace/my_package"
+      ]
+    },
+    {
+      "operation": "PutRepositoryPermissionsPolicy",
+      "permissions": [
+        {
+          "action": "codeartifact:PutRepositoryPermissionsPolicy",
+          "sentences": [
+            "Required to add a resource policy to a repository."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:repository/my_domain/my_repo"
+      ]
+    },
+    {
+      "operation": "ReadFromRepository",
+      "permissions": [
+        {
+          "action": "codeartifact:ReadFromRepository",
+          "sentences": [
+            "Required to read from a repository using a package manager client."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:repository/my_domain/my_repo"
+      ]
+    },
+    {
+      "operation": "TagResource",
+      "permissions": [
+        {
+          "action": "codeartifact:TagResource",
+          "sentences": [
+            "Required to tag a resource."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:domain/my_domain",
+        "arn:aws:codeartifact:region-ID:account-ID:repository/my_domain/my_repo"
+      ]
+    },
+    {
+      "operation": "UntagResource",
+      "permissions": [
+        {
+          "action": "codeartifact:UntagResource",
+          "sentences": [
+            "Required to remove a tag from a resource."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:domain/my_domain",
+        "arn:aws:codeartifact:region-ID:account-ID:repository/my_domain/my_repo"
+      ]
+    },
+    {
+      "operation": "UpdatePackageGroup",
+      "permissions": [
+        {
+          "action": "codeartifact:UpdatePackageGroup",
+          "sentences": [
+            "Required to update a package group."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:package-group/my_domain/encoded_package_group_pattern"
+      ]
+    },
+    {
+      "operation": "UpdatePackageGroupOriginConfiguration",
+      "permissions": [
+        {
+          "action": "codeartifact:UpdatePackageGroupOriginConfiguration",
+          "sentences": [
+            "Required to update a package group's origin configuration."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:package-group/my_domain/encoded_package_group_pattern"
+      ]
+    },
+    {
+      "operation": "UpdatePackageVersionsStatus",
+      "permissions": [
+        {
+          "action": "codeartifact:UpdatePackageVersionsStatus",
+          "sentences": [
+            "Required to change the status of a package version."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:package/my_domain/my_repo/package-format/namespace/my_package"
+      ]
+    },
+    {
+      "operation": "UpdateRepository",
+      "permissions": [
+        {
+          "action": "codeartifact:UpdateRepository",
+          "sentences": [
+            "Required to update a repository's description or upstream connections. See Modify a repository upstream configuration or UpdateRepository in the CodeArtifact API Guide for more information."
+          ]
+        },
+        {
+          "action": "codeartifact:AssociateWithDownstreamRepository",
+          "sentences": [
+            "Required on a repository so it can be added as an upstream repository to downstream repositories."
+          ]
+        }
+      ],
+      "resources": [
+        "arn:aws:codeartifact:region-ID:account-ID:repository/my_domain/my_repo"
+      ]
+    }
+  ]
+}

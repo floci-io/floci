@@ -21,6 +21,7 @@ import software.amazon.awssdk.services.ssm.model.GetParametersByPathRequest;
 import software.amazon.awssdk.services.ssm.model.GetParametersByPathResponse;
 import software.amazon.awssdk.services.ssm.model.GetParametersRequest;
 import software.amazon.awssdk.services.ssm.model.GetParametersResponse;
+import software.amazon.awssdk.services.ssm.model.GetServiceSettingRequest;
 import software.amazon.awssdk.services.ssm.model.LabelParameterVersionRequest;
 import software.amazon.awssdk.services.ssm.model.ListCommandInvocationsRequest;
 import software.amazon.awssdk.services.ssm.model.ListCommandInvocationsResponse;
@@ -33,12 +34,15 @@ import software.amazon.awssdk.services.ssm.model.ParameterType;
 import software.amazon.awssdk.services.ssm.model.PutParameterRequest;
 import software.amazon.awssdk.services.ssm.model.PutParameterResponse;
 import software.amazon.awssdk.services.ssm.model.RemoveTagsFromResourceRequest;
+import software.amazon.awssdk.services.ssm.model.ResetServiceSettingRequest;
 import software.amazon.awssdk.services.ssm.model.ResourceTypeForTagging;
 import software.amazon.awssdk.services.ssm.model.SendCommandRequest;
 import software.amazon.awssdk.services.ssm.model.SendCommandResponse;
+import software.amazon.awssdk.services.ssm.model.ServiceSetting;
 import software.amazon.awssdk.services.ssm.model.SsmException;
 import software.amazon.awssdk.services.ssm.model.UnlabelParameterVersionRequest;
 import software.amazon.awssdk.services.ssm.model.UnlabelParameterVersionResponse;
+import software.amazon.awssdk.services.ssm.model.UpdateServiceSettingRequest;
 
 import java.util.List;
 import java.util.Map;
@@ -425,6 +429,33 @@ class SsmTest {
                     .toList()).containsExactly(1L, 2L, 3L);
         } finally {
             ssm.deleteParameters(DeleteParametersRequest.builder().names(names).build());
+        }
+    }
+
+    @Test
+    void serviceSettingIsAddressableByItsArn() {
+        String settingId = "/ssm/parameter-store/high-throughput-enabled";
+        ServiceSetting original = ssm.getServiceSetting(GetServiceSettingRequest.builder().settingId(settingId).build())
+                .serviceSetting();
+        String arn = original.arn();
+        assertThat(arn).endsWith(":servicesetting" + settingId);
+        try {
+            ssm.updateServiceSetting(UpdateServiceSettingRequest.builder()
+                    .settingId(arn).settingValue("true").build());
+
+            ServiceSetting setting = ssm.getServiceSetting(GetServiceSettingRequest.builder().settingId(arn).build())
+                    .serviceSetting();
+            assertThat(setting.settingId()).isEqualTo(settingId);
+            assertThat(setting.arn()).isEqualTo(arn);
+            assertThat(setting.settingValue()).isEqualTo("true");
+            assertThat(setting.status()).isEqualTo("Customized");
+        } finally {
+            if ("Customized".equals(original.status())) {
+                ssm.updateServiceSetting(UpdateServiceSettingRequest.builder()
+                        .settingId(settingId).settingValue(original.settingValue()).build());
+            } else {
+                ssm.resetServiceSetting(ResetServiceSettingRequest.builder().settingId(arn).build());
+            }
         }
     }
 }
