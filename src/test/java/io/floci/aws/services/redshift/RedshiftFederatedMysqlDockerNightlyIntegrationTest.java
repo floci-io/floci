@@ -1,10 +1,12 @@
 package io.floci.aws.services.redshift;
 
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.jdbc.JdbcConnections;
+import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.rds.RdsService;
+import io.floci.aws.services.rds.container.RdsBackendConnector;
+import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
@@ -30,7 +32,6 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Properties;
 import java.util.UUID;
 
 import static io.floci.aws.services.redshift.RedshiftConnections.waitForConnection;
@@ -274,12 +275,7 @@ class RedshiftFederatedMysqlDockerNightlyIntegrationTest {
 
     private static Connection openRdsConnection(DbInstance rds, String database,
                                                 String username, String password) throws SQLException {
-        String url = "jdbc:mysql://" + rds.getContainerHost() + ":" + rds.getContainerPort()
-                + "/" + database + "?useSSL=false&allowPublicKeyRetrieval=true";
-        Properties properties = new Properties();
-        properties.setProperty("user", username);
-        properties.setProperty("password", password);
-        properties.setProperty("connectTimeout", "5000");
-        return JdbcConnections.open(url, properties);
+        return RdsBackendConnector.open(DatabaseEngine.MYSQL,
+                new EndpointInfo(rds.getContainerHost(), rds.getContainerPort()), database, username, password);
     }
 }
