@@ -4,7 +4,6 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.ConflictException;
-import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Bind;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.HostConfig;
@@ -19,6 +18,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.DockerHostResolver;
+import io.floci.aws.core.common.docker.ImageCacheService;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
@@ -80,6 +80,9 @@ class Ec2SystemdGuestDockerIntegrationTest {
 
     @Inject
     DockerHostResolver dockerHostResolver;
+
+    @Inject
+    ImageCacheService imageCacheService;
 
     @Inject
     PortAllocator portAllocator;
@@ -311,14 +314,8 @@ class Ec2SystemdGuestDockerIntegrationTest {
      * The first module path in the Docker host's modules.dep for its running kernel, or null when the host has
      * no index or an empty one. Any other failure to read it fails the test rather than skipping the check.
      */
-    private String hostModulePath() throws InterruptedException {
-        // The guest launch pulls through the lifecycle manager; this probe bypasses it. (ImageCacheService is
-        // not injected: its package differs between this branch and upstream main.)
-        try {
-            docker.inspectImageCmd(TestImages.PYTHON_ALPINE).exec();
-        } catch (NotFoundException e) {
-            docker.pullImageCmd(TestImages.PYTHON_ALPINE).start().awaitCompletion(5, TimeUnit.MINUTES);
-        }
+    private String hostModulePath() {
+        imageCacheService.ensureImageExists(TestImages.PYTHON_ALPINE);
         String id = docker.createContainerCmd(TestImages.PYTHON_ALPINE)
                 .withCmd("sleep", "60")
                 .withHostConfig(HostConfig.newHostConfig().withBinds(Bind.parse("/lib/modules:/m:ro")))
