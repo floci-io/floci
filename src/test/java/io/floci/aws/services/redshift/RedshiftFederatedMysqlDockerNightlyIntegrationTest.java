@@ -239,9 +239,13 @@ class RedshiftFederatedMysqlDockerNightlyIntegrationTest {
             SQLException missing = assertThrows(SQLException.class,
                     () -> rsStmt.execute("SELECT * FROM ams.no_such_table"));
             assertEquals("42P01", missing.getSQLState());
+        }
 
-            // The copy stays in the cluster after a read; once the role is gone, no query form may serve it.
-            redshiftService.modifyClusterIamRoles(clusterId, List.of(), List.of(role.getArn()));
+        // The copy stays in the cluster after a read; once the role is gone, no query form may serve it.
+        // A connection takes the cluster's roles when it opens, so the check runs on one opened after removal.
+        redshiftService.modifyClusterIamRoles(clusterId, List.of(), List.of(role.getArn()));
+        try (Connection rsConn = waitForConnection(cluster, "rsadmin", "RsSecret123!");
+             Statement rsStmt = rsConn.createStatement()) {
             for (String read : List.of("SELECT * FROM ams.remote_customers", "TABLE ams.remote_customers",
                     "SELECT * FROM (TABLE ams.remote_customers) r",
                     "SELECT id FROM public.local_regions UNION ALL TABLE ams.remote_customers")) {
