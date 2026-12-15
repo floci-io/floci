@@ -523,6 +523,24 @@ public class BedrockService implements ResourceProvider {
     }
 
     /**
+     * The ARN of the inference profile an identifier names in the Region, as AWS checks GetInferenceProfile on it: an
+     * ARN as given; the id of an application inference profile Floci holds as that profile's ARN; any other id as the
+     * Region's system inference profile of that id, whether or not the catalog lists it. Empty for a blank identifier,
+     * which the handler refuses.
+     */
+    public List<String> inferenceProfileArns(String identifier, String region) {
+        if (identifier == null || identifier.isBlank()) {
+            return List.of();
+        }
+        if (AwsArnUtils.looksLikeArn(identifier)) {
+            return List.of(identifier);
+        }
+        return List.of(applicationInferenceProfiles.get(applicationProfileKey(region, identifier))
+                .map(ApplicationInferenceProfile::getInferenceProfileArn)
+                .orElseGet(() -> regionResolver.buildArn("bedrock", region, INFERENCE_PROFILE_PREFIX + identifier)));
+    }
+
+    /**
      * The ARNs of the inference target {@code modelId} names in the Region, by its id or its ARN: an inference
      * profile Floci holds and the foundation model of each Region it routes to, which AWS checks a request naming the
      * profile on as well; otherwise the model the runtime invokes, which takes any identifier: the ARN given, or the

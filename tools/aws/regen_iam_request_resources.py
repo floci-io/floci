@@ -183,6 +183,9 @@ Beyond the members' names, botocore's shapes and documentation say what a member
 - the type a non-create is about, which its action does not act on, reaches the acted-on types through their
   service (`through`: a CodeBuild build id, its project), and so does a `ResourceId` naming whatever the action acts
   on (an EMR cluster or Studio its tag calls name);
+- a member whose pattern takes an id, or before it the ARN of one of several types the action acts on, names those
+  no rule names through it (`through`), since the id alone does not say which: GetInferenceProfile's
+  `inferenceProfileIdentifier`, a system or an application inference profile;
 - a member whose enum values the word that sets two types' formats apart abbreviates picks the type, its
   documented default picking one for a request leaving it out (Elastic Load Balancing v2's `Type`);
 - two types whose formats differ by one variable an optional member fills are marked so the one without it
@@ -6326,6 +6329,48 @@ def foreign_arn_members(models: dict[str, dict], operation: str, formats: dict[s
                    for pattern in patterns)}
 
 
+# A pattern taking an id, or before it the ARN of one of several resource words, which an id alone does not tell apart:
+# Bedrock's `(arn:aws(...):bedrock:...:(inference-profile|application-inference-profile)/)?[a-zA-Z0-9-:.]+`.
+ID_OR_ARN_RE = re.compile(r"\^?\(arn:.*:\(([a-z][a-z0-9-]*(?:\|[a-z][a-z0-9-]*)+)\)/\)\?[^()|]+\$?")
+
+
+def id_or_arn_words(pattern: str | None) -> list[str]:
+    """The resource words of the ARNs a pattern takes, optionally, before an id (`ID_OR_ARN_RE`); none for another
+    pattern, one naming a single word or one requiring the ARN."""
+    match = ID_OR_ARN_RE.fullmatch(pattern or "")
+    return match.group(1).split("|") if match else []
+
+
+def id_or_arn_members(patterns: dict[str, set[str | None]]) -> dict[str, list[str]]:
+    """The members whose every botocore pattern takes an id or the ARN of one of several resource words, each with
+    those words (`id_or_arn_words`)."""
+    found: dict[str, list[str]] = {}
+    for member, values in sorted(patterns.items()):
+        words = [id_or_arn_words(value) for value in values]
+        if words and all(words) and all(each == words[0] for each in words):
+            found[member] = words[0]
+    return found
+
+
+def with_id_or_arn_through(resources: list[dict], types: list[str], formats: dict[str, str],
+                           members: dict[str, list[str]]) -> list[dict]:
+    """The resources, and the types the action acts on whose ARNs a member's pattern takes before an id of any of them
+    (`id_or_arn_members`), two or more no rule names, named through that member: the id alone does not say which type
+    it is, so the reader asks the service, which tells them apart. GetInferenceProfile's `inferenceProfileIdentifier`
+    ("The ID or Amazon Resource Name (ARN) of the inference profile") names a system profile by its id as the Region's
+    `inference-profile/<id>` and an application profile by its id as its `application-inference-profile/<id>`."""
+    named = {kind for resource in resources for kind in _kinds(resource)}
+    found = list(resources)
+    for member, words in sorted(members.items()):
+        kinds = [kind for kind in types if kind in formats and kind not in named
+                 and (word := RESOURCE_PART_RE.match(formats[kind])) and word.group(1) in words
+                 and len([v for v in VARIABLE_RE.findall(formats[kind]) if v not in KNOWN_VARIABLES]) == 1]
+        if len(kinds) >= 2:
+            found.append({"types": kinds, "through": member})
+            named.update(kinds)
+    return found
+
+
 def read_resources(operation: str, types: list[str], formats: dict[str, str], models: dict[str, dict]) -> list[dict]:
     """The resources the rules read from the request of the clients given."""
     name = operation.split(":", 1)[1]
@@ -6346,6 +6391,7 @@ def read_resources(operation: str, types: list[str], formats: dict[str, str], mo
                                             types, formats, members, found_keys(models, formats),
                                             requested_members(models)),
                                  types, members, through_members(models, formats))
+        resources = with_id_or_arn_through(resources, types, formats, id_or_arn_members(patterns))
         resources = with_documented(operation, types, formats, models, resources)
     resources = with_nested_record_find(resources, types, formats, members, models)
     resources = with_find_scope(resources, models, name, formats)

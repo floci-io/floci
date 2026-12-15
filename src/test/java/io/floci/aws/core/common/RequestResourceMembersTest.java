@@ -723,6 +723,15 @@ class RequestResourceMembersTest {
     }
 
     @Test
+    void getInferenceProfileNamesASystemOrAnApplicationProfileThroughItsIdentifier() {
+        Resource profile = new Resource(List.of("application-inference-profile", "inference-profile"), null, Map.of(),
+                Map.of(), Map.of(), Map.of(), null, Map.of(), false, List.of(), null,
+                new Member("inferenceProfileIdentifier", false));
+        assertEquals(List.of(profile), RequestResourceMembers.table().operations().get("bedrock:GetInferenceProfile")
+                .stream().map(resource -> resource.withApis(List.of())).toList());
+    }
+
+    @Test
     void aDataApiSessionNamesTheClusterOrWorkgroupItRunsOnThroughItsSessionId() {
         Resource session = new Resource(List.of("cluster", "workgroup"), null, Map.of(), Map.of(), Map.of(), Map.of(),
                 null, Map.of(), false, List.of(), null, new Member("SessionId", false));

@@ -5521,8 +5521,57 @@ def test_the_table_reads_invoke_model_s_project_and_model_as_converse_s():
             for resource in operations[converse]["resources"]], operation
 
 
+PROFILE_PATTERN = ("(arn:aws(|-us-gov|-cn|-iso|-iso-b):bedrock:(|[0-9a-z-]{0,20}):(|[0-9]{12}):"
+                   "(inference-profile|application-inference-profile)/)?[a-zA-Z0-9-:.]+")
+PROFILE_FORMATS = {
+    "inference-profile": "arn:${Partition}:bedrock:${Region}:${Account}:inference-profile/${ResourceId}",
+    "application-inference-profile":
+        "arn:${Partition}:bedrock:${Region}:${Account}:application-inference-profile/${ResourceId}",
+    "foundation-model": "arn:${Partition}:bedrock:${Region}::foundation-model/${ResourceId}",
+}
+
+
+def test_a_pattern_taking_an_id_or_the_arn_of_one_of_several_types_gives_their_resource_words():
+    assert r.id_or_arn_words(PROFILE_PATTERN) == ["inference-profile", "application-inference-profile"]
+    assert r.id_or_arn_words("^" + PROFILE_PATTERN + "$") == ["inference-profile", "application-inference-profile"]
+    # One word, an ARN alone, or a pattern with no ARN, gives none.
+    assert r.id_or_arn_words("(arn:aws:bedrock:[a-z0-9-]*:[0-9]{12}:(guardrail)/)?[a-z0-9]+") == []
+    assert r.id_or_arn_words("arn:aws:bedrock:[a-z0-9-]*:[0-9]{12}:(inference-profile|application-inference-profile)"
+                             "/[a-z0-9]+") == []
+    assert r.id_or_arn_words("[a-zA-Z0-9-:.]+") == []
+    assert r.id_or_arn_words(None) == []
+
+
+def test_a_member_taking_an_id_or_the_arn_of_one_of_several_types_names_them_through_it():
+    # GetInferenceProfile's inferenceProfileIdentifier: "The ID or Amazon Resource Name (ARN) of the inference
+    # profile", either type's id alike, which its service tells apart.
+    words = {"inferenceProfileIdentifier": ["inference-profile", "application-inference-profile"]}
+    types = ["application-inference-profile", "inference-profile"]
+    assert r.with_id_or_arn_through([], types, PROFILE_FORMATS, words) == [
+        {"types": ["application-inference-profile", "inference-profile"], "through": "inferenceProfileIdentifier"}]
+    # A type a rule names already is left to it (DeleteInferenceProfile, of application profiles alone).
+    named = [{"type": "application-inference-profile", "fill": {"ResourceId": "inferenceProfileIdentifier"}}]
+    assert r.with_id_or_arn_through(named, ["application-inference-profile"], PROFILE_FORMATS, words) == named
+    assert r.with_id_or_arn_through(named, types, PROFILE_FORMATS, words) == named
+    # The action must act on two of the types the pattern names.
+    assert r.with_id_or_arn_through([], ["inference-profile", "foundation-model"], PROFILE_FORMATS, words) == []
+
+
+def test_the_table_checks_get_inference_profile_on_the_profile_its_identifier_names():
+    # Measured on AWS (#11169): a system profile id is checked as the request Region's inference-profile/<id>, an
+    # application profile id as its application-inference-profile/<id>, and an ARN as itself.
+    operations = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
+    entry = operations["bedrock:GetInferenceProfile"]
+    assert [{key: value for key, value in resource.items() if key != "apis"} for resource in entry["resources"]] == [
+        {"types": ["application-inference-profile", "inference-profile"], "through": "inferenceProfileIdentifier"}]
+    assert entry["located"]["inferenceProfileIdentifier"] == "{inferenceProfileIdentifier}"
+    delete = operations["bedrock:DeleteInferenceProfile"]
+    assert [{key: value for key, value in resource.items() if key != "apis"} for resource in delete["resources"]] == [
+        {"type": "application-inference-profile", "fill": {"ResourceId": "inferenceProfileIdentifier"}}]
+
+
 ACCELERATOR = "arn:${Partition}:globalaccelerator::${Account}:accelerator/${ResourceId}"
-LISTENER = "arn:${Partition}:globalaccelerator::${Account}:accelerator/${ResourceId}/listener/${ListenerId}"
+LISTENER ="arn:${Partition}:globalaccelerator::${Account}:accelerator/${ResourceId}/listener/${ListenerId}"
 ENDPOINT_GROUP = ("arn:${Partition}:globalaccelerator::${Account}:accelerator/${ResourceId}/listener/${ListenerId}"
                   "/endpoint-group/${EndpointGroupId}")
 

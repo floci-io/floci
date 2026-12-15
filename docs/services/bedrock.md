@@ -170,7 +170,10 @@ calling Region is not checked.
 With IAM enforcement on, every Bedrock and Bedrock Runtime request is authorized as the action
 AWS's Service Reference gives its operation, on the resources its request names, read from the
 generated tables like other services' requests: `GetGuardrail` on the guardrail its path names,
-`PutResourcePolicy`, `GetResourcePolicy` and `DeleteResourcePolicy` on the ARN the request
+`GetInferenceProfile` on the inference profile its identifier names (a system profile id as the
+request Region's `inference-profile/<id>`, an application profile id as its
+`application-inference-profile/<id>`, an ARN as itself, so a refusal names the same ARN either
+way, as AWS was measured to), `PutResourcePolicy`, `GetResourcePolicy` and `DeleteResourcePolicy` on the ARN the request
 names, and `TagResource`, `UntagResource` and `ListTagsForResource` on the guardrail or
 application inference profile ARN they carry. A `CreateGuardrail` or `CreateInferenceProfile`
 carrying tags also needs `bedrock:TagResource`, with `aws:RequestTag` and `aws:TagKeys` taken
