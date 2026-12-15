@@ -2068,6 +2068,18 @@ class IamConditionContextResolverTest {
     }
 
     @Test
+    void putBucketTaggingReadsATagWhoseValueComesBeforeItsKey() {
+        ContainerRequestContext containerRequest = s3Request("/my-bucket", "<Tagging><TagSet>"
+                + "<Tag><Value>prod</Value><Key>restricted</Key></Tag></TagSet></Tagging>");
+
+        Map<String, List<String>> conditions =
+                resolver.resolve("s3", "s3:PutBucketTagging", containerRequest);
+
+        assertEquals(List.of("prod"), conditions.get("aws:RequestTag/restricted"));
+        assertEquals(List.of("restricted"), conditions.get("aws:TagKeys"));
+    }
+
+    @Test
     void putBucketTaggingRestoresTheBodyForTheController() throws Exception {
         String body = "<Tagging><TagSet><Tag><Key>Team</Key><Value>payments</Value></Tag></TagSet></Tagging>";
         ContainerRequestContext containerRequest = s3Request("/my-bucket", body);

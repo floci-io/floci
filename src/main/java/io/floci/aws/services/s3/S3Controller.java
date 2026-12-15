@@ -2984,7 +2984,8 @@ public class S3Controller {
 
     private Response handlePutBucketTagging(String bucket, byte[] body) {
         String xml = new String(body, StandardCharsets.UTF_8);
-        Map<String, String> tags = XmlParser.extractPairs(xml, "Tag", "Key", "Value");
+        XmlTags.requireDistinctKeys(xml, "Tag", "Key");
+        Map<String, String> tags = XmlTags.parse(xml, "Tag", "Key", "Value");
         s3Service.putBucketTaggingOutsideAbac(bucket, tags);
         return Response.noContent().build();
     }
@@ -3123,6 +3124,7 @@ public class S3Controller {
             throw new AwsException("MalformedXML",
                     "The XML you provided was not well-formed or did not validate against our published schema", 400);
         }
+        XmlTags.requireDistinctKeys(xml, "Tag", "Key");
         // Read as IAM reads them for the check (XmlTags#parse), so the tags stored are the tags checked.
         Map<String, String> tags = XmlTags.parse(xml, "Tag", "Key", "Value");
         return withVersionId(Response.ok(), s3Service.putObjectTagging(bucket, key, versionId, tags)).build();
