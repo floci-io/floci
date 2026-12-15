@@ -1098,7 +1098,7 @@ class ContainerLauncherTest {
                 AccountAwareStorageBackend.inMemory("000000000000");
         accessPoints.putForAccount(owner, "us-west-2::" + accessPointId, accessPoint);
         EfsService storedEfs = new EfsService(new InMemoryStorageFactory("000000000000")
-                .withStore("efs-accesspoints.json", accessPoints), regionResolver);
+                .withStore("efs-accesspoints.json", accessPoints), regionResolver, mock(Ec2Service.class));
         when(efsService.findAccessPointByArn(accessPointArn))
                 .thenAnswer(call -> storedEfs.findAccessPointByArn(call.getArgument(0)));
 

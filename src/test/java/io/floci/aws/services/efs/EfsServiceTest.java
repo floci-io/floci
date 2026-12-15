@@ -2,6 +2,8 @@ package io.floci.aws.services.efs;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.efs.model.CreateFileSystemRequest;
 import io.floci.aws.services.efs.model.CreateMountTargetRequest;
 import io.floci.aws.services.efs.model.IpAddressType;
@@ -13,6 +15,11 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.lenient;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 class EfsServiceTest {
 
@@ -20,12 +27,26 @@ class EfsServiceTest {
     private static final String ACCOUNT = "000000000000";
 
     private EfsService service;
+    private Ec2Service ec2Service;
     private String fileSystemId;
 
     @BeforeEach
     void setUp() {
-        service = new EfsService(new InMemoryStorageFactory(ACCOUNT), new RegionResolver(REGION, ACCOUNT));
+        ec2Service = mock(Ec2Service.class);
+        lenient().when(ec2Service.requireSubnet(eq(REGION), anyString()))
+                .thenAnswer(invocation -> subnet(invocation.getArgument(1), "us-east-1a", "vpc-0123456789abcdef0"));
+        service = new EfsService(new InMemoryStorageFactory(ACCOUNT), new RegionResolver(REGION, ACCOUNT),
+                ec2Service);
         fileSystemId = service.createFileSystem(new CreateFileSystemRequest(), REGION).getFileSystemId();
+    }
+
+    private static Subnet subnet(String subnetId, String availabilityZone, String vpcId) {
+        Subnet subnet = new Subnet();
+        subnet.setSubnetId(subnetId);
+        subnet.setRegion(REGION);
+        subnet.setAvailabilityZone(availabilityZone);
+        subnet.setVpcId(vpcId);
+        return subnet;
     }
 
     private CreateMountTargetRequest request(String subnetId, IpAddressType type) {
@@ -34,6 +55,18 @@ class EfsServiceTest {
         request.setSubnetId(subnetId);
         request.setIpAddressType(type);
         return request;
+    }
+
+    @Test
+    void aMountTargetIsInTheZoneAndVpcOfItsSubnet() {
+        when(ec2Service.requireSubnet(REGION, "subnet-zone-b"))
+                .thenReturn(subnet("subnet-zone-b", "us-east-1b", "vpc-0a1b2c3d4e5f"));
+
+        MountTarget created = service.createMountTarget(request("subnet-zone-b", null), REGION);
+
+        assertEquals("us-east-1b", created.getAvailabilityZoneName());
+        assertEquals("use1-az2", created.getAvailabilityZoneId());
+        assertEquals("vpc-0a1b2c3d4e5f", created.getVpcId());
     }
 
     @Test

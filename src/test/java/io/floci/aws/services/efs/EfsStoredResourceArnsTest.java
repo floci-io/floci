@@ -1,6 +1,8 @@
 package io.floci.aws.services.efs;
 
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.efs.model.AccessPointDescription;
 import io.floci.aws.services.efs.model.CreateAccessPointRequest;
 import io.floci.aws.services.efs.model.CreateFileSystemRequest;
@@ -13,6 +15,10 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 /** What EFS gives the request-resources table through a mount target or a resource id: the ARN IAM checks. */
 class EfsStoredResourceArnsTest {
@@ -26,9 +32,21 @@ class EfsStoredResourceArnsTest {
 
     @BeforeEach
     void setUp() {
-        service = new EfsService(new InMemoryStorageFactory(ACCOUNT), new RegionResolver(REGION, ACCOUNT));
+        Ec2Service ec2Service = mock(Ec2Service.class);
+        when(ec2Service.requireSubnet(eq(REGION), anyString())).thenAnswer(invocation -> subnet(invocation.getArgument(1)));
+        service = new EfsService(new InMemoryStorageFactory(ACCOUNT), new RegionResolver(REGION, ACCOUNT),
+                ec2Service);
         stored = new EfsStoredResourceArns(service, new RegionResolver(REGION, ACCOUNT));
         fileSystem = service.createFileSystem(new CreateFileSystemRequest(), REGION);
+    }
+
+    private static Subnet subnet(String subnetId) {
+        Subnet subnet = new Subnet();
+        subnet.setSubnetId(subnetId);
+        subnet.setRegion(REGION);
+        subnet.setAvailabilityZone("us-east-1a");
+        subnet.setVpcId("vpc-0123456789abcdef0");
+        return subnet;
     }
 
     @Test
