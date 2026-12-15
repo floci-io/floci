@@ -2169,6 +2169,16 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         });
     }
 
+    public PaginatedResult<Archive> listArchives(String namePrefix, String eventSourceArn, ArchiveState state,
+                                                 Integer limit, String nextToken, String region) {
+        String scope = "events:ListArchives:" + regionResolver.getAccountId() + ":" + region
+                + ":" + (namePrefix == null ? "" : namePrefix) + ":" + (eventSourceArn == null ? "" : eventSourceArn)
+                + ":" + (state == null ? "" : state.name());
+        List<Archive> sorted = listArchives(namePrefix, eventSourceArn, state, region).stream()
+                .sorted(Comparator.comparing(Archive::getArchiveName)).toList();
+        return paginate(sorted, Archive::getArchiveName, limit, nextToken, scope);
+    }
+
     // ──────────────────────────── Connections ────────────────────────────
 
     private static final Pattern CONNECTION_NAME_PATTERN =
@@ -2881,6 +2891,16 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             }
             return true;
         });
+    }
+
+    public PaginatedResult<Replay> listReplays(String namePrefix, String eventSourceArn, ReplayState state,
+                                               Integer limit, String nextToken, String region) {
+        String scope = "events:ListReplays:" + regionResolver.getAccountId() + ":" + region
+                + ":" + (namePrefix == null ? "" : namePrefix) + ":" + (eventSourceArn == null ? "" : eventSourceArn)
+                + ":" + (state == null ? "" : state.name());
+        List<Replay> sorted = listReplays(namePrefix, eventSourceArn, state, region).stream()
+                .sorted(Comparator.comparing(Replay::getReplayName)).toList();
+        return paginate(sorted, Replay::getReplayName, limit, nextToken, scope);
     }
 
     void updateReplayState(String replayName, ReplayState state, String region) {
