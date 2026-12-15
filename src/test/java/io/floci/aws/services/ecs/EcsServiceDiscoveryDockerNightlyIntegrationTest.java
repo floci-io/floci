@@ -3,6 +3,7 @@ package io.floci.aws.services.ecs;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import io.floci.aws.services.cloudmap.CloudMapService;
+import io.floci.aws.services.cloudmap.model.Instance;
 import io.floci.aws.services.cloudmap.model.Operation;
 import io.floci.aws.services.cloudmap.model.Service;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -12,6 +13,7 @@ import io.floci.aws.services.ecs.model.CreateServiceRequest;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.NetworkConfiguration;
 import io.floci.aws.services.ecs.model.NetworkMode;
+import io.floci.aws.services.ecs.model.PortMapping;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.ecs.model.UpdateServiceRequest;
 import io.floci.aws.testing.TestImages;
@@ -140,6 +142,89 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
         }
     }
 
+    @Test
+    void aServiceConnectServicesTaskIsAnInstanceOfItsEndpointWhileItRuns() {
+        String namespaceName = unique("ecssc");
+        String namespaceId = cloudMapService.createHttpNamespace(namespaceName, null, null, Map.of(), REGION)
+                .getTargets().get("NAMESPACE");
+        String clusterName = unique("sc-cluster");
+        String serviceName = "orders-svc";
+        ecsService.createCluster(clusterName, REGION);
+        ContainerDefinition app = new ContainerDefinition();
+        app.setName(CONTAINER_NAME);
+        app.setImage(BUSYBOX_IMAGE);
+        app.setCommand(List.of("sh", "-c", "trap 'exit 0' TERM; sleep 120 & wait"));
+        app.setPortMappings(List.of(new PortMapping(8080, 0, "tcp", "http", "http", null)));
+        TaskDefinition taskDef = ecsService.registerTaskDefinition(unique("sc-td"), List.of(app), NetworkMode.awsvpc,
+                null, null, null, null, null, REGION);
+        CreateServiceRequest request = createServiceRequest(clusterName, taskDef, null);
+        request.setServiceName(serviceName);
+        request.setServiceConnectConfiguration(Map.of("enabled", true, "namespace", namespaceName,
+                "services", List.of(Map.of("portName", "http", "discoveryName", "orders",
+                        "clientAliases", List.of(Map.of("port", 80))))));
+        String endpointId = ecsService.createService(request, REGION).getServiceConnectResources().getFirst()
+                .discoveryArn().replaceAll(".*/", "");
+
+        boolean deleted = false;
+        try {
+            ecsService.reconcile();
+            List<String> taskArns = ecsService.listTasks(clusterName, null, null, null, REGION);
+            assertEquals(1, taskArns.size(), "the reconciler must launch the service's task");
+            EcsTask task = ecsService.describeTasks(clusterName, taskArns, REGION).getFirst();
+            assertEquals("RUNNING", task.getLastStatus(), "the container must be up: " + task.getStoppedReason());
+
+            List<Instance> instances = cloudMapService.listInstances(endpointId);
+            assertEquals(1, instances.size(), "starting the task must register it in its endpoint's Cloud Map service");
+            Map<String, String> attributes = instances.getFirst().getAttributes();
+            assertTrue(containerAddresses(task).contains(attributes.get("AWS_INSTANCE_IPV4")),
+                    "the instance must be at an address the container holds: " + attributes);
+            assertEquals("8080", attributes.get("AWS_INSTANCE_PORT"));
+            assertEquals("arn:aws:ecs:" + REGION + ":000000000000:task-set/" + clusterName + "/" + serviceName + "/"
+                    + task.getDeploymentId(), attributes.get("DeploymentId"),
+                    "the instance must name the deployment that started the task");
+
+            // An UpdateService renaming the endpoint moves the running task to the renamed one.
+            UpdateServiceRequest rename = new UpdateServiceRequest();
+            rename.setCluster(clusterName);
+            rename.setService(serviceName);
+            rename.setServiceConnectConfiguration(Map.of("enabled", true, "namespace", namespaceName,
+                    "services", List.of(Map.of("portName", "http", "discoveryName", "orders1",
+                            "clientAliases", List.of(Map.of("port", 80))))));
+            String firstRenameId = ecsService.updateService(rename, REGION).getServiceConnectResources().getFirst()
+                    .discoveryArn().replaceAll(".*/", "");
+            assertEquals(List.of(attributes.get("AWS_INSTANCE_IPV4")), cloudMapService.listInstances(firstRenameId)
+                    .stream().map(instance -> instance.getAttributes().get("AWS_INSTANCE_IPV4")).toList(),
+                    "the running task must be an instance of the renamed endpoint");
+
+            // One UpdateService changing the registries and the endpoints moves the running task to the new endpoint.
+            Service registry = cloudMapService.createService("registry", namespaceId, null, null, null, null, null,
+                    null, Map.of(), REGION);
+            UpdateServiceRequest update = new UpdateServiceRequest();
+            update.setCluster(clusterName);
+            update.setService(serviceName);
+            update.setServiceRegistries(List.of(Map.of("registryArn", registry.getArn(),
+                    "containerName", CONTAINER_NAME, "containerPort", 8080)));
+            update.setServiceConnectConfiguration(Map.of("enabled", true, "namespace", namespaceName,
+                    "services", List.of(Map.of("portName", "http", "discoveryName", "orders2",
+                            "clientAliases", List.of(Map.of("port", 80))))));
+            String renamedId = ecsService.updateService(update, REGION).getServiceConnectResources().getFirst()
+                    .discoveryArn().replaceAll(".*/", "");
+            assertEquals(List.of(attributes.get("AWS_INSTANCE_IPV4")), cloudMapService.listInstances(renamedId)
+                    .stream().map(instance -> instance.getAttributes().get("AWS_INSTANCE_IPV4")).toList(),
+                    "the running task must be an instance of the endpoint renamed with the registries");
+
+            ecsService.deleteService(clusterName, serviceName, true, REGION);
+            deleted = true;
+            assertEquals(List.of("registry"), cloudMapService.listServices(REGION, namespaceId).stream()
+                    .map(Service::getName).toList(),
+                    "DeleteService must delete the endpoint's Cloud Map service, its task's instance first");
+        } finally {
+            if (!deleted) {
+                ecsService.deleteService(clusterName, serviceName, true, REGION);
+            }
+        }
+    }
+
     /** Every address the task container holds on a Docker network, i.e. where a peer reaches it. */
     private List<String> containerAddresses(EcsTask task) {
         String dockerId = task.getContainers().getFirst().getDockerId();
@@ -163,10 +248,12 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
         request.setTaskDefinition(taskDef.getTaskDefinitionArn());
         request.setDesiredCount(1);
         request.setNetworkConfiguration(networkConfiguration);
-        request.setServiceRegistries(List.of(Map.of(
-                "registryArn", cloudMapSvc.getArn(),
-                "containerName", CONTAINER_NAME,
-                "containerPort", 6379)));
+        if (cloudMapSvc != null) {
+            request.setServiceRegistries(List.of(Map.of(
+                    "registryArn", cloudMapSvc.getArn(),
+                    "containerName", CONTAINER_NAME,
+                    "containerPort", 6379)));
+        }
         return request;
     }
 
