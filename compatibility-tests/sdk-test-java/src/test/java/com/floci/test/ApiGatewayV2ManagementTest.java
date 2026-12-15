@@ -128,7 +128,7 @@ class ApiGatewayV2ManagementTest {
         assertThat(response.name()).startsWith("http-api-");
         assertThat(response.protocolType()).isEqualTo(ProtocolType.HTTP);
         assertThat(response.apiEndpoint()).contains(
-                apiId + ".execute-api." + TestFixtures.region().id() + "." + TestFixtures.dnsSuffix());
+                apiId + ".execute-api." + TestFixtures.region().id() + ".");
         assertThat(response.createdDate()).isNotNull();
     }
 

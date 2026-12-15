@@ -1002,6 +1002,7 @@ domains are not emulated). Invoke URLs use the partition's DNS suffix
 |---|---|---|
 | `FLOCI_SERVICES_APIGATEWAY_ENABLED` | `true` | Enable or disable API Gateway v1 (REST APIs) |
 | `FLOCI_SERVICES_APIGATEWAYV2_ENABLED` | `true` | Enable or disable API Gateway v2 (HTTP and WebSocket APIs) |
+| `FLOCI_SERVICES_APIGATEWAYV2_ENDPOINT_STRATEGY` | `floci` | Shape of the returned `ApiEndpoint`. `floci` gives `http://<apiId>.execute-api.<region>.<suffix>:<port>`, the suffix being `FLOCI_HOSTNAME` or else `localhost.floci.io` (as load balancer DNS names), scheme and port from `FLOCI_BASE_URL` (`ws://` for WebSocket APIs, `https`/`wss` with TLS), which reaches Floci; `aws` gives the AWS form `https://<apiId>.execute-api.<region>.<dns-suffix>`. Fixed when the API is created |
 | `FLOCI_SERVICES_APIGATEWAY_VTL_MAX_LOOPS` | `10000` | Maximum `#foreach` iterations a VTL mapping template may execute |
 | `FLOCI_SERVICES_APIGATEWAY_VTL_MAX_OUTPUT_CHARS` | `1048576` | Maximum characters a VTL mapping template may render |
 | `FLOCI_SERVICES_APIGATEWAY_VTL_TIMEOUT_MILLIS` | `5000` | Maximum wall-clock time a VTL mapping template may spend evaluating |
@@ -1056,6 +1057,20 @@ API Gateway v2 advertises HTTP APIs through Floci's local execute-api domain:
 ```bash
 curl http://{apiId}.execute-api.localhost.floci.io:4566/{stageName}/{path}
 ```
+
+`CreateApi`, `GetApi`, `GetApis` and the CloudFormation `ApiEndpoint` attribute report an
+execute-api host Floci routes, named like load balancer DNS names:
+`http://{apiId}.execute-api.{region}.localhost.floci.io:4566` by default (`ws://` for WebSocket
+APIs), so a client that calls the `ApiEndpoint` it was given reaches Floci. `localhost.floci.io`
+resolves to the loopback address in public DNS; set `FLOCI_HOSTNAME` to a name your clients resolve
+to Floci (another container's, for example) to use it as the suffix instead. Scheme and port follow
+`FLOCI_BASE_URL` (`https`/`wss` with TLS). Floci's generated TLS certificate does not name the
+execute-api hosts. To call the `https`/`wss` form with hostname verification, give Floci a
+certificate (`FLOCI_TLS_CERT_PATH` and `FLOCI_TLS_KEY_PATH`) that covers
+`*.execute-api.{region}.{suffix}`, the suffix being `FLOCI_HOSTNAME` or `localhost.floci.io`. Set
+`FLOCI_SERVICES_APIGATEWAYV2_ENDPOINT_STRATEGY=aws` to report AWS's
+`https://{apiId}.execute-api.{region}.amazonaws.com` instead. The endpoint is fixed when the API
+is created, so an API created before this setting changed keeps the form it was created with.
 
 When an API has a `$default` stage, callers may omit the stage segment:
 
