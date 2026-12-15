@@ -5775,6 +5775,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 return;
             }
             try {
+                if (dockerMode) {
+                    containerManager.retryTrustSeedCleanup();
+                }
                 retryPreviousRunTaskVolumes();
             } catch (Exception e) {
                 LOG.warnv(e, "ECS previous-run task volume cleanup failed: {0}", e.getMessage());

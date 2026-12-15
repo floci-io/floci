@@ -637,27 +637,18 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 String dockerId;
                 if (def == firelensRouter) {
                     dockerId = lifecycleManager.create(spec, platform);
-                    try {
-                        copyFirelensConfig(dockerId, firelensConfig, isFluentdRouter(firelensRouter),
-                                firelensExternalConfig, firelensBackoffMillis);
-                        lifecycleManager.startCreated(dockerId, spec);
-                    } catch (RuntimeException e) {
-                        try {
-                            lifecycleManager.removeIfExistsStrict(dockerId, true);
-                        } catch (RuntimeException cleanupFailure) {
-                            e.addSuppressed(cleanupFailure);
-                        }
-                        throw e;
-                    }
+                    containerIds.put(def.getName(), dockerId);
+                    copyFirelensConfig(dockerId, firelensConfig, isFluentdRouter(firelensRouter),
+                            firelensExternalConfig, firelensBackoffMillis);
+                    lifecycleManager.startCreated(dockerId, spec);
                     // The ECS agent's FLUENT_HOST for awsvpc, where every container shares the task's
                     // namespace; a router joined to a helper has no address of its own to inspect.
                     fluentHost = namespace != null ? FLUENT_AWSVPC_HOST : inspectContainerIp(dockerId);
                 } else {
                     ContainerInfo info = lifecycleManager.createAndStartEphemeral(spec, platform);
                     dockerId = info.containerId();
+                    containerIds.put(def.getName(), dockerId);
                 }
-
-                containerIds.put(def.getName(), dockerId);
                 if (namespace == null && dnsVpc != null) {
                     registerContainerDnsAddresses(task.getTaskArn(), dnsVpc, dockerId);
                 }
@@ -1315,6 +1306,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
                         ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)),
                 container -> !currentRunId.equals(ContainerStorageHelper.CONTAINER_LABEL_ALIASES
                         .labelValue(container.getLabels(), RUN_LABEL)));
+    }
+
+    public void retryTrustSeedCleanup() {
+        lifecycleManager.retryTrustSeedCleanup();
     }
 
     /** Removes previous-run task volumes independently of the container launch gate. */
