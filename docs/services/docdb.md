@@ -21,7 +21,11 @@ The management API shares the RDS Query endpoint (`POST /` with an `Action=` par
 | --- | --- |
 | `CreateDBCluster` | Create a DocumentDB cluster and start a MongoDB container |
 | `DescribeDBClusters` | List clusters and their connection details |
-| `DescribeDBClusterSnapshots` | Return an empty cluster-snapshot list (snapshots are not modeled) |
+| `DescribeDBClusterSnapshots` | List manual cluster snapshots matching every one of `DBClusterSnapshotIdentifier` (an identifier or an ARN), `DBClusterIdentifier` (or the `db-cluster-id` filter) and `SnapshotType`. The list form, without an identifier, answers for the whole RDS family on the RDS and DocumentDB endpoints alike |
+| `CreateDBClusterSnapshot` | Take a manual snapshot: a `mongodump` archive of the cluster's MongoDB container, `available` as soon as the call returns. The identifier is refused when an RDS or DocumentDB cluster snapshot already holds it |
+| `DeleteDBClusterSnapshot` | Delete a manual snapshot, named by identifier or ARN, and its archive |
+| `RestoreDBClusterFromSnapshot` | Create a new cluster holding the snapshot's data and master user, from a snapshot named by identifier or ARN. As on AWS it has no instances; add them with `CreateDBInstance`. It is encrypted when the snapshot is, with the snapshot's key, or under `KmsKeyId` when the request names one, which encrypts an unencrypted snapshot's restore as the restore guide allows. A snapshot whose archive is missing is refused with `InvalidDBClusterSnapshotStateFault` |
+| `RestoreDBClusterToPointInTime` | Create a new cluster holding the source cluster's data as it is now, its latest restorable time, read as `CreateDBClusterSnapshot` reads it. Needs `UseLatestRestorableTime=true`; a `RestoreToTime` is refused. Encryption follows the source; a `KmsKeyId` for an unencrypted source is refused |
 | `DescribeGlobalClusters` | List global clusters — always empty, as none are modeled |
 | `DeleteDBCluster` | Stop and remove a cluster (must have no instances) |
 | `ModifyDBCluster` | Update engine version or IAM auth setting |
@@ -42,6 +46,14 @@ parameter group are the RDS records, security groups are EC2's, the key must exi
 and so are the windows (30-minute minimum, no overlap). Omitted values take the AWS defaults —
 `default`, `default.docdb<family>`, the VPC's default security group, one day of backups — with
 deterministic windows `04:00-06:00` / `mon:00:00-mon:03:00` where AWS picks random ones.
+`AvailabilityZones` is reported as a live account reports it: the region's three zones (`<region>a`,
+`b`, `c`, as EC2 `DescribeAvailabilityZones` lists them) for every cluster, snapshot and restore,
+whichever zones the request names and whatever its subnet group holds. The zones a create or restore
+names are only checked: one outside the region or the subnet group is refused with
+`InvalidVPCNetworkStateFault`, naming the zones that are not available.
+`CreateDBInstance` keeps the `AvailabilityZone` it names, which has to be one of the cluster's zones
+(else `InvalidParameterCombination`) and have a subnet in the cluster's subnet group (else
+`InvalidVPCNetworkStateFault`); an instance that names none is placed in the subnet group's first zone.
 `CreateDBInstance` keeps `AutoMinorVersionUpgrade`, `PreferredMaintenanceWindow`,
 `CopyTagsToSnapshot`, `PromotionTier` and `Tags`. `EngineVersion` must be one a live account lists
 (`3.6.0`, `4.0.0`, `5.0.0`, `5.0.1`, `8.0.0`, `8.0.1`, or the `major.minor` form of one); any other
@@ -58,9 +70,50 @@ is refused with `Cannot find version X for docdb`, on create and on modify.
 
 Mock mode is useful for control-plane tests that do not need a live database; the cluster reports `localhost:27017` and no container is started.
 
+### Cluster data
+
+With `FLOCI_STORAGE_MODE` set to `persistent`, `hybrid` or `wal`, each cluster keeps its MongoDB
+data in a Docker volume of its own, `floci-aws-docdb-<volume-id>` (`floci-aws-<namespace>-docdb-<volume-id>`
+when `FLOCI_DOCKER_RESOURCE_NAMESPACE` is set), so the data outlives the cluster's container. When
+`FLOCI_STORAGE_HOST_PERSISTENT_PATH` is an absolute path, the data goes in
+`<host-path>/[<namespace>/]docdb/<volume-id>` on the Docker host instead. Deleting the cluster keeps
+its volume, for you to remove with `docker volume rm`, unless
+`FLOCI_STORAGE_PRUNE_VOLUMES_ON_DELETE=true`; a directory under the host path is always kept. A
+create or restore that fails leaves no volume behind. A cluster created again under a deleted one's
+identifier starts on a new, empty volume. In `memory`
+mode a cluster's data lasts only as long as its container.
+
+Snapshots taken with a MongoDB backend preserve documents, collection indexes, users and roles.
+Floci restores collection data and indexes before replacing the target's users and roles. If the
+new cluster has no backend to receive the archive, the restore returns `InvalidRestoreFault`.
+Floci discards the failed target even if the request enabled deletion protection. You can retry
+from the same snapshot. Snapshots taken in mock mode contain only metadata.
+
+### Restarts
+
+With a persistent storage mode, Floci's shutdown removes each cluster's MongoDB container and keeps
+its volume, and the next start brings the container back. While it starts again in the background,
+the cluster reports `maintenance` and its instances `starting`. The new container runs on the
+cluster's volume with the cluster's master password, so the data is there and snapshots keep
+working. The cluster and its instances then report the new container's port and `available`. With
+no Docker daemon reachable they come back `available` with no container, as a cluster created then
+does. A cluster whose container does not start is left with none and its instances `failed`, and is
+tried again at the next start. A `DeleteDBCluster` during the restore leaves the cluster `deleting`
+until its container has started, and removes it then. `CreateDBInstance` is refused with
+`InvalidDBClusterStateFault` for a cluster that is not `available`, as for RDS.
+
+A cluster created by a Floci that did not keep its master password reads it from the container it
+left, if one is still there. With none left there is no password to start a container with, so the
+cluster comes back without one, its instances `failed`: delete it and create it again. A cluster
+whose data was not kept in a volume gets a new, empty one.
+
 ### Docker Compose
 
 DocumentDB needs the Docker socket so it can launch MongoDB containers. Each cluster's container is published on a dynamically assigned host port, returned by `DescribeDBClusters`.
+
+Container names include the account ID, region, and cluster identifier, so identically named
+clusters in different accounts or regions use independent MongoDB containers. With no Docker
+resource namespace configured, the name is `floci-aws-docdb-<account>-<region>-<cluster>`.
 
 ```yaml
 services:
@@ -156,6 +209,6 @@ print(cluster["DBCluster"]["Endpoint"])
 
 - IAM database authentication for MongoDB connections (the flag is stored and echoed back, but connections are not SigV4-proxied).
 - TLS / `--tls` enforced connections.
-- Snapshot and restore operations.
+- Automated snapshots, `CopyDBClusterSnapshot`, and restoring to a time other than the latest restorable time.
 - Global clusters, replicas, and read-scaling beyond a single MongoDB container per cluster.
 - Parameter groups, subnet groups, and maintenance windows.

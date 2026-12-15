@@ -1,0 +1,55 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/specifying-conditions-route53.html",
+    "fetcher": "tools/aws/fetch_route53_conditions.py",
+    "retrieved": "2026-12-06",
+    "note": "Each Route 53 key whose row of the page's table of condition keys gives its value in a format of request members, with the format and its members in order, or as a list of a member's values in the request of an operation, with the member its words name, each with the operations the row names and the row's description, copied as it stands."
+  },
+  "keys": [
+    {
+      "key": "route53:ChangeResourceRecordSetsActions",
+      "operations": [
+        "ChangeResourceRecordSets"
+      ],
+      "member": "action",
+      "valueType": "Multi-valued",
+      "row": "Represents a list of actions in the request of ChangeResourceRecordSets . ChangeResourceRecordSetsActions can be any of the following values (must be uppercase): CREATE UPSERT DELETE"
+    },
+    {
+      "key": "route53:ChangeResourceRecordSetsNormalizedRecordNames",
+      "operations": [
+        "ChangeResourceRecordSets"
+      ],
+      "member": "name",
+      "valueType": "Multi-valued",
+      "row": "Represents a list of DNS record names in the request of ChangeResourceRecordSets. To get the expected behavior, DNS names in the IAM policy must be normalized as follows: All letters must be lowercase. The DNS name must be without the trailing dot. Characters other than a to z, 0 to 9, - (hyphen), _ (underscore), and . (period, as a delimiter between labels) must use escape codes in the format \\three-digit octal code."
+    },
+    {
+      "key": "route53:ChangeResourceRecordSetsRecordTypes",
+      "operations": [
+        "ChangeResourceRecordSets"
+      ],
+      "member": "type",
+      "valueType": "Multi-valued",
+      "row": "Represents a list of DNS record types in the request of ChangeResourceRecordSets . ChangeResourceRecordSetsRecordTypes can be any of the Route 53 supported DNS record types. For more information, see Supported DNS record types . All must be entered in uppercase in the policy."
+    },
+    {
+      "key": "route53:VPCs",
+      "operations": [
+        "AssociateVPCWithHostedZone",
+        "DisassociateVPCFromHostedZone",
+        "ListHostedZonesByVPC",
+        "CreateHostedZone",
+        "CreateVPCAssociationAuthorization",
+        "DeleteVPCAssociationAuthorization"
+      ],
+      "format": "VPCId=<vpc-id>,VPCRegion=<region>",
+      "members": [
+        "VPCId",
+        "VPCRegion"
+      ],
+      "valueType": "Multi-valued",
+      "row": "Represents a list of VPCs in the request of AssociateVPCWithHostedZone , DisassociateVPCFromHostedZone , ListHostedZonesByVPC , CreateHostedZone , CreateVPCAssociationAuthorization , and DeleteVPCAssociationAuthorization , in the format of \"VPCId=<vpc-id>,VPCRegion=<region>"
+    }
+  ]
+}

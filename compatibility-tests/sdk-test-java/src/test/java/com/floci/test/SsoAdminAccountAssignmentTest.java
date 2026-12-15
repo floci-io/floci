@@ -728,12 +728,24 @@ class SsoAdminAccountAssignmentTest {
     void createInstanceQuotaUsesAwsSdk() {
         assumeFalse(TestFixtures.isRealAws(), "Uses the emulator IAM Identity Center fixture");
 
-        try (SsoAdminClient sso = TestFixtures.ssoAdminClient()) {
-            sso.listInstances(request -> {});
-            assertThatThrownBy(() -> sso.createInstance(request -> request
-                    .name("SecondInstance")
-                    .clientToken("sdk-create-instance-quota")))
-                    .isInstanceOf(ServiceQuotaExceededException.class);
+        try (SsoAdminClient sso = TestFixtures.ssoAdminClient("888899990001")) {
+            assertThat(sso.listInstances(request -> {}).instances()).isEmpty();
+            String instanceArn = sso.createInstance(request -> request
+                    .name("QuotaInstance")
+                    .clientToken("sdk-create-instance-quota-first"))
+                    .instanceArn();
+            try {
+                assertThatThrownBy(() -> sso.createInstance(request -> request
+                        .name("SecondInstance")
+                        .clientToken("sdk-create-instance-quota-second")))
+                        .isInstanceOf(ServiceQuotaExceededException.class);
+                assertThat(sso.listInstances(request -> {}).instances())
+                        .extracting(InstanceMetadata::instanceArn)
+                        .containsExactly(instanceArn);
+            } finally {
+                sso.deleteInstance(request -> request.instanceArn(instanceArn));
+            }
+            assertThat(sso.listInstances(request -> {}).instances()).isEmpty();
         }
     }
 

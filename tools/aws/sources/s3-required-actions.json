@@ -1,0 +1,1463 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/AmazonS3/latest/userguide/using-with-s3-policy-actions.html",
+    "fetcher": "tools/aws/fetch_s3_required_actions.py",
+    "retrieved": "2026-12-12",
+    "note": "Each heading's '(Required)' and '(Conditionally required)' rows of the page, under the heading as it stands (one naming several operations kept whole): its single required actions, an Either row's two actions with the sentence it gives each, and each conditionally required row's actions with its sentence, copied as they stand, and the words in it naming what the request sets or the response returns, where its wording names one."
+  },
+  "operations": {
+    "AbortMultipartUpload": {
+      "section": "Object operations and permissions",
+      "required": [
+        "s3:AbortMultipartUpload"
+      ]
+    },
+    "AssociateAccessGrantsIdentityCenter": {
+      "section": "S3 Access Grants instance operations and permissions",
+      "required": [
+        "s3:AssociateAccessGrantsIdentityCenter"
+      ]
+    },
+    "CompleteMultipartUpload": {
+      "section": "Object operations and permissions",
+      "required": [
+        "s3:PutObject"
+      ],
+      "conditional": [
+        {
+          "actions": [
+            "kms:Decrypt"
+          ],
+          "sentence": "Required if you want to complete a multipart upload for an AWS KMS customer managed key encrypted object."
+        }
+      ]
+    },
+    "CopyObject": {
+      "section": "Object operations and permissions",
+      "either": {
+        "actions": [
+          "s3:GetObject",
+          "s3:GetObjectVersion"
+        ],
+        "sentences": {
+          "s3:GetObject": "Required if you want to copy an object from the source bucket without specifying versionId in the request.",
+          "s3:GetObjectVersion": "Required if you want to copy a specific version of an object from the source bucket by specifying versionId in the request."
+        }
+      },
+      "conditional": [
+        {
+          "actions": [
+            "kms:Decrypt"
+          ],
+          "sentence": "Required if you want to copy an AWS KMS customer managed key encrypted object from the source bucket."
+        },
+        {
+          "actions": [
+            "s3:PutObjectAcl"
+          ],
+          "sentence": "Required if you want to put the copied object with the object access control list (ACL) to the destination bucket when you make a CopyObject request.",
+          "when": "ACL"
+        },
+        {
+          "actions": [
+            "s3:PutObjectTagging"
+          ],
+          "sentence": "Required if you want to put the copied object with object tagging to the destination bucket when you make a CopyObject request."
+        },
+        {
+          "actions": [
+            "kms:GenerateDataKey"
+          ],
+          "sentence": "Required if you want to encrypt the copied object with an AWS KMS customer managed key and put it to the destination bucket."
+        },
+        {
+          "actions": [
+            "s3:PutObjectRetention"
+          ],
+          "sentence": "Required if you want to set an Object Lock retention configuration for the new object."
+        },
+        {
+          "actions": [
+            "s3:PutObjectLegalHold"
+          ],
+          "sentence": "Required if you want to place an Object Lock legal hold on the new object."
+        }
+      ],
+      "required": [
+        "s3:PutObject"
+      ]
+    },
+    "CreateAccessGrant": {
+      "section": "S3 Access Grants grant operations and permissions",
+      "required": [
+        "s3:CreateAccessGrant"
+      ]
+    },
+    "CreateAccessGrantsInstance": {
+      "section": "S3 Access Grants instance operations and permissions",
+      "required": [
+        "s3:CreateAccessGrantsInstance"
+      ]
+    },
+    "CreateAccessGrantsLocation": {
+      "section": "S3 Access Grants location operations and permissions",
+      "required": [
+        "s3:CreateAccessGrantsLocation"
+      ]
+    },
+    "CreateAccessPoint": {
+      "section": "Access point for general purpose buckets operations and permissions",
+      "required": [
+        "s3:CreateAccessPoint"
+      ]
+    },
+    "CreateAccessPointForObjectLambda": {
+      "section": "Object Lambda Access Point operations and permissions",
+      "required": [
+        "s3:CreateAccessPointForObjectLambda"
+      ]
+    },
+    "CreateBucket": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:CreateBucket"
+      ],
+      "conditional": [
+        {
+          "actions": [
+            "s3:PutBucketAcl"
+          ],
+          "sentence": "Required if you want to use access control list (ACL) to specify permissions on a bucket when you make a CreateBucket request.",
+          "when": "ACL"
+        },
+        {
+          "actions": [
+            "s3:PutBucketObjectLockConfiguration",
+            "s3:PutBucketVersioning"
+          ],
+          "sentence": "Required if you want to enable Object Lock when you create a bucket."
+        },
+        {
+          "actions": [
+            "s3:PutBucketOwnershipControls"
+          ],
+          "sentence": "Required if you want to specify S3 Object Ownership when you create a bucket."
+        }
+      ]
+    },
+    "CreateBucketMetadataConfiguration": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:CreateBucketMetadataTableConfiguration",
+        "s3tables:CreateTableBucket",
+        "s3tables:CreateNamespace",
+        "s3tables:CreateTable",
+        "s3tables:GetTable",
+        "s3tables:PutTablePolicy",
+        "s3tables:PutTableEncryption",
+        "kms:DescribeKey"
+      ]
+    },
+    "CreateBucketMetadataTableConfiguration": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:CreateBucketMetadataTableConfiguration",
+        "s3tables:CreateNamespace",
+        "s3tables:CreateTable",
+        "s3tables:GetTable",
+        "s3tables:PutTablePolicy"
+      ]
+    },
+    "CreateJob": {
+      "section": "Account operations and permissions",
+      "required": [
+        "s3:CreateJob"
+      ]
+    },
+    "CreateMultiRegionAccessPoint": {
+      "section": "Multi-Region Access Point operations and permissions",
+      "required": [
+        "s3:CreateMultiRegionAccessPoint"
+      ]
+    },
+    "CreateMultipartUpload": {
+      "section": "Object operations and permissions",
+      "required": [
+        "s3:PutObject"
+      ],
+      "conditional": [
+        {
+          "actions": [
+            "s3:PutObjectAcl"
+          ],
+          "sentence": "Required if you want to set the object access control list (ACL) permissions for the uploaded object.",
+          "when": "ACL"
+        },
+        {
+          "actions": [
+            "s3:PutObjectTagging"
+          ],
+          "sentence": "Required if you want to add object tagging(s) to the uploaded object."
+        },
+        {
+          "actions": [
+            "kms:GenerateDataKey"
+          ],
+          "sentence": "Required if you want to use an AWS KMS customer managed key to encrypt an object when you initiate a multipart upload."
+        },
+        {
+          "actions": [
+            "s3:PutObjectRetention"
+          ],
+          "sentence": "Required if you want to set an Object Lock retention configuration for the uploaded object."
+        },
+        {
+          "actions": [
+            "s3:PutObjectLegalHold"
+          ],
+          "sentence": "Required if you want to apply an Object Lock legal hold to the uploaded object."
+        }
+      ]
+    },
+    "CreateStorageLensGroup": {
+      "section": "S3 Storage Lens groups operations and permissions",
+      "required": [
+        "s3:CreateStorageLensGroup"
+      ],
+      "conditional": [
+        {
+          "actions": [
+            "s3:TagResource"
+          ],
+          "sentence": "Required if you want to create an S3 Storage Lens group with AWS resource tags."
+        }
+      ]
+    },
+    "CreateStorageLensGroup, TagResource": {
+      "section": "S3 Storage Lens groups operations and permissions",
+      "required": [
+        "s3:CreateStorageLensGroup",
+        "s3:TagResource"
+      ]
+    },
+    "DeleteAccessGrant": {
+      "section": "S3 Access Grants grant operations and permissions",
+      "required": [
+        "s3:DeleteAccessGrant"
+      ]
+    },
+    "DeleteAccessGrantsInstance": {
+      "section": "S3 Access Grants instance operations and permissions",
+      "required": [
+        "s3:DeleteAccessGrantsInstance"
+      ]
+    },
+    "DeleteAccessGrantsInstanceResourcePolicy": {
+      "section": "S3 Access Grants instance operations and permissions",
+      "required": [
+        "s3:DeleteAccessGrantsInstanceResourcePolicy"
+      ]
+    },
+    "DeleteAccessGrantsLocation": {
+      "section": "S3 Access Grants location operations and permissions",
+      "required": [
+        "s3:DeleteAccessGrantsLocation"
+      ]
+    },
+    "DeleteAccessPoint": {
+      "section": "Access point for general purpose buckets operations and permissions",
+      "required": [
+        "s3:DeleteAccessPoint"
+      ]
+    },
+    "DeleteAccessPointForObjectLambda": {
+      "section": "Object Lambda Access Point operations and permissions",
+      "required": [
+        "s3:DeleteAccessPointForObjectLambda"
+      ]
+    },
+    "DeleteAccessPointPolicy": {
+      "section": "Access point for general purpose buckets operations and permissions",
+      "required": [
+        "s3:DeleteAccessPointPolicy"
+      ]
+    },
+    "DeleteAccessPointPolicyForObjectLambda": {
+      "section": "Object Lambda Access Point operations and permissions",
+      "required": [
+        "s3:DeleteAccessPointPolicyForObjectLambda"
+      ]
+    },
+    "DeleteBucket": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:DeleteBucket"
+      ]
+    },
+    "DeleteBucketAnalyticsConfiguration": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:PutAnalyticsConfiguration"
+      ]
+    },
+    "DeleteBucketCors": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:PutBucketCORS"
+      ]
+    },
+    "DeleteBucketEncryption": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:PutEncryptionConfiguration"
+      ]
+    },
+    "DeleteBucketIntelligentTieringConfiguration": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:PutIntelligentTieringConfiguration"
+      ]
+    },
+    "DeleteBucketInventoryConfiguration": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:PutInventoryConfiguration"
+      ]
+    },
+    "DeleteBucketLifecycle": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:PutLifecycleConfiguration"
+      ]
+    },
+    "DeleteBucketMetadataConfiguration": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:DeleteBucketMetadataTableConfiguration"
+      ]
+    },
+    "DeleteBucketMetadataTableConfiguration": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:DeleteBucketMetadataTableConfiguration"
+      ]
+    },
+    "DeleteBucketMetricsConfiguration": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:PutMetricsConfiguration"
+      ]
+    },
+    "DeleteBucketOwnershipControls": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:PutBucketOwnershipControls"
+      ]
+    },
+    "DeleteBucketPolicy": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:DeleteBucketPolicy"
+      ]
+    },
+    "DeleteBucketReplication": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:PutReplicationConfiguration"
+      ]
+    },
+    "DeleteBucketTagging": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:PutBucketTagging"
+      ]
+    },
+    "DeleteBucketWebsite": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:DeleteBucketWebsite"
+      ]
+    },
+    "DeleteJobTagging": {
+      "section": "Batch job operations and permissions",
+      "required": [
+        "s3:DeleteJobTagging"
+      ]
+    },
+    "DeleteMultiRegionAccessPoint": {
+      "section": "Multi-Region Access Point operations and permissions",
+      "required": [
+        "s3:DeleteMultiRegionAccessPoint"
+      ]
+    },
+    "DeleteObject": {
+      "section": "Object operations and permissions",
+      "either": {
+        "actions": [
+          "s3:DeleteObject",
+          "s3:DeleteObjectVersion"
+        ],
+        "sentences": {
+          "s3:DeleteObject": "Required if you want to remove an object without specifying versionId in the request.",
+          "s3:DeleteObjectVersion": "Required if you want to remove a specific version of an object by specifying versionId in the request."
+        }
+      },
+      "conditional": [
+        {
+          "actions": [
+            "s3:BypassGovernanceRetention"
+          ],
+          "sentence": "Required if you want to delete an object that's protected by governance mode for Object Lock retention."
+        }
+      ]
+    },
+    "DeleteObjectTagging": {
+      "section": "Object operations and permissions",
+      "either": {
+        "actions": [
+          "s3:DeleteObjectTagging",
+          "s3:DeleteObjectVersionTagging"
+        ],
+        "sentences": {
+          "s3:DeleteObjectTagging": "Required if you want to remove the entire tag set of an object without specifying versionId in the request.",
+          "s3:DeleteObjectVersionTagging": "Required if you want to delete tags of a specific object version by specifying versionId in the request."
+        }
+      }
+    },
+    "DeleteObjects": {
+      "section": "Object operations and permissions",
+      "either": {
+        "actions": [
+          "s3:DeleteObject",
+          "s3:DeleteObjectVersion"
+        ],
+        "sentences": {
+          "s3:DeleteObject": "Required if you want to remove an object without specifying versionId in the request.",
+          "s3:DeleteObjectVersion": "Required if you want to remove a specific version of an object by specifying versionId in the request."
+        }
+      },
+      "conditional": [
+        {
+          "actions": [
+            "s3:BypassGovernanceRetention"
+          ],
+          "sentence": "Required if you want to delete objects that are protected by governance mode for Object Lock retention."
+        }
+      ]
+    },
+    "DeletePublicAccessBlock (Account-level)": {
+      "section": "Account operations and permissions",
+      "required": [
+        "s3:PutAccountPublicAccessBlock"
+      ]
+    },
+    "DeletePublicAccessBlock (Bucket-level)": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:PutBucketPublicAccessBlock"
+      ]
+    },
+    "DeleteStorageLensConfiguration": {
+      "section": "S3 Storage Lens configuration operations and permissions",
+      "required": [
+        "s3:DeleteStorageLensConfiguration"
+      ]
+    },
+    "DeleteStorageLensConfigurationTagging": {
+      "section": "S3 Storage Lens configuration operations and permissions",
+      "required": [
+        "s3:DeleteStorageLensConfigurationTagging"
+      ]
+    },
+    "DeleteStorageLensGroup": {
+      "section": "S3 Storage Lens groups operations and permissions",
+      "required": [
+        "s3:DeleteStorageLensGroup"
+      ]
+    },
+    "DescribeJob": {
+      "section": "Batch job operations and permissions",
+      "required": [
+        "s3:DescribeJob"
+      ]
+    },
+    "DescribeMultiRegionAccessPointOperation": {
+      "section": "Multi-Region Access Point operations and permissions",
+      "required": [
+        "s3:DescribeMultiRegionAccessPointOperation"
+      ]
+    },
+    "DissociateAccessGrantsIdentityCenter": {
+      "section": "S3 Access Grants instance operations and permissions",
+      "required": [
+        "s3:DissociateAccessGrantsIdentityCenter"
+      ]
+    },
+    "GetAccessGrant": {
+      "section": "S3 Access Grants grant operations and permissions",
+      "required": [
+        "s3:GetAccessGrant"
+      ]
+    },
+    "GetAccessGrantsInstance": {
+      "section": "S3 Access Grants instance operations and permissions",
+      "required": [
+        "s3:GetAccessGrantsInstance"
+      ]
+    },
+    "GetAccessGrantsInstanceForPrefix": {
+      "section": "S3 Access Grants instance operations and permissions",
+      "required": [
+        "s3:GetAccessGrantsInstanceForPrefix"
+      ]
+    },
+    "GetAccessGrantsInstanceResourcePolicy": {
+      "section": "S3 Access Grants instance operations and permissions",
+      "required": [
+        "s3:GetAccessGrantsInstanceResourcePolicy"
+      ]
+    },
+    "GetAccessGrantsLocation": {
+      "section": "S3 Access Grants location operations and permissions",
+      "required": [
+        "s3:GetAccessGrantsLocation"
+      ]
+    },
+    "GetAccessPoint": {
+      "section": "Account operations and permissions",
+      "required": [
+        "s3:GetAccessPoint"
+      ]
+    },
+    "GetAccessPointConfigurationForObjectLambda": {
+      "section": "Object Lambda Access Point operations and permissions",
+      "required": [
+        "s3:GetAccessPointConfigurationForObjectLambda"
+      ]
+    },
+    "GetAccessPointForObjectLambda": {
+      "section": "Object Lambda Access Point operations and permissions",
+      "required": [
+        "s3:GetAccessPointForObjectLambda"
+      ]
+    },
+    "GetAccessPointPolicy": {
+      "section": "Access point for general purpose buckets operations and permissions",
+      "required": [
+        "s3:GetAccessPointPolicy"
+      ]
+    },
+    "GetAccessPointPolicy (Account-level)": {
+      "section": "Account operations and permissions",
+      "required": [
+        "s3:GetAccountPublicAccessBlock"
+      ]
+    },
+    "GetAccessPointPolicyForObjectLambda": {
+      "section": "Object Lambda Access Point operations and permissions",
+      "required": [
+        "s3:GetAccessPointPolicyForObjectLambda"
+      ]
+    },
+    "GetAccessPointPolicyStatus": {
+      "section": "Access point for general purpose buckets operations and permissions",
+      "required": [
+        "s3:GetAccessPointPolicyStatus"
+      ]
+    },
+    "GetAccessPointPolicyStatusForObjectLambda": {
+      "section": "Object Lambda Access Point operations and permissions",
+      "required": [
+        "s3:GetAccessPointPolicyStatusForObjectLambda"
+      ]
+    },
+    "GetBucketAccelerateConfiguration": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:GetAccelerateConfiguration"
+      ]
+    },
+    "GetBucketAcl": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:GetBucketAcl"
+      ]
+    },
+    "GetBucketAnalyticsConfiguration": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:GetAnalyticsConfiguration"
+      ]
+    },
+    "GetBucketCors": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:GetBucketCORS"
+      ]
+    },
+    "GetBucketDefaultStorageClass": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:GetBucketDefaultStorageClass"
+      ]
+    },
+    "GetBucketEncryption": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:GetEncryptionConfiguration"
+      ]
+    },
+    "GetBucketIntelligentTieringConfiguration": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:GetIntelligentTieringConfiguration"
+      ]
+    },
+    "GetBucketInventoryConfiguration": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:GetInventoryConfiguration"
+      ]
+    },
+    "GetBucketLifecycle": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:GetLifecycleConfiguration"
+      ]
+    },
+    "GetBucketLocation": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:GetBucketLocation"
+      ]
+    },
+    "GetBucketLogging": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:GetBucketLogging"
+      ]
+    },
+    "GetBucketMetadataConfiguration": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:GetBucketMetadataTableConfiguration"
+      ]
+    },
+    "GetBucketMetadataTableConfiguration": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:GetBucketMetadataTableConfiguration"
+      ]
+    },
+    "GetBucketMetricsConfiguration": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:GetMetricsConfiguration"
+      ]
+    },
+    "GetBucketNotificationConfiguration": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:GetBucketNotification"
+      ]
+    },
+    "GetBucketOwnershipControls": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:GetBucketOwnershipControls"
+      ]
+    },
+    "GetBucketPolicy": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:GetBucketPolicy"
+      ]
+    },
+    "GetBucketPolicyStatus": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:GetBucketPolicyStatus"
+      ]
+    },
+    "GetBucketReplication": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:GetReplicationConfiguration"
+      ]
+    },
+    "GetBucketRequestPayment": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:GetBucketRequestPayment"
+      ]
+    },
+    "GetBucketTagging": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:GetBucketTagging"
+      ]
+    },
+    "GetBucketVersioning": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:GetBucketVersioning"
+      ]
+    },
+    "GetBucketWebsite": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:GetBucketWebsite"
+      ]
+    },
+    "GetJobTagging": {
+      "section": "Batch job operations and permissions",
+      "required": [
+        "s3:GetJobTagging"
+      ]
+    },
+    "GetMultiRegionAccessPoint": {
+      "section": "Multi-Region Access Point operations and permissions",
+      "required": [
+        "s3:GetMultiRegionAccessPoint"
+      ]
+    },
+    "GetMultiRegionAccessPointPolicy": {
+      "section": "Multi-Region Access Point operations and permissions",
+      "required": [
+        "s3:GetMultiRegionAccessPointPolicy"
+      ]
+    },
+    "GetMultiRegionAccessPointPolicyStatus": {
+      "section": "Multi-Region Access Point operations and permissions",
+      "required": [
+        "s3:GetMultiRegionAccessPointPolicyStatus"
+      ]
+    },
+    "GetMultiRegionAccessPointRoutes": {
+      "section": "Multi-Region Access Point operations and permissions",
+      "required": [
+        "s3:GetMultiRegionAccessPointRoutes"
+      ]
+    },
+    "GetObject": {
+      "section": "Object operations and permissions",
+      "either": {
+        "actions": [
+          "s3:GetObject",
+          "s3:GetObjectVersion"
+        ],
+        "sentences": {
+          "s3:GetObject": "Required if you want to get an object without specifying versionId in the request.",
+          "s3:GetObjectVersion": "Required if you want to get a specific version of an object by specifying versionId in the request."
+        }
+      },
+      "conditional": [
+        {
+          "actions": [
+            "kms:Decrypt"
+          ],
+          "sentence": "Required if you want to get and decrypt an AWS KMS customer managed key encrypted object."
+        },
+        {
+          "actions": [
+            "s3:GetObjectTagging"
+          ],
+          "sentence": "Required if you want to get the tag-set of an object when you make a GetObject request."
+        },
+        {
+          "actions": [
+            "s3:GetObjectLegalHold"
+          ],
+          "sentence": "Required if you want to get an object's current Object Lock legal hold status.",
+          "when": "Object Lock legal hold status"
+        },
+        {
+          "actions": [
+            "s3:GetObjectRetention"
+          ],
+          "sentence": "Required if you want to retrieve the Object Lock retention settings for an object."
+        }
+      ]
+    },
+    "GetObjectAcl": {
+      "section": "Object operations and permissions",
+      "either": {
+        "actions": [
+          "s3:GetObjectAcl",
+          "s3:GetObjectVersionAcl"
+        ],
+        "sentences": {
+          "s3:GetObjectAcl": "Required if you want to get the access control list (ACL) of an object without specifying versionId in the request.",
+          "s3:GetObjectVersionAcl": "Required if you want to get the access control list (ACL) of an object by specifying versionId in the request."
+        }
+      }
+    },
+    "GetObjectAttributes": {
+      "section": "Object operations and permissions",
+      "either": {
+        "actions": [
+          "s3:GetObject",
+          "s3:GetObjectVersion"
+        ],
+        "sentences": {
+          "s3:GetObject": "Required if you want to retrieve attributes related to an object without specifying versionId in the request.",
+          "s3:GetObjectVersion": "Required if you want to retrieve attributes related to a specific object version by specifying versionId in the request."
+        }
+      },
+      "conditional": [
+        {
+          "actions": [
+            "kms:Decrypt"
+          ],
+          "sentence": "Required if you want to retrieve attributes related to an AWS KMS customer managed key encrypted object."
+        }
+      ]
+    },
+    "GetObjectLegalHold": {
+      "section": "Object operations and permissions",
+      "required": [
+        "s3:GetObjectLegalHold"
+      ]
+    },
+    "GetObjectLockConfiguration": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:GetBucketObjectLockConfiguration"
+      ]
+    },
+    "GetObjectRetention": {
+      "section": "Object operations and permissions",
+      "required": [
+        "s3:GetObjectRetention"
+      ]
+    },
+    "GetObjectTagging": {
+      "section": "Object operations and permissions",
+      "either": {
+        "actions": [
+          "s3:GetObjectTagging",
+          "s3:GetObjectVersionTagging"
+        ],
+        "sentences": {
+          "s3:GetObjectTagging": "Required if you want to get the tag set of an object without specifying versionId in the request.",
+          "s3:GetObjectVersionTagging": "Required if you want to get the tags of a specific object version by specifying versionId in the request."
+        }
+      }
+    },
+    "GetObjectTorrent": {
+      "section": "Object operations and permissions",
+      "required": [
+        "s3:GetObject"
+      ]
+    },
+    "GetPublicAccessBlock (Bucket-level)": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:GetBucketPublicAccessBlock"
+      ]
+    },
+    "GetStorageLensConfiguration": {
+      "section": "S3 Storage Lens configuration operations and permissions",
+      "required": [
+        "s3:GetStorageLensConfiguration"
+      ]
+    },
+    "GetStorageLensConfigurationTagging": {
+      "section": "S3 Storage Lens configuration operations and permissions",
+      "required": [
+        "s3:GetStorageLensConfigurationTagging"
+      ]
+    },
+    "GetStorageLensGroup": {
+      "section": "S3 Storage Lens groups operations and permissions",
+      "required": [
+        "s3:GetStorageLensGroup"
+      ]
+    },
+    "HeadBucket": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:ListBucket"
+      ]
+    },
+    "HeadObject": {
+      "section": "Object operations and permissions",
+      "required": [
+        "s3:GetObject"
+      ],
+      "conditional": [
+        {
+          "actions": [
+            "s3:GetObjectLegalHold"
+          ],
+          "sentence": "Required if you want to get an object's current Object Lock legal hold status.",
+          "when": "Object Lock legal hold status"
+        },
+        {
+          "actions": [
+            "s3:GetObjectRetention"
+          ],
+          "sentence": "Required if you want to retrieve the Object Lock retention settings for an object."
+        }
+      ]
+    },
+    "ListAccessGrants": {
+      "section": "S3 Access Grants grant operations and permissions",
+      "required": [
+        "s3:ListAccessGrants"
+      ]
+    },
+    "ListAccessGrantsInstances": {
+      "section": "S3 Access Grants instance operations and permissions",
+      "required": [
+        "s3:ListAccessGrantsInstances"
+      ]
+    },
+    "ListAccessGrantsLocations": {
+      "section": "S3 Access Grants location operations and permissions",
+      "required": [
+        "s3:ListAccessGrantsLocations"
+      ]
+    },
+    "ListAccessPoints": {
+      "section": "Account operations and permissions",
+      "required": [
+        "s3:ListAccessPoints"
+      ]
+    },
+    "ListAccessPointsForObjectLambda": {
+      "section": "Account operations and permissions",
+      "required": [
+        "s3:ListAccessPointsForObjectLambda"
+      ]
+    },
+    "ListBucketAnalyticsConfigurations": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:GetAnalyticsConfiguration"
+      ]
+    },
+    "ListBucketIntelligentTieringConfigurations": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:GetIntelligentTieringConfiguration"
+      ]
+    },
+    "ListBucketInventoryConfigurations": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:GetInventoryConfiguration"
+      ]
+    },
+    "ListBucketMetricsConfigurations": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:GetMetricsConfiguration"
+      ]
+    },
+    "ListBuckets": {
+      "section": "Account operations and permissions",
+      "required": [
+        "s3:ListAllMyBuckets"
+      ]
+    },
+    "ListCallerAccessGrants": {
+      "section": "S3 Access Grants grant operations and permissions",
+      "required": [
+        "s3:ListCallerAccessGrants"
+      ]
+    },
+    "ListJobs": {
+      "section": "Account operations and permissions",
+      "required": [
+        "s3:ListJobs"
+      ]
+    },
+    "ListMultiRegionAccessPoints": {
+      "section": "Account operations and permissions",
+      "required": [
+        "s3:ListMultiRegionAccessPoints"
+      ]
+    },
+    "ListMultipartUploads": {
+      "section": "Object operations and permissions",
+      "required": [
+        "s3:ListBucketMultipartUploads"
+      ]
+    },
+    "ListObjectVersions": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:ListBucketVersions"
+      ]
+    },
+    "ListObjects": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:ListBucket"
+      ],
+      "conditional": [
+        {
+          "actions": [
+            "s3:GetObjectAcl"
+          ],
+          "sentence": "Required if you want to display object owner information."
+        }
+      ]
+    },
+    "ListObjectsV2": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:ListBucket"
+      ],
+      "conditional": [
+        {
+          "actions": [
+            "s3:GetObjectAcl"
+          ],
+          "sentence": "Required if you want to display object owner information."
+        }
+      ]
+    },
+    "ListParts": {
+      "section": "Object operations and permissions",
+      "required": [
+        "s3:ListMultipartUploadParts"
+      ],
+      "conditional": [
+        {
+          "actions": [
+            "kms:Decrypt"
+          ],
+          "sentence": "Required if you want to list parts of an AWS KMS customer managed key encrypted multipart upload."
+        }
+      ]
+    },
+    "ListStorageLensConfigurations": {
+      "section": "Account operations and permissions",
+      "required": [
+        "s3:ListStorageLensConfigurations"
+      ]
+    },
+    "ListStorageLensGroups": {
+      "section": "S3 Storage Lens groups operations and permissions",
+      "required": [
+        "s3:ListStorageLensGroups"
+      ]
+    },
+    "ListTagsForResource": {
+      "section": "S3 Storage Lens groups operations and permissions",
+      "required": [
+        "s3:ListTagsForResource"
+      ]
+    },
+    "PutAccessGrantsInstanceResourcePolicy": {
+      "section": "S3 Access Grants instance operations and permissions",
+      "required": [
+        "s3:PutAccessGrantsInstanceResourcePolicy"
+      ]
+    },
+    "PutAccessPointConfigurationForObjectLambda": {
+      "section": "Object Lambda Access Point operations and permissions",
+      "required": [
+        "s3:PutAccessPointConfigurationForObjectLambda"
+      ]
+    },
+    "PutAccessPointPolicy": {
+      "section": "Access point for general purpose buckets operations and permissions",
+      "required": [
+        "s3:PutAccessPointPolicy"
+      ]
+    },
+    "PutAccessPointPolicyForObjectLambda": {
+      "section": "Object Lambda Access Point operations and permissions",
+      "required": [
+        "s3:PutAccessPointPolicyForObjectLambda"
+      ]
+    },
+    "PutBucketAccelerateConfiguration": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:PutAccelerateConfiguration"
+      ]
+    },
+    "PutBucketAcl": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:PutBucketAcl"
+      ]
+    },
+    "PutBucketAnalyticsConfiguration": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:PutAnalyticsConfiguration"
+      ]
+    },
+    "PutBucketCors": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:PutBucketCORS"
+      ]
+    },
+    "PutBucketDefaultStorageClass": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:PutBucketDefaultStorageClass"
+      ]
+    },
+    "PutBucketEncryption": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:PutEncryptionConfiguration"
+      ]
+    },
+    "PutBucketIntelligentTieringConfiguration": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:PutIntelligentTieringConfiguration"
+      ]
+    },
+    "PutBucketInventoryConfiguration": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:PutInventoryConfiguration"
+      ]
+    },
+    "PutBucketLifecycle": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:PutLifecycleConfiguration"
+      ]
+    },
+    "PutBucketLogging": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:PutBucketLogging"
+      ]
+    },
+    "PutBucketMetricsConfiguration": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:PutMetricsConfiguration"
+      ]
+    },
+    "PutBucketNotificationConfiguration": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:PutBucketNotification"
+      ]
+    },
+    "PutBucketOwnershipControls": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:PutBucketOwnershipControls"
+      ]
+    },
+    "PutBucketPolicy": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:PutBucketPolicy"
+      ]
+    },
+    "PutBucketReplication": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:PutReplicationConfiguration"
+      ]
+    },
+    "PutBucketRequestPayment": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:PutBucketRequestPayment"
+      ]
+    },
+    "PutBucketTagging": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:PutBucketTagging"
+      ]
+    },
+    "PutBucketVersioning": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:PutBucketVersioning"
+      ]
+    },
+    "PutBucketWebsite": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:PutBucketWebsite"
+      ]
+    },
+    "PutJobTagging": {
+      "section": "Batch job operations and permissions",
+      "required": [
+        "s3:PutJobTagging"
+      ]
+    },
+    "PutMultiRegionAccessPointPolicy": {
+      "section": "Multi-Region Access Point operations and permissions",
+      "required": [
+        "s3:PutMultiRegionAccessPointPolicy"
+      ]
+    },
+    "PutObject": {
+      "section": "Object operations and permissions",
+      "required": [
+        "s3:PutObject"
+      ],
+      "conditional": [
+        {
+          "actions": [
+            "s3:PutObjectAcl"
+          ],
+          "sentence": "Required if you want to put the object access control list (ACL) when you make a PutObject request.",
+          "when": "ACL"
+        },
+        {
+          "actions": [
+            "s3:PutObjectTagging"
+          ],
+          "sentence": "Required if you want to put object tagging when you make a PutObject request."
+        },
+        {
+          "actions": [
+            "kms:GenerateDataKey"
+          ],
+          "sentence": "Required if you want to encrypt an object with an AWS KMS customer managed key."
+        },
+        {
+          "actions": [
+            "s3:PutObjectRetention"
+          ],
+          "sentence": "Required if you want to set an Object Lock retention configuration on an object."
+        },
+        {
+          "actions": [
+            "s3:PutObjectLegalHold"
+          ],
+          "sentence": "Required if you want to apply an Object Lock legal hold configuration to a specified object."
+        }
+      ]
+    },
+    "PutObjectAcl": {
+      "section": "Object operations and permissions",
+      "either": {
+        "actions": [
+          "s3:PutObjectAcl",
+          "s3:PutObjectVersionAcl"
+        ],
+        "sentences": {
+          "s3:PutObjectAcl": "Required if you want to set the access control list (ACL) permissions for a new or existing object without specifying versionId in the request.",
+          "s3:PutObjectVersionAcl": "Required if you want to set the access control list (ACL) permissions for a new or existing object by specifying versionId in the request."
+        }
+      }
+    },
+    "PutObjectLegalHold": {
+      "section": "Object operations and permissions",
+      "required": [
+        "s3:PutObjectLegalHold"
+      ]
+    },
+    "PutObjectLockConfiguration": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:PutBucketObjectLockConfiguration"
+      ]
+    },
+    "PutObjectRetention": {
+      "section": "Object operations and permissions",
+      "required": [
+        "s3:PutObjectRetention"
+      ],
+      "conditional": [
+        {
+          "actions": [
+            "s3:BypassGovernanceRetention"
+          ],
+          "sentence": "Required if you want to bypass the governance mode of an Object Lock retention configuration."
+        }
+      ]
+    },
+    "PutObjectTagging": {
+      "section": "Object operations and permissions",
+      "either": {
+        "actions": [
+          "s3:PutObjectTagging",
+          "s3:PutObjectVersionTagging"
+        ],
+        "sentences": {
+          "s3:PutObjectTagging": "Required if you want to set the supplied tag set to an object that already exists in a bucket without specifying versionId in the request.",
+          "s3:PutObjectVersionTagging": "Required if you want to set the supplied tag set to an object that already exists in a bucket by specifying versionId in the request."
+        }
+      }
+    },
+    "PutPublicAccessBlock (Account-level)": {
+      "section": "Account operations and permissions",
+      "required": [
+        "s3:PutAccountPublicAccessBlock"
+      ]
+    },
+    "PutPublicAccessBlock (Bucket-level)": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:PutBucketPublicAccessBlock"
+      ]
+    },
+    "PutStorageLensConfiguration": {
+      "section": "Account operations and permissions",
+      "required": [
+        "s3:PutStorageLensConfiguration"
+      ]
+    },
+    "PutStorageLensConfigurationTagging": {
+      "section": "S3 Storage Lens configuration operations and permissions",
+      "required": [
+        "s3:PutStorageLensConfigurationTagging"
+      ]
+    },
+    "RestoreObject": {
+      "section": "Object operations and permissions",
+      "required": [
+        "s3:RestoreObject"
+      ]
+    },
+    "SelectObjectContent": {
+      "section": "Object operations and permissions",
+      "required": [
+        "s3:GetObject"
+      ],
+      "conditional": [
+        {
+          "actions": [
+            "kms:Decrypt"
+          ],
+          "sentence": "Required if you want to filter the contents of an S3 object that's encrypted with an AWS KMS customer managed key."
+        }
+      ]
+    },
+    "SubmitMultiRegionAccessPointRoutes": {
+      "section": "Multi-Region Access Point operations and permissions",
+      "required": [
+        "s3:SubmitMultiRegionAccessPointRoutes"
+      ]
+    },
+    "TagResource": {
+      "section": "S3 Storage Lens groups operations and permissions",
+      "required": [
+        "s3:TagResource"
+      ]
+    },
+    "UntagResource": {
+      "section": "S3 Storage Lens groups operations and permissions",
+      "required": [
+        "s3:UntagResource"
+      ]
+    },
+    "UpdateAccessGrantsLocation": {
+      "section": "S3 Access Grants location operations and permissions",
+      "required": [
+        "s3:UpdateAccessGrantsLocation"
+      ]
+    },
+    "UpdateBucketMetadataInventoryTableConfiguration": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:UpdateBucketMetadataInventoryTableConfiguration",
+        "s3tables:CreateTableBucket",
+        "s3tables:CreateNamespace",
+        "s3tables:CreateTable",
+        "s3tables:GetTable",
+        "s3tables:PutTablePolicy",
+        "s3tables:PutTableEncryption",
+        "kms:DescribeKey"
+      ]
+    },
+    "UpdateBucketMetadataJournalTableConfiguration": {
+      "section": "Bucket operations and permissions",
+      "required": [
+        "s3:UpdateBucketMetadataJournalTableConfiguration"
+      ]
+    },
+    "UpdateJobPriority": {
+      "section": "Batch job operations and permissions",
+      "required": [
+        "s3:UpdateJobPriority"
+      ]
+    },
+    "UpdateJobStatus": {
+      "section": "Batch job operations and permissions",
+      "required": [
+        "s3:UpdateJobStatus"
+      ]
+    },
+    "UpdateObjectEncryption": {
+      "section": "Object operations and permissions",
+      "required": [
+        "s3:UpdateObjectEncryption",
+        "kms:Encrypt",
+        "kms:Decrypt",
+        "kms:GenerateDataKey",
+        "kms:ReEncrypt*"
+      ],
+      "conditional": [
+        {
+          "actions": [
+            "organizations:DescribeAccount"
+          ],
+          "sentence": "If you're using AWS Organizations, to use the UpdateObjectEncryption operation with customer-managed KMS keys from other AWS accounts within your organization, you must have the organizations:DescribeAccount permission."
+        }
+      ]
+    },
+    "UpdateStorageLensGroup": {
+      "section": "S3 Storage Lens groups operations and permissions",
+      "required": [
+        "s3:UpdateStorageLensGroup"
+      ]
+    },
+    "UploadPart": {
+      "section": "Object operations and permissions",
+      "required": [
+        "s3:PutObject"
+      ],
+      "conditional": [
+        {
+          "actions": [
+            "kms:GenerateDataKey"
+          ],
+          "sentence": "Required if you want to put an upload part and encrypt it with an AWS KMS customer managed key."
+        }
+      ]
+    },
+    "UploadPartCopy": {
+      "section": "Object operations and permissions",
+      "either": {
+        "actions": [
+          "s3:GetObject",
+          "s3:GetObjectVersion"
+        ],
+        "sentences": {
+          "s3:GetObject": "Required if you want to copy an object from the source bucket without specifying versionId in the request.",
+          "s3:GetObjectVersion": "Required if you want to copy a specific version of an object from the source bucket by specifying versionId in the request."
+        }
+      },
+      "conditional": [
+        {
+          "actions": [
+            "kms:Decrypt"
+          ],
+          "sentence": "Required if you want to copy an AWS KMS customer managed key encrypted object from the source bucket."
+        },
+        {
+          "actions": [
+            "kms:GenerateDataKey"
+          ],
+          "sentence": "Required if you want to encrypt a part with an AWS KMS customer managed key when you upload the part to the destination bucket."
+        }
+      ],
+      "required": [
+        "s3:PutObject"
+      ]
+    }
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonec2.html"
+    ],
+    "fetcher": "tools/aws/fetch_ec2_conditions.py",
+    "retrieved": "2026-12-14",
+    "note": "Each EC2 key whose row of the page's table of condition keys filters on the ARN of a thing a request uses, with the thing, or on whether users are able to override resources a thing specifies, with the thing, each with the row, copied as it stands."
+  },
+  "keys": [
+    {
+      "key": "ec2:InstanceProfile",
+      "arnOf": "instance profile",
+      "row": "Filters access by the ARN of an instance profile"
+    },
+    {
+      "key": "ec2:IsLaunchTemplateResource",
+      "specifiedIn": "launch template",
+      "row": "Filters access by whether users are able to override resources that are specified in the launch template"
+    },
+    {
+      "key": "ec2:LaunchTemplate",
+      "arnOf": "launch template",
+      "row": "Filters access by the ARN of a launch template"
+    }
+  ]
+}

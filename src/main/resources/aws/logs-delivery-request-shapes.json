@@ -1,0 +1,414 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_logs_delivery_shapes.py",
+    "botocore": "botocore 1.44.22 (local/aws/botocore)"
+  },
+  "operations": {
+    "PutDeliverySource": "PutDeliverySourceRequest",
+    "GetDeliverySource": "GetDeliverySourceRequest",
+    "DeleteDeliverySource": "DeleteDeliverySourceRequest",
+    "DescribeDeliverySources": "DescribeDeliverySourcesRequest",
+    "PutDeliveryDestination": "PutDeliveryDestinationRequest",
+    "GetDeliveryDestination": "GetDeliveryDestinationRequest",
+    "DeleteDeliveryDestination": "DeleteDeliveryDestinationRequest",
+    "DescribeDeliveryDestinations": "DescribeDeliveryDestinationsRequest",
+    "CreateDelivery": "CreateDeliveryRequest",
+    "GetDelivery": "GetDeliveryRequest",
+    "UpdateDeliveryConfiguration": "UpdateDeliveryConfigurationRequest",
+    "DeleteDelivery": "DeleteDeliveryRequest",
+    "DescribeDeliveries": "DescribeDeliveriesRequest",
+    "PutQueryDefinition": "PutQueryDefinitionRequest",
+    "DescribeQueryDefinitions": "DescribeQueryDefinitionsRequest",
+    "DeleteQueryDefinition": "DeleteQueryDefinitionRequest"
+  },
+  "shapes": {
+    "Arn": {
+      "type": "string"
+    },
+    "Boolean": {
+      "type": "boolean"
+    },
+    "ClientToken": {
+      "type": "string",
+      "min": 36,
+      "max": 128,
+      "pattern": "\\S{36,128}"
+    },
+    "CreateDeliveryRequest": {
+      "type": "structure",
+      "required": [
+        "deliverySourceName",
+        "deliveryDestinationArn"
+      ],
+      "members": {
+        "deliverySourceName": "DeliverySourceName",
+        "deliveryDestinationArn": "Arn",
+        "recordFields": "RecordFields",
+        "fieldDelimiter": "FieldDelimiter",
+        "s3DeliveryConfiguration": "S3DeliveryConfiguration",
+        "tags": "Tags"
+      }
+    },
+    "DeleteDeliveryDestinationRequest": {
+      "type": "structure",
+      "required": [
+        "name"
+      ],
+      "members": {
+        "name": "DeliveryDestinationName"
+      }
+    },
+    "DeleteDeliveryRequest": {
+      "type": "structure",
+      "required": [
+        "id"
+      ],
+      "members": {
+        "id": "DeliveryId"
+      }
+    },
+    "DeleteDeliverySourceRequest": {
+      "type": "structure",
+      "required": [
+        "name"
+      ],
+      "members": {
+        "name": "DeliverySourceName"
+      }
+    },
+    "DeleteQueryDefinitionRequest": {
+      "type": "structure",
+      "required": [
+        "queryDefinitionId"
+      ],
+      "members": {
+        "queryDefinitionId": "QueryId"
+      }
+    },
+    "DeliveryDestinationConfiguration": {
+      "type": "structure",
+      "required": [
+        "destinationResourceArn"
+      ],
+      "members": {
+        "destinationResourceArn": "Arn"
+      }
+    },
+    "DeliveryDestinationName": {
+      "type": "string",
+      "min": 1,
+      "max": 60,
+      "pattern": "[\\w-]*"
+    },
+    "DeliveryDestinationNames": {
+      "type": "list",
+      "min": 1,
+      "max": 20,
+      "member": "DeliveryDestinationName"
+    },
+    "DeliveryDestinationType": {
+      "type": "string",
+      "enum": [
+        "S3",
+        "CWL",
+        "FH",
+        "XRAY"
+      ]
+    },
+    "DeliveryId": {
+      "type": "string",
+      "min": 1,
+      "max": 64,
+      "pattern": "^[0-9A-Za-z]+$"
+    },
+    "DeliverySourceConfiguration": {
+      "type": "map",
+      "key": "DeliverySourceConfigurationKey",
+      "value": "DeliverySourceConfigurationValue"
+    },
+    "DeliverySourceConfigurationKey": {
+      "type": "string",
+      "min": 1,
+      "max": 255
+    },
+    "DeliverySourceConfigurationValue": {
+      "type": "string",
+      "min": 1,
+      "max": 255
+    },
+    "DeliverySourceName": {
+      "type": "string",
+      "min": 1,
+      "max": 60,
+      "pattern": "[\\w-]*"
+    },
+    "DeliverySourceNames": {
+      "type": "list",
+      "min": 1,
+      "max": 20,
+      "member": "DeliverySourceName"
+    },
+    "DeliverySuffixPath": {
+      "type": "string",
+      "min": 1,
+      "max": 256
+    },
+    "DescribeDeliveriesRequest": {
+      "type": "structure",
+      "members": {
+        "nextToken": "NextToken",
+        "limit": "DescribeLimit",
+        "deliverySourceNames": "DeliverySourceNames"
+      }
+    },
+    "DescribeDeliveryDestinationsRequest": {
+      "type": "structure",
+      "members": {
+        "nextToken": "NextToken",
+        "limit": "DescribeLimit",
+        "names": "DeliveryDestinationNames"
+      }
+    },
+    "DescribeDeliverySourcesRequest": {
+      "type": "structure",
+      "members": {
+        "nextToken": "NextToken",
+        "limit": "DescribeLimit",
+        "resourceArns": "FilterResourceArns"
+      }
+    },
+    "DescribeLimit": {
+      "type": "integer",
+      "min": 1,
+      "max": 50
+    },
+    "DescribeQueryDefinitionsRequest": {
+      "type": "structure",
+      "members": {
+        "queryLanguage": "QueryLanguage",
+        "queryDefinitionNamePrefix": "QueryDefinitionName",
+        "maxResults": "QueryListMaxResults",
+        "nextToken": "NextToken"
+      }
+    },
+    "FieldDelimiter": {
+      "type": "string",
+      "min": 0,
+      "max": 5
+    },
+    "FieldHeader": {
+      "type": "string",
+      "min": 1,
+      "max": 64
+    },
+    "FilterResourceArns": {
+      "type": "list",
+      "min": 1,
+      "max": 20,
+      "member": "Arn"
+    },
+    "GetDeliveryDestinationRequest": {
+      "type": "structure",
+      "required": [
+        "name"
+      ],
+      "members": {
+        "name": "DeliveryDestinationName"
+      }
+    },
+    "GetDeliveryRequest": {
+      "type": "structure",
+      "required": [
+        "id"
+      ],
+      "members": {
+        "id": "DeliveryId"
+      }
+    },
+    "GetDeliverySourceRequest": {
+      "type": "structure",
+      "required": [
+        "name"
+      ],
+      "members": {
+        "name": "DeliverySourceName"
+      }
+    },
+    "LogGroupName": {
+      "type": "string",
+      "min": 1,
+      "max": 512,
+      "pattern": "[\\.\\-_/#A-Za-z0-9]+"
+    },
+    "LogGroupNames": {
+      "type": "list",
+      "member": "LogGroupName"
+    },
+    "LogType": {
+      "type": "string",
+      "min": 1,
+      "max": 255,
+      "pattern": "[\\w]*"
+    },
+    "NextToken": {
+      "type": "string",
+      "min": 1
+    },
+    "OutputFormat": {
+      "type": "string",
+      "enum": [
+        "json",
+        "plain",
+        "w3c",
+        "raw",
+        "parquet"
+      ]
+    },
+    "PutDeliveryDestinationRequest": {
+      "type": "structure",
+      "required": [
+        "name"
+      ],
+      "members": {
+        "name": "DeliveryDestinationName",
+        "outputFormat": "OutputFormat",
+        "deliveryDestinationConfiguration": "DeliveryDestinationConfiguration",
+        "deliveryDestinationType": "DeliveryDestinationType",
+        "roleArn": "Arn",
+        "tags": "Tags"
+      }
+    },
+    "PutDeliverySourceRequest": {
+      "type": "structure",
+      "required": [
+        "name",
+        "resourceArn",
+        "logType"
+      ],
+      "members": {
+        "name": "DeliverySourceName",
+        "resourceArn": "Arn",
+        "logType": "LogType",
+        "tags": "Tags",
+        "deliverySourceConfiguration": "DeliverySourceConfiguration"
+      }
+    },
+    "PutQueryDefinitionRequest": {
+      "type": "structure",
+      "required": [
+        "name",
+        "queryString"
+      ],
+      "members": {
+        "queryLanguage": "QueryLanguage",
+        "name": "QueryDefinitionName",
+        "queryDefinitionId": "QueryId",
+        "logGroupNames": "LogGroupNames",
+        "queryString": "QueryDefinitionString",
+        "clientToken": "ClientToken",
+        "parameters": "QueryParameterList"
+      }
+    },
+    "QueryDefinitionName": {
+      "type": "string",
+      "min": 1,
+      "max": 255
+    },
+    "QueryDefinitionString": {
+      "type": "string",
+      "min": 1,
+      "max": 10000
+    },
+    "QueryId": {
+      "type": "string",
+      "min": 1,
+      "max": 256
+    },
+    "QueryLanguage": {
+      "type": "string",
+      "enum": [
+        "CWLI",
+        "SQL",
+        "PPL"
+      ]
+    },
+    "QueryListMaxResults": {
+      "type": "integer",
+      "min": 1,
+      "max": 1000
+    },
+    "QueryParameter": {
+      "type": "structure",
+      "required": [
+        "name"
+      ],
+      "members": {
+        "name": "QueryParameterName",
+        "defaultValue": "QueryParameterDefaultValue",
+        "description": "QueryParameterDescription"
+      }
+    },
+    "QueryParameterDefaultValue": {
+      "type": "string",
+      "max": 1024
+    },
+    "QueryParameterDescription": {
+      "type": "string",
+      "max": 512
+    },
+    "QueryParameterList": {
+      "type": "list",
+      "max": 20,
+      "member": "QueryParameter"
+    },
+    "QueryParameterName": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "^[a-zA-Z_][a-zA-Z0-9_]*"
+    },
+    "RecordFields": {
+      "type": "list",
+      "min": 0,
+      "max": 128,
+      "member": "FieldHeader"
+    },
+    "S3DeliveryConfiguration": {
+      "type": "structure",
+      "members": {
+        "suffixPath": "DeliverySuffixPath",
+        "enableHiveCompatiblePath": "Boolean"
+      }
+    },
+    "TagKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]+)$"
+    },
+    "TagValue": {
+      "type": "string",
+      "max": 256,
+      "pattern": "^([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)$"
+    },
+    "Tags": {
+      "type": "map",
+      "min": 1,
+      "max": 50,
+      "key": "TagKey",
+      "value": "TagValue"
+    },
+    "UpdateDeliveryConfigurationRequest": {
+      "type": "structure",
+      "required": [
+        "id"
+      ],
+      "members": {
+        "id": "DeliveryId",
+        "recordFields": "RecordFields",
+        "fieldDelimiter": "FieldDelimiter",
+        "s3DeliveryConfiguration": "S3DeliveryConfiguration"
+      }
+    }
+  }
+}

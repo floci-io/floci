@@ -1,0 +1,284 @@
+package io.floci.aws.services.cloudformation.provisioners;
+
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
+import io.floci.aws.services.iot.IotAuthorizerService;
+import io.floci.aws.services.iot.model.IotAuthorizer;
+import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.function.UnaryOperator;
+
+/**
+ * Provisions {@code AWS::IoT::Authorizer}. Things, policies and topic rules belong to
+ * {@link IotCfnProvisioner}; this class takes only the authorizer service so the test fixture can
+ * wire it from that service.
+ *
+ * <p>The authorizer name is the physical id and {@code Ref}, generated within the IoT name limit
+ * when the template gives none and kept across in-place updates. {@code Fn::GetAtt Arn} is the
+ * authorizer ARN. The engine compares the template's create-only properties,
+ * {@code AuthorizerName} and {@code SigningDisabled}.
+ * An in-place update calls UpdateAuthorizer with the declared properties, so a mutable property
+ * dropped from the template keeps its stored value. It reconciles the tags and keeps a snapshot
+ * on the resource so a failed stack update can restore the prior values. An in-place update whose
+ * tag reconcile fails puts the authorizer back itself before reporting the failure, because the
+ * resource the stack restores never carried that snapshot. An update that changes either, or drops
+ * an explicit name, creates the new authorizer and leaves the displaced one to the
+ * {@link ReplacementCleanup} record; a replacement that would keep an explicit name is refused, as
+ * CloudFormation refuses it for any custom-named resource. Declaring the generated name as an
+ * explicit name is refused the same way, because adding the create-only name is a replacement that
+ * would keep it. A stack created before this provisioner existed holds the dispatcher's stub, which
+ * names no authorizer, so its first update creates the authorizer as a first deploy would. A delete
+ * deactivates the authorizer first, because the API refuses to delete an ACTIVE one.
+ */
+@ApplicationScoped
+public class IotAuthorizerCfnProvisioner implements CfnResourceProvisioner {
+
+    private static final String TYPE = "AWS::IoT::Authorizer";
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final int NAME_MAX_LENGTH = 128;
+
+    private final IotAuthorizerService authorizerService;
+
+    public IotAuthorizerCfnProvisioner(IotAuthorizerService authorizerService) {
+        this.authorizerService = authorizerService;
+    }
+
+    @Override
+    public Set<String> resourceTypes() {
+        return Set.of(TYPE);
+    }
+
+    @Override
+    public void provision(StackResource r, JsonNode props, ProvisionContext ctx) {
+        // A snapshot describes the update in flight; one an earlier update left behind is stale.
+        r.getAttributes().remove(CfnRollback.AUTHORIZER_UPDATE_SNAPSHOT_ATTR);
+        if (ctx.isUpdate()) {
+            // The unwind below undoes this update; only ContinueUpdateRollback retries the delete
+            // the last rollback could not make.
+            ReplacementCleanup.endRollbackRetry(r);
+        }
+        Map<String, String> attributesBefore = Map.copyOf(r.getAttributes());
+        String functionArn = resolvePresent(props, "AuthorizerFunctionArn", ctx);
+        if (functionArn == null) {
+            // The registry schema's required key, checked before the handler makes any call.
+            throw new AwsException("InvalidRequest",
+                    "Model validation failed (#: required key [AuthorizerFunctionArn] not found)", 400);
+        }
+        String explicitName = resolvePresent(props, "AuthorizerName", ctx);
+        Boolean signingDisabled = ctx.resolveOptionalBoolean(props, "SigningDisabled");
+        ObjectNode declared = MAPPER.createObjectNode().put("authorizerFunctionArn", functionArn);
+        putIfPresent(declared, "status", resolvePresent(props, "Status", ctx));
+        putIfPresent(declared, "tokenKeyName", resolvePresent(props, "TokenKeyName", ctx));
+        Boolean caching = ctx.resolveOptionalBoolean(props, "EnableCachingForHttp");
+        if (caching != null) {
+            declared.put("enableCachingForHttp", caching);
+        }
+        JsonNode keys = props == null ? null : ctx.engine().resolveNode(props.get("TokenSigningPublicKeys"));
+        if (keys != null && keys.isObject()) {
+            ObjectNode present = declared.putObject("tokenSigningPublicKeys");
+            // ponytail: an intrinsic resolving to "" counts as AWS::NoValue and is dropped,
+            // so an empty PEM chosen by Fn::If is not refused; a literal "" still is.
+            for (Map.Entry<String, JsonNode> key : keys.properties()) {
+                boolean literal = props.path("TokenSigningPublicKeys").path(key.getKey()).isString();
+                if (literal || !"".equals(key.getValue().stringValue(null))) {
+                    present.set(key.getKey(), key.getValue());
+                }
+            }
+        }
+        Map<String, String> tags = ctx.resolveTags(props, "Tags");
+
+        // The dispatcher's stub names no authorizer, so even its own id is available on first deploy.
+        boolean priorIsStub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), attributesBefore);
+        ProvisionContext cleanupContext = ctx;
+        if (priorIsStub && ctx.reusesPriorEntity(explicitName)) {
+            ctx = ctx.withPriorPhysicalId(null);
+        }
+        NamedChange change = ctx.changes(TYPE, props, explicitName, () -> generatedName(r.getLogicalId()),
+                UnaryOperator.identity(), priorIsStub);
+        // Keep a declared blank name for the IoT service's validation.
+        String name = explicitName != null && explicitName.isBlank() ? explicitName : change.name();
+        boolean inPlace = ctx.isUpdate() && !change.replaces();
+
+        IotAuthorizer authorizer;
+        if (inPlace) {
+            IotAuthorizer prior = authorizerService.describeAuthorizer(ctx.priorPhysicalId(), ctx.region());
+            snapshotBeforeUpdate(r, prior, ctx.region());
+            authorizer = authorizerService.updateAuthorizer(name, declared, ctx.region());
+            try {
+                reconcileTags(prior, tags);
+            } catch (RuntimeException failure) {
+                unwind(r, name, failure);
+                throw failure;
+            }
+        } else {
+            if (signingDisabled != null) {
+                declared.put("signingDisabled", signingDisabled);
+            }
+            if (!tags.isEmpty()) {
+                ArrayNode tagList = declared.putArray("tags");
+                tags.forEach((key, value) -> tagList.addObject().put("Key", key).put("Value", value));
+            }
+            authorizer = authorizerService.createAuthorizer(name, declared, ctx.region());
+        }
+        r.setPhysicalId(name);
+        r.getAttributes().put("Arn", authorizer.getAuthorizerArn());
+        ReplacementCleanup.record(r, cleanupContext, attributesBefore, change.replaces());
+    }
+
+    /**
+     * An in-place update that changed the authorizer and then failed on its tags undoes itself.
+     * CloudFormationService puts the resource the stack held before the attempt back in its place,
+     * and that object never carried the snapshot taken here, so it marks the resource restored and
+     * the rollback walker skips {@link #rollbackUpdate}: without this the stack reports a completed
+     * rollback while the changed authorizer is still live. The stack must report the original
+     * failure, so an unwind that cannot restore is attached to it and recorded as a rollback
+     * failure, which ends the stack in UPDATE_ROLLBACK_FAILED. The unwind repeats the tag calls the
+     * update just made, so it can come back carrying the very exception that interrupted the
+     * update; a throwable cannot be suppressed under itself.
+     */
+    private void unwind(StackResource r, String name, RuntimeException failure) {
+        try {
+            rollbackUpdate(r);
+            r.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_RESTORED_ATTR, "true");
+        } catch (RuntimeException unwindFailure) {
+            r.getAttributes().put(CfnRollback.UPDATE_ROLLBACK_FAILURE_ATTR,
+                    "Could not roll back the update of authorizer " + name + ": " + unwindFailure.getMessage());
+            if (unwindFailure != failure) {
+                failure.addSuppressed(unwindFailure);
+            }
+        }
+    }
+
+    /**
+     * The resolved property, or null when it is absent or an intrinsic resolved to AWS::NoValue,
+     * which the engine yields as an empty string. A literal string, and an intrinsic result that is
+     * only whitespace, is kept as written.
+     */
+    private static String resolvePresent(JsonNode props, String name, ProvisionContext ctx) {
+        String value = ctx.resolveOptional(props, name);
+        boolean literal = props != null && props.path(name).isString();
+        return literal || (value != null && !value.isEmpty()) ? value : null;
+    }
+
+    private static void putIfPresent(ObjectNode body, String field, String value) {
+        if (value != null) {
+            body.put(field, value);
+        }
+    }
+
+    /** CloudFormation names an unnamed authorizer {@code <LogicalId>_<12 chars>}, with no stack prefix. */
+    private static String generatedName(String logicalId) {
+        String suffix = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        int prefixMax = NAME_MAX_LENGTH - 1 - suffix.length();
+        String prefix = logicalId.length() > prefixMax ? logicalId.substring(0, prefixMax) : logicalId;
+        return prefix + "_" + suffix;
+    }
+
+    private void reconcileTags(IotAuthorizer authorizer, Map<String, String> desired) {
+        List<String> stale = ProvisionContext.staleTagKeys(authorizer.getTags(), desired);
+        if (!stale.isEmpty()) {
+            authorizerService.untagResource(authorizer.getAuthorizerArn(), stale);
+        }
+        if (!desired.isEmpty()) {
+            authorizerService.tagResource(authorizer.getAuthorizerArn(), desired);
+        }
+    }
+
+    /**
+     * Keeps what an in-place update can change, as the UpdateAuthorizer body that puts it back,
+     * with the tags beside it, so {@link #rollbackUpdate} can restore them.
+     */
+    private static void snapshotBeforeUpdate(StackResource r, IotAuthorizer current, String region) {
+        ObjectNode snapshot = MAPPER.createObjectNode();
+        snapshot.put("region", region);
+        snapshot.put("name", current.getAuthorizerName());
+        ObjectNode restore = snapshot.putObject("body")
+                .put("authorizerFunctionArn", current.getAuthorizerFunctionArn())
+                .put("status", current.getStatus())
+                .put("enableCachingForHttp", current.isEnableCachingForHttp());
+        putIfPresent(restore, "tokenKeyName", current.getTokenKeyName());
+        // ponytail: UpdateAuthorizer merges keys by name, so a key the update added survives a rollback.
+        if (current.getTokenSigningPublicKeys() != null) {
+            restore.set("tokenSigningPublicKeys", MAPPER.valueToTree(current.getTokenSigningPublicKeys()));
+        }
+        snapshot.set("tags", MAPPER.valueToTree(current.getTags()));
+        r.getAttributes().put(CfnRollback.AUTHORIZER_UPDATE_SNAPSHOT_ATTR, snapshot.toString());
+    }
+
+    /** Deactivates, then deletes, as the AWS handler does; an authorizer already gone counts as deleted. */
+    @Override
+    public void delete(String resourceType, String physicalId, String region) {
+        CfnDeletes.safeDelete("IoT authorizer", physicalId, () -> {
+            authorizerService.updateAuthorizer(physicalId,
+                    MAPPER.createObjectNode().put("status", "INACTIVE"), region);
+            authorizerService.deleteAuthorizer(physicalId, region);
+        }, "ResourceNotFoundException");
+    }
+
+    @Override
+    public boolean hasReplacementUpdate(StackResource resource) {
+        return ReplacementCleanup.hasReplacement(resource);
+    }
+
+    @Override
+    public String updateCleanupPhysicalId(StackResource resource) {
+        return ReplacementCleanup.cleanupPhysicalId(resource);
+    }
+
+    @Override
+    public UpdateCleanupResult completeUpdate(StackResource resource) {
+        return ReplacementCleanup.complete(resource, this::delete);
+    }
+
+    @Override
+    public void clearUpdate(StackResource resource) {
+        resource.getAttributes().remove(CfnRollback.AUTHORIZER_UPDATE_SNAPSHOT_ATTR);
+        ReplacementCleanup.clear(resource);
+    }
+
+    /**
+     * A replacement is undone through the cleanup record and an in-place update from the snapshot
+     * taken before it. With neither on the resource the provision failed before it changed
+     * anything, so there is nothing to undo.
+     */
+    @Override
+    public boolean rollbackUpdate(StackResource resource) {
+        if (ReplacementCleanup.rollback(resource, this::delete)) {
+            return true;
+        }
+        // The snapshot is spent only once the restore succeeded: a restore that throws leaves it in
+        // place for the next attempt instead of reporting a rollback that never happened.
+        String raw = resource.getAttributes().get(CfnRollback.AUTHORIZER_UPDATE_SNAPSHOT_ATTR);
+        if (raw == null) {
+            return true;
+        }
+        JsonNode snapshot;
+        try {
+            snapshot = MAPPER.readTree(raw);
+        } catch (JacksonException e) {
+            throw new IllegalStateException("Could not read the authorizer update snapshot for "
+                    + resource.getLogicalId(), e);
+        }
+        String region = JsonNodes.asText(snapshot.path("region"));
+        IotAuthorizer restored = authorizerService.updateAuthorizer(JsonNodes.asText(snapshot.path("name")),
+                snapshot.path("body"), region);
+        Map<String, String> tags = new LinkedHashMap<>();
+        snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
+        reconcileTags(restored, tags);
+        resource.getAttributes().remove(CfnRollback.AUTHORIZER_UPDATE_SNAPSHOT_ATTR);
+        return true;
+    }
+}

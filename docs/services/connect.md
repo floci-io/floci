@@ -30,6 +30,11 @@ poll completes without a transition. `CreateInstance` returns only `Id` and `Arn
 the full `Instance` shape, tags included, comes back from `DescribeInstance`.
 `InstanceSummary` has no `Tags` member in the AWS model, so `ListInstances` omits it.
 
+Each instance has a service-linked role of its own, which `CreateInstance` creates in IAM and
+`DeleteInstance` deletes, and which the instance reports as its `ServiceRole`. AWS names it
+`AWSServiceRoleForAmazonConnect_<unique-id>` without saying what the id is: Floci uses the
+instance's id without its hyphens, which keeps the name within IAM's 64 characters.
+
 Every `InstanceAttributeType` in the AWS model is seeded when an instance is created:
 `INBOUND_CALLS` and `OUTBOUND_CALLS` take their values from the create request, the
 rest default to `false`. This keeps `DescribeInstanceAttribute` from returning a
@@ -39,8 +44,10 @@ Storage configs are keyed by instance, resource type and association id, so the 
 instance can hold separate configurations for `CHAT_TRANSCRIPTS`, `CALL_RECORDINGS`
 and the rest. `ResourceType` is required on every read and write, as AWS requires it.
 
-Both a bare instance id and a full instance ARN are accepted wherever the API takes
-an `InstanceId`.
+Both a bare instance id and the instance's own ARN are accepted wherever the API
+takes an `InstanceId`. An ARN of any other shape is refused with
+`InvalidParameterException`, and an instance ARN of another account or Region names no
+instance in the request's.
 
 ## Not implemented
 

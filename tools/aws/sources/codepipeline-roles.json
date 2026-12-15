@@ -1,0 +1,50 @@
+{
+  "_source": {
+    "namespace": "codepipeline",
+    "pages": [
+      "https://docs.aws.amazon.com/codepipeline/latest/APIReference/API_ActionDeclaration.html",
+      "https://docs.aws.amazon.com/codepipeline/latest/APIReference/API_PipelineDeclaration.html",
+      "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-create-service-role-cli.html",
+      "https://docs.aws.amazon.com/codepipeline/latest/APIReference/API_RuleDeclaration.html"
+    ],
+    "fetcher": "tools/aws/fetch_member_roles.py",
+    "retrieved": "2026-12-06",
+    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description."
+  },
+  "members": [
+    {
+      "type": "ActionDeclaration",
+      "member": "roleArn",
+      "page": "https://docs.aws.amazon.com/codepipeline/latest/APIReference/API_ActionDeclaration.html",
+      "description": "The ARN of the IAM service role that performs the declared action. This is assumed through the roleArn for the pipeline.",
+      "sentence": "This is assumed through the roleArn for the pipeline.",
+      "passesNone": true
+    },
+    {
+      "type": "PipelineDeclaration",
+      "member": "roleArn",
+      "page": "https://docs.aws.amazon.com/codepipeline/latest/APIReference/API_PipelineDeclaration.html",
+      "description": "The Amazon Resource Name (ARN) for CodePipeline to use to either perform actions with no actionRoleArn , or to use to assume roles for actions with an actionRoleArn .",
+      "sentence": "The Amazon Resource Name (ARN) for CodePipeline to use",
+      "rolePage": "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-create-service-role-cli.html",
+      "title": "Create the CodePipeline service role (CLI) - AWS CodePipeline",
+      "roleSentence": "you must create a CodePipeline service role for your pipeline",
+      "trustedBy": [
+        "codepipeline.amazonaws.com"
+      ]
+    },
+    {
+      "type": "RuleDeclaration",
+      "member": "roleArn",
+      "page": "https://docs.aws.amazon.com/codepipeline/latest/APIReference/API_RuleDeclaration.html",
+      "description": "The pipeline role ARN associated with the rule.",
+      "sentence": "The pipeline role ARN associated with the rule.",
+      "rolePage": "https://docs.aws.amazon.com/codepipeline/latest/userguide/pipelines-create-service-role-cli.html",
+      "title": "Create the CodePipeline service role (CLI) - AWS CodePipeline",
+      "roleSentence": "you must create a CodePipeline service role for your pipeline",
+      "trustedBy": [
+        "codepipeline.amazonaws.com"
+      ]
+    }
+  ]
+}

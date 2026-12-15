@@ -1,0 +1,1314 @@
+package io.floci.aws.services.athena;
+
+import io.floci.aws.core.common.AwsException;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Deque;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.IntPredicate;
+import java.util.regex.Pattern;
+
+/**
+ * Bridges Trino SQL, the dialect Athena engine version 3 runs, and the DuckDB sidecar Floci runs
+ * it on.
+ *
+ * <p>{@link #FUNCTION_MACROS} defines, as DuckDB macros, the Trino JSON functions DuckDB lacks or
+ * answers differently: {@code json_extract_scalar} (NULL for an object or array, where DuckDB's
+ * {@code json_extract_string} returns its text), {@code json_parse}, {@code json_format},
+ * {@code json_size} and {@code is_json_scalar}. {@code json_extract} and {@code json_array_length}
+ * are DuckDB's own and already answer as Trino does. It also defines {@code from_iso8601_timestamp},
+ * which DuckDB lacks: a cast to {@code TIMESTAMP WITH TIME ZONE}, which reads an ISO 8601 calendar
+ * date with an optional time and offset, after giving a time written to the minute its seconds, and
+ * truncated to milliseconds, the precision of Trino's result. A value without an offset is read in
+ * the session's time zone, which the macros pin to UTC, Athena's: floci-duck's sessions default to
+ * UTC only because its container does. {@code with_timezone} is DuckDB's {@code timezone} with its
+ * arguments in Trino's order. A zone written as an offset up to fourteen hours ({@code +09:00}), which
+ * DuckDB's ICU refuses, is taken off the wall time by arithmetic instead. A wall time a zone has twice, when its clocks go back, is the earlier
+ * instant on Trino and the later on DuckDB, so the macro first reads the wall time three hours before
+ * and adds the three hours back: that is the earlier instant when it shows the asked wall time, and
+ * otherwise DuckDB's own reading stands (a wall time the zone skips is the same instant on both).
+ * {@code AT TIME ZONE} and {@code at_timezone} go through a macro named {@code timezone}, the function
+ * DuckDB turns the operator into, which hides DuckDB's own (still reachable as
+ * {@code system.main.timezone}). DuckDB reads a timestamp without a zone as the zone's wall time; Trino
+ * reads it in the session's zone, UTC, and shows that instant in the asked zone, so the macro casts it to
+ * a zoned timestamp first. DuckDB keeps no zone on a value, so the answer is the zone's wall time as a
+ * zoned timestamp in UTC: {@code date}, {@code hour} and the like read it as Trino reads its zoned
+ * result, the type is Trino's, and zone {@code UTC} is exact, while any other zone shows as UTC and the
+ * instant is off by its offset. A date is refused as on Trino; a time, which Trino takes, is refused too.
+ * {@code to_iso8601} writes a date as it is, a timestamp with milliseconds and a zoned timestamp with
+ * a {@code Z} after them: the session is UTC and DuckDB keeps no zone on a value, so UTC is the only
+ * zone the macro can show. {@link #translate} hands the zone over where the argument itself names it, and
+ * {@code floci_to_iso8601_zoned} then writes the zone's wall time and its offset, {@code Z} when that is
+ * zero, as Trino does; a zoned value that reaches {@code to_iso8601} through a column is still written in
+ * UTC, and so is one whose zone is off UTC by a fraction of a minute, as zones were before standard time.
+ * Both refuse an argument of a type Trino has no such function for, which DuckDB
+ * would otherwise cast. DuckDB keeps
+ * macros and views apart, so a Glue table named like one of them still gets its view.
+ *
+ * <p>{@link #translate} rewrites, outside string literals, quoted identifiers and comments:
+ * <ul>
+ *   <li>the target type of every {@code CAST} and {@code TRY_CAST}: {@code ARRAY<T>} and
+ *       {@code ARRAY(T)} become {@code T[]}, {@code MAP<K, V>} becomes {@code MAP(K, V)} and
+ *       {@code ROW(name T, ...)} becomes {@code STRUCT(name T, ...)}, an unnamed field taking the
+ *       name {@code field<n>}, so {@code CAST(json_parse(col) AS ARRAY<JSON>)} parses;</li>
+ *   <li>a literal JSON path given to {@code json_extract_scalar}, {@code json_extract} or
+ *       {@code json_size}, from Trino's JSONPath into a JSON Pointer, which DuckDB also takes and
+ *       which can name any member, a bracketed {@code ["a\"b"]} included. A path with a wildcard
+ *       keeps its JSONPath form, and the macros still turn a computed path's bracketed members
+ *       ({@code $["a b"]}) into DuckDB's {@code $."a b"}.</li>
+ *   <li>{@code date_parse(string, format)} with a literal MySQL-style format, into DuckDB's {@code strptime} with
+ *       the format's specifiers spelled as DuckDB does ({@code %i} for minutes is {@code %M}, {@code %M} for the
+ *       month name is {@code %B}, ...), cut to milliseconds.</li>
+ *   <li>a multi-argument {@code UNNEST} source, which DuckDB's one-argument {@code unnest} rejects, into a
+ *       lateral subquery holding one {@code unnest} per array (see {@link #multiArgumentUnnest}).</li>
+ *   <li>a {@code to_iso8601} whose argument is {@code with_timezone}, {@code from_iso8601_timestamp},
+ *       {@code at_timezone} or {@code AT TIME ZONE} itself, into a call that is also given the zone (see
+ *       {@link #zonedToIso8601}).</li>
+ * </ul>
+ *
+ * <p>It also reads a query string's statement, by the same lexical rules, for
+ * {@code StartQueryExecution}: where it ends ({@link #holdsSeveralStatements} and {@link #recordedForm})
+ * and its {@code ?} placeholders ({@link #bindParameters}).
+ */
+final class TrinoSqlCompatibility {
+
+    private static final String JSON_PATH = "regexp_replace(p, '\\[\\s*\"([^\"]*)\"\\s*\\]', '.\"\\1\"', 'g')";
+    private static final String ISO_8601_MILLIS = "%Y-%m-%dT%H:%M:%S.%g";
+    private static final String PLAIN_TIMESTAMP_TYPES = "'TIMESTAMP', 'TIMESTAMP_S', 'TIMESTAMP_MS', 'TIMESTAMP_NS'";
+    private static final String ZONED_TIMESTAMP_TYPE = "'TIMESTAMP WITH TIME ZONE'";
+    private static final String WALL_TIME = "CAST(t AS TIMESTAMP)";
+    private static final String DUCKDB_TIMEZONE = "system.main.timezone";
+    private static final String EARLIER_INSTANT =
+            DUCKDB_TIMEZONE + "(z, " + WALL_TIME + " - INTERVAL 3 HOUR) + INTERVAL 3 HOUR";
+    private static final String INSTANT = "CAST(i AS TIMESTAMP WITH TIME ZONE)";
+    private static final String ZONE_OFFSET = "floci_zone_offset(z, " + INSTANT + ")";
+    private static final String NAMED_ZONE_OFFSET = "CAST(epoch(" + DUCKDB_TIMEZONE
+            + "(CASE WHEN floci_offset_seconds(z) IS NULL THEN z ELSE 'UTC' END, i)) - epoch(" + DUCKDB_TIMEZONE
+            + "('UTC', i)) AS BIGINT)";
+
+    static final String FUNCTION_MACROS = String.join("\n",
+            "SET TimeZone = 'UTC';",
+            "CREATE OR REPLACE MACRO json_extract_scalar(j, p) AS CASE WHEN json_type(json_extract(j, "
+                    + JSON_PATH + ")) IN ('OBJECT', 'ARRAY') THEN NULL ELSE json_extract_string(j, " + JSON_PATH
+                    + ") END;",
+            "CREATE OR REPLACE MACRO json_parse(s) AS json(s);",
+            "CREATE OR REPLACE MACRO json_format(j) AS CAST(json(j) AS VARCHAR);",
+            "CREATE OR REPLACE MACRO json_size(j, p) AS CAST(CASE WHEN json_extract(j, " + JSON_PATH + ") IS NULL"
+                    + " THEN NULL WHEN json_type(json_extract(j, " + JSON_PATH + ")) = 'ARRAY'"
+                    + " THEN json_array_length(j, " + JSON_PATH + ")"
+                    + " WHEN json_type(json_extract(j, " + JSON_PATH + ")) = 'OBJECT'"
+                    + " THEN len(json_keys(j, " + JSON_PATH + ")) ELSE 0 END AS BIGINT);",
+            "CREATE OR REPLACE MACRO is_json_scalar(j) AS json_type(json(j)) NOT IN ('OBJECT', 'ARRAY');",
+            "CREATE OR REPLACE MACRO floci_two_digit_year(t) AS list_transform([t], lambda floci_t:"
+                    + " CASE WHEN year(floci_t) = 1969 THEN floci_t + INTERVAL 100 YEAR ELSE floci_t END)[1];",
+            "CREATE OR REPLACE MACRO from_iso8601_timestamp(s) AS date_trunc('millisecond', CAST(regexp_replace(s, "
+                    + "'^(\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2})($|[Z+-])', '\\1:00\\2')"
+                    + " AS TIMESTAMP WITH TIME ZONE));",
+            "CREATE OR REPLACE MACRO floci_offset_seconds(z) AS CASE"
+                    + " WHEN regexp_full_match(z, '[+-](0\\d|1[0-3]):[0-5]\\d|[+-]14:00')"
+                    + " THEN (CASE WHEN substr(z, 1, 1) = '-' THEN -1 ELSE 1 END)"
+                    + " * (TRY_CAST(substr(z, 2, 2) AS BIGINT) * 3600 + TRY_CAST(substr(z, 5, 2) AS BIGINT) * 60) END;",
+            "CREATE OR REPLACE MACRO floci_zone_offset(z, i) AS coalesce(floci_offset_seconds(z), CASE WHEN "
+                    + NAMED_ZONE_OFFSET + " % 60 <> 0 THEN 0 ELSE " + NAMED_ZONE_OFFSET + " END);",
+            "CREATE OR REPLACE MACRO floci_iso8601_zone(s) AS coalesce(nullif(regexp_extract(s, "
+                    + "'T[^+-]*([+-]\\d{2}:\\d{2})$', 1), ''), 'UTC');",
+            "CREATE OR REPLACE MACRO floci_to_iso8601_zoned(i, z) AS strftime(" + INSTANT + " + to_seconds("
+                    + ZONE_OFFSET + "), '" + ISO_8601_MILLIS + "') || CASE WHEN " + ZONE_OFFSET + " = 0 THEN 'Z'"
+                    + " ELSE (CASE WHEN " + ZONE_OFFSET + " < 0 THEN '-' ELSE '+' END) || printf('%02d:%02d', abs("
+                    + ZONE_OFFSET + ") // 3600, abs(" + ZONE_OFFSET + ") % 3600 // 60) END;",
+            "CREATE OR REPLACE MACRO with_timezone(t, z) AS CASE"
+                    + " WHEN typeof(t) NOT IN (" + PLAIN_TIMESTAMP_TYPES + ", 'DATE', '\"NULL\"')"
+                    + " THEN error('FUNCTION_NOT_FOUND: Unexpected parameters (' || lower(typeof(t))"
+                    + " || ', varchar) for function with_timezone."
+                    + " Expected: with_timezone(timestamp(p), varchar(x))')"
+                    + " WHEN floci_offset_seconds(z) IS NOT NULL"
+                    + " THEN " + DUCKDB_TIMEZONE + "('UTC', " + WALL_TIME + ") - to_seconds(floci_offset_seconds(z))"
+                    + " WHEN " + DUCKDB_TIMEZONE + "(z, " + EARLIER_INSTANT + ") = " + WALL_TIME
+                    + " THEN " + EARLIER_INSTANT
+                    + " ELSE " + DUCKDB_TIMEZONE + "(z, " + WALL_TIME + ") END;",
+            "CREATE OR REPLACE MACRO timezone(z, t) AS CASE"
+                    + " WHEN typeof(t) IN ('TIME', 'TIME WITH TIME ZONE')"
+                    + " THEN error('NOT_SUPPORTED: AT TIME ZONE is not bridged for a time value')"
+                    + " WHEN typeof(t) NOT IN (" + PLAIN_TIMESTAMP_TYPES + ", " + ZONED_TIMESTAMP_TYPE + ", '\"NULL\"')"
+                    + " THEN error('TYPE_MISMATCH: Type of value must be a time or timestamp with or without"
+                    + " time zone (actual ' || lower(typeof(t)) || ')')"
+                    + " ELSE " + DUCKDB_TIMEZONE + "('UTC', " + DUCKDB_TIMEZONE
+                    + "(z, CAST(t AS TIMESTAMP WITH TIME ZONE))) END;",
+            "CREATE OR REPLACE MACRO at_timezone(t, z) AS timezone(z, t);",
+            "CREATE OR REPLACE MACRO to_iso8601(t) AS CASE"
+                    + " WHEN typeof(t) = 'DATE' THEN strftime(CAST(t AS DATE), '%Y-%m-%d')"
+                    + " WHEN typeof(t) = " + ZONED_TIMESTAMP_TYPE
+                    + " THEN strftime(CAST(t AS TIMESTAMP WITH TIME ZONE), '" + ISO_8601_MILLIS + "') || 'Z'"
+                    + " WHEN typeof(t) IN (" + PLAIN_TIMESTAMP_TYPES + ", '\"NULL\"')"
+                    + " THEN strftime(" + WALL_TIME + ", '" + ISO_8601_MILLIS + "')"
+                    + " ELSE error('FUNCTION_NOT_FOUND: Unexpected parameters (' || lower(typeof(t))"
+                    + " || ') for function to_iso8601. Expected: to_iso8601(date),"
+                    + " to_iso8601(timestamp(p) with time zone), to_iso8601(timestamp(p))') END;",
+            "");
+
+    private static final List<String> CAST_FUNCTIONS = List.of("TRY_CAST", "CAST");
+    private static final List<String> PATH_FUNCTIONS = List.of("JSON_EXTRACT_SCALAR", "JSON_EXTRACT", "JSON_SIZE");
+    private static final String DATE_PARSE = "DATE_PARSE";
+    /** Trino's MySQL-style date format specifiers but {@code %f}, each as DuckDB's {@code strptime} spells it. */
+    private static final Map<Character, String> MYSQL_TO_DUCKDB_SPECIFIERS = Map.ofEntries(
+            Map.entry('a', "%a"), Map.entry('b', "%b"), Map.entry('c', "%-m"), Map.entry('d', "%d"),
+            Map.entry('e', "%-d"), Map.entry('H', "%H"), Map.entry('h', "%I"), Map.entry('I', "%I"),
+            Map.entry('i', "%M"), Map.entry('j', "%j"), Map.entry('k', "%-H"), Map.entry('l', "%-I"),
+            Map.entry('M', "%B"), Map.entry('m', "%m"), Map.entry('p', "%p"), Map.entry('r', "%I:%M:%S %p"),
+            Map.entry('S', "%S"), Map.entry('s', "%S"), Map.entry('T', "%H:%M:%S"), Map.entry('v', "%V"),
+            Map.entry('W', "%A"), Map.entry('x', "%G"), Map.entry('Y', "%Y"), Map.entry('y', "%y"),
+            Map.entry('%', "%%"));
+    /** The specifiers Trino's {@code date_parse} refuses. */
+    private static final String REFUSED_DATE_SPECIFIERS = "wUuVXD";
+    /** The specifiers that read a part of the date, not of the time of day. */
+    private static final String DATE_SPECIFIERS = "abcdejMmvWxYy";
+    private static final String TO_ISO8601 = "TO_ISO8601";
+    private static final String UNNEST = "UNNEST";
+    private static final List<String> AS = List.of("AS");
+    private static final List<String> GROUP_BY = List.of("GROUP", "BY");
+    private static final List<String> AT_TIME_ZONE = List.of("AT", "TIME", "ZONE");
+    /** Words that make the text around an {@code AT TIME ZONE} more than its operand or its zone. */
+    private static final Set<String> OPERATOR_KEYWORDS = Set.of("AND", "OR", "NOT", "IS", "IN", "LIKE", "BETWEEN",
+            "ESCAPE", "CASE", "WHEN", "THEN", "ELSE", "END");
+    /** Words that can follow a {@code FROM} source without naming it, so never an alias given without {@code AS}. */
+    private static final Set<String> CLAUSE_KEYWORDS = Set.of("WHERE", "ON", "USING", "JOIN", "CROSS", "INNER",
+            "LEFT", "RIGHT", "FULL", "NATURAL", "GROUP", "HAVING", "ORDER", "LIMIT", "OFFSET", "FETCH", "UNION",
+            "INTERSECT", "EXCEPT", "WINDOW", "WITH");
+    private static final Pattern MULTI_WORD_TYPE = Pattern.compile(
+            "DOUBLE\\s+PRECISION|(TIMESTAMP|TIME)(\\s*\\(\\s*\\d+\\s*\\))?\\s+WITH(OUT)?\\s+TIME\\s+ZONE",
+            Pattern.CASE_INSENSITIVE);
+    /** Trino's reserved words that are an expression on their own, so a parameter value, not a name. */
+    private static final Set<String> EXPRESSION_KEYWORDS = Set.of("TRUE", "FALSE", "NULL", "CURRENT_DATE",
+            "CURRENT_TIME", "CURRENT_TIMESTAMP", "LOCALTIME", "LOCALTIMESTAMP", "CURRENT_USER", "CURRENT_CATALOG",
+            "CURRENT_SCHEMA", "CURRENT_PATH");
+
+    private TrinoSqlCompatibility() {
+    }
+
+    /**
+     * {@code sql} with Trino's cast types, literal JSON paths and multi-argument UNNEST in DuckDB's syntax, and
+     * with each {@code to_iso8601} of a value written with its zone given that zone.
+     */
+    static String translate(String sql) {
+        if (sql == null) {
+            return null;
+        }
+        return translateSyntax(withZonedToIso8601(sql, false));
+    }
+
+    /** {@code sql} with Trino's cast types, literal JSON paths and multi-argument UNNEST in DuckDB's syntax. */
+    private static String translateSyntax(String sql) {
+        StringBuilder out = new StringBuilder(sql.length());
+        int i = 0;
+        while (i < sql.length()) {
+            int skipped = skipLiteralOrComment(sql, i);
+            if (skipped > i) {
+                out.append(sql, i, skipped);
+                i = skipped;
+                continue;
+            }
+            Rewrite unnest = multiArgumentUnnest(sql, i);
+            if (unnest != null) {
+                out.append(unnest.text());
+                i = unnest.end();
+                continue;
+            }
+            String function = functionAt(sql, i);
+            int open = function == null ? -1 : sql.indexOf('(', i + function.length());
+            int close = open < 0 ? -1 : matchingParen(sql, open);
+            if (close < 0) {
+                out.append(sql.charAt(i));
+                i++;
+                continue;
+            }
+            String inner = sql.substring(open + 1, close);
+            if (DATE_PARSE.equals(function)) {
+                out.append(translateDateParse(inner, sql.substring(i, close + 1)));
+                i = close + 1;
+                continue;
+            }
+            out.append(sql, i, open + 1)
+                    .append(CAST_FUNCTIONS.contains(function) ? translateCast(inner) : translatePathCall(inner))
+                    .append(')');
+            i = close + 1;
+        }
+        return out.toString();
+    }
+
+    // ---- the statement a query string holds ----
+
+    /**
+     * Whether {@code sql} holds more than one statement: anything but whitespace on both sides of a
+     * semicolon, a comment included. Athena (engine v3) rejects such a query at submission, so
+     * {@code SELECT 1; -- done} fails as {@code SELECT 1; SELECT 2} does, while {@code SELECT 1;;} and
+     * {@code ;SELECT 1} run. A semicolon in a literal, a quoted identifier (backticks included, as in
+     * Hive DDL) or a comment separates nothing. Athena reads Hive DDL by the same rules here, so a
+     * semicolon after a Hive {@code \'} escape in a literal separates statements on Athena too.
+     *
+     * <p>Trino ends a block comment at its first {@code *}{@code /}, but DuckDB, which runs the statement,
+     * nests them. A query is taken for several statements when either reading finds a second one, so text
+     * DuckDB would run as a second statement cannot pass for a comment or a literal here. Athena rejects such a
+     * query too, as a syntax error.
+     */
+    static boolean holdsSeveralStatements(String sql) {
+        return sql != null && (bounds(sql, false).several() || bounds(sql, true).several());
+    }
+
+    /**
+     * {@code sql} as Athena (engine v3) records, returns and runs it: without the whitespace and semicolons
+     * around it. {@code SELECT 1 ;\n} and {@code ;SELECT 1} become {@code SELECT 1}, for DDL and DML as for
+     * queries. A comment at either end stays, as does a semicolon in a literal. A query holding nothing else
+     * is returned as given.
+     */
+    static String recordedForm(String sql) {
+        if (sql == null) {
+            return null;
+        }
+        StatementBounds bounds = bounds(sql, false);
+        return bounds.start() >= 0 ? sql.substring(bounds.start(), bounds.end()) : sql;
+    }
+
+    /**
+     * {@code statement}, in its {@link #recordedForm}, with its {@code ?} placeholders bound to a query's
+     * {@code ExecutionParameters}, as Athena (engine v3) binds them.
+     *
+     * <p>Athena reads the values as the SQL text of an {@code EXECUTE ... USING} list: joined with commas,
+     * then read as expressions, one per placeholder in order. So a string arrives quoted ({@code 'eu'}) and
+     * a number bare ({@code 10}); {@code 1 + 1} is one expression, so {@code SELECT ? * 2} gives 4; and a
+     * line comment in a value runs on over the values after it, so {@code 1 -- x} and {@code 2} count as
+     * one. A value that is not one expression is read as a string instead (see {@link #usingListEntry}).
+     * Each expression replaces its placeholder in parentheses, with its comments blanked, so it keeps its
+     * precedence inside the statement; a lone literal goes in bare, so the statement reads as if it had been
+     * written there, a JSON path for {@link #translate} included.
+     *
+     * <p>A statement without placeholders runs as written, whatever parameters it is given, as on Athena.
+     * Otherwise the counts must match. If they don't, with no parameters at all included, Athena fails the
+     * query with Trino's error at where the statement starts:
+     *
+     * <pre>INVALID_PARAMETER_USAGE: line 1:1: Incorrect number of parameters: expected 2 but found 1</pre>
+     *
+     * A {@code ?} in a literal, a quoted identifier or a comment is not a placeholder.
+     *
+     * <p>TODO: named prepared statements ({@code PREPARE} / {@code EXECUTE ... USING}) bind the same way
+     * but are not supported.
+     *
+     * @throws AwsException when the counts differ, which fails the query
+     */
+    static String bindParameters(String statement, List<String> parameters) {
+        if (statement == null) {
+            return null;
+        }
+        List<Integer> placeholders = new ArrayList<>();
+        int i = 0;
+        while (i < statement.length()) {
+            int skipped = skipLiteralOrComment(statement, i);
+            if (skipped > i) {
+                i = skipped;
+                continue;
+            }
+            if (statement.charAt(i) == '?') {
+                placeholders.add(i);
+            }
+            i++;
+        }
+        if (placeholders.isEmpty()) {
+            return statement;
+        }
+        List<String> values = parameters == null || parameters.isEmpty()
+                ? List.of()
+                : splitTopLevel(String.join(", ", parameters.stream().map(TrinoSqlCompatibility::usingListEntry)
+                        .toList()), true);
+        if (values.size() != placeholders.size()) {
+            throw new AwsException("InvalidRequestException", "INVALID_PARAMETER_USAGE: " + statementPosition(statement)
+                    + ": Incorrect number of parameters: expected " + placeholders.size() + " but found " + values.size(),
+                    400);
+        }
+        StringBuilder bound = new StringBuilder(statement.length());
+        int last = 0;
+        for (int k = 0; k < placeholders.size(); k++) {
+            int at = placeholders.get(k);
+            String expression = withoutComments(values.get(k)).strip();
+            boolean literal = !expression.isEmpty() && (skipLiteralOrComment(expression, 0) == expression.length()
+                    || expression.chars().allMatch(c -> Character.isDigit(c) || c == '.'));
+            // Spaced where it would run into the text around it: 1 bound in SELECT ?e2 is not 1e2.
+            String before = at > 0 && runsInto(statement.charAt(at - 1)) ? " " : "";
+            String after = at + 1 < statement.length() && runsInto(statement.charAt(at + 1)) ? " " : "";
+            bound.append(statement, last, at).append(before).append(literal ? expression : "(" + expression + ")")
+                    .append(after);
+            last = at + 1;
+        }
+        return bound.append(statement, last, statement.length()).toString();
+    }
+
+    /** Whether a bound value next to {@code c} would join the token {@code c} belongs to. */
+    private static boolean runsInto(char c) {
+        return isIdentifierChar(c) || c == '.' || c == '\'' || c == '"' || c == '`';
+    }
+
+    /**
+     * {@code value} as Athena (engine v3) puts it in the {@code USING} list: as written when it is one
+     * expression, and otherwise as a string of its tokens, whitespace and comments dropped. Athena returns
+     * {@code 1); SELECT (2} as the string {@code 1);SELECT(2}, {@code 1; SELECT 2} as {@code 1;SELECT2} and
+     * {@code 1, 2} as the one parameter {@code 1,2}, so a value can neither end the statement nor add a
+     * parameter. A value is taken for more than one expression when, outside its literals and comments, it
+     * holds a semicolon or a comma outside brackets, its brackets don't balance or pair up ({@code (1]},
+     * {@code ([)]}), or it leaves a quote open:
+     * Athena returns {@code 'a} as the string {@code 'a}, and bound as written it would turn the literals after
+     * the placeholder inside out.
+     *
+     * <p>A lone name is not a value either: Athena returns {@code x} as the string {@code x} and {@code "x"} as
+     * {@code "x"}, even where a column has that name. The words that are expressions on their own, such as
+     * {@code TRUE}, {@code NULL} and {@code CURRENT_DATE} ({@link #EXPRESSION_KEYWORDS}), stay expressions, as
+     * on Athena.
+     *
+     * <p>TODO: Athena reads any value naming a column as a string ({@code x + 1} as {@code x+1}); only a lone
+     * name is here, and a longer expression naming one is bound as written. Nor is a value whose tokens make no
+     * expression ({@code 1 +}, {@code 1 2}) told apart, which takes a Trino expression parser: it is bound as
+     * written, and the query fails on DuckDB.
+     */
+    private static String usingListEntry(String value) {
+        StringBuilder tokens = new StringBuilder(value.length());
+        // The brackets still open, innermost last, so a close must match the latest open of its kind.
+        StringBuilder open = new StringBuilder();
+        boolean expression = true;
+        int i = 0;
+        while (i < value.length()) {
+            char c = value.charAt(i);
+            int skipped = skipLiteralOrComment(value, i);
+            if (skipped > i) {
+                if (c == '\'' || c == '"' || c == '`') {
+                    expression &= closedQuote(value, i);
+                    tokens.append(value, i, skipped);
+                }
+                i = skipped;
+                continue;
+            }
+            if (c == '(' || c == '[') {
+                open.append(c);
+            } else if (c == ')' || c == ']') {
+                boolean pairs = !open.isEmpty() && open.charAt(open.length() - 1) == (c == ')' ? '(' : '[');
+                expression &= pairs;
+                if (pairs) {
+                    open.setLength(open.length() - 1);
+                }
+            } else if (c == ';' || c == ',' && open.isEmpty()) {
+                expression = false;
+            }
+            if (!Character.isWhitespace(c)) {
+                tokens.append(c);
+            }
+            i++;
+        }
+        String text = tokens.toString();
+        boolean bareName = !text.isEmpty() && !Character.isDigit(text.charAt(0))
+                && text.chars().allMatch(ch -> isIdentifierChar((char) ch))
+                && !EXPRESSION_KEYWORDS.contains(text.toUpperCase(Locale.ROOT));
+        boolean quotedName = !text.isEmpty() && (text.charAt(0) == '"' || text.charAt(0) == '`')
+                && skipQuoted(text, 0) == text.length();
+        return expression && open.isEmpty() && !bareName && !quotedName ? value : "'" + text.replace("'", "''") + "'";
+    }
+
+    /** Whether the literal or quoted name starting at {@code i} is closed; {@link #skipQuoted} runs off an open one. */
+    private static boolean closedQuote(String sql, int i) {
+        // A character after the text tells a quote closed at the very end from one left open.
+        return skipQuoted(sql + " ", i) <= sql.length();
+    }
+
+    /**
+     * Where {@code statement} starts, as Trino locates an error on it: {@code line L:C}, both counted from 1,
+     * at its first token that is not a comment. {@code -- lead\nSELECT ?} is at {@code line 2:1}.
+     */
+    private static String statementPosition(String statement) {
+        int at = Math.max(bounds(statement, false).codeStart(), 0);
+        int line = 1;
+        int lineStart = 0;
+        for (int i = 0; i < at; i++) {
+            if (statement.charAt(i) == '\n') {
+                line++;
+                lineStart = i + 1;
+            }
+        }
+        return "line " + line + ":" + (at - lineStart + 1);
+    }
+
+    /**
+     * Where the statement of a query string lies. {@code start} is its first character that is neither
+     * whitespace nor a semicolon, -1 when there is none, and {@code end} is just past its last such token: a
+     * trailing comment included, the line break that ends a line comment not. {@code codeStart} is its first
+     * token that is not a comment either, -1 when it is all comments. {@code several} is whether such a token
+     * follows a semicolon that follows one. With {@code nestedComments}, block comments are read as DuckDB
+     * reads them (see {@link #skipLiteralOrComment(String, int, boolean)}).
+     */
+    private record StatementBounds(int start, int end, int codeStart, boolean several) {
+    }
+
+    private static StatementBounds bounds(String sql, boolean nestedComments) {
+        int start = -1;
+        int end = 0;
+        int codeStart = -1;
+        boolean semicolonAfterStatement = false;
+        boolean several = false;
+        int i = 0;
+        while (i < sql.length()) {
+            char c = sql.charAt(i);
+            if (Character.isWhitespace(c)) {
+                i++;
+                continue;
+            }
+            if (c == ';') {
+                semicolonAfterStatement |= start >= 0;
+                i++;
+                continue;
+            }
+            several |= semicolonAfterStatement;
+            start = start < 0 ? i : start;
+            int next = skipLiteralOrComment(sql, i, nestedComments);
+            boolean comment = sql.startsWith("--", i) || sql.startsWith("/*", i);
+            if (next == i) {
+                next = i + 1;
+            }
+            if (!comment && codeStart < 0) {
+                codeStart = i;
+            }
+            // A line comment runs to its line break, which is whitespace after the statement, not part of it.
+            end = next;
+            while (comment && end > i && Character.isWhitespace(sql.charAt(end - 1))) {
+                end--;
+            }
+            i = next;
+        }
+        return new StatementBounds(start, end, codeStart, several);
+    }
+
+    private static String translateCast(String inner) {
+        int as = lastTopLevel(inner, i -> keywordsEnd(inner, i, AS) > i);
+        if (as < 0) {
+            return translateSyntax(inner);
+        }
+        return translateSyntax(inner.substring(0, as)) + inner.substring(as, as + 2) + " "
+                + translateType(withoutComments(inner.substring(as + 2)).trim());
+    }
+
+    private static String translatePathCall(String inner) {
+        List<String> arguments = splitTopLevel(inner, true);
+        if (arguments.size() != 2) {
+            return translateSyntax(inner);
+        }
+        String path = arguments.get(1);
+        String pointer = jsonPointerLiteral(path.trim());
+        return translateSyntax(arguments.get(0)) + "," + (pointer == null ? translateSyntax(path) : " " + pointer);
+    }
+
+    /**
+     * {@code date_parse(string, format)} with a literal MySQL-style format as {@code strptime} with DuckDB's, cut to
+     * milliseconds, the precision of Trino's result. DuckDB's {@code strptime} takes only a constant format, so a
+     * format that is computed is left as written for DuckDB to reject. Trino reads a format as Joda does: a
+     * specifier it does not know is its letter ({@code %z} matches a {@code z}), {@code %w}, {@code %U}, {@code %u},
+     * {@code %V}, {@code %X} and {@code %D} fail the call, a two-digit year is one from 1970 to 2069 where DuckDB's
+     * is one from 1969 to 2068, and a time without a date is on 1970-01-01 where DuckDB's is on 1900-01-01, which is
+     * as far before as Trino's is after. The string is written once, bound by a lambda where it is read twice, so
+     * nested calls grow the query linearly.
+     */
+    private static String translateDateParse(String inner, String call) {
+        List<String> arguments = splitTopLevel(inner, true);
+        String format = arguments.size() == 2 ? withoutComments(arguments.get(1)).strip() : "";
+        if (!isStringLiteral(format)) {
+            return call.substring(0, call.indexOf('(') + 1) + translateSyntax(inner) + ")";
+        }
+        String input = translateSyntax(arguments.get(0));
+        String mysqlFormat = format.substring(1, format.length() - 1).replace("''", "'");
+        Character refused = firstSpecifier(mysqlFormat, REFUSED_DATE_SPECIFIERS);
+        if (refused != null) {
+            return "CASE WHEN (" + input + ") IS NULL THEN NULL ELSE CAST(error('INVALID_FUNCTION_ARGUMENT: %"
+                    + refused + " not supported in date format string') AS TIMESTAMP) END";
+        }
+        String parsed = parsedToMillis("strptime", input, duckDbTimeFormat(mysqlFormat, "%f"));
+        if (firstSpecifier(mysqlFormat, "f") != null) {
+            parsed = "list_transform([" + input + "], lambda floci_s: coalesce("
+                    + parsedToMillis("try_strptime", "floci_s", duckDbTimeFormat(mysqlFormat, "%f")) + ", "
+                    + parsedToMillis("strptime", "floci_s", duckDbTimeFormat(mysqlFormat, "%n")) + "))[1]";
+        }
+        if (firstSpecifier(mysqlFormat, "y") != null) {
+            return "floci_two_digit_year(" + parsed + ")";
+        }
+        return firstSpecifier(mysqlFormat, DATE_SPECIFIERS) != null ? parsed : "(" + parsed + " + INTERVAL 70 YEAR)";
+    }
+
+    private static String parsedToMillis(String function, String input, String duckFormat) {
+        return "date_trunc('millisecond', " + function + "(" + input + ", '" + duckFormat.replace("'", "''") + "'))";
+    }
+
+    /**
+     * A MySQL-style date format in the specifiers DuckDB's {@code strptime} reads, with {@code %f} as
+     * {@code fraction}: DuckDB's {@code %f} reads up to six digits and {@code %n} up to nine, but only into a
+     * nanosecond timestamp, which ends in 2262.
+     */
+    private static String duckDbTimeFormat(String format, String fraction) {
+        StringBuilder out = new StringBuilder(format.length() + 8);
+        int i = 0;
+        while (i < format.length()) {
+            char c = format.charAt(i);
+            if (c != '%') {
+                out.append(c);
+                i++;
+                continue;
+            }
+            if (i + 1 < format.length()) {
+                char specifier = format.charAt(i + 1);
+                out.append(specifier == 'f' ? fraction
+                        : MYSQL_TO_DUCKDB_SPECIFIERS.getOrDefault(specifier, String.valueOf(specifier)));
+            }
+            i += 2;
+        }
+        return out.toString();
+    }
+
+    /** The first specifier in {@code format} among {@code specifiers}, {@code %%} being a literal percent, or null. */
+    private static Character firstSpecifier(String format, String specifiers) {
+        for (int i = 0; i + 1 < format.length(); i++) {
+            if (format.charAt(i) == '%' && specifiers.indexOf(format.charAt(++i)) >= 0) {
+                return format.charAt(i);
+            }
+        }
+        return null;
+    }
+
+    /** The text replacing a construct, and the index just past the construct it replaces. */
+    private record Rewrite(String text, int end) {
+    }
+
+    /**
+     * The multi-argument {@code UNNEST} source starting at {@code i}, rewritten for DuckDB; null for anything else.
+     *
+     * <p>Trino zips the arrays of a multi-argument {@code UNNEST} into one row per position, padding the shorter ones
+     * with NULL, a NULL array counting as an empty one:
+     *
+     * <pre>CROSS JOIN UNNEST(names, vals) AS facet (column_name, value)</pre>
+     *
+     * DuckDB's {@code unnest} takes one argument, but a {@code SELECT} holding several {@code unnest} calls zips them
+     * the same way, NULL padding included, so the source becomes a lateral subquery with one call per array:
+     *
+     * <pre>CROSS JOIN LATERAL (SELECT unnest(names), unnest(vals)) AS facet (column_name, value)</pre>
+     *
+     * Checked against Athena (engine v3): the shorter array on either side, a NULL array beside another, both empty
+     * under {@code CROSS JOIN} (no rows) and under {@code LEFT JOIN ... ON TRUE} (one row of NULLs). The column list
+     * names the subquery's columns, as in Trino, rather than aliases inside it: DuckDB would resolve an array that
+     * names an outer column called like an earlier alias to that alias. Each array is translated too, so a
+     * {@code CAST(... AS ARRAY<JSON>)} in one still becomes DuckDB's, and comments in the arrays or the column list are
+     * dropped, so a line comment cannot run on over the text around it.
+     *
+     * <p>Any {@code UNNEST(} with two or more arguments, an alias and a column list naming one column per array is
+     * rewritten; that is only ever a {@code FROM} source. Without a column list, with one that doesn't name every
+     * array, or with a clause keyword where an alias given without {@code AS} would be, the source is left as written
+     * for DuckDB to reject. A single-argument {@code UNNEST} of an array needs nothing: DuckDB runs it as Athena does,
+     * {@code WITH ORDINALITY} included.
+     *
+     * <p>TODO: left as written are a multi-argument {@code UNNEST ... WITH ORDINALITY}, one without a column list,
+     * which Trino names by position, and a {@code MAP} argument, which Athena expands into key and value columns (a
+     * single-argument {@code UNNEST} of a {@code MAP} fails on DuckDB too).
+     */
+    private static Rewrite multiArgumentUnnest(String sql, int i) {
+        int close = callClose(sql, i, UNNEST);
+        if (close < 0) {
+            return null;
+        }
+        int open = skipSpaceAndComments(sql, i + UNNEST.length());
+        List<String> arrays = splitTopLevel(sql.substring(open + 1, close), true);
+        if (arrays.size() < 2) {
+            return null;
+        }
+        // The alias, after an optional AS; without AS, a word that ends the source is not one.
+        int aliasStart = skipSpaceAndComments(sql, close + 1);
+        boolean as = keywordsEnd(sql, aliasStart, AS) > aliasStart;
+        if (as) {
+            aliasStart = skipSpaceAndComments(sql, aliasStart + 2);
+        }
+        int aliasEnd = identifierEnd(sql, aliasStart);
+        String alias = sql.substring(aliasStart, aliasEnd);
+        if (alias.isEmpty() || !as && CLAUSE_KEYWORDS.contains(alias.toUpperCase(Locale.ROOT))) {
+            return null;
+        }
+        int columnsOpen = skipSpaceAndComments(sql, aliasEnd);
+        int columnsClose = columnsOpen < sql.length() && sql.charAt(columnsOpen) == '(' ? matchingParen(sql, columnsOpen) : -1;
+        if (columnsClose < 0) {
+            return null;
+        }
+        String columnList = withoutComments(sql.substring(columnsOpen + 1, columnsClose));
+        List<String> columns = splitTopLevel(columnList, true).stream().map(String::strip).toList();
+        if (columns.size() != arrays.size()
+                || !columns.stream().allMatch(column -> !column.isEmpty() && identifierEnd(column, 0) == column.length())) {
+            return null;
+        }
+        StringBuilder lateral = new StringBuilder("LATERAL (SELECT ");
+        for (int k = 0; k < arrays.size(); k++) {
+            lateral.append(k > 0 ? ", " : "").append("unnest(")
+                    .append(translateSyntax(withoutComments(arrays.get(k))).strip()).append(')');
+        }
+        return new Rewrite(lateral.append(") AS ").append(alias).append(" (").append(String.join(", ", columns))
+                .append(')').toString(), columnsClose + 1);
+    }
+
+    /** An expression giving an instant, and one giving the zone it is to be written in. */
+    private record ZonedValue(String instant, String zone) {
+    }
+
+    /**
+     * The {@code to_iso8601} call starting at {@code i} whose argument is written with its zone, rewritten to
+     * write the value in that zone; null for anything else.
+     *
+     * <p>Trino's zoned timestamp carries its zone and {@code to_iso8601} writes the zone's wall time and offset:
+     *
+     * <pre>to_iso8601(with_timezone(TIMESTAMP '2026-12-04 15:00:00', 'Asia/Tokyo'))  2026-12-04T15:00:00.000+09:00</pre>
+     *
+     * DuckDB's holds the instant alone, so the {@code to_iso8601} macro can only write UTC. Where the argument
+     * itself names the zone, the call becomes {@code floci_to_iso8601_zoned(instant, zone)}, which is given both:
+     * <ul>
+     *   <li>{@code with_timezone(x, z)}: zone {@code z}, a literal or any other expression;</li>
+     *   <li>{@code from_iso8601_timestamp(s)}: the {@code +hh:mm} or {@code -hh:mm} that ends {@code s}, and
+     *       otherwise UTC;</li>
+     *   <li>{@code at_timezone(x, z)} and {@code x AT TIME ZONE z}: zone {@code z}, and for the instant the same
+     *       value at zone {@code UTC}, the one zone at which the {@code timezone} macro's answer is the instant
+     *       itself rather than the zone's wall time.</li>
+     * </ul>
+     * Comments and parentheses around the argument are dropped first. The operator form is taken only when the
+     * text on each side of its last {@code AT TIME ZONE} is one operand (see {@link #isOperand}), since the
+     * operator binds tighter than any other: {@code a + b AT TIME ZONE z} zones {@code b} alone.
+     *
+     * <p>Any other argument is left to the {@code to_iso8601} macro, which writes UTC: a column, an alias, or a
+     * producer under another function or operator ({@code with_timezone(x, z) + INTERVAL '1' DAY}).
+     *
+     * <p>In a grouped query the argument may be a grouping expression, outside which DuckDB lets no column be
+     * named. So there the call is rewritten only where the rewrite names none: {@code with_timezone} with a
+     * literal zone, which keeps the expression as written, and {@code from_iso8601_timestamp} of a literal. The
+     * call is in a grouped query when {@code enclosingGrouped} says the text around {@code sql} is, or when a
+     * {@code GROUP BY} of {@code sql} governs it (see {@link #groupedAt}).
+     */
+    private static Rewrite zonedToIso8601(String sql, int i, boolean enclosingGrouped) {
+        int close = callClose(sql, i, TO_ISO8601);
+        if (close < 0) {
+            return null;
+        }
+        int open = skipSpaceAndComments(sql, i + TO_ISO8601.length());
+        boolean grouped = enclosingGrouped || groupedAt(sql, i);
+        ZonedValue value = zonedValue(withoutEnclosingParentheses(withoutComments(sql.substring(open + 1, close))),
+                grouped);
+        if (value == null) {
+            return null;
+        }
+        return new Rewrite("floci_to_iso8601_zoned(" + withZonedToIso8601(value.instant(), grouped) + ", "
+                + withZonedToIso8601(value.zone(), grouped) + ")", close + 1);
+    }
+
+    /**
+     * {@code sql} with each {@code to_iso8601} that {@link #zonedToIso8601} rewrites given its zone;
+     * {@code grouped} says whether {@code sql} is text taken from inside a grouped query.
+     */
+    private static String withZonedToIso8601(String sql, boolean grouped) {
+        StringBuilder out = new StringBuilder(sql.length());
+        int i = 0;
+        while (i < sql.length()) {
+            int skipped = skipLiteralOrComment(sql, i);
+            if (skipped > i) {
+                out.append(sql, i, skipped);
+                i = skipped;
+                continue;
+            }
+            Rewrite zoned = zonedToIso8601(sql, i, grouped);
+            if (zoned != null) {
+                out.append(zoned.text());
+                i = zoned.end();
+                continue;
+            }
+            out.append(sql.charAt(i));
+            i++;
+        }
+        return out.toString();
+    }
+
+    /**
+     * Whether a {@code GROUP BY} of {@code sql} governs the position {@code at}: one written outside every
+     * parenthesis, or inside parentheses that enclose {@code at} too. That is the query the position is in and
+     * each query around it, whose columns a subquery may name, and not a subquery beside or below it.
+     */
+    private static boolean groupedAt(String sql, int at) {
+        Deque<Integer> open = new ArrayDeque<>();
+        int i = 0;
+        while (i < sql.length()) {
+            int skipped = skipLiteralOrComment(sql, i);
+            if (skipped > i) {
+                i = skipped;
+                continue;
+            }
+            char c = sql.charAt(i);
+            if (c == '(') {
+                open.push(i);
+            } else if (c == ')' && !open.isEmpty()) {
+                open.pop();
+            } else if (keywordsEnd(sql, i, GROUP_BY) > i && (open.isEmpty() || encloses(sql, open.peek(), at))) {
+                return true;
+            }
+            i++;
+        }
+        return false;
+    }
+
+    /** Whether the parenthesis opening at {@code open} holds the position {@code at}; one never closed does. */
+    private static boolean encloses(String sql, int open, int at) {
+        int close = matchingParen(sql, open);
+        return open < at && (close < 0 || at < close);
+    }
+
+    /** Whether {@code text} is one string literal. */
+    private static boolean isStringLiteral(String text) {
+        return text.startsWith("'") && closedQuote(text, 0) && skipQuoted(text, 0) == text.length();
+    }
+
+    /**
+     * The instant and the zone of {@code expression} when it is written with its zone, and when the two name no
+     * column a {@code grouped} statement's grouping expression might leave out; null otherwise.
+     */
+    private static ZonedValue zonedValue(String expression, boolean grouped) {
+        List<String> withTimezone = callArguments(expression, "WITH_TIMEZONE");
+        if (withTimezone != null) {
+            return withTimezone.size() == 2 && (!grouped || isStringLiteral(withTimezone.get(1)))
+                    ? new ZonedValue(expression, withTimezone.get(1))
+                    : null;
+        }
+        List<String> parsed = callArguments(expression, "FROM_ISO8601_TIMESTAMP");
+        if (parsed != null) {
+            return parsed.size() == 1 && (!grouped || isStringLiteral(parsed.get(0)))
+                    ? new ZonedValue(expression, "floci_iso8601_zone(" + parsed.get(0) + ")")
+                    : null;
+        }
+        if (grouped) {
+            return null;
+        }
+        List<String> atTimezone = callArguments(expression, "AT_TIMEZONE");
+        if (atTimezone != null) {
+            return atTimezone.size() == 2
+                    ? new ZonedValue("at_timezone(" + atTimezone.get(0) + ", 'UTC')", atTimezone.get(1))
+                    : null;
+        }
+        int at = lastTopLevel(expression, i -> keywordsEnd(expression, i, AT_TIME_ZONE) > i);
+        if (at < 0) {
+            return null;
+        }
+        String operand = expression.substring(0, at).strip();
+        String zone = expression.substring(keywordsEnd(expression, at, AT_TIME_ZONE)).strip();
+        return isOperand(operand) && isOperand(zone)
+                ? new ZonedValue("at_timezone(" + operand + ", 'UTC')", zone)
+                : null;
+    }
+
+    /**
+     * The arguments of {@code expression}, each stripped, when it is one call of the function {@code name} and
+     * none of them is empty; null otherwise.
+     */
+    private static List<String> callArguments(String expression, String name) {
+        int close = callClose(expression, 0, name);
+        if (close < 0 || close < expression.length() - 1) {
+            return null;
+        }
+        int open = skipSpaceAndComments(expression, name.length());
+        List<String> arguments = splitTopLevel(expression.substring(open + 1, close), true).stream()
+                .map(String::strip).toList();
+        return arguments.stream().noneMatch(String::isEmpty) ? arguments : null;
+    }
+
+    /**
+     * Index of the {@code )} that closes a call of the function {@code name} whose name starts at {@code i}, or
+     * -1 when none starts there. A name that ends a longer one, or a qualified one ({@code schema.unnest}), is
+     * some other function; spaces and comments may stand between the name and its {@code (}.
+     */
+    private static int callClose(String sql, int i, String name) {
+        if (!sql.regionMatches(true, i, name, 0, name.length())
+                || i > 0 && (isIdentifierChar(sql.charAt(i - 1)) || sql.charAt(i - 1) == '.')) {
+            return -1;
+        }
+        int open = skipSpaceAndComments(sql, i + name.length());
+        return open < sql.length() && sql.charAt(open) == '(' ? matchingParen(sql, open) : -1;
+    }
+
+    /** {@code expression} stripped, and without the parentheses that enclose all of it. */
+    private static String withoutEnclosingParentheses(String expression) {
+        String inner = expression.strip();
+        while (inner.startsWith("(") && matchingParen(inner, 0) == inner.length() - 1) {
+            inner = inner.substring(1, inner.length() - 1).strip();
+        }
+        return inner;
+    }
+
+    /**
+     * Index just past the {@code keywords} that start at {@code i}, or {@code i} when they do not start there:
+     * whole words in that order, in either case, with spaces or comments between one and the next.
+     */
+    private static int keywordsEnd(String text, int i, List<String> keywords) {
+        int end = i;
+        for (String keyword : keywords) {
+            int start = end == i ? i : skipSpaceAndComments(text, end);
+            boolean spaced = end == i ? i == 0 || !isIdentifierChar(text.charAt(i - 1)) : start > end;
+            if (!spaced || !text.regionMatches(true, start, keyword, 0, keyword.length())) {
+                return i;
+            }
+            end = start + keyword.length();
+        }
+        return end < text.length() && isIdentifierChar(text.charAt(end)) ? i : end;
+    }
+
+    /**
+     * Whether comment-free {@code text} can only be one operand of {@code AT TIME ZONE}: outside its literals,
+     * quoted names, parentheses and square brackets it holds names, dots and spaces alone, and no word that is
+     * an operator or part of a {@code CASE}. So a literal ({@code TIMESTAMP '...'}, {@code 'Asia/Tokyo'}), a
+     * column, a call, an array element ({@code created[1]}) and another {@code AT TIME ZONE} are, and
+     * {@code a + b} is not.
+     */
+    private static boolean isOperand(String text) {
+        if (text.isEmpty()) {
+            return false;
+        }
+        int i = 0;
+        while (i < text.length()) {
+            char c = text.charAt(i);
+            int skipped = skipLiteralOrComment(text, i);
+            if (skipped > i) {
+                i = skipped;
+            } else if (c == '(' || c == '[') {
+                int close = matchingClose(text, i, c, c == '(' ? ')' : ']');
+                if (close < 0) {
+                    return false;
+                }
+                i = close + 1;
+            } else if (isIdentifierChar(c)) {
+                int end = identifierEnd(text, i);
+                if (OPERATOR_KEYWORDS.contains(text.substring(i, end).toUpperCase(Locale.ROOT))) {
+                    return false;
+                }
+                i = end;
+            } else if (Character.isWhitespace(c) || c == '.') {
+                i++;
+            } else {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * The index of the first character at or after {@code i} that is neither whitespace nor in a comment.
+     * {@link AthenaIcebergStatements} finds where a statement starts with it.
+     */
+    static int skipSpaceAndComments(String sql, int i) {
+        while (i < sql.length()) {
+            if (Character.isWhitespace(sql.charAt(i))) {
+                i++;
+            } else if (sql.startsWith("--", i) || sql.startsWith("/*", i)) {
+                i = skipLiteralOrComment(sql, i);
+            } else {
+                break;
+            }
+        }
+        return i;
+    }
+
+    /**
+     * The index just past the bare or double-quoted identifier at {@code i}, or {@code i} when none starts there.
+     * A double quote that never closes starts none, so neither an {@code UNNEST} alias nor a table name can run on
+     * to the end of the query. {@link AthenaIcebergStatements} reads the table a statement writes with it.
+     */
+    static int identifierEnd(String sql, int i) {
+        if (i < sql.length() && sql.charAt(i) == '"') {
+            // Not skipQuoted, which runs to the end of an unclosed quote rather than reporting it.
+            int j = i + 1;
+            while (j < sql.length()) {
+                if (sql.charAt(j) == '"') {
+                    if (j + 1 < sql.length() && sql.charAt(j + 1) == '"') {
+                        j += 2;
+                        continue;
+                    }
+                    return j + 1;
+                }
+                j++;
+            }
+            return i;
+        }
+        int end = i;
+        while (end < sql.length() && isIdentifierChar(sql.charAt(end))) {
+            end++;
+        }
+        return end;
+    }
+
+    /**
+     * {@code literal}, a SQL string holding a Trino JSONPath made of member names ({@code .a},
+     * {@code ["a b"]}) and array indexes, as a SQL string holding the JSON Pointer to the same value;
+     * null for anything else, a wildcard, a filter or a computed path included.
+     */
+    static String jsonPointerLiteral(String literal) {
+        if (literal.length() < 2 || literal.charAt(0) != '\'' || literal.charAt(literal.length() - 1) != '\''
+                || skipLiteralOrComment(literal, 0) != literal.length()) {
+            return null;
+        }
+        String path = literal.substring(1, literal.length() - 1).replace("''", "'").trim();
+        if (!path.startsWith("$")) {
+            return null;
+        }
+        StringBuilder pointer = new StringBuilder();
+        int i = 1;
+        while (i < path.length()) {
+            char c = path.charAt(i);
+            if (c == '.') {
+                int end = i + 1;
+                while (end < path.length() && (Character.isLetterOrDigit(path.charAt(end)) || path.charAt(end) == '_')) {
+                    end++;
+                }
+                if (end == i + 1) {
+                    return null;
+                }
+                pointer.append('/').append(pointerToken(path.substring(i + 1, end)));
+                i = end;
+            } else if (c == '[') {
+                int end = path.indexOf(']', i);
+                String member = end < 0 ? null : bracketMember(path, i + 1);
+                if (member != null) {
+                    pointer.append('/').append(pointerToken(member));
+                    i = bracketMemberEnd(path, i + 1);
+                } else if (end > i + 1 && path.substring(i + 1, end).trim().chars().allMatch(Character::isDigit)) {
+                    pointer.append('/').append(path.substring(i + 1, end).trim());
+                    i = end + 1;
+                } else {
+                    return null;
+                }
+            } else {
+                return null;
+            }
+            if (i < 0) {
+                return null;
+            }
+        }
+        return "'" + pointer.toString().replace("'", "''") + "'";
+    }
+
+    /** The name of a {@code ["..."]} member starting at {@code start}, its escapes undone, or null. */
+    private static String bracketMember(String path, int start) {
+        int i = start;
+        while (i < path.length() && Character.isWhitespace(path.charAt(i))) {
+            i++;
+        }
+        if (i >= path.length() || path.charAt(i) != '"') {
+            return null;
+        }
+        StringBuilder name = new StringBuilder();
+        for (i++; i < path.length(); i++) {
+            char c = path.charAt(i);
+            if (c == '\\' && i + 1 < path.length()) {
+                name.append(path.charAt(++i));
+            } else if (c == '"') {
+                return name.toString();
+            } else {
+                name.append(c);
+            }
+        }
+        return null;
+    }
+
+    /** Index just past the {@code ]} closing a {@code ["..."]} member starting at {@code start}, or -1. */
+    private static int bracketMemberEnd(String path, int start) {
+        int i = path.indexOf('"', start) + 1;
+        while (i < path.length() && path.charAt(i) != '"') {
+            i += path.charAt(i) == '\\' ? 2 : 1;
+        }
+        int close = i + 1;
+        while (close < path.length() && Character.isWhitespace(path.charAt(close))) {
+            close++;
+        }
+        return close < path.length() && path.charAt(close) == ']' ? close + 1 : -1;
+    }
+
+    private static String pointerToken(String name) {
+        return name.replace("~", "~0").replace("/", "~1");
+    }
+
+    /** A Trino type name in DuckDB's syntax. */
+    static String translateType(String type) {
+        int open = firstGenericOpen(type);
+        if (open < 0) {
+            return type;
+        }
+        String head = type.substring(0, open).trim().toUpperCase(Locale.ROOT);
+        int close = matchingGenericClose(type, open);
+        if (close != type.length() - 1) {
+            return type;
+        }
+        List<String> parameters = splitTopLevel(type.substring(open + 1, close), false);
+        return switch (head) {
+            case "ARRAY" -> parameters.size() == 1 ? translateType(parameters.getFirst().trim()) + "[]" : type;
+            case "MAP" -> parameters.size() == 2
+                    ? "MAP(" + translateType(parameters.get(0).trim()) + ", " + translateType(parameters.get(1).trim()) + ")"
+                    : type;
+            case "ROW" -> rowType(parameters);
+            default -> type;
+        };
+    }
+
+    private static String rowType(List<String> fields) {
+        List<String> translated = new ArrayList<>();
+        for (int i = 0; i < fields.size(); i++) {
+            String field = fields.get(i).trim();
+            int nameEnd = nameEnd(field);
+            boolean unnamed = nameEnd < 0 || MULTI_WORD_TYPE.matcher(field).matches()
+                    || field.substring(nameEnd).trim().startsWith("<") || field.substring(nameEnd).trim().startsWith("(");
+            translated.add(unnamed
+                    ? "field" + i + " " + translateType(field)
+                    : field.substring(0, nameEnd) + " " + translateType(field.substring(nameEnd).trim()));
+        }
+        return "STRUCT(" + String.join(", ", translated) + ")";
+    }
+
+    /** End of a ROW field's name: after a quoted name, or at the first whitespace; -1 for a lone type. */
+    private static int nameEnd(String field) {
+        if (field.startsWith("\"")) {
+            int end = skipQuoted(field, 0);
+            return end < field.length() ? end : -1;
+        }
+        for (int i = 0; i < field.length(); i++) {
+            char c = field.charAt(i);
+            if (c == '<' || c == '(') {
+                return -1;
+            }
+            if (Character.isWhitespace(c)) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /** The CAST or path-taking function whose name starts at {@code i} and is followed by {@code (}, or null. */
+    private static String functionAt(String sql, int i) {
+        if (i > 0 && isIdentifierChar(sql.charAt(i - 1))) {
+            return null;
+        }
+        for (List<String> names : List.of(CAST_FUNCTIONS, PATH_FUNCTIONS, List.of(DATE_PARSE))) {
+            for (String name : names) {
+                if (sql.regionMatches(true, i, name, 0, name.length())) {
+                    int j = i + name.length();
+                    while (j < sql.length() && Character.isWhitespace(sql.charAt(j))) {
+                        j++;
+                    }
+                    if (j < sql.length() && sql.charAt(j) == '(') {
+                        return name;
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static int matchingParen(String sql, int open) {
+        return matchingClose(sql, open, '(', ')');
+    }
+
+    /**
+     * Index of the {@code closer} that closes the {@code opener} at {@code open}, counting the pairs nested in
+     * between and passing over literals and comments, or -1.
+     */
+    private static int matchingClose(String sql, int open, char opener, char closer) {
+        int depth = 0;
+        int i = open;
+        while (i < sql.length()) {
+            int skipped = skipLiteralOrComment(sql, i);
+            if (skipped > i) {
+                i = skipped;
+                continue;
+            }
+            char c = sql.charAt(i);
+            if (c == opener) {
+                depth++;
+            } else if (c == closer && --depth == 0) {
+                return i;
+            }
+            i++;
+        }
+        return -1;
+    }
+
+    /** The last index outside parentheses, literals and comments at which {@code startsAt} holds, or -1. */
+    private static int lastTopLevel(String text, IntPredicate startsAt) {
+        int depth = 0;
+        int found = -1;
+        int i = 0;
+        while (i < text.length()) {
+            int skipped = skipLiteralOrComment(text, i);
+            if (skipped > i) {
+                i = skipped;
+                continue;
+            }
+            char c = text.charAt(i);
+            if (c == '(') {
+                depth++;
+            } else if (c == ')') {
+                depth--;
+            } else if (depth == 0 && startsAt.test(i)) {
+                found = i;
+            }
+            i++;
+        }
+        return found;
+    }
+
+    /** {@code text} with each comment outside literals and quoted identifiers turned into a space. */
+    private static String withoutComments(String text) {
+        StringBuilder out = new StringBuilder(text.length());
+        int i = 0;
+        while (i < text.length()) {
+            int skipped = skipLiteralOrComment(text, i);
+            if (skipped > i) {
+                boolean comment = text.startsWith("--", i) || text.startsWith("/*", i);
+                out.append(comment ? " " : text.substring(i, skipped));
+                i = skipped;
+            } else {
+                out.append(text.charAt(i));
+                i++;
+            }
+        }
+        return out.toString();
+    }
+
+    private static int skipLiteralOrComment(String sql, int i) {
+        return skipLiteralOrComment(sql, i, false);
+    }
+
+    /**
+     * Index just past the literal, quoted identifier or comment starting at {@code i}, or {@code i} when none
+     * starts there. A backtick-quoted identifier is skipped like a double-quoted one: Trino's lexer reads it as
+     * one token (and rejects it in a query), and Hive DDL names columns with it. A block comment ends at its
+     * first {@code *}{@code /}, as in Trino, or, with {@code nestedComments}, at the one matching its opening,
+     * as in DuckDB.
+     */
+    private static int skipLiteralOrComment(String sql, int i, boolean nestedComments) {
+        char c = sql.charAt(i);
+        if (c == '\'' || c == '"' || c == '`') {
+            return skipQuoted(sql, i);
+        }
+        if (sql.startsWith("--", i)) {
+            // A line comment ends at a carriage return as at a line feed, in Trino as in DuckDB.
+            int end = i + 2;
+            while (end < sql.length() && sql.charAt(end) != '\n' && sql.charAt(end) != '\r') {
+                end++;
+            }
+            return end < sql.length() ? end + 1 : sql.length();
+        }
+        if (sql.startsWith("/*", i) && !nestedComments) {
+            int end = sql.indexOf("*/", i + 2);
+            return end < 0 ? sql.length() : end + 2;
+        }
+        if (sql.startsWith("/*", i)) {
+            int depth = 0;
+            int j = i;
+            while (j < sql.length()) {
+                if (sql.startsWith("/*", j)) {
+                    depth++;
+                    j += 2;
+                } else if (sql.startsWith("*/", j)) {
+                    j += 2;
+                    if (--depth == 0) {
+                        return j;
+                    }
+                } else {
+                    j++;
+                }
+            }
+            return sql.length();
+        }
+        return i;
+    }
+
+    /** Index just past the literal or quoted identifier starting at {@code i}, doubled quotes included. */
+    private static int skipQuoted(String sql, int i) {
+        char quote = sql.charAt(i);
+        int j = i + 1;
+        while (j < sql.length()) {
+            if (sql.charAt(j) == quote) {
+                if (j + 1 < sql.length() && sql.charAt(j + 1) == quote) {
+                    j += 2;
+                    continue;
+                }
+                return j + 1;
+            }
+            j++;
+        }
+        return sql.length();
+    }
+
+    private static int firstGenericOpen(String type) {
+        int i = 0;
+        while (i < type.length()) {
+            char c = type.charAt(i);
+            if (c == '"') {
+                i = skipQuoted(type, i);
+                continue;
+            }
+            if (c == '<' || c == '(') {
+                return i;
+            }
+            i++;
+        }
+        return -1;
+    }
+
+    private static int matchingGenericClose(String type, int open) {
+        int depth = 0;
+        int i = open;
+        while (i < type.length()) {
+            char c = type.charAt(i);
+            if (c == '"') {
+                i = skipQuoted(type, i);
+                continue;
+            }
+            if (c == '<' || c == '(') {
+                depth++;
+            } else if ((c == '>' || c == ')') && --depth == 0) {
+                return i;
+            }
+            i++;
+        }
+        return -1;
+    }
+
+    /**
+     * {@code parameters} split at its top-level commas, outside parentheses and brackets, skipping quoted
+     * identifiers and, for function arguments, string literals and comments too.
+     */
+    private static List<String> splitTopLevel(String parameters, boolean sql) {
+        List<String> parts = new ArrayList<>();
+        int depth = 0;
+        int start = 0;
+        int i = 0;
+        while (i < parameters.length()) {
+            char c = parameters.charAt(i);
+            int skipped = sql ? skipLiteralOrComment(parameters, i) : c == '"' ? skipQuoted(parameters, i) : i;
+            if (skipped > i) {
+                i = skipped;
+                continue;
+            }
+            if (c == '<' && !sql || c == '(' || c == '[') {
+                depth++;
+            } else if (c == '>' && !sql || c == ')' || c == ']') {
+                depth--;
+            } else if (c == ',' && depth == 0) {
+                parts.add(parameters.substring(start, i));
+                start = i + 1;
+            }
+            i++;
+        }
+        parts.add(parameters.substring(start));
+        return parts;
+    }
+
+    private static boolean isIdentifierChar(char c) {
+        return Character.isLetterOrDigit(c) || c == '_';
+    }
+}

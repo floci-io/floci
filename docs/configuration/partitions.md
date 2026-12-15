@@ -124,19 +124,37 @@ a colon in that setting. Existing stored namespaces are not migrated or deleted 
   ids are the same literal in every partition, as the Sign-In model spells them.
 - **Hosted zones and console URLs**: load balancer and S3 website hosted zone ids come from a
   per-region table (`aws/region-facts.json`, generated from the Terraform provider and the CDK,
-  which transcribe the AWS General Reference, and from the China and GovCloud user guides); Network
+  which transcribe the AWS General Reference, and from the General Reference itself and the China,
+  GovCloud and EUSC user guides); Network
   load balancers have their own zone, distinct from the Application/Classic one. The CloudFront
-  hosted zone is published for `aws` and `aws-cn`; the SAML sign-on URL for five partitions. The console link in a CodePipeline
+  hosted zone is published for `aws`, `aws-cn` and `aws-eusc`. The
+  [European Sovereign Cloud Route 53 guide](https://docs.aws.eu/esc/latest/userguide/route53.html)
+  gives the sovereign zone ID. The SAML sign-on URL is published for five partitions. An
+  assertion may also be addressed to a Region's sign-in endpoint, as the
+  [commercial](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_enable-console-saml.html)
+  and [EUSC](https://docs.aws.eu/IAM/latest/UserGuide/id_roles_providers_enable-console-saml.html)
+  IAM guides give it, with or without the provider id: `https://us-east-1.signin.aws.amazon.com/saml`
+  and `https://us-east-1.signin.aws.amazon.com/saml/acs/<provider id>` beside the sign-on URL in
+  `aws`, and `https://eusc-de-east-1.signin.amazonaws-eusc.eu/saml` and
+  `https://eusc-de-east-1.signin.amazonaws-eusc.eu/saml/acs/<provider id>`, the only forms, in
+  `aws-eusc`. Floci assigns a SAML provider no id, so any id of the
+  `SAMLProviderUUID` shape is accepted. A trust policy's `saml:aud` is tested against the endpoint
+  the assertion was accepted for. The console link in a CodePipeline
   approval notification uses the console host of the pipeline's partition (`console.amazonaws.cn`
-  in China, `console.amazonaws-us-gov.com` in GovCloud), as the China and GovCloud user guides
-  state it; the path after the host is the commercial console's. A generated CloudFront
+  in China, `console.amazonaws-us-gov.com` in GovCloud, `eusc-de-east-1.console.amazonaws-eusc.eu`
+  in EUSC), as the China, GovCloud and EUSC user guides state it; the path after the host is the
+  commercial console's. A generated CloudFront
   distribution domain name ends in `cloudfront.cn` in China, as the China guide names the default
-  CloudFront domain, unless `floci.services.cloudfront.domain-suffix` is set. A regional API Gateway
-  custom domain reports the regional hosted zone the GovCloud guide states for `us-gov-west-1` and
-  `us-gov-east-1`. The ISO and EUSC regions have no load
+  CloudFront domain, unless `floci.services.cloudfront.domain-suffix` is set. When Floci has
+  neither a configured suffix nor a published suffix for the partition, it generates a name on
+  the commercial suffix and leaves the alias zone unset. A regional API Gateway
+  custom domain reports the regional hosted zone the AWS General Reference publishes for its region.
+  The ISO and EUSC regions have no load
   balancer hosted zones, and only the two ISO-F regions have an S3 website zone; where a table has
-  no row the field is omitted rather than guessed. An `EDGE` API Gateway REST API or custom domain is
-  refused outside the commercial partition (`BadRequestException`): GovCloud, EUSC and ISO have no
+  no row the field is omitted rather than guessed. The one exception is API Gateway, whose response
+  always carries a zone: a region with no row reports a placeholder, listed under the open questions
+  below. An `EDGE` API Gateway REST API or custom domain is
+  refused by Floci outside the commercial partition (`BadRequestException`). GovCloud and ISO have no
   CloudFront, and China has no edge-optimized API Gateway
   ([China API Gateway](https://docs.amazonaws.cn/en_us/aws/latest/userguide/api-gateway.html)).
   A Lambda function URL is refused in GovCloud and China (`InvalidParameterValueException` on
@@ -144,18 +162,23 @@ a colon in that setting. Existing stored namespaces are not migrated or deleted 
   [GovCloud](https://docs.aws.amazon.com/govcloud-us/latest/UserGuide/govcloud-lambda.html) and
   [China](https://docs.amazonaws.cn/en_us/aws/latest/userguide/lambda.html) guides list function URLs
   as not available.
-  A Cognito user pool custom domain (`CustomDomainConfig`) is refused in GovCloud and EUSC
+  A Cognito user pool custom domain (`CustomDomainConfig`) is refused in GovCloud, EUSC and China
   (`InvalidParameterException`), where the
   [GovCloud](https://docs.aws.amazon.com/govcloud-us/latest/UserGuide/govcloud-cog.html) and
   [EUSC](https://docs.aws.eu/esc/latest/userguide/cognito.html) guides list custom domains as not
-  available; prefix domains work there.
+  available, and the China guides list user pools as not available
+  ([Cognito](https://docs.amazonaws.cn/en_us/aws/latest/userguide/cognito.html)) and CloudFront as
+  not taking ACM certificates
+  ([CloudFront](https://docs.amazonaws.cn/en_us/aws/latest/userguide/cloudfront.html)); prefix
+  domains work there.
 - **VPC endpoint service names**: interface endpoints (as `DescribeVpcEndpointServices` lists them)
   are `com.amazonaws.<region>.<service>` everywhere, except the (region, service) pairs the CDK
   lists for China, ISO and EUSC, which reverse the DNS suffix (`cn.com.amazonaws.cn-north-1.lambda`).
   GovCloud keeps `com.amazonaws`. Gateway endpoints and their AWS-managed prefix lists (S3,
-  DynamoDB) are `com.amazonaws.<region>.<service>` in every partition. S3 offers both kinds: where
-  the two names agree it is one service carrying both types, and in China it is listed twice, the
-  gateway `com.amazonaws.cn-north-1.s3` and the interface `cn.com.amazonaws.cn-north-1.s3`.
+  DynamoDB) are `com.amazonaws.<region>.<service>` in every partition. Both offer both kinds: where
+  the two names agree it is one service carrying both types, and where they differ (S3 in China) it
+  is listed twice, the gateway `com.amazonaws.cn-north-1.s3` and the interface
+  `cn.com.amazonaws.cn-north-1.s3`.
 - **Lambda runtime images** pull from ECR Public (`public.ecr.aws`), which exists only in the
   commercial partition; point `FLOCI_SERVICES_LAMBDA_ECR_BASE_URI` at a mirror elsewhere.
 - **WAF `CLOUDFRONT` scope**: available only where CloudFront exists (`aws`, `aws-cn`), and its
@@ -263,15 +286,18 @@ the commercial value or Floci's own base host until sourced:
 - the Lambda function-URL host in the ISO and EUSC partitions (function URLs are refused in GovCloud
   and China, where the partition guides list them as not available);
 - whether AWS managed policy documents differ in content in China or GovCloud;
-- the API Gateway regional hosted zone per region outside GovCloud: only the two GovCloud zones
-  are sourced, and every other region reports one placeholder zone id;
+- the API Gateway regional hosted zone in the regions the General Reference does not list (China,
+  ISO, EUSC and `ap-southeast-6`): a custom domain there reports `Z2FDTNDATAQYL2`, a placeholder
+  that is no AWS zone, so a Route 53 alias built from it resolves to nothing on AWS;
 - the availability-zone id prefix of the ISO and EUSC regions: zone ids there keep the whole region
   (`us-iso-east-1-az1`), where the other partitions get AWS's short prefix (`use1-az1`, `usgw1-az1`,
   `cnn1-az1`);
 - S3 `LocationConstraint` enum values and Route 53 hosted zones for the ISO and EUSC regions;
-- the management console host in the ISO and EUSC partitions, where a CodePipeline approval
+- the management console host in the ISO partitions, where a CodePipeline approval
   notification keeps linking to the commercial `console.aws.amazon.com`;
-- the SAML sign-on URL in `aws-iso-e`, `aws-iso-f` and `aws-eusc`, where assertions keep being
+- the account ids behind the `amazon` and `aws-marketplace` image owner aliases outside the
+  commercial partition: `DescribeImages` answers the commercial owner ids everywhere;
+- the SAML sign-on URL in `aws-iso-e` and `aws-iso-f`, where assertions keep being
   checked against the commercial `https://signin.aws.amazon.com/saml`;
 - the exact error AWS WAF returns for the `CLOUDFRONT` scope in a partition without CloudFront
   (GovCloud, the ISO partitions): Floci refuses it with `WAFInvalidParameterException` and its own

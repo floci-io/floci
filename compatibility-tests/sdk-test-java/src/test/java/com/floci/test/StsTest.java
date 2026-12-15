@@ -63,8 +63,9 @@ class StsTest {
     private static String allowedRoleArn;
     private static String allowedRoleName;
 
-    // The console sign-on URL a bearer assertion names, per partition (the CDK region facts). A
-    // partition the CDK lists none for keeps the commercial URL, as Floci does.
+    // The console sign-on URL a bearer assertion names, per partition (the CDK region facts). EUSC
+    // has none: its IAM guide addresses the assertion to the Region's sign-in endpoint instead. A
+    // partition with neither keeps the commercial URL, as Floci does.
     private static final Map<String, String> SAML_SIGN_ON_URLS = Map.of(
             "aws", "https://signin.aws.amazon.com/saml",
             "aws-cn", "https://signin.amazonaws.cn/saml",
@@ -480,6 +481,9 @@ class StsTest {
     }
 
     private static String samlSignOnUrl() {
+        if ("aws-eusc".equals(TestFixtures.partition())) {
+            return "https://" + TestFixtures.region().id() + ".signin.amazonaws-eusc.eu/saml";
+        }
         return SAML_SIGN_ON_URLS.getOrDefault(TestFixtures.partition(), SAML_SIGN_ON_URLS.get("aws"));
     }
 }

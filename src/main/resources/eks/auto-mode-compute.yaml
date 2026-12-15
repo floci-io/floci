@@ -1,0 +1,181 @@
+# EKS Auto Mode compute on a Floci cluster: the NodePool, NodeClass and NodeClaim kinds Auto Mode installs, its
+# default NodeClass, and the built-in node pools the cluster's computeConfig.nodePools names (appended by Floci).
+# Floci launches nodes for pods its pools' nodes could take and keeps a NodeClaim for each.
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: nodepools.karpenter.sh
+  labels:
+    app.kubernetes.io/managed-by: floci
+spec:
+  group: karpenter.sh
+  scope: Cluster
+  names:
+    kind: NodePool
+    listKind: NodePoolList
+    plural: nodepools
+    singular: nodepool
+  versions:
+  - name: v1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    schema:
+      openAPIV3Schema:
+        type: object
+        properties:
+          spec:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+            properties:
+              template:
+                type: object
+                x-kubernetes-preserve-unknown-fields: true
+                properties:
+                  spec:
+                    type: object
+                    x-kubernetes-preserve-unknown-fields: true
+                    # As AWS's NodePool kind has them on an Auto Mode cluster (us-east-1, 2026-11-28): expireAfter's
+                    # schema and default, and the three rules of the node pool guide's limit ("the sum of expireAfter
+                    # and terminationGracePeriod can't exceed 21 days, and you can't set expireAfter to Never"),
+                    # verbatim. terminationGracePeriod's schema is Karpenter's published v1 one. The 336h default is
+                    # the one EksAutoModeNodeClaims gives a claim (DEFAULT_EXPIRE_AFTER): keep them in step.
+                    properties:
+                      expireAfter:
+                        type: string
+                        default: 336h
+                        pattern: ^(([0-9]+(s|m|h))+|Never)$
+                      terminationGracePeriod:
+                        type: string
+                        pattern: ^([0-9]+(s|m|h))+$
+                      nodeClassRef:
+                        type: object
+                        x-kubernetes-preserve-unknown-fields: true
+                        properties:
+                          group:
+                            type: string
+                          kind:
+                            type: string
+                    x-kubernetes-validations:
+                    - rule: "(self.nodeClassRef.group == 'eks.amazonaws.com' && self.nodeClassRef.kind == 'NodeClass' && has(self.terminationGracePeriod)) ? duration(self.expireAfter) + duration(self.terminationGracePeriod) <= duration('504h') : true"
+                      message: the sum of expireAfter and terminationGracePeriod may not exceed 21 days
+                    - rule: "(self.nodeClassRef.group == 'eks.amazonaws.com' && self.nodeClassRef.kind == 'NodeClass' && !has(self.terminationGracePeriod)) ? duration(self.expireAfter) <= duration('480h') : true"
+                      message: the sum of expireAfter and terminationGracePeriod (defaulted to 24h) may not exceed 21 days
+                    - rule: "(self.nodeClassRef.group == 'eks.amazonaws.com' && self.nodeClassRef.kind == 'NodeClass') ? self.expireAfter != 'Never' : true"
+                      message: expireAfter may not be set to Never
+          status:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: nodeclasses.eks.amazonaws.com
+  labels:
+    app.kubernetes.io/managed-by: floci
+spec:
+  group: eks.amazonaws.com
+  scope: Cluster
+  names:
+    kind: NodeClass
+    listKind: NodeClassList
+    plural: nodeclasses
+    singular: nodeclass
+  versions:
+  - name: v1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    schema:
+      openAPIV3Schema:
+        type: object
+        properties:
+          spec:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+          status:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: nodeclaims.karpenter.sh
+  labels:
+    app.kubernetes.io/managed-by: floci
+spec:
+  group: karpenter.sh
+  scope: Cluster
+  names:
+    kind: NodeClaim
+    listKind: NodeClaimList
+    plural: nodeclaims
+    singular: nodeclaim
+  versions:
+  - name: v1
+    served: true
+    storage: true
+    subresources:
+      status: {}
+    additionalPrinterColumns:
+    - name: Type
+      type: string
+      jsonPath: .metadata.labels.node\.kubernetes\.io/instance-type
+    - name: Capacity
+      type: string
+      jsonPath: .metadata.labels.karpenter\.sh/capacity-type
+    - name: Zone
+      type: string
+      jsonPath: .metadata.labels.topology\.kubernetes\.io/zone
+    - name: Node
+      type: string
+      jsonPath: .status.nodeName
+    - name: Ready
+      type: string
+      jsonPath: '.status.conditions[?(@.type=="Ready")].status'
+    - name: Age
+      type: date
+      jsonPath: .metadata.creationTimestamp
+    - name: ID
+      type: string
+      jsonPath: .status.providerID
+      priority: 1
+    - name: NodePool
+      type: string
+      jsonPath: .metadata.labels.karpenter\.sh/nodepool
+      priority: 1
+    - name: NodeClass
+      type: string
+      jsonPath: .spec.nodeClassRef.name
+      priority: 1
+    schema:
+      openAPIV3Schema:
+        type: object
+        properties:
+          spec:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+          status:
+            type: object
+            x-kubernetes-preserve-unknown-fields: true
+# The default NodeClass, which Floci leaves out without a node role.
+---
+apiVersion: eks.amazonaws.com/v1
+kind: NodeClass
+metadata:
+  name: default
+  labels:
+    app.kubernetes.io/managed-by: eks
+spec:
+  role: "%ROLE%"
+  subnetSelectorTerms:%SUBNET_TERMS%
+  securityGroupSelectorTerms:%SECURITY_GROUP_TERMS%
+  ephemeralStorage:
+    size: 80Gi
+    iops: 3000
+    throughput: 125
+  networkPolicy: DefaultAllow
+  networkPolicyEventLogs: Disabled
+  snatPolicy: Random

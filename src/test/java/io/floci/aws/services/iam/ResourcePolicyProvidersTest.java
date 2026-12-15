@@ -1,0 +1,116 @@
+package io.floci.aws.services.iam;
+
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.iam.IamPolicyEvaluator.ResourcePolicyDecision;
+import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
+import jakarta.enterprise.inject.Instance;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+class ResourcePolicyProvidersTest {
+
+    private static final String ACCOUNT = "111122223333";
+    private static final String KEY = "arn:aws:kms:us-east-1:" + ACCOUNT + ":key/1234abcd-12ab-34cd-56ef-1234567890ab";
+    private static final String ROLE = "arn:aws:iam::" + ACCOUNT + ":role/App";
+    private static final RequestPrincipal SESSION =
+            RequestPrincipal.roleSession("arn:aws:sts::" + ACCOUNT + ":assumed-role/App/s", ROLE);
+    private static final String POLICY = "{\"Version\":\"2012-10-17\",\"Statement\":[]}";
+
+    private final IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
+    private ResourcePolicyProvider kms;
+    private Instance<ResourcePolicyProvider> providers;
+
+    @BeforeEach
+    @SuppressWarnings("unchecked")
+    void setUp() {
+        kms = mock(ResourcePolicyProvider.class);
+        providers = mock(Instance.class);
+        when(providers.iterator()).thenAnswer(call -> List.of(kms).iterator());
+    }
+
+    @Test
+    void aGrantNamingTheCallersRoleAllowsTheRequestAndOneNamingItsAccountDelegatesToItsPolicies() {
+        when(kms.grantees(KEY, "kms:Decrypt", Map.of(), null)).thenReturn(List.of(ROLE));
+        assertEquals(ResourcePolicyDecision.GRANT, granted(ResourcePolicyDecision.MISSING_REQUIRED_ALLOW, KEY));
+
+        when(kms.grantees(KEY, "kms:Decrypt", Map.of(), null)).thenReturn(List.of("arn:aws:iam::" + ACCOUNT + ":root"));
+        assertEquals(ResourcePolicyDecision.ALLOW_ACCOUNT, granted(ResourcePolicyDecision.MISSING_REQUIRED_ALLOW, KEY));
+        // A key policy naming the caller already grants more than its account.
+        assertEquals(ResourcePolicyDecision.ALLOW, granted(ResourcePolicyDecision.ALLOW, KEY));
+
+        when(kms.grantees(KEY, "kms:Decrypt", Map.of(), null))
+                .thenReturn(List.of("arn:aws:iam::" + ACCOUNT + ":role/Other"));
+        assertEquals(ResourcePolicyDecision.MISSING_REQUIRED_ALLOW,
+                granted(ResourcePolicyDecision.MISSING_REQUIRED_ALLOW, KEY));
+    }
+
+    @Test
+    void aKeyPolicyNamingAnIamUserOfTheKeysAccountKeepsItsBoundaryExemptionBesideAGrant() {
+        String alice = "arn:aws:iam::" + ACCOUNT + ":user/alice";
+        String otherKey = "arn:aws:kms:us-east-1:444455556666:key/1234abcd-12ab-34cd-56ef-1234567890ab";
+        when(kms.grantees(anyString(), anyString(), any(), any())).thenReturn(List.of(alice));
+
+        assertEquals(ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER, ResourcePolicyProviders.withGrants(providers,
+                evaluator, ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER, RequestPrincipal.iam(alice), "kms:Decrypt",
+                KEY, Map.of(), null));
+        // Across accounts the key policy needs the caller's own policies too, and a grant does not.
+        assertEquals(ResourcePolicyDecision.GRANT, ResourcePolicyProviders.withGrants(providers, evaluator,
+                ResourcePolicyDecision.ALLOW_DIRECT_IAM_USER, RequestPrincipal.iam(alice), "kms:Decrypt", otherKey,
+                Map.of(), null));
+    }
+
+    @Test
+    void noGrantOverridesAnExplicitDenyOrDecidesAResourceWhoseGrantsAllowNothing() {
+        when(kms.grantees(anyString(), anyString(), any(), any())).thenReturn(List.of(ROLE));
+
+        assertEquals(ResourcePolicyDecision.EXPLICIT_DENY, granted(ResourcePolicyDecision.EXPLICIT_DENY, KEY));
+        assertEquals(ResourcePolicyDecision.NEUTRAL, granted(ResourcePolicyDecision.NEUTRAL, "arn:aws:s3:::b/k"));
+        assertEquals(ResourcePolicyDecision.NEUTRAL,
+                granted(ResourcePolicyDecision.NEUTRAL, "arn:aws:kms:us-east-1:" + ACCOUNT + ":alias/app"));
+        verify(kms, never()).grantees(anyString(), anyString(), any(), any());
+    }
+
+    @Test
+    void aRequestNamingNoResourceIsDecidedByTheGrantItNamesInANamespaceWithGrantsOnly() {
+        when(kms.grantees("*", "kms:RetireGrant", Map.of(), null)).thenReturn(List.of(ROLE));
+
+        assertEquals(ResourcePolicyDecision.GRANT, ResourcePolicyProviders.withGrants(providers, evaluator,
+                ResourcePolicyDecision.NEUTRAL, SESSION, "kms:RetireGrant", "*", Map.of(), null));
+        assertEquals(ResourcePolicyDecision.NEUTRAL, ResourcePolicyProviders.withGrants(providers, evaluator,
+                ResourcePolicyDecision.NEUTRAL, SESSION, "s3:ListAllMyBuckets", "*", Map.of(), null));
+        verify(kms, never()).grantees("*", "s3:ListAllMyBuckets", Map.of(), null);
+    }
+
+    @Test
+    void aPermissionTheKeyPolicyDoesNotGiveIsDecidedWithoutItTheAccountStillTheKeys() {
+        // "The kms:RetireGrant permission is not effective in a key policy or resource control policy."
+        when(kms.getResourcePolicies("kms", "kms:RetireGrant", KEY)).thenReturn(List.of(new ResourcePolicy(POLICY,
+                ACCOUNT)));
+        when(kms.getResourcePolicies("kms", "kms:RevokeGrant", KEY)).thenReturn(List.of(new ResourcePolicy(POLICY,
+                ACCOUNT)));
+
+        ResourcePolicy retiring = ResourcePolicyProviders.policiesFor(providers, "kms", "kms:RetireGrant", KEY)
+                .getFirst();
+        assertNull(retiring.policyDocument());
+        assertEquals(ACCOUNT, retiring.ownerAccountId());
+        assertEquals(POLICY, ResourcePolicyProviders.policiesFor(providers, "kms", "kms:RevokeGrant", KEY).getFirst()
+                .policyDocument());
+    }
+
+    private ResourcePolicyDecision granted(ResourcePolicyDecision decision, String resource) {
+        return ResourcePolicyProviders.withGrants(providers, evaluator, decision, SESSION, "kms:Decrypt", resource,
+                Map.of(), null);
+    }
+}
