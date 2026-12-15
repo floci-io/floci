@@ -184,6 +184,31 @@ class DlmServiceTest {
                 List.of(), List.of(), List.of(), null).stream().findAny().isPresent());
     }
 
+    /**
+     * IAM reads the tags of the lifecycle policy an ARN names in the account the ARN names, only when the whole ARN is
+     * that policy's: an account or partition holding no such policy, or another resource, names none.
+     */
+    @Test
+    void iamReadsTheTagsOfThePolicyItsWholeArnNames() throws Exception {
+        LifecyclePolicy created = service.createLifecyclePolicy(customPolicy("daily", "ENABLED"), REGION);
+        String arn = created.getPolicyArn();
+
+        assertEquals(Map.of("env", "test"), service.storedTags(arn));
+        assertEquals(Map.of(), service.storedTags(arn.replace("000000000000", "111111111111")));
+        assertEquals(Map.of(), service.storedTags(arn.replace("arn:aws:", "arn:aws-cn:")));
+        assertEquals(Map.of(), service.storedTags(arn.replace(REGION, "us-west-2")));
+        assertEquals(Map.of(), service.storedTags(arn + "x"));
+        assertEquals(Map.of(), service.storedTags("arn:aws:mq:us-east-1:000000000000:broker:b:" + created.getPolicyId()));
+
+        LifecyclePolicy foreign = new LifecyclePolicy();
+        foreign.setPolicyId(created.getPolicyId());
+        foreign.setPolicyArn(arn.replace("000000000000", "111111111111"));
+        foreign.setTags(Map.of("env", "prod"));
+        policies.putForAccount("111111111111", DlmService.storageKey(REGION, created.getPolicyId()), foreign);
+        assertEquals(Map.of("env", "prod"), service.storedTags(foreign.getPolicyArn()));
+        assertEquals(Map.of("env", "test"), service.storedTags(arn));
+    }
+
     private JsonNode customPolicy(String description, String state) throws Exception {
         return objectMapper.readTree("""
                 {"ExecutionRoleArn":"%s","Description":"%s","State":"%s","Tags":{"env":"test"},

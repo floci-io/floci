@@ -2,11 +2,11 @@ package io.floci.aws.services.aps;
 
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.HybridStorage;
-import io.floci.aws.core.storage.PersistentStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.aps.model.PrometheusWorkspace;
+import io.floci.core.storage.HybridStorage;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;

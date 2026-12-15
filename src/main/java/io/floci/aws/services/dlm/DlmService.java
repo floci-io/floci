@@ -30,6 +30,8 @@ public class DlmService implements Resettable, TagHandler {
 
     private static final Logger LOG = Logger.getLogger(DlmService.class);
     private static final String SERVICE = "dlm";
+    /** The start of a lifecycle policy's ARN resource, {@code policy/<id>}. */
+    private static final String POLICY_RESOURCE = "policy/";
     private static final Pattern DESCRIPTION = Pattern.compile("[0-9A-Za-z _-]{1,500}");
     private static final Pattern EXECUTION_ROLE_ARN = Pattern.compile(
             "arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::[0-9]+:role/.+");
@@ -72,7 +74,7 @@ public class DlmService implements Resettable, TagHandler {
         policy.setDateCreated(now);
         policy.setDateModified(now);
         policy.setPolicyArn(AwsArnUtils.Arn.of(
-                SERVICE, region, policies.accountId(), "policy/" + policyId).toString());
+                SERVICE, region, policies.accountId(), POLICY_RESOURCE + policyId).toString());
         policy.setPolicyDetails(readPolicyDetails(request.get("PolicyDetails")));
         policy.setTags(readTags(request.get("Tags"), false));
         policy.setDefaultPolicyType(optionalEnum(request, "DefaultPolicy", DEFAULT_POLICY_TYPES));
@@ -233,6 +235,28 @@ public class DlmService implements Resettable, TagHandler {
     @Override
     public Map<String, String> listTags(String region, String arn) {
         return Map.copyOf(policyForArn(region, arn).getTags());
+    }
+
+    /**
+     * The tags DLM holds on the lifecycle policy an ARN names, read in the account and Region the ARN names by the id it
+     * ends in ({@code policy/<id>}) without moving it, and matched on the whole ARN, so an ARN of another partition
+     * names none; empty for any other resource.
+     */
+    public Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, SERVICE)) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        if (!parsed.resource().startsWith(POLICY_RESOURCE)) {
+            return Map.of();
+        }
+        String policyId = parsed.resource().substring(POLICY_RESOURCE.length());
+        return AccountAwareStorageBackend.readInAccount(policies, parsed.accountId(),
+                        storageKey(parsed.region(), policyId))
+                .filter(policy -> arn.equals(policy.getPolicyArn()))
+                .map(LifecyclePolicy::getTags)
+                .<Map<String, String>>map(LinkedHashMap::new)
+                .orElse(Map.of());
     }
 
     @Override
@@ -576,7 +600,7 @@ public class DlmService implements Resettable, TagHandler {
         return true;
     }
 
-    private static String storageKey(String region, String policyId) {
+    static String storageKey(String region, String policyId) {
         return region + "::" + policyId;
     }
 

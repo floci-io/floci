@@ -125,7 +125,7 @@ public class ApiGatewayExecuteApiHostFilter implements ContainerRequestFilter {
         if (this.requestContext != null) {
             if (decision.owner() != null) {
                 this.requestContext.setAccountId(decision.owner().accountId());
-                this.requestContext.setRegion(decision.owner().region());
+                this.requestContext.applyRegion(decision.owner().region(), regionResolver);
             }
         }
 
@@ -245,13 +245,16 @@ public class ApiGatewayExecuteApiHostFilter implements ContainerRequestFilter {
         }
         String callerAccount = requestContext.getAccountId();
         String callerRegion = requestContext.getRegion();
+        String callerPartition = requestContext.getPartition();
         requestContext.setAccountId(owner.accountId());
-        requestContext.setRegion(owner.region());
+        requestContext.applyRegion(owner.region(), regionResolver);
         try {
             return action.get();
         } finally {
+            // The caller's own pair goes back as it was, unset included, so it is not derived again.
             requestContext.setAccountId(callerAccount);
             requestContext.setRegion(callerRegion);
+            requestContext.setPartition(callerPartition);
         }
     }
 

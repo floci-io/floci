@@ -12,7 +12,6 @@ import org.junit.jupiter.api.Test;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
-import static org.junit.jupiter.api.Assertions.fail;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 
@@ -86,9 +85,9 @@ class CfnCustomDomainEnsureHostIntegrationTest {
     }
 
     @Test
-    void stackRegistersEveryCustomDomainAndAReplacementButNotAnInPlaceUpdateOrTheDelete() throws Exception {
+    void stackRegistersEveryCustomDomainAndAReplacementButNotAnInPlaceUpdateOrTheDelete() {
         cloudFormation("CreateStack", Map.of("ApiDomainName", API_DOMAIN));
-        awaitStackStatus("CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(STACK, "CREATE_COMPLETE", CFN_AUTH);
 
         verify(certificateManager).ensureHost(API_DOMAIN);
         verify(certificateManager).ensureHost(IOT_DOMAIN);
@@ -96,12 +95,12 @@ class CfnCustomDomainEnsureHostIntegrationTest {
         verifyNoMoreInteractions(certificateManager);
 
         cloudFormation("UpdateStack", Map.of("ApiDomainName", API_DOMAIN, "IotStatus", "DISABLED"));
-        awaitStackStatus("UPDATE_COMPLETE");
+        CfnStackWaits.awaitStatus(STACK, "UPDATE_COMPLETE", CFN_AUTH);
 
         verifyNoMoreInteractions(certificateManager);
 
         cloudFormation("UpdateStack", Map.of("ApiDomainName", RENAMED_API_DOMAIN, "IotStatus", "DISABLED"));
-        awaitStackStatus("UPDATE_COMPLETE");
+        CfnStackWaits.awaitStatus(STACK, "UPDATE_COMPLETE", CFN_AUTH);
 
         verify(certificateManager).ensureHost(RENAMED_API_DOMAIN);
         verifyNoMoreInteractions(certificateManager);
@@ -128,30 +127,5 @@ class CfnCustomDomainEnsureHostIntegrationTest {
             index++;
         }
         request.when().post("/").then().statusCode(200);
-    }
-
-    private static String describeStack() {
-        return given()
-            .contentType("application/x-www-form-urlencoded")
-            .header("Authorization", CFN_AUTH)
-            .formParam("Action", "DescribeStacks")
-            .formParam("StackName", STACK)
-        .when().post("/").then().extract().asString();
-    }
-
-    /** Stack operations run on a background executor; wait for the terminal status. */
-    private static void awaitStackStatus(String expected) throws InterruptedException {
-        String body = "";
-        for (int i = 0; i < 200; i++) {
-            body = describeStack();
-            if (body.contains("<StackStatus>" + expected + "</StackStatus>")) {
-                return;
-            }
-            if (body.contains("FAILED</StackStatus>") || body.contains("ROLLBACK_COMPLETE</StackStatus>")) {
-                fail("stack did not reach " + expected + ": " + body);
-            }
-            Thread.sleep(50);
-        }
-        fail("stack did not reach " + expected + " within the timeout: " + body);
     }
 }

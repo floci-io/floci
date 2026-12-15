@@ -461,6 +461,25 @@ class PipesTargetInvokerTest {
     }
 
     @Test
+    void invoke_surfacesAThrottledTargetFunctionAsAFailure() {
+        Pipe pipe = createPipe("arn:aws:lambda:us-east-1:000000000000:function:my-fn", null);
+        doThrow(new AwsException("TooManyRequestsException", "Rate Exceeded.", 429)).when(lambdaService)
+                .invoke(anyString(), anyString(), any(byte[].class), any(InvocationType.class));
+
+        AwsException thrown = assertThrows(AwsException.class, () -> invoker.invoke(pipe, "{}", "us-east-1"));
+        assertEquals("TooManyRequestsException", thrown.getErrorCode());
+    }
+
+    @Test
+    void publishDeadLetter_publishesTheMessageWithoutASubjectOrAttributes() {
+        String topic = "arn:aws:sns:eu-west-1:000000000000:pipe-dlq-topic";
+
+        invoker.publishDeadLetter(topic, "{\"version\":\"1.0\"}", "us-east-1");
+
+        verify(snsService).publish(topic, null, "{\"version\":\"1.0\"}", null, "eu-west-1");
+    }
+
+    @Test
     void inputTemplate_objectValuePreservedAsJson() {
         String region = "us-east-1";
         ObjectNode tp = MAPPER.createObjectNode();

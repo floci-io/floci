@@ -67,7 +67,7 @@ The Airflow container is pointed back at Floci itself (`AWS_ENDPOINT_URL`, place
 Amazon MWAA runs an environment's workers in the subnets its `NetworkConfiguration` names. Floci puts the Airflow container on that VPC's Docker network, at an address leased from the first subnet, the way it places EC2 instances and VPC-configured Lambda functions, so a DAG reaches an EC2 instance, or anything else in the VPC, by its private IP. The container keeps the network it was created on, where its metadata database is. A subnet EC2 does not know, or `FLOCI_SERVICES_EC2_VPC_NETWORKS_ENABLED=false`, leaves it there alone. Security groups are not enforced, as for EC2. As on AWS, `DeleteSubnet` refuses a subnet an environment uses (`DependencyViolation`), and `UpdateEnvironment` changes only the security groups: an environment's subnets, and so its VPC, are fixed at creation.
 
 !!! note "Docker socket required"
-    Real mode starts privileged Docker containers. Mount the Docker socket and set the Docker network so containers can reach each other.
+    Real mode starts Docker containers. Mount the Docker socket and set the Docker network so containers can reach each other.
 
 ```yaml
 services:

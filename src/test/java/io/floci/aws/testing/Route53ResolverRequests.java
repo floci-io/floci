@@ -24,6 +24,16 @@ public final class Route53ResolverRequests {
         return send(given().port(port), action, body, authorization);
     }
 
+    /**
+     * A rule named {@code name} of {@code type} covering {@code domain}, as the listings that page or filter rules
+     * need one in hand. Returns the id of the rule the create answers with.
+     */
+    public static String createRule(String name, String type, String domain, String authorization) {
+        return call("CreateResolverRule", "{\"CreatorRequestId\":\"" + name + "\",\"Name\":\"" + name
+                + "\",\"RuleType\":\"" + type + "\",\"DomainName\":\"" + domain + "\"}", authorization)
+                .statusCode(200).extract().path("ResolverRule.Id");
+    }
+
     private static ValidatableResponse send(RequestSpecification request, String action, String body,
                                             String authorization) {
         return request.contentType(CONTENT_TYPE)

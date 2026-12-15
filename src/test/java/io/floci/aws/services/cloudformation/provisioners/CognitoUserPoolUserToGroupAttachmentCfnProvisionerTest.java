@@ -2,8 +2,6 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.core.common.JsonNodes;
-import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.cognito.model.CognitoGroup;
@@ -11,6 +9,7 @@ import io.floci.aws.services.cognito.model.CognitoUser;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -24,6 +23,7 @@ import java.util.Set;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -93,11 +93,13 @@ class CognitoUserPoolUserToGroupAttachmentCfnProvisionerTest {
     @Test
     void anUnchangedUpdateKeepsTheIdAndCallsNothingOnCognito() {
         StackResource r = resource(ID_A);
+        ObjectNode previous = props(POOL, "grp-a", "user-one");
 
-        provisioner.provision(r, props(POOL, "grp-a", "user-one"), ctx(ID_A));
+        provisioner.provision(r, props(POOL, "grp-a", "user-one"), ctx(ID_A, previous));
 
         assertEquals(ID_A, r.getPhysicalId());
         assertFalse(provisioner.hasReplacementUpdate(r));
+        assertNull(provisioner.updateCleanupPhysicalId(r));
         verifyNoInteractions(cognito);
     }
 
@@ -141,7 +143,8 @@ class CognitoUserPoolUserToGroupAttachmentCfnProvisionerTest {
         clearInvocations(cognito);
 
         AwsException failure = assertThrows(AwsException.class,
-                () -> provisioner.provision(r, props("pool", "a|b", "c"), ctx("pool|a|b|c")));
+                () -> provisioner.provision(r, props("pool", "a|b", "c"),
+                        ctx("pool|a|b|c", props("pool", "a", "b|c"))));
 
         assertEquals("ValidationError", failure.getErrorCode());
         assertEquals("CloudFormation cannot update a stack when a custom-named resource requires replacing. "
@@ -190,22 +193,30 @@ class CognitoUserPoolUserToGroupAttachmentCfnProvisionerTest {
         assertEquals(Set.of(idC), recordedIds(r));
     }
 
-    @Test
-    void aGroupNameChangeIsAReplacementWhoseCleanupRemovesOnlyTheOldMembership() {
+    @ParameterizedTest
+    @CsvSource({
+        POOL + ", grp-b, user-one",
+        "us-east-1_other, grp-a, user-one",
+        POOL + ", grp-a, user-two"
+    })
+    void aChangedPropertyReplacesTheMembershipAndCleanupRemovesOnlyTheOldOne(
+            String userPoolId, String groupName, String username) {
         StackResource r = created(POOL, "grp-a", "user-one");
+        ObjectNode previous = props(POOL, "grp-a", "user-one");
 
-        provisioner.provision(r, props(POOL, "grp-b", "user-one"), ctx(ID_A));
+        provisioner.provision(r, props(userPoolId, groupName, username), ctx(ID_A, previous));
 
-        verify(cognito).adminAddUserToGroup(POOL, "grp-b", "user-one");
-        assertEquals(ID_B, r.getPhysicalId());
+        verify(cognito).adminAddUserToGroup(userPoolId, groupName, username);
+        assertEquals(userPoolId + "|" + groupName + "|" + username, r.getPhysicalId());
         assertTrue(provisioner.hasReplacementUpdate(r));
         assertEquals(ID_A, provisioner.updateCleanupPhysicalId(r));
+        verify(cognito, never()).adminRemoveUserFromGroup(any(), any(), any());
 
         UpdateCleanupResult result = provisioner.completeUpdate(r);
 
         assertTrue(result.complete());
         verify(cognito).adminRemoveUserFromGroup(POOL, "grp-a", "user-one");
-        verify(cognito, never()).adminRemoveUserFromGroup(POOL, "grp-b", "user-one");
+        verify(cognito, never()).adminRemoveUserFromGroup(userPoolId, groupName, username);
         assertFalse(provisioner.hasReplacementUpdate(r));
     }
 
@@ -333,12 +344,12 @@ class CognitoUserPoolUserToGroupAttachmentCfnProvisionerTest {
     }
 
     private ProvisionContext ctx(String priorPhysicalId) {
-        CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
-        when(engine.resolve(any())).thenAnswer(inv -> {
-            JsonNode node = inv.getArgument(0);
-            return node == null ? null : JsonNodes.asText(node);
-        });
-        return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack", priorPhysicalId);
+        return ctx(priorPhysicalId, null);
+    }
+
+    private ProvisionContext ctx(String priorPhysicalId, JsonNode priorProperties) {
+        return new ProvisionContext(ProvisionContexts.passthroughEngine(), "us-east-1", "000000000000", "my-stack",
+                priorPhysicalId, event -> {}, priorProperties);
     }
 
     private ObjectNode props(String userPoolId, String groupName, String username) {

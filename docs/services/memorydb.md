@@ -63,6 +63,14 @@ snapshot and multi-Region cluster when it names them. The reference lists no ACL
 `CreateUser`, so a new ACL is checked on the users its `UserNames` lists, and a new user, or an ACL
 listing none, on `*`.
 
+A user whose authentication mode is IAM signs in only when the credential that signed its token may
+connect, as the MemoryDB guide says: "The IAM identity needs an associated policy to grant the
+`memorydb:Connect` action to the MemoryDB cluster and MemoryDB user". The proxy checks
+`memorydb:Connect` on the cluster's ARN and on the user's, with each one's tags as
+`aws:ResourceTag/<key>`, and the token's long-term key has to belong to the cluster's account. The
+guide says only that "IAM authentication doesn't support all global condition context keys", naming
+none, so Floci gives the check no `aws:SourceIp`.
+
 ## Configuration
 
 | Variable | Default | Description |

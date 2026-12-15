@@ -2,6 +2,7 @@ package io.floci.aws.services.firehose;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.KinesisStreamSource;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.S3Destination;
@@ -16,7 +17,6 @@ import tools.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 
 @ApplicationScoped
@@ -163,7 +163,14 @@ public class FirehoseJsonHandler {
                     throw new AwsException("ValidationException",
                             "ExclusiveStartDeliveryStreamName must be a valid delivery stream name.", 400);
                 }
-                FirehoseService.DeliveryStreamPage page = firehoseService.listDeliveryStreams(limit, startName);
+                JsonNode typeNode = request.get("DeliveryStreamType");
+                String typeFilter = typeNode == null || typeNode.isNull() ? null : JsonNodes.asText(typeNode);
+                if (typeFilter != null && (!typeNode.isString() || !DELIVERY_STREAM_TYPES.contains(typeFilter))) {
+                    throw SmithyValidationErrors.validationException(SmithyValidationErrors.notInEnum(
+                            typeFilter, "deliveryStreamType", DELIVERY_STREAM_TYPES));
+                }
+                FirehoseService.DeliveryStreamPage page =
+                        firehoseService.listDeliveryStreams(limit, startName, typeFilter);
                 yield Response.ok(Map.of(
                         "DeliveryStreamNames", page.names(),
                         "HasMoreDeliveryStreams", page.hasMore())).build();
@@ -289,7 +296,7 @@ public class FirehoseJsonHandler {
     }
 
     /** DeliveryStreamType values the 2015-08-04 model enumerates. */
-    private static final Set<String> DELIVERY_STREAM_TYPES = Set.of(
+    private static final List<String> DELIVERY_STREAM_TYPES = List.of(
             "DirectPut", "KinesisStreamAsSource", "MSKAsSource", "DatabaseAsSource");
 
     /**

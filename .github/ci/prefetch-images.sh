@@ -77,6 +77,10 @@ if starts Ec2GuestShutdownDockerNightlyIntegrationTest; then
     ecr public.ecr.aws/docker/library/alpine:latest
     pull alpine:3.21
 fi
+# Ec2SshdRestartDockerNightlyIntegrationTest launches ami-alpine with a key pair.
+if starts Ec2SshdRestartDockerNightlyIntegrationTest; then
+    ecr public.ecr.aws/docker/library/alpine:latest
+fi
 # EksNodeRestartDockerNightlyIntegrationTest attaches a volume to a k3s node through the same volume helper; the k3s
 # image is pulled for the /eks/ package below.
 if starts EksNodeRestartDockerNightlyIntegrationTest; then
@@ -142,13 +146,22 @@ REGISTRY_IMAGE="$(test_image REGISTRY)"
 starts EcsImagePullDockerIntegrationTest && [ -n "$REGISTRY_IMAGE" ] && pull "$REGISTRY_IMAGE"
 PYTHON_ALPINE_IMAGE="$(test_image PYTHON_ALPINE)"
 starts ContainerCaBundleDockerIntegrationTest EcsCredentialsProxyDockerNightlyIntegrationTest SageMakerDockerNightlyIntegrationTest \
+    EmulatorSuffixPublicZoneDockerNightlyIntegrationTest \
     && [ -n "$PYTHON_ALPINE_IMAGE" ] && pull "$PYTHON_ALPINE_IMAGE"
-# DNS lifecycle guests use Python, including inherited protected/shared checks. Their network helpers build
-# from alpine:3.21 locally, so prefetch the base rather than pulling the locally built helper image.
+# DNS lifecycle guests use Python, including inherited protected/shared checks, and so does the unprivileged EC2
+# instance check. Their network helpers build from alpine:3.21 locally, so prefetch the base rather than pulling the
+# locally built helper image.
 if starts EcsPrivateDnsGuestDockerNightlyIntegrationTest EcsSharedPrivateDnsGuestDockerNightlyIntegrationTest \
           EcsProtectedPrivateDnsGuestDockerNightlyIntegrationTest Ec2PrivateDnsGuestDockerNightlyIntegrationTest \
-          Ec2ProtectedPrivateDnsGuestDockerNightlyIntegrationTest; then
+          Ec2ProtectedPrivateDnsGuestDockerNightlyIntegrationTest Ec2UnprivilegedInstanceDockerNightlyIntegrationTest; then
     [ -n "$PYTHON_ALPINE_IMAGE" ] && pull "$PYTHON_ALPINE_IMAGE"
+    pull alpine:3.21
+fi
+# VPC route scripts run from the network helper, built from alpine:3.21 locally, in a busybox container's namespace;
+# a VPC peering or transit gateway router runs the network helper too.
+if starts Ec2InstanceRoutesDockerNightlyIntegrationTest EksVpcRouteProgrammingDockerNightlyIntegrationTest \
+        VpcPeeringDockerNightlyIntegrationTest TransitGatewayDockerNightlyIntegrationTest; then
+    [ -n "$BUSYBOX_IMAGE" ] && pull "$BUSYBOX_IMAGE"
     pull alpine:3.21
 fi
 CORRETTO_8_IMAGE="$(test_image CORRETTO_8)"
@@ -237,6 +250,8 @@ if starts DocDbClusterRestartDockerNightlyIntegrationTest DocDbClusterSnapshotDo
     || grep -q '/docdb/' "$SHARD_FILE"; then
     configured_image docdb default-image
 fi
+# ElastiCacheOTelMetricsDockerNightlyIntegrationTest reads the metrics of a Valkey group on the default image.
+starts ElastiCacheOTelMetricsDockerNightlyIntegrationTest && pull valkey/valkey:8
 grep -q '/elasticache/' "$SHARD_FILE" && { pull valkey/valkey:8; pull memcached:1.6; }
 grep -q '/memorydb/'    "$SHARD_FILE" && pull valkey/valkey:8
 grep -q '/ecr/'         "$SHARD_FILE" && pull registry:2
@@ -257,20 +272,29 @@ grep -q 'AppSyncJsResolverDockerNightlyIntegrationTest' "$SHARD_FILE" && [ -n "$
 # application.yml. The other services/rds classes mock the container layer.
 SQLSERVER_IMAGE="$(grep -oE 'default-sql-server-image: *"[^"]+"' src/main/resources/application.yml | grep -oE '"[^"]+"' | tr -d '"')"
 grep -q 'RdsAwsDockerNightlyIntegrationTest' "$SHARD_FILE" && [ -n "$SQLSERVER_IMAGE" ] && pull "$SQLSERVER_IMAGE"
+# The S3 Select checks run their queries on the floci-duck sidecar, whose pin lives in application.yml's duck section.
+if starts S3SelectDuckDockerNightlyIntegrationTest S3SelectDuckAuthEnforcedDockerNightlyIntegrationTest; then
+    DUCK_IMAGE="$(sed -n '/^    duck:$/,/^    [a-z]/p' src/main/resources/application.yml 2>/dev/null \
+        | grep -oE 'default-image: *"[^"]+"' | grep -oE '"[^"]+"' | tr -d '"')"
+    [ -n "$DUCK_IMAGE" ] && pull "$DUCK_IMAGE"
+fi
 # Postgres is the most-pulled image in CI: Redshift pins it in application.yml, RDS adapts
 # postgres:<version>-alpine to the engine version its tests request (16.3), and the CloudFormation
 # provisioner tests reach it through Redshift. It was pulled inline in every shard.
 REDSHIFT_PG_IMAGE="$(grep -oE 'image-version: *postgres:[^ ]+' src/main/resources/application.yml | awk '{print $2}')"
 grep -qE '/redshift/|/cloudformation/|GlueRedshiftEtlDockerNightlyIntegrationTest|RdsZeroEtlInitialLoadDockerNightlyIntegrationTest|RdsZeroEtlReplicationDockerNightlyIntegrationTest' "$SHARD_FILE" && [ -n "$REDSHIFT_PG_IMAGE" ] && pull "$REDSHIFT_PG_IMAGE"
-grep -qE '/rds/|/rdsdata/' "$SHARD_FILE" && pull postgres:16.3-alpine
+grep -qE '/rds/|/rdsdata/|RedshiftFederatedPostgresDockerNightlyIntegrationTest' "$SHARD_FILE" && pull postgres:16.3-alpine
 # RdsEndpointsInVpcDockerNightlyIntegrationTest serves each instance through a relay on EC2's socat image.
 starts RdsEndpointsInVpcDockerNightlyIntegrationTest && configured_image ec2 socat-image
 # ElbV2AddressesInVpcDockerNightlyIntegrationTest runs its node relays, targets and client on EC2's socat image.
 starts ElbV2AddressesInVpcDockerNightlyIntegrationTest && configured_image ec2 socat-image
 # The template-database restore fixture selects its own PostgreSQL image.
-# Read that override so its first CreateDBInstance does not also have to pull PostGIS.
+# Read its inline override or named test profile so the first CreateDBInstance need not pull PostGIS.
 POSTGIS_TEST="$(find src/test/java -name RdsTemplateDatabaseRestoreDockerNightlyIntegrationTest.java -print -quit)"
-POSTGIS_IMAGE="$(awk -F'"' '$2 == "floci.services.rds.default-postgres-image" { print $4 }' "${POSTGIS_TEST:-/dev/null}")"
+POSTGIS_PROFILE_NAME="$(sed -nE 's/^@TestProfile\(([[:alnum:]_]+)\.class\).*$/\1/p' "${POSTGIS_TEST:-/dev/null}")"
+POSTGIS_PROFILE="$(find src/test/java -name "${POSTGIS_PROFILE_NAME:-__none__}.java" -print -quit)"
+POSTGIS_IMAGE="$(awk -F'"' '$2 == "floci.services.rds.default-postgres-image" { print $4; exit }' \
+    "${POSTGIS_TEST:-/dev/null}" "${POSTGIS_PROFILE:-/dev/null}")"
 [ -n "$POSTGIS_IMAGE" ] \
     || echo "$(date -u +%H:%M:%S) prefetch skipped: RdsTemplateDatabaseRestoreDockerNightlyIntegrationTest default-postgres-image not readable" >> "$PREFETCH_LOG"
 starts RdsTemplateDatabaseRestoreDockerNightlyIntegrationTest \
@@ -278,6 +302,7 @@ starts RdsTemplateDatabaseRestoreDockerNightlyIntegrationTest \
 # These DSQL fixtures start the configured PostgreSQL sidecar; unit-only shards do not.
 DSQL_IMAGE="$(awk '/^    dsql:/ { in_dsql=1; next } in_dsql && /^    [a-z]/ { exit } in_dsql && /^      image:/ { gsub(/"/, "", $2); print $2; exit }' src/main/resources/application.yml)"
 starts DsqlDataPlaneIntegrationTest DsqlClusterPolicyIntegrationTest DsqlTransactionAgeIntegrationTest \
+    EmulatorSuffixPublicZoneDockerNightlyIntegrationTest \
     && [ -n "$DSQL_IMAGE" ] && pull "$DSQL_IMAGE"
 # CodeArtifact's real registry fixtures each use one configured sidecar image.
 # Keep unrelated unit-test shards from pulling registries they do not use.
@@ -290,16 +315,24 @@ starts CodeArtifactNuGetDockerNightlyIntegrationTest CodeArtifactNuGetExternalCo
 starts CodeArtifactPypiDockerNightlyIntegrationTest && configured_image codeartifact pypi-image
 starts CodeArtifactCargoDockerNightlyIntegrationTest CodeArtifactCargoExternalConnectionDockerNightlyIntegrationTest \
     CodeArtifactCargoUpstreamRepositoryDockerNightlyIntegrationTest && configured_image codeartifact cargo-image
+# The MySQL and MariaDB images RDS starts when no engine version is asked for.
+MYSQL_DEFAULT="$(grep -oE 'DEFAULT_MYSQL_IMAGE *= *"[^"]+"' src/main/java/io/floci/aws/config/EmulatorConfig.java | grep -oE '"[^"]+"' | tr -d '"')"
+MARIADB_DEFAULT="$(grep -oE 'DEFAULT_MARIADB_IMAGE *= *"[^"]+"' src/main/java/io/floci/aws/config/EmulatorConfig.java | grep -oE '"[^"]+"' | tr -d '"')"
 # RDS's engine fixture starts MySQL at the default and explicitly requested versions.
 # Read both sources rather than duplicating their version pins here.
 if starts RdsParameterGroupEngineDockerNightlyIntegrationTest; then
-    MYSQL_DEFAULT="$(grep -oE 'DEFAULT_MYSQL_IMAGE *= *"[^"]+"' src/main/java/io/floci/aws/config/EmulatorConfig.java | grep -oE '"[^"]+"' | tr -d '"')"
     [ -n "$MYSQL_DEFAULT" ] && pull "$MYSQL_DEFAULT"
     MYSQL_TEST="$(find src/test/java -name RdsParameterGroupEngineDockerNightlyIntegrationTest.java -print -quit)"
     MYSQL_VERSIONS="$(awk -F'"' '$2 == "EngineVersion" { print $4 }' "${MYSQL_TEST:-/dev/null}" | sort -u)"
     for version in $MYSQL_VERSIONS; do
         [ -n "$MYSQL_DEFAULT" ] && pull "${MYSQL_DEFAULT%:*}:$version"
     done
+fi
+# RdsMysqlIamUserDockerNightlyIntegrationTest logs IAM users in to MySQL at its default version and at 8.4, and to
+# MariaDB at its default.
+if starts RdsMysqlIamUserDockerNightlyIntegrationTest; then
+    [ -n "$MYSQL_DEFAULT" ] && pull "$MYSQL_DEFAULT" && pull "${MYSQL_DEFAULT%:*}:8.4"
+    [ -n "$MARIADB_DEFAULT" ] && pull "$MARIADB_DEFAULT"
 fi
 # The InfluxDB and k3s pins live in application.yml like the sidecars above.
 INFLUX_IMAGE="$(grep -oE 'default-image: *"influxdb:[^"]+"' src/main/resources/application.yml | grep -oE '"[^"]+"' | tr -d '"')"

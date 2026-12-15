@@ -1,12 +1,12 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.AvailabilityZoneIds;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.ec2.model.FlowLog;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.Placement;
 import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;

@@ -1,11 +1,14 @@
 package io.floci.aws.core.common.dns;
 
+import io.floci.aws.config.AwsEndpointSpoofing;
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.testing.ParallelLocks;
 import io.vertx.core.Vertx;
 import io.vertx.core.WorkerExecutor;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
@@ -18,8 +21,13 @@ import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiFunction;
 
+import static io.floci.aws.testing.LocaleTestSupport.withTurkishLocale;
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 @ResourceLock(ParallelLocks.PORTS)
 class EmbeddedDnsServerTest {
@@ -49,8 +57,9 @@ class EmbeddedDnsServerTest {
     }
 
     @Test
+    @ResourceLock(Resources.GLOBAL)
     void matchesSuffix_caseInsensitive() {
-        assertTrue(dns.matchesSuffix("My-Bucket.Localhost.Floci.IO"));
+        withTurkishLocale(() -> assertTrue(dns.matchesSuffix("My-Bucket.Localhost.Floci.IO")));
     }
 
     @Test
@@ -269,6 +278,8 @@ class EmbeddedDnsServerTest {
     private static final String MY_IP = "172.31.0.2";
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
+    private static final DnsRecord.Soa ZONE_SOA =
+            new DnsRecord.Soa("ns-2048.awsdns-64.com. awsdns-hostmaster.amazon.com. 1 7200 900 1209600 86400");
 
     @Test
     void forwardingRuleMatchesOnlyItsDomainAndTheSubdomainsBeneathIt() {
@@ -437,18 +448,7 @@ class EmbeddedDnsServerTest {
 
     @Test
     void planQuery_answersAnOwnNameWhoseStoredAddressIsRefusedLikeAnyOtherOwnName() {
-        DnsRecordSource refusing = new DnsRecordSource() {
-            @Override
-            public Optional<DnsAnswer> resolveAuthoritative(String name, int type) {
-                return Optional.of(DnsAnswer.refused());
-            }
-
-            @Override
-            public Optional<DnsAnswer> resolveIpv4(String name) {
-                return Optional.empty();
-            }
-        };
-        EmbeddedDnsServer dns = withRules(List.of(refusing),
+        EmbeddedDnsServer dns = withRules(List.of(publicZone((name, type) -> DnsAnswer.refused())),
                 rules("vpc-a", forward("rule.localhost.floci.io", "10.1.0.53")), clientVpc("vpc-a"));
 
         assertEquals(List.of(MY_IP),
@@ -463,6 +463,105 @@ class EmbeddedDnsServerTest {
                 dns.planQuery("ip-172-16-128-9.ec2.internal", CLIENT, MY_IP, 1).answer().orElseThrow());
         assertEquals(List.of(new DnsForwardingRule.Target("10.1.0.53", 53)),
                 dns.planQuery("api.rule.localhost.floci.io", CLIENT, MY_IP, 1).ruleTargets());
+    }
+
+    @Test
+    void planQuery_missingPublicNamesDoNotShadowEmulatorEndpoints() {
+        DnsAnswer zoneNxDomain = fromZone("localhost.floci.io", DnsAnswer.nxDomain());
+        EmbeddedDnsServer dns = withRules(List.of(publicZone((name, type) -> zoneNxDomain)),
+                rules("vpc-a", forward("rule.localhost.floci.io", "10.1.0.53")), clientVpc("vpc-a"));
+
+        for (String name : List.of("cluster.dsql.us-east-1.localhost.floci.io",
+                "uploads.s3.localhost.floci.io", "sts.us-east-1.localhost.floci.io")) {
+            assertEquals(List.of(MY_IP), dns.planQuery(name, CLIENT, MY_IP, 1).answer().orElseThrow().addresses());
+            assertEquals(DnsAnswer.noData(), dns.planQuery(name, CLIENT, MY_IP, 28).answer().orElseThrow());
+            for (int type : List.of(2, 6, 16)) {
+                assertEquals(zoneNxDomain, dns.planQuery(name, CLIENT, MY_IP, type).answer().orElseThrow());
+            }
+            assertEquals(zoneNxDomain,
+                    dns.planQuery(name, CLIENT, MY_IP, 1, false).answer().orElseThrow());
+        }
+        assertEquals(zoneNxDomain,
+                dns.planQuery("missing.example.test", CLIENT, MY_IP, 1).answer().orElseThrow());
+        assertEquals(List.of(new DnsForwardingRule.Target("10.1.0.53", 53)),
+                dns.planQuery("api.rule.localhost.floci.io", CLIENT, MY_IP, 1).ruleTargets());
+    }
+
+    @Test
+    void planQuery_answersAddressesUnderASuffixAsTheEmulatorWhateverAPublicZoneHoldsThere() {
+        DnsAnswer apexText = DnsAnswer.typedRecords(List.of(new DnsRecord.Txt("\"v=spf1 -all\"")), 300);
+        for (String zone : List.of("localhost.floci.io", "dsql.us-east-1.localhost.floci.io", "floci.io")) {
+            DnsAnswer address = fromZone(zone, answer("192.0.2.10"));
+            DnsAnswer ipv6 = fromZone(zone, DnsAnswer.typedRecords(
+                    List.of(new DnsRecord.Address(28, "2001:db8::10")), 60));
+            DnsAnswer text = fromZone(zone, apexText);
+            for (DnsAnswer held : List.of(address, ipv6, fromZone(zone, DnsAnswer.noData()),
+                    fromZone(zone, DnsAnswer.nxDomain()), DnsAnswer.refused())) {
+                EmbeddedDnsServer dns = new EmbeddedDnsServer(List.of("localhost.floci.io"),
+                        List.of(publicZone((name, type) -> type == 16 ? text : held)));
+                for (String name : List.of("localhost.floci.io", "LocalHost.Floci.IO", "plain.localhost.floci.io",
+                        "uploads.s3.localhost.floci.io", "o4ee7kqkynhcvilbissg244hny.dsql.us-east-1.localhost.floci.io")) {
+                    String what = zone + " " + name + " " + held;
+                    assertEquals(List.of(MY_IP),
+                            dns.planQuery(name, CLIENT, MY_IP, 1).answer().orElseThrow().addresses(), what);
+                    assertEquals(DnsAnswer.noData(), dns.planQuery(name, CLIENT, MY_IP, 28).answer().orElseThrow(), what);
+                    assertEquals(text, dns.planQuery(name, CLIENT, MY_IP, 16).answer().orElseThrow(), what);
+                    assertEquals(held, dns.planQuery(name, CLIENT, MY_IP, 1, false).answer().orElseThrow(), what);
+                }
+                assertEquals(held, dns.planQuery("plain.example.test", CLIENT, MY_IP, 1).answer().orElseThrow(), zone);
+            }
+        }
+    }
+
+    @Test
+    void planQuery_ranksOwnSourcesBeforeAPublicZoneOnlyForAddressesUnderASuffix() {
+        String zoneName = "abcdefghijkl.us-east-1.rds.amazonaws.com";
+        String endpoint = "db1." + zoneName;
+        DnsAnswer zoneAddress = fromZone(zoneName, answer("192.0.2.10"));
+        DnsAnswer zoneIpv6 = fromZone(zoneName, DnsAnswer.typedRecords(
+                List.of(new DnsRecord.Address(28, "2001:db8::10")), 60));
+        DnsAnswer zoneText = fromZone(zoneName, DnsAnswer.typedRecords(List.of(new DnsRecord.Txt("\"zone\"")), 60));
+        DnsRecordSource zone = publicZone((name, type) -> switch (type) {
+            case 16 -> zoneText;
+            case 28 -> zoneIpv6;
+            default -> zoneAddress;
+        });
+        for (DnsAnswer own : List.of(answer("10.0.0.9"), DnsAnswer.noData())) {
+            DnsRecordSource rds = authoritative((name, type) -> endpoint.equals(name)
+                    ? Optional.of(type == 1 ? own : DnsAnswer.noData()) : Optional.empty());
+            for (List<DnsRecordSource> sources : List.of(List.of(rds, zone), List.of(zone, rds))) {
+                EmbeddedDnsServer dns = new EmbeddedDnsServer(List.of("amazonaws.com"), sources);
+                String what = own + " " + sources.indexOf(rds);
+
+                assertEquals(own, dns.planQuery(endpoint, CLIENT, MY_IP, 1).answer().orElseThrow(), what);
+                assertEquals(DnsAnswer.noData(), dns.planQuery(endpoint, CLIENT, MY_IP, 28).answer().orElseThrow(), what);
+                assertEquals(zoneText, dns.planQuery(endpoint, CLIENT, MY_IP, 16).answer().orElseThrow(), what);
+                assertEquals(List.of(MY_IP),
+                        dns.planQuery("db2." + zoneName, CLIENT, MY_IP, 1).answer().orElseThrow().addresses(), what);
+            }
+        }
+    }
+
+    @Test
+    void planQuery_answersAPublicAliasToALoadBalancerInItsVpcAsTheEmulatorAndTheBalancersOwnNameWithItsNodes() {
+        String zoneName = "localhost.floci.io";
+        String alias = "app." + zoneName;
+        String balancer = "web-0123456789abcdef.elb." + zoneName;
+        DnsAnswer nodes = answer("10.0.1.20", "10.0.2.20");
+        DnsRecordSource zone = publicZone((name, type) -> type != 1 ? fromZone(zoneName, DnsAnswer.noData())
+                : fromZone(zoneName, alias.equals(name) ? nodes : answer("192.0.2.10")));
+        DnsRecordSource elb = authoritative((name, type) -> balancer.equals(name)
+                ? Optional.of(type == 1 ? nodes : DnsAnswer.noData()) : Optional.empty());
+        for (List<DnsRecordSource> sources : List.of(List.of(elb, zone), List.of(zone, elb))) {
+            EmbeddedDnsServer dns = new EmbeddedDnsServer(List.of(zoneName), sources);
+            String what = "own source at " + sources.indexOf(elb);
+
+            assertEquals(List.of(MY_IP),
+                    dns.planQuery(alias, CLIENT, MY_IP, 1).answer().orElseThrow().addresses(), what);
+            assertEquals(DnsAnswer.noData(), dns.planQuery(alias, CLIENT, MY_IP, 28).answer().orElseThrow(), what);
+            assertEquals(nodes, dns.planQuery(balancer, CLIENT, MY_IP, 1).answer().orElseThrow(), what);
+            assertEquals(DnsAnswer.noData(), dns.planQuery(balancer, CLIENT, MY_IP, 28).answer().orElseThrow(), what);
+        }
     }
 
     @Test
@@ -483,6 +582,31 @@ class EmbeddedDnsServerTest {
                                                DnsClientVpcSource clientVpcSource) {
         return new EmbeddedDnsServer(List.of("localhost.floci.io"), recordSources,
                 List.of(ruleSource), List.of(clientVpcSource));
+    }
+
+    /** {@code answer} as the public zone {@code zone} gives it: with its SOA, and its name as Route 53 stores it. */
+    private static DnsAnswer fromZone(String zone, DnsAnswer answer) {
+        return answer.withAuthority(zone + ".", ZONE_SOA, 900);
+    }
+
+    /** A public zone that answers every authoritative query with what {@code answer} gives for its name and type. */
+    private static DnsRecordSource publicZone(BiFunction<String, Integer, DnsAnswer> answer) {
+        return authoritative((name, type) -> Optional.of(answer.apply(name, type)));
+    }
+
+    /** A source whose authoritative lookups answer with what {@code answer} gives for a name and type. */
+    private static DnsRecordSource authoritative(BiFunction<String, Integer, Optional<DnsAnswer>> answer) {
+        return new DnsRecordSource() {
+            @Override
+            public Optional<DnsAnswer> resolveAuthoritative(String name, int type) {
+                return answer.apply(name, type);
+            }
+
+            @Override
+            public Optional<DnsAnswer> resolveIpv4(String name) {
+                return Optional.empty();
+            }
+        };
     }
 
     /** Returns the rules most specific first, as {@link DnsForwardingRuleSource} asks sources to. */
@@ -534,8 +658,28 @@ class EmbeddedDnsServerTest {
     // ── spoof-aws-endpoints: transparent endpoint injection ──────────────────
 
     @Test
+    void emulatorSuffixes_listsBuiltInsHostnameAndExtrasThenEachSourceInOrder() {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.hostname()).thenReturn(Optional.of("floci"));
+        when(config.dns().extraSuffixes()).thenReturn(Optional.of(List.of("extra.test")));
+        DnsSuffixSource first = () -> List.of("one.test", "floci");
+        DnsSuffixSource second = () -> List.of("two.test");
+
+        assertEquals(List.of("localhost.floci.io", "localhost.localstack.cloud", "floci", "extra.test"),
+                List.copyOf(EmbeddedDnsServer.emulatorSuffixes(config, List.of())));
+        assertEquals(List.of("localhost.floci.io", "localhost.localstack.cloud", "floci", "extra.test",
+                        "one.test", "two.test"),
+                List.copyOf(EmbeddedDnsServer.emulatorSuffixes(config, List.of(first, second))));
+    }
+
+    /** A server given the suffixes AWS endpoint spoofing contributes, as its DnsSuffixSource does. */
+    private static EmbeddedDnsServer spoofingAwsEndpoints() {
+        return new EmbeddedDnsServer(List.copyOf(AwsEndpointSpoofing.endpointSuffixes()));
+    }
+
+    @Test
     void spoofAwsEndpoints_answersAmazonawsAQueriesWithFlociIp() {
-        EmbeddedDnsServer spoofing = new EmbeddedDnsServer(List.of(), true);
+        EmbeddedDnsServer spoofing = spoofingAwsEndpoints();
         assertEquals(List.of("172.19.0.2"), spoofing.resolveARecord("sts.amazonaws.com", "172.19.0.2"));
         assertEquals(List.of("172.19.0.2"), spoofing.resolveARecord("sts.us-east-1.amazonaws.com", "172.19.0.2"));
         assertEquals(List.of("172.19.0.2"), spoofing.resolveARecord("organizations.us-east-1.amazonaws.com", "172.19.0.2"));
@@ -546,7 +690,7 @@ class EmbeddedDnsServerTest {
     @Test
     void spoofAwsEndpoints_coversEveryPartitionSuffix() {
         // Catches: interception limited to the commercial suffix, leaving China, EUSC and ISO endpoints on real AWS
-        EmbeddedDnsServer spoofing = new EmbeddedDnsServer(List.of(), true);
+        EmbeddedDnsServer spoofing = spoofingAwsEndpoints();
         assertEquals(List.of("172.19.0.2"), spoofing.resolveARecord("sts.cn-north-1.amazonaws.com.cn", "172.19.0.2"));
         assertEquals(List.of("172.19.0.2"), spoofing.resolveARecord("sts.eusc-de-east-1.amazonaws.eu", "172.19.0.2"));
         assertEquals(List.of("172.19.0.2"), spoofing.resolveARecord("sts.us-iso-east-1.c2s.ic.gov", "172.19.0.2"));
@@ -561,7 +705,7 @@ class EmbeddedDnsServerTest {
 
     @Test
     void spoofAwsEndpoints_doesNotCaptureOtherDomains() {
-        EmbeddedDnsServer spoofing = new EmbeddedDnsServer(List.of(), true);
+        EmbeddedDnsServer spoofing = spoofingAwsEndpoints();
         assertFalse(spoofing.matchesSuffix("business-api.tiktok.com"));
         assertFalse(spoofing.matchesSuffix("myamazonaws.com"));
         assertFalse(spoofing.matchesSuffix("amazonaws.com.evil.example"));
@@ -569,7 +713,7 @@ class EmbeddedDnsServerTest {
 
     @Test
     void spoofAwsEndpoints_flociDomainsStillResolve() {
-        EmbeddedDnsServer spoofing = new EmbeddedDnsServer(List.of(), true);
+        EmbeddedDnsServer spoofing = spoofingAwsEndpoints();
         assertTrue(spoofing.matchesSuffix("my-bucket.s3.localhost.floci.io"));
         assertTrue(spoofing.matchesSuffix("my-bucket.localhost.localstack.cloud"));
     }

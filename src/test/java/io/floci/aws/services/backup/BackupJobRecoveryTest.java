@@ -12,6 +12,7 @@ import io.floci.aws.services.backup.model.BackupVault;
 import io.floci.aws.services.backup.model.RecoveryPoint;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import io.floci.aws.testing.ThreadStates;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.mockito.ArgumentCaptor;
@@ -27,7 +28,6 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 
@@ -107,26 +107,20 @@ class BackupJobRecoveryTest {
             fixture.complete(first);
             BackupJob second = fixture.startRunning();
             Object monitor = fixture.vaultMonitor();
-            CountDownLatch entered = new CountDownLatch(1);
             FutureTask<Void> deletion = new FutureTask<>(() -> {
-                entered.countDown();
                 fixture.service.deleteRecoveryPoint(VAULT, first.getRecoveryPointArn(), REGION);
                 return null;
             });
             Thread worker = new Thread(deletion, "backup-review-delete");
-            boolean waited;
             try {
                 synchronized (monitor) {
                     worker.start();
-                    assertTrue(entered.await(5, TimeUnit.SECONDS));
-                    await().atMost(Duration.ofSeconds(5)).until(() ->
-                            worker.getState() == Thread.State.BLOCKED || deletion.isDone());
-                    waited = worker.getState() == Thread.State.BLOCKED && !deletion.isDone();
+                    ThreadStates.awaitBlockedBehind(() -> worker, Thread.currentThread(), deletion,
+                            Duration.ofSeconds(5));
                     fixture.complete(second);
                 }
                 deletion.get(5, TimeUnit.SECONDS);
                 assertAll(
-                        () -> assertTrue(waited, "Point deletion must wait on completion's vault monitor"),
                         () -> assertEquals(1, fixture.service.listRecoveryPointsByBackupVault(VAULT, REGION).size()),
                         () -> assertEquals(1, fixture.vault().getNumberOfRecoveryPoints()),
                         () -> assertThrows(AwsException.class,

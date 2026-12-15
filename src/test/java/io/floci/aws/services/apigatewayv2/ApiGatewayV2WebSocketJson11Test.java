@@ -55,7 +55,7 @@ class ApiGatewayV2WebSocketJson11Test {
                 .body("RouteSelectionExpression", equalTo("$request.body.action"))
                 .body("Description", equalTo("JSON 1.1 WS API"))
                 .body("ApiKeySelectionExpression", equalTo("$request.header.x-api-key"))
-                .body("ApiEndpoint", startsWith("wss://"))
+                .body("ApiEndpoint", matchesPattern("ws://[a-z0-9]+\\.execute-api\\.us-east-1\\.localhost\\.floci\\.io(:\\d+)?"))
                 .extract().path("ApiId");
     }
 
@@ -80,7 +80,7 @@ class ApiGatewayV2WebSocketJson11Test {
                 .body("RouteSelectionExpression", equalTo("$request.body.action"))
                 .body("Description", equalTo("JSON 1.1 WS API"))
                 .body("ApiKeySelectionExpression", equalTo("$request.header.x-api-key"))
-                .body("ApiEndpoint", startsWith("wss://"))
+                .body("ApiEndpoint", matchesPattern("ws://[a-z0-9]+\\.execute-api\\.us-east-1\\.localhost\\.floci\\.io(:\\d+)?"))
                 .body("CreatedDate", notNullValue());
     }
 
@@ -126,7 +126,7 @@ class ApiGatewayV2WebSocketJson11Test {
                 .body("ProtocolType", equalTo("WEBSOCKET"))
                 .body("RouteSelectionExpression", equalTo("$request.body.action"))
                 .body("ApiKeySelectionExpression", equalTo("$request.header.x-api-key"))
-                .body("ApiEndpoint", startsWith("wss://"));
+                .body("ApiEndpoint", matchesPattern("ws://[a-z0-9]+\\.execute-api\\.us-east-1\\.localhost\\.floci\\.io(:\\d+)?"));
     }
 
     // ──────────────────────────── CreateRoute ────────────────────────────

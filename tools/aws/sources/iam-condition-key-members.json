@@ -1,0 +1,59 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html",
+      "https://docs.aws.amazon.com/IAM/latest/APIReference/API_<operation>.html",
+      "https://docs.aws.amazon.com/service-authorization/latest/reference/list_iam.html"
+    ],
+    "fetcher": "tools/aws/fetch_iam_condition_key_members.py",
+    "retrieved": "2026-12-06",
+    "note": "Each key the IAM user guide describes in the words the IAM API reference describes a request parameter of one of its operations with, and each key the Service Authorization Reference describes as an IAM entity's own, with what the sentences name, copied as they stand."
+  },
+  "members": [
+    {
+      "key": "iam:DelegationDuration",
+      "operation": "CreateDelegationRequest",
+      "member": "SessionDuration",
+      "keySentence": "Filters access based on the duration of temporary access requested in a delegation request. Product providers can use this condition key to control the maximum duration they allow in delegation requests sent to customers. The duration is specified in seconds",
+      "parameterSentence": "The duration for which the delegated session should remain active, in seconds."
+    },
+    {
+      "key": "iam:TemplateArn",
+      "operation": "CreateDelegationRequest",
+      "member": "Permissions.PolicyTemplateArn",
+      "keySentence": "Filters access based on the policy template ARN used to define permissions in a delegation request.",
+      "parameterSentence": "The permissions to be delegated in this delegation request."
+    },
+    {
+      "key": "iam:ServiceSpecificCredentialAgeDays",
+      "operation": "CreateServiceSpecificCredential",
+      "member": "CredentialAgeDays",
+      "keySentence": "It allows you to control the maximum age, in days, of service-specific credentials that can be created. The valid range for days is 1 to 36600",
+      "parameterSentence": "The number of days until the service specific credential expires. This field is only valid for services that support long-term API keys and must be a positive integer. When not specified, the credential will not expire. To see which services support long-term API keys, refer to API keys for AWS services in the IAM User Guide. Type: Integer Valid Range: Minimum value of 1. Maximum value of 36600."
+    },
+    {
+      "key": "iam:ServiceSpecificCredentialServiceName",
+      "operation": "CreateServiceSpecificCredential",
+      "member": "ServiceName",
+      "keySentence": "Specifies which AWS services can be used when managing service-specific credentials.",
+      "parameterSentence": "The name of the AWS service that is to be associated with the credentials."
+    },
+    {
+      "key": "iam:DelegationRequestOwner",
+      "operation": "ListDelegationRequests",
+      "member": "OwnerId",
+      "keySentence": "Filters access based on the AWS identity or principal that owns the delegation request. Customers can use this condition key to control who can perform actions on delegation requests based on ownership. The owner of a delegation request is the AWS identity or principal",
+      "parameterSentence": "The owner ID to filter delegation requests by."
+    }
+  ],
+  "entities": [
+    {
+      "key": "iam:PermissionsBoundary",
+      "types": [
+        "role",
+        "user"
+      ],
+      "row": "Filters access if the specified policy is set as the permissions boundary on the IAM entity (user or role)"
+    }
+  ]
+}

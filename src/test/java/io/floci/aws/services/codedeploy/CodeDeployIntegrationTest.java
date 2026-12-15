@@ -17,9 +17,15 @@ import software.amazon.awssdk.services.codedeploy.model.DeploymentConfigDoesNotE
 import software.amazon.awssdk.services.codedeploy.model.DeploymentConfigInfo;
 import software.amazon.awssdk.services.codedeploy.model.DeploymentGroupInfo;
 import software.amazon.awssdk.services.codedeploy.model.InvalidTrafficRoutingConfigurationException;
+import software.amazon.awssdk.services.codedeploy.model.RevisionLocationType;
+import software.amazon.awssdk.services.codedeploy.model.TimeRange;
 import software.amazon.awssdk.services.codedeploy.model.TrafficRoutingConfig;
 
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
+import java.util.function.Function;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
@@ -60,6 +66,56 @@ class CodeDeployIntegrationTest {
                 client.deleteApplication(request -> request.applicationName(app));
             }
         }
+    }
+
+    @Test
+    void listDeploymentsKeepsOnlyDeploymentsCreatedInTheTimeRange() {
+        String app = "time-range-" + UUID.randomUUID();
+        String group = "production";
+        try (CodeDeployClient client = AwsTestClients.create(
+                CodeDeployClient.builder(), "000000000000", Region.US_EAST_1)) {
+            client.createApplication(request -> request.applicationName(app).computePlatform("Server"));
+            try {
+                client.createDeploymentGroup(request -> request.applicationName(app).deploymentGroupName(group)
+                        .serviceRoleArn("arn:aws:iam::000000000000:role/codedeploy-role"));
+                String id = client.createDeployment(request -> request.applicationName(app)
+                        .deploymentGroupName(group)
+                        .revision(revision -> revision.revisionType(RevisionLocationType.APP_SPEC_CONTENT)
+                                .appSpecContent(content -> content.content("os: linux"))))
+                        .deploymentId();
+                Instant created = client.getDeployment(request -> request.deploymentId(id))
+                        .deploymentInfo().createTime();
+                Instant before = created.minus(Duration.ofHours(1));
+                Instant after = created.plus(Duration.ofHours(1));
+                Function<TimeRange, List<String>> listed = range -> client.listDeployments(request -> request
+                        .applicationName(app).deploymentGroupName(group).createTimeRange(range)).deployments();
+
+                assertAll(
+                        () -> assertEquals(List.of(id), listed.apply(TimeRange.builder()
+                                .start(before).end(after).build())),
+                        () -> assertEquals(List.of(), listed.apply(TimeRange.builder().start(after).build())),
+                        () -> assertEquals(List.of(), listed.apply(TimeRange.builder().end(before).build())),
+                        () -> assertEquals(List.of(id), listed.apply(TimeRange.builder().start(before).build())),
+                        () -> assertEquals(List.of(id), listed.apply(TimeRange.builder().end(after).build())));
+            } finally {
+                client.deleteApplication(request -> request.applicationName(app));
+            }
+        }
+    }
+
+    @Test
+    void listDeploymentsRefusesACreateTimeRangeBoundThatIsNoTimestamp() {
+        given()
+            .header("X-Amz-Target", "CodeDeploy_20141006.ListDeployments")
+            .contentType(CONTENT_TYPE)
+            .body("""
+                {"createTimeRange": {"start": "yesterday"}}
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("__type", containsString("InvalidTimeRangeException"));
     }
 
     @Test

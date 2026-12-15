@@ -1,5 +1,6 @@
 package io.floci.aws.services.glue.iceberg;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.s3.S3Service;
@@ -24,6 +25,7 @@ import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -95,7 +97,10 @@ class GlueIcebergRestIntegrationTest {
     void configNamesTheCatalogsPrefixAndTheRoutesItServes() {
         send(glue, "GET", "/iceberg/v1/config?warehouse=000000000000", null).then().statusCode(200)
                 .body("overrides.prefix", equalTo("catalogs/000000000000"))
-                .body("endpoints", hasItem("POST /v1/{prefix}/namespaces/{namespace}/tables/{table}"));
+                .body("endpoints", hasItem("POST /v1/{prefix}/namespaces/{namespace}/tables/{table}"))
+                .body("endpoints", hasItem("POST /v1/{prefix}/namespaces/{namespace}/properties"))
+                .body("endpoints", not(hasItem("POST /v1/{prefix}/tables/rename")))
+                .body("endpoints", not(hasItem("HEAD /v1/{prefix}/namespaces/{namespace}")));
         send(glue, "GET", "/iceberg/v1/config", null).then().statusCode(200)
                 .body("overrides.prefix", equalTo("catalogs/:"));
         send(glue, "GET", "/iceberg/v1/config?warehouse=111122223333", null).then().statusCode(400)
@@ -166,6 +171,37 @@ class GlueIcebergRestIntegrationTest {
                 .body("error.type", equalTo("NamespaceNotEmptyException"));
         send(glue, "DELETE", tablePath(), null).then().statusCode(204);
         send(glue, "GET", tablePath(), null).then().statusCode(404);
+    }
+
+    @Test
+    void aMultiLevelNamespaceOrATableWithoutASchemaIsABadRequestThatCreatesNothing() {
+        send(glue, "POST", PREFIX + "/namespaces", "{\"namespace\":[\"" + namespace + "\\u001fraw\"]}").then()
+                .statusCode(400)
+                .body("error.type", equalTo("BadRequestException"));
+        assertThrows(AwsException.class, () -> glueService.getDatabase(namespace + "\u001fraw"));
+        send(glue, "POST", PREFIX + "/namespaces/" + namespace + "/tables", "{\"name\":\"events\"}").then()
+                .statusCode(400)
+                .body("error.message", equalTo("Invalid schema: null"));
+
+        createNamespace();
+        send(glue, "POST", PREFIX + "/namespaces/" + namespace + "/tables", "{\"name\":\"events\",\"stage-create\":false}")
+                .then().statusCode(400)
+                .body("error.type", equalTo("BadRequestException"))
+                .body("error.message", equalTo("Invalid schema: null"));
+        send(glue, "POST", PREFIX + "/namespaces/" + namespace + "/tables", "{\"name\":\"events\",\"schema\":" + SCHEMA
+                + ",\"partition-spec\":[]}").then().statusCode(400)
+                .body("error.type", equalTo("BadRequestException"));
+        send(glue, "POST", tablePath(), "{\"requirements\":[{\"type\":\"assert-create\"}],"
+                + "\"updates\":[{\"action\":\"add-schema\"}]}").then().statusCode(400)
+                .body("error.type", equalTo("BadRequestException"))
+                .body("error.message", equalTo("Cannot parse missing field: schema"));
+        send(glue, "GET", tablePath(), null).then().statusCode(404)
+                .body("error.type", equalTo("NoSuchTableException"));
+
+        createTable();
+        send(glue, "POST", PREFIX + "/namespaces/" + namespace + "/tables", "{\"name\":\"events\"}").then()
+                .statusCode(400)
+                .body("error.message", equalTo("Invalid schema: null"));
     }
 
     @Test

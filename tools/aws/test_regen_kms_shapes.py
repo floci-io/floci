@@ -1,0 +1,196 @@
+"""Tests for regen_kms_shapes.py: the key members KMS refuses an alias in and the key policy names it takes, read
+from botocore's documentation, the integer ranges and string patterns its model gives, and the windows the vendored API
+reference gives."""
+from __future__ import annotations
+
+from copy import deepcopy
+
+import pytest
+
+import regen_kms_shapes as k
+
+KEY_ONLY = ("<p>Identifies the KMS key.</p> <p>Specify the key ID or key ARN of the KMS key.</p> "
+            "<p>For example:</p>")
+USE_ITS = "<p>To specify a KMS key, use its key ID or key ARN. Alias names are not supported.</p>"
+ALIASES = "<p>To specify a KMS key, use its key ID, key ARN, alias name, or alias ARN.</p>"
+ERRORS = [{"shape": "NotFoundException"}, {"shape": "InvalidArnException"}]
+
+MODEL = {
+    "operations": {
+        "EnableKey": {"input": {"shape": "EnableKeyRequest"}, "errors": ERRORS},
+        "GetKeyLastUsage": {"input": {"shape": "GetKeyLastUsageRequest"}, "errors": ERRORS},
+        "ListAliases": {"input": {"shape": "ListAliasesRequest"}, "errors": ERRORS},
+        "Encrypt": {"input": {"shape": "EncryptRequest"}, "errors": ERRORS},
+        "CreateAlias": {"input": {"shape": "CreateAliasRequest"}, "errors": [{"shape": "NotFoundException"}]},
+        "ListKeys": {},
+    },
+    "shapes": {
+        "EnableKeyRequest": {"type": "structure", "required": ["KeyId"], "members": {
+            "KeyId": {"shape": "KeyIdType", "documentation": KEY_ONLY}}},
+        "GetKeyLastUsageRequest": {"type": "structure", "required": ["KeyId"], "members": {
+            "KeyId": {"shape": "KeyIdType", "documentation": USE_ITS}}},
+        "ListAliasesRequest": {"type": "structure", "members": {
+            "KeyId": {"shape": "KeyIdType", "documentation": KEY_ONLY},
+            "Limit": {"shape": "LimitType", "documentation": "<p>Use this parameter to specify the key ID</p>"}}},
+        "EncryptRequest": {"type": "structure", "required": ["KeyId"], "members": {
+            "KeyId": {"shape": "KeyIdType", "documentation": ALIASES}}},
+        "CreateAliasRequest": {"type": "structure", "required": ["TargetKeyId"], "members": {
+            "TargetKeyId": {"shape": "KeyIdType", "documentation": KEY_ONLY}}},
+        "KeyIdType": {"type": "string", "min": 1, "max": 2048},
+        "LimitType": {"type": "integer"},
+    },
+}
+
+
+def read(model: dict = MODEL) -> dict:
+    document: dict = {}
+    k.key_identifiers(model, document)
+    return document["keyIdentifiers"]
+
+
+def test_a_member_naming_the_key_by_its_key_id_or_key_arn_alone_refuses_an_alias():
+    # Either wording, a required member or not; not a member taking an alias. One of an operation the model gives no
+    # InvalidArnException but NotFoundException reads an alias as a key ID naming no key.
+    assert read() == {"shape": "KeyIdType", "aliasRefused": {
+        "EnableKey": ["KeyId"], "GetKeyLastUsage": ["KeyId"], "ListAliases": ["KeyId"]},
+        "aliasNamesNoKey": {"CreateAlias": ["TargetKeyId"]}}
+
+
+def test_a_key_only_member_of_an_operation_giving_neither_error_is_refused():
+    unanswered = deepcopy(MODEL)
+    unanswered["operations"]["CreateAlias"]["errors"] = [{"shape": "AlreadyExistsException"}]
+    with pytest.raises(ValueError, match="CreateAlias names its TargetKeyId's key by its key ID or key ARN alone but "
+                                         "gives neither InvalidArnException nor NotFoundException"):
+        read(unanswered)
+
+
+def test_a_model_naming_no_key_that_way_is_refused():
+    reworded = deepcopy(MODEL)
+    for shape in reworded["shapes"].values():
+        for member in shape.get("members", {}).values():
+            member["documentation"] = member.get("documentation", "").replace("key ID or key ARN", "key")
+    with pytest.raises(ValueError, match="names no member's key by its key ID or key ARN alone"):
+        read(reworded)
+
+
+def test_key_only_members_of_two_shapes_are_refused():
+    split = deepcopy(MODEL)
+    split["shapes"]["GetKeyLastUsageRequest"]["members"]["KeyId"]["shape"] = "OtherKeyIdType"
+    with pytest.raises(ValueError, match="of shapes KeyIdType, OtherKeyIdType, not one"):
+        read(split)
+
+
+POLICY_NAME = ("<p>Specifies the name of the key policy. If no policy name is specified, the default value is "
+               "<code>default</code>. Valid values are <code>default</code> and <code>AWS_RAM</code>.</p>")
+PUT_POLICY_NAME = ("<p>The name of the key policy. If no policy name is specified, the default value is "
+                   "<code>default</code>. Valid values are <code>default</code> and <code>AWS_RAM</code>, but you can "
+                   "set only the <code>default</code> key policy.</p>")
+POLICY_MODEL = {
+    "operations": {
+        "GetKeyPolicy": {"input": {"shape": "GetKeyPolicyRequest"}},
+        "PutKeyPolicy": {"input": {"shape": "PutKeyPolicyRequest"}},
+        "ScheduleKeyDeletion": {"input": {"shape": "ScheduleKeyDeletionRequest"}},
+        "ListKeys": {},
+    },
+    "shapes": {
+        "GetKeyPolicyRequest": {"type": "structure", "members": {
+            "PolicyName": {"shape": "PolicyNameType", "documentation": POLICY_NAME}}},
+        "PutKeyPolicyRequest": {"type": "structure", "members": {
+            "PolicyName": {"shape": "PolicyNameType", "documentation": PUT_POLICY_NAME},
+            "Policy": {"shape": "PolicyType", "documentation": "<p>The key policy.</p>"}}},
+        "ScheduleKeyDeletionRequest": {"type": "structure", "members": {
+            "PendingWindowInDays": {"shape": "PendingWindowInDaysType"},
+            "Note": {"shape": "PolicyType"}}},
+        "PolicyNameType": {"type": "string", "min": 1, "max": 128},
+        "PolicyType": {"type": "string"},
+        "PendingWindowInDaysType": {"type": "integer", "min": 1, "max": 365},
+    },
+}
+WINDOW = {"operation": "ScheduleKeyDeletion", "parameter": "PendingWindowInDays", "min": 7, "max": 30, "default": 30,
+          "sentences": ["If you include a value, it must be between 7 and 30, inclusive.",
+                        "If you do not include a value, it defaults to 30."]}
+
+
+def policy_names(model: dict = POLICY_MODEL) -> dict:
+    document: dict = {}
+    k.key_policy_names(model, document)
+    return document["keyPolicyNames"]
+
+
+def test_a_member_documenting_its_key_policy_names_gives_them_its_default_and_the_ones_it_can_set():
+    assert policy_names() == {
+        "GetKeyPolicy": {"member": "PolicyName", "valid": ["default", "AWS_RAM"], "default": "default"},
+        "PutKeyPolicy": {"member": "PolicyName", "valid": ["default", "AWS_RAM"], "default": "default",
+                         "settable": ["default"]}}
+
+
+def test_key_policy_names_without_a_default_among_them_are_refused():
+    reworded = deepcopy(POLICY_MODEL)
+    member = reworded["shapes"]["GetKeyPolicyRequest"]["members"]["PolicyName"]
+    member["documentation"] = member["documentation"].replace("<code>default</code>.", "<code>other</code>.", 1)
+    with pytest.raises(ValueError, match="GetKeyPolicy.PolicyName gives no default among its key policy names"):
+        policy_names(reworded)
+
+
+def test_key_policy_names_no_request_can_be_limited_to_setting_are_refused():
+    reworded = deepcopy(POLICY_MODEL)
+    member = reworded["shapes"]["PutKeyPolicyRequest"]["members"]["PolicyName"]
+    member["documentation"] = member["documentation"].replace("you can set only the", "you may write the")
+    with pytest.raises(ValueError, match="documents no key policy names a request can set"):
+        policy_names(reworded)
+
+
+def test_a_model_documenting_no_key_policy_names_is_refused():
+    reworded = deepcopy(POLICY_MODEL)
+    for request in ("GetKeyPolicyRequest", "PutKeyPolicyRequest"):
+        reworded["shapes"][request]["members"]["PolicyName"]["documentation"] = "<p>The name.</p>"
+    with pytest.raises(ValueError, match="documents no member's key policy names"):
+        policy_names(reworded)
+
+
+def windows(entries: list[dict], model: dict = POLICY_MODEL) -> dict:
+    document: dict = {}
+    k.ranges(model, document)
+    k.parameter_windows(model, document, entries)
+    return document
+
+
+def test_the_model_gives_each_integer_member_its_range():
+    assert windows([])["ranges"] == {"ScheduleKeyDeletion": {"PendingWindowInDays": {"min": 1, "max": 365}}}
+
+
+def test_the_model_gives_each_string_member_its_pattern():
+    model = deepcopy(MODEL)
+    model["shapes"]["ListAliasesRequest"]["members"]["Marker"] = {"shape": "MarkerType"}
+    model["shapes"]["MarkerType"] = {"type": "string", "min": 1, "max": 1024, "pattern": "[\\u0020-\\u00FF]*"}
+    document: dict = {}
+    k.patterns(model, document)
+    assert document["patterns"] == {"ListAliases": {"Marker": "[\\u0020-\\u00FF]*"}}
+
+
+def test_the_model_gives_each_string_member_its_length():
+    # KeyIdType gives a length, MarkerType a minimum alone; the integer LimitType gives none.
+    model = deepcopy(MODEL)
+    model["shapes"]["ListAliasesRequest"]["members"]["Marker"] = {"shape": "MarkerType"}
+    model["shapes"]["MarkerType"] = {"type": "string", "min": 1, "pattern": "[\\u0020-\\u00FF]*"}
+    document: dict = {}
+    k.lengths(model, document)
+    assert document["lengths"]["ListAliases"] == {"KeyId": {"min": 1, "max": 2048}, "Marker": {"min": 1}}
+    assert document["lengths"]["EnableKey"] == {"KeyId": {"min": 1, "max": 2048}}
+
+
+def test_a_vendored_window_inside_the_members_range_is_kept_with_its_default():
+    assert windows([WINDOW])["parameterWindows"] == {
+        "ScheduleKeyDeletion": {"PendingWindowInDays": {"min": 7, "max": 30, "default": 30}}}
+
+
+def test_a_window_on_a_member_the_model_gives_no_integer_range_is_refused():
+    with pytest.raises(ValueError, match="takes no integer Note with a range"):
+        windows([{**WINDOW, "parameter": "Note"}])
+
+
+def test_a_window_outside_the_members_range_or_a_default_outside_the_window_is_refused():
+    with pytest.raises(ValueError, match="takes 7 to 400, outside its range"):
+        windows([{**WINDOW, "max": 400}])
+    with pytest.raises(ValueError, match="defaults to 31, outside what it takes"):
+        windows([{**WINDOW, "default": 31}])

@@ -216,11 +216,7 @@ final class DynamoDbNumberUtils {
         if (attr.has("NS")) {
             // Normalize and validate each element
             ObjectNode result = JsonNodeFactory.instance.objectNode();
-            ArrayNode ns = JsonNodeFactory.instance.arrayNode();
-            for (JsonNode elem : attr.get("NS")) {
-                ns.add(validateAndNormalize(JsonNodes.asText(elem)));
-            }
-            result.set("NS", DynamoDbSetOrder.sorted("NS", ns));
+            result.set("NS", normalizedNumberSet(attr.get("NS")));
             return result;
         }
 
@@ -248,5 +244,13 @@ final class DynamoDbNumberUtils {
         }
 
         return attr;
+    }
+
+    static JsonNode normalizedNumberSet(JsonNode members) {
+        ArrayNode numbers = JsonNodeFactory.instance.arrayNode();
+        for (JsonNode member : members) {
+            numbers.add(validateAndNormalize(JsonNodes.asText(member)));
+        }
+        return DynamoDbSetOrder.sorted("NS", numbers);
     }
 }

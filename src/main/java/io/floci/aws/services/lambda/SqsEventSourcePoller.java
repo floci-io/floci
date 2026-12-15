@@ -100,7 +100,7 @@ public class SqsEventSourcePoller implements Resettable {
     public void startPersistedPollers() {
         List<EventSourceMapping> esms = esmStore.listAll();
         for (EventSourceMapping esm : esms) {
-            if (esm.isEnabled() && esm.getEventSourceArn().contains(":sqs:")) {
+            if (esm.isEnabled() && AwsArnUtils.isArnFor(esm.getEventSourceArn(), "sqs")) {
                 startPolling(esm);
             }
         }
@@ -486,13 +486,5 @@ public class SqsEventSourcePoller implements Resettable {
      */
     public String queueArnToUrl(String arn) {
         return AwsArnUtils.arnToQueueUrl(arn, baseUrl);
-    }
-
-    /**
-     * Extracts region from an SQS ARN.
-     * arn:aws:sqs:REGION:ACCOUNT:NAME → REGION
-     */
-    public static String regionFromArn(String arn) {
-        return AwsArnUtils.parse(arn).region();
     }
 }

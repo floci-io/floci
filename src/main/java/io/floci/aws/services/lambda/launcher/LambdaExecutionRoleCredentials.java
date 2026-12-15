@@ -79,7 +79,7 @@ public class LambdaExecutionRoleCredentials {
             if (!"iam".equals(parsed.service()) || !parsed.resource().startsWith("role/")) {
                 return Optional.empty();
             }
-            roleName = parsed.resource().substring(parsed.resource().lastIndexOf('/') + 1);
+            roleName = parsed.resourceId();
         } catch (IllegalArgumentException e) {
             return Optional.empty();
         }

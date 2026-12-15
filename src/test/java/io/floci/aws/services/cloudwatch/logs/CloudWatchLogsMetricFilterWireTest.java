@@ -80,7 +80,7 @@ class CloudWatchLogsMetricFilterWireTest {
         replace(cases, "TestMetricFilter", TEST, "logEventMessages",
                 "null", "{}", "\"text\"", "1", "true", "[null]", "[{}]", "[1]", "[true]", "[[]]");
         replace(cases, "DescribeMetricFilters", "{}", "limit",
-                "null", "\"1\"", "true", "[]", "{}", "1.5", "1.0", "2147483649", "4294967297", "0", "51");
+                "\"1\"", "true", "[]", "{}", "1.5", "1.0", "2147483649", "4294967297", "0", "51");
         for (String value : List.of("null", "[]", "\"text\"", "1", "true", "{\"Name\":null}", "{\"Name\":1}",
                 "{\"Name\":true}", "{\"Name\":[]}", "{\"Name\":{}}")) {
             ObjectNode request = (ObjectNode) MAPPER.readTree(PUT);

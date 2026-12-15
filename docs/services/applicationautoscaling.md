@@ -105,7 +105,7 @@ dimensions real AWS attaches to the metric, so a metric you push with
 `cloudwatch:PutMetricData` using those dimensions is what the control loop below
 evaluates against.
 
-## Control loop (ECS only)
+## Control loop (ECS services and EMR instance groups)
 
 A background evaluator (ticking every ~10s) evaluates every CloudWatch alarm with
 metric-math configuration, the two alarms above, and any hand-created alarm behind a
@@ -116,8 +116,10 @@ current period is never counted, matching real CloudWatch). While an alarm is in
 its policy fires on every tick, not only the first transition. A scale-out blocked by
 cooldown on one tick is retried on a later one instead of being dropped. For
 `ScalableDimension=ecs:service:DesiredCount`, Floci calls the ECS `UpdateService` action
-to actually change `desiredCount`, respecting `MinCapacity`/`MaxCapacity` and
-`SuspendedState`.
+to actually change `desiredCount`, and for `elasticmapreduce:instancegroup:InstanceCount`,
+the dimension of the targets an EMR cluster's automatic scaling policies register (see
+[EMR](emr.md)), the EMR `ModifyInstanceGroups` action, both respecting
+`MinCapacity`/`MaxCapacity` and `SuspendedState`.
 
 - `TargetTrackingScaling` computes the new capacity as
   `ceil(current * metricValue / TargetValue)`. `DisableScaleIn` suppresses the scale-in
@@ -125,14 +127,28 @@ to actually change `desiredCount`, respecting `MinCapacity`/`MaxCapacity` and
 - `StepScaling` resolves the matching `StepAdjustment` by comparing
   `metricValue - Threshold` against each step's interval bounds, then applies
   `AdjustmentType` (`ChangeInCapacity`, `PercentChangeInCapacity` with
-  `MinAdjustmentMagnitude`, or `ExactCapacity`).
+  `MinAdjustmentMagnitude`, or `ExactCapacity`). As the user guide has it, "If the
+  metric value is above the breach threshold, the lower bound is inclusive and the upper
+  bound is exclusive. If the metric value is below the breach threshold, the lower bound
+  is exclusive and the upper bound is inclusive"; a value right at the threshold is on the
+  side the alarm's comparison breaches. A `PercentChangeInCapacity` that is not a whole
+  number is rounded as the guide lists: toward zero, except that a change between 0 and 1
+  is 1 and one between 0 and -1 is -1.
 - **Cooldown** (`ScaleInCooldown`/`ScaleOutCooldown` for target tracking, `Cooldown` for
   step scaling) defaults to AWS's documented 300s ECS default when unset, not `0`. Per
-  AWS's own cooldown semantics, a scale-out blocked by cooldown still proceeds immediately
-  if the newly computed capacity is *larger* than what the last scale-out already applied.
+  AWS's own cooldown semantics, a target tracking scale-out blocked by cooldown still
+  proceeds immediately if the newly computed capacity is *larger* than what the last
+  scale-out already applied. For step scaling, "the capacity added by the initiating
+  scale-out activity is calculated as part of the desired capacity for the next scale-out
+  activity": while the cooldown lasts, the step counts from the capacity the scale-out
+  that started it counted from, so the same step again adds nothing and a larger one only
+  the difference, as in the guide's example, where a step of 2 and then one of 3 add 2
+  and then 1.
   Cooldown exists to stop flapping on small repeated moves, not to cap a sustained
   breach's climb toward `MaxCapacity`. Scale-in has no such carve-out and is simply
-  blocked for the full cooldown window, same as AWS.
+  blocked for the full cooldown window, same as AWS. An EMR instance group's policies,
+  one per automatic scaling rule, also wait for the cooldown of whichever rule last
+  resized the group, as [EMR](emr.md) describes; one held back changes nothing.
 - When `TreatMissingData=breaching` reaches `ALARM` with no populated datapoint actually
   breaching (only missing periods pushed it there), the policy still fires: target
   tracking nudges capacity by one unit in the alarm's own direction (the only substitute
@@ -146,7 +162,8 @@ to actually change `desiredCount`, respecting `MinCapacity`/`MaxCapacity` and
   Floci does not synthesize ECS CPU/memory metrics itself, so an operator (or a compat
   test) has to push them to exercise the loop, the same way a real CloudWatch agent
   would against real AWS.
-- Scalable dimensions other than `ecs:service:DesiredCount` (MSK broker storage,
+- Scalable dimensions other than `ecs:service:DesiredCount` and
+  `elasticmapreduce:instancegroup:InstanceCount` (MSK broker storage,
   DynamoDB capacity, Lambda provisioned concurrency, ...) remain stored but inert, as
   described below.
 
@@ -192,12 +209,27 @@ Scheduled action ARNs use the `autoscaling` service and this resource path:
 
 ## Service-linked roles
 
-When `RoleARN` is omitted, Floci synthesizes and returns a service-linked role ARN in the
-AWS shape, since the provider treats the attribute as computed:
+Every namespace but `elasticmapreduce` is scaled through a service-linked role of its own, and a
+scalable target reports that role's ARN as its `RoleARN`:
 
 ```
 arn:aws:iam::<account>:role/aws-service-role/<namespace>.application-autoscaling.amazonaws.com/AWSServiceRoleForApplicationAutoScaling_<Suffix>
 ```
+
+The role's name comes from IAM's service-linked role table, which reads every one of them off the
+"Service-linked role ARN reference" of the Application Auto Scaling User Guide, and its principal
+is the namespace in front of Application Auto Scaling's own, as "the service name and the service
+principal share the same prefix". As on AWS, a `RoleARN` the request names is ignored for these
+namespaces: a target registered or updated with a customer role, or with a role that does not
+exist, still reports the service-linked role. Every register of such a target, an update included,
+also creates that role in IAM when the account has none, as AWS does "if the role does not exist
+already", so `GetRole` answers for the ARN the target reports.
+
+Amazon EMR has no service-linked role, so an `elasticmapreduce` target takes the `RoleARN` the
+request names, which the API Reference says "is required for services that do not support
+service-linked roles (such as Amazon EMR)". Registering a new EMR target without one is a
+`ValidationException`, "Role ARN must be specified". AWS documents no wording for that refusal,
+so the message is Floci's own reading.
 
 ## Limitations
 

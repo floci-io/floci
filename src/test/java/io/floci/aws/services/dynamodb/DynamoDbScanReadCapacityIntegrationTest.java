@@ -62,6 +62,19 @@ class DynamoDbScanReadCapacityIntegrationTest {
     }
 
     @Test
+    void statementOnOnePartitionWithAnInequalityOnTheSortKeyScansTheWholeTable() {
+        try (DynamoDbClient client = client()) {
+            String table = createTable(client, true, false);
+            for (String sk : new String[] {"r1", "r2", "r3"}) {
+                client.putItem(r -> r.tableName(table).item(Map.of("pk", text("a"), "sk", text(sk))));
+            }
+
+            assertEquals(2.0, statementUnits(client,
+                    "SELECT * FROM \"" + table + "\" WHERE pk = 'a' AND sk <> 'r1'", false));
+        }
+    }
+
+    @Test
     void scanChargesEachPartitionItsOwnBlocks() {
         try (DynamoDbClient client = client()) {
             String big = createTable(client, true, false);

@@ -1,7 +1,6 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceConnectEndpoint;
@@ -14,6 +13,7 @@ import io.floci.aws.services.ec2.model.PrefixListId;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.UserIdGroupPair;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import tools.jackson.core.type.TypeReference;

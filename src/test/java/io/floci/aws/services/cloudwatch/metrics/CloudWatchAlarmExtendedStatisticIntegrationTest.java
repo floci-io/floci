@@ -6,6 +6,7 @@ import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -17,6 +18,7 @@ import software.amazon.awssdk.services.cloudwatch.CloudWatchClient;
 import software.amazon.awssdk.services.cloudwatch.model.MetricAlarm;
 
 import java.net.URI;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -36,6 +38,9 @@ class CloudWatchAlarmExtendedStatisticIntegrationTest {
 
     @TestHTTPResource
     URI baseUri;
+
+    @Inject
+    AlarmEvaluator alarmEvaluator;
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -66,6 +71,7 @@ class CloudWatchAlarmExtendedStatisticIntegrationTest {
         putBody.put("Namespace", "AWS/ApplicationELB");
         putBody.put("MetricName", "TargetResponseTime");
         putBody.put("ExtendedStatistic", "p99");
+        putBody.put("EvaluateLowSampleCountPercentile", "ignore");
         putBody.put("Period", 300);
         putBody.put("EvaluationPeriods", 1);
         putBody.put("Threshold", 1);
@@ -77,9 +83,11 @@ class CloudWatchAlarmExtendedStatisticIntegrationTest {
         described.then().statusCode(200);
         if (json) {
             assertEquals("p99", described.jsonPath().getString("MetricAlarms[0].ExtendedStatistic"));
+            assertEquals("ignore", described.jsonPath().getString("MetricAlarms[0].EvaluateLowSampleCountPercentile"));
             assertNull(described.jsonPath().get("MetricAlarms[0].Statistic"));
         } else {
             assertEquals("p99", described.xmlPath().getString(XML_ALARM + "ExtendedStatistic"));
+            assertEquals("ignore", described.xmlPath().getString(XML_ALARM + "EvaluateLowSampleCountPercentile"));
             assertFalse(described.asString().contains("<Statistic>"));
         }
 
@@ -117,6 +125,56 @@ class CloudWatchAlarmExtendedStatisticIntegrationTest {
         MetricAlarm stored = cloudWatch.describeAlarms(r -> r.alarmNames(name)).metricAlarms().getFirst();
         assertEquals("p99", stored.extendedStatistic());
         assertNull(stored.statisticAsString());
+    }
+
+    @Test
+    void sdkPercentileAlarmIsEvaluatedOnThePublishedSamples() {
+        String name = "sdk-p90-" + suffix;
+        String namespace = "Custom/Latency" + suffix;
+        cleanup.register(() -> cloudWatch.deleteAlarms(r -> r.alarmNames(name)));
+        Instant lastMinute = Instant.now().minusSeconds(60);
+        cloudWatch.putMetricData(r -> r.namespace(namespace).metricData(d -> d.metricName("Latency")
+                .timestamp(lastMinute)
+                .values(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0)));
+
+        cloudWatch.putMetricAlarm(r -> r.alarmName(name)
+                .namespace(namespace)
+                .metricName("Latency")
+                .extendedStatistic("p90")
+                .period(60)
+                .evaluationPeriods(1)
+                .threshold(8.5)
+                .comparisonOperator("GreaterThanThreshold"));
+        AlarmEvaluatorTestAccess.evaluateNow(alarmEvaluator);
+
+        MetricAlarm evaluated = cloudWatch.describeAlarms(r -> r.alarmNames(name)).metricAlarms().getFirst();
+        assertEquals("ALARM", evaluated.stateValueAsString());
+    }
+
+    @Test
+    void sdkPercentileAlarmIgnoringLowSampleCountsKeepsItsState() {
+        String name = "sdk-p90-ignore-" + suffix;
+        String namespace = "Custom/Latency" + suffix;
+        cleanup.register(() -> cloudWatch.deleteAlarms(r -> r.alarmNames(name)));
+        Instant lastMinute = Instant.now().minusSeconds(60);
+        cloudWatch.putMetricData(r -> r.namespace(namespace).metricData(d -> d.metricName("Latency")
+                .timestamp(lastMinute)
+                .values(1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0)));
+
+        cloudWatch.putMetricAlarm(r -> r.alarmName(name)
+                .namespace(namespace)
+                .metricName("Latency")
+                .extendedStatistic("p90")
+                .evaluateLowSampleCountPercentile("ignore")
+                .period(60)
+                .evaluationPeriods(1)
+                .threshold(8.5)
+                .comparisonOperator("GreaterThanThreshold"));
+        AlarmEvaluatorTestAccess.evaluateNow(alarmEvaluator);
+
+        MetricAlarm stored = cloudWatch.describeAlarms(r -> r.alarmNames(name)).metricAlarms().getFirst();
+        assertEquals("ignore", stored.evaluateLowSampleCountPercentile());
+        assertEquals("INSUFFICIENT_DATA", stored.stateValueAsString());
     }
 
     @ParameterizedTest

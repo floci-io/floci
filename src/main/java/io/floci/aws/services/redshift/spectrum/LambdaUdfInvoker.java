@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.LambdaFunctionErrors;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
@@ -265,19 +266,8 @@ public class LambdaUdfInvoker {
 
     /** The message of a Lambda function error, which the runtime reports as a JSON object of errorMessage. */
     private static String functionErrorMessage(InvokeResult result) {
-        byte[] payload = result.getPayload();
-        if (payload != null && payload.length > 0) {
-            try {
-                JsonNode body = JSON.readTree(payload);
-                JsonNode message = body == null ? null : body.get("errorMessage");
-                if (message != null && message.isString()) {
-                    return message.stringValue(null);
-                }
-            } catch (JacksonException expected) {
-                // the body of a function error is whatever the runtime wrote; the error type below still says why
-            }
-        }
-        return result.getFunctionError();
+        String message = LambdaFunctionErrors.errorMessage(JSON.reader(), result.getPayload());
+        return message != null ? message : result.getFunctionError();
     }
 
     /** A bare function name is one of the cluster's account in the cluster's Region, as Lambda resolves it. */

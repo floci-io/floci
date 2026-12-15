@@ -1,0 +1,214 @@
+package io.floci.aws.services.eventbridgev2;
+
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.PartitionCleanup;
+import io.quarkus.test.junit.QuarkusTest;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.eventbridgev2.EventBridgeV2Client;
+import software.amazon.awssdk.services.eventbridgev2.model.CreateSubscriberRequest;
+import software.amazon.awssdk.services.eventbridgev2.model.DescribeSubscriberResponse;
+import software.amazon.awssdk.services.eventbridgev2.model.InvalidInputException;
+import software.amazon.awssdk.services.sqs.SqsClient;
+import software.amazon.awssdk.services.sqs.model.Message;
+import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
+import tools.jackson.databind.JsonNode;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.UUID;
+import java.util.function.Consumer;
+
+import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+/** A subscriber with the universal target aws-sdk:sqs:sendMessage, through the SDKs. */
+@QuarkusTest
+class EventBridgeV2UniversalTargetIntegrationTest {
+
+    private static final String ACCOUNT = "000000000000";
+    private static final String ROLE = "arn:aws:iam::000000000000:role/EventBusDelivery";
+    private static final String SEND_MESSAGE = "arn:aws:events:::aws-sdk:sqs:sendMessage";
+    private static final String P = "Input evaluation failed for aws-sdk:sqs:sendMessage: ";
+
+    private static SqsClient sqs;
+    private static EventBridgeV2Client events;
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
+
+    @BeforeEach
+    void openClients() {
+        if (events != null) {
+            return;
+        }
+        sqs = AwsTestClients.create(SqsClient.builder(), ACCOUNT, Region.US_EAST_1);
+        events = AwsTestClients.create(EventBridgeV2Client.builder(), ACCOUNT, Region.US_EAST_1);
+    }
+
+    @AfterAll
+    static void closeClients() {
+        sqs.close();
+        events.close();
+    }
+
+    private record Scenario(String targetUrl, String deadUrl, String bus) {
+    }
+
+    private Scenario start() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String targetUrl = queue("v2-usi-target-" + suffix);
+        String deadUrl = queue("v2-usi-dead-" + suffix);
+        String bus = events.createEventBus(r -> r.name("v2-usi-" + suffix)).eventBusArn();
+        cleanup.register(() -> events.deleteEventBus(r -> r.eventBusArn(bus)));
+        return new Scenario(targetUrl, deadUrl, bus);
+    }
+
+    private String queue(String name) {
+        String url = sqs.createQueue(r -> r.queueName(name)).queueUrl();
+        cleanup.register(() -> sqs.deleteQueue(r -> r.queueUrl(url)));
+        return url;
+    }
+
+    private String subscribe(Scenario scenario, String input, int maxRetryAttempts) {
+        String arn = events.createSubscriber(r -> r.name("usi-" + UUID.randomUUID().toString().substring(0, 8))
+                .eventBusArn(scenario.bus())
+                .invokeConfiguration(invoke -> invoke.targetArn(SEND_MESSAGE).roleArn(ROLE)
+                        .universalTargetParameters(parameters -> parameters.input(input)))
+                .batchConfiguration(batch -> batch.maxBatchSize(1).maxBatchWindowInSeconds(0))
+                .retryPolicy(policy -> policy.maxRetryAttempts(maxRetryAttempts))
+                .onFailureConfiguration(failure -> failure.arn(queueArn(scenario.deadUrl())))).subscriberArn();
+        cleanup.register(() -> events.deleteSubscriber(r -> r.subscriberArn(arn)));
+        return arn;
+    }
+
+    private static String queueArn(String queueUrl) {
+        return sqs.getQueueAttributes(r -> r.queueUrl(queueUrl).attributeNames(QueueAttributeName.QUEUE_ARN))
+                .attributes().get(QueueAttributeName.QUEUE_ARN);
+    }
+
+    private static void put(Scenario scenario) {
+        events.putEvents(r -> r.eventBusArn(scenario.bus()).entries(entry -> entry.source("com.shop")
+                .detailType("Order Placed").detail("{\"id\":\"o-1\"}")));
+    }
+
+    private static List<Message> receive(String queueUrl) {
+        return await().atMost(Duration.ofSeconds(10)).until(
+                () -> sqs.receiveMessage(r -> r.queueUrl(queueUrl).waitTimeSeconds(0)).messages(),
+                found -> !found.isEmpty());
+    }
+
+    private static JsonNode json(String value) {
+        return JacksonConfig.jsonMapper().readTree(value);
+    }
+
+    private static JsonNode record(Scenario scenario) {
+        return json(receive(scenario.deadUrl()).getFirst().body());
+    }
+
+    @Test
+    void anExpressionInput_sendsTheEventsAsAJsonArrayToTheQueue() {
+        Scenario scenario = start();
+        String input = "{% {\"QueueUrl\": \"" + scenario.targetUrl() + "\", \"MessageBody\": $string($events)} %}";
+        String subscriberArn = subscribe(scenario, input, 0);
+
+        put(scenario);
+
+        JsonNode delivered = json(receive(scenario.targetUrl()).getFirst().body());
+        assertEquals(1, delivered.size());
+        assertEquals("o-1", delivered.at("/0/Data/detail/id").asString());
+        assertEquals("com.shop", delivered.at("/0/Data/source").asString());
+        assertTrue(delivered.path(0).has("Metadata"));
+        assertTrue(delivered.path(0).has("SystemMetadata"));
+        DescribeSubscriberResponse described = events.describeSubscriber(r -> r.subscriberArn(subscriberArn));
+        assertEquals(SEND_MESSAGE, described.invokeConfiguration().targetArn());
+        assertEquals(input, described.invokeConfiguration().universalTargetParameters().input());
+        assertEquals(1, described.batchConfiguration().maxBatchSize());
+        assertEquals(0, described.batchConfiguration().maxBatchWindowInSeconds());
+        assertNull(described.transformer());
+    }
+
+    @Test
+    void aFixedInput_arrivesAsWritten_withAnExpressionStringInsideItLeftAlone() {
+        Scenario scenario = start();
+        subscribe(scenario, "{\"QueueUrl\": \"" + scenario.targetUrl() + "\", \"MessageBody\": \"{% $events %}\"}", 0);
+
+        put(scenario);
+
+        assertEquals("{% $events %}", receive(scenario.targetUrl()).getFirst().body());
+    }
+
+    @Test
+    void anInputThatLacksTheMembers_leavesACustomerValidationRecord() {
+        Scenario scenario = start();
+        String subscriberArn = subscribe(scenario, "{% {} %}", 0);
+
+        put(scenario);
+
+        JsonNode record = record(scenario);
+        assertEquals("CUSTOMER_VALIDATION", record.path("errorCode").asString());
+        assertEquals(P + "Request is missing required field(s) for aws-sdk:sqs:sendMessage: QueueUrl, MessageBody",
+                record.path("errorMessage").asString());
+        assertEquals(SEND_MESSAGE, record.path("targetArn").asString());
+        assertEquals(subscriberArn, record.path("subscriberArn").asString());
+        assertEquals("MaximumRetryAttempts", record.path("exhaustedRetryCondition").asString());
+        assertEquals(List.of(), sqs.receiveMessage(r -> r.queueUrl(scenario.targetUrl())).messages());
+    }
+
+    @Test
+    void aQueueThatDoesNotExist_leavesTheSqsErrorWithItsRequestId() {
+        Scenario scenario = start();
+        String missing = scenario.targetUrl() + "-missing";
+        subscribe(scenario, "{\"QueueUrl\": \"" + missing + "\", \"MessageBody\": \"b\"}", 0);
+
+        put(scenario);
+
+        JsonNode record = record(scenario);
+        String requestId = record.at("/failedMessages/0/targetRequestId").asString();
+        assertEquals(requestId, UUID.fromString(requestId).toString());
+        assertEquals("CUSTOMER_VALIDATION", record.path("errorCode").asString());
+        String message = record.path("errorMessage").asString();
+        assertTrue(message.endsWith(" (Service: Sqs, Status Code: 400, Request ID: " + requestId
+                + ") (SDK Attempt Count: 1)"), message);
+    }
+
+    @Test
+    void theCreateChecks_refuseWhatAwsRefuses() {
+        Scenario scenario = start();
+        String put = "{\"TableName\":\"t\",\"Item\":{}}";
+
+        assertRefused(scenario, "arn:aws:events:::aws-sdk:dynamodb:getItem", "{\"TableName\":\"t\",\"Key\":{}}", true,
+                "getItem API is not supported");
+        assertRefused(scenario, "arn:aws:events:::aws-sdk:dynamodb:frobnicate", "{}", true,
+                "The api frobnicate is not valid for the service dynamodb");
+        assertRefused(scenario, "arn:aws:events:::aws-sdk:dynamodb:putItem", "{}", true,
+                "UniversalTargetParameters.Input is missing required field(s): Item, TableName");
+        assertRefused(scenario, "arn:aws:events:::aws-sdk:dynamodb:putItem", put, false,
+                "BatchConfiguration must be provided with valid MaxBatchSize and MaxBatchWindow values for USI "
+                        + "targets");
+        assertRefused(scenario, "arn:aws:events:::aws-sdk:dynamodb:putItem", put, true,
+                "Floci delivers EventBridge V2 events to a universal target only through aws-sdk:sqs:sendMessage; "
+                        + "arn:aws:events:::aws-sdk:dynamodb:putItem is not one.");
+    }
+
+    private static void assertRefused(Scenario scenario, String targetArn, String input, boolean withBatch,
+                                      String message) {
+        Consumer<CreateSubscriberRequest.Builder> request = r -> {
+            r.name("usi-refused").eventBusArn(scenario.bus())
+                    .invokeConfiguration(invoke -> invoke.targetArn(targetArn).roleArn(ROLE)
+                            .universalTargetParameters(parameters -> parameters.input(input)));
+            if (withBatch) {
+                r.batchConfiguration(batch -> batch.maxBatchSize(1).maxBatchWindowInSeconds(0));
+            }
+        };
+        InvalidInputException e = assertThrows(InvalidInputException.class, () -> events.createSubscriber(request));
+        assertEquals(message, e.awsErrorDetails().errorMessage());
+    }
+}

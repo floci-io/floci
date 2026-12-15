@@ -14,6 +14,7 @@ import io.floci.aws.services.redshift.model.Snapshot;
 import io.floci.aws.services.redshift.proxy.RedshiftProxyManager;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;
@@ -30,6 +31,16 @@ class RedshiftFinalSnapshotStorageTest {
 
     @TempDir
     Path directory;
+
+    /** The factory the last {@link #fixture} opened: a restart stops it first, as the emulator does. */
+    private StorageFactory running;
+
+    @AfterEach
+    void stopTheRunningFactory() {
+        if (running != null) {
+            running.shutdownAll();
+        }
+    }
 
     @Test
     void persistentFinalSnapshotAndRetentionSurviveRestartAndRestore() throws Exception {
@@ -151,7 +162,11 @@ class RedshiftFinalSnapshotStorageTest {
         when(config.services().redshift().proxyMaxPort()).thenReturn(7199);
         ServiceConfigAccess access = mock(ServiceConfigAccess.class);
         when(access.storageMode("redshift")).thenReturn("persistent");
+        if (running != null) {
+            running.shutdownAll();
+        }
         StorageFactory factory = new StorageFactory(config, access);
+        running = factory;
         RedshiftContainerManager manager = mock(RedshiftContainerManager.class);
         when(manager.start(anyString(), anyString(), anyString(), anyString(), any(), any()))
                 .thenReturn(new RedshiftContainerHandle("container", "restored", "localhost", 5432));

@@ -2,10 +2,22 @@ package io.floci.aws.testing;
 
 import io.restassured.specification.RequestSpecification;
 
+import java.util.Map;
+
 import static io.restassured.RestAssured.given;
 
 public final class QueryRequests {
     private QueryRequests() {}
+
+    static RequestSpecification formRequest() {
+        return given().contentType("application/x-www-form-urlencoded");
+    }
+
+    /** Posts an unsigned Query request and returns its XML after checking for HTTP 200. */
+    public static String postUnsignedQuery(Map<String, String> params) {
+        return formRequest().formParams(params)
+                .when().post("/").then().statusCode(200).extract().asString();
+    }
 
     public static RequestSpecification request(String account, String service, String action, String... params) {
         return request(account, "us-east-1", service, action, params);

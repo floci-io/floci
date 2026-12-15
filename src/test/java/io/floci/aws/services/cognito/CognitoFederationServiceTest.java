@@ -5,7 +5,6 @@ import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.cognito.model.CognitoAuthorizationCode;
 import io.floci.aws.services.cognito.model.CognitoAuthorizationTransaction;
@@ -18,6 +17,7 @@ import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.services.cognito.model.UserPoolClient;
 import io.floci.aws.services.cognito.model.UserPoolDomain;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -490,22 +490,30 @@ class CognitoFederationServiceTest {
                 .getAttributes().get("email"));
     }
 
+    // Catches: Floci following a redirect from an identity provider's endpoint, which can lead its own request
+    // anywhere the redirect names, a metadata address included.
     @Test
-    void googleSignInFollowsDiscoveryRedirect() throws Exception {
+    void googleSignInDoesNotFollowDiscoveryRedirect() throws Exception {
         createProvider("Google", "Google", Map.of("client_id", "google-client"), Map.of());
+        AtomicInteger redirectedHits = new AtomicInteger();
         oidcServer.createContext("/.well-known/openid-configuration", exchange -> {
             exchange.getResponseHeaders().set("Location", endpoint("/redirected-discovery"));
             exchange.sendResponseHeaders(302, -1);
             exchange.close();
         });
-        oidcServer.createContext("/redirected-discovery", exchange -> writeResponse(exchange, 200, discovery()));
+        oidcServer.createContext("/redirected-discovery", exchange -> {
+            redirectedHits.incrementAndGet();
+            writeResponse(exchange, 200, discovery());
+        });
         CognitoFederationService googleFederation = new CognitoFederationService(cognitoService, stateStore,
                 new CognitoOidcClient(MAPPER, endpoint("")), CLOCK);
 
-        String redirect = googleFederation.beginAuthorization(pool.getId(), "cognito-client",
-                "https://application.example.test/callback", List.of("openid"), null, "Google");
+        AwsException failure = assertThrows(AwsException.class, () -> googleFederation.beginAuthorization(
+                pool.getId(), "cognito-client", "https://application.example.test/callback", List.of("openid"),
+                null, "Google"));
 
-        assertTrue(redirect.startsWith(endpoint("/authorize") + "?"), redirect);
+        assertEquals("NotAuthorizedException", failure.getErrorCode());
+        assertEquals(0, redirectedHits.get());
     }
 
     @Test

@@ -93,6 +93,8 @@ class ApiGatewayCognitoAuthorizerIntegrationTest {
             given().header("X-Id-Token", "Bearer " + accessToken)
                     .when().get(base + "open").then().statusCode(200);
 
+            given().header("X-Id-Token", "Bearer " + accessToken)
+                    .when().get(base + "unscoped").then().statusCode(401);
             String securedResponse = given().header("X-Id-Token", "Bearer " + accessToken)
                     .when().get(base + "secured").then().statusCode(200).extract().asString();
             String unscopedResponse = given().header("X-Id-Token", "Bearer " + idToken)
@@ -131,7 +133,7 @@ class ApiGatewayCognitoAuthorizerIntegrationTest {
             given().contentType(ContentType.JSON).body(Map.of("stageName", "test"))
                     .post("/restapis/" + apiId + "/deployments").then().statusCode(201);
             String securedPath = "/execute-api/" + apiId + "/test/secured";
-            given().header("X-Id-Token", "Bearer " + accessToken)
+            given().header("X-Id-Token", "Bearer " + idToken)
                     .get(securedPath).then().statusCode(200);
 
             cognitoService.deleteUser(accessToken);
@@ -150,7 +152,7 @@ class ApiGatewayCognitoAuthorizerIntegrationTest {
     void mergingPartialCognitoAuthorizerKeepsRetainedMethodAuthorized(String providerArnsField)
             throws Exception {
         UserPool pool = cognitoService.createUserPool(Map.of("PoolName", "merge-pool"), "us-east-1");
-        String accessToken = (String) issueTokens(pool).get("AccessToken");
+        String idToken = (String) issueTokens(pool).get("IdToken");
         String apiId = given().contentType(ContentType.JSON)
                 .body(Map.of("name", "cognito-merge-test"))
                 .post("/restapis").then().statusCode(201).extract().path("id");
@@ -163,7 +165,7 @@ class ApiGatewayCognitoAuthorizerIntegrationTest {
             given().contentType(ContentType.JSON).body(Map.of("stageName", "before"))
                     .post("/restapis/" + apiId + "/deployments").then().statusCode(201);
             String beforePath = "/execute-api/" + apiId + "/before/secured";
-            given().header("X-Id-Token", "Bearer " + accessToken)
+            given().header("X-Id-Token", "Bearer " + idToken)
                     .get(beforePath).then().statusCode(200);
 
             given().contentType(ContentType.JSON).queryParam("mode", "merge")
@@ -175,7 +177,7 @@ class ApiGatewayCognitoAuthorizerIntegrationTest {
             String actualAuthorizerId = given().get("/restapis/" + apiId + "/authorizers/" + authorizerId)
                     .then().statusCode(200).extract().path("id");
             assertEquals(authorizerId, actualAuthorizerId);
-            given().header("X-Id-Token", "Bearer " + accessToken)
+            given().header("X-Id-Token", "Bearer " + idToken)
                     .get("/execute-api/" + apiId + "/after/secured").then().statusCode(200);
             List<String> retainedArns = given().get("/restapis/" + apiId + "/authorizers/" + authorizerId)
                     .then().statusCode(200).extract().path("providerARNs");
@@ -189,8 +191,8 @@ class ApiGatewayCognitoAuthorizerIntegrationTest {
     void explicitCognitoPoolListsReplacePriorPools() throws Exception {
         UserPool oldPool = cognitoService.createUserPool(Map.of("PoolName", "old-merge-pool"), "us-east-1");
         UserPool newPool = cognitoService.createUserPool(Map.of("PoolName", "new-merge-pool"), "us-east-1");
-        String oldToken = (String) issueTokens(oldPool).get("AccessToken");
-        String newToken = (String) issueTokens(newPool).get("AccessToken");
+        String oldToken = (String) issueTokens(oldPool).get("IdToken");
+        String newToken = (String) issueTokens(newPool).get("IdToken");
         String apiId = given().contentType(ContentType.JSON)
                 .body(Map.of("name", "cognito-pool-replacement-test"))
                 .post("/restapis").then().statusCode(201).extract().path("id");

@@ -124,6 +124,50 @@ class NativeImageResourceIncludesTest {
                         .reduce((a, b) -> a + "\n  " + b).orElse(""));
     }
 
+    /**
+     * Service files whose providers Quarkus registers for the native image itself: its config build
+     * step loads every {@code ConfigSource} and {@code ConfigSourceInterceptor} from the classpath.
+     */
+    private static final Set<String> SERVICES_QUARKUS_REGISTERS = Set.of(
+            "org.eclipse.microprofile.config.spi.ConfigSource",
+            "io.smallrye.config.ConfigSourceInterceptor");
+
+    // Catches: a ServiceLoader provider that works on the JVM but is missing from the native image.
+    // Quarkus builds it without GraalVM's service loader feature, so the service file must be included
+    // and each provider registered for reflection, or ServiceLoader finds nothing there.
+    @Test
+    void everyServiceLoaderProviderShipsInTheNativeImage() throws IOException {
+        List<PathMatcher> includes = parseIncludes();
+        List<String> offenders = new ArrayList<>();
+
+        try (Stream<Path> serviceFiles = Files.list(MAIN_RESOURCE_ROOT.resolve(Path.of("META-INF", "services")))) {
+            for (Path serviceFile : serviceFiles.sorted().toList()) {
+                String service = serviceFile.getFileName().toString();
+                if (SERVICES_QUARKUS_REGISTERS.contains(service)) {
+                    continue;
+                }
+                Path resource = Path.of("META-INF", "services", service);
+                if (includes.stream().noneMatch(m -> m.matches(resource))) {
+                    offenders.add(resource + " is not under quarkus.native.resources.includes");
+                }
+                for (String line : Files.readAllLines(serviceFile)) {
+                    String provider = line.strip();
+                    if (provider.isEmpty() || provider.startsWith("#")) {
+                        continue;
+                    }
+                    Path source = MAIN_SOURCE_ROOT.resolve(provider.replace('.', '/') + JAVA_SUFFIX);
+                    if (!Files.exists(source) || !readSource(source).contains("@RegisterForReflection")) {
+                        offenders.add(provider + " (listed in " + resource + ") is not annotated @RegisterForReflection");
+                    }
+                }
+            }
+        }
+
+        assertTrue(offenders.isEmpty(),
+                "ServiceLoader will not find these providers in the native image:\n  "
+                        + String.join("\n  ", offenders));
+    }
+
     private static String readSource(Path javaFile) {
         try {
             return Files.readString(javaFile);

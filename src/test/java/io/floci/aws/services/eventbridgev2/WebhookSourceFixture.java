@@ -56,7 +56,8 @@ final class WebhookSourceFixture {
                 AccountAwareStorageBackend.inMemory(ACCOUNT), secrets, regionResolver, clock, "http://floci.test:4566",
                 mock(TlsCertificateManager.class), mock(EventBridgeService.class), mock(KmsService.class));
         service = new EventBridgeV2Service(AccountAwareStorageBackend.inMemory(ACCOUNT),
-                AccountAwareStorageBackend.inMemory(ACCOUNT), regionResolver, delivery, sources, clock, true);
+                AccountAwareStorageBackend.inMemory(ACCOUNT), AccountAwareStorageBackend.inMemory(ACCOUNT),
+                regionResolver, delivery, sources, clock, true);
         webhooks = new EventBridgeV2Webhooks(service, sources, secrets, clock);
         bus = service.createEventBus(json("{\"Name\":\"orders\"}"), REGION).getArn();
     }

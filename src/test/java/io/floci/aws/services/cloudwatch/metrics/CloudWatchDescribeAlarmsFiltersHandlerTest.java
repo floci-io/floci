@@ -2,12 +2,12 @@ package io.floci.aws.services.cloudwatch.metrics;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
 import io.floci.aws.services.cloudwatch.metrics.model.Alarm;
 import io.floci.aws.services.cloudwatch.metrics.model.CompositeAlarm;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
 import io.floci.aws.services.cloudwatch.metricstreams.CloudWatchMetricStreamsService;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -32,7 +32,7 @@ class CloudWatchDescribeAlarmsFiltersHandlerTest {
             regionResolver);
     private final CloudWatchMetricsJsonHandler handler = new CloudWatchMetricsJsonHandler(service,
             new CloudWatchDashboardsService(new InMemoryStorage<>(), regionResolver),
-            new CloudWatchMetricStreamsService(new InMemoryStorage<>(), regionResolver), MAPPER);
+            new CloudWatchMetricStreamsService(new InMemoryStorage<>(), regionResolver), MAPPER, null, null);
 
     @Test
     void anAlarmIsNeverListedAsItsOwnChildOrParent() {

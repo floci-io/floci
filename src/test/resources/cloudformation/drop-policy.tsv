@@ -24,11 +24,14 @@ AWS::ApiGatewayV2::Authorizer	Name	keep:required by AWS
 AWS::ApiGatewayV2::Integration	ApiId	create-only
 AWS::ApiGatewayV2::Integration	ConnectionId	clear
 AWS::ApiGatewayV2::Integration	ConnectionType	default:INTERNET
+AWS::ApiGatewayV2::Integration	ContentHandlingStrategy	clear	cleared on WebSocket APIs only; HTTP APIs ignore the member
 AWS::ApiGatewayV2::Integration	CredentialsArn	clear	only credentials previously declared by the stack are cleared
+AWS::ApiGatewayV2::Integration	Description	clear
 AWS::ApiGatewayV2::Integration	IntegrationMethod	clear
 AWS::ApiGatewayV2::Integration	IntegrationSubtype	clear
 AWS::ApiGatewayV2::Integration	IntegrationType	keep:required by AWS
 AWS::ApiGatewayV2::Integration	IntegrationUri	keep:management updates retain an omitted URI
+AWS::ApiGatewayV2::Integration	PassthroughBehavior	clear	cleared on WebSocket APIs only; HTTP APIs ignore the member
 AWS::ApiGatewayV2::Integration	PayloadFormatVersion	default:derived from IntegrationSubtype
 AWS::ApiGatewayV2::Integration	RequestParameters	clear
 AWS::ApiGatewayV2::Integration	RequestTemplates	clear
@@ -120,12 +123,18 @@ AWS::CloudTrail::Trail	S3BucketName	keep:the update skips a null, so the stored 
 AWS::CloudTrail::Trail	S3KeyPrefix	clear
 AWS::CloudTrail::Trail	SnsTopicName	keep:the update skips a null, so the stored topic stays
 AWS::CloudTrail::Trail	TrailName	keep:the update finds the trail by its physical id
+AWS::CloudWatch::OTelEnrichment	ExcludeFilters	clear	an update replaces both filter lists as a pair, so a dropped list reads back empty
+AWS::CloudWatch::OTelEnrichment	IncludeFilters	clear	an update replaces both filter lists as a pair, so a dropped list reads back empty
+AWS::CloudWatch::ResourceMetricsConfiguration	MetricSelections	clear	an update without the selections removes the filter, so every detailed metric is collected
+AWS::CloudWatch::ResourceMetricsConfiguration	ResourceArn	create-only
 AWS::Cognito::UserPoolGroup	Description	clear
 AWS::Cognito::UserPoolGroup	GroupName	create-only	a drop gives the group a generated name, so the group is replaced
 AWS::Cognito::UserPoolGroup	Precedence	keep:the update skips a null, so the stored value stays
 AWS::Cognito::UserPoolGroup	RoleArn	keep:the update skips a null, so the stored value stays
 AWS::Cognito::UserPoolGroup	UserPoolId	create-only	a drop fails: the provisioner requires it
-AWS::EC2::EIP	Tags	clear
+AWS::EC2::EIP	Tags	clear	only the keys the stack wrote
+AWS::EC2::EgressOnlyInternetGateway	Tags	clear	only the keys the stack wrote
+AWS::EC2::EgressOnlyInternetGateway	VpcId	create-only	a drop is refused
 AWS::EC2::Instance	AvailabilityZone	create-only	a drop differs from the declared value, so the instance is replaced
 AWS::EC2::Instance	IamInstanceProfile	clear	the profile is disassociated, unless a launch template still supplies one, which takes its place
 AWS::EC2::Instance	ImageId	create-only	a drop is read as no preference and the instance is kept, unless a launch template still supplies a different image, which replaces it
@@ -139,7 +148,7 @@ AWS::EC2::Instance	SecurityGroupIds	keep:only a declared set is applied
 AWS::EC2::Instance	SubnetId	create-only	a drop is read as no preference and the instance is kept
 AWS::EC2::Instance	Tags	clear	only the keys the stack wrote
 AWS::EC2::Instance	UserData	clear	a running instance is stopped for the rewrite and started again
-AWS::EC2::InternetGateway	Tags	clear
+AWS::EC2::InternetGateway	Tags	clear	only the keys the stack wrote
 AWS::EC2::NatGateway	AllocationId	create-only	a drop is refused for a public gateway
 AWS::EC2::NatGateway	AvailabilityMode	create-only	a drop is accepted and skipped
 AWS::EC2::NatGateway	ConnectivityType	create-only	a drop reads as public, so a private gateway is replaced
@@ -148,18 +157,18 @@ AWS::EC2::NatGateway	SecondaryAllocationIds	clear	one address set with the other
 AWS::EC2::NatGateway	SecondaryPrivateIpAddressCount	clear	one address set with the other two Secondary* properties
 AWS::EC2::NatGateway	SecondaryPrivateIpAddresses	clear	one address set with the other two Secondary* properties
 AWS::EC2::NatGateway	SubnetId	create-only	a drop is refused
-AWS::EC2::NatGateway	Tags	clear
+AWS::EC2::NatGateway	Tags	clear	only the keys the stack wrote
 AWS::EC2::PrefixList	AddressFamily	keep:required, a drop is refused
 AWS::EC2::PrefixList	Entries	clear
 AWS::EC2::PrefixList	MaxEntries	keep:an update that leaves it out keeps the list capacity
 AWS::EC2::PrefixList	PrefixListName	keep:required, a drop is refused
-AWS::EC2::PrefixList	Tags	clear
-AWS::EC2::RouteTable	Tags	clear
+AWS::EC2::PrefixList	Tags	clear	only the keys the stack wrote
+AWS::EC2::RouteTable	Tags	clear	only the keys the stack wrote
 AWS::EC2::RouteTable	VpcId	create-only	a drop is refused
 AWS::EC2::Subnet	AvailabilityZone	create-only	a drop is read as no preference and the subnet is kept
 AWS::EC2::Subnet	CidrBlock	create-only	a drop never matches the stored block, so the subnet is replaced
 AWS::EC2::Subnet	MapPublicIpOnLaunch	default:false
-AWS::EC2::Subnet	Tags	clear
+AWS::EC2::Subnet	Tags	clear	only the keys the stack wrote
 AWS::EC2::Subnet	VpcId	create-only	a drop is refused
 AWS::ECS::Service	CapacityProviderStrategy	keep:AWS documents a removed strategy as no update; a declared empty list clears it
 AWS::ECS::Service	Cluster	create-only
@@ -190,6 +199,7 @@ AWS::Lambda::Alias	Description	clear
 AWS::Lambda::Alias	FunctionName	create-only	a drop fails: the provisioner requires it
 AWS::Lambda::Alias	FunctionVersion	keep:the update skips a null, so the stored version stays
 AWS::Lambda::Alias	Name	create-only	a drop fails: the provisioner requires it
+AWS::Lambda::Alias	ProvisionedConcurrencyConfig	clear	the alias's allocation is deleted; one set outside a stack that never declared it stays
 AWS::Lambda::Alias	RoutingConfig	clear	an empty map removes the weights, also when the template never declared it, so weights set outside the stack go
 AWS::SES::ConfigurationSet	ArchivingOptions	clear	GetConfigurationSet reads back no ArchivingOptions
 AWS::SES::ConfigurationSet	DeliveryOptions	clear	TlsPolicy, SendingPoolName and MaxDeliverySeconds read back absent; a SharedPoolDeliveryMode set outside the stack stays

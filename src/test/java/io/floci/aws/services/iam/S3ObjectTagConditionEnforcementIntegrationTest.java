@@ -143,10 +143,51 @@ class S3ObjectTagConditionEnforcementIntegrationTest {
     void anUndecodableTaggingHeaderIsRejectedNotThrown() {
         Fixture f = new Fixture("badtag");
         f.policy(allow("\"s3:PutObject\",\"s3:PutObjectTagging\"", f.objects(), REQUEST_A));
-        // "%zz" is not a valid escape. The pair carries no usable condition key, so the request
-        // is refused by the policy rather than escaping the filter as a 500.
-        assertEquals(403, f.put("a/bad", "env=%zz", null), "an undecodable value");
-        assertEquals(403, f.put("a/bad", "%zz=a", null), "an undecodable key");
+        // "%zz" is not a valid escape. The check reads the header as the handler parses it, so the
+        // request is refused as InvalidArgument rather than escaping the filter as a 500.
+        assertEquals(400, f.put("a/bad", "env=%zz", null), "an undecodable value");
+        assertEquals(400, f.put("a/bad", "%zz=a", null), "an undecodable key");
+    }
+
+    /**
+     * PutObjectTagging stores its tags as the check reads them: a tag giving its {@code Value} twice is checked and
+     * stored with the later one, so the value stored is the value the policy allowed.
+     */
+    @Test
+    void putObjectTaggingStoresTheTagsItIsCheckedWith() {
+        Fixture f = new Fixture("puttag");
+        f.policy(allow("s3:PutObjectTagging", f.objects(), REQUEST_A));
+        assertEquals(403, f.putTagging("a/untagged", "a", "b"), "checked with the later value, b");
+        assertEquals(200, f.putTagging("a/untagged", "b", "a"), "checked with the later value, a");
+        assertEquals("a", f.tagValue("a/untagged"), "stored with the value it was checked with");
+    }
+
+    /** S3's model requires a tag's Value: a PutObjectTagging tag lacking one is refused, and the tags stay. */
+    @Test
+    void putObjectTaggingRefusesATagWithoutAValue() {
+        Fixture f = new Fixture("novalue");
+        f.policy(allow("s3:PutObjectTagging", f.objects(), null));
+        assertEquals(400, f.putTaggingBody("a/tagged-a",
+                "<Tagging><TagSet><Tag><Key>env</Key></Tag></TagSet></Tagging>"), "a tag with no Value");
+        assertEquals("a", f.tagValue("a/tagged-a"), "the stored tags are kept");
+        assertEquals(200, f.putTaggingBody("a/tagged-a",
+                "<Tagging><TagSet><Tag><Key>env</Key><Value/></Tag></TagSet></Tagging>"), "an empty Value");
+        assertEquals("", f.tagValue("a/tagged-a"));
+    }
+
+    /**
+     * S3 runs a PUT whose x-amz-copy-source is empty as a PutObject, applying its x-amz-tagging, so it is checked as
+     * one: its tags need s3:PutObjectTagging, as they do with no copy source at all.
+     */
+    @Test
+    void aWriteWithAnEmptyCopySourceIsCheckedAsThePutObjectItIs() {
+        Fixture f = new Fixture("emptycopy");
+        f.policy(allow("s3:PutObject", f.objects(), null));
+        assertEquals(403, f.putWithEmptyCopySource("a/created", "env=a"), "its tags need s3:PutObjectTagging");
+        f.policy(allow("\"s3:PutObject\",\"s3:PutObjectTagging\"", f.objects(), REQUEST_A));
+        assertEquals(403, f.putWithEmptyCopySource("a/created", "env=b"), "checked with its tags");
+        assertEquals(200, f.putWithEmptyCopySource("a/created", "env=a"));
+        assertEquals("a", f.tagValue("a/created"), "the tags it was checked with are applied");
     }
 
     @Test
@@ -251,6 +292,32 @@ class S3ObjectTagConditionEnforcementIntegrationTest {
         String etag(String key) {
             return given().header("Authorization", auth(ADMIN, "s3")).when().head("/" + bucket + "/" + key)
                     .then().statusCode(200).extract().header("ETag");
+        }
+
+        /** A PutObjectTagging whose one tag, env, gives {@code first} and then {@code second} as its Value. */
+        int putTagging(String key, String first, String second) {
+            return given().header("Authorization", auth(accessKeyId, "s3")).queryParam("tagging", "")
+                    .body("<Tagging><TagSet><Tag><Key>env</Key><Value>" + first + "</Value><Value>" + second
+                            + "</Value></Tag></TagSet></Tagging>")
+                    .when().put("/" + bucket + "/" + key).statusCode();
+        }
+
+        int putTaggingBody(String key, String body) {
+            return given().header("Authorization", auth(accessKeyId, "s3")).queryParam("tagging", "").body(body)
+                    .when().put("/" + bucket + "/" + key).statusCode();
+        }
+
+        int putWithEmptyCopySource(String key, String tagging) {
+            return given().header("Authorization", auth(accessKeyId, "s3")).header("x-amz-copy-source", "")
+                    .header("x-amz-tagging", tagging).body("written").when().put("/" + bucket + "/" + key)
+                    .statusCode();
+        }
+
+        /** The value of the object's one tag, read as the admin. */
+        String tagValue(String key) {
+            return given().header("Authorization", auth(ADMIN, "s3")).queryParam("tagging", "")
+                    .when().get("/" + bucket + "/" + key).then().statusCode(200)
+                    .extract().xmlPath().getString("Tagging.TagSet.Tag.Value");
         }
 
         /** ifMatch: null for none, "*none*" for If-None-Match: *, anything else is the If-Match value. */

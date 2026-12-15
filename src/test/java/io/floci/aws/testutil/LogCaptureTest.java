@@ -5,6 +5,7 @@ import org.jboss.logmanager.ExtLogRecord;
 import org.junit.jupiter.api.Test;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.CompletionException;
@@ -81,6 +82,29 @@ class LogCaptureTest {
     }
 
     @Test
+    void listenFromThisThreadHandsOverEachRecordAsItIsLoggedAndLeavesOutAnotherThread() {
+        Logger logger = Logger.getLogger(LogCaptureTest.class.getName());
+        List<String> events = new ArrayList<>();
+
+        LogCapture.listenFromThisThread(LogCaptureTest.class, record -> events.add("log " + record.getMessage()), () -> {
+            events.add("before");
+            logger.info("first");
+            Thread other = new Thread(() -> logger.info("from another thread"));
+            other.start();
+            try {
+                other.join(5000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(e);
+            }
+            events.add("between");
+            logger.info("second");
+        });
+
+        assertEquals(List.of("before", "log first", "between", "log second"), events);
+    }
+
+    @Test
     void awaitsMatchingRecordAfterActionReturns() throws Exception {
         Logger logger = Logger.getLogger(LogCaptureTest.class.getName());
         Level originalLevel = logger.getLevel();
@@ -147,6 +171,22 @@ class LogCaptureTest {
 
         assertEquals("=== Floci 2.5.0 Starting ===", LogCapture.formatted(printf));
         assertEquals("broker orders is now RUNNING", LogCapture.formatted(messageFormat));
+    }
+
+    /** Warnings and errors are kept, formatted and in order, whichever logging backend's Level they carry. */
+    @Test
+    void warningsKeepsTheFormattedRecordsAtWarnOrAbove() {
+        LogRecord info = new LogRecord(Level.INFO, "started {0}");
+        info.setParameters(new Object[]{"helper"});
+        LogRecord warning = new LogRecord(Level.WARNING, "loop {0} is marked");
+        warning.setParameters(new Object[]{"/dev/loop3"});
+        ExtLogRecord jbossWarn = new ExtLogRecord(org.jboss.logmanager.Level.WARN, "volume {0} lost",
+                ExtLogRecord.FormatStyle.MESSAGE_FORMAT, LogCaptureTest.class.getName());
+        jbossWarn.setParameters(new Object[]{"vol-1"});
+        LogRecord severe = new LogRecord(Level.SEVERE, "failed");
+
+        assertEquals(List.of("loop /dev/loop3 is marked", "volume vol-1 lost", "failed"),
+                LogCapture.warnings(List.of(info, warning, jbossWarn, severe)));
     }
 
     /** A pattern MessageFormat cannot read, an empty parameter list and no message at all don't throw. */

@@ -14,9 +14,12 @@ import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 import static io.floci.aws.services.emr.EmrServiceFixture.ACCOUNT;
+import static io.floci.aws.services.emr.EmrServiceFixture.NOTEBOOK_APPS;
 import static io.floci.aws.services.emr.EmrServiceFixture.REGION;
 import static io.floci.aws.services.emr.EmrServiceFixture.cluster;
+import static io.floci.aws.services.emr.EmrServiceFixture.notebookExecution;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
@@ -28,8 +31,6 @@ import static org.mockito.Mockito.mock;
  */
 class EmrNotebookExecutionRunTest {
 
-    private static final String NOTEBOOK_APPS = "[{\"Name\":\"Hadoop\"},{\"Name\":\"Spark\"},{\"Name\":\"Livy\"},"
-            + "{\"Name\":\"JupyterEnterpriseGateway\"}]";
 
     private final RecordingRunner runner = new RecordingRunner();
     private final EmrServiceFixture fixture = EmrServiceFixture.docker(runner, mock(IamService.class));
@@ -181,6 +182,55 @@ class EmrNotebookExecutionRunTest {
         assertTrue(runner.jobs.isEmpty(), "a stopped execution's notebook did not start");
     }
 
+    /**
+     * A notebook running on its cluster keeps the cluster from being idle for its AutoTerminationPolicy until the run
+     * ends, and a wakeup ends the cluster its idle timeout later, with nothing reading it meanwhile; the primary node
+     * an application UI link starts keeps it up no longer.
+     */
+    @Test
+    void aNotebookRunKeepsItsClusterBusyUntilItEndsAndAUiLinksStartDoesNot() {
+        String clusterId = notebookCluster();
+        fixture.service.putAutoTerminationPolicy(clusterId,
+                EmrService.SNAPSHOT_MAPPER.readTree("{\"IdleTimeout\":60}"));
+        executions.start(notebookRequest(clusterId));
+        fixture.service.startPrimaryNode(clusterId);
+
+        fixture.pass(Duration.ofMinutes(5));
+        assertFalse(fixture.states().contains("TERMINATED"), fixture.states().toString());
+        // The notebook's run, handed to its thread first; the primary node's start stays waiting.
+        fixture.runStepThread();
+        fixture.pass(Duration.ofSeconds(59));
+        assertFalse(fixture.states().contains("TERMINATED"), fixture.states().toString());
+        fixture.pass(Duration.ofSeconds(1));
+
+        assertEquals("TERMINATED", fixture.states().getLast());
+        EmrCluster terminated = fixture.service.describeCluster(clusterId);
+        assertEquals(terminated.getWorkEndedAt().plusSeconds(60), terminated.getEndDateTime());
+    }
+
+    /**
+     * A notebook's run that a restart cut short ended with the earlier process: the restarted service counts the
+     * cluster's idle time from the restart, not from before the run.
+     */
+    @Test
+    void aNotebookRunARestartCutShortKeptItsClusterBusyUntilTheRestart() {
+        String clusterId = notebookCluster();
+        fixture.service.putAutoTerminationPolicy(clusterId,
+                EmrService.SNAPSHOT_MAPPER.readTree("{\"IdleTimeout\":60}"));
+        executions.start(notebookRequest(clusterId));
+        fixture.pass(Duration.ofMinutes(5));
+
+        EmrServiceFixture restarted = fixture.restart();
+        restarted.pass(Duration.ofSeconds(59));
+        assertFalse(restarted.states().contains("TERMINATED"), restarted.states().toString());
+        restarted.pass(Duration.ofSeconds(1));
+
+        EmrCluster terminated = restarted.service.describeCluster(clusterId);
+        assertEquals("TERMINATED", terminated.getState());
+        assertTrue(terminated.getWorkRunning().isEmpty(), terminated.getWorkRunning().toString());
+        assertEquals(terminated.getWorkEndedAt().plusSeconds(60), terminated.getEndDateTime());
+    }
+
     @Test
     void anExecutionNoThreadRunsAnyMoreWasInterruptedByARestart() {
         String clusterId = notebookCluster();
@@ -211,12 +261,9 @@ class EmrNotebookExecutionRunTest {
     }
 
     private static EmrNotebookExecution request(String clusterId) {
-        EmrNotebookExecution request = new EmrNotebookExecution();
-        request.setEngineId(clusterId);
-        request.setServiceRole("EMR_Notebooks_DefaultRole");
+        EmrNotebookExecution request = notebookExecution(clusterId);
         request.setEditorId("e-ABCDEFGHIJK1234567890ABCD");
         request.setRelativePath("analysis.ipynb");
-        request.setName("run");
         return request;
     }
 

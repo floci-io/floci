@@ -6,11 +6,15 @@ import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.exception.NotModifiedException;
 import com.github.dockerjava.api.model.Container;
+import com.github.dockerjava.api.model.ContainerConfig;
 import com.github.dockerjava.api.model.ContainerNetwork;
+import com.github.dockerjava.api.model.DeviceRequest;
 import com.github.dockerjava.api.model.Frame;
+import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.MountType;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
@@ -39,6 +43,7 @@ import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.model.SecurityGroup;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
+import io.floci.core.docker.LabelAliases;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -48,12 +53,15 @@ import java.io.ByteArrayOutputStream;
 import java.io.Closeable;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -110,8 +118,8 @@ public class Ec2ContainerManager {
     private static final int LAUNCH_CORE_THREADS = 4;
     private static final int LAUNCH_MAX_THREADS = 8;
     private static final int LAUNCH_QUEUE_CAPACITY = 64;
-    // ponytail: a fixed cap on concurrent post-start IMDS setups; a start beyond it skips the setup.
-    private static final int METADATA_SETUP_CONCURRENCY = 16;
+    // ponytail: a fixed cap on concurrent post-start guest setups; a start beyond it skips the setup.
+    private static final int GUEST_SETUP_CONCURRENCY = 16;
     /** Real host public keys, one line per type, come to well under a kilobyte together. */
     static final int SSH_HOST_KEYS_MAX_BYTES = 16 * 1024;
     private static final int SSH_HOST_KEYS_STDERR_BYTES = 1024;
@@ -145,7 +153,7 @@ public class Ec2ContainerManager {
      * Containers created before this label existed carry no owner and are therefore never swept.
      */
     static final String LABEL_OWNER = ContainerStorageHelper.OWNER_LABEL;
-    private static final ContainerStorageHelper.LabelAliases ALIASES = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
+    private static final LabelAliases ALIASES = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
 
     /**
      * Identity of the Floci deployment that owns a container, for scoping the startup sweep.
@@ -186,9 +194,10 @@ public class Ec2ContainerManager {
     private final VpcNetworkManager vpcNetworkManager;
     private final ContainerReachableEndpoint reachableEndpoint;
     private final Ec2InstanceTypeCatalog instanceTypeCatalog;
+    private final Ec2GpuResolver gpuResolver;
     private SecurityGroupFirewallManager firewallManager;
     private final ExecutorService executor;
-    private final Semaphore metadataSetupSlots = new Semaphore(METADATA_SETUP_CONCURRENCY);
+    private final Semaphore guestSetupSlots = new Semaphore(GUEST_SETUP_CONCURRENCY);
     private final Map<String, CompletableFuture<Void>> lifecycleOperations = new ConcurrentHashMap<>();
     /**
      * Writes an instance back to the store. The state changes made here run on executor threads
@@ -198,6 +207,7 @@ public class Ec2ContainerManager {
      */
     private volatile Consumer<Instance> persister = instance -> { };
     private volatile Consumer<Instance> guestShutdownHandler = instance -> { };
+    private volatile NamespaceListener namespaceListener;
     /** Containers Floci itself is stopping or restarting while their instance stays running. */
     private final Set<String> flociStoppedContainers = ConcurrentHashMap.newKeySet();
     /** Instances whose service-network lookup failed and is retried on the next address read. */
@@ -322,6 +332,12 @@ public class Ec2ContainerManager {
                 instance.getVpcId(), eni.getNetworkInterfaceId(), logical, eni.getIpv6Addresses(), address,
                 namespace.transportIpv6Address(), instance.getSecurityGroups().stream()
                         .map(GroupIdentifier::getGroupId).collect(Collectors.toSet()), groups), helperId, prefixLists);
+    }
+
+    /** The instance whose container IMDS knows at {@code address}, any of its Docker attachments' addresses. */
+    Optional<Instance> instanceRegisteredAt(String address) {
+        return metadataServer == null || address == null ? Optional.empty()
+                : metadataServer.registeredContainer(address);
     }
 
     @Inject
@@ -466,6 +482,7 @@ public class Ec2ContainerManager {
         this.vpcNetworkManager = vpcNetworkManager;
         this.reachableEndpoint = reachableEndpoint;
         this.instanceTypeCatalog = instanceTypeCatalog != null ? instanceTypeCatalog : new Ec2InstanceTypeCatalog();
+        this.gpuResolver = new Ec2GpuResolver(config, this.instanceTypeCatalog);
         this.executor = executor;
         this.serviceNetworkRetryExecutor = serviceNetworkRetryExecutor;
         this.userDataExecutionTimeout = userDataExecutionTimeout;
@@ -485,12 +502,14 @@ public class Ec2ContainerManager {
                         ContainerNetworkReachability containerNetworkReachability,
                         VpcNetworkManager vpcNetworkManager,
                         ContainerReachableEndpoint reachableEndpoint,
+                        SecurityGroupFirewallManager firewallManager,
                         ExecutorService executor,
                         Duration userDataExecutionTimeout) {
         this(containerBuilder, lifecycleManager, logStreamer, containerDetector, dockerHostResolver, dockerClient,
                 portAllocator, config, metadataServer, portForwardManager, regionResolver,
                 containerNetworkReachability, vpcNetworkManager, reachableEndpoint, new Ec2InstanceTypeCatalog(),
                 executor, createServiceNetworkRetryExecutor(), userDataExecutionTimeout);
+        this.firewallManager = firewallManager;
     }
 
     /**
@@ -569,7 +588,9 @@ public class Ec2ContainerManager {
         // instead of dying: Floci in Docker without a mounted socket, or a stopped daemon
         // on the host, would otherwise terminate every instance the moment it launched.
         if (!isDockerAvailable()) {
-            if (firewallManager != null && firewallManager.enabled()) {
+            // A GPU instance never runs as metadata only: that would be a GPU request answered
+            // without the GPU.
+            if ((firewallManager != null && firewallManager.enabled()) || requestsGpu(instance)) {
                 failLaunch(instance);
             } else {
                 markContainerlessRunning(instance);
@@ -699,9 +720,18 @@ public class Ec2ContainerManager {
 
                 // IMDS proxy setup is best effort and has its own bounded commands. The instance
                 // is already running once Docker has assigned its reachable network address.
-                configureLinkLocalMetadataEndpoint(started.namespace() == null
-                        ? containerId : started.namespace().helperId(), instanceId,
-                        metadataHost(started.vpcNetwork(), flociHost), imdsPort);
+                if (started.namespace() == null) {
+                    // Created just now, privileged exactly when the operator allows it.
+                    configureGuestMetadataEndpoint(containerId, instanceId,
+                            metadataHost(started.vpcNetwork(), flociHost), imdsPort,
+                            config.services().ec2().allowPrivilegedInstances(), () -> true);
+                } else {
+                    configureHelperMetadataEndpoint(started.namespace().helperId(), instanceId,
+                            metadataHost(started.vpcNetwork(), flociHost), imdsPort);
+                }
+
+                // Routes from the subnet's route table, before UserData, which may use them.
+                networkReady(instance, false);
 
                 installInstanceConnectTrustAnchor(containerId, instanceId);
 
@@ -741,7 +771,8 @@ public class Ec2ContainerManager {
                     // The daemon can disappear between the probe above and any of the calls in
                     // this block. Losing Docker is not the instance's fault, so degrade to a
                     // metadata-only instance; a genuine container failure still fails the launch.
-                    if ((firewallManager != null && firewallManager.enabled()) || isDockerAvailable()) {
+                    if ((firewallManager != null && firewallManager.enabled()) || requestsGpu(instance)
+                            || isDockerAvailable()) {
                         failLaunch(instance, leasedPrivateIp);
                     } else {
                         markContainerlessRunning(instance);
@@ -801,7 +832,7 @@ public class Ec2ContainerManager {
                         image.dockerPlatform());
                 ContainerSpec spec = buildContainerSpec(containerName, launchImage, region, serviceEndpoint,
                         imdsEndpoint, instanceId, sshHostPort, namespace, instance.getIamInstanceProfileArn() != null,
-                        instance.getInstanceType());
+                        instance.getInstanceType(), instance.getGpuDevices());
                 containerId = image.dockerPlatform() == null
                         ? lifecycleManager.create(spec)
                         : lifecycleManager.create(spec, image.dockerPlatform());
@@ -848,7 +879,14 @@ public class Ec2ContainerManager {
     private ContainerSpec buildContainerSpec(String containerName, ResolvedAmiImage image, String region,
                                              String serviceEndpoint, String imdsEndpoint, String instanceId,
                                              int sshHostPort, SecurityGroupFirewallManager.Namespace namespace,
-                                             boolean hasInstanceProfile, String instanceType) {
+                                             boolean hasInstanceProfile, String instanceType,
+                                             List<String> gpuDevices) {
+        boolean privileged = namespace == null && config.services().ec2().allowPrivilegedInstances();
+        if (image.systemd() && !config.services().ec2().allowPrivilegedInstances()) {
+            // RunInstances refuses these images first; this keeps any other caller off the shapes that hand a systemd
+            // guest the host, privilege or the host's cgroup tree.
+            throw new IllegalStateException("A systemd guest needs floci.services.ec2.allow-privileged-instances");
+        }
         // Minimal images keep the historic tail command, while cloud-image AMI guests can boot their init.
         ContainerBuilder.Builder specBuilder = containerBuilder.newContainer(image.dockerImage())
                 .withName(containerName)
@@ -864,9 +902,9 @@ public class Ec2ContainerManager {
                 // Which Floci owns this container, so the startup reconciler cannot reap a
                 // sibling emulator's live instances off a shared daemon. See LABEL_OWNER.
                 .withLabels(Map.of(LABEL_OWNER, ownerIdentity()))
-                // EC2 instances expose IMDS on 169.254.169.254. Floci needs network administration
-                // privileges in the local container to attach that link-local address.
-                .withPrivileged(namespace == null)
+                // Privileged guest code controls the Docker host, so only an operator's opt-in grants it. IMDS needs
+                // none: a network helper sets its link-local address up in the guest's namespace.
+                .withPrivileged(privileged)
                 .withCmd(image.systemd() ? SYSTEMD_INIT_COMMAND : List.of("tail", "-f", "/dev/null"));
         if (config.services().ec2().instanceResourceLimits() && instanceType != null && !instanceType.isBlank()) {
             Optional<CatalogInstanceType> catalogType = instanceTypeCatalog.find(instanceType);
@@ -879,6 +917,10 @@ public class Ec2ContainerManager {
                         instanceId, instanceType);
             }
         }
+        // The devices RunInstances gave the instance, not a fresh choice. Docker keeps the device
+        // request with the container, so a stopped instance started again, or a rebooted one, comes
+        // back with the same GPUs.
+        gpuResolver.applyTo(specBuilder, instanceType, gpuDevices);
         if (namespace == null) {
             specBuilder.withPortBinding(22, sshHostPort);
         } else {
@@ -886,7 +928,7 @@ public class Ec2ContainerManager {
             specBuilder.withLabels(Map.of(ContainerStorageHelper.SECURITY_GROUP_WORKLOAD_LABEL, "true"));
         }
         if (image.systemd()) {
-            applySystemdCgroup(specBuilder, namespace == null);
+            applySystemdCgroup(specBuilder, privileged);
             specBuilder
                     .withEnv("container", "docker")
                     .withMount(new Mount().withType(MountType.TMPFS).withTarget("/run"))
@@ -999,6 +1041,109 @@ public class Ec2ContainerManager {
         this.persister = persister;
     }
 
+    /** Told when an instance's network namespace comes up and when it goes. */
+    interface NamespaceListener {
+
+        /**
+         * The namespace is up: at launch, before user data runs; when the instance starts again; after a reboot.
+         *
+         * @param mayHoldRoutes whether the namespace may hold routes Floci set before (a firewall helper's, which
+         *     outlives the workload), rather than being new
+         */
+        void namespaceReady(Instance instance, boolean mayHoldRoutes);
+
+        /** The instance stopped (its state stored), so it no longer runs in its namespace. */
+        void namespaceGone(Instance instance);
+
+        /** The instance's container is about to restart (a reboot): its namespace goes, and a new one comes up. */
+        default void namespaceRestarting(Instance instance) {
+        }
+    }
+
+    void setNamespaceListener(NamespaceListener namespaceListener) {
+        this.namespaceListener = namespaceListener;
+    }
+
+    private void networkReady(Instance instance, boolean mayHoldRoutes) {
+        NamespaceListener listener = namespaceListener;
+        if (listener == null) {
+            return;
+        }
+        try {
+            listener.namespaceReady(instance, mayHoldRoutes);
+        } catch (Exception e) {
+            LOG.warnv("Error preparing the network of EC2 instance {0}: {1}", instance.getInstanceId(), e.getMessage());
+        }
+    }
+
+    private void networkRestarting(Instance instance) {
+        NamespaceListener listener = namespaceListener;
+        if (listener == null) {
+            return;
+        }
+        try {
+            listener.namespaceRestarting(instance);
+        } catch (Exception e) {
+            LOG.warnv("Error releasing the network of EC2 instance {0}: {1}", instance.getInstanceId(), e.getMessage());
+        }
+    }
+
+    private void networkGone(Instance instance) {
+        NamespaceListener listener = namespaceListener;
+        if (listener == null) {
+            return;
+        }
+        try {
+            listener.namespaceGone(instance);
+        } catch (Exception e) {
+            LOG.warnv("Error releasing the network of EC2 instance {0}: {1}", instance.getInstanceId(), e.getMessage());
+        }
+    }
+
+    /** Whether {@code containerId} runs in a firewall helper's namespace; true when that can't be told. */
+    private boolean isProtected(String containerId) {
+        try {
+            return namespaceOwnerId(dockerClient.inspectContainerCmd(containerId).exec()) != null;
+        } catch (Exception e) {
+            return true;
+        }
+    }
+
+    /**
+     * The host names (or addresses) at which {@code instance} reaches Floci: its metadata endpoint's host, Floci's
+     * address on the Docker host, and its AWS service endpoint's host, as the instance's own environment names them.
+     * They are resolved in the instance's namespace, where they may mean something else than in Floci's.
+     */
+    List<String> flociHosts(Instance instance) {
+        Set<String> hosts = new LinkedHashSet<>();
+        hosts.add(dockerHostResolver.resolve());
+        try {
+            hosts.add(URI.create(reachableEndpoint.baseUrl()).getHost());
+        } catch (RuntimeException e) {
+            // A service endpoint that isn't a URI is no host to resolve; the guard fails closed on what is left blank.
+            hosts.add("");
+        }
+        if (instance.getDockerContainerId() != null) {
+            hosts.add(metadataHost(instance, instance.getDockerContainerId()));
+        }
+        return hosts.stream().map(host -> host == null ? "" : host).toList();
+    }
+
+    /**
+     * Runs {@code script} in {@code instance}'s network namespace (its firewall helper's, when security groups are
+     * enforced), through {@link SecurityGroupFirewallManager#runInNamespace}.
+     *
+     * @return the result, or empty for an instance without a container, or when Floci has no firewall manager
+     */
+    Optional<ContainerExec.Result> runInNetworkNamespace(Instance instance, String script, int timeoutSeconds) {
+        if (firewallManager == null || instance.getDockerContainerId() == null) {
+            return Optional.empty();
+        }
+        ProtectedNamespace namespace = protectedNamespace(instance);
+        String owner = namespace != null ? namespace.helperId() : instance.getDockerContainerId();
+        return Optional.of(firewallManager.runInNamespace(owner, script, timeoutSeconds));
+    }
+
     /**
      * Writes the instance's current state, and narrows the window in which an older state can be
      * the last one the store commits. A store may take its snapshot of the instance before it
@@ -1088,6 +1233,7 @@ public class Ec2ContainerManager {
         }
         persist(instance);
         if (alreadyCleaned) {
+            cleanupStep(instance, "GPU devices", () -> releaseGpuDevicesAtTheEnd(instance));
             return;
         }
         try {
@@ -1110,6 +1256,7 @@ public class Ec2ContainerManager {
                 LOG.warnv("Error removing failed EC2 container {0}: {1}", containerId, e.getMessage());
             }
         }
+        cleanupStep(instance, "GPU devices", () -> releaseGpuDevicesAtTheEnd(instance));
         if (firewallManager != null && firewallManager.enabled()
                 && instance.getNetworkInterfaces() != null && !instance.getNetworkInterfaces().isEmpty()) {
             firewallManager.unregister(instance.getNetworkInterfaces().getFirst().getNetworkInterfaceId());
@@ -1260,6 +1407,17 @@ public class Ec2ContainerManager {
         }
     }
 
+    /** Whether the instance's container is due GPUs, counting a type its launch would refuse as one. */
+    private boolean requestsGpu(Instance instance) {
+        try {
+            return gpuResolver.requestsGpu(instance.getInstanceType());
+        } catch (AwsException refused) {
+            LOG.debugv("EC2 instance {0} asks for GPUs Floci cannot give: {1}",
+                    instance.getInstanceId(), refused.getMessage());
+            return true;
+        }
+    }
+
     /**
      * Brings an instance to running with no container behind it. Stop, start, terminate and
      * reboot already handle a null container id, so the rest of the lifecycle keeps working.
@@ -1348,6 +1506,7 @@ public class Ec2ContainerManager {
             }
             if (instance.compareAndSetState(stopping, InstanceState.stopped())) {
                 persist(instance);
+                networkGone(instance);
             }
         });
     }
@@ -1397,6 +1556,8 @@ public class Ec2ContainerManager {
         instance.setState(pending);
         submitLifecycleOperation(containerId, () -> RequestScopes.runAs(accountId, instance.getRegion(), () -> {
             boolean setUpMetadataEndpoint = false;
+            // A firewall helper's namespace outlives the workload, routes and all.
+            boolean helperNamespace = false;
             boolean confirmedRunning = false;
             DnsSuspension dnsSuspension = metadataServer.suspendDns(instance);
             String protectedMetadataAddress = null;
@@ -1404,6 +1565,7 @@ public class Ec2ContainerManager {
             try {
                 String instanceId = instance.getInstanceId();
                 ProtectedNamespace namespace = protectedNamespace(instance);
+                helperNamespace = namespace != null;
                 if (namespace != null) {
                     // The helper survives a workload stop. Migrate its old TCP/80 listener before
                     // a restarted guest can bind a wildcard HTTP server during boot.
@@ -1411,7 +1573,7 @@ public class Ec2ContainerManager {
                     retainedMetadataRegistration = metadataServer.registeredContainer(protectedMetadataAddress)
                             .filter(registered -> registered == instance).isPresent();
                     metadataServer.registerContainer(protectedMetadataAddress, instanceId, instance);
-                    configureLinkLocalMetadataEndpoint(namespace.helperId(), instanceId,
+                    configureHelperMetadataEndpoint(namespace.helperId(), instanceId,
                             dockerHostResolver.resolve(), config.services().ec2().imdsPort());
                 }
                 dockerClient.startContainerCmd(containerId).exec();
@@ -1477,6 +1639,7 @@ public class Ec2ContainerManager {
             }
             persist(instance);
             watchForGuestShutdown(instance, containerId);
+            networkReady(instance, helperNamespace);
             if (postStart != null) {
                 try {
                     postStart.run();
@@ -1485,9 +1648,7 @@ public class Ec2ContainerManager {
                             instance.getInstanceId(), e.getMessage());
                 }
             }
-            if (setUpMetadataEndpoint) {
-                setUpMetadataEndpointWhileRunning(instance, containerId, running);
-            }
+            setUpGuestWhileRunning(instance, containerId, running, setUpMetadataEndpoint);
         }));
     }
 
@@ -1499,39 +1660,81 @@ public class Ec2ContainerManager {
     }
 
     /**
-     * Best effort with its own bounded commands, as at launch, and off the container's lifecycle
+     * Brings up what a restarted container lost, as its boot would on EC2: the link-local IMDS endpoint when
+     * {@code setUpMetadataEndpoint}, and sshd, which a minimal guest has no init to start (a systemd guest starts it
+     * from the image's own unit, as at launch).
+     *
+     * <p>Best effort with its own bounded commands, as at launch, and off the container's lifecycle
      * queue: a slow setup holds neither the instance pending nor a stop queued behind this start.
      * It goes ahead only while {@code running} is still the instance's state, so a stop, terminate
      * or later start makes it stand down; an exec against a container already stopped just fails.
      *
      * <p>Not on {@link #executor}: the start runs on one of its workers, and its backpressure
      * blocks a submitter while the queue is full, so with every worker submitting nothing would
-     * drain it. A setup that finds no free slot is skipped and logged rather than waited for.
+     * drain it. A setup waits for a free slot on its own virtual thread, holding no lifecycle worker,
+     * and stands down if the instance left {@code running} meanwhile.
      */
-    private void setUpMetadataEndpointWhileRunning(Instance instance, String containerId, InstanceState running) {
+    private void setUpGuestWhileRunning(Instance instance, String containerId, InstanceState running,
+                                        boolean setUpMetadataEndpoint) {
         String instanceId = instance.getInstanceId();
-        if (!metadataSetupSlots.tryAcquire()) {
-            LOG.warnv("Skipped link-local IMDS setup for EC2 instance {0}: {1} setups already running",
-                    instanceId, METADATA_SETUP_CONCURRENCY);
-            return;
-        }
         BooleanSupplier stillRunning = () -> instance.getState() == running;
         try {
-            Thread.ofVirtual().name("ec2-imds-setup-" + instanceId).start(() -> {
+            Thread.ofVirtual().name("ec2-guest-setup-" + instanceId).start(() -> {
                 try {
-                    configureLinkLocalMetadataEndpoint(containerId, instanceId, metadataHost(instance, containerId),
-                            config.services().ec2().imdsPort(), stillRunning);
+                    guestSetupSlots.acquire();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    LOG.warnv("Gave up the guest setup of EC2 instance {0} while waiting for a slot", instanceId);
+                    return;
+                }
+                try {
+                    if (!stillRunning.getAsBoolean()) {
+                        return;
+                    }
+                    if (setUpMetadataEndpoint) {
+                        // A container keeps the privilege it was created with, which an earlier Floci decided.
+                        configureGuestMetadataEndpoint(containerId, instanceId,
+                                metadataHost(instance, containerId), config.services().ec2().imdsPort(),
+                                runsPrivileged(containerId), stillRunning);
+                    }
+                    if (stillRunning.getAsBoolean() && !runsSystemd(containerId)) {
+                        startSshd(containerId, instanceId);
+                    }
                 } catch (RuntimeException e) {
-                    LOG.warnv("Could not configure link-local IMDS endpoint for EC2 instance {0}: {1}",
+                    LOG.warnv("Could not set up EC2 instance {0} after its container started: {1}",
                             instanceId, e.getMessage());
                 } finally {
-                    metadataSetupSlots.release();
+                    guestSetupSlots.release();
                 }
             });
         } catch (RuntimeException e) {
-            metadataSetupSlots.release();
-            LOG.warnv("Could not schedule link-local IMDS setup for EC2 instance {0}: {1}", instanceId, e.getMessage());
+            LOG.warnv("Could not schedule the guest setup of EC2 instance {0}: {1}", instanceId, e.getMessage());
         }
+    }
+
+    /** Whether the container was created with the systemd guest runtime, whose init owns sshd. */
+    private boolean runsSystemd(String containerId) {
+        ContainerConfig containerConfig = dockerClient.inspectContainerCmd(containerId).exec().getConfig();
+        return containerConfig != null && containerConfig.getCmd() != null
+                && isSystemdInitCommand(Arrays.asList(containerConfig.getCmd()));
+    }
+
+    /**
+     * The current systemd command, or the bare {@code /sbin/init} one that a container created before the shared-mount
+     * wrapper still carries.
+     */
+    static boolean isSystemdInitCommand(List<String> command) {
+        return SYSTEMD_INIT_COMMAND.equals(command) || (!command.isEmpty() && "/sbin/init".equals(command.getFirst()));
+    }
+
+    /** Setup slots not held by a running guest setup; all are free once every setup has finished. */
+    int freeGuestSetupSlots() {
+        return guestSetupSlots.availablePermits();
+    }
+
+    /** The setup slots themselves, so a test can hold them all as a burst of slow setups would. */
+    Semaphore guestSetupSlots() {
+        return guestSetupSlots;
     }
 
     ContainerLiveness probeContainer(String containerId) {
@@ -1561,6 +1764,13 @@ public class Ec2ContainerManager {
      * {@code stopped} and {@code stillDeclared} keeps them. Only containers with no surviving
      * record, or whose record is already terminated/shutting-down, are removed.
      *
+     * <p><strong>Routers are left to their own sweep.</strong> The routers of VPC peering
+     * connections and transit gateways carry the EC2 service label too, with no Region and no
+     * instance id. While Docker-backed VPC networking is on, {@code VpcRouters.retainOnly} keeps
+     * the routers of active resources and removes the rest at startup, so a router, as
+     * {@code VpcRouters} labels it, is left alone here; with networking off nothing else removes
+     * it, and it is swept as before.
+     *
      * @param stillDeclared answers whether (region, instanceId) is still a live instance record
      * @return the number of containers removed
      */
@@ -1577,7 +1787,8 @@ public class Ec2ContainerManager {
                     .exec();
             for (Container container : containers) {
                 Map<String, String> labels = container.getLabels() == null ? Map.of() : container.getLabels();
-                if (!ALIASES.consistent(container.getId(), labels) || !ALIASES.matches(labels, LABEL_OWNER, owner)) {
+                if (!ALIASES.consistent(container.getId(), labels) || !ALIASES.matches(labels, LABEL_OWNER, owner)
+                        || sweptByVpcRouters(labels)) {
                     continue;
                 }
                 String instanceId = labels.get(LABEL_RESOURCE_ID);
@@ -1606,6 +1817,22 @@ public class Ec2ContainerManager {
             LOG.infov("Removed {0} orphaned EC2 container(s)", String.valueOf(removed));
         }
         return removed;
+    }
+
+    /**
+     * Whether {@code labels} are those of a router {@code VpcRouters.retainOnly} sweeps at startup:
+     * Docker-backed VPC networking is on, and the router component is paired with its own resource
+     * label naming the container's resource, which an instance's image labels would not carry.
+     */
+    private boolean sweptByVpcRouters(Map<String, String> labels) {
+        if (vpcNetworkManager == null || !vpcNetworkManager.enabled()) {
+            return false;
+        }
+        String component = labels.get(ContainerStorageHelper.COMPONENT_LABEL);
+        String routerLabel = TransitGatewayRouters.COMPONENT.equals(component) ? TransitGatewayRouters.GATEWAY_LABEL
+                : VpcPeeringRouters.COMPONENT.equals(component) ? VpcPeeringRouters.CONNECTION_LABEL : null;
+        String resourceId = labels.get(LABEL_RESOURCE_ID);
+        return routerLabel != null && resourceId != null && resourceId.equals(labels.get(routerLabel));
     }
 
     private void refreshMetadataAddresses(Instance instance, String containerId) {
@@ -2001,8 +2228,17 @@ public class Ec2ContainerManager {
             } finally {
                 // Whatever the teardown managed, the instance must not stay shutting-down: nothing
                 // else would ever finish it, and a leftover container is collected on the next start.
-                instance.markTerminated(clock.millis());
+                // Marked in the same step as the state and stored with it, so that neither a
+                // launch reading the instance now nor a crash from here on can lose the hold.
+                boolean dueGpus = dueGpusForTeardown(instance);
+                synchronized (instance) {
+                    instance.markTerminated(clock.millis());
+                    markUnrecordedGpuHold(instance, dueGpus);
+                }
                 persist(instance);
+                // Not on containerGone: that is also true of an instance with no container id
+                // recorded, which says nothing of a container created just before a crash.
+                cleanupStep(instance, "GPU devices", () -> releaseGpuDevicesOfLeftover(instance));
                 if (afterTeardown != null && containerGone) {
                     try {
                         afterTeardown.run();
@@ -2017,6 +2253,106 @@ public class Ec2ContainerManager {
                 }
             }
         });
+    }
+
+    /**
+     * Ends what a terminated instance holds of the host's GPUs, which is only over once Docker
+     * says its container is gone. An instance due GPUs with no devices recorded, as every instance
+     * in {@code count} mode is, is first marked as holding devices that cannot be identified: if
+     * its container cannot be removed now, the mark is what keeps its GPUs from being given out
+     * after a switch to a mode that names devices.
+     */
+    private void releaseGpuDevicesAtTheEnd(Instance instance) {
+        boolean dueGpus = requestsGpu(instance);
+        boolean marked;
+        synchronized (instance) {
+            marked = markUnrecordedGpuHold(instance, dueGpus);
+        }
+        if (!releaseGpuDevicesOfLeftover(instance) && marked) {
+            persist(instance);
+        }
+    }
+
+    /**
+     * Called holding the instance's monitor.
+     *
+     * @return true when the instance was marked just now
+     */
+    private static boolean markUnrecordedGpuHold(Instance instance, boolean dueGpus) {
+        if (!dueGpus || instance.getGpuDevices() != null || instance.isGpuDevicesUnidentified()) {
+            return false;
+        }
+        instance.setGpuDevicesUnidentified(true);
+        return true;
+    }
+
+    /** As {@link #requestsGpu}, for a teardown that has to finish whatever this runs into. */
+    private boolean dueGpusForTeardown(Instance instance) {
+        try {
+            return requestsGpu(instance);
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Could not tell whether EC2 instance {0} is due GPUs during termination",
+                    instance.getInstanceId());
+            return false;
+        }
+    }
+
+    /**
+     * Frees the GPU devices a terminated instance still holds, once its container is established
+     * to be gone. The instance is marked terminated before a failed launch's container is removed,
+     * and stays terminated when Docker refuses a removal, and in both cases the container can
+     * still use the devices, so they are not free to give to another instance yet. Removes the
+     * container by name, which finds it whatever the instance still records of it. An instance
+     * whose devices could not be identified holds them the same way, and is freed the same way.
+     *
+     * @return true when the instance holds no devices any more
+     */
+    boolean releaseGpuDevicesOfLeftover(Instance instance) {
+        synchronized (instance) {
+            if (instance.getGpuDevices() == null && !instance.isGpuDevicesUnidentified()) {
+                return true;
+            }
+        }
+        if (!removeContainer(ContainerStorageHelper.resourceName(config, "ec2", null, instance.getInstanceId()))) {
+            return false;
+        }
+        synchronized (instance) {
+            instance.setGpuDevices(null);
+            instance.setGpuDevicesUnidentified(false);
+        }
+        persist(instance);
+        return true;
+    }
+
+    /**
+     * The GPU devices the instance's container was created with, read from the daemon, for an
+     * instance that has none recorded. A stopped container still has its request, and gets the
+     * same devices when it starts again.
+     *
+     * @return the devices, none when the instance has no container or its container was given no
+     *         GPU; empty when they cannot be told, because the container was given GPUs by count
+     *         and the daemon chose them, or the daemon could not be asked
+     */
+    Optional<List<String>> gpuDevicesOfContainer(Instance instance) {
+        String container = ContainerStorageHelper.resourceName(config, "ec2", null, instance.getInstanceId());
+        List<DeviceRequest> requests;
+        try {
+            HostConfig hostConfig = dockerClient.inspectContainerCmd(container).exec().getHostConfig();
+            requests = hostConfig == null ? null : hostConfig.getDeviceRequests();
+        } catch (NotFoundException e) {
+            return Optional.of(List.of());
+        } catch (RuntimeException e) {
+            LOG.warnv("Could not read the GPU devices of EC2 container {0}: {1}", container, e.getMessage());
+            return Optional.empty();
+        }
+        List<String> devices = new ArrayList<>();
+        for (DeviceRequest request : requests == null ? List.<DeviceRequest>of() : requests) {
+            if (request.getDeviceIds() == null || request.getDeviceIds().isEmpty()) {
+                return Optional.empty();
+            }
+            devices.addAll(request.getDeviceIds());
+        }
+        return Optional.of(List.copyOf(devices));
     }
 
     /**
@@ -2078,6 +2414,8 @@ public class Ec2ContainerManager {
         // never sees the next reboot's restart.
         submitLifecycleOperation(containerId, () -> {
             flociStoppedContainers.add(containerId);
+            networkRestarting(instance);
+            boolean protectedWorkload = true;
             try {
                 dockerClient.restartContainerCmd(containerId).exec();
                 LOG.infov("Rebooted EC2 container {0}", containerId);
@@ -2085,6 +2423,29 @@ public class Ec2ContainerManager {
                 LOG.warnv("Error rebooting EC2 container {0}: {1}", containerId, e.getMessage());
             } finally {
                 watchForGuestShutdown(instance, containerId);
+                protectedWorkload = isProtected(containerId);
+                // Even a restart that reported an error may have given the container a new namespace; it is
+                // programmed again. The instance stays running throughout, so others keep their routes through it,
+                // as on AWS.
+                networkReady(instance, protectedWorkload);
+            }
+            // A plain restart gives the container a new namespace, without its link-local IMDS address, and possibly
+            // new bridge addresses; a protected workload's IMDS endpoint lives in its helper, which kept running.
+            boolean restoredMetadata = false;
+            if (!protectedWorkload) {
+                try {
+                    restoredMetadata = restoreMetadataRegistration(instance);
+                } catch (RuntimeException e) {
+                    LOG.warnv("Could not restore the IMDS registration of EC2 instance {0} after its reboot: {1}",
+                            instance.getInstanceId(), e.getMessage());
+                }
+            }
+            if (restoredMetadata) {
+                persist(instance);
+            }
+            InstanceState state = instance.getState();
+            if (state != null && "running".equals(state.getName())) {
+                setUpGuestWhileRunning(instance, containerId, state, restoredMetadata);
             }
         });
     }
@@ -2239,10 +2600,14 @@ public class Ec2ContainerManager {
             }
             // Modern OpenSSH refuses to start without its privilege-separation directory, and /run
             // is a fresh tmpfs in most container images, so /run/sshd genuinely isn't there yet.
+            // It also refuses one that is group or world-writable, which is what mkdir alone leaves
+            // when the exec runs with a umask of 0 (seen with rootless Docker 29.9, whose containerd
+            // ran with that umask). chmod rather than mkdir -m, which would not repair a directory
+            // an earlier launch created that way.
             ContainerExec.Result mkdir = execInContainerForResult(containerId,
-                    new String[]{"mkdir", "-p", "/run/sshd"}, 5);
+                    new String[]{"sh", "-c", "mkdir -p /run/sshd && chmod 0755 /run/sshd"}, 5);
             if (mkdir.exitCode() != 0) {
-                LOG.warnv("Could not create /run/sshd for EC2 instance {0}: {1}",
+                LOG.warnv("Could not create /run/sshd with mode 0755 for EC2 instance {0}: {1}",
                         instanceId, mkdir.summary());
                 return;
             }
@@ -2359,6 +2724,14 @@ public class Ec2ContainerManager {
         return Ec2MetadataProxy.startEc2Command(flociHost, imdsPort);
     }
 
+    static String[] metadataRelayInstallCommand() {
+        return Ec2MetadataProxy.installRelayCommand();
+    }
+
+    static String[] metadataRelayStartCommand(String flociHost, int imdsPort, boolean redirected) {
+        return Ec2MetadataProxy.startRelayCommand(flociHost, imdsPort, redirected);
+    }
+
 
     static List<String> localAwsEnvironment(String region, String serviceEndpoint, String imdsEndpoint) {
         return localAwsEnvironment(region, serviceEndpoint, imdsEndpoint, false);
@@ -2388,17 +2761,69 @@ public class Ec2ContainerManager {
         }
     }
 
-    private void configureLinkLocalMetadataEndpoint(String containerId, String instanceId, String flociHost, int imdsPort) {
-        configureLinkLocalMetadataEndpoint(containerId, instanceId, flociHost, imdsPort, () -> true);
+    /** The link-local IMDS endpoint of a protected instance, all of it in its firewall helper, which holds the namespace. */
+    private void configureHelperMetadataEndpoint(String helperId, String instanceId, String flociHost, int imdsPort) {
+        configureLinkLocalMetadataEndpoint(helperId, instanceId, metadataProxyInstallCommand(),
+                metadataProxyStartCommand(flociHost, imdsPort), () -> true);
     }
 
-    private void configureLinkLocalMetadataEndpoint(String containerId, String instanceId, String flociHost, int imdsPort,
-                                                    BooleanSupplier stillWanted) {
+    /**
+     * The link-local IMDS endpoint of an instance in its own namespace. A privileged container, which only the
+     * operator's opt-in creates, sets it up itself as it always has. Otherwise a network helper with
+     * {@code CAP_NET_ADMIN} puts the address and the port 80 redirect there, so the guest itself only runs the relay
+     * and needs no capability; without the helper the guest cannot hold the address, and is left without IMDS.
+     */
+    private void configureGuestMetadataEndpoint(String containerId, String instanceId, String flociHost, int imdsPort,
+                                                boolean privileged, BooleanSupplier stillWanted) {
+        if (privileged) {
+            configureLinkLocalMetadataEndpoint(containerId, instanceId, metadataProxyInstallCommand(),
+                    metadataProxyStartCommand(flociHost, imdsPort), stillWanted);
+            return;
+        }
+        boolean redirected;
         try {
             if (!stillWanted.getAsBoolean()) {
                 return;
             }
-            ContainerExec.Result install = execInContainerForResult(containerId, metadataProxyInstallCommand(), 180);
+            if (firewallManager == null) {
+                LOG.warnv("No network helper can add the link-local IMDS address for EC2 instance {0}", instanceId);
+                return;
+            }
+            ContainerExec.Result address = firewallManager.runInNamespace(containerId,
+                    Ec2MetadataProxy.metadataAddressScript(), 60);
+            redirected = address.exitCode() == 0;
+            if (!redirected && address.exitCode() != Ec2MetadataProxy.ADDRESS_WITHOUT_REDIRECT) {
+                LOG.warnv("Could not add the link-local IMDS address for EC2 instance {0} from the network helper"
+                        + " image (floci.network.security-group-enforcement.helper-image): {1}",
+                        instanceId, address.summary());
+                return;
+            }
+        } catch (Exception e) {
+            LOG.warnv("Could not add the link-local IMDS address for EC2 instance {0} from the network helper image"
+                    + " (floci.network.security-group-enforcement.helper-image): {1}", instanceId, e.getMessage());
+            return;
+        }
+        configureLinkLocalMetadataEndpoint(containerId, instanceId, metadataRelayInstallCommand(),
+                metadataRelayStartCommand(flociHost, imdsPort, redirected), stillWanted);
+    }
+
+    /** Whether Docker created the container privileged; false when it cannot be inspected. */
+    private boolean runsPrivileged(String containerId) {
+        try {
+            HostConfig hostConfig = dockerClient.inspectContainerCmd(containerId).exec().getHostConfig();
+            return hostConfig != null && Boolean.TRUE.equals(hostConfig.getPrivileged());
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    private void configureLinkLocalMetadataEndpoint(String containerId, String instanceId, String[] installCommand,
+                                                    String[] startCommand, BooleanSupplier stillWanted) {
+        try {
+            if (!stillWanted.getAsBoolean()) {
+                return;
+            }
+            ContainerExec.Result install = execInContainerForResult(containerId, installCommand, 180);
             if (install.exitCode() != 0) {
                 LOG.warnv("Could not install IMDS proxy dependencies for EC2 instance {0}: {1}",
                         instanceId, install.summary());
@@ -2408,7 +2833,7 @@ public class Ec2ContainerManager {
                 return;
             }
 
-            ContainerExec.Result start = execInContainerForResult(containerId, metadataProxyStartCommand(flociHost, imdsPort), 30);
+            ContainerExec.Result start = execInContainerForResult(containerId, startCommand, 30);
             if (start.exitCode() != 0) {
                 LOG.warnv("Could not start link-local IMDS proxy for EC2 instance {0}: {1}",
                         instanceId, start.summary());

@@ -5,7 +5,6 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -16,6 +15,7 @@ import io.floci.aws.services.ssm.SsmService;
 import io.floci.aws.services.ssm.model.Parameter;
 import io.floci.aws.services.ssm.model.ParameterHistory;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -752,7 +752,7 @@ class Ec2KeyPairCfnProvisionerTest {
     void aStubFromBeforeThisTypeWasProvisionedIsReplacedByARealKey() throws Exception {
         StackResource stub = resource();
         stub.setPhysicalId("Key-0a1b2c3d");
-        stub.getAttributes().put("Arn", CfnResourceDispatcher.STUB_ARN_PREFIX + "Key");
+        stub.getAttributes().put("Arn", CfnResourceDispatcher.stubArn("us-east-1", "Key"));
         provisioner.delete(stub, REGION);
         verifyNoInteractions(ec2, ssm);
 
@@ -768,7 +768,7 @@ class Ec2KeyPairCfnProvisionerTest {
     void rollingBackAStubMigrationRestoresItsMissingInputs() throws Exception {
         StackResource stub = resource();
         stub.setPhysicalId("Key-0a1b2c3d");
-        stub.getAttributes().put("Arn", CfnResourceDispatcher.STUB_ARN_PREFIX + "Key");
+        stub.getAttributes().put("Arn", CfnResourceDispatcher.stubArn("us-east-1", "Key"));
         when(ec2.createKeyPair(REGION, "deploy", null, null)).thenReturn(created("deploy", "key-1"));
         provisioner.provision(stub, props("{\"KeyName\": \"deploy\"}"), ctx("Key-0a1b2c3d"));
         when(ec2.describeKeyPairs(REGION, List.of("deploy"), List.of()))

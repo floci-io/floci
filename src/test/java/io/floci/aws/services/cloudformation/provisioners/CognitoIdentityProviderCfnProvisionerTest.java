@@ -345,7 +345,7 @@ class CognitoIdentityProviderCfnProvisionerTest {
     @Test
     void migratesDispatcherStubByCreatingTheProviderWithoutOwingTheFakeIdADelete() {
         StackResource resource = resource("Idp-1a2b3c4d", null);
-        resource.getAttributes().put("Arn", CfnResourceDispatcher.STUB_ARN_PREFIX + resource.getLogicalId());
+        resource.getAttributes().put("Arn", CfnResourceDispatcher.stubArn("us-east-1", resource.getLogicalId()));
 
         provisioner.provision(resource, oidc(POOL, NAME, "client"), ctx(resource.getPhysicalId()));
 

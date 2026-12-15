@@ -167,6 +167,20 @@ class PaginationTest {
     }
 
     @Test
+    void validatePageSize_withoutSlicing_usesDefaultAndRefusesExplicitOutOfRangeValues() {
+        assertEquals(500, Pagination.validatePageSize(null, 500, 1000, "ValidationException"));
+        assertEquals(1, Pagination.validatePageSize(1, 500, 1000, "ValidationException"));
+        assertEquals(1000, Pagination.validatePageSize(1000, 500, 1000, "ValidationException"));
+        for (int size : new int[] {-1, 0, 1001}) {
+            AwsException error = assertThrows(AwsException.class,
+                    () -> Pagination.validatePageSize(size, 500, 1000, "ValidationException"));
+            assertEquals("ValidationException", error.getErrorCode());
+            assertEquals("maxResults must be between 1 and 1000", error.getMessage());
+            assertEquals(400, error.getHttpStatus());
+        }
+    }
+
+    @Test
     void tokenStartsWith_matchesTheDecodedCursorPrefix() {
         String token = page(1, null, "ns").nextToken();
 

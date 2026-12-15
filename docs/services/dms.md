@@ -6,7 +6,7 @@
 Floci emulates the replication subnet group, endpoint, replication instance and
 replication task lifecycles, which is what `aws_dms_replication_subnet_group`,
 `aws_dms_endpoint`, `aws_dms_s3_endpoint`, `aws_dms_replication_instance` and
-`aws_dms_replication_task` need to plan, apply and destroy. Subnets are resolved against
+`aws_dms_replication_task` and `aws_dms_certificate` need to plan, apply and destroy. Subnets are resolved against
 the emulated EC2 service, so the VPC and Availability Zones a group reports are the ones
 those subnets actually have. No data is migrated: the resources are control-plane state.
 
@@ -35,6 +35,9 @@ those subnets actually have. No data is migrated: the resources are control-plan
 | `DeleteReplicationTask` | Deletes a replication task that is not running. |
 | `StartReplicationTask` | Moves a task to `running`. |
 | `StopReplicationTask` | Moves a running task to `stopped`. |
+| `ImportCertificate` | Imports a PEM certificate or an Oracle wallet. |
+| `DescribeCertificates` | Lists certificates, filtered by `certificate-arn` or `certificate-id`. |
+| `DeleteCertificate` | Deletes a certificate that no endpoint uses. |
 <!-- floci:actions:end -->
 
 ## Behaviour
@@ -76,10 +79,10 @@ those subnets actually have. No data is migrated: the resources are control-plan
   not a serialization one.
 - Groups are scoped per account and Region and persist through `StorageFactory`.
 
-### Endpoints, replication instances and replication tasks
+### Endpoints, replication instances, replication tasks and certificates
 
 - Each resource gets an ARN of the form `arn:aws:dms:<region>:<account>:<type>:<id>`, where
-  `<type>` is `endpoint`, `rep` or `task` and `<id>` is 26 characters of the base32
+  `<type>` is `endpoint`, `rep`, `task` or `cert` and `<id>` is 26 characters of the base32
   alphabet, or the request's `ResourceIdentifier` when one is given. Update and delete
   calls address the resource by that ARN.
 - Identifiers must begin with a letter, contain only ASCII letters, digits and hyphens,
@@ -112,6 +115,17 @@ those subnets actually have. No data is migrated: the resources are control-plan
   Stopping a task that is not running returns `InvalidResourceStateFault` with "is
   currently not running", the message the Terraform provider treats as already stopped.
   Modifying or deleting a running task returns `InvalidResourceStateFault`.
+- **Certificates** are imported from `CertificatePem` or `CertificateWallet`; a request with
+  neither returns `InvalidParameterValueException`. A PEM is parsed as an X.509 certificate,
+  so `ValidFromDate`, `ValidToDate` and `SigningAlgorithm` are the certificate's own, and
+  `KeyLength` is reported for an RSA key only, as AWS does. A PEM that holds no certificate,
+  a blank one included, returns `InvalidCertificateFault`. For a bundle, the first
+  certificate is the one described. A wallet is stored and returned as sent; given both a
+  PEM and a wallet, AWS keeps only the PEM, and so does Floci. `CertificateOwner` is the
+  caller's account. Deleting a certificate that an endpoint's `CertificateArn` names returns
+  `InvalidResourceStateFault`, and `DeleteCertificate` given anything other than a
+  certificate ARN returns `InvalidParameterValueException`. These behaviours were checked
+  against a live AWS account.
 - Deleting an endpoint or instance that a task references, or a subnet group that an
   instance uses, returns `InvalidResourceStateFault`. A delete returns the resource with
   status `deleting`, and it is gone from the next describe.
@@ -122,7 +136,7 @@ those subnets actually have. No data is migrated: the resources are control-plan
 the resource's ARN. For a subnet group that is
 `arn:aws:dms:<region>:<account>:subgrp:<identifier>`; DMS does not return that ARN from
 `DescribeReplicationSubnetGroups`, so Terraform builds it client side and Floci parses it
-back the same way. Endpoints, instances and tasks are tagged through the ARN their create
+back the same way. Endpoints, instances, tasks and certificates are tagged through the ARN their create
 returned.
 
 - `AddTagsToResource` merges by key, so re-tagging an existing key overwrites its value.
@@ -132,6 +146,13 @@ returned.
   AWS documents it on.
 - Tag keys are 1 to 128 characters, values at most 256, and neither may start with `aws:`
   or `dms:`.
+- With [IAM enforcement](iam.md#iam-enforcement-mode) on, a resource's stored tags fill
+  `aws:ResourceTag/<key>` and the key the DMS User Guide names after its resource type,
+  `dms:{resource type}-tag/{tag key}`: `dms:endpoint-tag/<key>`, `dms:rep-tag/<key>` for a
+  replication instance, `dms:task-tag/<key>`, `dms:cert-tag/<key>` and `dms:subgrp-tag/<key>`,
+  for the five types Floci serves. The Service Reference names such a key for the other DMS types
+  too (`dms:data-provider-tag/<key>` and the rest), which Floci does not serve, so those keys hold
+  nothing. `dms:req-tag/<key>`, the tags a request applies, is not read yet.
 - An ARN that is unparseable, names a different DMS resource type, names another account
   or Region, or names a group that does not exist returns `ResourceNotFoundFault`. Tagging
   is not a cross-account or cross-Region operation on AWS and is not one here either.
@@ -154,7 +175,7 @@ holds, such as the new name a modify gives, is checked on the ARN it would give.
 out an optional ARN, such as a `CreateEndpoint` with no `CertificateArn`, names the certificate DMS
 uses for one naming none, and DMS has none; a replication instance whose create names no subnet
 group is checked on the account's `default` subnet group, which DMS puts it in. A condition on
-`aws:ResourceTag` reads the tags of an endpoint, an instance, a task or a subnet group.
+`aws:ResourceTag` reads the tags of an endpoint, an instance, a task, a certificate or a subnet group.
 
 ## Limitations
 
@@ -170,9 +191,15 @@ group is checked on the account's `default` subnet group, which DMS puts it in. 
   `CdcStopPosition` are stored by create and modify, and ignored by `StartReplicationTask`.
 - **Not implemented:** `TestConnection`, `DescribeConnections`, `MoveReplicationTask`,
   `DescribeEndpointTypes`, `DescribeOrderableReplicationInstances`, replication configs
-  (`aws_dms_replication_config`, serverless DMS), event subscriptions, certificates and the
+  (`aws_dms_replication_config`, serverless DMS), event subscriptions and the
   `WithoutSettings` flag of `DescribeReplicationTasks`.
 - **No `ModifyReplicationSubnetGroup`.** A subnet change has to be a delete and recreate.
+- **Certificates are X.509 only.** AWS also accepts a PEM holding an encrypted private key
+  (`-----BEGIN ENCRYPTED PRIVATE KEY-----`); Floci returns `InvalidCertificateFault` for it.
+- **An endpoint's `CertificateArn` is not checked.** AWS rejects a `CreateEndpoint` naming a
+  certificate that does not exist with `InvalidParameterValueException`; Floci accepts any
+  value, as it did before certificates could be imported, so existing setups that name a
+  placeholder ARN keep working.
 
 See the [AWS DMS API Reference](https://docs.aws.amazon.com/dms/latest/APIReference/Welcome.html).
 

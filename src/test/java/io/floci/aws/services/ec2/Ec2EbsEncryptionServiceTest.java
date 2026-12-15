@@ -1,7 +1,8 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -61,5 +62,25 @@ class Ec2EbsEncryptionServiceTest {
     void modifyDefaultKmsKeyIdRequiresKey() {
         assertThrows(AwsException.class, () -> service.modifyEbsDefaultKmsKeyId("us-east-1", null));
         assertThrows(AwsException.class, () -> service.modifyEbsDefaultKmsKeyId("us-east-1", " "));
+    }
+
+    /**
+     * A check of the volumes a request will make reads the account's defaults without moving a setting stored before
+     * accounts, and the defaults every account starts with where it holds none.
+     */
+    @Test
+    void heldDefaultsAreReadInPlace() {
+        InMemoryStorage<String, String> raw = new InMemoryStorage<>();
+        raw.put("us-east-1|enabled", "true");
+        raw.put("us-east-1|kmsKeyId", "alias/legacy");
+        Ec2EbsEncryptionService held = new Ec2EbsEncryptionService(
+                new AccountAwareStorageBackend<>(raw, null, "000000000000"));
+        String before = String.valueOf(raw.keys());
+
+        assertEquals(new Ec2EbsEncryptionService.EbsDefaults(true, "alias/legacy"),
+                held.heldEbsDefaults("000000000000", "us-east-1"));
+        assertEquals(new Ec2EbsEncryptionService.EbsDefaults(false, Ec2EbsEncryptionService.AWS_MANAGED_KEY_ALIAS),
+                held.heldEbsDefaults("000000000000", "eu-west-1"));
+        assertEquals(before, String.valueOf(raw.keys()));
     }
 }

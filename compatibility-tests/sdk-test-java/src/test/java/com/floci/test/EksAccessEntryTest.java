@@ -48,6 +48,29 @@ class EksAccessEntryTest {
                 assertThat(eks.describeAccessEntry(builder -> builder.clusterName(cluster).principalArn(first))
                         .accessEntry().principalArn()).isEqualTo(first);
                 eks.createAccessEntry(builder -> builder.clusterName(cluster).principalArn(second));
+                AccessEntry standard = eks.describeAccessEntry(builder -> builder.clusterName(cluster)
+                        .principalArn(second)).accessEntry();
+                AccessEntry updated = eks.updateAccessEntry(builder -> builder.clusterName(cluster)
+                        .principalArn(second).username("sdk-user").kubernetesGroups("writers", "auditors"))
+                        .accessEntry();
+                assertThat(updated.username()).isEqualTo("sdk-user");
+                assertThat(updated.kubernetesGroups()).containsExactlyInAnyOrder("writers", "auditors");
+                assertThat(updated.accessEntryArn()).isEqualTo(standard.accessEntryArn());
+                assertThat(updated.modifiedAt()).isNotNull();
+                assertThat(eks.describeAccessEntry(builder -> builder.clusterName(cluster).principalArn(second))
+                        .accessEntry()).isEqualTo(updated);
+                // EKS resets a member the request leaves out: the username to the generated one, the groups to none.
+                AccessEntry regrouped = eks.updateAccessEntry(builder -> builder.clusterName(cluster)
+                        .principalArn(second).kubernetesGroups("readers")).accessEntry();
+                assertThat(regrouped.username()).isEqualTo(standard.username());
+                assertThat(regrouped.kubernetesGroups()).containsExactly("readers");
+                AccessEntry renamed = eks.updateAccessEntry(builder -> builder.clusterName(cluster)
+                        .principalArn(second).username("sdk-user")).accessEntry();
+                assertThat(renamed.username()).isEqualTo("sdk-user");
+                assertThat(renamed.kubernetesGroups()).isEmpty();
+                assertThatThrownBy(() -> eks.updateAccessEntry(builder -> builder.clusterName(cluster)
+                        .principalArn(second + "-absent").username("sdk-user")))
+                        .isInstanceOf(ResourceNotFoundException.class);
                 String admin = TestFixtures.globalArn("eks", "aws", "cluster-access-policy/AmazonEKSClusterAdminPolicy");
                 AssociateAccessPolicyResponse associated = eks.associateAccessPolicy(builder -> builder
                         .clusterName(cluster).principalArn(second).policyArn(admin)

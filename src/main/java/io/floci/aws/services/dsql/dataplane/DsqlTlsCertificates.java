@@ -4,8 +4,8 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Pem;
+import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import io.floci.aws.services.acm.CertificateGenerator;
-import io.floci.aws.services.acm.model.KeyAlgorithm;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
@@ -57,7 +57,7 @@ public class DsqlTlsCertificates {
                 sans.add("*.dsql." + region + "." + endpointSuffix);
             }
             CertificateGenerator.GeneratedCertificate generated = certificateAuthority.issueServerCertificate(
-                    "dsql." + endpointSuffix, sans, KeyAlgorithm.RSA_2048, null);
+                    "dsql." + endpointSuffix, sans, TlsKeyAlgorithm.RSA_2048, null);
             return certificateAuthority.serverSslContext(Pem.parseCertificate(generated.certificatePem()),
                     Pem.parsePrivateKey(generated.privateKeyPem()));
         } catch (Exception e) {

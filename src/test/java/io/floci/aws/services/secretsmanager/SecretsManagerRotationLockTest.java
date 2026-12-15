@@ -4,15 +4,16 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.secretsmanager.model.Secret;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Duration;
 import java.util.AbstractMap;
 import java.util.AbstractSet;
 import java.util.Iterator;
@@ -25,6 +26,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.testing.ThreadStates.assertMonitorBlocked;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -80,7 +82,8 @@ class SecretsManagerRotationLockTest {
 
         Watched rotator = start("rotator", () ->
                 service.rotateSecret(SECRET_NAME, SECOND_TOKEN, LAMBDA_ARN, null, true, REGION));
-        assertTrue(rotator.awaitBlocked(), "RotateSecret did not wait for the in-flight PutSecretValue");
+        assertMonitorBlocked(rotator.thread, Duration.ofSeconds(5),
+                "RotateSecret did not wait for the in-flight PutSecretValue");
 
         versions.release();
         writer.awaitSuccess();
@@ -104,7 +107,8 @@ class SecretsManagerRotationLockTest {
 
         Watched writer = start("writer", () ->
                 service.putSecretValue(SECRET_NAME, "later-value", null, THIRD_TOKEN, REGION, null));
-        assertTrue(writer.awaitBlocked(), "PutSecretValue did not wait for the in-flight label move");
+        assertMonitorBlocked(writer.thread, Duration.ofSeconds(5),
+                "PutSecretValue did not wait for the in-flight label move");
 
         current.release();
         mover.awaitSuccess();
@@ -141,7 +145,8 @@ class SecretsManagerRotationLockTest {
 
         Watched writer = start("writer", () ->
                 lambdaless.putSecretValue(SECRET_NAME, "staged-value", null, THIRD_TOKEN, REGION, List.of("AWSPENDING")));
-        assertTrue(writer.awaitBlocked(), "PutSecretValue did not wait for the rotation lifecycle");
+        assertMonitorBlocked(writer.thread, Duration.ofSeconds(5),
+                "PutSecretValue did not wait for the rotation lifecycle");
 
         parking.release();
         writer.awaitSuccess();
@@ -240,21 +245,6 @@ class SecretsManagerRotationLockTest {
                 }
             }, name);
             this.thread.setDaemon(true);
-        }
-
-        /** Waits for the thread to sit on a monitor rather than for a fixed interval to pass. */
-        boolean awaitBlocked() throws InterruptedException {
-            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
-            while (System.nanoTime() < deadline) {
-                if (thread.getState() == Thread.State.BLOCKED) {
-                    return true;
-                }
-                if (!thread.isAlive()) {
-                    return false;
-                }
-                Thread.sleep(5);
-            }
-            return false;
         }
 
         void awaitTermination() throws InterruptedException {

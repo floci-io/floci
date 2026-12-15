@@ -309,11 +309,13 @@ public class ResourceExplorer2Controller {
 
     @POST
     @Path("/ListManagedViews")
-    public Response listManagedViews(String body) throws IOException {
+    public Response listManagedViews(@Context HttpHeaders headers, String body) throws IOException {
         JsonNode req = parseBody(body);
         Integer maxResults = validatedMaxResults(req, MAX_RESULTS_VIEWS);
         String nextToken = optString(req, "NextToken");
-        return Response.ok(service.listManagedViews(maxResults, nextToken)).build();
+        String region = regionResolver.resolveRegion(headers);
+        return Response.ok(service.listManagedViews(region, optString(req, "ServicePrincipal"), maxResults,
+                nextToken)).build();
     }
 
     @POST

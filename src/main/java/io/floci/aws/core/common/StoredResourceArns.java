@@ -1,6 +1,9 @@
 package io.floci.aws.core.common;
 
+import tools.jackson.databind.JsonNode;
+
 import java.nio.charset.StandardCharsets;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -66,8 +69,9 @@ import java.util.Optional;
  * job run, a managed endpoint, a job template or a security configuration; Cost Explorer, for the tags of an anomaly
  * monitor or subscription; Security Hub, for the tags of a hub or a configuration policy; Control Tower, for the tags
  * of a landing zone or an enabled control; GuardDuty, for the tags of a detector or a Malware Protection plan; Cloud
- * Map, for the tags of a namespace or a service; Elastic Load Balancing, for the tags of a load balancer, a target
- * group, a listener, a rule or a Classic Load Balancer; SQS, for the tags of a queue; SNS, for the tags of a topic;
+ * Map, for the namespace another service's request names by its name and the tags of a namespace or a service;
+ * Elastic Load Balancing, for the tags of a load balancer, a target group, a listener, a rule or a Classic Load
+ * Balancer; SQS, for the tags of a queue; SNS, for the tags of a topic;
  * Kinesis Data Streams, for the tags of a stream or a consumer; Kinesis Video Streams, for the stream a name names,
  * whose creation time it minted, and the tags of a stream; EventBridge Pipes, for the tags of a pipe; Aurora DSQL,
  * for the tags of a cluster; EKS, for the tags of a cluster, a node group, a Fargate profile, an add-on, a Pod Identity
@@ -77,12 +81,17 @@ import java.util.Optional;
  * for Prometheus, for the tags of a workspace or a rule groups namespace; AWS Config, for the config rule,
  * configuration recorder or conformance pack a name names, whose id it minted; Transcribe, for the tags of a
  * transcription job or a vocabulary; Amazon MSK, for the tags of a cluster; Amazon MWAA, for the tags of an
- * environment); looked up lazily
+ * environment; CloudWatch RUM, for the tags of an app monitor; Amazon AppIntegrations, for the data integration a
+ * name names, whose id it minted, and the tags of an event integration or a data integration; AWS IoT, for the tags
+ * of a policy, a topic rule, an authorizer, a domain configuration, a package or a package version, and the domain
+ * configuration a name names, whose id it minted; AWS Marketplace, for the tags of a catalog entity, a change set or
+ * a deployment parameter); looked up lazily
  * by {@code ResourceArnBuilder} and {@code IamConditionContextResolver} through {@code Instance<StoredResourceArns>}
  * for the namespace a request or an ARN is of, so IAM never depends on that service directly.</p>
  *
  * <p>Each answer is a lookup of what the service holds, asked for by an entry of the generated table ({@code find},
- * {@code through}, a default, {@code forwarded}, a type's {@code resourceTagKeys}): never a fact about what an operation acts on, which the table alone
+ * {@code through}, a default, {@code forwarded}, a type's {@code resourceTagKeys}, an ARN key's resource of another
+ * service, {@code findNamedByOtherService}): never a fact about what an operation acts on, which the table alone
  * says, from botocore and the Service Reference, or from what AWS says where neither carries it.</p>
  */
 public interface StoredResourceArns {
@@ -129,6 +138,57 @@ public interface StoredResourceArns {
      */
     default Optional<String> recorded(String arn, String member) {
         return Optional.empty();
+    }
+
+    /**
+     * As {@link #recorded}, for several members of one resource, each of which may hold a list of values (an EKS
+     * access entry's {@code kubernetesGroups}): each value the resource records in each member, in its order, by
+     * member, a member it records nothing in left out. A service reads the resource once for all of them, so the
+     * values are of one version of it; by default what {@link #recorded} gives each member.
+     */
+    default Map<String, List<String>> recordedValues(String arn, Collection<String> members) {
+        Map<String, List<String>> found = new LinkedHashMap<>();
+        for (String member : members) {
+            recorded(arn, member).ifPresent(value -> found.put(member, List.of(value)));
+        }
+        return found;
+    }
+
+    /**
+     * The parameters of the caller's resource of the type in the Region a request names by {@code names} that the
+     * request takes (the table's {@code inherits}), {@code names} being the values the request gives the members the
+     * table names it by, by each one's own name, none for one it leaves out (a launch template's
+     * {@code LaunchTemplateId}, its {@code LaunchTemplateName} and the {@code Version} a launch uses): of that
+     * version's data, the parameters the operation applies beside the request's own ({@code request}, its Query
+     * parameters, by name), as the service's handler reads both, as a tree whose fields are named as botocore names
+     * the parameters, letter case aside. Read without changing what the service holds. Empty when there is no such
+     * resource, or the type is not one whose parameters a request takes.
+     */
+    default Optional<JsonNode> parameters(String type, Map<String, String> names, Map<String, String> request,
+                                          String region) {
+        return Optional.empty();
+    }
+
+    /**
+     * The ARNs of the caller's resources of the type in the Region that the operation uses for a request whose own
+     * parameters are {@code request} (its Query parameters, by name), as the service's handler applies it, where the
+     * table reads the type so ({@code used}): a type the Service Authorization Reference requires in one of the
+     * action's scenarios, which the request's shape decides. A resource the operation makes has its id open
+     * ({@code volume/*}). Read without changing what the service holds. Empty where the operation uses none beyond
+     * those the request names, or the service does not say.
+     */
+    default List<String> used(String operation, String type, Map<String, String> request, String region) {
+        return List.of();
+    }
+
+    /**
+     * The resources of the type the operation makes for a request whose own parameters are {@code request}, each as the
+     * service will hold it once made, so that a check on the type's ARN with its id open ({@code volume/*}) reads the
+     * resource keys each will hold, as it reads a held resource's. Read without changing what the service holds. Empty
+     * where the operation makes none of the type, or the service does not say.
+     */
+    default List<Object> made(String operation, String type, Map<String, String> request, String region) {
+        return List.of();
     }
 
     /**
@@ -231,6 +291,28 @@ public interface StoredResourceArns {
      */
     default Optional<String> findInAccount(String type, List<String> names, String account, String region) {
         return Optional.empty();
+    }
+
+    /**
+     * The ARN of the caller's resource of the type in the Region that another service's request names by
+     * {@code name}, as that service looks it up, for a request condition key holding its ARN (the Cloud Map namespace
+     * an ECS Service Connect configuration names by its name, {@code ecs:namespace}; the KMS key an S3 write names by
+     * its ID, an alias or an ARN, {@code s3:x-amz-server-side-encryption-aws-kms-key-id}); empty when there is none,
+     * or the type is not one another service names so. Asked only for such a key, never for the service's own requests,
+     * which may name the resource otherwise (Cloud Map's by the id its ARN ends in). By default as {@link #find}
+     * finds it.
+     */
+    default Optional<String> findNamedByOtherService(String type, String name, String region) {
+        return find(type, List.of(name), region);
+    }
+
+    /**
+     * As {@link #findNamedByOtherService}, in {@code account}: the caller's, for a request another service sends as
+     * the caller. By default as {@link #findInAccount} finds it.
+     */
+    default Optional<String> findNamedByOtherServiceInAccount(String type, String name, String account,
+                                                             String region) {
+        return findInAccount(type, List.of(name), account, region);
     }
 
     /**

@@ -12,6 +12,7 @@ import io.floci.aws.services.appintegrations.AppIntegrationsController;
 import io.floci.aws.services.appsync.AppSyncController;
 import io.floci.aws.services.appsync.graphql.AppSyncExecutionController;
 import io.floci.aws.services.aps.ApsController;
+import io.floci.aws.services.athena.AthenaRestController;
 import io.floci.aws.services.backup.BackupController;
 import io.floci.aws.services.batch.BatchController;
 import io.floci.aws.services.bedrock.BedrockController;
@@ -51,17 +52,35 @@ import io.floci.aws.services.emrcontainers.EmrContainersController;
 import io.floci.aws.services.emrserverless.EmrServerlessController;
 import io.floci.aws.services.fis.FisController;
 import io.floci.aws.services.glue.iceberg.GlueIcebergController;
+import io.floci.aws.services.glue.iceberg.S3TablesIcebergController;
 import io.floci.aws.services.guardduty.GuardDutyController;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.inspector2.Inspector2Controller;
 import io.floci.aws.services.iot.IotAuthorizerController;
+import io.floci.aws.services.iot.IotCommandController;
 import io.floci.aws.services.iot.IotController;
 import io.floci.aws.services.iot.IotDataController;
 import io.floci.aws.services.iot.IotDomainConfigurationController;
+import io.floci.aws.services.iot.IotDynamicThingGroupController;
 import io.floci.aws.services.iot.IotFleetIndexingController;
+import io.floci.aws.services.iot.IotJobTemplateController;
 import io.floci.aws.services.iot.IotLoggingController;
+import io.floci.aws.services.iot.IotPackageController;
 import io.floci.aws.services.kinesisvideo.KinesisVideoController;
 import io.floci.aws.services.lakeformation.LakeFormationController;
+import io.floci.aws.services.lambda.LambdaAccountSettingsController;
+import io.floci.aws.services.lambda.LambdaCodeSigningConfigFunctionsController;
+import io.floci.aws.services.lambda.LambdaCodeSigningController;
+import io.floci.aws.services.lambda.LambdaConcurrencyController;
 import io.floci.aws.services.lambda.LambdaController;
+import io.floci.aws.services.lambda.LambdaEventInvokeController;
+import io.floci.aws.services.lambda.LambdaLayerController;
+import io.floci.aws.services.lambda.LambdaProvisionedConcurrencyController;
+import io.floci.aws.services.lambda.LambdaRecursionConfigController;
+import io.floci.aws.services.lambda.LambdaResponseStreamController;
+import io.floci.aws.services.lambda.LambdaRuntimeManagementConfigController;
+import io.floci.aws.services.lambda.LambdaTagController;
+import io.floci.aws.services.lambda.LambdaUrlController;
 import io.floci.aws.services.lambda.durable.DurableExecutionController;
 import io.floci.aws.services.lambdamicrovms.LambdaMicrovmsController;
 import io.floci.aws.services.lambdamicrovms.LambdaNetworkConnectorsController;
@@ -74,10 +93,12 @@ import io.floci.aws.services.marketplace.MarketplaceReportingController;
 import io.floci.aws.services.msk.MskController;
 import io.floci.aws.services.mwaa.MwaaController;
 import io.floci.aws.services.oam.OamController;
+import io.floci.aws.services.observabilityadmin.ObservabilityAdminController;
 import io.floci.aws.services.opensearch.ElasticsearchController;
 import io.floci.aws.services.opensearch.OpenSearchController;
 import io.floci.aws.services.paymentcryptography.PaymentCryptographyCardController;
 import io.floci.aws.services.paymentcryptography.PaymentCryptographyCryptoController;
+import io.floci.aws.services.paymentcryptography.PaymentCryptographyKekValidationController;
 import io.floci.aws.services.paymentcryptography.PaymentCryptographyPinController;
 import io.floci.aws.services.pipes.PipesController;
 import io.floci.aws.services.quicksight.QuickSightController;
@@ -93,6 +114,7 @@ import io.floci.aws.services.s3tables.S3TablesController;
 import io.floci.aws.services.s3vectors.S3VectorsController;
 import io.floci.aws.services.sagemaker.SageMakerRuntimeController;
 import io.floci.aws.services.scheduler.SchedulerController;
+import io.floci.aws.services.securityadmin.SecurityAdminController;
 import io.floci.aws.services.securityhub.SecurityHubController;
 import io.floci.aws.services.ses.SesAccountController;
 import io.floci.aws.services.ses.SesConfigurationSetController;
@@ -124,32 +146,11 @@ import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
 @ApplicationScoped
 public class ResolvedServiceCatalog implements StorageCatalog {
-
-    /**
-     * Signing scopes that share another service's IAM namespace. S3 Express One Zone clients sign
-     * directory-bucket requests as {@code s3express} while the actions, ARNs and condition keys
-     * remain {@code s3}; the IoT Jobs Data Plane signs as {@code iot-jobs-data} while its actions
-     * are {@code iot:} ({@code iot:DescribeJobExecution} and peers in the Service Authorization
-     * Reference); the Payment Cryptography data plane's model signs as
-     * {@code payment-cryptography}, the service the control plane signs for as well, while a
-     * client that signs under the data plane's own name {@code payment-cryptography-data} is
-     * served as that same namespace, whose actions are {@code payment-cryptography:}. Keep
-     * this minimal: every entry suppresses a distinct IAM namespace.
-     */
-    private static final Map<String, String> CREDENTIAL_SCOPE_ALIASES =
-            Map.of(
-                    "s3express", "s3",
-                    "iot-jobs-data", "iot",
-                    "monitoring", "cloudwatch",
-                    "awsssoportal", "sso",
-                    "eventsv2", "events",
-                    "payment-cryptography-data", "payment-cryptography");
 
     private final ServiceCatalog catalog;
 
@@ -190,6 +191,18 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         protocols(ServiceProtocol.REST_JSON),
                         Set.of(), Set.of("lambda"), Set.of(),
                         Set.of(LambdaController.class,
+                                LambdaAccountSettingsController.class,
+                                LambdaCodeSigningConfigFunctionsController.class,
+                                LambdaCodeSigningController.class,
+                                LambdaConcurrencyController.class,
+                                LambdaEventInvokeController.class,
+                                LambdaLayerController.class,
+                                LambdaProvisionedConcurrencyController.class,
+                                LambdaRecursionConfigController.class,
+                                LambdaRuntimeManagementConfigController.class,
+                                LambdaResponseStreamController.class,
+                                LambdaTagController.class,
+                                LambdaUrlController.class,
                                 DurableExecutionController.class,
                                 LambdaMicrovmsController.class,
                                 LambdaNetworkConnectorsController.class,
@@ -344,7 +357,8 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         Set.of(), Set.of("payment-cryptography", "payment-cryptography-data"), Set.of(),
                         Set.of(PaymentCryptographyCryptoController.class,
                                 PaymentCryptographyPinController.class,
-                                PaymentCryptographyCardController.class)),
+                                PaymentCryptographyCardController.class,
+                                PaymentCryptographyKekValidationController.class)),
                 descriptor("secretsmanager", "secretsmanager", config.services().secretsmanager().enabled(), true,
                         "secretsmanager", storageMode(config.storage().services().secretsmanager().mode(), config.storage().mode()),
                         config.storage().services().secretsmanager().flushIntervalMs(), null, ServiceProtocol.JSON,
@@ -394,8 +408,8 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         Set.of("CertificateManager."), Set.of("acm"), Set.of(), Set.of()),
                 descriptor("athena", "athena", config.services().athena().enabled(), true,
                         "athena", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
-                        protocols(ServiceProtocol.JSON),
-                        Set.of("AmazonAthena."), Set.of("athena"), Set.of(), Set.of()),
+                        protocols(ServiceProtocol.JSON, ServiceProtocol.REST_JSON),
+                        Set.of("AmazonAthena."), Set.of("athena"), Set.of(), Set.of(AthenaRestController.class)),
                 descriptor("glue", "glue", config.services().glue().enabled(), true,
                         "glue", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
                         protocols(ServiceProtocol.JSON),
@@ -598,11 +612,17 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         Set.of(), Set.of("sso-oauth"), Set.of(), Set.of(SsoOidcController.class)),
                 descriptor("macie2", "macie2", config.services().macie2().enabled(), true,
                         "macie2", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
-                        protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("macie2"), Set.of(), Set.of(MacieController.class)),
+                        protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("macie2"), Set.of(),
+                        Set.of(MacieController.class, SecurityAdminController.class)),
                 descriptor("kinesisvideo", "kinesisvideo", config.services().kinesisvideo().enabled(), true,
                         "kinesisvideo", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("kinesisvideo"), Set.of(),
                         Set.of(KinesisVideoController.class)),
+                descriptor("observabilityadmin", "observabilityadmin",
+                        config.services().observabilityadmin().enabled(), true, "observabilityadmin",
+                        config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
+                        protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("observabilityadmin"), Set.of(),
+                        Set.of(ObservabilityAdminController.class)),
                 descriptor("account", "account", config.services().account().enabled(), true,
                         "account", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("account"), Set.of(), Set.of(AccountController.class)),
@@ -623,7 +643,8 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("inspector2"), Set.of(), Set.of(Inspector2Controller.class)),
                 descriptor("securityhub", "securityhub", config.services().securityhub().enabled(), true,
                         "securityhub", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
-                        protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("securityhub"), Set.of(), Set.of(SecurityHubController.class)),
+                        protocols(ServiceProtocol.REST_JSON), Set.of(), Set.of("securityhub"), Set.of(),
+                        Set.of(SecurityHubController.class, SecurityAdminController.class)),
                 descriptor("autoscaling", "autoscaling", config.services().autoscaling().enabled(), true,
                         "autoscaling", config.storage().mode(), 5000L, AwsNamespaces.AUTOSCALING, ServiceProtocol.QUERY,
                         protocols(ServiceProtocol.QUERY),
@@ -761,17 +782,21 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         "s3tables", storageMode(config.storage().services().s3tables().mode(), config.storage().mode()),
                         config.storage().services().s3tables().flushIntervalMs(), null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("s3tables"), Set.of(), Set.of(S3TablesController.class)),
+                        Set.of(), Set.of("s3tables"), Set.of(),
+                        Set.of(S3TablesController.class, S3TablesIcebergController.class)),
                 descriptor("iot", "iot", config.services().iot().enabled(), true,
                         "iot", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
                         // iot-jobs-data: the IoT Jobs Data Plane (GetPendingJobExecutions,
                         // DescribeJobExecution, StartNextPendingJobExecution, UpdateJobExecution)
-                        // signs under its own name while IotController serves its /things/*/jobs routes
+                        // signs under its own name while IotController serves its /things/*/jobs routes,
+                        // authorized under its own namespace, iotjobsdata
                         Set.of(), Set.of("iot", "execute-api", "iot-jobs-data"), Set.of(),
                         Set.of(IotController.class, IotDomainConfigurationController.class,
                                 IotAuthorizerController.class, IotFleetIndexingController.class,
-                                IotLoggingController.class)),
+                                IotLoggingController.class, IotPackageController.class,
+                                IotDynamicThingGroupController.class, IotJobTemplateController.class,
+                                IotCommandController.class)),
                 descriptor("iotdata", "iotdata", config.services().iotdata().enabled(), true,
                         "iot", config.storage().mode(), 5000L, null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
@@ -794,7 +819,8 @@ public class ResolvedServiceCatalog implements StorageCatalog {
                         storageMode(config.storage().services().guardduty().mode(), config.storage().mode()),
                         config.storage().services().guardduty().flushIntervalMs(), null, ServiceProtocol.REST_JSON,
                         protocols(ServiceProtocol.REST_JSON),
-                        Set.of(), Set.of("guardduty"), Set.of(), Set.of(GuardDutyController.class)),
+                        Set.of(), Set.of("guardduty"), Set.of(),
+                        Set.of(GuardDutyController.class, SecurityAdminController.class)),
                 descriptor("route53resolver", "route53resolver", config.services().route53resolver().enabled(), true,
                         "route53resolver", config.storage().mode(), 5000L, null, ServiceProtocol.JSON,
                         protocols(ServiceProtocol.JSON),
@@ -935,24 +961,25 @@ public class ResolvedServiceCatalog implements StorageCatalog {
     }
 
     /**
-     * Canonical IAM namespace for a credential scope. A service may answer requests signed
-     * under more than one scope (S3 also accepts {@code s3express}), but IAM action rules,
-     * resource ARNs and condition keys are all keyed by the canonical one — an alias left
-     * unnormalised resolves to no action, which the enforcement filter treats as ALLOW.
-     *
-     * <p>Deliberately an explicit table rather than something derived from the descriptor:
-     * a descriptor's external key is a routing key, not an IAM namespace. SES routes under
-     * {@code email} and Bedrock Runtime under {@code bedrock-runtime}, while their IAM
-     * namespaces are {@code ses:} and {@code bedrock:} — deriving from the external key would
-     * rewrite valid scopes onto prefixes AWS never issues, and silently skip enforcement for
-     * those services. Add an entry here only when two scopes genuinely share one namespace.
+     * The IAM namespace a request signed or routed under {@code credentialScope} is authorized under. IAM action
+     * rules, resource ARNs and condition keys are all keyed by the namespace, and a scope that is none resolves to no
+     * action, which the enforcement filter treats as ALLOW. The IoT data plane signs {@code iotdata} and is authorized
+     * under {@code iot}, CloudWatch signs {@code monitoring}, and EventBridge V2's endpoint prefix, its catalog key, is
+     * {@code eventsv2}: each name a client signs or is routed under that is no namespace is moved to the one the
+     * Service Reference lists the client's operations under ({@link IamAuthorizedActions#namespaceOf}). A namespace is
+     * never moved, so S3's {@code s3express} stays a namespace of its own, and S3 checks a request signed for it as
+     * the route that serves it maps it.
      */
     public String canonicalCredentialScope(String credentialScope) {
-        return CREDENTIAL_SCOPE_ALIASES.getOrDefault(credentialScope, credentialScope);
+        return IamAuthorizedActions.namespaceOf(credentialScope);
     }
 
     public Optional<ServiceDescriptor> byResourceClass(Class<?> resourceClass) {
         return catalog.byResourceClass(resourceClass);
+    }
+
+    public List<ServiceDescriptor> servicesOf(Class<?> resourceClass) {
+        return catalog.servicesOf(resourceClass);
     }
 
     public Optional<ServiceDescriptor> byCborSdkServiceId(String serviceId) {

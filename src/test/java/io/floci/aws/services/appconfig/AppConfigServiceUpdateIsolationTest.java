@@ -80,7 +80,7 @@ class AppConfigServiceUpdateIsolationTest {
         Environment after = service.getEnvironment(appId, created.getId());
         assertEquals("gamma", after.getName());
         assertNull(after.getMonitors());
-        assertEquals("READY", after.getState(), "an update keeps the environment's state");
+        assertEquals("ReadyForDeployment", after.getState(), "an update leaves the environment ready for deployment");
     }
 
     @Test

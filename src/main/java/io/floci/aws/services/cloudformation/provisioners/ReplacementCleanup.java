@@ -347,6 +347,8 @@ public final class ReplacementCleanup {
                     entryAttempts++;
                     entry.put("cleanupAttempts", entryAttempts);
                     entry.put("cleanupFailureReason", deleteFailure.getMessage());
+                    LOG.warnv(deleteFailure, "Attempt {0} to delete replaced {1} of {2} failed",
+                            entryAttempts, physicalId, r.getLogicalId());
                 }
             }
             remaining.add(entry);
@@ -376,7 +378,7 @@ public final class ReplacementCleanup {
      * the next committed update or the stack delete removes it instead of nothing ever trying
      * again. Never retainable: a failed update created it.
      */
-    static void recordOrphan(StackResource r, String physicalId, String resourceType, String region) {
+    public static void recordOrphan(StackResource r, String physicalId, String resourceType, String region) {
         ObjectNode cleanup = readOrEmpty(r);
         if (region != null) {
             cleanup.put("region", region);

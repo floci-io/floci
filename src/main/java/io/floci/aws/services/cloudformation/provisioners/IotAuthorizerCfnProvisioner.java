@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.iot.IotAuthorizerService;
 import io.floci.aws.services.iot.model.IotAuthorizer;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -18,20 +19,22 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.UnaryOperator;
 
 /**
  * Provisions {@code AWS::IoT::Authorizer}. Things, policies and topic rules belong to
  * {@link IotCfnProvisioner}; this class takes only the authorizer service so the test fixture can
  * wire it from that service.
  *
- * <p>The authorizer name is the physical id and {@code Ref}, generated when the template gives none
- * and kept across updates; {@code Fn::GetAtt Arn} is the authorizer ARN. The name and
- * {@code SigningDisabled} are create-only. An update that keeps both changes the authorizer in
- * place through UpdateAuthorizer, sending only the properties the template declares, so a property
- * dropped from the template keeps its stored value, reconciles the tags, and keeps what it replaces
- * on the resource so a failed stack update can put it back. An in-place update whose tag reconcile
- * fails puts the authorizer back itself before reporting the failure, because the resource the
- * stack restores never carried that snapshot. An update that changes either, or drops
+ * <p>The authorizer name is the physical id and {@code Ref}, generated within the IoT name limit
+ * when the template gives none and kept across in-place updates. {@code Fn::GetAtt Arn} is the
+ * authorizer ARN. The engine compares the template's create-only properties,
+ * {@code AuthorizerName} and {@code SigningDisabled}.
+ * An in-place update calls UpdateAuthorizer with the declared properties, so a mutable property
+ * dropped from the template keeps its stored value. It reconciles the tags and keeps a snapshot
+ * on the resource so a failed stack update can restore the prior values. An in-place update whose
+ * tag reconcile fails puts the authorizer back itself before reporting the failure, because the
+ * resource the stack restores never carried that snapshot. An update that changes either, or drops
  * an explicit name, creates the new authorizer and leaves the displaced one to the
  * {@link ReplacementCleanup} record; a replacement that would keep an explicit name is refused, as
  * CloudFormation refuses it for any custom-named resource. Declaring the generated name as an
@@ -46,14 +49,6 @@ public class IotAuthorizerCfnProvisioner implements CfnResourceProvisioner {
     private static final String TYPE = "AWS::IoT::Authorizer";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final int NAME_MAX_LENGTH = 128;
-    /**
-     * Records whether the name came from the template or was generated, so a later update can tell
-     * an explicit name being dropped, which replaces the authorizer on AWS, from an unnamed
-     * authorizer keeping the name it was given. Read back off the stored attributes.
-     */
-    private static final String NAME_MODE_ATTR = "FlociAuthorizerNameMode";
-    private static final String NAME_MODE_EXPLICIT = "explicit";
-    private static final String NAME_MODE_GENERATED = "generated";
 
     private final IotAuthorizerService authorizerService;
 
@@ -83,7 +78,6 @@ public class IotAuthorizerCfnProvisioner implements CfnResourceProvisioner {
                     "Model validation failed (#: required key [AuthorizerFunctionArn] not found)", 400);
         }
         String explicitName = resolvePresent(props, "AuthorizerName", ctx);
-        boolean hasExplicitName = explicitName != null;
         Boolean signingDisabled = ctx.resolveOptionalBoolean(props, "SigningDisabled");
         ObjectNode declared = MAPPER.createObjectNode().put("authorizerFunctionArn", functionArn);
         putIfPresent(declared, "status", resolvePresent(props, "Status", ctx));
@@ -106,24 +100,21 @@ public class IotAuthorizerCfnProvisioner implements CfnResourceProvisioner {
         }
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
 
-        // A stack from before this type had a provisioner holds the dispatcher's stub here, which
-        // names no authorizer and never recorded a name mode, so the authorizer is created as on a first deploy.
-        boolean updatesAuthorizer = ctx.isUpdate() && attributesBefore.containsKey(NAME_MODE_ATTR);
-        IotAuthorizer prior = updatesAuthorizer
-                ? authorizerService.describeAuthorizer(ctx.priorPhysicalId(), ctx.region())
-                : null;
-        // ponytail: compared with the stored flag, so an absent SigningDisabled reads as its API default false.
-        boolean signingChanged = prior != null && prior.isSigningDisabled() != Boolean.TRUE.equals(signingDisabled);
-        boolean nameWasGenerated = NAME_MODE_GENERATED.equals(attributesBefore.get(NAME_MODE_ATTR));
-        if ((signingChanged || nameWasGenerated) && hasExplicitName && explicitName.equals(ctx.priorPhysicalId())) {
-            throw new AwsException("ValidationError",
-                    "CloudFormation cannot update a stack when a custom-named resource requires "
-                            + "replacing. Rename " + explicitName + " and update the stack again.", 400);
+        // The dispatcher's stub names no authorizer, so even its own id is available on first deploy.
+        boolean priorIsStub = CfnResourceDispatcher.isStub(ctx.priorPhysicalId(), attributesBefore);
+        ProvisionContext cleanupContext = ctx;
+        if (priorIsStub && ctx.reusesPriorEntity(explicitName)) {
+            ctx = ctx.withPriorPhysicalId(null);
         }
-        String name = physicalName(r, ctx, explicitName, updatesAuthorizer, signingChanged);
+        NamedChange change = ctx.changes(TYPE, props, explicitName, () -> generatedName(r.getLogicalId()),
+                UnaryOperator.identity(), priorIsStub);
+        // Keep a declared blank name for the IoT service's validation.
+        String name = explicitName != null && explicitName.isBlank() ? explicitName : change.name();
+        boolean inPlace = ctx.isUpdate() && !change.replaces();
 
         IotAuthorizer authorizer;
-        if (updatesAuthorizer && ctx.reusesPriorEntity(name)) {
+        if (inPlace) {
+            IotAuthorizer prior = authorizerService.describeAuthorizer(ctx.priorPhysicalId(), ctx.region());
             snapshotBeforeUpdate(r, prior, ctx.region());
             authorizer = authorizerService.updateAuthorizer(name, declared, ctx.region());
             try {
@@ -144,8 +135,7 @@ public class IotAuthorizerCfnProvisioner implements CfnResourceProvisioner {
         }
         r.setPhysicalId(name);
         r.getAttributes().put("Arn", authorizer.getAuthorizerArn());
-        r.getAttributes().put(NAME_MODE_ATTR, hasExplicitName ? NAME_MODE_EXPLICIT : NAME_MODE_GENERATED);
-        ReplacementCleanup.record(r, ctx, attributesBefore);
+        ReplacementCleanup.record(r, cleanupContext, attributesBefore, change.replaces());
     }
 
     /**
@@ -187,26 +177,6 @@ public class IotAuthorizerCfnProvisioner implements CfnResourceProvisioner {
         if (value != null) {
             body.put(field, value);
         }
-    }
-
-    /**
-     * The template's name when it gives one; otherwise the generated name the authorizer already
-     * has, unless the previous name was explicit or signing changed, since either replaces the
-     * authorizer on AWS, or the prior resource names no authorizer; and a fresh generated name
-     * otherwise. Logical ids only hold characters the IoT name rule allows, and the generator
-     * truncates to its limit.
-     */
-    private static String physicalName(StackResource r, ProvisionContext ctx, String explicitName,
-                                       boolean updatesAuthorizer, boolean signingChanged) {
-        if (explicitName != null) {
-            return explicitName;
-        }
-        boolean explicitNameRemoved = ctx.isUpdate()
-                && NAME_MODE_EXPLICIT.equals(r.getAttributes().get(NAME_MODE_ATTR));
-        if (updatesAuthorizer && !explicitNameRemoved && !signingChanged) {
-            return ctx.priorPhysicalId();
-        }
-        return generatedName(r.getLogicalId());
     }
 
     /** CloudFormation names an unnamed authorizer {@code <LogicalId>_<12 chars>}, with no stack prefix. */

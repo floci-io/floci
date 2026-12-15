@@ -6,6 +6,7 @@ import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.RestAssured;
 import io.restassured.specification.RequestSpecification;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
@@ -23,10 +24,12 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.zip.GZIPInputStream;
 
+import static io.floci.aws.testing.EnforcementFixtures.createKmsKeyNamed;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -266,6 +269,10 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
         }
     }
 
+    /**
+     * The encryption keys come from the form's fields, not the request's headers: the KMS key field names the key by
+     * an alias, which the key holds as the ARN of the key it names.
+     */
     @ParameterizedTest
     @CsvSource({
             "x-amz-server-side-encryption,Allow,aws:kms",
@@ -279,7 +286,9 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String bucket = "presigned-post-encryption-" + suffix;
         String userName = "presigned-post-encryption-user-" + suffix;
-        String value = field.endsWith("key-id") ? "approved-key" : "aws:kms";
+        String alias = "alias/approved-" + suffix;
+        String keyArn = createKmsKeyNamed(RestAssured.port, auth("test", "kms"), alias);
+        String value = field.endsWith("key-id") ? keyArn : "aws:kms";
         boolean isDenied = "Deny".equals(effect);
         createBucketAsRoot(bucket);
         String accessKeyId = createUser(userName);
@@ -300,7 +309,7 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
                 .multiPart("key", "encrypted.txt")
                 .multiPart("x-amz-credential", presignedCredential(accessKeyId))
                 .multiPart("X-Amz-Server-Side-Encryption", encryption)
-                .multiPart("X-Amz-Server-Side-Encryption-Aws-Kms-Key-Id", "approved-key")
+                .multiPart("X-Amz-Server-Side-Encryption-Aws-Kms-Key-Id", alias)
                 .multiPart("file", "encrypted.txt", "encrypted".getBytes(StandardCharsets.UTF_8), "text/plain")
         .when()
                 .post("/" + bucket)
@@ -313,6 +322,71 @@ class S3PresignedPostIamOnlyEnforcementIntegrationTest {
                 .get("/" + bucket + "/encrypted.txt")
         .then()
                 .statusCode(isDenied ? 404 : 200);
+    }
+
+    /**
+     * A form's KMS key is read where S3 reads it, in the account of the form's credential and the bucket's Region: an
+     * alias of the same name naming another key in the Region the form is signed for, or in the default account, does
+     * not stand in for it.
+     */
+    @Test
+    void presignedPostReadsItsKmsKeyInTheCredentialsAccountAndTheBucketsRegion() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "presigned-post-key-place-" + suffix;
+        String userName = "presigned-post-key-place-user-" + suffix;
+        String alias = "alias/post-" + suffix;
+        String keyArn = createKmsKeyNamed(RestAssured.port, auth(NON_DEFAULT_ACCOUNT, "kms", "eu-west-1"), alias);
+        createKmsKeyNamed(RestAssured.port, auth(NON_DEFAULT_ACCOUNT, "kms"), alias);
+        createKmsKeyNamed(RestAssured.port, auth("test", "kms", "eu-west-1"), alias);
+        createBucketAsRoot(bucket, "eu-west-1");
+        String accessKeyId = createUser(userName, NON_DEFAULT_ACCOUNT);
+        putUserPolicy(userName, "AllowTheKey", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::%s/*",
+                   "Condition":{"StringEquals":{"s3:x-amz-server-side-encryption-aws-kms-key-id":"%s"}}}
+                ]}""".formatted(bucket, keyArn), NON_DEFAULT_ACCOUNT);
+
+        given()
+                .multiPart("key", "placed.txt")
+                .multiPart("x-amz-credential", presignedCredential(accessKeyId))
+                .multiPart("x-amz-server-side-encryption", "aws:kms")
+                .multiPart("x-amz-server-side-encryption-aws-kms-key-id", alias)
+                .multiPart("file", "placed.txt", "placed".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+                .post("/" + bucket)
+        .then()
+                .statusCode(204);
+    }
+
+    /**
+     * A form naming the AWS managed key's alias finds the key AWS keeps under it in every account, though no request of
+     * the form's account has read it before: the form's key is read as a request of that account.
+     */
+    @Test
+    void presignedPostNamingTheAwsManagedKeyFindsItInAnAccountThatNeverReadIt() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String bucket = "presigned-post-managed-key-" + suffix;
+        String userName = "presigned-post-managed-key-user-" + suffix;
+        String account = Long.toString(ThreadLocalRandom.current().nextLong(300_000_000_000L, 1_000_000_000_000L));
+        createBucketAsRoot(bucket);
+        String accessKeyId = createUser(userName, account);
+        putUserPolicy(userName, "AllowItsManagedKey", """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"s3:PutObject","Resource":"arn:aws:s3:::%s/*",
+                   "Condition":{"ArnLike":{"s3:x-amz-server-side-encryption-aws-kms-key-id":
+                     "arn:aws:kms:%s:%s:key/*"}}}
+                ]}""".formatted(bucket, REGION, account), account);
+
+        given()
+                .multiPart("key", "managed.txt")
+                .multiPart("x-amz-credential", presignedCredential(accessKeyId))
+                .multiPart("x-amz-server-side-encryption", "aws:kms")
+                .multiPart("x-amz-server-side-encryption-aws-kms-key-id", "alias/aws/s3")
+                .multiPart("file", "managed.txt", "managed".getBytes(StandardCharsets.UTF_8), "text/plain")
+        .when()
+                .post("/" + bucket)
+        .then()
+                .statusCode(204);
     }
 
     @ParameterizedTest

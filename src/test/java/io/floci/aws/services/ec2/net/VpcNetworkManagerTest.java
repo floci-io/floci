@@ -11,12 +11,15 @@ import com.github.dockerjava.api.command.InspectNetworkCmd;
 import com.github.dockerjava.api.command.ListNetworksCmd;
 import com.github.dockerjava.api.command.RemoveNetworkCmd;
 import com.github.dockerjava.api.exception.ConflictException;
+import com.github.dockerjava.api.exception.InternalServerErrorException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.Network;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.CurrentContainerNetworkResolver;
+import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -36,6 +39,8 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -374,6 +379,75 @@ class VpcNetworkManagerTest {
         assertEquals("10.0.2.10", manager.allocatePrivateIp(ACCOUNT, REGION, "subnet-b").orElseThrow());
     }
 
+    /**
+     * A router leaves a VPC network of this deployment's, and says so; not one of another kind or deployment, nor one
+     * Docker failed to disconnect it from.
+     */
+    @Test
+    void aContainerLeavesAVpcNetworkOfThisDeploymentWhenDockerDisconnectsIt() {
+        Map<String, String> ours = Map.of(ContainerStorageHelper.COMPONENT_LABEL, VpcNetworkManager.COMPONENT_VALUE,
+                ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
+        existingNetwork("floci-vpc-ours", "10.1.0.0/16", ours, Map.of());
+        existingNetwork("bridge", "172.17.0.0/16", Map.of(), Map.of());
+        existingNetwork("floci-vpc-theirs", "10.2.0.0/16", Map.of(
+                ContainerStorageHelper.COMPONENT_LABEL, VpcNetworkManager.COMPONENT_VALUE,
+                ContainerStorageHelper.OWNER_LABEL, "another-deployment"), Map.of());
+
+        assertEquals(VpcNetworkManager.Departure.LEFT, manager.leaveVpcNetwork("floci-vpc-ours", "router"));
+        assertEquals(VpcNetworkManager.Departure.NOT_LEFT, manager.leaveVpcNetwork("bridge", "router"));
+        assertEquals(VpcNetworkManager.Departure.NOT_LEFT, manager.leaveVpcNetwork("floci-vpc-theirs", "router"));
+
+        DisconnectFromNetworkCmd failing = mock(DisconnectFromNetworkCmd.class, RETURNS_SELF);
+        doThrow(new RuntimeException("endpoint busy")).when(failing).exec();
+        when(docker.disconnectFromNetworkCmd()).thenReturn(failing);
+        assertEquals(VpcNetworkManager.Departure.FAILED, manager.leaveVpcNetwork("floci-vpc-ours", "router"));
+    }
+
+    /**
+     * A container Docker finds off the network already, or gone, isn't disconnected by this call, so it isn't reported
+     * as having left; nor is that warned about, as a failure would be.
+     */
+    @Test
+    void aContainerOffTheNetworkAlreadyIsNeitherDisconnectedNorAFailure() {
+        existingNetwork("floci-vpc-ours", "10.1.0.0/16", Map.of(
+                ContainerStorageHelper.COMPONENT_LABEL, VpcNetworkManager.COMPONENT_VALUE,
+                ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)), Map.of());
+        DisconnectFromNetworkCmd gone = mock(DisconnectFromNetworkCmd.class, RETURNS_SELF);
+        doThrow(new NotFoundException("No such container: router")).when(gone).exec();
+        DisconnectFromNetworkCmd off = mock(DisconnectFromNetworkCmd.class, RETURNS_SELF);
+        doThrow(new InternalServerErrorException("container router is not connected to network floci-vpc-ours"))
+                .when(off).exec();
+        List<VpcNetworkManager.Departure> left = new ArrayList<>();
+
+        List<LogRecord> logs = LogCapture.capture(VpcNetworkManager.class, () -> {
+            when(docker.disconnectFromNetworkCmd()).thenReturn(gone);
+            left.add(manager.leaveVpcNetwork("floci-vpc-ours", "router"));
+            when(docker.disconnectFromNetworkCmd()).thenReturn(off);
+            left.add(manager.leaveVpcNetwork("floci-vpc-ours", "router"));
+        });
+
+        assertEquals(List.of(VpcNetworkManager.Departure.NOT_LEFT, VpcNetworkManager.Departure.NOT_LEFT), left);
+        assertEquals(List.of(), logs.stream().filter(log -> log.getLevel().intValue() >= Level.WARNING.intValue())
+                .map(LogCapture::formatted).toList());
+    }
+
+    /**
+     * A network Docker can't inspect may be a VPC network the router is still on: that is a failure to leave it, so the
+     * router isn't adopted with an endpoint nothing tracks. A network Docker doesn't know is no VPC network to leave.
+     */
+    @Test
+    void aNetworkDockerFailsToInspectIsAFailureToLeaveIt() {
+        InspectNetworkCmd failing = mock(InspectNetworkCmd.class, RETURNS_SELF);
+        doThrow(new InternalServerErrorException("daemon busy")).when(failing).exec();
+        when(docker.inspectNetworkCmd()).thenReturn(failing);
+        assertEquals(VpcNetworkManager.Departure.FAILED, manager.leaveVpcNetwork("floci-vpc-ours", "router"));
+
+        InspectNetworkCmd gone = mock(InspectNetworkCmd.class, RETURNS_SELF);
+        doThrow(new NotFoundException("no such network")).when(gone).exec();
+        when(docker.inspectNetworkCmd()).thenReturn(gone);
+        assertEquals(VpcNetworkManager.Departure.NOT_LEFT, manager.leaveVpcNetwork("floci-vpc-ours", "router"));
+    }
+
     private void existingNetwork(String name, String subnet, Map<String, String> labels,
                                  Map<String, Network.ContainerNetworkConfig> containers) {
         Network network = mock(Network.class);
@@ -460,8 +534,7 @@ class VpcNetworkManagerTest {
 
     @Test
     void theAddressesContainersHoldOnTheVpcNetworkAreReadFromDocker() {
-        Network.ContainerNetworkConfig endpoint = mock(Network.ContainerNetworkConfig.class);
-        when(endpoint.getIpv4Address()).thenReturn("10.0.1.231/16");
+        Network.ContainerNetworkConfig endpoint = endpointAt("10.0.1.231/16");
         existingNetwork(manager.networkName(ACCOUNT, REGION, "vpc-1"), "10.0.0.0/16", ourLabels("vpc-1", "4650"),
                 Map.of("container-1", endpoint));
         manager.declareVpc(ACCOUNT, REGION, "vpc-1", "10.0.0.0/16");
@@ -508,8 +581,7 @@ class VpcNetworkManagerTest {
         manager.declareSubnet(ACCOUNT, REGION, "vpc-1", "subnet-low", "10.0.0.0/24");
         assertTrue(manager.reservePrivateIp(ACCOUNT, REGION, "subnet-low", "10.0.0.2"));
         assertTrue(manager.reservePrivateIp(ACCOUNT, REGION, "subnet-low", "10.0.0.3"));
-        Network.ContainerNetworkConfig endpoint = mock(Network.ContainerNetworkConfig.class);
-        when(endpoint.getIpv4Address()).thenReturn("10.0.0.4/16");
+        Network.ContainerNetworkConfig endpoint = endpointAt("10.0.0.4/16");
         String networkName = manager.networkName(ACCOUNT, REGION, "vpc-1");
         existingNetwork(networkName, "10.0.0.0/16", ourLabels("vpc-1", "4650"), Map.of("container-1", endpoint));
         InspectContainerCmd inspect = mock(InspectContainerCmd.class);
@@ -522,6 +594,70 @@ class VpcNetworkManagerTest {
         ArgumentCaptor<ContainerNetwork> placed = ArgumentCaptor.forClass(ContainerNetwork.class);
         verify(connect).withContainerNetwork(placed.capture());
         assertEquals("10.0.0.5", placed.getValue().getIpamConfig().getIpv4Address());
+    }
+
+    /** A VPC peering router: the containers on the network fill .2 to .9, so it takes .10, which no instance gets. */
+    @Test
+    void anAddressAContainerHoldsIsGivenToNoInstance() {
+        manager.declareVpc(ACCOUNT, REGION, "vpc-1", "10.0.0.0/16");
+        manager.declareSubnet(ACCOUNT, REGION, "vpc-1", "subnet-low", "10.0.0.0/24");
+        Map<String, Network.ContainerNetworkConfig> endpoints = new LinkedHashMap<>();
+        for (int host = 2; host < 10; host++) {
+            endpoints.put("container-" + host, endpointAt("10.0.0." + host + "/16"));
+        }
+        existingNetwork(manager.networkName(ACCOUNT, REGION, "vpc-1"), "10.0.0.0/16", ourLabels("vpc-1", "4650"),
+                endpoints);
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        when(inspect.exec()).thenReturn(mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS));
+        when(docker.inspectContainerCmd("router-1")).thenReturn(inspect);
+
+        assertEquals(Optional.of("10.0.0.10"),
+                manager.attachContainerHoldingAddress(ACCOUNT, REGION, "vpc-1", "router-1"));
+
+        assertEquals(Optional.of("10.0.0.11"), manager.allocatePrivateIp(ACCOUNT, REGION, "subnet-low"));
+        assertFalse(manager.reservePrivateIp(ACCOUNT, REGION, "subnet-low", "10.0.0.10"));
+    }
+
+    /** Docker refuses the address picked, and puts it at one an instance has leased: it leaves rather than hold it. */
+    @Test
+    void aContainerDockerPutsAtALeasedAddressHoldsNoneAndLeaves() {
+        manager.declareVpc(ACCOUNT, REGION, "vpc-1", "10.0.0.0/16");
+        manager.declareSubnet(ACCOUNT, REGION, "vpc-1", "subnet-low", "10.0.0.0/24");
+        String networkName = manager.networkName(ACCOUNT, REGION, "vpc-1");
+        existingNetwork(networkName, "10.0.0.0/16", ourLabels("vpc-1", "4650"), Map.of());
+        assertEquals(Optional.of("10.0.0.10"), manager.allocatePrivateIp(ACCOUNT, REGION, "subnet-low"));
+        InspectContainerResponse detached = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        InspectContainerResponse attached = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        ContainerNetwork onTheNetwork = mock(ContainerNetwork.class);
+        when(onTheNetwork.getIpAddress()).thenReturn("10.0.0.10");
+        when(attached.getNetworkSettings().getNetworks()).thenReturn(Map.of(networkName, onTheNetwork));
+        InspectContainerCmd inspect = mock(InspectContainerCmd.class);
+        when(inspect.exec()).thenReturn(detached, attached);
+        when(docker.inspectContainerCmd("router-1")).thenReturn(inspect);
+        ConnectToNetworkCmd connect = docker.connectToNetworkCmd();
+        doThrow(new ConflictException("Address already in use")).doNothing().when(connect).exec();
+        DisconnectFromNetworkCmd disconnect = docker.disconnectFromNetworkCmd();
+
+        assertEquals(Optional.empty(), manager.attachContainerHoldingAddress(ACCOUNT, REGION, "vpc-1", "router-1"));
+
+        verify(disconnect).withContainerId("router-1");
+        verify(disconnect).exec();
+        // The address it was refused at is held no more.
+        assertTrue(manager.reservePrivateIp(ACCOUNT, REGION, "subnet-low", "10.0.0.2"));
+    }
+
+    /** As a restart finds a router there before the subnet is planned; given back once the router goes. */
+    @Test
+    void aHeldAddressIsGivenToNoInstanceOfASubnetPlannedLaterUntilReleased() {
+        manager.declareVpc(ACCOUNT, REGION, "vpc-1", "10.0.0.0/16");
+        assertTrue(manager.holdAddress(ACCOUNT, REGION, "vpc-1", "10.0.0.10"));
+        manager.declareSubnet(ACCOUNT, REGION, "vpc-1", "subnet-low", "10.0.0.0/24");
+
+        assertEquals(Optional.of("10.0.0.11"), manager.allocatePrivateIp(ACCOUNT, REGION, "subnet-low"));
+        assertFalse(manager.holdAddress(ACCOUNT, REGION, "vpc-1", "10.0.0.11"));
+
+        manager.releaseAddress(ACCOUNT, REGION, "vpc-1", "10.0.0.10");
+        assertTrue(manager.reservePrivateIp(ACCOUNT, REGION, "subnet-low", "10.0.0.10"));
     }
 
     @Test
@@ -769,8 +905,7 @@ class VpcNetworkManagerTest {
         CurrentContainerNetworkResolver currentContainerNetworkResolver = mock(CurrentContainerNetworkResolver.class);
         when(currentContainerNetworkResolver.resolveContainerId()).thenReturn(Optional.of("floci-container"));
         VpcNetworkManager dockerHostedManager = new VpcNetworkManager(config, docker, currentContainerNetworkResolver);
-        Network.ContainerNetworkConfig endpoint = mock(Network.ContainerNetworkConfig.class);
-        when(endpoint.getIpv4Address()).thenReturn("10.0.0.2/16");
+        Network.ContainerNetworkConfig endpoint = endpointAt("10.0.0.2/16");
         existingNetwork(dockerHostedManager.networkName(ACCOUNT, REGION, "vpc-1"), "10.0.0.0/16",
                 ourLabels("vpc-1", "4650"), Map.of("instance-0", endpoint));
         dockerHostedManager.declareVpc(ACCOUNT, REGION, "vpc-1", "10.0.0.0/16");
@@ -1407,6 +1542,13 @@ class VpcNetworkManagerTest {
     }
 
     /** What a network created before the {@code io.floci.*} keys carries. */
+    /** A container's endpoint on a network, as Docker lists it, at {@code address} with its prefix length. */
+    private static Network.ContainerNetworkConfig endpointAt(String address) {
+        Network.ContainerNetworkConfig endpoint = mock(Network.ContainerNetworkConfig.class);
+        when(endpoint.getIpv4Address()).thenReturn(address);
+        return endpoint;
+    }
+
     private static Map<String, String> ourLabels(String vpcId, String ownerPort) {
         Map<String, String> labels = new LinkedHashMap<>();
         labels.put("floci_component", "ec2-vpc");

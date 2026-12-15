@@ -5,7 +5,7 @@
       "https://docs.aws.amazon.com/IAM/latest/APIReference/API_Operations.html"
     ],
     "fetcher": "tools/aws/fetch_iam_identifiers.py",
-    "retrieved": "2026-12-01",
+    "retrieved": "2026-12-09",
     "note": "The identifiers page's ARN syntax and examples, each variable written {name}, and its sentences on paths given through the API; and each sentence of the description or of a request parameter of the API reference page of each operation the actions page lists that says the operation acts on the user who signs it, that the caller needs permission on the old and the new name, that a parameter's value is the resource's ARN, or the format of an identifier, copied as they stand."
   },
   "arns": {

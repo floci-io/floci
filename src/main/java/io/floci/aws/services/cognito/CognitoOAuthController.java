@@ -23,6 +23,7 @@ import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
+import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
@@ -445,7 +446,7 @@ public class CognitoOAuthController {
                           @Context ContainerRequestContext requestContext,
                           MultivaluedMap<String, String> formParams) {
         String domainPoolId = (String) requestContext.getProperty(CognitoCustomDomainFilter.POOL_PROPERTY);
-        return issueToken(authorization, formParams, domainPoolId);
+        return issueToken(authorization, formOrQueryParameters(requestContext, formParams), domainPoolId);
     }
 
     /**
@@ -461,12 +462,13 @@ public class CognitoOAuthController {
     public Response revoke(@HeaderParam("Authorization") String authorization,
                            @Context ContainerRequestContext requestContext,
                            MultivaluedMap<String, String> formParams) {
-        String token = trimToNull(formParams.getFirst("token"));
+        MultivaluedMap<String, String> parameters = formOrQueryParameters(requestContext, formParams);
+        String token = trimToNull(parameters.getFirst("token"));
         if (token == null) {
             return oauthError("invalid_request", INVALID_PARAMETER);
         }
         Optional<BasicCredentials> client = revokingClient(authorization,
-                trimToNull(formParams.getFirst("client_id")));
+                trimToNull(parameters.getFirst("client_id")));
         String domainPoolId = (String) requestContext.getProperty(CognitoCustomDomainFilter.POOL_PROPERTY);
         if (client.isEmpty() || (domainPoolId != null && !isClientOfPool(client.get().clientId(), domainPoolId))) {
             return invalidClient();
@@ -477,6 +479,20 @@ public class CognitoOAuthController {
             return revocationError(e, token);
         }
         return Response.ok().build();
+    }
+
+    /**
+     * The OAuth 2.0 parameters of a request: its form body, and for any the body leaves out, its query
+     * string. AWS reads both endpoints from either place, and a client that posts an empty body sends
+     * them all in the query string. A body parameter wins, because the form post is the shape the
+     * specification describes.
+     */
+    private static MultivaluedMap<String, String> formOrQueryParameters(ContainerRequestContext requestContext,
+                                                                       MultivaluedMap<String, String> formParams) {
+        MultivaluedMap<String, String> parameters = new MultivaluedHashMap<>(formParams);
+        requestContext.getUriInfo().getQueryParameters()
+                .forEach((name, values) -> parameters.putIfAbsent(name, values));
+        return parameters;
     }
 
     /**

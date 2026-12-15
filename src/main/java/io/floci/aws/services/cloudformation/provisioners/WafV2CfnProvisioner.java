@@ -3,6 +3,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.wafv2.WafV2Service;
 import io.floci.aws.services.wafv2.model.IpSet;
 import io.floci.aws.services.wafv2.model.WebAcl;
@@ -17,6 +18,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 @ApplicationScoped
 public class WafV2CfnProvisioner implements CfnResourceProvisioner {
@@ -107,11 +109,14 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
         String webAclArn = required(text(resolved, "WebACLArn"), WEB_ACL_ASSOCIATION, "WebACLArn");
         Map<String, String> attributesBefore = new HashMap<>(resource.getAttributes());
         String physicalId = resourceArn + "|" + webAclArn;
-        if (!ctx.reusesPriorEntity(physicalId)) {
+        NamedChange change = ctx.changes(WEB_ACL_ASSOCIATION, props, physicalId, resource.getLogicalId(),
+                0, false, UnaryOperator.identity());
+        boolean inPlace = ctx.isUpdate() && !change.replaces();
+        if (!inPlace) {
             wafV2Service.associateWebAcl(webAclArn, resourceArn);
         }
-        resource.setPhysicalId(physicalId);
-        ReplacementCleanup.record(resource, ctx, attributesBefore);
+        resource.setPhysicalId(change.name());
+        ReplacementCleanup.record(resource, ctx, attributesBefore, change.replaces());
     }
 
     /**
@@ -163,7 +168,10 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
             throw new AwsException("ValidationError", LOGGING_CONFIGURATION + " requires LogDestinationConfigs", 400);
         }
         Map<String, String> attributesBefore = new HashMap<>(resource.getAttributes());
-        if (ctx.isUpdate() && resourceArn.equals(ctx.priorPhysicalId())) {
+        NamedChange change = ctx.changes(LOGGING_CONFIGURATION, props, resourceArn, resource.getLogicalId(),
+                0, false, UnaryOperator.identity());
+        boolean inPlace = ctx.isUpdate() && !change.replaces();
+        if (inPlace) {
             try {
                 String previous = wafV2Service.getLoggingConfiguration(resourceArn);
                 if (previous == null) {
@@ -181,9 +189,9 @@ public class WafV2CfnProvisioner implements CfnResourceProvisioner {
             rejectExistingLoggingConfiguration(resourceArn);
         }
         wafV2Service.putLoggingConfiguration(resourceArn, resolved.toString());
-        resource.setPhysicalId(resourceArn);
+        resource.setPhysicalId(change.name());
         resource.getAttributes().put("ManagedByFirewallManager", "false");
-        ReplacementCleanup.record(resource, ctx, attributesBefore);
+        ReplacementCleanup.record(resource, ctx, attributesBefore, change.replaces());
     }
 
     private void rejectExistingLoggingConfiguration(String resourceArn) {

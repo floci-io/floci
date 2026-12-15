@@ -82,8 +82,7 @@ public class CognitoUserPoolUserCfnProvisioner implements CfnResourceProvisioner
         if ("RESEND".equalsIgnoreCase(messageAction)) {
             // RESEND hands back an existing user the stack never created, and AWS refuses it as a name conflict.
             CognitoUser existing = cognitoService.adminGetUser(userPoolId, name);
-            throw new AwsException("AlreadyExists", "Resource of type 'AWS::Cognito::UserPoolUser' with identifier '"
-                    + userPoolId + "|" + existing.getUsername() + "' already exists.", 400);
+            throw CfnExceptions.alreadyExists("AWS::Cognito::UserPoolUser", userPoolId + "|" + existing.getUsername());
         }
         Map<String, String> clientMetadata = new LinkedHashMap<>();
         for (Map.Entry<String, JsonNode> entry : resolved.path("ClientMetadata").properties()) {
