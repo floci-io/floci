@@ -1189,6 +1189,16 @@ class EcsFargateEdgeCaseIntegrationTest {
                 .body("taskSet.loadBalancers[0].containerPort", equalTo(80));
 
         String id = created.jsonPath().getString("taskSet.id");
+        String taskSetArns = "arn:aws:ecs:us-east-1:000000000000:task-set/" + CLUSTER + "/edge-taskset-svc/";
+        created.then().body("taskSet.taskSetArn", equalTo(taskSetArns + id));
+
+        // A task set the service doesn't have is reported MISSING under the ARN it would have had.
+        call("DescribeTaskSets", "{\"cluster\":\"" + CLUSTER + "\",\"service\":\"edge-taskset-svc\","
+                + "\"taskSets\":[\"ecs-svc/0000000000000000000\"]}", 200)
+                .then()
+                .body("taskSets", hasSize(0))
+                .body("failures[0].arn", equalTo(taskSetArns + "ecs-svc/0000000000000000000"))
+                .body("failures[0].reason", equalTo("MISSING"));
 
         // Tags come back from DescribeTaskSets only when the request asks for them.
         call("DescribeTaskSets", "{\"cluster\":\"" + CLUSTER + "\",\"service\":\"edge-taskset-svc\"}", 200)

@@ -4853,12 +4853,21 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return ts;
     }
 
+    /**
+     * {@code arn:<partition>:ecs:<region>:<account>:task-set/<cluster>/<service>/<id>}, under the cluster ARN's
+     * partition, Region and account, as AWS mints a task set's ARN.
+     */
+    static String taskSetArn(String clusterArn, String serviceName, String taskSetId) {
+        AwsArnUtils.Arn cluster = AwsArnUtils.parse(clusterArn);
+        return new AwsArnUtils.Arn(cluster.partition(), "ecs", cluster.region(), cluster.accountId(), "task-set/"
+                + cluster.resourceAfterType() + "/" + serviceName + "/" + taskSetId).toString();
+    }
+
     private TaskSet newTaskSet(String id, EcsServiceModel svc, EcsCluster cluster,
                                String taskDefinition, String region) {
         TaskSet ts = new TaskSet();
         ts.setId(id);
-        ts.setTaskSetArn(regionResolver.buildArn("ecs", region, "task-set/"
-                + cluster.getClusterName() + "/" + svc.getServiceName() + "/" + id));
+        ts.setTaskSetArn(taskSetArn(cluster.getClusterArn(), svc.getServiceName(), id));
         ts.setServiceArn(svc.getServiceArn());
         ts.setClusterArn(cluster.getClusterArn());
         ts.setTaskDefinition(taskDefinition);
@@ -5030,8 +5039,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 found.add(match);
             } else {
                 failures.add(Failure.missing(AwsArnUtils.looksLikeArn(ref) ? ref
-                        : regionResolver.buildArn("ecs", region, "task-set/"
-                                + cluster.getClusterName() + "/" + svc.getServiceName() + "/" + ref)));
+                        : taskSetArn(cluster.getClusterArn(), svc.getServiceName(), ref)));
             }
         }
         return new DescribeTaskSetsResult(found, failures);

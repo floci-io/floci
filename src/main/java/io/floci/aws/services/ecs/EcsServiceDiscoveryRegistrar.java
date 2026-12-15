@@ -761,9 +761,7 @@ public class EcsServiceDiscoveryRegistrar {
                 || !AwsArnUtils.isArnFor(task.getClusterArn(), "ecs", "cluster")) {
             return null;
         }
-        AwsArnUtils.Arn cluster = AwsArnUtils.parse(task.getClusterArn());
-        return new AwsArnUtils.Arn(cluster.partition(), "ecs", cluster.region(), cluster.accountId(), "task-set/"
-                + cluster.resourceAfterType() + "/" + svc.getServiceName() + "/" + task.getDeploymentId()).toString();
+        return EcsService.taskSetArn(task.getClusterArn(), svc.getServiceName(), task.getDeploymentId());
     }
 
     /** What {@link EcsContainerManager#resolveContainerHost} answers for the Docker host's published ports. */
