@@ -26,6 +26,8 @@ import io.floci.aws.services.configservice.model.EvaluationResult;
 import io.floci.aws.services.configservice.model.EvaluationResultIdentifier;
 import io.floci.aws.services.configservice.model.EvaluationResultQualifier;
 import io.floci.aws.services.configservice.model.OrganizationAggregationSource;
+import io.floci.aws.services.configservice.model.OrganizationConfigRule;
+import io.floci.aws.services.configservice.model.OrganizationConfigRuleStatus;
 import io.floci.aws.services.configservice.model.RetentionConfiguration;
 import io.floci.core.storage.StorageBackedMap;
 import jakarta.annotation.PostConstruct;
@@ -33,6 +35,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -48,6 +51,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @ApplicationScoped
 public class AwsConfigService {
@@ -67,6 +71,8 @@ public class AwsConfigService {
     private Map<String, Map<String, ConfigRule>> configRules = new ConcurrentHashMap<>();
     // region -> packName -> pack (nested)
     private Map<String, Map<String, ConformancePack>> conformancePacks = new ConcurrentHashMap<>();
+    // region -> ruleName -> organization config rule (nested)
+    private Map<String, Map<String, OrganizationConfigRule>> organizationConfigRules = new ConcurrentHashMap<>();
     // region -> authorizationKey("accountId|region") -> authorization (nested)
     private Map<String, Map<String, AggregationAuthorization>> aggregationAuthorizations = new ConcurrentHashMap<>();
     // account|region -> aggregatorName -> aggregator (nested)
@@ -114,6 +120,8 @@ public class AwsConfigService {
                 new TypeReference<Map<String, Map<String, ConfigRule>>>() {});
         this.conformancePacks = storageBacked("config-conformance-packs.json",
                 new TypeReference<Map<String, Map<String, ConformancePack>>>() {});
+        this.organizationConfigRules = storageBacked("config-organization-rules.json",
+                new TypeReference<Map<String, Map<String, OrganizationConfigRule>>>() {});
         this.aggregationAuthorizations = storageBacked("config-aggregation-authorizations.json",
                 new TypeReference<Map<String, Map<String, AggregationAuthorization>>>() {});
         this.configurationAggregators = storageBacked("config-aggregators.json",
@@ -136,6 +144,7 @@ public class AwsConfigService {
                 new TypeReference<Map<String, Map<String, String>>>() {});
         normalizeRegionMaps(configRules);
         normalizeRegionMaps(conformancePacks);
+        normalizeRegionMaps(organizationConfigRules);
         normalizeRegionMaps(aggregationAuthorizations);
         normalizeRegionMaps(configurationAggregators);
         normalizeRegionMaps(tags);
@@ -920,6 +929,104 @@ public class AwsConfigService {
         return paginate(result, limit, nextToken, 20);
     }
 
+    // --- Organization Config Rules ---
+
+    /** Put is an upsert keyed by name; an update keeps the rule's ARN.
+     *
+     *  <p>Lenient by design: real AWS requires the caller to be the management (or delegated
+     *  administrator) account of an Organizations organization with all features enabled. Floci
+     *  does not consult Organizations, so the rule is stored in any account and deploys nothing. */
+    public OrganizationConfigRule putOrganizationConfigRule(String region, String ruleName,
+            JsonNode managedMetadata, JsonNode customMetadata, JsonNode customPolicyMetadata,
+            List<String> excludedAccounts) {
+        if (isBlank(ruleName)) {
+            throw new AwsException("InvalidParameterValueException",
+                    "OrganizationConfigRuleName must be specified.", 400);
+        }
+        long metadataBlocks = Stream.of(managedMetadata, customMetadata, customPolicyMetadata)
+                .filter(n -> n != null && !n.isNull()).count();
+        if (metadataBlocks != 1) {
+            throw new AwsException("InvalidParameterValueException",
+                    "Exactly one of OrganizationManagedRuleMetadata, OrganizationCustomRuleMetadata or "
+                            + "OrganizationCustomPolicyRuleMetadata must be specified.", 400);
+        }
+        Map<String, OrganizationConfigRule> store = organizationRulesFor(region);
+        OrganizationConfigRule existing = store.get(ruleName);
+        String ruleArn = existing != null ? existing.organizationConfigRuleArn()
+                : AwsArnUtils.Arn.of("config", region, regionResolver.getAccountId(),
+                        "organization-config-rule/" + ruleName + "-" + shortId()).toString();
+        OrganizationConfigRule rule = new OrganizationConfigRule(ruleName, ruleArn,
+                nullIfJsonNull(managedMetadata), nullIfJsonNull(customMetadata), withoutPolicyText(customPolicyMetadata),
+                excludedAccounts, now());
+        store.put(ruleName, rule);
+        persistRegion(organizationConfigRules, region);
+        return rule;
+    }
+
+    /** The rule's tags go with it, so a later rule of the same name starts untagged. */
+    public void deleteOrganizationConfigRule(String region, String ruleName) {
+        OrganizationConfigRule removed = organizationRulesFor(region).remove(ruleName);
+        if (removed == null) {
+            throw noSuchOrganizationConfigRule(ruleName);
+        }
+        persistRegion(organizationConfigRules, region);
+        tags.remove(removed.organizationConfigRuleArn());
+    }
+
+    public List<OrganizationConfigRule> describeOrganizationConfigRules(String region, List<String> names) {
+        Map<String, OrganizationConfigRule> store = organizationRulesFor(region);
+        List<OrganizationConfigRule> result = new ArrayList<>();
+        if (names == null || names.isEmpty()) {
+            result.addAll(store.values());
+        } else {
+            for (String name : names) {
+                OrganizationConfigRule rule = store.get(name);
+                if (rule == null) {
+                    throw noSuchOrganizationConfigRule(name);
+                }
+                result.add(rule);
+            }
+        }
+        result.sort(Comparator.comparing(OrganizationConfigRule::organizationConfigRuleName));
+        return result;
+    }
+
+    public Paged<OrganizationConfigRule> describeOrganizationConfigRulesPaged(String region, List<String> names,
+            Integer limit, String nextToken) {
+        return paginate(describeOrganizationConfigRules(region, names), limit, nextToken, 100);
+    }
+
+    /** Nothing is deployed to member accounts, so every stored rule reports CREATE_SUCCESSFUL. */
+    public Paged<OrganizationConfigRuleStatus> describeOrganizationConfigRuleStatuses(String region,
+            List<String> names, Integer limit, String nextToken) {
+        List<OrganizationConfigRuleStatus> result = new ArrayList<>();
+        for (OrganizationConfigRule rule : describeOrganizationConfigRules(region, names)) {
+            result.add(new OrganizationConfigRuleStatus(rule.organizationConfigRuleName(),
+                    "CREATE_SUCCESSFUL", rule.lastUpdateTime()));
+        }
+        return paginate(result, limit, nextToken, 100);
+    }
+
+    private static AwsException noSuchOrganizationConfigRule(String ruleName) {
+        return new AwsException("NoSuchOrganizationConfigRuleException",
+                "Organization config rule '" + ruleName + "' does not exist.", 400);
+    }
+
+    private static JsonNode nullIfJsonNull(JsonNode node) {
+        return node == null || node.isNull() ? null : node;
+    }
+
+    /** DescribeOrganizationConfigRules returns the custom policy metadata without PolicyText
+     *  (shape OrganizationCustomPolicyRuleMetadataNoPolicy), so it is not stored. */
+    private static JsonNode withoutPolicyText(JsonNode node) {
+        if (!(nullIfJsonNull(node) instanceof ObjectNode obj)) {
+            return nullIfJsonNull(node);
+        }
+        ObjectNode copy = obj.deepCopy();
+        copy.remove("PolicyText");
+        return copy;
+    }
+
     // --- Aggregation Authorizations ---
 
     /** Put is an upsert, and request tags are applied at creation only. A Put that finds the
@@ -1339,6 +1446,10 @@ public class AwsConfigService {
 
     private Map<String, ConformancePack> packsFor(String region) {
         return conformancePacks.computeIfAbsent(region, r -> new ConcurrentHashMap<>());
+    }
+
+    private Map<String, OrganizationConfigRule> organizationRulesFor(String region) {
+        return organizationConfigRules.computeIfAbsent(region, r -> new ConcurrentHashMap<>());
     }
 
     private Map<String, AggregationAuthorization> authorizationsFor(String region) {
