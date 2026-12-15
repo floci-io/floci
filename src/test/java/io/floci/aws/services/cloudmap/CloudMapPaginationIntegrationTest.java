@@ -249,6 +249,20 @@ class CloudMapPaginationIntegrationTest {
     }
 
     @Test
+    void namespaceFiltersAreBoundToTheTokenIncludingRepeatedOnesAndRejectUnknownNames() {
+        seedThree();
+        NamespaceFilter prefix = filter("NAME", "BEGINS_WITH", "namespace");
+        NamespaceFilter other = filter("NAME", "BEGINS_WITH", "namespace-a");
+        String token = client.listNamespaces(request -> request.maxResults(1).filters(prefix, other)).nextToken();
+        assertNotNull(token);
+        invalid(() -> client.listNamespaces(request -> request.filters(other).nextToken(token)));
+        invalid(() -> client.listNamespaces(request -> request.filters(filter("OWNER", "EQ", "SELF"))));
+        String unfiltered = client.listNamespaces(request -> request.maxResults(1)).nextToken();
+        assertEquals(List.of("ns-b", "ns-c"), client.listNamespaces(request -> request.nextToken(unfiltered))
+                .namespaces().stream().map(item -> item.id()).toList());
+    }
+
+    @Test
     void equivalentOperationFilterOrderCanResumeButAnEmptyValuedFilterIsDifferent() {
         seedThree();
         OperationFilter status = OperationFilter.builder().name("STATUS").values("SUCCESS", "PENDING").condition("IN").build();

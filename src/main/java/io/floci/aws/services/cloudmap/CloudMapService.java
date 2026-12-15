@@ -199,15 +199,24 @@ public class CloudMapService implements StoredResourceArns {
 
     public PaginatedResult<Namespace> listNamespaces(String region, List<NamespaceFilter> filters,
                                                      Integer maxResults, String nextToken) {
-        Map<String, List<String>> query = new TreeMap<>();
         for (NamespaceFilter filter : filters) {
-            query.put(filter.name() + ":" + filter.condition(), filter.values().stream().distinct().sorted().toList());
+            if (!NAMESPACE_FILTER_NAMES.contains(filter.name())) {
+                throw new AwsException("InvalidInput", "Namespace filter name " + filter.name()
+                        + " is not one of TYPE, NAME, HTTP_NAME, RESOURCE_OWNER.", 400);
+            }
+        }
+        List<String> query = null;
+        if (!filters.isEmpty()) {
+            query = filters.stream().map(filter -> filter.name() + ":" + filter.condition() + ":"
+                    + String.join(",", filter.values().stream().distinct().sorted().toList())).sorted().toList();
         }
         PaginatedResult<Namespace> page = paginate(listNamespaces(region), Namespace::getId, maxResults, nextToken,
                 "ListNamespaces", region, query);
         List<Namespace> items = page.items().stream().filter(ns -> matchesNamespaceFilters(ns, filters)).toList();
         return new PaginatedResult<>(items, page.nextToken());
     }
+
+    private static final Set<String> NAMESPACE_FILTER_NAMES = Set.of("TYPE", "NAME", "HTTP_NAME", "RESOURCE_OWNER");
 
     public record NamespaceFilter(String name, String condition, List<String> values) {
     }
