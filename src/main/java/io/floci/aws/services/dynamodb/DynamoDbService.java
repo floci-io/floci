@@ -2071,6 +2071,16 @@ public class DynamoDbService {
 
             requireUpdatedItemWithinSizeLimit(item);
 
+            // AWS stores nothing for an update that only removes from a key with no item.
+            boolean storesNothing = existing == null
+                    && (updateExpression != null || (attributeUpdates != null && attributeUpdates.isObject()
+                            && !attributeUpdates.isEmpty()))
+                    && item.size() == key.size();
+            if (storesNothing) {
+                return new UpdateResult(null, existing, touchedOf(touchedPaths, existing, item, updateExpression,
+                        expressionAttrNames));
+            }
+
             if (stagedItems == null) {
                 pointInTimeRecovery.recordItem(regionResolver.getAccountId(), storageKey, table, itemKey, existing);
             }
@@ -2100,14 +2110,20 @@ public class DynamoDbService {
                 streamEvent.run();
             }
 
-            List<TouchedPath> touched = new ArrayList<>();
-            for (String path : touchedPaths) {
-                List<Object> tokens = pathTokens(path, updateExpression, expressionAttrNames);
-                touched.add(new TouchedPath(tokens,
-                        existing == null ? null : valueAtTokens(existing, tokens), valueAtTokens(item, tokens)));
-            }
-            return new UpdateResult(item, existing, touched);
+            return new UpdateResult(item, existing, touchedOf(touchedPaths, existing, item, updateExpression,
+                    expressionAttrNames));
         });
+    }
+
+    private List<TouchedPath> touchedOf(List<String> touchedPaths, JsonNode existing, JsonNode item,
+                                        String updateExpression, JsonNode expressionAttrNames) {
+        List<TouchedPath> touched = new ArrayList<>();
+        for (String path : touchedPaths) {
+            List<Object> tokens = pathTokens(path, updateExpression, expressionAttrNames);
+            touched.add(new TouchedPath(tokens,
+                    existing == null ? null : valueAtTokens(existing, tokens), valueAtTokens(item, tokens)));
+        }
+        return touched;
     }
 
     private List<Object> pathTokens(String path, String updateExpression, JsonNode expressionAttrNames) {
