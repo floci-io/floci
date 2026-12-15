@@ -559,8 +559,8 @@ public class DmsService implements Resettable {
         TableMappings mappings;
         try {
             mappings = TableMappings.parse(JsonNodes.asText(attributes.path("TableMappings"), null));
-        } catch (IllegalArgumentException e) {
-            // The run reports the mappings as its failure.
+        } catch (IllegalArgumentException ignored) {
+            // Safe to ignore: the run parses the mappings again and reports this as its failure.
             return tables;
         }
         List<ObjectNode> kept = new ArrayList<>();
@@ -590,8 +590,8 @@ public class DmsService implements Resettable {
         try {
             return TaskSettings.parse(JsonNodes.asText(attributes.path("ReplicationTaskSettings"), null))
                     .targetSchema();
-        } catch (IllegalArgumentException e) {
-            // The run reports the settings as its failure.
+        } catch (IllegalArgumentException ignored) {
+            // Safe to ignore: the run parses the settings again and reports this as its failure.
             return null;
         }
     }

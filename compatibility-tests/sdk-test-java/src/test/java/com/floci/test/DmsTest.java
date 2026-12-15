@@ -287,7 +287,7 @@ class DmsTest {
                         .startReplicationTaskType(StartReplicationTaskTypeValue.START_REPLICATION));
                 ReplicationTask running = dms.describeReplicationTasks(request -> request
                                 .filters(filter -> filter.name("replication-task-arn").values(taskArn)))
-                        .replicationTasks().getFirst();
+                        .replicationTasks().get(0);
                 assertEquals("running", running.status());
                 DescribeTableStatisticsResponse statistics =
                         dms.describeTableStatistics(request -> request.replicationTaskArn(taskArn));
