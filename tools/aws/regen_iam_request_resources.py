@@ -314,13 +314,17 @@ resource's ARN names the resource by it (`with_same_as_arn`: TagMFADevice's `Ser
 member's identifier names is named through that member (`with_formats`: GetServiceLinkedRoleDeletionStatus's
 `DeletionTaskId`, the role the task deleted).
 Which types an action always acts on, which neither botocore nor the Service Reference says, comes from one more
-source, granted for Identity Store alone: its page of the Service Authorization Reference, whose actions table marks
-each required type with an asterisk, which its own script vendors as it stands (`REQUIRED_TYPE_SOURCE`). A required
-type no member names is named through the id of the resource the request names, whose botocore record holds it
+source, granted for Identity Store and EC2: their pages of the Service Authorization Reference, whose actions table
+marks each required type with an asterisk, which its own script vendors as it stands (`REQUIRED_TYPE_SOURCE`). A
+required type no member names is named through the id of the resource the request names, whose botocore record holds it
 (`with_record_through`: DeleteGroupMembership's group and user, through its `MembershipId`), or found by the members
 of a lookup returning its id, each way the request may give them apart (`with_lookup_find`: GetUserId's user, by its
 `IdentityStoreId` and its `AlternateIdentifier`'s `ExternalId` or `UniqueAttribute`), which the reader asks the
-service for.
+service for. An action whose table rows split it into scenarios, one for each shape its request may take (EC2's
+`RunInstances`, `SCENARIO: EC2-VPC-EBS` and the others), requires the types each scenario stars; each of those the
+operation does not make is one the service uses for the request (`with_used`, `used`: a launch's root volume, the
+network interface it makes, its VPC's default security group where it names none), which the reader asks the service
+for as its handler applies the request, the service answering none where the request's shape uses none.
 A qualified type the reference gives an action, one whose format is another type's and one more `:${...}` (Lambda's
 `function alias` and `function version`), which no member fills alone, is named by that type's member and the
 request's one member documented as naming the qualified types ("The version number or alias name"): Lambda's
@@ -862,11 +866,12 @@ _MEMBER_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 # Service Authorization Reference marks them ("Resource types (*required)": DeleteGroupMembership's `Group*`,
 # `GroupMembership*`, `Identitystore*` and `User*`), which neither botocore nor the Service Reference says.
 #
-# Granted for Identity Store alone (tools/aws/fetch_required_resource_types.py's `PAGES`). Its file is written by its
-# own script from those pages, unchanged, and the generator only reads it (`required_types`): a required type no
-# member names is one the service finds from what it holds, through the record of the resource the request names
-# (`with_record_through`) or by the members a lookup names it by (`with_lookup_find`). Nothing about an action is
-# stated here.
+# Granted for Identity Store and EC2 (tools/aws/fetch_required_resource_types.py's `PAGES`). Its file is written by
+# its own script from those pages, unchanged, and the generator only reads it (`required_types`, `scenario_types`): a
+# required type no member names is one the service finds from what it holds, through the record of the resource the
+# request names (`with_record_through`) or by the members a lookup names it by (`with_lookup_find`), and one a
+# scenario of the action requires that the operation does not make is one the service uses for the request
+# (`with_used`: RunInstances' `SCENARIO: EC2-VPC-EBS` and the others). Nothing about an action is stated here.
 # ---------------------------------------------------------------------------------------------------------------------
 REQUIRED_TYPE_SOURCE = fetch_required_resource_types.OUTPUT
 # A resource a permissions row's list names, after the action it is checked as when it names one: "kms:ReEncryptFrom
@@ -4598,6 +4603,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     if uses is not None and not (uses and all("action" in use for use in uses)):
         resources = measured_resources(operation, types, formats, resources)
     resources = without_passed_roles(resources, operation)
+    resources = with_used(resources, scenario_types(upstream["action"], types))
     entry = {"action": upstream["action"], "types": types, **({"actions": actions} if actions else {}),
              "resources": resources}
     unread = body_only_identifiers(types, formats, resources, models, operation.split(":", 1)[1])
@@ -5226,6 +5232,31 @@ def required_types(action: str, types: list[str]) -> set[str]:
         raise ValueError(f"{action}: the Service Authorization Reference requires {sorted(required - set(types))}, "
                          f"which the Service Reference does not give it")
     return required
+
+
+def scenario_types(action: str, types: list[str]) -> set[str]:
+    """The resource types the vendored Service Authorization Reference (`REQUIRED_TYPE_SOURCE`) marks required in one
+    of the action's scenarios, each one of `types`, the Service Reference's; empty for an action it gives none."""
+    global _REQUIRED_TYPES
+    if _REQUIRED_TYPES is None:
+        _REQUIRED_TYPES = json.loads(REQUIRED_TYPE_SOURCE.read_text(encoding="utf-8"))["namespaces"]
+    namespace, name = action.split(":", 1)
+    scenarios = _REQUIRED_TYPES.get(namespace, {}).get("scenarios", {}).get(name, {})
+    required = {cell.removesuffix("*") for cells in scenarios.values() for cell in cells if cell.endswith("*")}
+    if required - set(types):
+        raise ValueError(f"{action}: a scenario of the Service Authorization Reference requires "
+                         f"{sorted(required - set(types))}, which the Service Reference does not give it")
+    return required
+
+
+def with_used(resources: list[dict], required: set[str]) -> list[dict]:
+    """The resources and, for each type a scenario of the action requires (`scenario_types`) that the operation does
+    not make, that type as its service uses it (`used`). The types a request requires then depend on its shape, which
+    the service applying it knows: the reader asks it for the resources of the type the request uses, as it applies
+    the request, and takes none where it gives none. RunInstances requires a security group, which is the VPC's
+    default for a launch naming none, the network interface it makes and, from an EBS-backed image, the volume."""
+    made = {kind for resource in resources if resource.get("made") for kind in _kinds(resource)}
+    return resources + [{"type": kind, "fill": {}, "used": True} for kind in sorted(required - made)]
 
 
 def load_permission_source(namespace: str) -> dict | None:
@@ -7771,7 +7802,7 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
                                                                                        "fixed", "made", "find", "endpoint",
                                                                                        "default", "whenDefault", "unlessDefault",
                                                                                        "defaults", "partialArn", "path",
-                                                                                       "renames", "catalog"}):
+                                                                                       "renames", "catalog", "used"}):
         return [f"{operation} names {resource!r}, which is neither an ARN member nor a type's variables"]
     if "accountOnly" in resource and (resource["accountOnly"] is not True or not resource.get("account")
                                        or not resource.get("fill") or resource.get("find")):
@@ -7786,6 +7817,9 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
     if "default" in resource and (resource["default"] is not True or resource["fill"] or not resource.get("when")
                                   or set(resource) - {"type", "fill", "when", "default", "endpoint"}):
         return [f"{operation} names {resource!r} as its service's default, which is not for a request naming none"]
+    if "used" in resource and (resource["used"] is not True or resource["fill"]
+                               or set(resource) - {"type", "fill", "used", "endpoint"}):
+        return [f"{operation} names {resource!r} as one its service uses, which is not for its type alone"]
     if "endpoint" in resource and not (isinstance(resource["endpoint"], str) and resource["endpoint"]):
         return [f"{operation} serves {resource!r} on {resource['endpoint']!r}, which is no endpoint prefix"]
     if resource.get("made", True) is not True:

@@ -170,6 +170,18 @@ public interface StoredResourceArns {
     }
 
     /**
+     * The ARNs of the caller's resources of the type in the Region that the operation uses for a request whose own
+     * parameters are {@code request} (its Query parameters, by name), as the service's handler applies it, where the
+     * table reads the type so ({@code used}): a type the Service Authorization Reference requires in one of the
+     * action's scenarios, which the request's shape decides. A resource the operation makes has its id open
+     * ({@code volume/*}). Read without changing what the service holds. Empty where the operation uses none beyond
+     * those the request names, or the service does not say.
+     */
+    default List<String> used(String operation, String type, Map<String, String> request, String region) {
+        return List.of();
+    }
+
+    /**
      * The tags of the resource stored under {@code arn}, in the account and Region the ARN names, by key, which the
      * resource-tag keys the table gives the ARN's type take as their values ({@code aws:ResourceTag/<key>}); empty
      * when the service holds no such resource or keeps no tags on it. Read on every request checked on such an ARN,
