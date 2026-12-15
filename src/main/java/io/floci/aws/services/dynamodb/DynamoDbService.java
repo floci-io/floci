@@ -3407,6 +3407,8 @@ public class DynamoDbService {
     }
 
     /** Refuses the table changes AWS holds back while an index is in resource allocation. */
+    private static final String RESOURCE_IN_USE = "Attempt to change a resource which is still in use: ";
+
     void requireNoChangeDuringIndexAllocation(String tableName, boolean provisionedThroughput, String billingMode,
                                               boolean onDemandThroughput, boolean streamSpecification,
                                               String tableClass, String region) {
@@ -3421,7 +3423,7 @@ public class DynamoDbService {
         }
         String indexes = "[" + String.join(", ", allocating) + "]";
         String suffix = " Table: " + table.getTableName() + " Indexes: " + indexes;
-        String prefix = "Attempt to change a resource which is still in use: ";
+        String prefix = RESOURCE_IN_USE;
         String currentBilling = table.getBillingMode() != null ? table.getBillingMode() : "PROVISIONED";
         String currentClass = table.getTableClass() != null ? table.getTableClass() : "STANDARD";
         String message;
@@ -3447,7 +3449,7 @@ public class DynamoDbService {
         if (table == null || !table.isIopsUpdating()) {
             return;
         }
-        String prefix = "Attempt to change a resource which is still in use: ";
+        String prefix = RESOURCE_IN_USE;
         String suffix = " Table: " + table.getTableName();
         String currentBilling = table.getBillingMode() != null ? table.getBillingMode() : "PROVISIONED";
         String message;
