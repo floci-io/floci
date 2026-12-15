@@ -103,7 +103,18 @@ class IamPolicyConditionMatchingTest {
             "999.0.0.0/0, 203.0.113.42, DENY",
             "example.com/0, 203.0.113.42, DENY",
             "2001:db8::/32/extra, 2001:db8::42, DENY",
-            "2001:db8::/32, invalid, DENY"
+            "2001:db8::/32, invalid, DENY",
+            "203.0.113.42, 203.0.113.42, ALLOW",
+            "203.0.113.42, 203.0.113.43, DENY",
+            "2001:db8::42, 2001:0db8:0:0:0:0:0:0042, ALLOW",
+            "2001:0DB8::0042, 2001:db8::42, ALLOW",
+            "0:0:0:0:0:0:0:1, ::1, ALLOW",
+            "2001:db8::42, 2001:db8::43, DENY",
+            "203.0.113.42, 2001:db8::42, DENY",
+            "::ffff:203.0.113.42, 203.0.113.42, DENY",
+            "fe80::1%1, fe80::1, DENY",
+            "example.com, example.com, DENY",
+            "2001:db8::42, invalid, DENY"
     })
     void ipConditionsMatchAddressFamilyAndPrefix(String range, String sourceIp, Decision expected) {
         assertEquals(expected, decision("IpAddress", List.of(range), List.of(sourceIp)));
