@@ -45,6 +45,7 @@ class EmrTest {
         RunJobFlowResponse resp = emr.runJobFlow(r -> r
                 .name("floci-emr-sdk")
                 .releaseLabel("emr-7.5.0")
+                .autoScalingRole("EMR_AutoScaling_DefaultRole")
                 .instances(JobFlowInstancesConfig.builder()
                         .keepJobFlowAliveWhenNoSteps(true)
                         .instanceGroups(
@@ -182,9 +183,11 @@ class EmrTest {
         assertThat(emr.getAutoTerminationPolicy(r -> r.clusterId(clusterId)).autoTerminationPolicy().idleTimeout())
                 .isEqualTo(3600L);
 
+        // AWS answers ValidationException, which the EMR model does not name, so the SDK gives an EmrException.
         assertThatThrownBy(() -> emr.putAutoTerminationPolicy(r -> r.clusterId(clusterId)
                 .autoTerminationPolicy(AutoTerminationPolicy.builder().idleTimeout(30L).build())))
-                .isInstanceOf(InvalidRequestException.class);
+                .isInstanceOfSatisfying(EmrException.class,
+                        e -> assertThat(e.awsErrorDetails().errorCode()).isEqualTo("ValidationException"));
 
         emr.removeAutoTerminationPolicy(r -> r.clusterId(clusterId));
         assertThat(emr.getAutoTerminationPolicy(r -> r.clusterId(clusterId)).autoTerminationPolicy()).isNull();

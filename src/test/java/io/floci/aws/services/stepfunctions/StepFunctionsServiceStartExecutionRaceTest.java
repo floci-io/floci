@@ -4,10 +4,11 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
@@ -137,7 +138,8 @@ class StepFunctionsServiceStartExecutionRaceTest {
         AslExecutor executor = mock(AslExecutor.class);
         StepFunctionsService service =
                 new StepFunctionsService(factory, region, executor, JacksonConfig.jsonMapper(), mock(SfnMockLoader.class),
-                mock(StepFunctionsEventPublisher.class));
+                mock(StepFunctionsEventPublisher.class), mock(KmsService.class),
+                mock(StepFunctionsKeyAuthorizer.class));
 
         StateMachine sm = new StateMachine();
         sm.setStateMachineArn(SM_ARN);
@@ -189,7 +191,7 @@ class StepFunctionsServiceStartExecutionRaceTest {
         assertEquals(N, arns.size());
         assertEquals(1, arns.stream().distinct().count(), "all resolve to one execution");
         // The lock's teeth: without serialization every thread would create + launch.
-        verify(fx.executor(), times(1)).executeAsync(any(), any(), any(), any(), any());
+        verify(fx.executor(), times(1)).executeAsync(any(), any(), any(), any(), any(), any());
     }
 
     @Test
@@ -215,6 +217,6 @@ class StepFunctionsServiceStartExecutionRaceTest {
         assertTrue(unexpected.isEmpty(), "only ExecutionAlreadyExists expected: " + unexpected);
         assertEquals(1, successes.get(), "exactly one distinct-input start wins");
         assertEquals(N - 1, conflicts.get(), "the rest conflict");
-        verify(fx.executor(), times(1)).executeAsync(any(), any(), any(), any(), any());
+        verify(fx.executor(), times(1)).executeAsync(any(), any(), any(), any(), any(), any());
     }
 }

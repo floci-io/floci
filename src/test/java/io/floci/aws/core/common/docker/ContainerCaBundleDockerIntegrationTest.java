@@ -2,6 +2,7 @@ package io.floci.aws.core.common.docker;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
+import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.core.command.WaitContainerResultCallback;
 import io.floci.aws.config.SelfSignedTlsProfile;
@@ -19,6 +20,8 @@ import java.util.List;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A container Floci launches, with no setup of its own, calls Floci over HTTPS and a public
@@ -92,6 +95,28 @@ class ContainerCaBundleDockerIntegrationTest {
     }
 
     @Test
+    void readOnlyTaskTrustsFlociWithReadOnlyCertificates() {
+        String script = """
+                import os, urllib.request
+                assert os.statvfs("/").f_flag & os.ST_RDONLY
+                bundle = os.environ["SSL_CERT_FILE"]
+                assert os.statvfs(bundle).f_flag & os.ST_RDONLY
+                assert os.environ["NODE_EXTRA_CA_CERTS"] == bundle
+                assert os.path.isfile(os.environ["JAVA_TOOL_OPTIONS"].split("trustStore=")[1])
+                with urllib.request.urlopen("https://host.docker.internal:%d/_floci/ca.pem", timeout=20) as response:
+                    assert b"BEGIN CERTIFICATE" in response.read()
+                """.formatted(testSslPort);
+        ContainerSpec spec = containerBuilder.newContainer(IMAGE)
+                .withReadonlyRootfs()
+                .withHostDockerInternalOnLinux()
+                .withJavaTrustStore()
+                .withEntrypoint(List.of("python3", "-c", script))
+                .build();
+
+        assertExitsCleanly(spec);
+    }
+
+    @Test
     void javaContainerAskingForTheTrustStoreTrustsFlociAndPublicRootsKeepingItsOwnOptions() {
         String probe = """
                 import java.net.HttpURLConnection;
@@ -137,14 +162,29 @@ class ContainerCaBundleDockerIntegrationTest {
     }
 
     private void assertExitsCleanly(ContainerSpec spec) {
-        ContainerLifecycleManager.ContainerInfo info = lifecycle.createAndStart(spec);
+        ContainerLifecycleManager.ContainerInfo info = lifecycle.createAndStartEphemeral(spec);
+        List<String> trustVolumes = List.of();
         try {
+            if (spec.readonlyRootfs()) {
+                assertTrue(dockerClient.inspectContainerCmd(info.containerId()).exec().getHostConfig().getMounts()
+                        .stream().filter(mount -> Boolean.TRUE.equals(mount.getReadOnly()))
+                        .allMatch(mount -> mount.getSource() != null && !mount.getSource().isBlank()),
+                        "Docker 28 refuses a read-only volume mount without a source name");
+                trustVolumes = dockerClient.inspectContainerCmd(info.containerId()).exec().getMounts().stream()
+                        .filter(mount -> mount.getName() != null && Boolean.FALSE.equals(mount.getRW()))
+                        .map(mount -> mount.getName()).toList();
+                assertEquals(1, trustVolumes.size());
+            }
             Integer status = dockerClient.waitContainerCmd(info.containerId())
                     .exec(new WaitContainerResultCallback())
                     .awaitStatusCode(120, TimeUnit.SECONDS);
             assertEquals(0, status, () -> logs(info.containerId()));
         } finally {
-            dockerClient.removeContainerCmd(info.containerId()).withForce(true).exec();
+            dockerClient.removeContainerCmd(info.containerId()).withForce(true).withRemoveVolumes(true).exec();
+        }
+        lifecycle.retryTrustSeedCleanup();
+        for (String volume : trustVolumes) {
+            assertThrows(NotFoundException.class, () -> dockerClient.inspectVolumeCmd(volume).exec());
         }
     }
 

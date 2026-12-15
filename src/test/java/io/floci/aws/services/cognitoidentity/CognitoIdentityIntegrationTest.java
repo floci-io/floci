@@ -3,6 +3,7 @@ package io.floci.aws.services.cognitoidentity;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
@@ -19,6 +20,8 @@ import java.security.PublicKey;
 import java.security.Signature;
 import java.security.spec.RSAPublicKeySpec;
 import java.util.Base64;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
@@ -55,6 +58,17 @@ class CognitoIdentityIntegrationTest {
         return given()
                 .header("X-Amz-Target", TARGET + "." + name)
                 .contentType(CONTENT_TYPE);
+    }
+
+    private static ValidatableResponse userPoolAction(String name, String body) {
+        return given()
+                .header("X-Amz-Target", "AWSCognitoIdentityProviderService." + name)
+                .contentType(CONTENT_TYPE)
+                .body(body)
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200);
     }
 
     @Test
@@ -761,5 +775,101 @@ class CognitoIdentityIntegrationTest {
             .statusCode(400)
             .body("__type", equalTo("SerializationException"))
             .body("message", equalTo("AllowUnauthenticatedIdentities must be a boolean."));
+    }
+
+    @Test
+    @Order(20)
+    void getIdWithAUserPoolTokenIsRefusedOnceTheUserPoolNoLongerStandsBehindIt() {
+        String userPoolId = userPoolAction("CreateUserPool", "{\"PoolName\": \"get-id-users\"}")
+                .extract().path("UserPool.Id");
+        String clientId = userPoolAction("CreateUserPoolClient", """
+                {"UserPoolId": "%s", "ClientName": "get-id-app",
+                 "ExplicitAuthFlows": ["ALLOW_ADMIN_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"]}
+                """.formatted(userPoolId)).extract().path("UserPoolClient.ClientId");
+        String provider = "cognito-idp.us-east-1.amazonaws.com/" + userPoolId;
+        String checked = identityPool(provider, clientId, true);
+        String unchecked = identityPool(provider, clientId, false);
+
+        Map<String, String> tokens = new LinkedHashMap<>();
+        Map<String, String> accessTokens = new LinkedHashMap<>();
+        Map<String, String> identities = new LinkedHashMap<>();
+        for (String user : List.of("signed-out", "disabled", "deleted")) {
+            userPoolAction("AdminCreateUser", """
+                    {"UserPoolId": "%s", "Username": "%s", "MessageAction": "SUPPRESS"}
+                    """.formatted(userPoolId, user));
+            userPoolAction("AdminSetUserPassword", """
+                    {"UserPoolId": "%s", "Username": "%s", "Password": "Get-Id-Passw0rd!", "Permanent": true}
+                    """.formatted(userPoolId, user));
+            Map<String, String> authentication = userPoolAction("AdminInitiateAuth", """
+                    {"UserPoolId": "%s", "ClientId": "%s", "AuthFlow": "ADMIN_USER_PASSWORD_AUTH",
+                     "AuthParameters": {"USERNAME": "%s", "PASSWORD": "Get-Id-Passw0rd!"}}
+                    """.formatted(userPoolId, clientId, user)).extract().path("AuthenticationResult");
+            String token = authentication.get("IdToken");
+            accessTokens.put(user, authentication.get("AccessToken"));
+            String identity = getId(checked, provider, token).statusCode(200)
+                    .body("IdentityId", matchesPattern("us-east-1:[0-9a-f-]{36}"))
+                    .extract().path("IdentityId");
+            getId(checked, provider, token).statusCode(200).body("IdentityId", equalTo(identity));
+            tokens.put(user, token);
+            identities.put(user, getId(unchecked, provider, token).statusCode(200).extract().path("IdentityId"));
+        }
+
+        userPoolAction("AdminUserGlobalSignOut", """
+                {"UserPoolId": "%s", "Username": "signed-out"}
+                """.formatted(userPoolId));
+        userPoolAction("AdminDisableUser", """
+                {"UserPoolId": "%s", "Username": "disabled"}
+                """.formatted(userPoolId));
+        userPoolAction("AdminDeleteUser", """
+                {"UserPoolId": "%s", "Username": "deleted"}
+                """.formatted(userPoolId));
+
+        tokens.forEach((user, token) -> {
+            getId(checked, provider, token).statusCode(400)
+                    .body("__type", equalTo("NotAuthorizedException"))
+                    .body("message", equalTo("Token is inactive"));
+            getId(unchecked, provider, token).statusCode(200).body("IdentityId", equalTo(identities.get(user)));
+        });
+        getId(checked, provider, "not-a-jwt-token").statusCode(400)
+                .body("__type", equalTo("NotAuthorizedException"))
+                .body("message", equalTo("Invalid login token. Not a valid OpenId Connect identity token."));
+
+        // These hold whatever ServerSideTokenCheck says: a token the user pool did not sign, an access token, and an
+        // ID token of an app client the pool is not configured with.
+        String live = tokens.get("signed-out");
+        String forged = live.substring(0, live.lastIndexOf('.') + 1) + "Zm9yZ2Vk";
+        getId(unchecked, provider, forged).statusCode(400)
+                .body("__type", equalTo("NotAuthorizedException"))
+                .body("message", equalTo("Invalid login token. Couldn't verify signed token."));
+        getId(unchecked, provider, accessTokens.get("signed-out")).statusCode(400)
+                .body("__type", equalTo("NotAuthorizedException"))
+                .body("message", equalTo("Invalid login token. Missing a required claim: aud"));
+        getId(identityPool(provider, "anotherappclient", false), provider, live).statusCode(400)
+                .body("__type", equalTo("NotAuthorizedException"))
+                .body("message", equalTo("Token is not from a supported provider of this identity pool."));
+    }
+
+    private static String identityPool(String provider, String clientId, boolean serverSideTokenCheck) {
+        return action("CreateIdentityPool")
+            .body("""
+                {"IdentityPoolName": "get id", "AllowUnauthenticatedIdentities": false,
+                 "CognitoIdentityProviders": [
+                   {"ProviderName": "%s", "ClientId": "%s", "ServerSideTokenCheck": %s}]}
+                """.formatted(provider, clientId, serverSideTokenCheck))
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .extract().path("IdentityPoolId");
+    }
+
+    private static ValidatableResponse getId(String identityPoolId, String provider, String token) {
+        return action("GetId")
+            .body("""
+                {"IdentityPoolId": "%s", "Logins": {"%s": "%s"}}
+                """.formatted(identityPoolId, provider, token))
+        .when()
+            .post("/")
+        .then();
     }
 }

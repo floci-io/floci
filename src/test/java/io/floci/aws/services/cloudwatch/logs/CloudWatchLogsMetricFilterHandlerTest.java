@@ -3,8 +3,8 @@ package io.floci.aws.services.cloudwatch.logs;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -120,6 +120,30 @@ class CloudWatchLogsMetricFilterHandlerTest {
                 "{\"logGroupName\": \"/app/api\", \"limit\": 2, \"nextToken\": \"" + token + "\"}");
         assertEquals(1, second.path("metricFilters").size());
         assertFalse(second.has("nextToken"));
+    }
+
+    @Test
+    void describeLimitUsesTheSharedSmithyRangeError() {
+        for (int limit : new int[] {0, 51}) {
+            String constraint = limit == 0 ? "greater than or equal to 1" : "less than or equal to 50";
+            String expected = "1 validation error detected: Value '" + limit
+                    + "' at 'limit' failed to satisfy constraint: Member must have value " + constraint;
+            AwsException error = assertThrows(AwsException.class,
+                    () -> call("DescribeMetricFilters", "{\"logGroupName\":\"/app/api\",\"limit\":" + limit + "}"));
+            assertEquals("InvalidParameterException", error.getErrorCode());
+            assertEquals(expected, error.getMessage());
+        }
+    }
+
+    @Test
+    void describeNullLimitUsesTheDefaultPageSize() {
+        for (int i = 0; i < 51; i++) {
+            call("PutMetricFilter", PUT.replace("\"errors\"", "\"f" + i + "\""));
+        }
+        JsonNode omitted = call("DescribeMetricFilters", "{\"logGroupName\":\"/app/api\"}");
+        JsonNode explicitNull = call("DescribeMetricFilters", "{\"logGroupName\":\"/app/api\",\"limit\":null}");
+        assertEquals(50, explicitNull.path("metricFilters").size());
+        assertEquals(omitted, explicitNull);
     }
 
     @Test

@@ -1,9 +1,9 @@
 package io.floci.aws.services.s3;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.s3.model.CopyObjectOptions;
 import io.floci.aws.services.s3.model.S3Object;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;

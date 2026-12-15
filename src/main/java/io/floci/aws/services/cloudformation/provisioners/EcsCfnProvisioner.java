@@ -5,6 +5,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.model.AwsVpcConfiguration;
@@ -44,6 +45,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 /**
  * CloudFormation provisioning for the ECS core types, {@code AWS::ECS::Cluster},
@@ -184,16 +186,19 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
     }
 
     /**
-     * The cluster name is create-only and the physical id, so an unnamed cluster keeps the name its
-     * first execution generated. createCluster is idempotent, which is what makes an unchanged
-     * update a no-op here. A new cluster is created with its declared {@code ClusterSettings}; an
-     * existing one has them applied when they differ, and an update snapshots the prior ones for
+     * The cluster name is create-only and the physical id, so a cluster that stays unnamed keeps
+     * the name its first execution generated. Removing an explicit name replaces the cluster under
+     * a freshly generated name. createCluster is idempotent, which is what makes an unchanged update
+     * a no-op here. A new cluster is created with its declared {@code ClusterSettings}; an existing
+     * one has them applied when they differ, and an in-place update snapshots the prior ones for
      * its rollback.
      */
     private void provisionCluster(StackResource r, JsonNode props, ProvisionContext ctx) {
         r.getAttributes().remove(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR);
-        String clusterName = ctx.stablePhysicalName(ctx.resolveOptional(props, "ClusterName"),
-                r.getLogicalId(), 255, false);
+        NamedChange change = ctx.changes(CLUSTER, props, ctx.resolveOptional(props, "ClusterName"),
+                r.getLogicalId(), 255, false, UnaryOperator.identity());
+        String clusterName = change.name();
+        boolean inPlace = ctx.isUpdate() && !change.replaces();
         List<ClusterSetting> settings = new ArrayList<>();
         JsonNode declared = props != null ? props.get("ClusterSettings") : null;
         JsonNode resolved = declared != null ? ctx.engine().resolveNode(declared) : null;
@@ -211,7 +216,7 @@ public class EcsCfnProvisioner implements CfnResourceProvisioner {
         EcsCluster cluster = ecsService.createCluster(clusterName, null, settings, ctx.region());
         if (!settings.isEmpty() && !settings.equals(cluster.getSettings())) {
             List<ClusterSetting> prior = cluster.getSettings() == null ? null : List.copyOf(cluster.getSettings());
-            if (ctx.reusesPriorEntity(clusterName)) {
+            if (inPlace) {
                 ObjectNode snapshot = MAPPER.createObjectNode().put("region", ctx.region());
                 snapshot.set("settings", MAPPER.valueToTree(prior));
                 r.getAttributes().put(CfnRollback.ECS_CLUSTER_SETTINGS_SNAPSHOT_ATTR, snapshot.toString());

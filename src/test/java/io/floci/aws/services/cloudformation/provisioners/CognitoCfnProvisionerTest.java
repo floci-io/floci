@@ -10,6 +10,7 @@ import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.services.cognito.model.UserPoolClient;
 import io.floci.aws.services.cognito.model.UserPoolDomain;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.ThreadStates;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
@@ -18,15 +19,12 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.util.ArrayList;
+import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -710,44 +708,32 @@ class CognitoCfnProvisionerTest {
             }
             throw new AwsException("ResourceNotFoundException", "User pool client not found", 400);
         });
+        Runnable provisionClient = () -> provisioner.provision(resource(USER_POOL_CLIENT, "Client"),
+                mapper.createObjectNode().put("UserPoolId", POOL_ID).put("ClientName", "web"), ctx());
+        FutureTask<AwsException> competingCreate = new FutureTask<>(
+                () -> assertThrows(AwsException.class, provisionClient::run));
+        Thread competitor = Thread.ofPlatform().name("competing-cognito-client-create").unstarted(competingCreate);
         AtomicInteger creates = new AtomicInteger();
         when(cognito.createUserPoolClient(any(), any(), anyBoolean(), anyBoolean(), any(), any(), any(), any(),
                 any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any()))
                 .thenAnswer(inv -> {
-                    creates.incrementAndGet();
-                    Thread.sleep(50);
+                    if (creates.incrementAndGet() == 1) {
+                        competitor.start();
+                        ThreadStates.awaitBlockedBehind(() -> competitor, Thread.currentThread(), competingCreate,
+                                Duration.ofSeconds(5));
+                    }
                     created.set(true);
                     return client("web", POOL_ID, "web", null);
                 });
-        CountDownLatch ready = new CountDownLatch(2);
-        ExecutorService pool = Executors.newFixedThreadPool(2);
-        try {
-            List<Future<Throwable>> outcomes = new ArrayList<>();
-            for (int i = 0; i < 2; i++) {
-                outcomes.add(pool.submit(() -> {
-                    ready.countDown();
-                    ready.await(5, TimeUnit.SECONDS);
-                    try {
-                        provisioner.provision(resource(USER_POOL_CLIENT, "Client"),
-                                mapper.createObjectNode().put("UserPoolId", POOL_ID).put("ClientName", "web"), ctx());
-                        return null;
-                    } catch (Throwable t) {
-                        return t;
-                    }
-                }));
-            }
-            long refused = outcomes.stream().map(f -> {
-                try {
-                    return f.get(10, TimeUnit.SECONDS);
-                } catch (Exception e) {
-                    throw new AssertionError(e);
-                }
-            }).filter(t -> t instanceof AwsException a && "ValidationError".equals(a.getErrorCode())).count();
 
+        try {
+            provisionClient.run();
+
+            assertEquals("ValidationError", competingCreate.get(5, TimeUnit.SECONDS).getErrorCode());
             assertEquals(1, creates.get(), "exactly one create");
-            assertEquals(1, refused, "the other provision is refused, not silently overwriting");
         } finally {
-            pool.shutdownNow();
+            competitor.join(5000);
+            assertFalse(competitor.isAlive(), "competing create finished");
         }
     }
 

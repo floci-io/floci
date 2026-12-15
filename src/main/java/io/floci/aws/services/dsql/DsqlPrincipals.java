@@ -57,6 +57,6 @@ public class DsqlPrincipals {
      * account's root always does; a role or a user is looked up in its account by its name.
      */
     public boolean exists(String arn) {
-        return iamService.heldPrincipalArn(arn).isPresent();
+        return iamService.matchHeldPrincipalArn(arn) == IamService.PrincipalArnMatch.EXACT;
     }
 }

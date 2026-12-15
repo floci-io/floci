@@ -103,6 +103,24 @@ class GlueIcebergS3TablesRestIntegrationTest {
     }
 
     @Test
+    void aTableCreateTableDescribesWithASchemaLoadsAndOneWithoutStaysUnlisted() {
+        send("POST", prefix + "/namespaces", "{\"namespace\":[\"sales\"]}").then().statusCode(200);
+        S3Table described = RequestScopes.callAs(ACCOUNT, REGION, () -> s3Tables.createTable(bucket.getArn(), "sales",
+                "described", "ICEBERG", Map.of("iceberg", Map.of("schema", Map.of("fields",
+                        List.of(Map.of("name", "id", "type", "long"))))), null, null, Map.of(), REGION));
+        RequestScopes.runAs(ACCOUNT, REGION, () -> s3Tables.createTable(bucket.getArn(), "sales", "bare", "ICEBERG",
+                null, null, null, Map.of(), REGION));
+
+        send("GET", prefix + "/namespaces/sales/tables", null).then().statusCode(200)
+                .body("identifiers.name", equalTo(List.of("described")));
+        send("GET", prefix + "/namespaces/sales/tables/described", null).then().statusCode(200)
+                .body("metadata-location", equalTo(described.getMetadataLocation()))
+                .body("metadata.schemas[0].fields[0].name", equalTo("id"));
+        send("GET", prefix + "/namespaces/sales/tables/bare", null).then().statusCode(404)
+                .body("error.type", equalTo("NoSuchTableException"));
+    }
+
+    @Test
     void aStagedCreateAndItsCommitMakeAnS3TableWhoseMetadataLocationEachCommitMoves() {
         send("POST", prefix + "/namespaces", "{\"namespace\":[\"sales\"]}").then().statusCode(200);
         send("GET", "/iceberg/v1/catalogs/s3tablescatalog:" + bucket.getName() + "/namespaces", null)
@@ -160,6 +178,14 @@ class GlueIcebergS3TablesRestIntegrationTest {
         send("POST", prefix + "/namespaces/sales/tables", "{\"name\":\"orders\",\"schema\":" + SCHEMA
                 + ",\"location\":\"s3://elsewhere/orders\"}")
                 .then().statusCode(400).body("error.type", equalTo("BadRequestException"));
+        send("POST", prefix + "/namespaces/sales/tables", "{\"name\":\"orders\"}")
+                .then().statusCode(400).body("error.message", equalTo("Invalid schema: null"));
+        send("POST", prefix + "/namespaces/sales/tables/orders", "{\"requirements\":[{\"type\":\"assert-create\"}],"
+                + "\"updates\":[{\"action\":\"add-schema\"}]}")
+                .then().statusCode(400).body("error.message", equalTo("Cannot parse missing field: schema"));
+        assertTrue(RequestScopes.callAs(ACCOUNT, REGION,
+                () -> s3Tables.listTables(bucket.getArn(), "sales", null, REGION)).isEmpty(),
+                "a create without a schema leaves no table behind");
     }
 
     @Test
@@ -167,7 +193,7 @@ class GlueIcebergS3TablesRestIntegrationTest {
         send("POST", prefix + "/namespaces", "{\"namespace\":[\"sales\"]}").then().statusCode(200);
         send("POST", prefix + "/namespaces/sales/tables", "{\"name\":\"orders\",\"schema\":" + SCHEMA + "}")
                 .then().statusCode(200);
-        S3TablesIcebergStore store = new S3TablesIcebergStore(s3Tables, bucket.getArn(), REGION);
+        S3TablesIcebergStore store = new S3TablesIcebergStore(s3Tables, bucket.getArn(), REGION, false);
         IcebergCatalogStore.StoredTable base = RequestScopes.callAs(ACCOUNT, REGION,
                 () -> store.table("sales", "orders").orElseThrow());
         RequestScopes.runAs(ACCOUNT, REGION, () -> s3Tables.updateTableMetadataLocation(bucket.getArn(), "sales",

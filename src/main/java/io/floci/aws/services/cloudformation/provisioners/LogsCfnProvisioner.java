@@ -1,14 +1,17 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
+import io.floci.aws.services.cloudwatch.logs.model.LogGroup;
 import jakarta.enterprise.context.ApplicationScoped;
 import tools.jackson.databind.JsonNode;
 
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /** Provisions {@code AWS::Logs::LogGroup}. */
@@ -16,6 +19,7 @@ import java.util.Set;
 public class LogsCfnProvisioner implements CfnResourceProvisioner {
 
     private static final int LOG_GROUP_NAME_MAX_LENGTH = 512;
+    private static final String DEFAULT_LOG_GROUP_CLASS = "STANDARD";
 
     private final CloudWatchLogsService logsService;
 
@@ -108,11 +112,15 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
         // either a first create or a replacement, both of which need a fresh createLogGroup call. A
         // replacement leaves the old group alone: ReplacementCleanup deletes it once the stack update
         // commits, or the new one when the update rolls back.
+        // An omitted or AWS::NoValue class is null, the STANDARD default; a blank written in the template is no class.
+        String logGroupClass = ctx.resolveOptionalWritten(props, "LogGroupClass");
+        CloudWatchLogsService.validateLogGroupClass(logGroupClass);
         if (priorPhysicalId != null && priorPhysicalId.equals(name)
                 && logsService.logGroupExists(name, ctx.region())) {
+            requireUnchangedClass(name, logGroupClass, ctx.region());
             reconcileLogGroup(name, retentionInDays, tags, ctx.region());
         } else {
-            logsService.createLogGroup(name, retentionInDays, tags, ctx.region());
+            logsService.createLogGroup(name, retentionInDays, tags, false, null, logGroupClass, ctx.region());
         }
 
         // Ref returns the log group name; GetAtt Arn is arn:aws:logs:<region>:<account>:log-group:<name>:*
@@ -123,6 +131,25 @@ public class LogsCfnProvisioner implements CfnResourceProvisioner {
                 .of("logs", ctx.region(), ctx.accountId(), "log-group:" + name + ":*").toString());
         // createLogGroup fails on an existing name, so a replacing update always created its group.
         ReplacementCleanup.record(r, ctx, attributesBefore);
+    }
+
+    /**
+     * A log group's class is set when it is created: the resource reference says updates to {@code LogGroupClass}
+     * are not supported, so an update that asks the same group for another class fails before anything changes.
+     * An omitted class is {@code STANDARD}, the default {@code CreateLogGroup} gives.
+     */
+    private void requireUnchangedClass(String name, String logGroupClass, String region) {
+        String requested = logGroupClass != null ? logGroupClass : DEFAULT_LOG_GROUP_CLASS;
+        String current = logsService.describeLogGroups(name, region).stream()
+                .filter(group -> name.equals(group.getLogGroupName()))
+                .map(LogGroup::getLogGroupClass)
+                .filter(Objects::nonNull)
+                .findFirst()
+                .orElse(DEFAULT_LOG_GROUP_CLASS);
+        if (!requested.equals(current)) {
+            throw new AwsException("ValidationError", "AWS::Logs::LogGroup cannot change the LogGroupClass of log group "
+                    + name + " from " + current + " to " + requested, 400);
+        }
     }
 
     private void reconcileLogGroup(String name, Integer retentionInDays, Map<String, String> tags,

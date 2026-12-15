@@ -21,11 +21,13 @@ import io.floci.aws.services.emrserverless.model.RuntimeConfiguration;
 import io.floci.aws.services.emrserverless.model.SchedulerConfiguration;
 import io.floci.aws.services.emrserverless.model.StartJobRunRequest;
 import io.floci.aws.services.emrserverless.model.UpdateApplicationRequest;
+import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -33,6 +35,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
@@ -52,8 +55,12 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
@@ -67,6 +74,9 @@ class EmrServerlessJobRunServiceTest {
     private static final String ROLE = "arn:aws:iam::000000000000:role/emr-serverless-job";
     private static final String DIGEST = "sha256:" + "a".repeat(64);
     private static final String OTHER_DIGEST = "sha256:" + "b".repeat(64);
+    // The user guide's example writes an event's times to the microsecond.
+    private static final DateTimeFormatter MICROSECONDS =
+            DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSSSSS'Z'").withZone(ZoneOffset.UTC);
 
     private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private EmrServerlessService applications;
@@ -76,6 +86,8 @@ class EmrServerlessJobRunServiceTest {
     private String applicationId;
     // The docker runner mode's thread pool, run by hand: a container run's thread is the test's.
     private final List<Runnable> tasks = new ArrayList<>();
+    // The detail of each job run state change event a publishing service sent, in the order it sent them.
+    private final List<JsonNode> published = new ArrayList<>();
 
     @BeforeEach
     void setUp() {
@@ -635,7 +647,7 @@ class EmrServerlessJobRunServiceTest {
             when(sparkRunner.run(any(), any())).thenReturn(SparkJobRunner.Outcome.exitedWith(0));
             EmrServerlessJobRunService service = new EmrServerlessJobRunService(new InMemoryStorageFactory(ACCOUNT_ID),
                     applications, iamService, new RegionResolver(REGION, ACCOUNT_ID), null, objectMapper, config, clock,
-                    sparkRunner);
+                    sparkRunner, null);
             CreateApplicationRequest graviton = applicationRequest("graviton-" + honour, "emr-7.5.0", "SPARK");
             graviton.setArchitecture("ARM64");
             try {
@@ -1940,10 +1952,162 @@ class EmrServerlessJobRunServiceTest {
             EmrServerlessSparkRunner sparkRunner = mock(EmrServerlessSparkRunner.class);
 
             new EmrServerlessJobRunService(mock(StorageFactory.class), applications, iamService,
-                    new RegionResolver(REGION, ACCOUNT_ID), null, objectMapper, config, clock, sparkRunner).shutdown();
+                    new RegionResolver(REGION, ACCOUNT_ID), null, objectMapper, config, clock, sparkRunner, null).shutdown();
 
             verify(sparkRunner, times(reconcile ? 1 : 0)).removeLeftoverDrivers("emr-serverless");
         }
+    }
+
+    @Test
+    void eachStateAnImmediateRunEntersIsSentAsAJobRunStateChange() {
+        EmrServerlessJobRunService service = publishingService(30, null);
+        JobRun started = service.startJobRun(applicationId, request(null, null));
+        // A read that changes nothing sends nothing.
+        service.getJobRun(applicationId, started.getJobRunId(), null);
+        assertEquals(List.of("RUNNING"), publishedStates());
+
+        clock.advance(Duration.ofSeconds(30));
+        service.getJobRun(applicationId, started.getJobRunId(), null);
+
+        assertEquals(List.of("RUNNING", "RUNNING>SUCCESS"), publishedStates());
+        JsonNode running = published.get(0);
+        assertEquals(started.getJobRunId(), running.path("jobRunId").asString());
+        assertEquals(applicationId, running.path("applicationId").asString());
+        assertEquals(started.getArn(), running.path("arn").asString());
+        assertEquals("emr-7.5.0", running.path("releaseLabel").asString());
+        assertEquals(started.getCreatedBy(), running.path("createdBy").asString());
+        assertFalse(running.has("previousState"));
+        assertFalse(running.has("flexEnabled"));
+        // The user guide's example writes its times to the microsecond.
+        String createdAt = MICROSECONDS.format(started.getCreatedAt());
+        assertEquals(createdAt, running.path("createdAt").asString());
+        assertEquals(createdAt, running.path("updatedAt").asString());
+        assertEquals(MICROSECONDS.format(started.getCreatedAt().plusSeconds(30)),
+                published.get(1).path("updatedAt").asString());
+    }
+
+    @Test
+    void aQueuedRunIsSentAsItWaitsAndAsItStartsTheMomentARunEnds() {
+        EmrServerlessJobRunService service = publishingService(600, null);
+        String app = queuingApplication("emr-7.5.0", Map.of("maxConcurrentRuns", 1));
+        String first = start(service, app, null);
+        clock.advance(Duration.ofSeconds(1));
+        String second = start(service, app, null);
+
+        clock.advance(Duration.ofHours(1));
+        JobRun ended = service.getJobRun(app, first, null);
+
+        assertEquals(List.of(first + " RUNNING", second + " QUEUED", first + " RUNNING>SUCCESS",
+                second + " QUEUED>RUNNING", second + " RUNNING>SUCCESS"), publishedRunStates());
+        assertEquals(MICROSECONDS.format(ended.getEndedAt()), published.get(3).path("updatedAt").asString());
+    }
+
+    @Test
+    void aContainerRunIsSentAsItsDriverStartsAndEndsAndARetriedAttemptIsNotSentAsFailed() {
+        FakeRunner runner = new FakeRunner();
+        runner.outcome = SparkJobRunner.Outcome.exitedWith(1);
+        EmrServerlessJobRunService service = publishingService(0, runner);
+        StartJobRunRequest resilient = request(null, null);
+        resilient.setRetryPolicy(Map.of("maxAttempts", 2));
+        service.startJobRun(applicationId, resilient);
+
+        runNext();
+        runner.outcome = SparkJobRunner.Outcome.exitedWith(0);
+        runNext();
+
+        assertEquals(List.of("SCHEDULED", "SCHEDULED>RUNNING", "RUNNING>SCHEDULED", "SCHEDULED>RUNNING",
+                "RUNNING>SUCCESS"), publishedStates());
+    }
+
+    @Test
+    void aCancelledContainerRunIsSentCancellingAndThenCancelled() {
+        FakeRunner runner = new FakeRunner();
+        EmrServerlessJobRunService service = publishingService(0, runner);
+        String jobRunId = service.startJobRun(applicationId, request(null, null)).getJobRunId();
+        runner.whileRunning = () -> {
+            service.cancelJobRun(applicationId, jobRunId);
+            runNext();
+        };
+
+        runNext();
+
+        assertEquals(List.of("SCHEDULED", "SCHEDULED>RUNNING", "RUNNING>CANCELLING", "CANCELLING>CANCELLED"),
+                publishedStates());
+    }
+
+    @Test
+    void aFlexRunsEventsSayItIsFlex() {
+        EmrServerlessJobRunService service = publishingService(0, null);
+        StartJobRunRequest flex = request(null, null);
+        flex.setFlexExecution(Map.of("enabled", true));
+        StartJobRunRequest notFlex = request(null, null);
+        notFlex.setFlexExecution(Map.of("enabled", false));
+
+        service.startJobRun(applicationId, flex);
+        service.startJobRun(applicationId, notFlex);
+
+        assertEquals(List.of(true, true, false, false),
+                published.stream().map(detail -> detail.path("flexEnabled").asBoolean(false)).toList());
+    }
+
+    @Test
+    void stopApplicationLeavesTheEventsItQueuesForItsCallerToPublish() {
+        EmrServerlessJobRunService service = publishingService(30, null);
+        service.startJobRun(applicationId, request(null, null));
+        clock.advance(Duration.ofSeconds(30));
+
+        // The run ends as StopApplication settles it; the session service calls it holding its own lock.
+        service.stopApplication(applicationId);
+        assertEquals(List.of("RUNNING"), publishedStates());
+
+        service.publishQueuedEvents();
+        assertEquals(List.of("RUNNING", "RUNNING>SUCCESS"), publishedStates());
+    }
+
+    @Test
+    void aResetDropsTheEventsNotYetPublished() {
+        EmrServerlessJobRunService service = publishingService(30, null);
+        service.startJobRun(applicationId, request(null, null));
+        clock.advance(Duration.ofSeconds(30));
+        service.stopApplication(applicationId);
+
+        service.beforeReset();
+        service.publishQueuedEvents();
+
+        assertEquals(List.of("RUNNING"), publishedStates());
+    }
+
+    // A service that sends its runs' state changes to EventBridge, the docker runner mode's when runner is given.
+    private EmrServerlessJobRunService publishingService(int runDurationSeconds, SparkJobRunner runner) {
+        EventBridgeService eventBridge = mock(EventBridgeService.class);
+        EmrServerlessJobRunService[] service = new EmrServerlessJobRunService[1];
+        doAnswer(invocation -> {
+            // The call that made the change has let go of the service, so a rule's target may call it.
+            assertFalse(Thread.holdsLock(service[0]), "published while the job run service was held");
+            published.add(objectMapper.readTree(invocation.<String>getArgument(2)));
+            return null;
+        }).when(eventBridge).publishServiceEvent(eq("aws.emr-serverless"), eq("EMR Serverless Job Run State Change"),
+                anyString(), isNull(), eq(REGION));
+        service[0] = new EmrServerlessJobRunService(store, applications, iamService,
+                new RegionResolver(REGION, ACCOUNT_ID), null, objectMapper, runDurationSeconds, clock, runner,
+                tasks::add, null, null, null, 0, false, new EmrServerlessEventPublisher(eventBridge, objectMapper));
+        return service[0];
+    }
+
+    // The states the published events give, each after its previous state where it has one.
+    private List<String> publishedStates() {
+        return published.stream().map(EmrServerlessJobRunServiceTest::stateChange).toList();
+    }
+
+    private List<String> publishedRunStates() {
+        return published.stream().map(detail -> detail.path("jobRunId").asString() + " " + stateChange(detail))
+                .toList();
+    }
+
+    private static String stateChange(JsonNode detail) {
+        return detail.has("previousState")
+                ? detail.path("previousState").asString() + ">" + detail.path("state").asString()
+                : detail.path("state").asString();
     }
 
     /**

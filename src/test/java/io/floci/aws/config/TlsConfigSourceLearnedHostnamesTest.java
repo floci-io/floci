@@ -2,8 +2,8 @@ package io.floci.aws.config;
 
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Pem;
+import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import io.floci.aws.services.acm.CertificateGenerator;
-import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.testing.ParallelLocks;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.jce.provider.BouncyCastleProvider;
@@ -143,7 +143,7 @@ class TlsConfigSourceLearnedHostnamesTest {
         List<String> sans = new ArrayList<>(bootMetadata.getHostnames());
         sans.add(LEARNED);
         Files.writeString(tlsDir.resolve("floci-server.crt"),
-                ca.issueServerCertificate("localhost", sans, KeyAlgorithm.RSA_2048, keyPair).certificatePem());
+                ca.issueServerCertificate("localhost", sans, TlsKeyAlgorithm.RSA_2048, keyPair).certificatePem());
 
         System.setProperty("floci.hostname", "host2");
         new TlsConfigSource();

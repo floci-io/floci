@@ -3,10 +3,10 @@ package io.floci.aws.services.cloudwatch.metrics;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
 import io.floci.aws.services.cloudwatch.metricstreams.CloudWatchMetricStreamsService;
 import io.floci.aws.services.cloudwatch.metricstreams.model.MetricStream;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
@@ -43,8 +43,8 @@ class CloudWatchMetricStreamsHandlerTest {
         CloudWatchDashboardsService dashboardsService =
                 new CloudWatchDashboardsService(new InMemoryStorage<>(), resolver);
         streamsService = new CloudWatchMetricStreamsService(new InMemoryStorage<>(), resolver);
-        queryHandler = new CloudWatchMetricsQueryHandler(metricsService, dashboardsService, streamsService);
-        jsonHandler = new CloudWatchMetricsJsonHandler(metricsService, dashboardsService, streamsService, MAPPER);
+        queryHandler = new CloudWatchMetricsQueryHandler(metricsService, dashboardsService, streamsService, null, null);
+        jsonHandler = new CloudWatchMetricsJsonHandler(metricsService, dashboardsService, streamsService, MAPPER, null, null);
     }
 
     private static MultivaluedMap<String, String> putParams(String name) {

@@ -2,6 +2,8 @@ package io.floci.aws.services.emr;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.emr.model.EmrCluster;
+import io.floci.aws.services.emr.model.EmrInstanceFleet;
+import io.floci.aws.services.emr.model.EmrInstanceGroup;
 import io.floci.aws.services.emr.model.EmrStep;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -245,6 +247,62 @@ class EmrEventPublisherTest {
         assertEquals(cluster.getId(), detail.path("clusterId").asString());
         assertEquals(state, detail.path("state").asString());
         assertEquals(message, detail.path("message").asString());
+    }
+
+    /**
+     * The detail of a resize's events has the fields of the "EMR Instance Group State Change" and "EMR Instance Fleet
+     * State Change" schemas, a Spot group's bid price among them, the time and minutes in the guide's message.
+     */
+    @Test
+    void aResizesEventsHaveTheFieldsOfTheirSchemas() {
+        EmrCluster cluster = new EmrCluster();
+        cluster.setId("j-RESIZED");
+        cluster.setName("resized");
+        EmrInstanceGroup group = new EmrInstanceGroup();
+        group.setId("ig-TASK");
+        group.setInstanceGroupType("TASK");
+        group.setInstanceType("m5.xlarge");
+        group.setMarket("SPOT");
+        group.setBidPrice("0.5");
+        group.setRequestedInstanceCount(3);
+        group.setRunningInstanceCount(1);
+        group.setState("RESIZING");
+        Instant started = Instant.parse("2026-12-06T23:00:30Z");
+
+        JsonNode resizing = fixture.objectMapper.readTree(publisher.instanceGroupResizing(cluster, group, started)
+                .detail());
+        group.setRunningInstanceCount(3);
+        group.setState("RUNNING");
+        JsonNode resized = fixture.objectMapper.readTree(publisher.instanceGroupResized(cluster, group, started,
+                started.plusSeconds(150)).detail());
+
+        assertEquals(List.of("severity", "clusterId", "instanceGroupId", "instanceGroupType", "instanceType", "market",
+                "bidPrice", "requestedInstanceCount", "runningInstanceCount", "state", "message"),
+                fieldNames(resizing));
+        assertEquals("0.5", resizing.path("bidPrice").asString());
+        assertEquals(1, resizing.path("runningInstanceCount").asInt());
+        assertEquals("A resize for instance group ig-TASK in Amazon EMR cluster j-RESIZED (resized) started at "
+                + "2026-12-06 23:00 UTC. It is resizing from an instance count of 1 to 3.",
+                resizing.path("message").asString());
+        assertEquals("The resizing operation for instance group ig-TASK in Amazon EMR cluster j-RESIZED (resized) is "
+                + "complete. It now has an instance count of 3. The resize started at 2026-12-06 23:00 UTC and took 2 "
+                + "minutes to complete.", resized.path("message").asString());
+
+        EmrInstanceFleet fleet = new EmrInstanceFleet();
+        fleet.setId("if-CORE");
+        fleet.setInstanceFleetType("CORE");
+        fleet.setTargetOnDemandCapacity(2);
+        fleet.setTargetSpotCapacity(4);
+        fleet.setProvisionedOnDemandCapacity(1);
+        fleet.setState("RESIZING");
+        JsonNode fleetResizing = fixture.objectMapper.readTree(publisher.instanceFleetResizing(cluster, fleet, started)
+                .detail());
+        assertEquals(List.of("severity", "clusterId", "instanceFleetId", "instanceFleetType", "targetOnDemandCapacity",
+                "targetSpotCapacity", "provisionedOnDemandCapacity", "provisionedSpotCapacity", "state", "message"),
+                fieldNames(fleetResizing));
+        assertEquals("A resize for instance fleet if-CORE in Amazon EMR cluster j-RESIZED (resized) started at "
+                + "2026-12-06 23:00 UTC. The instance fleet is resizing from an On-Demand capacity of 1 to a target of "
+                + "2, and from a Spot capacity of 0 to a target of 4.", fleetResizing.path("message").asString());
     }
 
     private void assertStep(JsonNode event, EmrCluster cluster, EmrStep step, String state, String severity,

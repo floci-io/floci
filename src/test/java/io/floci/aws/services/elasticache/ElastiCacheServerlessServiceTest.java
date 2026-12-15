@@ -6,7 +6,6 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -22,6 +21,8 @@ import io.floci.aws.services.elasticache.model.ServerlessCache;
 import io.floci.aws.services.elasticache.proxy.ElastiCacheAuthProxy;
 import io.floci.aws.services.elasticache.proxy.ElastiCacheProxyManager;
 import io.floci.aws.services.kms.KmsService;
+import io.floci.core.storage.InMemoryStorage;
+import jakarta.enterprise.event.Event;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -106,8 +107,9 @@ class ElastiCacheServerlessServiceTest {
         });
         kms = mock(KmsService.class);
         when(kms.describeKey(anyString(), anyString())).thenThrow(new AwsException("NotFoundException", "Missing key", 400));
-        runtime = new ElastiCacheService(containers, proxies, mock(ValkeyClusterFormation.class), factory,
-                config, ec2, resolver, kms, mock(CloudWatchLogsService.class), new ElastiCacheProvisioningIds());
+        runtime = new ElastiCacheService(containers,
+                mock(ElastiCacheMemcachedContainerManager.class), proxies, mock(ValkeyClusterFormation.class), factory,
+                config, ec2, resolver, kms, mock(CloudWatchLogsService.class), new ElastiCacheProvisioningIds(), mock(Event.class));
         memcached = new ElastiCacheMemcachedService(mock(ElastiCacheMemcachedContainerManager.class), factory,
                 config, new ElastiCacheProvisioningIds(), resolver);
         service = new ElastiCacheServerlessService(factory, resolver, runtime, memcached);
@@ -410,8 +412,9 @@ class ElastiCacheServerlessServiceTest {
     }
 
     private ElastiCacheService newRuntime(StorageFactory activeFactory) {
-        return new ElastiCacheService(containers, proxies, mock(ValkeyClusterFormation.class), activeFactory,
-                config, ec2, resolver, kms, mock(CloudWatchLogsService.class), new ElastiCacheProvisioningIds());
+        return new ElastiCacheService(containers,
+                mock(ElastiCacheMemcachedContainerManager.class), proxies, mock(ValkeyClusterFormation.class), activeFactory,
+                config, ec2, resolver, kms, mock(CloudWatchLogsService.class), new ElastiCacheProvisioningIds(), mock(Event.class));
     }
 
     @Test

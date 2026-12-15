@@ -654,6 +654,10 @@ public class EventBridgeV2EventSources implements Resettable {
         deduplication.forget(source.getArn(), hash);
     }
 
+    void forgetExpiredSeen() {
+        deduplication.forgetExpired();
+    }
+
     @Override
     public void clear() {
         sources.clear();
@@ -743,12 +747,13 @@ public class EventBridgeV2EventSources implements Resettable {
         return Base64.getEncoder().encodeToString(bytes);
     }
 
-    private static void requireBus(String eventBusArn, Function<String, Optional<EventBusV2>> findBusByName) {
+    static EventBusV2 requireBus(String eventBusArn, Function<String, Optional<EventBusV2>> findBusByName) {
         String busName = EventBridgeV2Service.busName(eventBusArn);
         EventBusV2 bus = findBusByName.apply(busName).orElseThrow(EventBridgeV2EventSources::busMissing);
         if (!eventBusArn.equals(bus.getArn())) {
             throw busNotFound(busName);
         }
+        return bus;
     }
 
     static AwsException busNotFound(String busName) {

@@ -1,8 +1,9 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricDatum;
+import io.floci.aws.services.cloudwatch.metrics.model.VendedResource;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 
@@ -10,12 +11,15 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
@@ -31,6 +35,8 @@ class MinuteMetricsPublisherTest {
     private final CloudWatchMetricsService metrics = mock(CloudWatchMetricsService.class);
     private final ScheduledExecutorService scheduler = mock(ScheduledExecutorService.class);
     private final Clock clock = Clock.fixed(Instant.parse("2026-10-27T12:34:20Z"), ZoneOffset.UTC);
+    private static final VendedResource RESOURCE = new VendedResource("AWS::Test::Target",
+            "arn:aws:test:us-east-1:111111111111:target", Map.of());
 
     @Test
     void startupAlignsTicksToTheMinuteAndStampsTheEndedMinute() {
@@ -43,7 +49,8 @@ class MinuteMetricsPublisherTest {
         tick.getValue().run();
 
         ArgumentCaptor<List<MetricDatum>> datums = ArgumentCaptor.forClass(List.class);
-        verify(metrics).putMetricDataForAccount(eq("111111111111"), eq("AWS/Test"), datums.capture(), eq("us-east-1"));
+        verify(metrics).putVendedMetricData(eq("111111111111"), eq("AWS/Test"), datums.capture(), eq("us-east-1"),
+                eq(RESOURCE));
         assertEquals(Instant.parse("2026-10-27T12:33:00Z").getEpochSecond(),
                 datums.getValue().getFirst().getTimestamp());
     }
@@ -123,6 +130,58 @@ class MinuteMetricsPublisherTest {
                         "us-east-1").stream().map(CloudWatchMetricsService.Datapoint::timestamp).toList());
     }
 
+    /**
+     * A minute a publisher that publishes less often says nothing is due for collects nothing, and its namespace is
+     * trimmed all the same: on the hour, by age, and to the ceiling.
+     */
+    @Test
+    void aMinuteNothingIsDueForCollectsNothingAndStillTrims() {
+        MinuteMetricsPublisher<String> publisher = new MinuteMetricsPublisher<>(metrics, "AWS/Test", true, 500, clock,
+                scheduler) {
+            @Override
+            protected boolean due(long minuteSeconds) {
+                return false;
+            }
+
+            @Override
+            protected List<String> collectTargets(Instant now) {
+                throw new AssertionError("collected a minute nothing is due for");
+            }
+
+            @Override
+            protected List<MetricDatum> collectDatums(String target, long timestampSeconds) {
+                throw new AssertionError("collected a minute nothing is due for");
+            }
+
+            @Override
+            protected String accountId(String target) {
+                return "111111111111";
+            }
+
+            @Override
+            protected String region(String target) {
+                return "us-east-1";
+            }
+
+            @Override
+            protected String targetName(String target) {
+                return target;
+            }
+
+            @Override
+            protected VendedResource resource(String target) {
+                return RESOURCE;
+            }
+        };
+
+        publisher.publish(Instant.parse("2026-10-27T13:01:10Z"));
+
+        verify(metrics, never()).putVendedMetricData(anyString(), anyString(), anyList(),
+                anyString(), any());
+        verify(metrics).deleteMetricDataBefore("AWS/Test", Instant.parse("2026-10-12T13:00:00Z"));
+        verify(metrics).deleteOldestMetricData("AWS/Test", 500);
+    }
+
     private MinuteMetricsPublisher<String> publisher(boolean enabled) {
         return publisher(metrics, enabled, 0);
     }
@@ -157,6 +216,11 @@ class MinuteMetricsPublisherTest {
             @Override
             protected String targetName(String target) {
                 return target;
+            }
+
+            @Override
+            protected VendedResource resource(String target) {
+                return RESOURCE;
             }
         };
     }

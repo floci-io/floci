@@ -24,6 +24,9 @@
 | `TagResource` | Add or update tags on a stream or consumer |
 | `UntagResource` | Remove tags from a stream or consumer |
 | `ListTagsForResource` | List tags on a stream or consumer |
+| `PutResourcePolicy` | Attach or replace the resource policy of a stream or consumer |
+| `GetResourcePolicy` | Read the resource policy of a stream or consumer |
+| `DeleteResourcePolicy` | Remove the resource policy of a stream or consumer |
 | `StartStreamEncryption` | Enable KMS encryption |
 | `StopStreamEncryption` | Disable encryption |
 | `SplitShard` | Split a shard into two |
@@ -54,6 +57,14 @@ and remain usable if the cursor stream is deleted.
 Each page also returns `StreamSummaries`, one entry per name in `StreamNames` and in the same
 order, with `StreamName`, `StreamARN`, `StreamStatus`, `StreamModeDetails` and
 `StreamCreationTimestamp`.
+
+## DescribeStream Shard Paging
+
+`DescribeStream` describes at most 100 shards per call. `Limit` caps the page, and values above 100
+still return at most 100 shards. When `HasMoreShards` is true, pass the last returned `ShardId` as
+`ExclusiveStartShardId` to continue: the next page starts with the shard whose ID immediately
+follows it. Shard IDs are ordered, so the resume point is a shard ID comparison and `DescribeStream`
+itself returns no token. Use `ListShards` when a token based walk of the shard list is needed.
 
 ## Local Inspection Endpoints
 

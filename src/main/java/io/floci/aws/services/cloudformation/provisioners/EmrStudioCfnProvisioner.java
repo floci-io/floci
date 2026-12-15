@@ -155,12 +155,7 @@ public class EmrStudioCfnProvisioner implements CfnResourceProvisioner {
 
     private void provisionStudio(StackResource r, JsonNode props, ProvisionContext ctx, boolean stub) {
         JsonNode template = new CfnPropertyTypes.HandlerReader(ctx.engine()).read(STUDIO, props);
-        for (String readOnly : READ_ONLY) {
-            if (template.has(readOnly)) {
-                throw new AwsException("InvalidRequest",
-                        readOnly + " is a ReadOnly property which cannot be specified in the template", 400);
-            }
-        }
+        CfnExceptions.refuseReadOnly(template, READ_ONLY);
         Map<String, String> tags = new LinkedHashMap<>();
         template.path("Tags").forEach(tag -> tags.put(JsonNodes.asText(tag.path("Key")), JsonNodes.asText(tag.path("Value"))));
         PropertyChanges changes = ctx.isUpdate() && !stub ? ctx.changes(STUDIO, props) : null;

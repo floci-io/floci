@@ -1,14 +1,29 @@
 package io.floci.aws.services.batch;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.batch.BatchClient;
+import software.amazon.awssdk.services.batch.model.JobDetail;
+import software.amazon.awssdk.services.batch.model.JobStatus;
+import software.amazon.awssdk.services.batch.model.JobSummary;
+import software.amazon.awssdk.services.batch.model.ListJobsRequest;
+import software.amazon.awssdk.services.batch.model.ListJobsResponse;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.greaterThan;
@@ -17,6 +32,11 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class BatchIntegrationTest {
@@ -205,38 +225,33 @@ class BatchIntegrationTest {
     }
 
     @Test
-    void listJobsPaginatesNewestFirst() throws Exception {
+    void listJobsPaginatesNewestFirst() {
         String suffix = uniqueSuffix();
         String queueArn = createQueue("batch-page-queue-" + suffix, createComputeEnvironment("batch-page-ce-" + suffix));
         String definitionArn = registerJobDefinition("batch-page-job-" + suffix, "[\"ok\"]", "[]");
-        String firstName = "batch-page-first-" + suffix;
-        String secondName = "batch-page-second-" + suffix;
+        String firstId = submit(queueArn, definitionArn, "batch-page-first-" + suffix);
+        String secondId = submit(queueArn, definitionArn, "batch-page-second-" + suffix);
 
-        submit(queueArn, definitionArn, firstName);
-        Thread.sleep(5);
-        submit(queueArn, definitionArn, secondName);
+        try (BatchClient batch = AwsTestClients.create(BatchClient.builder(), "test", Region.US_EAST_1)) {
+            ListJobsRequest request = ListJobsRequest.builder()
+                    .jobQueue(queueArn).jobStatus(JobStatus.SUCCEEDED).maxResults(1).build();
+            ListJobsResponse firstPage = batch.listJobs(request);
+            assertEquals(1, firstPage.jobSummaryList().size());
+            assertNotNull(firstPage.nextToken());
 
-        String nextToken = givenJson("""
-                {"jobQueue":"%s","jobStatus":"SUCCEEDED","maxResults":1}
-                """.formatted(queueArn))
-        .when()
-            .post("/v1/listjobs")
-        .then()
-            .statusCode(200)
-            .body("jobSummaryList", hasSize(1))
-            .body("jobSummaryList[0].jobName", equalTo(secondName))
-            .body("nextToken", equalTo("1"))
-            .extract().path("nextToken");
+            ListJobsResponse lastPage = batch.listJobs(request.toBuilder().nextToken(firstPage.nextToken()).build());
+            assertEquals(1, lastPage.jobSummaryList().size());
+            assertNull(lastPage.nextToken());
 
-        givenJson("""
-                {"jobQueue":"%s","jobStatus":"SUCCEEDED","maxResults":1,"nextToken":"%s"}
-                """.formatted(queueArn, nextToken))
-        .when()
-            .post("/v1/listjobs")
-        .then()
-            .statusCode(200)
-            .body("jobSummaryList", hasSize(1))
-            .body("jobSummaryList[0].jobName", equalTo(firstName));
+            JobSummary first = firstPage.jobSummaryList().getFirst();
+            JobSummary last = lastPage.jobSummaryList().getFirst();
+            assertThat(List.of(first.jobId(), last.jobId()), containsInAnyOrder(firstId, secondId));
+            Map<String, Long> createdAt = batch.describeJobs(r -> r.jobs(firstId, secondId)).jobs().stream()
+                    .collect(Collectors.toMap(JobDetail::jobId, JobDetail::createdAt));
+            assertEquals(createdAt.get(first.jobId()), first.createdAt());
+            assertEquals(createdAt.get(last.jobId()), last.createdAt());
+            assertTrue(first.createdAt() >= last.createdAt(), "Pages must be in descending creation order");
+        }
     }
 
     @Test
@@ -495,6 +510,94 @@ class BatchIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("ClientException"));
+    }
+
+    @Test
+    void listJobsInvalidMaxResultsCarriesBatchErrorEnvelopeAndRequestId() {
+        String suffix = uniqueSuffix();
+        String queueArn = createQueue("batch-error-envelope-queue-" + suffix,
+                createComputeEnvironment("batch-error-envelope-ce-" + suffix));
+        List<Executable> checks = new ArrayList<>();
+
+        for (String selector : List.of("jobQueue", "arrayJobId", "multiNodeJobId")) {
+            String value = "jobQueue".equals(selector) ? queueArn : "missing-job";
+            for (long maxResults : List.of(0L, -1L, -2147483649L, 4294967297L)) {
+                checks.add(() -> {
+                    Response response = givenJson("{\"%s\":\"%s\",\"maxResults\":%d}"
+                            .formatted(selector, value, maxResults))
+                    .when()
+                        .post("/v1/listjobs");
+                    assertBatchClientReason(response);
+                });
+            }
+        }
+        assertAll(checks);
+    }
+
+    @Test
+    void listJobsMissingSelectorUsesBatchQueueReason() {
+        Response response = givenJson("{}")
+        .when()
+            .post("/v1/listjobs");
+        assertEquals("Job queue name is required.", assertBatchClientReason(response));
+    }
+
+    @Test
+    void listJobsArrayAndMultiNodeSelectorsUseSpecificReason() {
+        Response response = givenJson("{\"arrayJobId\":\"array-id\",\"multiNodeJobId\":\"node-id\"}")
+        .when()
+            .post("/v1/listjobs");
+        assertEquals("Array job id and multinode job id cannot both be set.", assertBatchClientReason(response));
+    }
+
+    @Test
+    void listJobsQueueAndAnotherSelectorKeepExclusiveReason() {
+        for (String otherSelector : List.of("arrayJobId", "multiNodeJobId")) {
+            Response response = givenJson("{\"jobQueue\":\"queue\",\"%s\":\"job-id\"}"
+                    .formatted(otherSelector))
+            .when()
+                .post("/v1/listjobs");
+            assertEquals("Exactly one of jobQueue, arrayJobId, or multiNodeJobId is required",
+                    assertBatchClientReason(response));
+        }
+    }
+
+    @Test
+    void listJobsMalformedJsonUsesBatchErrorEnvelopeAndRequestId() {
+        Response response = givenJson("{\"jobQueue\":")
+        .when()
+            .post("/v1/listjobs");
+        assertEquals("Malformed JSON request body.", assertBatchClientReason(response));
+    }
+
+    @Test
+    void describeJobsTooManyIdsUsesBatchErrorEnvelopeAndRequestId() {
+        List<String> ids = new ArrayList<>();
+        for (int i = 0; i < 101; i++) {
+            ids.add("\"missing-job-" + i + "\"");
+        }
+        Response response = givenJson("{\"jobs\":[%s]}".formatted(String.join(",", ids)))
+        .when()
+            .post("/v1/describejobs");
+        assertEquals("Maximum number of jobs supported is  100 .", assertBatchClientReason(response));
+    }
+
+    @Test
+    void describeJobsMalformedJsonUsesBatchErrorEnvelopeAndRequestId() {
+        Response response = givenJson("{\"jobs\":")
+        .when()
+            .post("/v1/describejobs");
+        assertEquals("Malformed JSON request body.", assertBatchClientReason(response));
+    }
+
+    @Test
+    void otherBatchMalformedJsonKeepsUnwrappedError() {
+        Response response = givenJson("{\"jobQueues\":")
+        .when()
+            .post("/v1/describejobqueues");
+        response.then().statusCode(400)
+                .body("__type", equalTo("ClientException"))
+                .body("message", equalTo("Malformed JSON request body."));
     }
 
     @Test
@@ -1045,6 +1148,20 @@ class BatchIntegrationTest {
     /** The tag route of a resource, its ARN encoded as an SDK sends it. */
     private static String tagsPath(String arn) {
         return "/v1/tags/" + URLEncoder.encode(arn, StandardCharsets.UTF_8);
+    }
+
+    private static String assertBatchClientReason(Response response) {
+        response.then().statusCode(400)
+                .body("__type", equalTo("ClientException"));
+        String requestId = response.header("x-amzn-RequestId");
+        assertTrue(requestId != null && !requestId.isBlank());
+        assertEquals(requestId, response.header("x-amz-request-id"));
+        String message = response.jsonPath().getString("message");
+        String prefix = "Error executing request, Exception : ";
+        String suffix = ", RequestId: " + requestId;
+        assertTrue(message != null && message.startsWith(prefix) && message.endsWith(suffix), message);
+        assertTrue(message.length() > prefix.length() + suffix.length(), message);
+        return message.substring(prefix.length(), message.length() - suffix.length());
     }
 
     private static RequestSpecification givenJson(String body) {

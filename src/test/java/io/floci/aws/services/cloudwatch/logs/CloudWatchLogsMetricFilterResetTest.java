@@ -2,8 +2,8 @@ package io.floci.aws.services.cloudwatch.logs;
 
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.Resettable;
-import io.floci.aws.core.storage.base.StorageFactory;
 import io.floci.aws.lifecycle.EmulatorInfoController;
+import io.floci.core.storage.StorageFactory;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;

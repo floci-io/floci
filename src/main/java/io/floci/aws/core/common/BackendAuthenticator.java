@@ -315,6 +315,20 @@ public final class BackendAuthenticator {
         }
     }
 
+    /**
+     * The SCRAM-SHA-256 verifier PostgreSQL stores for {@code password}, in its own format,
+     * {@code SCRAM-SHA-256$<iterations>:<salt>$<StoredKey>:<ServerKey>}, which {@code ALTER ROLE ... PASSWORD}
+     * stores as it is, so the password itself never reaches the server.
+     */
+    public static String scramVerifier(String password, byte[] salt, int iterations) throws GeneralSecurityException {
+        byte[] salted = saltedPassword(password, salt, iterations);
+        byte[] storedKey = Digests.sha256(hmac(salted, "Client Key".getBytes(StandardCharsets.UTF_8)));
+        byte[] serverKey = hmac(salted, "Server Key".getBytes(StandardCharsets.UTF_8));
+        Base64.Encoder base64 = Base64.getEncoder();
+        return SCRAM + "$" + iterations + ":" + base64.encodeToString(salt) + "$"
+                + base64.encodeToString(storedKey) + ":" + base64.encodeToString(serverKey);
+    }
+
     public static byte[] hmac(byte[] key, byte[] data) throws GeneralSecurityException {
         Mac mac = Mac.getInstance("HmacSHA256");
         mac.init(new SecretKeySpec(key, "HmacSHA256"));

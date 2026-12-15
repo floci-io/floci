@@ -2,10 +2,10 @@ package io.floci.aws.services.apigateway;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.apigateway.model.DocumentationPart;
 import io.floci.aws.testing.AwsTestClients;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;

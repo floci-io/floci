@@ -8,7 +8,6 @@ import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackedMap;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.AcmCertificateReferenceProvider.CertificateReference;
 import io.floci.aws.services.acm.AcmService;
@@ -20,6 +19,7 @@ import io.floci.aws.services.elb.model.ClassicListener;
 import io.floci.aws.services.elb.model.ClassicLoadBalancer;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.ServerCertificateReferenceProvider;
+import io.floci.core.storage.StorageBackedMap;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -129,7 +129,7 @@ public class ElbClassicService implements ServerCertificateReferenceProvider {
 
     /**
      * Restarts health checking for the load balancers of every account restored from disk.
-     * Called from {@code EmulatorLifecycle} once the bean is constructed, because nothing
+     * Called from {@link ElbClassicStartupHook} once the bean is constructed, because nothing
      * reachable from {@link #initializeStorage()} may touch an injected collaborator.
      */
     public void restorePersistedRuntime() {

@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.core.common.tls.TlsCertificateGenerator;
 import org.bouncycastle.asn1.pkcs.PrivateKeyInfo;
 import org.bouncycastle.cert.X509CertificateHolder;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
@@ -27,8 +28,8 @@ import java.security.spec.X509EncodedKeySpec;
  * emulator's own TLS material with them, IoT and the RDS proxy read device and endpoint material,
  * ACM reads what a caller imports, and IAM reads what is uploaded as a server certificate. They
  * previously lived on {@code services.acm.CertificateGenerator}, which meant unrelated packages
- * depended on ACM to parse a file. Generation still belongs to that class; only the reading side
- * is shared.
+ * depended on ACM to parse a file. Generation is
+ * {@link TlsCertificateGenerator}'s.
  */
 public final class Pem {
 

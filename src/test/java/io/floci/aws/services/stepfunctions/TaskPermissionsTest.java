@@ -755,12 +755,15 @@ class TaskPermissionsTest {
     @ParameterizedTest
     @ValueSource(strings = {"ecs:runTask", "ecs:runTask.sync"})
     void runTaskNeedsPassRoleOnTheTaskDefinitionsRolesAndAnOverride(String tail) throws Exception {
+        // An override takes the role's ARN: "The Amazon Resource Name (ARN) of the role that containers in this task can
+        // assume".
         assertEquals(List.of(new Permission("ecs:RunTask", TASK_DEFINITION),
+                        new Permission("iam:PassRole", "arn:aws:iam::111122223333:role/override", TO_ECS_TASKS),
                         new Permission("iam:PassRole", TASK_ROLE, TO_ECS_TASKS),
-                        new Permission("iam:PassRole", EXECUTION_ROLE, TO_ECS_TASKS),
-                        new Permission("iam:PassRole", "arn:aws:iam::111122223333:role/override", TO_ECS_TASKS)),
+                        new Permission("iam:PassRole", EXECUTION_ROLE, TO_ECS_TASKS)),
                 TaskPermissions.of(integration(tail),
-                        json("{\"TaskDefinition\":\"orders\",\"Overrides\":{\"TaskRoleArn\":\"override\"}}"),
+                        json("{\"TaskDefinition\":\"orders\",\"Overrides\":{\"TaskRoleArn\":"
+                                + "\"arn:aws:iam::111122223333:role/override\"}}"),
                         machine("aws"), null, ecs(), false, new TaskPermissions.ControlServices(null, null, null, null, null),
                         roles()).orElseThrow().permissions());
     }
@@ -981,8 +984,8 @@ class TaskPermissionsTest {
         when(iam.findInstanceProfile(ACCOUNT, "cluster-profile")).thenReturn(Optional.of(profile));
         PassedRoleLookup taskDefinitions = new PassedRoleLookup() {
             @Override
-            public List<String> taskDefinitionRoles(String reference, String region) {
-                return "orders".equals(reference) && "eu-west-1".equals(region)
+            public List<String> taskDefinitionRoles(String kind, String reference, String region) {
+                return "task-definition".equals(kind) && "orders".equals(reference) && "eu-west-1".equals(region)
                         ? List.of(TASK_ROLE, EXECUTION_ROLE) : List.of();
             }
         };

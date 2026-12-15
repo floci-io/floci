@@ -3,13 +3,13 @@ package io.floci.aws.services.glue;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.glue.schemaregistry.GlueSchemaRegistryService;
 import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -886,18 +886,43 @@ class GlueJsonHandlerTest {
                 assertEquals(expected, error.getMessage());
             }
 
-            ObjectNode batch = mapper.createObjectNode();
-            batch.put("CatalogId", catalogId);
-            batch.putArray("ConnectionNameList").add("first").add("second");
-            Response batchResponse = handler.handle("BatchDeleteConnection", batch, REGION);
-            assertEquals(200, batchResponse.getStatus());
-            JsonNode result = mapper.valueToTree(batchResponse.getEntity());
-            assertEquals(0, result.get("Succeeded").size());
-            for (String name : List.of("first", "second")) {
-                JsonNode error = result.get("Errors").get(name);
-                assertEquals("EntityNotFoundException", error.get("ErrorCode").asString());
-                assertEquals(expected, error.get("ErrorMessage").asString());
-            }
+            assertBatchDeleteConnectionRefusal(mapper.createObjectNode().put("CatalogId", catalogId),
+                    "EntityNotFoundException", expected, List.of("first", "second"));
+        }
+    }
+
+    @Test
+    void existingNonDefaultCatalogBatchDeleteKeepsDefaultConnections() throws Exception {
+        ObjectNode catalog = mapper.createObjectNode().put("Name", "other");
+        catalog.putObject("CatalogInput");
+        handler.handle("CreateCatalog", catalog, REGION);
+
+        ObjectNode connection = mapper.createObjectNode();
+        connection.set("ConnectionInput", connectionInput("orders"));
+        handler.handle("CreateConnection", connection, REGION);
+
+        assertBatchDeleteConnectionRefusal(mapper.createObjectNode().put("CatalogId", "other"),
+                "InvalidInputException", "Glue BatchDeleteConnection does not support catalog other",
+                List.of("orders", "missing"));
+        assertEquals("orders", mapper.valueToTree(handler.handle("GetConnection",
+                mapper.createObjectNode().put("Name", "orders"), REGION).getEntity())
+                .get("Connection").get("Name").asString());
+    }
+
+    private void assertBatchDeleteConnectionRefusal(ObjectNode request, String expectedCode, String expectedMessage,
+            List<String> names) throws Exception {
+        ArrayNode connectionNames = request.putArray("ConnectionNameList");
+        for (String name : names) {
+            connectionNames.add(name);
+        }
+        Response response = handler.handle("BatchDeleteConnection", request, REGION);
+        assertEquals(200, response.getStatus());
+        JsonNode result = mapper.valueToTree(response.getEntity());
+        assertEquals(0, result.get("Succeeded").size());
+        for (String name : names) {
+            JsonNode error = result.get("Errors").get(name);
+            assertEquals(expectedCode, error.get("ErrorCode").asString());
+            assertEquals(expectedMessage, error.get("ErrorMessage").asString());
         }
     }
 

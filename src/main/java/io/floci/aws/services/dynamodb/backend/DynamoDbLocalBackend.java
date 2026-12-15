@@ -6,9 +6,11 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.dynamodb.DynamoDbBatchRequestItems;
 import io.floci.aws.services.dynamodb.DynamoDbTableNames;
 import io.floci.aws.services.dynamodb.DynamoDbTtlIdentity;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService;
@@ -68,6 +70,7 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
     private static final Pattern PARTITION = Pattern.compile(AwsArnUtils.PARTITION_REGEX);
     private static final List<String> PUBLIC_ARN_FIELDS = List.of("TableArn", "IndexArn", "LatestStreamArn",
             "StreamArn", "LastEvaluatedStreamArn", "message", "Message");
+    private static final List<String> TRANSACT_OPERATIONS = List.of("ConditionCheck", "Delete", "Get", "Put", "Update");
 
     private final DynamoDbLocalClient client;
     private final AccountAwareStorageBackend<Map<String, String>> tags;
@@ -130,6 +133,12 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         String action = call.action();
         JsonNode body = call.body() == null ? objectMapper.createObjectNode() : call.body().deepCopy();
         if (!"CreateTable".equals(action)) {
+            boolean batchWrite = "BatchWriteItem".equals(action);
+            if (call.api() == Api.DYNAMODB && (batchWrite || "BatchGetItem".equals(action))
+                    && (body.get("RequestItems") instanceof ObjectNode || !body.hasNonNull("RequestItems"))) {
+                DynamoDbBatchRequestItems.requireValid(body, scope.region(), batchWrite);
+            }
+            requireOneAccount(scope, body);
             toLocal(scope, body);
         }
         Reply served = call.api() != Api.DYNAMODB ? null : switch (action) {
@@ -219,6 +228,32 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
                 "DynamoDB Local at " + client.endpoint() + " did not answer: " + e, 500);
     }
 
+    static void requireOneAccount(Scope scope, JsonNode body) {
+        List<String> tables = new ArrayList<>(body.path("RequestItems").propertyNames());
+        List<String> violations = new ArrayList<>();
+        JsonNode transactItems = body.path("TransactItems");
+        int count = transactItems.isArray() ? transactItems.size() : 0;
+        for (int i = 0; i < count; i++) {
+            for (String operation : TRANSACT_OPERATIONS) {
+                JsonNode tableName = transactItems.get(i).path(operation).path("TableName");
+                if (tableName.isString()) {
+                    tables.add(JsonNodes.asText(tableName));
+                    String member = "transactItems." + (i + 1) + ".member."
+                            + Character.toLowerCase(operation.charAt(0)) + operation.substring(1) + ".tableName";
+                    String violation = DynamoDbTableNames.itemCallArnViolation(JsonNodes.asText(tableName),
+                            scope.region(), member);
+                    if (violation != null) {
+                        violations.add(violation);
+                    }
+                }
+            }
+        }
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationException(violations);
+        }
+        DynamoDbTableNames.requireOneAccount(tables, scope.region(), scope.accountId());
+    }
+
     static void toLocal(Scope scope, JsonNode node) {
         if (node instanceof ObjectNode object) {
             if (object.get("RequestItems") instanceof ObjectNode requestItems) {
@@ -252,16 +287,18 @@ public class DynamoDbLocalBackend implements DynamoDbBackend {
         if (!AwsArnUtils.looksLikeArn(value)) {
             return value;
         }
-        DynamoDbTableNames.resolveWithRegion(value, scope.region());
+        DynamoDbTableNames.requireItemCallArn(value, scope.region());
+        if (PARTITION.matcher(AwsArnUtils.parse(value).partition()).matches()
+                && DynamoDbTableNames.namesAnotherAccount(value, scope.accountId())) {
+            throw DynamoDbTableNames.callerNotAuthorized();
+        }
         return ownTableName(scope, value);
     }
 
     // A well-formed table ARN of another account, region or partition names no table in this namespace.
     private static String ownTableName(Scope scope, String arn) {
         String name = DynamoDbTableNames.resolve(arn);
-        if (!PARTITION.matcher(AwsArnUtils.parse(arn).partition()).matches()) {
-            throw new AwsException("ValidationException", "Invalid table ARN: " + arn, 400);
-        }
+        DynamoDbTableNames.requireKnownPartition(arn);
         if (!arn.startsWith(publicPrefix(scope))) {
             throw new AwsException("ResourceNotFoundException",
                     "Requested resource not found: Table: " + arn + " not found", 400);

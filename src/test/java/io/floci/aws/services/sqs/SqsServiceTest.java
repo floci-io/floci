@@ -6,8 +6,6 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.model.Message;
@@ -15,6 +13,8 @@ import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.services.sqs.model.Queue;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
@@ -76,6 +76,26 @@ class SqsServiceTest {
         assertEquals("test-queue", queue.getQueueName());
         assertEquals(BASE_URL + "/000000000000/test-queue", queue.getQueueUrl());
         assertNotNull(queue.getCreatedTimestamp());
+    }
+
+    @Test
+    void aMissingLookupNameCannotFindAQueueNamedNull() {
+        Queue queue = sqsService.createQueue("null", null, "us-east-1");
+        AwsException error = assertThrows(AwsException.class,
+                () -> sqsService.getQueueUrl(null, "us-east-1"));
+        assertEquals("AWS.SimpleQueueService.NonExistentQueue", error.getErrorCode());
+        assertEquals(queue.getQueueUrl(), sqsService.getQueueUrl("null", "us-east-1"));
+    }
+
+    @Test
+    void queueLookupKeepsTheStandardAndFifoNameLengthBoundary() {
+        for (String name : List.of("q".repeat(80), "q".repeat(75) + ".fifo")) {
+            Queue queue = sqsService.createQueue(name, null, "us-east-1");
+            assertEquals(queue.getQueueUrl(), sqsService.getQueueUrl(name, "us-east-1"));
+        }
+        String tooLong = "q".repeat(81);
+        sqsService.createQueue(tooLong, null, "us-east-1");
+        assertThrows(AwsException.class, () -> sqsService.getQueueUrl(tooLong, "us-east-1"));
     }
 
     @Test
@@ -282,6 +302,40 @@ class SqsServiceTest {
                 () -> sqsService.setQueueAttributes(queue.getQueueUrl(), Map.of("DelaySeconds", invalid), region));
         assertEquals("InvalidAttributeValue", onSet.getErrorCode());
         assertEquals("Invalid value for the parameter DelaySeconds.", onSet.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"{\"Statement\":[", "{\"Statement\":[]} {}", " ", "[]", "5", "true"})
+    void policyAttributeThatIsNotOneJsonObjectIsRejected(String invalid) {
+        String region = "eu-west-1";
+        AwsException onCreate = assertThrows(AwsException.class,
+                () -> sqsService.createQueue("policy-json", Map.of("Policy", invalid), region));
+        assertEquals("InvalidAttributeValue", onCreate.getErrorCode());
+        assertEquals("Invalid value for the parameter Policy.", onCreate.getMessage());
+        assertThrows(AwsException.class, () -> sqsService.getQueueUrl("policy-json", region));
+
+        String policy = "{ \"Statement\": [] }\n";
+        Queue queue = sqsService.createQueue("policy-json", Map.of("Policy", policy), region);
+        AwsException onSet = assertThrows(AwsException.class,
+                () -> sqsService.setQueueAttributes(queue.getQueueUrl(), Map.of("Policy", invalid), region));
+        assertEquals("InvalidAttributeValue", onSet.getErrorCode());
+        assertEquals("Invalid value for the parameter Policy.", onSet.getMessage());
+        assertEquals(policy, sqsService.getQueueAttributes(queue.getQueueUrl(), List.of("Policy"), region)
+                .get("Policy"));
+    }
+
+    @Test
+    void policyObjectIsPreservedAndEmptyValueRemovesIt() {
+        String region = "eu-west-1";
+        String policy = "{ \"Statement\": [] }\n";
+        Queue queue = sqsService.createQueue("policy-object-control", Map.of("Policy", ""), region);
+        String url = queue.getQueueUrl();
+
+        sqsService.setQueueAttributes(url, Map.of("Policy", policy), region);
+        assertEquals(policy, sqsService.getQueueAttributes(url, List.of("Policy"), region).get("Policy"));
+
+        sqsService.setQueueAttributes(url, Map.of("Policy", ""), region);
+        assertFalse(sqsService.getQueueAttributes(url, List.of("Policy"), region).containsKey("Policy"));
     }
 
     @ParameterizedTest
@@ -520,6 +574,44 @@ class SqsServiceTest {
 
         assertEquals(3, pages);
         assertEquals(List.of("page-a", "page-b", "page-c"), names);
+    }
+
+    @Test
+    void listDeadLetterSourceQueuesPagesInNameOrder() {
+        String region = "eu-west-1";
+        sqsService.createQueue("dlq-target", null, region);
+        String redrive = "{\"deadLetterTargetArn\":\"" + "arn:aws:sqs:eu-west-1:000000000000:dlq-target"
+                + "\",\"maxReceiveCount\":\"2\"}";
+        sqsService.createQueue("src-b", Map.of("RedrivePolicy", redrive), region);
+        sqsService.createQueue("src-a", Map.of("RedrivePolicy", redrive), region);
+        String dlqUrl = BASE_URL + "/000000000000/dlq-target";
+
+        PaginatedResult<String> first = sqsService.listDeadLetterSourceQueues(dlqUrl, 1, null, region);
+        assertEquals(List.of(BASE_URL + "/000000000000/src-a"), first.items());
+        assertNotNull(first.nextToken());
+        PaginatedResult<String> second =
+                sqsService.listDeadLetterSourceQueues(dlqUrl, 1, first.nextToken(), region);
+        assertEquals(List.of(BASE_URL + "/000000000000/src-b"), second.items());
+        assertNull(second.nextToken());
+        assertNull(sqsService.listDeadLetterSourceQueues(dlqUrl, null, null, region).nextToken());
+    }
+
+    @Test
+    void listDeadLetterSourceQueuesRefusesATokenIssuedForAnotherQueue() {
+        String region = "eu-west-1";
+        for (String target : List.of("dlq-one", "dlq-two")) {
+            sqsService.createQueue(target, null, region);
+            String redrive = "{\"deadLetterTargetArn\":\"arn:aws:sqs:eu-west-1:000000000000:" + target
+                    + "\",\"maxReceiveCount\":\"2\"}";
+            sqsService.createQueue("src-" + target + "-a", Map.of("RedrivePolicy", redrive), region);
+            sqsService.createQueue("src-" + target + "-b", Map.of("RedrivePolicy", redrive), region);
+        }
+        String token = sqsService.listDeadLetterSourceQueues(BASE_URL + "/000000000000/dlq-one", 1, null, region)
+                .nextToken();
+
+        AwsException refused = assertThrows(AwsException.class, () -> sqsService.listDeadLetterSourceQueues(
+                BASE_URL + "/000000000000/dlq-two", 1, token, region));
+        assertEquals("InvalidParameterValue", refused.getErrorCode());
     }
 
     @Test
@@ -2689,7 +2781,7 @@ class SqsServiceTest {
         Queue queue = sqsService.createQueue("batch-q", null, "us-east-1");
         AwsException ex = assertThrows(AwsException.class, () ->
                 sqsService.validateBatchPayloadSize(queue.getQueueUrl(), "us-east-1", 1_100_000));
-        assertEquals("BatchRequestTooLong", ex.getErrorCode());
+        assertEquals("AWS.SimpleQueueService.BatchRequestTooLong", ex.getErrorCode());
         assertTrue(ex.getMessage().contains("1048576"));
     }
 
@@ -2700,7 +2792,7 @@ class SqsServiceTest {
         sqsService.validateBatchPayloadSize(queue.getQueueUrl(), "us-east-1", 1_000_000);
         AwsException ex = assertThrows(AwsException.class, () ->
                 sqsService.validateBatchPayloadSize(queue.getQueueUrl(), "us-east-1", 1_048_577));
-        assertEquals("BatchRequestTooLong", ex.getErrorCode());
+        assertEquals("AWS.SimpleQueueService.BatchRequestTooLong", ex.getErrorCode());
     }
 
     @Test
@@ -2711,7 +2803,7 @@ class SqsServiceTest {
         sqsService.validateBatchPayloadSize(queue.getQueueUrl(), "us-east-1", 1_048_576);
         AwsException ex = assertThrows(AwsException.class, () ->
                 sqsService.validateBatchPayloadSize(queue.getQueueUrl(), "us-east-1", 1_048_577));
-        assertEquals("BatchRequestTooLong", ex.getErrorCode());
+        assertEquals("AWS.SimpleQueueService.BatchRequestTooLong", ex.getErrorCode());
     }
 
     @Test
@@ -2721,17 +2813,18 @@ class SqsServiceTest {
         raised.validateBatchPayloadSize(queue.getQueueUrl(), "us-east-1", 1_572_864);
         AwsException ex = assertThrows(AwsException.class, () ->
                 raised.validateBatchPayloadSize(queue.getQueueUrl(), "us-east-1", 2_097_153));
-        assertEquals("BatchRequestTooLong", ex.getErrorCode());
+        assertEquals("AWS.SimpleQueueService.BatchRequestTooLong", ex.getErrorCode());
     }
 
     @Test
     void sendMessage_withAwsTraceHeader_isStoredAndReturnedOnReceive() {
         Queue q = sqsService.createQueue("traced", null, "us-east-1");
         sqsService.sendMessage(q.getQueueUrl(), "hi", 0, null, null, null,
-                "Root=1-abc-def", "us-east-1");
+                List.of(new SqsSystemAttributes.Attribute("AWSTraceHeader", "String",
+                        "Root=1-5759e988-bd862e3fe1be46a994272793", null)), "us-east-1");
         List<Message> received = sqsService.receiveMessage(q.getQueueUrl(), 1, 30, 0, "us-east-1");
         assertEquals(1, received.size());
-        assertEquals("Root=1-abc-def", received.get(0).getAwsTraceHeader());
+        assertEquals("Root=1-5759e988-bd862e3fe1be46a994272793", received.get(0).getAwsTraceHeader());
     }
 
     @Test

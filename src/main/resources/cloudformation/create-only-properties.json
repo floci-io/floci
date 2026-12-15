@@ -186,7 +186,8 @@
     "EncryptionKeyArn"
   ],
   "AWS::BedrockAgentCore::Runtime": [
-    "AgentRuntimeName"
+    "AgentRuntimeName",
+    "CpuConfigurations"
   ],
   "AWS::BedrockAgentCore::RuntimeEndpoint": [
     "AgentRuntimeId",
@@ -209,6 +210,8 @@
     "PermissionModel",
     "StackSetName"
   ],
+  "AWS::CloudFormation::WaitCondition": [],
+  "AWS::CloudFormation::WaitConditionHandle": [],
   "AWS::CloudFront::CachePolicy": [],
   "AWS::CloudFront::ConnectionGroup": [
     "Name"
@@ -237,6 +240,10 @@
   "AWS::CloudWatch::Dashboard": [
     "DashboardName"
   ],
+  "AWS::CloudWatch::OTelEnrichment": [],
+  "AWS::CloudWatch::ResourceMetricsConfiguration": [
+    "ResourceArn"
+  ],
   "AWS::CodeBuild::Project": [
     "Name"
   ],
@@ -250,6 +257,10 @@
     "ComputePlatform",
     "ZonalConfig",
     "TrafficRoutingConfig"
+  ],
+  "AWS::CodeDeploy::DeploymentGroup": [
+    "DeploymentGroupName",
+    "ApplicationName"
   ],
   "AWS::CodePipeline::CustomActionType": [
     "Category",
@@ -306,7 +317,9 @@
   "AWS::Config::ConfigRule": [
     "ConfigRuleName"
   ],
-  "AWS::DSQL::Cluster": [],
+  "AWS::DSQL::Cluster": [
+    "Source"
+  ],
   "AWS::DynamoDB::GlobalTable": [
     "TableName"
   ],
@@ -319,6 +332,9 @@
     "TransferAddress",
     "IpamPoolId",
     "Address"
+  ],
+  "AWS::EC2::EgressOnlyInternetGateway": [
+    "VpcId"
   ],
   "AWS::EC2::FlowLog": [
     "DeliverCrossAccountRole",
@@ -336,6 +352,7 @@
   ],
   "AWS::EC2::Instance": [
     "AvailabilityZone",
+    "AvailabilityZoneId",
     "CpuOptions",
     "ElasticGpuSpecifications",
     "ElasticInferenceAccelerators",
@@ -870,6 +887,9 @@
     "FilterName",
     "LogGroupName"
   ],
+  "AWS::ObservabilityAdmin::TelemetryEnrichment": [
+    "Scope"
+  ],
   "AWS::Organizations::Account": [],
   "AWS::Organizations::Organization": [],
   "AWS::Organizations::OrganizationalUnit": [
@@ -1054,6 +1074,7 @@
   "AWS::SSM::Parameter": [
     "Name"
   ],
+  "AWS::SSO::Instance": [],
   "AWS::Scheduler::Schedule": [
     "Name"
   ],

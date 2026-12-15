@@ -50,6 +50,22 @@ class PaymentCryptographyCryptoTest {
     }
 
     @Test
+    void theCmacOfATdesKeyIsTheOneOfTheStandard() {
+        // The same algorithm over the eight-byte block of Triple DES, with the reduction
+        // constant that goes with a sixty-four bit block. The values are the ones the
+        // library computes for the same key and the same messages.
+        byte[] key = PaymentCryptographyCrypto.fromHex(
+                "0123456789abcdeffedcba987654321089abcdef01234567");
+        assertEquals("85a80ee0e0f1a8f5", tdesMac(key, ""));
+        assertEquals("9ae00f69f9036fdf", tdesMac(key, M1));
+        assertEquals("55668bae82944ed8", tdesMac(key, M1 + M2));
+        // A block that is whole is exclusive-ored with the first subkey, and one that is
+        // padded with the second.
+        assertEquals("b2f2ef5d7ed819fb", tdesMac(key, M1.substring(0, 16)));
+        assertEquals("c706f4367f8f578f", tdesMac(key, M1.substring(0, 8)));
+    }
+
+    @Test
     void theCheckValueIsTheLeftmostThreeBytesOfTheCmacOfZeroes() {
         // The check value is the CMAC of a whole block of zeroes, which is not the CMAC of
         // the empty message: a whole block is exclusive-ored with the first subkey.
@@ -226,6 +242,12 @@ class PaymentCryptographyCryptoTest {
         assertEquals("3FD539", PaymentCryptographyCrypto.checkValue(
                 "0123456789ABCDEFFEDCBA987654321089ABCDEF01234567",
                 PaymentCryptographyKeyAlgorithm.TDES_3KEY));
+    }
+
+    /** The CMAC of a message under a Triple DES key, in hexadecimal. */
+    private static String tdesMac(byte[] key, String messageHex) {
+        return PaymentCryptographyCrypto.toHex(PaymentCryptographyCrypto.cmacTdes(key,
+                PaymentCryptographyCrypto.fromHex(messageHex)));
     }
 
     private static String mac(String messageHex) {

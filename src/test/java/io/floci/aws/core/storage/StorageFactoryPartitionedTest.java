@@ -4,6 +4,8 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.testing.FileSystemAssumptions;
+import io.floci.core.storage.WalDialect;
+import io.floci.core.storage.WalStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.core.type.TypeReference;
@@ -95,7 +97,7 @@ class StorageFactoryPartitionedTest {
     @Test
     void walModeMigratesALegacyWalStoreIncludingItsUncompactedLog() {
         WalStorage<String, Map<String, String>> legacy = new WalStorage<>(tempDir.resolve("svc-items-snapshot.json"),
-                tempDir.resolve("svc-items.wal"), TYPE, Long.MAX_VALUE);
+                tempDir.resolve("svc-items.wal"), TYPE, Long.MAX_VALUE, WalDialect.AWS_CBOR);
         legacy.load();
         legacy.put("000000000000/table-a", Map.of("k", "v"));
         legacy.flush();
@@ -113,7 +115,7 @@ class StorageFactoryPartitionedTest {
     @Test
     void hybridModeMigratesALegacyWalStoreIncludingItsUncompactedLog() {
         WalStorage<String, Map<String, String>> legacy = new WalStorage<>(tempDir.resolve("svc-items-snapshot.json"),
-                tempDir.resolve("svc-items.wal"), TYPE, Long.MAX_VALUE);
+                tempDir.resolve("svc-items.wal"), TYPE, Long.MAX_VALUE, WalDialect.AWS_CBOR);
         legacy.load();
         legacy.put("000000000000/table-a", Map.of("k", "v"));
         legacy.flush();
@@ -130,7 +132,7 @@ class StorageFactoryPartitionedTest {
     @Test
     void anEmptyDirectoryLeftBehindStillMigratesALegacyWalStore() throws Exception {
         WalStorage<String, Map<String, String>> legacy = new WalStorage<>(tempDir.resolve("svc-items-snapshot.json"),
-                tempDir.resolve("svc-items.wal"), TYPE, Long.MAX_VALUE);
+                tempDir.resolve("svc-items.wal"), TYPE, Long.MAX_VALUE, WalDialect.AWS_CBOR);
         legacy.load();
         legacy.put("000000000000/table-a", Map.of("k", "v"));
         legacy.shutdown();
@@ -146,7 +148,7 @@ class StorageFactoryPartitionedTest {
     @Test
     void theLegacyStoreWrittenLastIsTheOneMigrated() throws Exception {
         WalStorage<String, Map<String, String>> legacy = new WalStorage<>(tempDir.resolve("svc-items-snapshot.json"),
-                tempDir.resolve("svc-items.wal"), TYPE, Long.MAX_VALUE);
+                tempDir.resolve("svc-items.wal"), TYPE, Long.MAX_VALUE, WalDialect.AWS_CBOR);
         legacy.load();
         legacy.put("000000000000/table-a", Map.of("k", "from-wal"));
         legacy.shutdown();
@@ -167,7 +169,7 @@ class StorageFactoryPartitionedTest {
     void aMigrationThatCannotWriteLeavesTheLegacyLogInPlace() throws Exception {
         FileSystemAssumptions.assumePosixPermissions(tempDir);
         WalStorage<String, Map<String, String>> legacy = new WalStorage<>(tempDir.resolve("svc-items-snapshot.json"),
-                tempDir.resolve("svc-items.wal"), TYPE, Long.MAX_VALUE);
+                tempDir.resolve("svc-items.wal"), TYPE, Long.MAX_VALUE, WalDialect.AWS_CBOR);
         legacy.load();
         legacy.put("000000000000/table-a", Map.of("k", "only-in-the-log"));
         Path log = tempDir.resolve("svc-items.wal");
@@ -176,11 +178,14 @@ class StorageFactoryPartitionedTest {
         Path staging = tempDir.resolve("svc-items" + PartitionedFileStorage.MIGRATING_SUFFIX);
         Files.createDirectories(staging.resolve("blocker"));
         Files.setPosixFilePermissions(staging, PosixFilePermissions.fromString("r-xr-xr-x"));
+        // The failed factory still holds the data directory's lock; it is shut down before the next one opens.
+        StorageFactory failed = newFactory("wal");
         try {
             assumeFalse(Files.isWritable(staging), "the directory stays writable for this user");
-            assertThrows(UncheckedIOException.class, () -> newFactory("wal")
-                    .createPartitioned("svc", "svc-items.json", TYPE, String.class, 1));
+            assertThrows(UncheckedIOException.class,
+                    () -> failed.createPartitioned("svc", "svc-items.json", TYPE, String.class, 1));
         } finally {
+            failed.shutdownAll();
             Files.setPosixFilePermissions(staging, PosixFilePermissions.fromString("rwxr-xr-x"));
         }
 

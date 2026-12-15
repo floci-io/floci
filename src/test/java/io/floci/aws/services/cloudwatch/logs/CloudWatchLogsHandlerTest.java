@@ -3,9 +3,9 @@ package io.floci.aws.services.cloudwatch.logs;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.logs.model.LogStream;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -447,6 +447,42 @@ class CloudWatchLogsHandlerTest {
         assertEquals(2, events.size());
         assertEquals(STREAM, events.get(0).path("logStreamName").asString());
         assertEquals(otherStream, events.get(1).path("logStreamName").asString());
+    }
+
+    @Test
+    void filterLogEventsByStreamNamePrefix() {
+        String otherStream = "application";
+        service.createLogStream(GROUP, otherStream, REGION);
+        long now = System.currentTimeMillis();
+        service.putLogEvents(GROUP, STREAM, List.of(Map.of("timestamp", now, "message", "match")), REGION);
+        service.putLogEvents(GROUP, otherStream, List.of(Map.of("timestamp", now, "message", "other")), REGION);
+
+        ObjectNode request = MAPPER.createObjectNode();
+        request.put("logGroupName", GROUP);
+        request.put("logStreamNamePrefix", "postgresql.");
+
+        Response response = handler.handle("FilterLogEvents", request, REGION);
+        JsonNode events = ((ObjectNode) response.getEntity()).path("events");
+        assertEquals(1, events.size());
+        assertEquals(STREAM, events.get(0).path("logStreamName").asString());
+
+        request.put("logStreamNamePrefix", "missing.");
+        response = handler.handle("FilterLogEvents", request, REGION);
+        assertEquals(0, ((ObjectNode) response.getEntity()).path("events").size());
+    }
+
+    @Test
+    void filterLogEventsRejectsBothStreamSelectors() {
+        ObjectNode request = MAPPER.createObjectNode();
+        request.put("logGroupName", GROUP);
+        request.put("logStreamNamePrefix", "postgresql.");
+        request.putArray("logStreamNames").add(STREAM);
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> handler.handle("FilterLogEvents", request, REGION));
+        assertEquals("InvalidParameterException", error.getErrorCode());
+        assertEquals("Cannot call FilterLogEvents with both logStreamNames and logStreamNamePrefix",
+                error.getMessage());
     }
 
     @Test

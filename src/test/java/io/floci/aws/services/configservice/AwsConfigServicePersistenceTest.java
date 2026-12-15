@@ -12,6 +12,7 @@ import io.floci.aws.services.configservice.model.ConformancePackInputParameter;
 import io.floci.aws.services.configservice.model.DeliveryChannel;
 import io.floci.aws.services.configservice.model.RecordingGroup;
 import io.floci.aws.testing.StorageFactories;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -37,6 +38,16 @@ class AwsConfigServicePersistenceTest {
 
     @TempDir
     Path storageDir;
+
+    /** The factory the last {@link #restartedService} opened. */
+    private StorageFactory running;
+
+    @AfterEach
+    void stopTheRunningFactory() {
+        if (running != null) {
+            running.shutdownAll();
+        }
+    }
 
     @Test
     void durableResourcesAndTagsSurviveRestart() {
@@ -204,10 +215,16 @@ class AwsConfigServicePersistenceTest {
         assertNull(status.lastStartTime());
     }
 
-    /** A service over a fresh factory and fresh backends that load whatever is on disk. */
+    /**
+     * A service over a fresh factory and fresh backends that load whatever is on disk. The previous instance's
+     * factory is stopped first, as a restarted emulator stops before it starts again.
+     */
     private AwsConfigService restartedService() {
-        AwsConfigService service = new AwsConfigService(new RegionResolver(REGION, "000000000000"),
-                StorageFactories.open(storageDir, "persistent", "000000000000"));
+        if (running != null) {
+            running.shutdownAll();
+        }
+        running = StorageFactories.open(storageDir, "persistent", "000000000000");
+        AwsConfigService service = new AwsConfigService(new RegionResolver(REGION, "000000000000"), running);
         service.initializeStorage();
         return service;
     }

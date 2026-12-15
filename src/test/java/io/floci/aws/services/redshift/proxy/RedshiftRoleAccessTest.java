@@ -11,6 +11,7 @@ import org.mockito.ArgumentCaptor;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -44,7 +45,7 @@ class RedshiftRoleAccessTest {
     @Test
     void authorizeRoleActionThrowsWhenEnforcedPolicyDeniesTheAction() {
         S3Service s3 = mock(S3Service.class);
-        when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         IamService iamService = mock(IamService.class);
         String roleArn = "arn:aws:iam::111111111111:role/spectrum-role";
         // An empty identity-policy list simulates a role with no attached grants, so
@@ -176,9 +177,49 @@ class RedshiftRoleAccessTest {
     }
 
     @Test
+    void authorizeRoleActionTakesAGrantTheBucketOwnersPolicyMakesToTheRole() {
+        // Within one account a bucket policy grants on its own, as the identity policies do; another account's bucket
+        // policy does not, the role's own policies having to allow the call there.
+        String roleArn = "arn:aws:iam::111111111111:role/spectrum-role";
+        S3Service s3 = mock(S3Service.class);
+        when(s3.checksAccess()).thenReturn(true);
+        when(s3.policyOfBucketOwnedBy("bucket", "111111111111")).thenReturn(Optional.of("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"%s"},
+                 "Action":"s3:GetObject","Resource":"arn:aws:s3:::bucket/*"}]}""".formatted(roleArn)));
+        IamService iamService = mock(IamService.class);
+        when(iamService.resolvePrincipalContext(roleArn)).thenReturn(CallerContext.of(List.of()));
+
+        RedshiftRoleAccess.authorizeRoleAction(s3, iamService, roleArn, "s3:GetObject", "arn:aws:s3:::bucket/key");
+        assertThrows(S3CopySimulator.S3TransferException.class, () -> RedshiftRoleAccess.authorizeRoleAction(s3,
+                iamService, roleArn, "s3:GetObject", "arn:aws:s3:::elsewhere/key"));
+    }
+
+    @Test
+    void authorizeRoleActionEvaluatesTheBucketPolicyWithTheKeysS3Offers() {
+        // A deny of any request outside the bucket owner's account, as data perimeters write it: the request names the
+        // owner's account as S3 does, so the deny does not refuse a grant within it.
+        String roleArn = "arn:aws:iam::111111111111:role/spectrum-role";
+        S3Service s3 = mock(S3Service.class);
+        when(s3.checksAccess()).thenReturn(true);
+        when(s3.policyOfBucketOwnedBy("bucket", "111111111111")).thenReturn(Optional.of("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"AWS":"%s"},
+                 "Action":"s3:GetObject","Resource":"arn:aws:s3:::bucket/*"},
+                 {"Effect":"Deny","Principal":"*","Action":"s3:*","Resource":"arn:aws:s3:::bucket/*",
+                  "Condition":{"StringNotEquals":{"aws:ResourceAccount":"111111111111"}}}]}""".formatted(roleArn)));
+        IamService iamService = mock(IamService.class);
+        when(iamService.resolvePrincipalContext(roleArn)).thenReturn(CallerContext.of(List.of()));
+
+        assertThrows(S3CopySimulator.S3TransferException.class, () -> RedshiftRoleAccess.authorizeRoleAction(s3,
+                iamService, roleArn, "s3:GetObject", "arn:aws:s3:::bucket/key"));
+        when(s3.principalRequestContext("s3:GetObject", "arn:aws:s3:::bucket/key"))
+                .thenReturn(Map.of("aws:ResourceAccount", List.of("111111111111")));
+        RedshiftRoleAccess.authorizeRoleAction(s3, iamService, roleArn, "s3:GetObject", "arn:aws:s3:::bucket/key");
+    }
+
+    @Test
     void authorizeRoleActionAllowsWhatTheIdentityPolicyGrants() {
         S3Service s3 = mock(S3Service.class);
-        when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         IamService iamService = mock(IamService.class);
         when(iamService.resolvePrincipalContext(ROLE_ARN)).thenReturn(CallerContext.of(List.of("""
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}""")));
@@ -189,7 +230,7 @@ class RedshiftRoleAccessTest {
     @Test
     void authorizeRoleListHonoursAnS3PrefixCondition() {
         S3Service s3 = mock(S3Service.class);
-        when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         IamService iamService = mock(IamService.class);
         when(iamService.resolvePrincipalContext(ROLE_ARN)).thenReturn(CallerContext.of(List.of("""
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:ListBucket",
@@ -206,7 +247,7 @@ class RedshiftRoleAccessTest {
     @Test
     void aMissingBucketIsNotReportedAsAccessDenied() {
         S3Service s3 = mock(S3Service.class);
-        when(s3.isAuthEnforced()).thenReturn(false);
+        when(s3.checksAccess()).thenReturn(false);
         IamService iamService = mock(IamService.class);
         RedshiftRoleAccess.RoleSession session = new RedshiftRoleAccess.RoleSession("ASIAX", "secret", "token");
         doThrow(new AwsException("NoSuchBucket", "The specified bucket does not exist", 404)).when(s3)
@@ -222,7 +263,7 @@ class RedshiftRoleAccessTest {
     @Test
     void aBucketPolicyDenyIsReportedAsAccessDeniedForListAndRead() {
         S3Service s3 = mock(S3Service.class);
-        when(s3.isAuthEnforced()).thenReturn(false);
+        when(s3.checksAccess()).thenReturn(false);
         IamService iamService = mock(IamService.class);
         RedshiftRoleAccess.RoleSession session = new RedshiftRoleAccess.RoleSession("ASIAX", "secret", "token");
         doThrow(new AwsException("AccessDenied", "Access Denied", 403)).when(s3)
@@ -243,7 +284,7 @@ class RedshiftRoleAccessTest {
     @Test
     void authorizeRoleActionSkipsCheckWhenEnforcementDisabled() {
         S3Service s3 = mock(S3Service.class);
-        when(s3.isAuthEnforced()).thenReturn(false);
+        when(s3.checksAccess()).thenReturn(false);
         IamService iamService = mock(IamService.class);
 
         RedshiftRoleAccess.authorizeRoleAction(s3, iamService, "arn:aws:iam::111111111111:role/x",
@@ -270,7 +311,7 @@ class RedshiftRoleAccessTest {
 
     private void authorizeRoleWithOrganizationPolicy(String roleArn) {
         S3Service s3 = mock(S3Service.class);
-        when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         IamService iamService = mock(IamService.class);
         when(iamService.resolvePrincipalContext(roleArn)).thenReturn(CallerContext.of(List.of("""
                 {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"s3:GetObject","Resource":"*"}]}""")));

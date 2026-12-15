@@ -109,5 +109,15 @@ class CognitoTotpMfaIntegrationTest {
         JsonNode nextStep = cognitoJson("RespondToAuthChallenge",
                 challengeResponse.formatted(clientId, reuseSession, nextStepCode));
         assertFalse(nextStep.path("AuthenticationResult").path("AccessToken").asString().isEmpty());
+
+        String deleteToken = """
+                {"UserPoolId":"%s","Username":"totp-user"}
+                """.formatted(poolId);
+        cognitoAction("AdminDeleteSoftwareToken", deleteToken).then().statusCode(200);
+        assertEquals("MFA_SETUP", cognitoJson("InitiateAuth", loginRequest).path("ChallengeName").asString());
+        cognitoAction("AdminDeleteSoftwareToken", deleteToken)
+                .then().statusCode(400)
+                .body("__type", equalTo("ResourceNotFoundException"))
+                .body("message", equalTo("Software token MFA has not been configured for this user."));
     }
 }

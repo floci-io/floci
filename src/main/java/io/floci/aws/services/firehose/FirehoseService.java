@@ -973,9 +973,11 @@ public class FirehoseService implements ResourceProvider, StoredResourceArns {
 
     public record DeliveryStreamPage(List<String> names, boolean hasMore) {}
 
-    public DeliveryStreamPage listDeliveryStreams(int limit, String exclusiveStartName) {
+    public DeliveryStreamPage listDeliveryStreams(int limit, String exclusiveStartName, String deliveryStreamType) {
         String regionPrefix = currentRegion() + "/";
         List<String> names = streamStore.scan(k -> k.startsWith(regionPrefix)).stream()
+                .filter(stream -> deliveryStreamType == null
+                        || deliveryStreamType.equals(stream.getDeliveryStreamType()))
                 .map(DeliveryStreamDescription::getDeliveryStreamName)
                 .sorted()
                 .filter(name -> exclusiveStartName == null || name.compareTo(exclusiveStartName) > 0)

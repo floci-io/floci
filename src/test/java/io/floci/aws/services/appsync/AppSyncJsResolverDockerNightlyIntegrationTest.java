@@ -477,6 +477,7 @@ class AppSyncJsResolverDockerNightlyIntegrationTest {
     @BeforeAll
     static void configure() {
         SidecarContainersProfile.requireDockerAndImage("floci.services.appsync.graphql-image");
+        SidecarContainersProfile.requireDockerAndImage("floci.services.appsync.js-runtime.image");
         RestAssuredJsonUtils.configureAwsContentTypes();
     }
 

@@ -47,8 +47,7 @@ China and GovCloud user guides for what neither transcribes, are the sources her
   `DistributionSummary$DomainName`, and `cloudfront.cn` for `aws-cn` from the China guide's
   CloudFront page (`CLOUDFRONT_SUFFIX_SENTENCES`),
   https://docs.amazonaws.cn/en_us/aws/latest/userguide/cloudfront.html -> cn/cloudfront.md, whose
-  Markdown rendering escapes the asterisk (`\\*.cloudfront.cn`). The other partitions have no
-  CloudFront.
+  Markdown rendering escapes the asterisk (`\\*.cloudfront.cn`).
 - The Route 53 hosted zone of an API Gateway regional endpoint: the data plane table of the General
   Reference page (`APIGATEWAY_ENDPOINT_ROW`),
   https://docs.aws.amazon.com/general/latest/gr/apigateway.html -> ../gr-apigateway.md, a sibling of
@@ -98,8 +97,8 @@ GO_ROW_RE = re.compile(r'^\s*endpoints\.([A-Za-z0-9]+)RegionID:\s*"([A-Z0-9]+)",
 TS_ROW_RE = re.compile(r"^\s*'([a-z0-9-]+)':\s*'([A-Z0-9]+)',")
 TS_ENUM_RE = re.compile(r"^\s*(\w+)\s*=\s*'([a-z-]+)',")
 TS_PARTITION_ROW_RE = re.compile(r"^\s*\[Partition\.(\w+)\]:\s*'([^']+)',")
-GO_CLOUDFRONT_RE = re.compile(r'endpoints\.(\w+)PartitionID\s*\{\s*\n\s*return "([A-Z0-9]+)"', re.MULTILINE)
-GO_CLOUDFRONT_DEFAULT_RE = re.compile(r'\}\s*\n\s*return "([A-Z0-9]+)" // See https://docs\.aws\.amazon\.com')
+GO_CLOUDFRONT_RE = re.compile(r'endpoints\.(\w+)PartitionID\s*(?:\{|:)\s*\n\s*return "([A-Z0-9]+)"', re.MULTILINE)
+GO_CLOUDFRONT_DEFAULT_RE = re.compile(r'(?:\}|default:)\s*\n\s*return "([A-Z0-9]+)" // See https://docs\.aws\.amazon\.com')
 CDK_CLOUDFRONT_RE = re.compile(r"\['([a-z-]+)'\]:\s*\{\s*zoneId:\s*'([A-Z0-9]+)'")
 VPCE_LIST_RE = re.compile(r"'([a-z0-9-]+)':\s*\[([^\]]*)\]", re.DOTALL)
 VPCE_CASE_RE = re.compile(r"((?:\s*case '[a-z0-9-]+':\n)+)\s*return '([a-z0-9.-]+)';")
@@ -124,8 +123,12 @@ CONSOLE_HOST_SENTENCES = {
 # is addressed to). The page's text sets the region placeholder and the example provider id apart with
 # spaces, `https:// region-code .signin. amazonaws-eusc.eu /saml/acs/ SAMLSP4SHN3UIS2D558H46 `; the
 # pattern takes the host's domain and drops the example id for an `{id}` placeholder.
+# Native Markdown wraps replaceable tokens in double braces.
+SAML_REGION_PLACEHOLDER = r"(?:region-code|\{\{region-code\}\})"
+SAML_PROVIDER_PLACEHOLDER = r"(?:[A-Z0-9]{22,64}|\{\{[A-Z0-9]{22,64}\}\})"
 SAML_REGIONAL_ACS = re.compile(
-    r'"saml:aud":\s*"https://\s*region-code\s*\.signin\.\s*([a-z0-9.-]+?)\s*/saml/acs/\s*[A-Z0-9]{22,64}\s*"')
+    r'"saml:aud":\s*"https://\s*' + SAML_REGION_PLACEHOLDER
+    + r'\s*\.signin\.\s*([a-z0-9.-]+?)\s*/saml/acs/\s*' + SAML_PROVIDER_PLACEHOLDER + r'\s*"')
 SAML_REGIONAL_ACS_SENTENCES = {
     "aws": ("aws/id_roles_providers_enable-console-saml.md", SAML_REGIONAL_ACS),
     "aws-eusc": ("eusc/id_roles_providers_enable-console-saml.md", SAML_REGIONAL_ACS),
@@ -133,8 +136,9 @@ SAML_REGIONAL_ACS_SENTENCES = {
 # partition -> (SAML assertions page, the sign-in URL example without the provider id). The commercial
 # page calls the region code optional, the EUSC one required; the example after that sentence is the URL.
 SAML_REGIONAL_SIGN_IN = re.compile(
-    r"sign-in URL format with the (?:optional|required) region-code\s*\.\s*"
-    r"https://\s*region-code\s*\.signin\.([a-z0-9.-]+?)/saml\s")
+    r"sign-in URL format with the (?:optional|required)\s+(?:region-code|`region-code`)\s*\.\s*"
+    r"(?P<delimiter>`?)https://\s*" + SAML_REGION_PLACEHOLDER
+    + r"\s*\.signin\.(?P<value>[a-z0-9.-]+?)/saml(?P=delimiter)\s")
 SAML_REGIONAL_SIGN_IN_SENTENCES = {
     "aws": ("aws/id_roles_providers_create_saml_assertions.md", SAML_REGIONAL_SIGN_IN),
     "aws-eusc": ("eusc/id_roles_providers_create_saml_assertions.md", SAML_REGIONAL_SIGN_IN),
@@ -159,7 +163,7 @@ APIGATEWAY_ENDPOINTS_URL = "https://docs.aws.amazon.com/general/latest/gr/apigat
 APIGATEWAY_ENDPOINTS_PAGE = "gr-apigateway.md"
 APIGATEWAY_ENDPOINT_HOST = re.compile(r"\bexecute-api\.[a-z0-9-]+\.")
 APIGATEWAY_ENDPOINT_ROW = re.compile(
-    r"^\|[^|\n]*\|\s*([a-z0-9-]+)\s*\|\s*execute-api\.\1\.[a-z0-9.-]+\s*\|\s*HTTPS\s*\|\s*(Z[0-9A-Z]+)\s*$",
+    r"^\|[^|\n]*\|\s*([a-z0-9-]+)\s*\|\s*execute-api\.\1\.[a-z0-9.-]+\s*\|\s*HTTPS\s*\|\s*(Z[0-9A-Z]+)[ \t]*\|?[ \t]*\r?$",
     re.MULTILINE)
 RDS_ZONE_SENTENCES = {
     "us-east-1": ("rds/describe-db-instances.txt", re.compile(
@@ -173,7 +177,7 @@ GUIDE_PAGES = sorted({page for page, _ in CONSOLE_HOST_SENTENCES.values()}
                      | {APIGATEWAY_REGIONAL_ZONE_PAGE}
                      | {page for page, _ in RDS_ZONE_SENTENCES.values()})
 GO_PARTITION_IDS = {"AwsCn": "aws-cn", "AwsUsGov": "aws-us-gov", "AwsIso": "aws-iso", "AwsIsoB": "aws-iso-b",
-                    "AwsIsoE": "aws-iso-e", "AwsIsoF": "aws-iso-f", "Aws": "aws"}
+                    "AwsIsoE": "aws-iso-e", "AwsIsoF": "aws-iso-f", "AwsEusc": "aws-eusc", "Aws": "aws"}
 
 
 # --------------------------------------------------------------------------- #
@@ -265,7 +269,8 @@ def parse_vpc_endpoint_exceptions(text: str) -> tuple[dict[str, list[str]], dict
 def parse_guide_sentence(text: str, sentence: re.Pattern[str], page: str) -> str:
     """The one value `sentence` states in a guide page; a page that lost the sentence, or states two
     different values with it, is an error rather than a guess."""
-    values = sorted({match.group(1).rstrip(".") for match in sentence.finditer(text)})
+    value_group = sentence.groupindex.get("value", 1)
+    values = sorted({match.group(value_group).rstrip(".") for match in sentence.finditer(text)})
     if len(values) != 1:
         raise ValueError(f"{page}: expected one value from /{sentence.pattern}/, found {values}")
     return values[0]

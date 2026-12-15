@@ -3,7 +3,6 @@ package io.floci.aws.services.eks;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterStatus;
 import io.floci.aws.services.eks.model.CreatePodIdentityAssociationRequest;
@@ -12,6 +11,7 @@ import io.floci.aws.services.eks.model.PodIdentityAssociationSummary;
 import io.floci.aws.services.eks.model.UpdatePodIdentityAssociationRequest;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 

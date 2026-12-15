@@ -1,6 +1,7 @@
 package io.floci.aws.services.emrcontainers;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.HttpProbes;
 import io.floci.aws.services.emrserverless.EmrServerlessJobRunService;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.aws.services.emrserverless.SessionServers;
@@ -8,11 +9,8 @@ import io.floci.aws.services.emrserverless.SparkJobRunner;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
-import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -732,22 +730,9 @@ final class EmrContainersGateways {
 
     /**
      * Why no gateway answers at {@code host} and {@code port}, or null once one does: any HTTP answer to its API's
-     * root says jupyter_server runs. A port Docker publishes takes a connection before the server in the container
-     * listens, so a connection alone says nothing.
+     * root says jupyter_server runs ({@link HttpProbes}).
      */
     static String unanswered(HttpClient client, String host, int port) {
-        HttpRequest request = HttpRequest.newBuilder(URI.create("http://" + host + ":" + port + "/api"))
-                .timeout(PROBE_TIMEOUT)
-                .GET()
-                .build();
-        try {
-            client.send(request, HttpResponse.BodyHandlers.discarding());
-            return null;
-        } catch (IOException e) {
-            return e.toString();
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return "interrupted";
-        }
+        return HttpProbes.unanswered(client, URI.create("http://" + host + ":" + port + "/api"), PROBE_TIMEOUT);
     }
 }

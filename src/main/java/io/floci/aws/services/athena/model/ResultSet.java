@@ -1,5 +1,6 @@
 package io.floci.aws.services.athena.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
@@ -36,6 +37,8 @@ public class ResultSet {
 
     @RegisterForReflection
     public static class Datum {
+        /** Athena returns a NULL as a datum without a value, which a client tells from an empty string. */
+        @JsonInclude(JsonInclude.Include.NON_NULL)
         @JsonProperty("VarCharValue")
         private String varCharValue;
 

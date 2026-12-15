@@ -80,22 +80,52 @@ public final class CidrCanonicalizer {
      */
     public static boolean contains(String cidr, String ip) {
         Optional<ParsedCidr> parsed = parse(cidr);
-        if (parsed.isEmpty() || ip == null || ip.isBlank()) {
-            return false;
-        }
-        InetAddress address;
-        try {
-            address = InetAddress.ofLiteral(ip);
-        } catch (IllegalArgumentException ignored) {
+        Optional<InetAddress> address = literal(ip);
+        if (parsed.isEmpty() || address.isEmpty()) {
             // A malformed address cannot belong to a CIDR block.
             return false;
         }
         ParsedCidr block = parsed.get();
         byte[] networkBytes = block.address().getAddress();
-        byte[] addressBytes = address.getAddress();
+        byte[] addressBytes = address.get().getAddress();
         return networkBytes.length == addressBytes.length
                 && Arrays.equals(maskHostBits(networkBytes, block.prefixLength()),
                         maskHostBits(addressBytes, block.prefixLength()));
+    }
+
+    /**
+     * Tests whether two literal addresses are the same address, however each is spelled, so
+     * {@code 2001:db8::42} and {@code 2001:0db8:0:0:0:0:0:42} are one address. Malformed inputs
+     * and addresses from different families are not the same, as written: the IPv4-mapped
+     * {@code ::ffff:203.0.113.42} is not {@code 203.0.113.42}, although {@link InetAddress}
+     * parses both to the same four bytes, so the family is read from the text rather than the
+     * byte length. An IPv6 address with a zone ({@code fe80::1%1}) is not compared, since the
+     * bytes would drop the zone. Neither input triggers DNS resolution.
+     */
+    public static boolean sameAddress(String a, String b) {
+        Optional<InetAddress> first = literal(a);
+        Optional<InetAddress> second = literal(b);
+        return first.isPresent() && second.isPresent()
+                && a.indexOf('%') < 0 && b.indexOf('%') < 0
+                && (a.indexOf(':') >= 0) == (b.indexOf(':') >= 0)
+                && Arrays.equals(first.get().getAddress(), second.get().getAddress());
+    }
+
+    /**
+     * Parses a literal address. {@link InetAddress#ofLiteral(String)} never resolves a hostname:
+     * a non-literal input throws instead of falling through to DNS, which is exactly what a
+     * malformed address must do.
+     */
+    private static Optional<InetAddress> literal(String ip) {
+        if (ip == null || ip.isBlank()) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(InetAddress.ofLiteral(ip));
+        } catch (IllegalArgumentException ignored) {
+            // Not a literal address.
+            return Optional.empty();
+        }
     }
 
     private static Optional<ParsedCidr> parse(String cidr) {
@@ -121,15 +151,11 @@ public final class CidrCanonicalizer {
             return Optional.empty();
         }
 
-        InetAddress address;
-        try {
-            // ofLiteral never resolves a hostname; a non-literal input throws instead
-            // of falling through to DNS, which is exactly what a malformed address
-            // half of a CIDR must do.
-            address = InetAddress.ofLiteral(addressPart);
-        } catch (IllegalArgumentException e) {
+        Optional<InetAddress> literal = literal(addressPart);
+        if (literal.isEmpty()) {
             return Optional.empty();
         }
+        InetAddress address = literal.get();
 
         int maxPrefixLength = address instanceof Inet4Address ? 32 : 128;
         if (prefixLength > maxPrefixLength) {

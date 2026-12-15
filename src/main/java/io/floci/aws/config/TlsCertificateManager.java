@@ -4,8 +4,8 @@ import io.floci.aws.core.common.DomainNames;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.Resettable;
-import io.floci.aws.services.acm.CertificateGenerator;
-import io.floci.aws.services.acm.model.KeyAlgorithm;
+import io.floci.aws.core.common.tls.TlsCertificateGenerator;
+import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import io.quarkus.tls.CertificateUpdatedEvent;
 import io.quarkus.tls.TlsConfiguration;
 import io.quarkus.tls.TlsConfigurationRegistry;
@@ -65,14 +65,14 @@ public class TlsCertificateManager implements Resettable {
     private final FlociCertificateAuthority ca;
     private final TlsConfigurationRegistry registry;
     private final Event<CertificateUpdatedEvent> certificateUpdated;
-    private final CertificateGenerator generator = new CertificateGenerator();
+    private final TlsCertificateGenerator generator = new TlsCertificateGenerator();
     private final Object lock = new Object();
 
     private Set<String> knownHostnames = Set.of();
     private List<String> configuredHostnames = List.of();
     private Set<String> learnedHostnames = new LinkedHashSet<>();
     private KeyPair keyPair;
-    private KeyAlgorithm keyAlgorithm;
+    private TlsKeyAlgorithm keyAlgorithm;
     private boolean loaded;
     /** True between a successful file write and a successful listener swap. */
     private boolean listenerBehindFiles;
@@ -194,7 +194,7 @@ public class TlsCertificateManager implements Resettable {
         try {
             X509Certificate cert = Pem.parseCertificate(Files.readString(certFile));
             keyPair = new KeyPair(cert.getPublicKey(), Pem.parsePrivateKey(Files.readString(keyFile)));
-            keyAlgorithm = generator.detectKeyAlgorithm(cert.getPublicKey());
+            keyAlgorithm = generator.keyAlgorithmOf(cert.getPublicKey());
             Set<String> sans = sansOf(cert);
 
             Path metadataFile = dir.resolve(METADATA_NAME);
@@ -230,7 +230,7 @@ public class TlsCertificateManager implements Resettable {
                 sans.add(name);
             }
         }
-        CertificateGenerator.GeneratedCertificate issued = ca.issueServerCertificate("localhost", sans, keyAlgorithm, keyPair);
+        TlsCertificateGenerator.GeneratedCertificate issued = ca.issueServerCertificate("localhost", sans, keyAlgorithm, keyPair);
 
         Path dir = tlsDir();
         CertificateMetadata metadata = CertificateMetadata.create(configuredHostnames, FlociVersion.current());

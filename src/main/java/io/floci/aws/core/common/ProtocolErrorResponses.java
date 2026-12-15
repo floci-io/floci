@@ -4,6 +4,8 @@ import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -66,6 +68,31 @@ public final class ProtocolErrorResponses {
         return Response.status(status).type(MediaType.APPLICATION_XML).entity(xml.build()).build();
     }
 
+    /**
+     * A JSON error in the shape an OpenAPI definition's error wrapper gives it, its {@code message}, {@code type} and
+     * {@code code} held in the member {@code errorWrapperMember}: Apache Iceberg's {@code IcebergErrorResponse} holds
+     * them in {@code error}.
+     */
+    public static Response wrappedJson(String errorWrapperMember, String code, String message, int status) {
+        Map<String, Object> error = new LinkedHashMap<>();
+        error.put("message", message);
+        error.put("type", code);
+        error.put("code", status);
+        return Response.status(status).type(MediaType.APPLICATION_JSON)
+                .entity(Map.of(errorWrapperMember, error)).build();
+    }
+
+    /**
+     * A REST-JSON error AWS's front end answers before any service sees the request, naming it in the
+     * {@code x-amzn-ErrorType} header alone, as the {@code Missing Authentication Token} an unsigned request gets:
+     * the body carries its {@code message} and no {@code __type}.
+     */
+    public static Response restJson(String errorType, String message, int status) {
+        return Response.status(status).type(MediaType.APPLICATION_JSON)
+                .header("x-amzn-ErrorType", errorType)
+                .entity(Map.of("message", message)).build();
+    }
+
     /** A JSON error in the shape {@link AwsExceptionMapper} gives every other JSON failure. */
     public static Response json(String code, String message, int status) {
         return Response.status(status).type(MediaType.APPLICATION_JSON)
@@ -82,7 +109,7 @@ public final class ProtocolErrorResponses {
             requestContentType = ctx.getHeaderString("Content-Type");
         }
         return CborErrorResponses.of(new AwsException(code, message, status),
-                CborErrorResponses.mediaTypeFor(requestContentType));
+                CborErrorResponses.mediaTypeFor(requestContentType), ProtocolClaim.serviceOf(ctx));
     }
 
     public static boolean isCbor(WireProtocol protocol) {

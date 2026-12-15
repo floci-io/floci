@@ -15,7 +15,9 @@ import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedHashMap;
+import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -991,11 +993,21 @@ class CognitoOAuthControllerTest {
     }
 
     private static ContainerRequestContext requestContext(String poolId) {
-        ContainerRequestContext result = mock(ContainerRequestContext.class);
-        when(result.getProperty(CognitoCustomDomainFilter.POOL_PROPERTY)).thenReturn(poolId);
-        return result;
+        return requestContext(poolId, new MultivaluedHashMap<>());
     }
 
+    /** A request context whose query string carries the given parameters, as a GET-shaped OAuth call would. */
+    private static ContainerRequestContext requestContext(String poolId, MultivaluedMap<String, String> query) {
+        ContainerRequestContext result = mock(ContainerRequestContext.class);
+        when(result.getProperty(CognitoCustomDomainFilter.POOL_PROPERTY)).thenReturn(poolId);
+
+        UriInfo uriInfo = mock(UriInfo.class);
+        when(uriInfo.getQueryParameters()).thenReturn(query);
+        when(uriInfo.getRequestUri()).thenReturn(URI.create("http://localhost:4566/"));
+        when(result.getUriInfo()).thenReturn(uriInfo);
+
+        return result;
+    }
     static Stream<String> tokensThatAreNotJwts() {
         return Stream.of("not-a-token", "a.b.c",
                 jwtShape("{\"kid\":\"x\"}", "signature"),
@@ -1056,6 +1068,18 @@ class CognitoOAuthControllerTest {
         assertOAuthError(response, 400, error);
     }
 
+    @Test
+    void tokenPrefersABodyParameterToTheSameOneInTheQueryString() {
+        MultivaluedHashMap<String, String> query = new MultivaluedHashMap<>();
+        query.add("client_id", "missing-client");
+
+        Response response = controller.token(null, requestContext(null, query), form("grant_type", "authorization_code",
+                "client_id", CLIENT_ID, "code", "not-a-code", "redirect_uri", CALLBACK_URI));
+
+        // The body names the known client, so the call gets as far as the unknown code: had the
+        // query won, the answer would have been invalid_client instead.
+        assertOAuthError(response, "invalid_grant");
+    }
     private void assertOAuthError(Response response, String error, String description) {
         assertOAuthError(response, 400, error);
         assertEquals(description, ((JsonNode) response.getEntity()).path("error_description").asString());

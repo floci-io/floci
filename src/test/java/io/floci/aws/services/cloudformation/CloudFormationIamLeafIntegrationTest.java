@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
@@ -10,7 +11,6 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * End-to-end check that CloudFormation provisions the leaf IAM types into IamService for real
@@ -26,7 +26,7 @@ class CloudFormationIamLeafIntegrationTest {
             "AWS4-HMAC-SHA256 Credential=111122223333/20260205/us-east-1/iam/aws4_request";
 
     @Test
-    void createStackProvisionsAccessKeyAndInstanceProfile() throws InterruptedException {
+    void createStackProvisionsAccessKeyAndInstanceProfile() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String userName = "leaf-user-" + suffix;
         String roleName = "leaf-role-" + suffix;
@@ -68,7 +68,7 @@ class CloudFormationIamLeafIntegrationTest {
                 """.formatted(userName, roleName, profileName);
 
         String stackId = createStack(stackName, template);
-        awaitStackStatus(stackId, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackId, "CREATE_COMPLETE", CFN_AUTH);
 
         String stackXml = describeStacks(stackId);
         String keyRef = outputValue(stackXml, "KeyRef");
@@ -92,7 +92,7 @@ class CloudFormationIamLeafIntegrationTest {
             .body(containsString("<InstanceProfileName>" + profileName + "</InstanceProfileName>"));
 
         deleteStack(stackName);
-        awaitStackStatus(stackId, "DELETE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackId, "DELETE_COMPLETE", CFN_AUTH);
 
         // The instance profile is gone after the stack delete.
         given()
@@ -108,7 +108,7 @@ class CloudFormationIamLeafIntegrationTest {
     }
 
     @Test
-    void updateStackRenamingTheInstanceProfileReplacesItAndDeletesTheOldProfile() throws InterruptedException {
+    void updateStackRenamingTheInstanceProfileReplacesItAndDeletesTheOldProfile() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String roleName = "rename-role-" + suffix;
         String firstName = "rename-profile-a-" + suffix;
@@ -140,12 +140,12 @@ class CloudFormationIamLeafIntegrationTest {
                 """;
 
         String stackId = createStack(stackName, template.formatted(roleName, firstName));
-        awaitStackStatus(stackId, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackId, "CREATE_COMPLETE", CFN_AUTH);
         assertEquals(firstName, outputValue(describeStacks(stackId), "ProfileRef"));
 
         // InstanceProfileName is createOnly, so renaming it replaces the profile.
         updateStack(stackName, template.formatted(roleName, secondName));
-        awaitStackStatus(stackId, "UPDATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackId, "UPDATE_COMPLETE", CFN_AUTH);
 
         // Ref now resolves to the replacement profile, which really exists in IAM.
         assertEquals(secondName, outputValue(describeStacks(stackId), "ProfileRef"));
@@ -167,7 +167,7 @@ class CloudFormationIamLeafIntegrationTest {
             .body(containsString("NoSuchEntity"));
 
         deleteStack(stackName);
-        awaitStackStatus(stackId, "DELETE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackId, "DELETE_COMPLETE", CFN_AUTH);
     }
 
     private static String createStack(String stackName, String template) {
@@ -185,19 +185,6 @@ class CloudFormationIamLeafIntegrationTest {
 
     private static void deleteStack(String stackName) {
         cfnQuery("DeleteStack", stackName, null).then().statusCode(200);
-    }
-
-    private static void awaitStackStatus(String stackId, String status) throws InterruptedException {
-        String xml = "";
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (System.currentTimeMillis() < deadline) {
-            xml = describeStacks(stackId);
-            if (xml.contains("<StackStatus>" + status + "</StackStatus>")) {
-                return;
-            }
-            Thread.sleep(50);
-        }
-        fail("stack " + stackId + " never reached " + status + ": " + xml);
     }
 
     private static String describeStacks(String stackId) {

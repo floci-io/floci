@@ -10,6 +10,10 @@ import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.testing.StorageFactories;
+import io.floci.core.storage.HybridStorage;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.WalDialect;
+import io.floci.core.storage.WalStorage;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -77,7 +81,7 @@ final class StorageFormatScenarios {
     static void writeSecretsWal(Path work, Path out) {
         Path snapshot = work.resolve("secrets-snapshot.json");
         Path log = work.resolve("secrets.wal");
-        WalStorage<String, Secret> store = new WalStorage<>(snapshot, log, SECRETS, INTERVAL_MS);
+        WalStorage<String, Secret> store = new WalStorage<>(snapshot, log, SECRETS, INTERVAL_MS, WalDialect.AWS_CBOR);
         store.load();
         try {
             store.put(ACCOUNT + "/alpha", secret("alpha"));
@@ -116,7 +120,7 @@ final class StorageFormatScenarios {
     static void writeMessagesWal(Path work, Path out) {
         Path log = work.resolve("sqs-messages.wal");
         WalStorage<String, List<Message>> store =
-                new WalStorage<>(work.resolve("sqs-messages-snapshot.json"), log, MESSAGES, INTERVAL_MS);
+                new WalStorage<>(work.resolve("sqs-messages-snapshot.json"), log, MESSAGES, INTERVAL_MS, WalDialect.AWS_CBOR);
         store.load();
         try {
             messagesContents().forEach(store::put);
@@ -130,7 +134,7 @@ final class StorageFormatScenarios {
     static void writeExportsWal(Path work, Path out) {
         Path log = work.resolve("dynamodb-exports.wal");
         WalStorage<String, ExportDescription> store =
-                new WalStorage<>(work.resolve("dynamodb-exports-snapshot.json"), log, EXPORTS, INTERVAL_MS);
+                new WalStorage<>(work.resolve("dynamodb-exports-snapshot.json"), log, EXPORTS, INTERVAL_MS, WalDialect.AWS_CBOR);
         store.load();
         try {
             Map<String, ExportDescription> contents = exportsContents();

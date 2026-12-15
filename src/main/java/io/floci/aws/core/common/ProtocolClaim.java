@@ -1,5 +1,7 @@
 package io.floci.aws.core.common;
 
+import jakarta.ws.rs.container.ContainerRequestContext;
+
 /**
  * The result of claiming an inbound request's wire protocol from its
  * non-payload signals.
@@ -15,5 +17,11 @@ public record ProtocolClaim(WireProtocol protocol, ServiceDescriptor service, St
 
     static ProtocolClaim rest() {
         return new ProtocolClaim(WireProtocol.REST, null, null, null);
+    }
+
+    /** The service claimed for {@code ctx}, or null when no claim names one. */
+    static ServiceDescriptor serviceOf(ContainerRequestContext ctx) {
+        return ctx.getProperty(AwsProtocolClaimFilter.CLAIM_PROPERTY) instanceof ProtocolClaim claim
+                ? claim.service() : null;
     }
 }

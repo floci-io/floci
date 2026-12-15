@@ -63,8 +63,9 @@ import static org.mockito.Mockito.when;
 class CodeBuildRunnerServiceRoleTest {
 
     private static final String ACCOUNT = "000000000000";
+    private static final String OTHER_ACCOUNT = "111122223333";
     private static final String ROLE_NAME = "build-role";
-    private static final String ROLE_ARN = "arn:aws:iam::" + ACCOUNT + ":role/service-role/" + ROLE_NAME;
+    private static final String ROLE_ARN = roleArn(ACCOUNT);
     private static final String NETWORK = "builds";
     private static final Set<String> NO_KEYS = Set.of(
             "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
@@ -142,6 +143,29 @@ class CodeBuildRunnerServiceRoleTest {
         verify(fixture.lifecycle(), never()).createAndStart(any());
     }
 
+    // Catches: a build of a project in another account than the default one putting its log stream, the output of its
+    // commands and the stream's ARN in the default account, where the project's own account never finds them.
+    @Test
+    void aBuildsLogStreamIsInItsProjectsAccount() throws Exception {
+        Fixture fixture = fixture(OTHER_ACCOUNT, Optional.of(NETWORK), true, List.of());
+
+        fixture.run();
+
+        Build build = fixture.build();
+        assertEquals("SUCCEEDED", build.getBuildStatus(), () -> phases(build).toString());
+        String logStream = (String) build.getLogs().get("streamName");
+        verify(fixture.logStreamer()).attachForAccount(eq(OTHER_ACCOUNT), eq("container"), eq("/aws/codebuild/project"),
+                eq(logStream), eq("us-east-1"), anyString());
+        verify(fixture.logStreamer(), atLeastOnce()).execLineCallbackForAccount(eq(OTHER_ACCOUNT),
+                eq("/aws/codebuild/project"), eq(logStream), eq("us-east-1"), anyString());
+        assertEquals("arn:aws:logs:us-east-1:" + OTHER_ACCOUNT + ":log-group:/aws/codebuild/project:log-stream:"
+                + logStream, build.getLogs().get("cloudWatchLogsArn"));
+    }
+
+    private static String roleArn(String account) {
+        return "arn:aws:iam::" + account + ":role/service-role/" + ROLE_NAME;
+    }
+
     private static List<String> phases(Build build) {
         return build.getPhases().stream().map(p -> p.getPhaseType() + "=" + p.getPhaseStatus()).toList();
     }
@@ -162,6 +186,12 @@ class CodeBuildRunnerServiceRoleTest {
     }
 
     private Fixture fixture(Optional<String> network, boolean roleExists, List<Map<String, String>> projectVariables) {
+        return fixture(ACCOUNT, network, roleExists, projectVariables);
+    }
+
+    /** A build of a project in {@code account}, with {@link #ACCOUNT} as Floci's default account. */
+    private Fixture fixture(String account, Optional<String> network, boolean roleExists,
+                            List<Map<String, String>> projectVariables) {
         DockerClient docker = mock(DockerClient.class);
         ContainerBuilder containerBuilder = mock(ContainerBuilder.class);
         ContainerBuilder.Builder specBuilder = mock(ContainerBuilder.Builder.class, RETURNS_SELF);
@@ -173,7 +203,8 @@ class CodeBuildRunnerServiceRoleTest {
         when(lifecycle.createAndStart(any())).thenReturn(new ContainerLifecycleManager.ContainerInfo("container", Map.of()));
 
         ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
-        when(logStreamer.attach(eq("container"), anyString(), anyString(), anyString(), anyString()))
+        when(logStreamer.attachForAccount(anyString(), eq("container"), anyString(), anyString(), anyString(),
+                anyString()))
                 .thenReturn(mock(Closeable.class));
 
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
@@ -188,8 +219,8 @@ class CodeBuildRunnerServiceRoleTest {
         IamRole role = new IamRole();
         role.setRoleId("AROABUILDROLE");
         role.setRoleName(ROLE_NAME);
-        role.setArn(ROLE_ARN);
-        when(iam.findRole(ACCOUNT, ROLE_NAME)).thenReturn(roleExists ? Optional.of(role) : Optional.empty());
+        role.setArn(roleArn(account));
+        when(iam.findRole(account, ROLE_NAME)).thenReturn(roleExists ? Optional.of(role) : Optional.empty());
         EcsTaskRoleCredentials credentials = new EcsTaskRoleCredentials(iam, config);
         EcsTaskRoleCredentialsServer server = mock(EcsTaskRoleCredentialsServer.class);
         when(server.start()).thenReturn(CompletableFuture.completedFuture(null));
@@ -200,18 +231,18 @@ class CodeBuildRunnerServiceRoleTest {
                 mock(Ec2Service.class),
                 new CodeBuildRoleCredentials(credentials, server, proxy, new EcsTaskLinkLocalAddresses())));
         doReturn(CodeBuildRunner.PhaseResult.ofSuccess()).when(runner)
-                .runPhase(anyString(), anyString(), anyList(), anyList(), anyInt(), any(AtomicBoolean.class));
+                .runPhase(anyString(), anyString(), anyList(), anyList(), anyInt(), any(AtomicBoolean.class), any());
 
         Build build = new Build();
         build.setId("project:7");
-        build.setArn("arn:aws:codebuild:us-east-1:" + ACCOUNT + ":build/project:7");
+        build.setArn("arn:aws:codebuild:us-east-1:" + account + ":build/project:7");
         build.setBuildNumber(7L);
         build.setPhases(new ArrayList<>());
 
         Project project = new Project();
         project.setName("project");
-        project.setArn("arn:aws:codebuild:us-east-1:" + ACCOUNT + ":project/project");
-        project.setServiceRole(ROLE_ARN);
+        project.setArn("arn:aws:codebuild:us-east-1:" + account + ":project/project");
+        project.setServiceRole(roleArn(account));
         ProjectSource source = new ProjectSource();
         source.setType("NO_SOURCE");
         source.setBuildspec("version: 0.2\nphases:\n  build:\n    commands:\n      - aws sts get-caller-identity\n");
@@ -221,11 +252,11 @@ class CodeBuildRunnerServiceRoleTest {
         environment.setEnvironmentVariables(projectVariables);
         project.setEnvironment(environment);
 
-        return new Fixture(runner, build, project, specBuilder, lifecycle, iam);
+        return new Fixture(runner, build, project, specBuilder, lifecycle, iam, logStreamer);
     }
 
     private record Fixture(CodeBuildRunner runner, Build build, Project project, ContainerBuilder.Builder specBuilder,
-                           ContainerLifecycleManager lifecycle, IamService iam) {
+                           ContainerLifecycleManager lifecycle, IamService iam, ContainerLogStreamer logStreamer) {
 
         void run() {
             runner.startBuild("us-east-1", build, project, null);
