@@ -7,6 +7,7 @@ import io.floci.aws.core.common.JsonErrorResponseUtils;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.services.wafv2.model.IpSet;
 import io.floci.aws.services.wafv2.model.RegexPatternSet;
 import io.floci.aws.services.wafv2.model.RuleGroup;
@@ -40,6 +41,7 @@ public class WafV2Handler {
     private static final int MAX_LIST_LIMIT = 100;
     private static final int MAX_MARKER_LENGTH = 256;
 
+    private final SignedMarkers pageMarkers = new SignedMarkers(MAX_MARKER_LENGTH);
     private final WafV2Service service;
     private final ObjectMapper objectMapper;
 
@@ -167,10 +169,19 @@ public class WafV2Handler {
 
     private <T extends WafV2Resource> Response listPage(JsonNode request, String key, List<T> all,
                                                         Function<T, String> descriptionOf) {
-        PaginatedResult<T> page = Pagination.paginate(all, WafV2Resource::getName,
-                Pagination.parseMaxResults(request, "Limit", INVALID_PARAMETER),
-                Pagination.parseNextToken(request, "NextMarker", INVALID_PARAMETER),
-                MAX_LIST_LIMIT, MAX_LIST_LIMIT, MAX_MARKER_LENGTH, INVALID_PARAMETER, "waf-" + key, true);
+        Integer limit = Pagination.parseMaxResults(request, "Limit", INVALID_PARAMETER);
+        if (limit != null && (limit < 1 || limit > MAX_LIST_LIMIT)) {
+            throw new AwsException(INVALID_PARAMETER, "Limit must be between 1 and " + MAX_LIST_LIMIT + ".", 400);
+        }
+        String marker = Pagination.parseNextToken(request, "NextMarker", INVALID_PARAMETER);
+        if (marker != null && (marker.isEmpty() || marker.length() > MAX_MARKER_LENGTH)) {
+            throw new AwsException(INVALID_PARAMETER,
+                    "NextMarker must be between 1 and " + MAX_MARKER_LENGTH + " characters.", 400);
+        }
+        PaginatedResult<T> page = Pagination.slice(all, resource -> resource.getName() + ":" + resource.getId(),
+                limit == null ? MAX_LIST_LIMIT : limit, marker, pageMarkers,
+                key + ":" + service.pageScope(text(request, "Scope")),
+                token -> new AwsException(INVALID_PARAMETER, "Invalid NextMarker.", 400));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode arr = response.putArray(key);
         for (T resource : page.items()) {

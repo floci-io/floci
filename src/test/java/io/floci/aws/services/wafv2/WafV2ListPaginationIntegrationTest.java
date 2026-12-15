@@ -3,10 +3,13 @@ package io.floci.aws.services.wafv2;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.UUID;
 
@@ -24,6 +27,7 @@ class WafV2ListPaginationIntegrationTest {
     private static final int PAGE_SIZE = 2;
     private static final int MAX_PAGES = 1000;
 
+    private final List<Runnable> cleanups = new ArrayList<>();
     private final String prefix = "page-" + UUID.randomUUID().toString().substring(0, 8) + "-";
 
     @BeforeAll
@@ -37,9 +41,20 @@ class WafV2ListPaginationIntegrationTest {
     }
 
     private void createFive(String action, String extra) {
+        String deleteAction = "Delete" + action.substring("Create".length());
         for (int i = 0; i < 5; i++) {
-            call(action, "{\"Name\":\"" + prefix + i + "\",\"Scope\":\"REGIONAL\"," + extra + "}", 200);
+            String name = prefix + i;
+            JsonPath summary = call(action,
+                    "{\"Name\":\"" + name + "\",\"Scope\":\"REGIONAL\"," + extra + "}", 200);
+            cleanups.add(() -> call(deleteAction, "{\"Name\":\"" + name + "\",\"Scope\":\"REGIONAL\",\"Id\":\""
+                    + summary.getString("Summary.Id") + "\",\"LockToken\":\""
+                    + summary.getString("Summary.LockToken") + "\"}", 200));
         }
+    }
+
+    @AfterEach
+    void deleteCreated() {
+        cleanups.forEach(Runnable::run);
     }
 
     private List<String> pageThrough(String action, String listKey) {
@@ -103,6 +118,31 @@ class WafV2ListPaginationIntegrationTest {
     void listRejectsForeignNextMarker() {
         assertEquals("WAFInvalidParameterException",
                 call("ListIPSets", "{\"Scope\":\"REGIONAL\",\"NextMarker\":\"not-a-marker\"}", 400)
+                        .getString("__type"));
+    }
+
+    @Test
+    void listRejectsWellFormedMarkerThatWasNeverIssued() {
+        String forged = Base64.getUrlEncoder().withoutPadding()
+                .encodeToString("waf-IPSets:zzzz-never-issued".getBytes(StandardCharsets.UTF_8));
+        assertEquals("WAFInvalidParameterException",
+                call("ListIPSets", "{\"Scope\":\"REGIONAL\",\"NextMarker\":\"" + forged + "\"}", 400)
+                        .getString("__type"));
+    }
+
+    @Test
+    void listRejectsMarkerIssuedForAnotherOperation() {
+        createFive("CreateIPSet", "\"IPAddressVersion\":\"IPV4\",\"Addresses\":[\"10.0.0.0/24\"]");
+        String marker = call("ListIPSets", "{\"Scope\":\"REGIONAL\",\"Limit\":1}", 200).getString("NextMarker");
+        assertEquals("WAFInvalidParameterException",
+                call("ListRuleGroups", "{\"Scope\":\"REGIONAL\",\"NextMarker\":\"" + marker + "\"}", 400)
+                        .getString("__type"));
+    }
+
+    @Test
+    void listRejectsNextMarkerLongerThan256Characters() {
+        assertEquals("WAFInvalidParameterException",
+                call("ListIPSets", "{\"Scope\":\"REGIONAL\",\"NextMarker\":\"" + "a".repeat(257) + "\"}", 400)
                         .getString("__type"));
     }
 }
