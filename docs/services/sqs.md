@@ -101,9 +101,13 @@ aws sqs set-queue-attributes \
 
 `GetQueueAttributes` with `--attribute-names All` returns the set AWS returns for a standard queue: `QueueArn`, `CreatedTimestamp`, `LastModifiedTimestamp`, `ApproximateNumberOfMessages`, `ApproximateNumberOfMessagesNotVisible`, `ApproximateNumberOfMessagesDelayed`, `VisibilityTimeout`, `MaximumMessageSize`, `MessageRetentionPeriod`, `DelaySeconds`, `ReceiveMessageWaitTimeSeconds` and `SqsManagedSseEnabled`. `Policy`, `RedrivePolicy` and `KmsMasterKeyId` appear only once set, and FIFO queues also report `FifoQueue` and `ContentBasedDeduplication`.
 
+A standard queue has no `FifoQueue` attribute: `CreateQueue` refuses one, even `FifoQueue=false`, with `InvalidAttributeName` (`Unknown Attribute FifoQueue.`), as AWS does. An `AWS::SQS::Queue` declaring `FifoQueue: false` fails its stack the same way; leave the property out for a standard queue.
+
 `MaximumMessageSize` defaults to `1048576` bytes, the AWS default and maximum since August 2025, when AWS raised both from `262144`. `CreateQueue` and `SetQueueAttributes` reject values outside 1024 to 1048576 with `InvalidAttributeValue`; raising `FLOCI_SERVICES_SQS_MAX_MESSAGE_SIZE` above the AWS maximum raises that accepted ceiling with it. Lowering the variable below 1048576 only changes the default a new queue receives: the accepted ceiling stays at the AWS maximum, so a queue can still be set to `1048576` explicitly.
 
 `DelaySeconds` must be 0 to 900, both on a message and as a queue attribute: `SendMessage` rejects other values with `InvalidParameterValue` (in `SendMessageBatch` only that entry fails), and `CreateQueue` and `SetQueueAttributes` reject them with `InvalidAttributeValue`.
+
+A message attribute with no `DataType`, with a `DataType` whose base type (the part before the first `.`) is not `String`, `Number` or `Binary`, with no value, with an empty `StringValue` or `BinaryValue`, or with a `BinaryValue` that is not base64 is rejected by `SendMessage` with `InvalidParameterValue` on both the JSON and query protocols. The base type match is case-sensitive, so `Number.int` is accepted while `number` is not, and a `DataType` such as `.` that starts with a period is rejected because its base type is empty. In `SendMessageBatch` only the entry carrying that attribute fails; the other entries are sent. The entry still counts toward the batch payload total, so a batch over the batch payload limit fails whole with `BatchRequestTooLong` even when the excess comes from that entry.
 
 `SqsManagedSseEnabled` is `true` for a queue with no `KmsMasterKeyId`, matching AWS, and `false` once a KMS key is set. It is derived on read rather than stored, so clearing `KmsMasterKeyId` returns the queue to `true`, unless you set `SqsManagedSseEnabled` yourself, in which case your value stands. AWS does not document the cleared-key case crisply, so that behaviour is Floci's choice rather than a copied one. `CreateQueue` on an existing name compares requested attributes against these reported values, so asking for `SqsManagedSseEnabled=false` on a queue that reports `true` fails with `QueueAlreadyExists` (`QueueNameExists` over JSON).
 
@@ -133,7 +137,7 @@ Floci publishes the `AWS/SQS` metrics of every active queue to CloudWatch once a
 
 These match what AWS publishes. A deduplicated FIFO send still counts in `NumberOfMessagesSent`, and a message a redrive policy moves to a dead-letter queue does not. `ApproximateAgeOfOldestMessage` counts a message moved to a FIFO dead-letter queue or by `StartMessageMoveTask` from the move.
 
-Known differences: a `SendMessageBatch` or `DeleteMessageBatch` call adds one sample per entry where AWS adds one per call, so `Sum` matches while `SampleCount`, `Average`, `Minimum` and `Maximum` can differ. A message in a standard dead-letter queue keeps its original send time for its age, where AWS counts from the move, and a standard-queue message received three times or more still counts toward the age, where AWS leaves it out until it is deleted. Floci keeps these datapoints for the 15 days AWS keeps one-minute data and then drops them, where AWS goes on serving them at 5 minute and 1 hour resolution. The fair-queue metrics (`ApproximateNumberOfNoisyGroups` and the `InQuietGroups` variants) are not published, and the delay of up to 15 minutes AWS has before a newly active queue reports is not reproduced.
+Known differences: a `SendMessageBatch` or `DeleteMessageBatch` call adds one sample per entry where AWS adds one per call, so `Sum` matches while `SampleCount`, `Average`, `Minimum` and `Maximum` can differ. A message in a standard dead-letter queue keeps its original send time for its age, where AWS counts from the move, and a standard-queue message received three times or more still counts toward the age, where AWS leaves it out until it is deleted. Floci keeps these datapoints for the 15 days AWS keeps one-minute data and then drops them, where AWS goes on serving them at 5 minute and 1 hour resolution, and drops the oldest sooner once an account holds more `AWS/SQS` datapoints than the [metric store ceiling](cloudwatch.md#metric-storage). The fair-queue metrics (`ApproximateNumberOfNoisyGroups` and the `InQuietGroups` variants) are not published, and the delay of up to 15 minutes AWS has before a newly active queue reports is not reproduced.
 
 ## Configuration
 
@@ -212,6 +216,33 @@ The region is the one the request was signed for, and the host carries that regi
 
 Under either setting every form is accepted as input. That covers the AWS URL, the Floci URL, any other host whose path ends in `/<account>/<queue-name>`, and the bare queue name. A queue is stored by account and name, so a base URL with a path of its own, such as `http://localhost:4566/sqs`, keeps the same queues under either setting. Existing queues, persisted ones included, are reported in the form the current setting and base URL give.
 
+## Queue policies under IAM enforcement
+
+`GetQueueUrl` accepts `QueueOwnerAWSAccountId` to look up a named queue in another account, in both Query and JSON requests. Without an owner it looks in the caller's account. For a cross-account lookup with IAM enforcement enabled, the caller's identity policy and the owner's queue policy must both allow `sqs:GetQueueUrl` on the owner's queue ARN; an explicit deny still refuses the request. `CreateQueue` always creates in the caller's account.
+
+With `floci.services.iam.enforcement-enabled` on, a queue's `Policy` attribute, written by
+`SetQueueAttributes` or `AddPermission`, takes part in the decision as IAM's policy evaluation logic
+describes. Within one account either the policy or the caller's identity policies can allow a call,
+and an explicit `Deny` in either refuses it. A `QueueUrl` whose path names another account is a
+cross-account call: the queue's policy and the caller's identity policies both have to allow it.
+
+A dead-letter queue redrive is checked as each action the Service Reference lists it as authorized by, on the queue
+the [developer guide's](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-configure-dead-letter-queue-redrive.html)
+redrive permission steps group that action under ("Permissions for the DLQ (source queue)", "Permissions for
+destination queue"):
+
+- `StartMessageMoveTask` as `sqs:StartMessageMoveTask`, `sqs:ReceiveMessage`, `sqs:DeleteMessage` and
+  `sqs:GetQueueAttributes` on the dead-letter queue its `SourceArn` names, and as `sqs:SendMessage` alone on the
+  destination queue its `DestinationArn` names. AWS refuses a caller granted only `sqs:StartMessageMoveTask` on the
+  dead-letter queue, naming `sqs:ReceiveMessage`, and so does Floci.
+- `ListMessageMoveTasks` as `sqs:ListMessageMoveTasks` and `sqs:GetQueueAttributes` on the queue its `SourceArn`
+  names.
+
+`CancelMessageMoveTask` names its task by `TaskHandle` alone, so the dead-letter queue its actions are checked on is
+not read yet, and it stays checked as `sqs:CancelMessageMoveTask` as before. A `StartMessageMoveTask` with no
+`DestinationArn`, which moves the messages back to their original source queues, is not checked for
+`sqs:SendMessage` on them, and the KMS permissions the guide gives for an encrypted queue are not checked either.
+
 ## Storage write failures
 
 When the message backend reports a failed write, the queue retains its previously acknowledged
@@ -231,3 +262,12 @@ does not begin a new delay or visibility period.
 Older stored messages without these fields still load as visible messages. Delivery state
 that an older version did not save cannot be reconstructed. Hybrid mode retains its
 configured flush window; this does not add synchronous durability to hybrid storage.
+
+### IAM resource tags
+
+With IAM enforcement enabled, queue operations use the exact queue's stored tags
+for `aws:ResourceTag` conditions. The lookup reads the ARN's account, Region and
+partition and observes tag changes immediately, including for cross-account
+requests. A matching tag does not replace the queue policy grant required for
+cross-account access; another queue's tags cannot satisfy the target queue's
+condition.

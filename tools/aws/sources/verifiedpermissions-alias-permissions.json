@@ -1,0 +1,22 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/verifiedpermissions/latest/userguide/policy-store-aliases-control-access.html#alias-access-limiting"
+    ],
+    "fetcher": "tools/aws/fetch_verifiedpermissions_alias_permissions.py",
+    "retrieved": "2026-12-09",
+    "note": "The Verified Permissions User Guide's sentences on what a request naming a policy store by its alias is authorized as, copied as they stand, with the member, the alias, the resource it names and the action authorized against the alias."
+  },
+  "aliases": [
+    {
+      "member": "policyStoreId",
+      "alias": "policy store alias",
+      "resource": "policy store",
+      "action": "verifiedpermissions:GetPolicyStoreAlias",
+      "sentences": [
+        "You can use a policy store alias to reference a policy store in any operation that accepts a policyStoreId field as input.",
+        "When you do, Amazon Verified Permissions authorizes verifiedpermissions:GetPolicyStoreAlias against the policy store alias and the requested operation against the associated policy store."
+      ]
+    }
+  ]
+}

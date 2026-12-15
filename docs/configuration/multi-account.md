@@ -174,7 +174,7 @@ By default Floci does not verify SigV4 signatures. Only the access key ID matter
 `FLOCI_AUTH_VALIDATE_SIGNATURES` verifies the SigV4 signature of every signed request, for every service, without evaluating any policy, and leaves unsigned requests alone:
 
 - **S3** verifies every placement (`Authorization` header, presigned URL and presigned POST); see [S3 Signature Verification](../services/s3.md#signature-verification).
-- **Every other service** verifies the `Authorization` header or a SigV4 presigned query string. A nonblank Authorization header takes precedence. The canonical request is rebuilt from the request as it arrived, with the path encoded the way AWS signers encode it outside S3 and the body's own SHA-256 as the payload hash. A refusal comes back in the protocol the request used, with the Query and REST-XML name first (Route 53, CloudFront and S3 Control answer in XML) and the JSON, CBOR and REST-JSON name second: `SignatureDoesNotMatch` or `InvalidSignatureException` for a signature that does not verify or is more than 15 minutes from server time, `InvalidClientTokenId` or `UnrecognizedClientException` for an access key Floci does not know, and `IncompleteSignature` or `IncompleteSignatureException` for an `Authorization` header missing a part. Presigned requests use their `X-Amz-Expires` lifetime (1–604800 seconds) and may be at most 15 minutes in the future; credential scope date or service mismatches are refused. A signed `x-amz-content-sha256` payload marker is honored; otherwise the actual body is hashed. SigV4a is not verified here. API Gateway `execute-api` requests and AppSync GraphQL keep their own verifiers; API Gateway documents its [IAM authorization](../services/api-gateway.md#iam-authorization).
+- **Every other service** verifies the `Authorization` header or a SigV4 presigned query string. A nonblank Authorization header takes precedence. The canonical request is rebuilt from the request as it arrived, with the path encoded the way AWS signers encode it outside S3 and the body's own SHA-256 as the payload hash. A refusal comes back in the protocol the request used, with the Query and REST-XML name first (Route 53, CloudFront and S3 Control answer in XML) and the JSON, CBOR and REST-JSON name second: `SignatureDoesNotMatch` or `InvalidSignatureException` for a signature that does not verify or is more than 15 minutes from server time, `InvalidClientTokenId` or `UnrecognizedClientException` for an access key Floci does not know, and `IncompleteSignature` or `IncompleteSignatureException` for an `Authorization` header missing a part. Presigned requests use their `X-Amz-Expires` lifetime (1–604800 seconds) and may be at most 15 minutes in the future; credential scope date or service mismatches are refused. A signed `x-amz-content-sha256` payload marker is honored; otherwise the actual body is hashed. SigV4a is not verified here. API Gateway `execute-api` requests and AppSync GraphQL keep their own verifiers; API Gateway documents its [IAM authorization](../services/api-gateway.md#iam-authorization). The presigned query of a viewer request a CloudFront distribution serves is not checked: CloudFront verifies no signature, and passes on what its cache behavior forwards to the origin, which verifies it (see [CloudFront](../services/cloudfront.md)). A viewer `Authorization` header to a distribution is still verified.
 
 An expired presigned query reports `Signature expired: <signed-date> is now earlier than <cutoff>`.
 The cutoff is the server time minus `X-Amz-Expires`, so the message describes the URL's lifetime.
@@ -201,6 +201,25 @@ When `validate-signatures` is `false` (the default), S3 signatures are verified 
 ## Persistence and Account Isolation
 
 Storage keys are namespaced per account at the persistence layer. When using `persistent`, `hybrid`, or `wal` storage modes, each account's data is stored under its own key prefix. Restarting Floci restores each account's resources independently.
+
+When a normal scoped read misses, the storage wrapper can migrate an older unprefixed
+record. A supplied key such as `222222222222/resource` already contains an account
+prefix, so it is only looked up inside the caller's namespace. It cannot be used as
+an alias that reads or moves the raw record belonging to account `222222222222`.
+The same prefix-shaped logical key still works when it was explicitly stored in
+the caller's namespace.
+
+This rule also applies to the single-key migration helper that checks a legacy
+value's owner. Genuine unprefixed legacy records remain eligible for migration,
+including to a nondefault account when its owner is established by the caller's
+predicate. The separate migration helper for known older key formats continues
+to handle intentional account-prefixed legacy keys.
+
+S3 handles older objects in twelve-digit bucket names explicitly. On a scoped
+miss, it verifies the stored bucket and object key before migrating metadata to
+the bucket owner's namespace. Unscoped data belongs to the configured default
+account, so another account's same-named bucket cannot claim it. This applies
+with either setting of the global bucket namespace; existing scoped data wins.
 
 ## Configuration Reference
 

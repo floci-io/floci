@@ -1,0 +1,79 @@
+# GPUs per EC2 instance type, for attaching local devices to an instance's
+# container when floci.services.ec2.gpu is enabled.
+# https://docs.aws.amazon.com/ec2/latest/instancetypes/ac.html
+#
+# gpuCount is a property of the AWS instance type, not of the machine Floci
+# runs on, which is why it is shipped data rather than configuration. What the
+# local host is willing to hand over is a separate operator decision under
+# floci.services.ec2.gpu.
+#
+# Kept apart from instance-type-catalog.yaml, which feeds DescribeInstanceTypes
+# and does not list these types. This file changes no API response.
+#
+# Only NVIDIA GPU types whose count is certain are listed. A type of an
+# accelerated family (g*, gr*, p*, inf*, trn*) that is missing here is refused
+# while the feature is on, rather than run on CPU: AMD (g4ad), fractional GPU
+# (g6f, gr6f) and newer families are left out until their rows are added, and
+# Inferentia (inf*) and Trainium (trn*) have no device Floci could attach.
+#
+# Arm GPU types (g5g) are left out on purpose: they run only arm64 AMIs, and
+# RunInstances can check an AMI's architecture only for types in the full
+# instance-type-catalog.yaml, which does not list them. Listing them here would
+# hand a GPU to an x86_64 guest that AWS would refuse to launch.
+#
+# Counts are not a multiplier of size: g4dn.16xlarge has one GPU while the
+# smaller g4dn.12xlarge has four. Hence a table.
+gpuCounts:
+  g2.2xlarge: 1
+  g2.8xlarge: 4
+  g3s.xlarge: 1
+  g3.4xlarge: 1
+  g3.8xlarge: 2
+  g3.16xlarge: 4
+  g4dn.xlarge: 1
+  g4dn.2xlarge: 1
+  g4dn.4xlarge: 1
+  g4dn.8xlarge: 1
+  g4dn.16xlarge: 1
+  g4dn.12xlarge: 4
+  g4dn.metal: 8
+  g5.xlarge: 1
+  g5.2xlarge: 1
+  g5.4xlarge: 1
+  g5.8xlarge: 1
+  g5.16xlarge: 1
+  g5.12xlarge: 4
+  g5.24xlarge: 4
+  g5.48xlarge: 8
+  g6.xlarge: 1
+  g6.2xlarge: 1
+  g6.4xlarge: 1
+  g6.8xlarge: 1
+  g6.16xlarge: 1
+  g6.12xlarge: 4
+  g6.24xlarge: 4
+  g6.48xlarge: 8
+  g6e.xlarge: 1
+  g6e.2xlarge: 1
+  g6e.4xlarge: 1
+  g6e.8xlarge: 1
+  g6e.16xlarge: 1
+  g6e.12xlarge: 4
+  g6e.24xlarge: 4
+  g6e.48xlarge: 8
+  gr6.4xlarge: 1
+  gr6.8xlarge: 1
+  p2.xlarge: 1
+  p2.8xlarge: 8
+  p2.16xlarge: 16
+  p3.2xlarge: 1
+  p3.8xlarge: 4
+  p3.16xlarge: 8
+  p3dn.24xlarge: 8
+  p4d.24xlarge: 8
+  p4de.24xlarge: 8
+  p5.4xlarge: 1
+  p5.48xlarge: 8
+  p5e.48xlarge: 8
+  p5en.48xlarge: 8
+  p6-b200.48xlarge: 8

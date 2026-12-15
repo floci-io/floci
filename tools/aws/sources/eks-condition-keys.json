@@ -1,0 +1,58 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazonelastickubernetesservice.html",
+    "fetcher": "tools/aws/fetch_eks_conditions.py",
+    "retrieved": "2026-11-28",
+    "note": "Each EKS key whose row of the page's table of condition keys filters on what the access entry or access policy requests carry, with the member the row names and the row, copied as it stands."
+  },
+  "keys": [
+    {
+      "key": "eks:accessEntryType",
+      "member": "type",
+      "requests": "access entry requests",
+      "row": "Filters access by the access entry type present in the access entry requests the user makes to the EKS service"
+    },
+    {
+      "key": "eks:accessScope",
+      "member": "accessScope",
+      "requests": "associate / disassociate access policy requests",
+      "row": "Filters access by the accessScope present in the associate / disassociate access policy requests the user makes to the EKS service"
+    },
+    {
+      "key": "eks:clusterName",
+      "member": "clusterName",
+      "requests": "access entry requests",
+      "row": "Filters access by the clusterName present in the access entry requests the user makes to the EKS service"
+    },
+    {
+      "key": "eks:kubernetesGroups",
+      "member": "kubernetesGroups",
+      "requests": "access entry requests",
+      "row": "Filters access by the kubernetesGroups present in the access entry requests the user makes to the EKS service"
+    },
+    {
+      "key": "eks:namespaces",
+      "member": "namespaces",
+      "requests": "associate / disassociate access policy requests",
+      "row": "Filters access by the namespaces present in the associate / disassociate access policy requests the user makes to the EKS service"
+    },
+    {
+      "key": "eks:policyArn",
+      "member": "policyArn",
+      "requests": "access entry requests",
+      "row": "Filters access by the policyArn present in the access entry requests the user makes to the EKS service"
+    },
+    {
+      "key": "eks:principalArn",
+      "member": "principalArn",
+      "requests": "access entry requests",
+      "row": "Filters access by the principalArn present in the access entry requests requests the user makes to the EKS service"
+    },
+    {
+      "key": "eks:username",
+      "member": "username",
+      "requests": "access entry requests",
+      "row": "Filters access by the Kubernetes username present in the access entry requests the user makes to the EKS service"
+    }
+  ]
+}

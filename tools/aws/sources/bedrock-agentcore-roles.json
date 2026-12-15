@@ -1,0 +1,47 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/bedrock-agentcore-control/latest/APIReference/API_PermissionsConfiguration.html",
+      "https://raw.githubusercontent.com/awslabs/agentcore-samples/main/01-features/02-host-your-agent/01-runtime/01-hosting-agents/08-http-ec2-capacity-provider/README.md",
+      "https://docs.aws.amazon.com/bedrock-agentcore-control/latest/APIReference/API_LaunchParameters.html",
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_switch-role-ec2.html"
+    ],
+    "fetcher": "tools/aws/fetch_bedrock_agentcore_roles.py",
+    "retrieved": "2026-12-04",
+    "note": "Each member's description on its API reference page, copied as it stands; for the operator role, the AgentCore capacity provider sample's table cell naming the call it is passed in and its sentence naming the principal the role trusts, with the trust policy it shows; for an instance profile, the title of the IAM user guide's page on roles for EC2 instances and the service principals its trust policies name. A member naming an instance profile is also listed in roleMembers, since the passed-roles rule reads a member as a role by its name."
+  },
+  "members": [
+    {
+      "type": "PermissionsConfiguration",
+      "member": "capacityProviderOperatorRoleArn",
+      "description": "The Amazon Resource Name (ARN) of the IAM role that AgentCore assumes to manage the capacity provider, including launching, tagging, and terminating instances and their network interfaces. We recommend scoping this role to the minimum permissions that your workloads require.",
+      "rolePage": "https://raw.githubusercontent.com/awslabs/agentcore-samples/main/01-features/02-host-your-agent/01-runtime/01-hosting-agents/08-http-ec2-capacity-provider/README.md",
+      "section": "The two roles",
+      "passedIn": "`create_capacity_provider(permissionsConfiguration=\u2026)`",
+      "roleText": "Both must trust `bedrock-agentcore.amazonaws.com`.",
+      "trustedBy": [
+        "bedrock-agentcore.amazonaws.com"
+      ]
+    },
+    {
+      "type": "LaunchParameters",
+      "member": "instanceProfileArn",
+      "description": "The Amazon Resource Name (ARN) of the IAM instance profile to associate with launched instances. If provided, this overrides the default instance profile.",
+      "rolePage": "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_use_switch-role-ec2.html",
+      "title": "Use an IAM role to grant permissions to applications running on Amazon EC2 instances - AWS Identity and Access Management",
+      "trustedBy": [
+        "ec2.amazonaws.com"
+      ],
+      "instanceProfile": true
+    }
+  ],
+  "roleMembers": [
+    {
+      "model": "bedrock-agentcore-control",
+      "type": "LaunchParameters",
+      "member": "instanceProfileArn",
+      "page": "https://docs.aws.amazon.com/bedrock-agentcore-control/latest/APIReference/API_LaunchParameters.html",
+      "description": "The Amazon Resource Name (ARN) of the IAM instance profile to associate with launched instances. If provided, this overrides the default instance profile."
+    }
+  ]
+}

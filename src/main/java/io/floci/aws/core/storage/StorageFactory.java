@@ -1,0 +1,292 @@
+package io.floci.aws.core.storage;
+
+import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.RequestContext;
+import io.floci.aws.core.common.ServiceConfigAccess;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageSettings;
+import io.floci.core.storage.WalDialect;
+import io.floci.core.storage.WalStorage;
+import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.enterprise.inject.Instance;
+import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.IdentityHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Stream;
+
+/**
+ * The storage factory AWS services use. Each store comes from floci-core's
+ * {@link io.floci.core.storage.StorageFactory}, which owns the files, the storage mode, the data directory and the
+ * lifecycle, and whose {@code create} scoping wraps every store in an {@link AccountAwareStorageBackend}, so its keys
+ * are namespaced by the account ID of the calling credential ({@code <account>/<key>}), with unprefixed keys from
+ * before multi-account support migrated on read.
+ *
+ * <p>What only AWS has stays here, as backends this factory builds and brings under core's lifecycle with
+ * {@link io.floci.core.storage.StorageFactory#register}: {@link WriteProfile#APPEND_HEAVY} stores journaled under
+ * {@code persistent} mode, and {@link #createPartitioned partitioned} stores.
+ *
+ * <p>A file path names one store, and every caller of that path shares one account view of it.
+ */
+@ApplicationScoped
+public class StorageFactory {
+
+    private static final Logger LOG = Logger.getLogger(StorageFactory.class);
+
+    private final EmulatorConfig config;
+    private final ServiceConfigAccess serviceConfigAccess;
+    private final Instance<RequestContext> requestContextInstance;
+    private final Map<StorageBackend<?, ?>, AccountAwareStorageBackend<?>> views = new IdentityHashMap<>();
+    // Qualified here and below: floci-core's factory has this class's simple name.
+    private io.floci.core.storage.StorageFactory base;
+
+    @Inject
+    public StorageFactory(io.floci.core.storage.StorageFactory base,
+                          Instance<RequestContext> requestContextInstance, EmulatorConfig config) {
+        this.base = base;
+        this.requestContextInstance = requestContextInstance;
+        this.config = config;
+        this.serviceConfigAccess = null;
+    }
+
+    /**
+     * A factory over a core factory of its own, outside any request: every store uses the configured
+     * default account unless a caller names one. The core factory is built on first use.
+     */
+    public StorageFactory(EmulatorConfig config, ServiceConfigAccess serviceConfigAccess) {
+        this.config = config;
+        this.serviceConfigAccess = serviceConfigAccess;
+        this.requestContextInstance = null;
+    }
+
+    /**
+     * Create an account-aware storage backend for the given service.
+     * All keys are automatically prefixed with the current account ID derived from
+     * the request credential. Async workers should use the {@code *ForAccount} overloads
+     * on {@link AccountAwareStorageBackend} with the account ID stored on the resource model.
+     *
+     * @param serviceName   the service name (ssm, sqs, s3, …)
+     * @param fileName      the JSON file name for persistent storage
+     * @param typeReference Jackson type reference for deserialization
+     */
+    public <V> AccountAwareStorageBackend<V> create(String serviceName, String fileName,
+                                                    TypeReference<Map<String, V>> typeReference) {
+        return create(serviceName, fileName, typeReference, WriteProfile.DEFAULT);
+    }
+
+    /**
+     * Create an account-aware storage backend for the given service with a write profile.
+     * The profile only matters under {@code persistent} mode: an {@link WriteProfile#APPEND_HEAVY}
+     * store is journaled to {@code <file>.wal} and its JSON file becomes the snapshot that
+     * compaction rewrites, instead of the file being rewritten on every mutation. The first
+     * {@code create()} for a path decides the profile; repeat calls reuse that backend.
+     *
+     * @param serviceName   the service name (ssm, sqs, s3, …)
+     * @param fileName      the JSON file name for persistent storage
+     * @param typeReference Jackson type reference for deserialization
+     * @param profile       how the store is written
+     */
+    public synchronized <V> AccountAwareStorageBackend<V> create(String serviceName, String fileName,
+                                                                 TypeReference<Map<String, V>> typeReference,
+                                                                 WriteProfile profile) {
+        io.floci.core.storage.StorageFactory factory = base();
+        if (profile != WriteProfile.APPEND_HEAVY || !StorageSettings.PERSISTENT.equals(factory.mode(serviceName))) {
+            // The create scoping makes every store an account store.
+            return (AccountAwareStorageBackend<V>) factory.create(serviceName, fileName, typeReference);
+        }
+        // The store file doubles as the WAL snapshot: a file written by the plain persistent backend is the
+        // first snapshot, and after a clean shutdown the file is current again. Only the .wal file next to it
+        // is new.
+        Path filePath = factory.file(fileName);
+        Path walFilePath = factory.walFile(fileName);
+        WalStorage<String, V> wal = factory.register(filePath, () -> {
+            WalStorage<String, V> created = new WalStorage<>(filePath, walFilePath, typeReference,
+                    config.storage().wal().compactionIntervalMs(), WalDialect.AWS_CBOR);
+            LOG.infov("Journaling {0} for service {1} to {2}; the store file is rewritten on the WAL compaction interval",
+                    filePath, serviceName, walFilePath);
+            return created;
+        }, ignored -> {
+            // The core factory stops a WAL itself.
+        });
+        return accountView(wal);
+    }
+
+    /**
+     * Create an account-aware store whose values are maps, persisted under a directory named
+     * after {@code fileName} (without {@code .json}) as {@code shardCount} files per key, so a
+     * change to one entry rewrites only the file of its shard. Writers that change one map entry at a time
+     * use {@link AccountAwareStorageBackend#putEntry} and {@link AccountAwareStorageBackend#removeEntry}
+     * when {@link AccountAwareStorageBackend#writesEntries()} is true.
+     *
+     * <p>{@code persistent} writes a shard's file on every change and {@code hybrid} writes dirty
+     * shards on the flush interval. {@code wal} journals one record per changed entry and writes
+     * dirty shards on the WAL compaction interval. {@code memory} keeps the store in memory. An
+     * existing single-file store (a {@code wal}-mode snapshot and log included) is migrated into
+     * the directory on first load.
+     */
+    public synchronized <E> AccountAwareStorageBackend<Map<String, E>> createPartitioned(
+            String serviceName, String fileName, TypeReference<Map<String, Map<String, E>>> typeReference,
+            Class<E> entryType, int shardCount) {
+        io.floci.core.storage.StorageFactory factory = base();
+        String mode = factory.mode(serviceName);
+        if (StorageSettings.MEMORY.equals(mode)) {
+            return create(serviceName, fileName, typeReference);
+        }
+        Path basePath = factory.dataPath();
+        Path directory = basePath.resolve(fileName.replace(".json", ""));
+        PartitionedFileStorage<E> partitioned = factory.register(directory, () -> {
+            PartitionedFileStorage.Mode writeMode;
+            long interval;
+            switch (mode) {
+                case StorageSettings.PERSISTENT -> {
+                    writeMode = PartitionedFileStorage.Mode.SYNC;
+                    interval = 0;
+                }
+                case StorageSettings.HYBRID -> {
+                    writeMode = PartitionedFileStorage.Mode.PERIODIC;
+                    interval = factory.flushIntervalMs(serviceName);
+                }
+                case StorageSettings.WAL -> {
+                    writeMode = PartitionedFileStorage.Mode.JOURNAL;
+                    interval = config.storage().wal().compactionIntervalMs();
+                }
+                default -> throw new IllegalArgumentException("Unknown storage mode: " + mode);
+            }
+            PartitionedFileStorage<E> created = new PartitionedFileStorage<>(directory,
+                    legacyStore(basePath, fileName, typeReference, entryType), entryType, shardCount, writeMode,
+                    interval);
+            LOG.infov("Storing {0} for service {1} in {2}, {3} file(s) per key", fileName, serviceName, directory,
+                    shardCount);
+            return created;
+        }, PartitionedFileStorage::shutdown);
+        return accountView(partitioned);
+    }
+
+    /**
+     * The single-file store to migrate into a partitioned store, whatever mode it last ran in:
+     * the plain file a {@code persistent} or {@code hybrid} store writes, or the snapshot and log
+     * of a {@link WalStorage}. When both exist, the one written last is the live one. Nothing is
+     * folded or deleted here; the partitioned store renames the files once its migration lands.
+     */
+    private static <E> PartitionedFileStorage.LegacyStore<E> legacyStore(
+            Path basePath, String fileName, TypeReference<Map<String, Map<String, E>>> typeReference,
+            Class<E> entryType) {
+        Path plainFile = basePath.resolve(fileName);
+        Path snapshot = basePath.resolve(fileName.replace(".json", "-snapshot.json"));
+        Path log = basePath.resolve(fileName.replace(".json", ".wal"));
+        PartitionedFileStorage.LegacyStore<E> plain = PartitionedFileStorage.LegacyStore.jsonFile(plainFile, entryType);
+        PartitionedFileStorage.LegacyStore<E> wal = new PartitionedFileStorage.LegacyStore<>() {
+            @Override
+            public List<Path> existingFiles() {
+                return Stream.of(snapshot, log).filter(Files::exists).toList();
+            }
+
+            @Override
+            public Map<String, Map<String, E>> read() {
+                return WalStorage.readContents(snapshot, log, typeReference, WalDialect.AWS_CBOR);
+            }
+        };
+        return new PartitionedFileStorage.LegacyStore<>() {
+            private PartitionedFileStorage.LegacyStore<E> live() {
+                List<Path> walFiles = wal.existingFiles();
+                if (walFiles.isEmpty()) {
+                    return plain;
+                }
+                if (!Files.exists(plainFile)) {
+                    return wal;
+                }
+                return lastModified(plainFile) > walFiles.stream().mapToLong(StorageFactory::lastModified).max()
+                        .orElse(Long.MIN_VALUE) ? plain : wal;
+            }
+
+            @Override
+            public List<Path> existingFiles() {
+                return live().existingFiles();
+            }
+
+            @Override
+            public Map<String, Map<String, E>> read() throws IOException {
+                return live().read();
+            }
+        };
+    }
+
+    private static long lastModified(Path file) {
+        try {
+            return Files.getLastModifiedTime(file).toMillis();
+        } catch (IOException e) {
+            throw new UncheckedIOException("Failed to read the modification time of " + file, e);
+        }
+    }
+
+    /** Load every store that has not been loaded yet; see the core factory. */
+    public void loadAll() {
+        io.floci.core.storage.StorageFactory factory = baseIfBuilt();
+        if (factory != null) {
+            factory.loadAll();
+        }
+    }
+
+    /** Flush every store; see the core factory. */
+    public void flushAll() {
+        io.floci.core.storage.StorageFactory factory = baseIfBuilt();
+        if (factory != null) {
+            factory.flushAll();
+        }
+    }
+
+    /** Clear every store; see the core factory. */
+    public void clearAll() {
+        io.floci.core.storage.StorageFactory factory = baseIfBuilt();
+        if (factory != null) {
+            factory.clearAll();
+        }
+    }
+
+    /** Shut every store down; see the core factory. */
+    public void shutdownAll() {
+        io.floci.core.storage.StorageFactory factory = baseIfBuilt();
+        if (factory != null) {
+            factory.shutdownAll();
+        }
+    }
+
+    /**
+     * Release the data directory without flushing or stopping any store, as a process that is killed leaves it; see
+     * the core factory.
+     */
+    public void releaseDataDirectory() {
+        io.floci.core.storage.StorageFactory factory = baseIfBuilt();
+        if (factory != null) {
+            factory.releaseDataDirectory();
+        }
+    }
+
+    /** The core factory, built from this factory's configuration on first use when none was injected. */
+    private synchronized io.floci.core.storage.StorageFactory base() {
+        if (base == null) {
+            base = StorageFactoryProducer.accountScoped(
+                    new EmulatorStorageSettings(config, serviceConfigAccess), null, config.defaultAccountId());
+        }
+        return base;
+    }
+
+    /** The core factory, or null when it was never built (no store was ever created). */
+    private synchronized io.floci.core.storage.StorageFactory baseIfBuilt() {
+        return base;
+    }
+
+    private synchronized <V> AccountAwareStorageBackend<V> accountView(StorageBackend<String, V> store) {
+        @SuppressWarnings("unchecked")
+        AccountAwareStorageBackend<V> view = (AccountAwareStorageBackend<V>) views.computeIfAbsent(store,
+                ignored -> new AccountAwareStorageBackend<>(store, requestContextInstance, config.defaultAccountId()));
+        return view;
+    }
+}

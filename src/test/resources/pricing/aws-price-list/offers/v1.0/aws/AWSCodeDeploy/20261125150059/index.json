@@ -1,0 +1,1274 @@
+{
+  "formatVersion" : "v1.0",
+  "disclaimer" : "This pricing list is for informational purposes only. All prices are subject to the additional terms included in the pricing pages on http://aws.amazon.com. All Free Tier prices are also subject to the terms included at https://aws.amazon.com/free/",
+  "offerCode" : "AWSCodeDeploy",
+  "version" : "20261125150059",
+  "publicationDate" : "2026-11-25T15:00:59Z",
+  "products" : {
+    "8GRAA74VGXVUWARF" : {
+      "sku" : "8GRAA74VGXVUWARF",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "Asia Pacific (Singapore)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS1-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "ap-southeast-1",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "DTT9DQ7RSG4D8D5K" : {
+      "sku" : "DTT9DQ7RSG4D8D5K",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "Asia Pacific (Seoul)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APN2-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "ap-northeast-2",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "G956GGCXQ8BQG4TK" : {
+      "sku" : "G956GGCXQ8BQG4TK",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "South America (Sao Paulo)",
+        "locationType" : "AWS Region",
+        "usagetype" : "SAE1-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "sa-east-1",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "UTKEHUENKRXMW27S" : {
+      "sku" : "UTKEHUENKRXMW27S",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "AWS GovCloud (US-East)",
+        "locationType" : "AWS Region",
+        "usagetype" : "UGE1-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "us-gov-east-1",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "6SAZ6VKRXB9RPDK6" : {
+      "sku" : "6SAZ6VKRXB9RPDK6",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "EU (Frankfurt)",
+        "locationType" : "AWS Region",
+        "usagetype" : "EUC1-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "eu-central-1",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "XEA265NRWARWZ3JF" : {
+      "sku" : "XEA265NRWARWZ3JF",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "EU (Milan)",
+        "locationType" : "AWS Region",
+        "usagetype" : "EUS1-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "eu-south-1",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "7BF67XFMUKZJMN2S" : {
+      "sku" : "7BF67XFMUKZJMN2S",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "Asia Pacific (Hong Kong)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APE1-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "ap-east-1",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "FS3KSDT4GEYARP67" : {
+      "sku" : "FS3KSDT4GEYARP67",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "Asia Pacific (Melbourne)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS6-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "ap-southeast-4",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "6P9KPB82NMQT4G7F" : {
+      "sku" : "6P9KPB82NMQT4G7F",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "Europe (Spain)",
+        "locationType" : "AWS Region",
+        "usagetype" : "EUS2-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "eu-south-2",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "8BSNDCEHMC9G3DXS" : {
+      "sku" : "8BSNDCEHMC9G3DXS",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "EU (Ireland)",
+        "locationType" : "AWS Region",
+        "usagetype" : "EU-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "eu-west-1",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "AUS7RDUXSK33Y676" : {
+      "sku" : "AUS7RDUXSK33Y676",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "US East (Ohio)",
+        "locationType" : "AWS Region",
+        "usagetype" : "USE2-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "us-east-2",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "6R3GTWGQM84XYJ9A" : {
+      "sku" : "6R3GTWGQM84XYJ9A",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "EU (Stockholm)",
+        "locationType" : "AWS Region",
+        "usagetype" : "EUN1-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "eu-north-1",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "K6JVPN3VK2PE4864" : {
+      "sku" : "K6JVPN3VK2PE4864",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "Middle East (UAE)",
+        "locationType" : "AWS Region",
+        "usagetype" : "MEC1-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "me-central-1",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "CSJWDVRKU8R4N6EP" : {
+      "sku" : "CSJWDVRKU8R4N6EP",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "Canada West (Calgary)",
+        "locationType" : "AWS Region",
+        "usagetype" : "CAN2-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "ca-west-1",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "CTY4BA7XNJEZA6MM" : {
+      "sku" : "CTY4BA7XNJEZA6MM",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "Asia Pacific (Tokyo)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APN1-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "ap-northeast-1",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "M7PVZEUET58ATB2V" : {
+      "sku" : "M7PVZEUET58ATB2V",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "EU (Paris)",
+        "locationType" : "AWS Region",
+        "usagetype" : "EUW3-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "eu-west-3",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "CFY3RR6ZJ8UB2YZC" : {
+      "sku" : "CFY3RR6ZJ8UB2YZC",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "US West (N. California)",
+        "locationType" : "AWS Region",
+        "usagetype" : "USW1-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "us-west-1",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "42GE92MVJ6AZHPFT" : {
+      "sku" : "42GE92MVJ6AZHPFT",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "Asia Pacific (Mumbai)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS3-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "ap-south-1",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "WYNAQBMWYWDKZ5JF" : {
+      "sku" : "WYNAQBMWYWDKZ5JF",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "Asia Pacific (Osaka)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APN3-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "ap-northeast-3",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "VFYU7CKSS7R3E8D9" : {
+      "sku" : "VFYU7CKSS7R3E8D9",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "AWS GovCloud (US-West)",
+        "locationType" : "AWS Region",
+        "usagetype" : "UGW1-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "us-gov-west-1",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "47PMWFARBGPPEWA8" : {
+      "sku" : "47PMWFARBGPPEWA8",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "Mexico (Central)",
+        "locationType" : "AWS Region",
+        "usagetype" : "MXC1-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "mx-central-1",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "JDNG9BQH8QT6JH4V" : {
+      "sku" : "JDNG9BQH8QT6JH4V",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "Africa (Cape Town)",
+        "locationType" : "AWS Region",
+        "usagetype" : "AFS1-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "af-south-1",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "H635PCQZDRWWBQNC" : {
+      "sku" : "H635PCQZDRWWBQNC",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "US West (Oregon)",
+        "locationType" : "AWS Region",
+        "usagetype" : "USW2-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "us-west-2",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "CDX94EUVHDA62ZVA" : {
+      "sku" : "CDX94EUVHDA62ZVA",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "Canada (Central)",
+        "locationType" : "AWS Region",
+        "usagetype" : "CAN1-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "ca-central-1",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "VZYB443AUNRAX6N9" : {
+      "sku" : "VZYB443AUNRAX6N9",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "Asia Pacific (New Zealand)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS8-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "ap-southeast-6",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "FGC43RG68EAAATZD" : {
+      "sku" : "FGC43RG68EAAATZD",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "Asia Pacific (Hyderabad)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS5-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "ap-south-2",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "P2HXWAWWFV93PWNU" : {
+      "sku" : "P2HXWAWWFV93PWNU",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "Asia Pacific (Thailand)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS9-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "ap-southeast-7",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "A6DQ7EH3Z7HJR4G9" : {
+      "sku" : "A6DQ7EH3Z7HJR4G9",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "Asia Pacific (Sydney)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS2-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "ap-southeast-2",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "77DP8CTD9VZN2S7R" : {
+      "sku" : "77DP8CTD9VZN2S7R",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "EU (London)",
+        "locationType" : "AWS Region",
+        "usagetype" : "EUW2-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "eu-west-2",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "3E27AQ3JHJCETAQF" : {
+      "sku" : "3E27AQ3JHJCETAQF",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "Israel (Tel Aviv)",
+        "locationType" : "AWS Region",
+        "usagetype" : "ILC1-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "il-central-1",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "RMSYP7H3TH37PUEU" : {
+      "sku" : "RMSYP7H3TH37PUEU",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "Middle East (Bahrain)",
+        "locationType" : "AWS Region",
+        "usagetype" : "MES1-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "me-south-1",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "D2796R6C672K8V3G" : {
+      "sku" : "D2796R6C672K8V3G",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "Asia Pacific (Malaysia)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS7-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "ap-southeast-5",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "88QV52ECQVDCRFPY" : {
+      "sku" : "88QV52ECQVDCRFPY",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "Asia Pacific (Jakarta)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS4-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "ap-southeast-3",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "7WZBRC36MUZ7FQSF" : {
+      "sku" : "7WZBRC36MUZ7FQSF",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "Europe (Zurich)",
+        "locationType" : "AWS Region",
+        "usagetype" : "EUC2-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "eu-central-2",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "KHP8JA9UDYNY2JEZ" : {
+      "sku" : "KHP8JA9UDYNY2JEZ",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "US East (N. Virginia)",
+        "locationType" : "AWS Region",
+        "usagetype" : "On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "us-east-1",
+        "servicename" : "AWS CodeDeploy"
+      }
+    },
+    "GKRWDUSDHY4752EB" : {
+      "sku" : "GKRWDUSDHY4752EB",
+      "productFamily" : "CodeDeploy",
+      "attributes" : {
+        "servicecode" : "AWSCodeDeploy",
+        "location" : "Asia Pacific (Taipei)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APE2-On-Premises-Instance",
+        "operation" : "UpdateDeploymentStatus",
+        "deploymentLocation" : "On Premises",
+        "regionCode" : "ap-east-2",
+        "servicename" : "AWS CodeDeploy"
+      }
+    }
+  },
+  "terms" : {
+    "OnDemand" : {
+      "8GRAA74VGXVUWARF" : {
+        "8GRAA74VGXVUWARF.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "8GRAA74VGXVUWARF",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "8GRAA74VGXVUWARF.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "8GRAA74VGXVUWARF.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.02 per on-premises instance update",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "DTT9DQ7RSG4D8D5K" : {
+        "DTT9DQ7RSG4D8D5K.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "DTT9DQ7RSG4D8D5K",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "DTT9DQ7RSG4D8D5K.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "DTT9DQ7RSG4D8D5K.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.02 per on-premises instance update",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "G956GGCXQ8BQG4TK" : {
+        "G956GGCXQ8BQG4TK.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "G956GGCXQ8BQG4TK",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "G956GGCXQ8BQG4TK.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "G956GGCXQ8BQG4TK.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.02 per on-premises instance update",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "UTKEHUENKRXMW27S" : {
+        "UTKEHUENKRXMW27S.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "UTKEHUENKRXMW27S",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "UTKEHUENKRXMW27S.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "UTKEHUENKRXMW27S.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.02 per on-premises instance update",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "6SAZ6VKRXB9RPDK6" : {
+        "6SAZ6VKRXB9RPDK6.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "6SAZ6VKRXB9RPDK6",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "6SAZ6VKRXB9RPDK6.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "6SAZ6VKRXB9RPDK6.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.02 per on-premises instance update",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "XEA265NRWARWZ3JF" : {
+        "XEA265NRWARWZ3JF.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "XEA265NRWARWZ3JF",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "XEA265NRWARWZ3JF.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "XEA265NRWARWZ3JF.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD0.02 per OnPremUpdates for On-Premises-Instance:UpdateDeploymentStatus in EU (Milan)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "7BF67XFMUKZJMN2S" : {
+        "7BF67XFMUKZJMN2S.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "7BF67XFMUKZJMN2S",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "7BF67XFMUKZJMN2S.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "7BF67XFMUKZJMN2S.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.02 per on-premises instance update",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "FS3KSDT4GEYARP67" : {
+        "FS3KSDT4GEYARP67.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "FS3KSDT4GEYARP67",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "FS3KSDT4GEYARP67.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "FS3KSDT4GEYARP67.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD0.02 per OnPremUpdates for On-Premises-Instance:UpdateDeploymentStatus in Asia Pacific (Melbourne)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "6P9KPB82NMQT4G7F" : {
+        "6P9KPB82NMQT4G7F.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "6P9KPB82NMQT4G7F",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "6P9KPB82NMQT4G7F.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "6P9KPB82NMQT4G7F.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD0.02 per OnPremUpdates for On-Premises-Instance:UpdateDeploymentStatus in Europe (Spain)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "8BSNDCEHMC9G3DXS" : {
+        "8BSNDCEHMC9G3DXS.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "8BSNDCEHMC9G3DXS",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "8BSNDCEHMC9G3DXS.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "8BSNDCEHMC9G3DXS.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.02 per on-premises instance update",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "AUS7RDUXSK33Y676" : {
+        "AUS7RDUXSK33Y676.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "AUS7RDUXSK33Y676",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "AUS7RDUXSK33Y676.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "AUS7RDUXSK33Y676.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.02 per on-premises instance update",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "6R3GTWGQM84XYJ9A" : {
+        "6R3GTWGQM84XYJ9A.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "6R3GTWGQM84XYJ9A",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "6R3GTWGQM84XYJ9A.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "6R3GTWGQM84XYJ9A.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.02 per on-premises instance update",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "K6JVPN3VK2PE4864" : {
+        "K6JVPN3VK2PE4864.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "K6JVPN3VK2PE4864",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "K6JVPN3VK2PE4864.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "K6JVPN3VK2PE4864.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.02 per on-premises instance update",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "CSJWDVRKU8R4N6EP" : {
+        "CSJWDVRKU8R4N6EP.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "CSJWDVRKU8R4N6EP",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "CSJWDVRKU8R4N6EP.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "CSJWDVRKU8R4N6EP.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD0.02 per OnPremUpdates for On-Premises-Instance:UpdateDeploymentStatus in Canada West (Calgary)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "CTY4BA7XNJEZA6MM" : {
+        "CTY4BA7XNJEZA6MM.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "CTY4BA7XNJEZA6MM",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "CTY4BA7XNJEZA6MM.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "CTY4BA7XNJEZA6MM.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.02 per on-premises instance update",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "M7PVZEUET58ATB2V" : {
+        "M7PVZEUET58ATB2V.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "M7PVZEUET58ATB2V",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "M7PVZEUET58ATB2V.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "M7PVZEUET58ATB2V.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.02 per on-premises instance update",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "CFY3RR6ZJ8UB2YZC" : {
+        "CFY3RR6ZJ8UB2YZC.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "CFY3RR6ZJ8UB2YZC",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "CFY3RR6ZJ8UB2YZC.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "CFY3RR6ZJ8UB2YZC.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.02 per on-premises instance update",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "42GE92MVJ6AZHPFT" : {
+        "42GE92MVJ6AZHPFT.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "42GE92MVJ6AZHPFT",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "42GE92MVJ6AZHPFT.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "42GE92MVJ6AZHPFT.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.02 per on-premises instance update",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "WYNAQBMWYWDKZ5JF" : {
+        "WYNAQBMWYWDKZ5JF.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "WYNAQBMWYWDKZ5JF",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "WYNAQBMWYWDKZ5JF.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "WYNAQBMWYWDKZ5JF.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.02 per on-premises instance update",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "VFYU7CKSS7R3E8D9" : {
+        "VFYU7CKSS7R3E8D9.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "VFYU7CKSS7R3E8D9",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "VFYU7CKSS7R3E8D9.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "VFYU7CKSS7R3E8D9.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.02 per on-premises instance update",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "47PMWFARBGPPEWA8" : {
+        "47PMWFARBGPPEWA8.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "47PMWFARBGPPEWA8",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "47PMWFARBGPPEWA8.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "47PMWFARBGPPEWA8.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.02 per on-premises instance update in Mexico (Central)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "JDNG9BQH8QT6JH4V" : {
+        "JDNG9BQH8QT6JH4V.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "JDNG9BQH8QT6JH4V",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "JDNG9BQH8QT6JH4V.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "JDNG9BQH8QT6JH4V.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD0.02 per OnPremUpdates for On-Premises-Instance:UpdateDeploymentStatus in Africa (Cape Town)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "H635PCQZDRWWBQNC" : {
+        "H635PCQZDRWWBQNC.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "H635PCQZDRWWBQNC",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "H635PCQZDRWWBQNC.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "H635PCQZDRWWBQNC.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.02 per on-premises instance update",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "CDX94EUVHDA62ZVA" : {
+        "CDX94EUVHDA62ZVA.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "CDX94EUVHDA62ZVA",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "CDX94EUVHDA62ZVA.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "CDX94EUVHDA62ZVA.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.02 per on-premises instance update",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "VZYB443AUNRAX6N9" : {
+        "VZYB443AUNRAX6N9.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "VZYB443AUNRAX6N9",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "VZYB443AUNRAX6N9.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "VZYB443AUNRAX6N9.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.02 per on-premises instance update in Asia Pacific (New Zealand)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "FGC43RG68EAAATZD" : {
+        "FGC43RG68EAAATZD.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "FGC43RG68EAAATZD",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "FGC43RG68EAAATZD.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "FGC43RG68EAAATZD.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD0.02 per OnPremUpdates for On-Premises-Instance:UpdateDeploymentStatus in Asia Pacific (Hyderabad)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "P2HXWAWWFV93PWNU" : {
+        "P2HXWAWWFV93PWNU.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "P2HXWAWWFV93PWNU",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "P2HXWAWWFV93PWNU.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "P2HXWAWWFV93PWNU.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.02 per on-premises instance update in Asia Pacific (Thailand)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "A6DQ7EH3Z7HJR4G9" : {
+        "A6DQ7EH3Z7HJR4G9.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "A6DQ7EH3Z7HJR4G9",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "A6DQ7EH3Z7HJR4G9.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "A6DQ7EH3Z7HJR4G9.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.02 per on-premises instance update",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "77DP8CTD9VZN2S7R" : {
+        "77DP8CTD9VZN2S7R.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "77DP8CTD9VZN2S7R",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "77DP8CTD9VZN2S7R.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "77DP8CTD9VZN2S7R.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.02 per on-premises instance update",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "3E27AQ3JHJCETAQF" : {
+        "3E27AQ3JHJCETAQF.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "3E27AQ3JHJCETAQF",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "3E27AQ3JHJCETAQF.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "3E27AQ3JHJCETAQF.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD0.02 per OnPremUpdates for On-Premises-Instance:UpdateDeploymentStatus in Israel (Tel Aviv)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "RMSYP7H3TH37PUEU" : {
+        "RMSYP7H3TH37PUEU.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "RMSYP7H3TH37PUEU",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "RMSYP7H3TH37PUEU.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "RMSYP7H3TH37PUEU.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD0.02 per OnPremUpdates for On-Premises-Instance:UpdateDeploymentStatus in Middle East (Bahrain)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "D2796R6C672K8V3G" : {
+        "D2796R6C672K8V3G.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "D2796R6C672K8V3G",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "D2796R6C672K8V3G.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "D2796R6C672K8V3G.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD0.02 per OnPremUpdates for On-Premises-Instance:UpdateDeploymentStatus in Asia Pacific (Malaysia)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "88QV52ECQVDCRFPY" : {
+        "88QV52ECQVDCRFPY.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "88QV52ECQVDCRFPY",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "88QV52ECQVDCRFPY.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "88QV52ECQVDCRFPY.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD0.02 per OnPremUpdates for On-Premises-Instance:UpdateDeploymentStatus in Asia Pacific (Jakarta)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "7WZBRC36MUZ7FQSF" : {
+        "7WZBRC36MUZ7FQSF.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "7WZBRC36MUZ7FQSF",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "7WZBRC36MUZ7FQSF.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "7WZBRC36MUZ7FQSF.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD0.02 per OnPremUpdates for On-Premises-Instance:UpdateDeploymentStatus in Europe (Zurich)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "KHP8JA9UDYNY2JEZ" : {
+        "KHP8JA9UDYNY2JEZ.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "KHP8JA9UDYNY2JEZ",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "KHP8JA9UDYNY2JEZ.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "KHP8JA9UDYNY2JEZ.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.02 per on-premises instance update",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "GKRWDUSDHY4752EB" : {
+        "GKRWDUSDHY4752EB.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "GKRWDUSDHY4752EB",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "GKRWDUSDHY4752EB.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "GKRWDUSDHY4752EB.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.02 per on-premises instance update in Asia Pacific (Taipei)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "OnPremUpdates",
+              "pricePerUnit" : {
+                "USD" : "0.0200000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      }
+    }
+  },
+  "attributesList" : { }
+}
