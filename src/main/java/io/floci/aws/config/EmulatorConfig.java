@@ -1821,6 +1821,20 @@ public interface EmulatorConfig {
         long tableUpdatingMs();
 
         /**
+         * Milliseconds a global secondary index added by UpdateTable stays in resource allocation. 0 skips it.
+         * Env: FLOCI_SERVICES_DYNAMODB_GSI_ALLOCATION_MS
+         */
+        @WithDefault("0")
+        long gsiAllocationMs();
+
+        /**
+         * Milliseconds a global secondary index added by UpdateTable stays backfilling. 0 skips it.
+         * Env: FLOCI_SERVICES_DYNAMODB_GSI_BACKFILL_MS
+         */
+        @WithDefault("0")
+        long gsiBackfillMs();
+
+        /**
          * Seconds LatestRestorableDateTime of point-in-time recovery trails the current time. AWS
          * keeps it about five minutes behind.
          * Env: FLOCI_SERVICES_DYNAMODB_LATEST_RESTORABLE_LAG_SECONDS

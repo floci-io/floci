@@ -2224,6 +2224,7 @@ public class NativeDynamoDbJsonHandler {
         List<GlobalSecondaryIndex> gsiCreates = new ArrayList<>();
         List<String> gsiDeletes = new ArrayList<>();
         List<GsiThroughputUpdate> gsiThroughputUpdates = new ArrayList<>();
+        List<String> gsiUpdateNames = new ArrayList<>();
         JsonNode gsiUpdates = request.path("GlobalSecondaryIndexUpdates");
         if (!gsiUpdates.isMissingNode() && gsiUpdates.isArray()) {
             int updatePosition = 0;
@@ -2266,22 +2267,33 @@ public class NativeDynamoDbJsonHandler {
                     }
                     setWarmThroughput(newGsi, parseWarmThroughput(createNode.path("WarmThroughput")));
                     gsiCreates.add(newGsi);
+                    gsiUpdateNames.add(indexName);
                 }
                 JsonNode deleteNode = update.path("Delete");
                 if (!deleteNode.isMissingNode()) {
-                    gsiDeletes.add(requireIndexName(deleteNode,
-                            "globalSecondaryIndexUpdates." + updatePosition + ".member.delete"));
+                    String indexName = requireIndexName(deleteNode,
+                            "globalSecondaryIndexUpdates." + updatePosition + ".member.delete");
+                    gsiDeletes.add(indexName);
+                    gsiUpdateNames.add(indexName);
                 }
                 JsonNode updateNode = update.path("Update");
                 if (updateNode.isObject()) {
                     JsonNode gsiPt = updateNode.path("ProvisionedThroughput");
-                    gsiThroughputUpdates.add(new GsiThroughputUpdate(
-                            requireIndexName(updateNode,
-                                    "globalSecondaryIndexUpdates." + updatePosition + ".member.update"),
+                    String indexName = requireIndexName(updateNode,
+                            "globalSecondaryIndexUpdates." + updatePosition + ".member.update");
+                    gsiThroughputUpdates.add(new GsiThroughputUpdate(indexName,
                             gsiPt.isObject() ? parseThroughput(gsiPt) : null,
                             parseOnDemandThroughput(updateNode.path("OnDemandThroughput")),
                             parseWarmThroughput(updateNode.path("WarmThroughput"))));
+                    gsiUpdateNames.add(indexName);
                 }
+            }
+        }
+        Set<String> updatedIndexes = new HashSet<>();
+        for (String indexName : gsiUpdateNames) {
+            if (!updatedIndexes.add(indexName)) {
+                throw new AwsException("ValidationException", "One or more parameter values were invalid: Only one "
+                        + "global secondary index update per index is allowed simultaneously. Index: " + indexName, 400);
             }
         }
 
@@ -2321,6 +2333,12 @@ public class NativeDynamoDbJsonHandler {
                     }
                     throw DynamoDbService.missingGsi(indexName, currentTable.getTableName());
                 }
+                if (currentTable.findGsi(indexName).filter(GlobalSecondaryIndex::inAllocation).isPresent()) {
+                    throw new AwsException("ResourceInUseException",
+                            "Attempt to change a resource which is still in use: Index is being created but is "
+                            + "not backfilling yet.  Table: " + currentTable.getTableName()
+                            + " Index: " + indexName, 400);
+                }
             }
         }
 
@@ -2358,19 +2376,24 @@ public class NativeDynamoDbJsonHandler {
 
         TableDefinition before = dynamoDbService.findTable(tableName, region).orElse(null);
         boolean startsWindow = before != null && changesTableState(before, throughput, settings);
-        TableDefinition table = tableService.updateTable(new UpdateTableRequest(tableName,
-                throughput, newAttrDefs, gsiCreates, gsiDeletes, gsiThroughputUpdates, vectorCreates, vectorDeletes,
-                addRegions, removeRegions, updateRegions, settings,
-                parseWarmThroughput(request.path("WarmThroughput"))), region);
         ObjectNode tableNode;
-        if (startsWindow) {
-            // The window's timer takes this lock too, so it cannot end the window before the answer is built.
-            synchronized (dynamoDbService.tableControlLock(table.getTableName(), region)) {
-                table = dynamoDbService.startUpdatingWindow(table, region);
+        // The windows' timers take this lock too, so none can end a window before the answer is built.
+        synchronized (dynamoDbService.tableControlLock(tableName, region)) {
+            try {
+                TableDefinition table = tableService.updateTable(new UpdateTableRequest(tableName,
+                        throughput, newAttrDefs, gsiCreates, gsiDeletes, gsiThroughputUpdates, vectorCreates,
+                        vectorDeletes, addRegions, removeRegions, updateRegions, settings,
+                        parseWarmThroughput(request.path("WarmThroughput")), true), region);
+                if (startsWindow) {
+                    table = dynamoDbService.startUpdatingWindow(table, region);
+                }
                 tableNode = tableToNode(table);
+            } finally {
+                // An update that fails after it stored a new index still leaves that index a window to end.
+                if (before != null) {
+                    dynamoDbService.startIndexWindows(before, region);
+                }
             }
-        } else {
-            tableNode = tableToNode(table);
         }
         markWarmThroughputUpdating(tableNode, request);
         ObjectNode response = objectMapper.createObjectNode();
@@ -4393,7 +4416,11 @@ public class NativeDynamoDbJsonHandler {
                 ObjectNode gsiNode = objectMapper.createObjectNode();
                 gsiNode.put("IndexName", gsi.getIndexName());
                 gsiNode.put("IndexArn", gsi.getIndexArn());
-                gsiNode.put("IndexStatus", "CREATING".equals(table.getTableStatus()) ? "CREATING" : "ACTIVE");
+                boolean tableCreating = "CREATING".equals(table.getTableStatus());
+                gsiNode.put("IndexStatus", tableCreating || gsi.creating() ? "CREATING" : "ACTIVE");
+                if (gsi.creating()) {
+                    gsiNode.put("Backfilling", gsi.inBackfill());
+                }
 
                 ArrayNode gsiKeySchema = objectMapper.createArrayNode();
                 for (KeySchemaElement ks : gsi.getKeySchema()) {
@@ -4435,7 +4462,9 @@ public class NativeDynamoDbJsonHandler {
                     }
                     gsiNode.set("OnDemandThroughput", gsiOdt);
                 }
-                gsiNode.set("WarmThroughput", gsiWarmThroughput(table, gsi));
+                if (!gsi.inAllocation()) {
+                    gsiNode.set("WarmThroughput", gsiWarmThroughput(table, gsi));
+                }
 
                 gsiArray.add(gsiNode);
             }
@@ -4566,7 +4595,7 @@ public class NativeDynamoDbJsonHandler {
         ObjectNode warmThroughput = objectMapper.createObjectNode();
         warmThroughput.put("ReadUnitsPerSecond", table.gsiWarmReadUnits(gsi));
         warmThroughput.put("WriteUnitsPerSecond", table.gsiWarmWriteUnits(gsi));
-        warmThroughput.put("Status", "ACTIVE");
+        warmThroughput.put("Status", gsi.inBackfill() ? "UPDATING" : "ACTIVE");
         return warmThroughput;
     }
 
