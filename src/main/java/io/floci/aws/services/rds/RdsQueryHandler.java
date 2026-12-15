@@ -454,7 +454,7 @@ public class RdsQueryHandler {
             List<String> clusterIds = extractRdsFilterValues(params, "db-cluster-id");
             if (!clusterIds.isEmpty()) {
                 result = result.stream()
-                        .filter(i -> RdsFamilyQuerySupport.inCluster(i.getDbClusterIdentifier(), clusterIds))
+                        .filter(i -> RdsFamilyQuerySupport.inCluster(i.getDbClusterIdentifier(), i.getDbInstanceArn(), clusterIds))
                         .toList();
             }
             List<String> engines = engineFilter(params);

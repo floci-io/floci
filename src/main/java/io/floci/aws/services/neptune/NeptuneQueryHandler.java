@@ -136,7 +136,7 @@ public class NeptuneQueryHandler {
     public List<String> instanceRowsXml(String filterId, String region, Collection<String> clusterIds) {
         return service.listDbInstances(filterId).stream()
                 .filter(i -> inRegion(i.getDbInstanceArn(), region))
-                .filter(i -> RdsFamilyQuerySupport.inCluster(i.getDbClusterIdentifier(), clusterIds))
+                .filter(i -> RdsFamilyQuerySupport.inCluster(i.getDbClusterIdentifier(), i.getDbInstanceArn(), clusterIds))
                 .map(this::instanceInnerXml)
                 .toList();
     }

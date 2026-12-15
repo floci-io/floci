@@ -5,6 +5,7 @@ import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
 
 import java.util.Collection;
+import java.util.Set;
 
 /**
  * Query-protocol operations that RDS, DocumentDB, and Neptune answer identically, since
@@ -14,15 +15,19 @@ import java.util.Collection;
  */
 public final class RdsFamilyQuerySupport {
 
+    private static final Set<String> CLUSTER_SERVICES = Set.of("rds", "docdb", "neptune");
+
     private RdsFamilyQuerySupport() {
     }
 
     /**
      * Whether an instance belongs to one of the clusters a {@code db-cluster-id} filter names, the way
-     * DescribeDBInstances applies it: a value is a cluster identifier (matched without regard to case) or a
-     * cluster ARN. An empty filter matches every instance; an instance outside any cluster matches only that.
+     * DescribeDBInstances applies it: a value is a cluster identifier (matched without regard to case) or the ARN
+     * of a cluster of any of the three services, which counts only when it names the region and account of the
+     * instance's own ARN, as an ARN of another scope names another cluster. An empty filter matches every
+     * instance; an instance outside any cluster matches only that.
      */
-    public static boolean inCluster(String instanceClusterId, Collection<String> clusterFilter) {
+    public static boolean inCluster(String instanceClusterId, String instanceArn, Collection<String> clusterFilter) {
         if (clusterFilter == null || clusterFilter.isEmpty()) {
             return true;
         }
@@ -30,12 +35,24 @@ public final class RdsFamilyQuerySupport {
             return false;
         }
         for (String wanted : clusterFilter) {
-            String id = AwsArnUtils.resourceIfArnFor(wanted, "rds", "cluster").orElse(wanted);
-            if (instanceClusterId.equalsIgnoreCase(id)) {
+            if (instanceClusterId.equalsIgnoreCase(clusterIdentifier(wanted, instanceArn))) {
                 return true;
             }
         }
         return false;
+    }
+
+    /** The identifier a filter value names: the value itself, or the identifier of a cluster ARN in the instance's scope. */
+    private static String clusterIdentifier(String wanted, String instanceArn) {
+        if (!AwsArnUtils.isArn(wanted)) {
+            return wanted;
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(wanted);
+        boolean clusterArn = CLUSTER_SERVICES.contains(arn.service()) && "cluster".equals(arn.resourceType());
+        boolean sameScope = !AwsArnUtils.isArn(instanceArn)
+                || (arn.region().equals(AwsArnUtils.parse(instanceArn).region())
+                && arn.accountId().equals(AwsArnUtils.parse(instanceArn).accountId()));
+        return clusterArn && sameScope ? arn.resourceAfterType() : wanted;
     }
 
     /**
