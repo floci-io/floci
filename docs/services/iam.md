@@ -4770,13 +4770,29 @@ floci populates:
 - `s3:x-amz-server-side-encryption` and `s3:x-amz-server-side-encryption-aws-kms-key-id`: the
   encryption a request asks for, for `s3:PutObject`, from the `x-amz-server-side-encryption` and
   `x-amz-server-side-encryption-aws-kms-key-id` headers of a `PutObject`, `CopyObject` or
-  `CreateMultipartUpload`. The value is the header's text: an alias or a bare key id is not resolved
-  to an ARN, and a bucket's default encryption fills neither key. A part or a
+  `CreateMultipartUpload`. `s3:x-amz-server-side-encryption` holds the header's text, and
+  `s3:x-amz-server-side-encryption-aws-kms-key-id` the ARN of the KMS key the header names: a key's ARN
+  as it is, and a key ID, an alias name or an alias's ARN as the ARN of the key KMS finds by it in the
+  caller's account and the bucket's Region, where S3 reads the key,
+  `arn:aws:kms:us-east-1:123456789012:key/` followed by its ID, even for a presigned write signed for
+  another Region. A value KMS finds no key by gives the key no value, and a bucket's default
+  encryption fills neither key of the request creating an object or an upload. The S3 user guide's
+  [page on SSE-KMS](https://docs.aws.amazon.com/AmazonS3/latest/userguide/UsingKMSEncryption.html)
+  says a policy gives the key "a key Amazon Resource Name (ARN) that is in the
+  arn:aws:kms:region:acct-id:key/key-id format", and that "the AWS KMS key ID that Amazon S3 uses for
+  object encryption must match the AWS KMS key ID in the policy". A vendored source,
+  `tools/aws/sources/s3-condition-keys.json`, written by `tools/aws/fetch_s3_conditions.py` from that
+  page, the reference's list of services and KMS's
+  [page](https://docs.aws.amazon.com/service-authorization/latest/reference/list_kms.html), gives the
+  key the resource type `key` of KMS, which the `arnKeyResources` section of
+  `request-condition-keys.json` holds for the three operations. A part or a
   `CompleteMultipartUpload` sends neither header and carries what its upload recorded when it was
-  created. An upload holds only what its creation asked for, so one created with no encryption
-  carries neither key, where S3 gives it the bucket's default. A part naming an upload floci does
-  not hold answers `NoSuchUpload`, as on AWS, whatever the policy says, unless it copies from a
-  source.
+  created, a key ID or an alias read the same way in the account of the upload's initiator and the
+  bucket's Region, where S3 reads the key, whoever sends the part. An upload records the encryption
+  its creation asked for, or, for one asking for none, the bucket's default encryption when it was
+  created, so its parts carry that default's keys even after the default changes. A part naming an
+  upload floci does not hold answers `NoSuchUpload`, as on AWS, whatever the policy says, unless it
+  copies from a source.
 - The other keys the Service Reference names after a header, `s3:x-amz-acl`, the
   `s3:x-amz-grant-*` keys, `s3:x-amz-storage-class`, `s3:x-amz-website-redirect-location`,
   `s3:x-amz-copy-source`, `s3:x-amz-metadata-directive`, `s3:x-amz-object-ownership`,
@@ -5244,9 +5260,10 @@ floci populates:
   as "The namespace name or full Amazon Resource Name (ARN) of the Cloud Map namespace". A request naming the
   namespace by its name is checked on the ARN of the caller's namespace of that name in the Region, as Cloud Map holds
   it and as ECS looks it up, `arn:aws:servicediscovery:us-east-1:123456789012:namespace/` followed by its ID. A name
-  that matches none of the caller's namespaces in the Region gives the key no value, and an ARN is kept as it is. A
-  name starting with `arn:` that is no whole ARN is looked up as a name, as `CreateService` and `UpdateService` join
-  the namespace of that name. A vendored source, `tools/aws/sources/ecs-condition-keys.json`, written by
+  that matches none of the caller's namespaces in the Region gives the key no value, and a namespace's ARN is kept as
+  it is. A name starting with `arn:` that is no whole ARN, or that is the ARN of another type, is looked up as a name,
+  as `CreateService` and `UpdateService` join the namespace of that name. A vendored source,
+  `tools/aws/sources/ecs-condition-keys.json`, written by
   `tools/aws/fetch_ecs_conditions.py` from
   the [Service Authorization
   Reference](https://docs.aws.amazon.com/service-authorization/latest/reference/list_ecs.html), gives

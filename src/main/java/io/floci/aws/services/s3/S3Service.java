@@ -6483,18 +6483,43 @@ public class S3Service implements Resettable, ResourceProvider {
 
     /** The encryption condition keys of an upload's parts and completion: what it recorded when created. */
     public Map<String, List<String>> multipartEncryptionConditions(String bucket, String key, String uploadId) {
-        MultipartUpload upload = getMultipartUpload(bucket, key, uploadId);
-        return S3ObjectActions.encryptionConditions(upload.effectiveServerSideEncryption(), upload.effectiveSseKmsKeyId());
+        return multipartEncryptionConditions(bucket, key, uploadId, (conditions, account, region) -> conditions);
     }
 
-    /** Checks a part or a completion against the bucket policy by the encryption its upload recorded. */
-    void authorizeMultipartWrite(String bucket, String key, String uploadId, RequestAuthorization authorization) {
+    /**
+     * {@link #multipartEncryptionConditions(String, String, String)} as {@code reading} reads them where S3 reads a
+     * KMS key the upload names ({@link #uploadKmsKey}): in the account of the upload's initiator, null where it
+     * recorded none, and the bucket's Region.
+     */
+    public Map<String, List<String>> multipartEncryptionConditions(String bucket, String key, String uploadId,
+                                                                   KmsKeyConditionsReading reading) {
+        MultipartUpload upload = getMultipartUpload(bucket, key, uploadId);
+        return reading.read(S3ObjectActions.encryptionConditions(upload.effectiveServerSideEncryption(),
+                upload.effectiveSseKmsKeyId()), upload.getInitiatorAccountId(), findBucketRegion(bucket).orElse(null));
+    }
+
+    /**
+     * Encryption condition keys as a request's policies read them, a KMS key they name read in {@code account} and
+     * {@code region}, where S3 reads it.
+     */
+    @FunctionalInterface
+    public interface KmsKeyConditionsReading {
+        Map<String, List<String>> read(Map<String, List<String>> conditions, String account, String region);
+    }
+
+    /**
+     * Checks a part or a completion against the bucket policy by the encryption its upload recorded, as
+     * {@code reading} reads its keys where S3 reads the upload's KMS key: the request condition key table's reading
+     * of them ({@link IamConditionContextResolver#withFoundResourceArns(String, Map, String, String)}).
+     */
+    void authorizeMultipartWrite(String bucket, String key, String uploadId, RequestAuthorization authorization,
+                                 KmsKeyConditionsReading reading) {
         if (!checksAccess(authorization)) {
             return;
         }
         authorizeSignedRequest(authorization);
         authorizeObjectWrite(bucket, key, null, "s3:PutObject", authorization,
-                multipartEncryptionConditions(bucket, key, uploadId));
+                multipartEncryptionConditions(bucket, key, uploadId, reading));
     }
 
     public MultipartUpload getMultipartUpload(String bucket, String key, String uploadId) {

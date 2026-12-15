@@ -9,6 +9,7 @@ import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.ClosedAccountLookup;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.IamConditionContextResolver;
 import io.floci.aws.core.common.IamEnforcementFilter;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.JsonNodes;
@@ -173,6 +174,7 @@ public class S3Controller {
     private final RequestContext requestContext;
     private final IamService iamService;
     private final IamEnforcementFilter iamEnforcementFilter;
+    private final IamConditionContextResolver conditionContextResolver;
     private final Instance<ClosedAccountLookup> closedAccountLookup;
     private final EmulatorConfig config;
     private final S3VirtualHostFilter virtualHostFilter;
@@ -189,6 +191,7 @@ public class S3Controller {
                         RequestContext requestContext,
                         IamService iamService,
                         IamEnforcementFilter iamEnforcementFilter,
+                        IamConditionContextResolver conditionContextResolver,
                         Instance<ClosedAccountLookup> closedAccountLookup,
                         EmulatorConfig config,
                         S3VirtualHostFilter virtualHostFilter,
@@ -204,6 +207,7 @@ public class S3Controller {
         this.requestContext = requestContext;
         this.iamService = iamService;
         this.iamEnforcementFilter = iamEnforcementFilter;
+        this.conditionContextResolver = conditionContextResolver;
         this.closedAccountLookup = closedAccountLookup;
         this.config = config;
         this.virtualHostFilter = virtualHostFilter;
@@ -1026,7 +1030,7 @@ public class S3Controller {
             }
 
             if (uploadId != null && partNumber != null) {
-                s3Service.authorizeMultipartWrite(bucket, key, uploadId, authorization);
+                s3Service.authorizeMultipartWrite(bucket, key, uploadId, authorization, this::uploadKeys);
                 int parsedPartNumber = PartRange.parseUploadPartNumber(partNumber);
                 if (copySource != null && !copySource.isEmpty()) {
                     return handleUploadPartCopy(copySource, bucket, key, uploadId, parsedPartNumber,
@@ -1890,7 +1894,7 @@ public class S3Controller {
             }
 
             if (uploadId != null) {
-                s3Service.authorizeMultipartWrite(bucket, key, uploadId, authorization);
+                s3Service.authorizeMultipartWrite(bucket, key, uploadId, authorization, this::uploadKeys);
                 String completed = key;
                 authorizeKmsKeys(httpHeaders, uriInfo, "s3:CompleteMultipartUpload",
                         () -> s3Service.uploadKmsKey(bucket, completed, uploadId), null);
@@ -2041,11 +2045,24 @@ public class S3Controller {
     }
 
     /**
+     * The encryption keys of a part or a completion, {@code conditions}, which carry what their upload recorded, read
+     * as the request condition key table reads {@code s3:PutObject}'s in {@code account}, the upload's initiator's,
+     * and {@code region}, its bucket's ({@link IamConditionContextResolver#withFoundResourceArns(String, Map, String,
+     * String)}).
+     */
+    private Map<String, List<String>> uploadKeys(Map<String, List<String>> conditions, String account, String region) {
+        return conditionContextResolver.withFoundResourceArns("s3:PutObject", conditions, account, region);
+    }
+
+    /**
      * Checks a PutObject, CopyObject or CreateMultipartUpload, as {@code operation}, against the bucket
      * policy as the enforcement filter checks it against identity policies: s3:PutObject, and the action
      * each setting it applies to the new object needs besides it (see
      * {@link S3ObjectActions#settingActions}), offered the condition keys the request sets, its
-     * tags and Object Lock settings, and those it carries; and the tagging action its tags need, offered the keys
+     * tags and Object Lock settings, and those it carries, as the request condition key table reads them for
+     * {@code operation} ({@link IamConditionContextResolver#withFoundResourceArns}): the ARN of the KMS key its
+     * encryption header names by its ID or an alias, found in the bucket's Region, where S3 reads it
+     * ({@link S3Service#creationKmsKey}); and the tagging action its tags need, offered the keys
      * the tag-on-create table gives that action ({@link RequestTagChecks}). An anonymous creation that a
      * public bucket ACL admits may apply its settings (see {@link S3Service#authorizeObjectCreationSetting}).
      */
@@ -2057,8 +2074,10 @@ public class S3Controller {
         Optional<RequestTagChecks> tags = RequestTagChecks.of(operation, httpHeaders::getHeaderString,
                 ResteasyRequests.queryParameters(uriInfo), null);
         List<String> actions = S3ObjectActions.settingActions(operation, httpHeaders::getHeaderString);
-        for (Map<String, List<String>> conditions : withRequestTags(
-                S3ObjectActions.objectCreationConditions(httpHeaders::getHeaderString, clock.instant()),
+        Map<String, List<String>> carried = conditionContextResolver.withFoundResourceArns(operation,
+                S3ObjectActions.objectCreationConditions(httpHeaders::getHeaderString, clock.instant()), null,
+                s3Service.findBucketRegion(bucket).orElse(null));
+        for (Map<String, List<String>> conditions : withRequestTags(carried,
                 tags.map(RequestTagChecks::own).orElse(List.of()))) {
             s3Service.authorizeObjectWrite(bucket, key, null, "s3:PutObject", authorization, conditions);
             for (String action : actions) {

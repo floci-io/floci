@@ -147,8 +147,9 @@ public final class S3ObjectActions {
 
     /**
      * {@code s3:x-amz-server-side-encryption} and {@code s3:x-amz-server-side-encryption-aws-kms-key-id}
-     * as the request asks for them, each value as sent: an alias or a bare key id is not resolved to an
-     * ARN, and a bucket's default encryption fills neither.
+     * as the request asks for them, each value as sent, which a check reads as the request condition key
+     * table does ({@link IamConditionContextResolver#withFoundResourceArns}): the ARN of the KMS key an ID
+     * or an alias names. A bucket's default encryption fills neither.
      */
     public static Map<String, List<String>> encryptionConditions(String encryption, String kmsKeyId) {
         Map<String, List<String>> conditions = new LinkedHashMap<>();
