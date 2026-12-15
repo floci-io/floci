@@ -1616,7 +1616,10 @@ def with_a_create() -> dict:
     (lambda d: d["operations"]["svc:A"]["resources"][0].update(fixed={"GroupId": "x"}), "neither an ARN member"),
     (lambda d: d["operations"]["svc:B"]["resources"][0].update(made=False), "not true"),
     (lambda d: d["operations"]["svc:A"]["resources"][0].update(made="true"), "not true"),
-    (lambda d: d["operations"]["svc:B"]["resources"][0]["fill"].update(GroupName="Groups[].Names[].Value"), "no variables"),
+    (lambda d: d["operations"]["svc:B"]["resources"][0]["fill"].update(GroupName="Groups[].Names[].Values[]"),
+     "no variables"),
+    (lambda d: d["operations"]["svc:B"]["resources"][0]["fill"].update(GroupName="Groups[].Names[].Value.Item.Name"),
+     "no variables"),
     (lambda d: d["operations"]["svc:B"]["resources"][0]["fill"].update(GroupId="Groups[].Id"), "more than one list"),
     (lambda d: d["operations"]["svc:B"]["resources"][0].update(arnOf={"Groups[].Name": "thing"}), "types of one variable"),
     (lambda d: d["operations"]["svc:B"]["resources"][0]["fill"].update(Other="Name"), "no variables"),
@@ -5967,6 +5970,67 @@ def test_an_inherits_names_a_thing_of_a_type_the_operation_acts_on_by_members_un
         assert not r._valid_inherits(malformed, ["thing-template"])
     assert not r._valid_inherited_keys({"ec2": {"launch-template": {"ec2:LaunchTemplate": {
         "value": "arn", "types": [{"x": 1}]}}}}, {"ec2": {"launch-template": "arn"}})
+
+
+def _fleet_model(documentation: str) -> dict:
+    """A model whose CreateThingFleet holds a list of configs, each naming a thing template and a list of overrides
+    documented `documentation`, each an override's subnet, image and placement."""
+    shapes = {"String": {"type": "string"}, "Strings": {"type": "list", "member": {"shape": "String"}},
+              "Spec": {"type": "structure", "members": {"ThingTemplateId": {"shape": "String"},
+                                                        "Version": {"shape": "String"}}},
+              "Placement": {"type": "structure", "members": {"GroupName": {"shape": "String"}}},
+              "Override": {"type": "structure", "members": {"SubnetId": {"shape": "String"},
+                                                            "ImageId": {"shape": "String"},
+                                                            "Placement": {"shape": "Placement"},
+                                                            "Zones": {"shape": "Strings"}}},
+              "Overrides": {"type": "list", "member": {"shape": "Override"}},
+              "Config": {"type": "structure", "members": {"ThingTemplateSpecification": {"shape": "Spec"},
+                                                          "Overrides": {"shape": "Overrides",
+                                                                        "documentation": documentation}}},
+              "Configs": {"type": "list", "member": {"shape": "Config"}},
+              "CreateThingFleetIn": {"type": "structure", "members": {"ThingTemplateConfigs": {"shape": "Configs"},
+                                                                      "Type": {"shape": "String"}}}}
+    return {"metadata": {"apiVersion": "2016-11-15", "protocol": "ec2"}, "shapes": shapes,
+            "operations": {"CreateThingFleet": {"input": {"shape": "CreateThingFleetIn"}}}}
+
+
+OVERRIDING_DOC = "<p>Any parameters that you specify override the same parameters in the thing template.</p>"
+
+
+def test_each_override_of_a_list_overriding_a_things_parameters_is_read_with_its_things_selector():
+    # CreateFleet's `LaunchTemplateConfigs[].Overrides`: "Any parameters that you specify override the same parameters
+    # in the launch template." Each config's template selector and each override's fields, and the fields of an
+    # override's structures, are members the request names resources by; a list inside an override is not.
+    found = r.documented_members({"svc": _fleet_model(OVERRIDING_DOC)}, "CreateThingFleet")
+    assert {path: fact["path"] for path, fact in found.items() if fact["nested"]} == {
+        "ThingTemplateConfigs[].ThingTemplateSpecification.ThingTemplateId":
+            "ThingTemplateConfigs[].ThingTemplateSpecification.ThingTemplateId",
+        "ThingTemplateConfigs[].ThingTemplateSpecification.Version":
+            "ThingTemplateConfigs[].ThingTemplateSpecification.Version",
+        "ThingTemplateConfigs[].Overrides[].SubnetId": "ThingTemplateConfigs[].Overrides[].SubnetId",
+        "ThingTemplateConfigs[].Overrides[].ImageId": "ThingTemplateConfigs[].Overrides[].ImageId",
+        "ThingTemplateConfigs[].Overrides[].Placement.GroupName":
+            "ThingTemplateConfigs[].Overrides[].Placement.GroupName"}
+    for path in found:
+        assert r.FILL_PATH_RE.match(path), path
+    # A list of structures whose structures override no thing's parameters is read as before: not at all.
+    assert not [path for path, fact in r.documented_members({"svc": _fleet_model("<p>The overrides.</p>")},
+                                                            "CreateThingFleet").items() if fact["nested"]]
+
+
+def test_the_vendored_table_reads_each_fleet_configs_template_and_overrides():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))
+    rows = {(row["type"], tuple(row["fill"].values())) for row in
+            table["operations"]["ec2:CreateFleet"]["resources"] if "fill" in row and row["fill"]}
+    assert rows == {("launch-template", ("LaunchTemplateConfigs[].LaunchTemplateSpecification.LaunchTemplateId",)),
+                    ("image", ("LaunchTemplateConfigs[].Overrides[].ImageId",)),
+                    ("subnet", ("LaunchTemplateConfigs[].Overrides[].SubnetId",)),
+                    ("placement-group", ("LaunchTemplateConfigs[].Overrides[].Placement.GroupName",))}
+    assert {"type": "fleet", "fill": {}, "made": True, "apis": ["ec2/2016-11-15"]} in \
+        table["operations"]["ec2:CreateFleet"]["resources"]
+    # ModifyFleet's list is sent under another wire name, as botocore gives it.
+    assert table["operations"]["ec2:ModifyFleet"]["ec2Query"]["LaunchTemplateConfigs[].Overrides[].SubnetId"] == \
+        "LaunchTemplateConfig.Overrides.SubnetId"
 
 
 def test_the_vendored_table_has_run_instances_take_the_parameters_of_its_launch_template():

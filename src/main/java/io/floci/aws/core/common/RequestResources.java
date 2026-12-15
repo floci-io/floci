@@ -2018,6 +2018,21 @@ public final class RequestResources {
         }
     }
 
+    /**
+     * An EC2 Query form, its members under the names the reader takes them by, with each element of a list of
+     * structures the request sends anything of, under those names ({@code LaunchTemplateConfigs.member.2.Overrides
+     * .member.1}). Its lists of structures are read as they are normalized, from 1 to the first element the request
+     * sends nothing of, so an element giving none of the members read does not hide the ones after it: a CreateFleet
+     * override naming an instance type alone, before one naming a subnet.
+     */
+    private static final class Ec2Form extends HashMap<String, String> {
+        private final Set<String> elements = new HashSet<>();
+
+        Ec2Form(Map<String, String> form) {
+            super(form);
+        }
+    }
+
     /** Normalize only generated EC2 wire members; JSON task inputs keep their SDK names. */
     private static Map<String, String> ec2Query(RequestResourceMembers.Table table, String operation,
                                                Map<String, String> sent) {
@@ -2025,12 +2040,28 @@ public final class RequestResources {
         if (sent.isEmpty() || members == null) {
             return sent;
         }
-        Map<String, String> form = new HashMap<>(sent);
+        Ec2Form form = new Ec2Form(sent);
         // Ignore forged SDK/Query spellings the EC2 handler itself does not read.
         members.keySet().forEach(member -> form.keySet().removeIf(
                 key -> key.equals(member.name()) || key.startsWith(member.name() + ".")));
-        members.forEach((member, wire) -> fromWire(sent, form, member, List.of(wire.split("\\.")), "", ""));
+        Set<String> sentUnder = sentUnder(sent);
+        members.forEach((member, wire) -> fromWire(sent, sentUnder, form, member, List.of(wire.split("\\.")), "", ""));
         return form;
+    }
+
+    /**
+     * Each prefix a form sends a parameter under, up to and with a dot ({@code LaunchTemplateConfigs.2.} and
+     * {@code LaunchTemplateConfigs.2.Overrides.3.} for {@code LaunchTemplateConfigs.2.Overrides.3.SubnetId}), read
+     * once, so finding a list's elements takes one lookup each rather than a pass over the form.
+     */
+    private static Set<String> sentUnder(Map<String, String> sent) {
+        Set<String> prefixes = new HashSet<>();
+        for (String key : sent.keySet()) {
+            for (int dot = key.indexOf('.'); dot >= 0; dot = key.indexOf('.', dot + 1)) {
+                prefixes.add(key.substring(0, dot + 1));
+            }
+        }
+        return prefixes;
     }
 
     /**
@@ -2039,22 +2070,27 @@ public final class RequestResources {
      * {@code NetworkInterface.1.SecurityGroupId.2} as {@code NetworkInterfaces.member.1.Groups.member.2}. A list is
      * read as the EC2 handler reads it, from 1 to its first missing element.
      */
-    private static void fromWire(Map<String, String> sent, Map<String, String> form,
+    private static void fromWire(Map<String, String> sent, Set<String> sentUnder, Map<String, String> form,
                                  RequestResourceMembers.Member member, List<String> wire, String from, String to) {
         String sentKey = from + wire.getFirst();
         String formKey = to + member.name();
         List<String> rest = wire.subList(1, wire.size());
         if (!member.list()) {
-            fromWireAt(sent, form, member.field(), rest, sentKey, formKey);
+            fromWireAt(sent, sentUnder, form, member.field(), rest, sentKey, formKey);
             return;
         }
+        // An element of a list of structures is sent when any of its fields is (sentUnder).
         for (int index = 1; member.field() == null ? sent.containsKey(sentKey + "." + index)
-                : sendsUnder(sent, sentKey + "." + index + "."); index++) {
-            fromWireAt(sent, form, member.field(), rest, sentKey + "." + index, formKey + ".member." + index);
+                : sentUnder.contains(sentKey + "." + index + "."); index++) {
+            if (member.field() != null && form instanceof Ec2Form ec2) {
+                ec2.elements.add(formKey + ".member." + index);
+            }
+            fromWireAt(sent, sentUnder, form, member.field(), rest, sentKey + "." + index,
+                    formKey + ".member." + index);
         }
     }
 
-    private static void fromWireAt(Map<String, String> sent, Map<String, String> form,
+    private static void fromWireAt(Map<String, String> sent, Set<String> sentUnder, Map<String, String> form,
                                    RequestResourceMembers.Member field, List<String> wire, String sentKey,
                                    String formKey) {
         if (field == null) {
@@ -2062,13 +2098,8 @@ public final class RequestResources {
                 form.put(formKey, sent.get(sentKey));
             }
         } else {
-            fromWire(sent, form, field, wire, sentKey + ".", formKey + ".");
+            fromWire(sent, sentUnder, form, field, wire, sentKey + ".", formKey + ".");
         }
-    }
-
-    /** Whether a form sends a parameter under a prefix: an element of a list of structures, any of its fields. */
-    private static boolean sendsUnder(Map<String, String> sent, String prefix) {
-        return sent.keySet().stream().anyMatch(key -> key.startsWith(prefix));
     }
 
     /**
@@ -2123,8 +2154,9 @@ public final class RequestResources {
 
     /**
      * A form's values of a member under {@code prefix}: each element of a list from 1 to the first that does not
-     * give the member, or its field, as a handler loops over them; for a {@link ReadPastAGap}, each element it
-     * numbers, one that does not give the field giving nothing.
+     * give the member, or its field, as a handler loops over them; for an {@link Ec2Form}'s list of structures, each
+     * element from 1 to the first the request sends nothing of, one not giving the field giving nothing; for a
+     * {@link ReadPastAGap}, each element it numbers, one that does not give the field giving nothing.
      */
     private static void addFormValues(List<String> values, Map<String, String> form, String prefix,
                                       RequestResourceMembers.Member member) {
@@ -2163,6 +2195,9 @@ public final class RequestResources {
     private static boolean given(Map<String, String> form, String element, RequestResourceMembers.Member field) {
         if (field == null) {
             return form.containsKey(element);
+        }
+        if (form instanceof Ec2Form ec2) {
+            return ec2.elements.contains(element);
         }
         return form.containsKey(element + "." + field.name() + (field.list() ? ".member.1" : ""));
     }
