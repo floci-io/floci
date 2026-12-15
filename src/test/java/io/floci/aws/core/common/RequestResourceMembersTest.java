@@ -46,6 +46,60 @@ class RequestResourceMembersTest {
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /**
+     * A resource may be named when a field of a structure has a value, and when a field of each of a list's structures
+     * has one only beside a find by a field of that list's structures, which is read for each of them apart.
+     */
+    @Test
+    void aResourceIsNamedWhenAFieldOfEachOfAListsStructuresHasAValueOnlyBesideAFindByThatList() throws Exception {
+        String byName = "{\"type\": \"launch-template\", \"fill\": {}, "
+                + "\"find\": [\"Configs[].Spec.Name\"], \"when\": {\"Configs[].Spec.Id\": [null]}}";
+        String nested = "{\"type\": \"launch-template\", \"fill\": {}, "
+                + "\"find\": [\"Spec.Name\"], \"when\": {\"Spec.Id\": [null]}}";
+        RequestResourceMembers.Resource read = parse(templates(byName)).operations().get("ec2:CreateFleet").getFirst();
+        assertEquals("Configs[].Spec.Name", read.find().getFirst().path());
+        assertEquals(Map.of("Configs[].Spec.Id", List.of("")), read.when());
+        assertEquals("Spec.Name", parse(templates(nested)).operations().get("ec2:CreateFleet").getFirst().find()
+                .getFirst().path());
+        for (String refused : List.of(
+                "{\"type\": \"launch-template\", \"fill\": {}, \"find\": [\"Spec.Name\"], "
+                        + "\"when\": {\"Configs[].Spec.Id\": [null]}}",
+                "{\"type\": \"launch-template\", \"fill\": {}, \"find\": [\"Others[].Spec.Name\"], "
+                        + "\"when\": {\"Configs[].Spec.Id\": [null]}}",
+                "{\"type\": \"launch-template\", \"fill\": {}, \"find\": [\"Configs[].Spec.Name\"], "
+                        + "\"when\": {\"Configs[]\": [null]}}",
+                // Nor for a resource read through another, or as the signer, neither found by that list.
+                through("Configs[].Spec.Id"), signer("Configs[].Spec.Id"))) {
+            assertThrows(IllegalStateException.class, () -> parse(templates(refused)));
+        }
+        // Which read a field of a structure all the same.
+        assertEquals(Map.of("Spec.Id", List.of("")),
+                parse(templates(through("Spec.Id"))).operations().get("ec2:CreateFleet").getFirst().when());
+        assertEquals(Map.of("Spec.Id", List.of("")),
+                parse(templates(signer("Spec.Id"))).operations().get("ec2:CreateFleet").getFirst().when());
+    }
+
+    private static String through(String when) {
+        return "{\"types\": [\"launch-template\"], \"through\": \"TemplateId\", \"when\": {\"" + when + "\": [null]}}";
+    }
+
+    private static String signer(String when) {
+        return "{\"types\": [\"launch-template\"], \"signer\": true, \"when\": {\"" + when + "\": [null]}}";
+    }
+
+    /** A table of EC2's launch templates, CreateFleet reading {@code resource}. */
+    private static String templates(String resource) {
+        return """
+                {
+                  "namespaces": {"ec2": ["ec2"]},
+                  "arnFormats": {"ec2": {
+                    "launch-template": "arn:${Partition}:ec2:${Region}:${Account}:launch-template/${LaunchTemplateId}"
+                  }},
+                  "operations": {"ec2:CreateFleet": {"resources": [%s]}}
+                }
+                """.formatted(resource);
+    }
+
+    /**
      * A structure key's fill gives the field of each variable of its ARN type's format but the partition, and a
      * create's made resource keys are structure keys of the type it makes, each parameter filling one of the key's
      * variables; anything else is refused.

@@ -4322,6 +4322,82 @@ def test_documented_alternate_name_resolves_an_optional_id(operation):
                              cluster_model(operation, docs), [resource]) == [resource]
 
 
+def template_model(operation: str, name_doc: str, *, listed: bool = False,
+                   required: tuple[str, ...] = ()) -> dict[str, dict]:
+    """A JSON model whose operation names a template in a `Template` structure by its `TemplateId` or its
+    `TemplateName` (`name_doc`), or in each structure of a `Configs` list (`listed`)."""
+    shapes = {"String": {"type": "string"},
+              "Spec": {"type": "structure", "required": list(required), "members": {
+                  "TemplateId": {"shape": "String", "documentation": "<p>The ID of the template.</p>"},
+                  "TemplateName": {"shape": "String", "documentation": name_doc}}},
+              "Config": {"type": "structure", "members": {"Template": {"shape": "Spec"}}},
+              "Configs": {"type": "list", "member": {"shape": "Config"}}}
+    member = {"Configs": {"shape": "Configs"}} if listed else {"Template": {"shape": "Spec"}}
+    shapes["In"] = {"type": "structure", "members": member}
+    return {"svc": {"metadata": {"apiVersion": "2020-01-01", "protocol": "json"},
+                    "operations": {operation: {"input": {"shape": "In"}}}, "shapes": shapes}}
+
+
+def test_a_structures_id_and_name_given_instead_of_each_other_name_one_template():
+    either = ("<p>The name of the template.</p> <p>You must specify either the template ID or the template name, "
+              "but not both.</p>")
+    naming = ("<p>The name of the template.</p> <p>You must specify the TemplateName or the TemplateId, "
+              "but not both.</p>")
+    assert r.exclusive_siblings(template_model("RunWidgets", either), "RunWidgets", "Template.TemplateId") == {
+        "Template.TemplateName"}
+    assert r.exclusive_siblings(template_model("RunWidgets", naming, listed=True), "RunWidgets",
+                                "Configs[].Template.TemplateId") == {"Configs[].Template.TemplateName"}
+    # A required id, a name documented as no alternative, or one not naming the id it stands for, is no selector.
+    assert r.exclusive_siblings(template_model("RunWidgets", either, required=("TemplateId",)), "RunWidgets",
+                                "Template.TemplateId") == set()
+    assert r.exclusive_siblings(template_model("RunWidgets", "<p>The name of the template.</p>"), "RunWidgets",
+                                "Template.TemplateId") == set()
+    assert r.exclusive_siblings(template_model("RunWidgets", "<p>Give the name or the tag, but not both.</p>"),
+                                "RunWidgets", "Template.TemplateId") == set()
+
+
+def test_a_launch_naming_its_template_by_its_name_finds_that_template():
+    formats = {"template": "arn:${Partition}:svc:${Region}:${Account}:template/${TemplateId}",
+               "widget": "arn:${Partition}:svc:${Region}:${Account}:widget/${WidgetId}"}
+    either = ("<p>The name of the template.</p> <p>You must specify either the template ID or the template name, "
+              "but not both.</p>")
+    resource = {"type": "template", "fill": {"TemplateId": "Template.TemplateId"}}
+    found = {"type": "template", "fill": {}, "find": ["Template.TemplateName"], "when": {"Template.TemplateId": [None]}}
+    # A create's too, the template being no type it makes, whether the id was filled before or by this rule.
+    models = template_model("RunWidgets", either)
+    assert r.with_documented("svc:RunWidgets", ["template", "widget"], formats, models, [resource]) == [
+        resource, found]
+    assert r.with_documented("svc:RunWidgets", ["template", "widget"], formats, models, []) == [resource, found]
+    # A create's own new template is named by no lookup.
+    made = template_model("CreateTemplate", either)
+    assert r.with_documented("svc:CreateTemplate", ["template"], formats, made, [resource]) == [resource]
+
+
+def test_the_vendored_table_finds_the_template_a_launch_or_a_fleet_config_names_by_its_name():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
+    assert {"type": "launch-template", "fill": {}, "find": ["LaunchTemplate.LaunchTemplateName"],
+            "when": {"LaunchTemplate.LaunchTemplateId": [None]}, "apis": ["ec2/2016-11-15"]} in \
+        table["ec2:RunInstances"]["resources"]
+    configs = "LaunchTemplateConfigs[].LaunchTemplateSpecification."
+    for operation in ("ec2:CreateFleet", "ec2:ModifyFleet", "ec2:ModifySpotFleetRequest"):
+        assert {"type": "launch-template", "fill": {}, "find": [configs + "LaunchTemplateName"],
+                "when": {configs + "LaunchTemplateId": [None]}, "apis": ["ec2/2016-11-15"]} in \
+            table[operation]["resources"], operation
+
+
+def test_a_resource_is_named_when_a_field_of_each_of_a_lists_structures_has_a_value_only_beside_that_lists_find():
+    types = ["template"]
+    formats = {"template": "arn:${Partition}:svc:${Region}:${Account}:template/${TemplateId}"}
+    found = {"type": "template", "fill": {}, "find": ["Configs[].Spec.Name"], "when": {"Configs[].Spec.Id": [None]}}
+    nested = {"type": "template", "fill": {}, "find": ["Spec.Name"], "when": {"Spec.Id": [None]}}
+    assert r._resource_problems("svc:RunWidgets", found, types, formats) == []
+    assert r._resource_problems("svc:RunWidgets", nested, types, formats) == []
+    for bad in ({**found, "find": ["Spec.Name"]}, {**found, "find": ["Others[].Spec.Name"]},
+                {**found, "when": {"Configs[]": [None]}}):
+        assert any("which is no member's values" in problem
+                   for problem in r._resource_problems("svc:RunWidgets", bad, types, formats)), bad
+
+
 def test_create_name_does_not_look_up_an_existing_id():
     formats = {"widget": "arn:${Partition}:svc:${Region}:${Account}:widget/${WidgetId}"}
     docs = {"WidgetId": "<p>The ID of the widget.</p>",

@@ -120,6 +120,34 @@ class Ec2LaunchTemplateNameIamIntegrationTest {
         }
     }
 
+    /** A launch naming its template by its name is checked on that template, so a deny on it holds either way. */
+    @Test
+    void aLaunchNamingItsTemplateByItsNameIsCheckedOnThatTemplate() throws Exception {
+        try (Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1, endpoint)) {
+            LaunchTemplate target = create(admin, "denied-" + UUID.randomUUID());
+            LaunchTemplate other = create(admin, "allowed-" + UUID.randomUUID());
+            String policy = """
+                    {"Version":"2012-10-17","Statement":[
+                      {"Effect":"Allow","Action":"ec2:RunInstances","Resource":"*"},
+                      {"Effect":"Deny","Action":"ec2:RunInstances","Resource":"%s"}]}
+                    """.formatted(arn(Region.US_EAST_1, target));
+            try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "lt-name-", "launch", policy);
+                    Ec2Client caller = client(user)) {
+                assertEquals("UnauthorizedOperation", launchDryRun(caller, target.launchTemplateName()));
+                assertEquals("DryRunOperation", launchDryRun(caller, other.launchTemplateName()));
+            } finally {
+                remove(admin, target.launchTemplateId());
+                remove(admin, other.launchTemplateId());
+            }
+        }
+    }
+
+    /** The error code a dry run of a launch from the template named {@code name} gets. */
+    private static String launchDryRun(Ec2Client caller, String name) {
+        return assertThrows(Ec2Exception.class, () -> caller.runInstances(r -> r.minCount(1).maxCount(1).dryRun(true)
+                .launchTemplate(t -> t.launchTemplateName(name)))).awsErrorDetails().errorCode();
+    }
+
     @Test
     void sameNameInAnotherRegionDoesNotSupplyTheAuthorizedId() throws Exception {
         try (Ec2Client east = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1, endpoint);
