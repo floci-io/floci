@@ -1934,7 +1934,7 @@ public class IamConditionContextResolver {
         if (body == null || body.length == 0) {
             return null;
         }
-        Map<String, String> requested = XmlParser.extractPairs(
+        Map<String, String> requested = XmlTags.parse(
                 new String(body, StandardCharsets.UTF_8), "Tag", "Key", "Value");
         Map<String, List<String>> conditions = new LinkedHashMap<>();
         requested.forEach((key, value) -> conditions.put(REQUEST_TAG_PREFIX + key, List.of(value)));
