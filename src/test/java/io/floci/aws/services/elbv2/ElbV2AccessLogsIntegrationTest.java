@@ -52,6 +52,7 @@ import static io.floci.aws.testing.AlbFixtures.exchange;
 import static io.floci.aws.testing.AlbFixtures.registerTarget;
 import static io.floci.aws.testing.AlbFixtures.withHealthCheck;
 import static io.floci.aws.testing.S3Listings.keys;
+import static io.floci.aws.testing.TestPatterns.XRAY_TRACE_ID_PATTERN;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.equalTo;
@@ -160,7 +161,7 @@ class ElbV2AccessLogsIntegrationTest {
         assertEquals("GET http://127.0.0.1:" + listenerPort + "/logged?x=1 HTTP/1.1", logged.get(12));
         assertEquals(List.of("-", "-"), logged.subList(14, 16));
         assertEquals(targetGroupArn, logged.get(16));
-        assertTrue(logged.get(17).matches("Root=1-[0-9a-f]{8}-[0-9a-f]{24}"), logged.get(17));
+        assertTrue(logged.get(17).matches("Root=" + XRAY_TRACE_ID_PATTERN), logged.get(17));
         assertEquals(List.of("-", "-", "0"), logged.subList(18, 21));
         assertEquals("forward", logged.get(22));
         assertEquals(List.of("-", "-", "127.0.0.1:" + backend.actualPort(), "200", "-", "-"),
@@ -202,7 +203,7 @@ class ElbV2AccessLogsIntegrationTest {
         assertEquals(List.of("-1", "-1", "-1", "418", "-"), logged.subList(5, 10));
         assertEquals("-", logged.get(16));
         // Answered by the load balancer itself, the request still has a trace ID.
-        assertTrue(logged.get(17).matches("Root=1-[0-9a-f]{8}-[0-9a-f]{24}"), logged.get(17));
+        assertTrue(logged.get(17).matches("Root=" + XRAY_TRACE_ID_PATTERN), logged.get(17));
         assertEquals("0", logged.get(20));
         assertEquals("fixed-response", logged.get(22));
         assertEquals(List.of("-", "-", "-", "-"), logged.subList(23, 27));
