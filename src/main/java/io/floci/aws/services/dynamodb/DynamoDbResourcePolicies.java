@@ -1,0 +1,162 @@
+package io.floci.aws.services.dynamodb;
+
+import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.SmithyValidationErrors;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.JsonToken;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
+
+final class DynamoDbResourcePolicies {
+
+    static final int MAX_POLICY_BYTES = 20480;
+
+    private static final String INVALID_PARAMETER = "One or more parameter values were invalid: ";
+    private static final ObjectMapper STRICT = JsonMapper.builder().build();
+
+    record Target(String tableName, String streamLabel) {}
+
+    private DynamoDbResourcePolicies() {}
+
+    static void requireConstraints(String expectedRevisionId, String resourceArn) {
+        throwIfAny(violations(expectedRevisionId, resourceArn));
+    }
+
+    static void requirePutConstraints(String expectedRevisionId, String resourceArn, String policy) {
+        List<String> violations = violations(expectedRevisionId, resourceArn);
+        if (policy == null) {
+            violations.add(SmithyValidationErrors.notNull("policy"));
+        }
+        throwIfAny(violations);
+    }
+
+    private static List<String> violations(String expectedRevisionId, String resourceArn) {
+        List<String> violations = new ArrayList<>();
+        if (expectedRevisionId != null) {
+            addIfPresent(violations,
+                    SmithyValidationErrors.lengthOutOfRange("expectedRevisionId", expectedRevisionId, 1, 255));
+        }
+        if (resourceArn == null) {
+            violations.add(SmithyValidationErrors.notNull("resourceArn"));
+        } else {
+            addIfPresent(violations, SmithyValidationErrors.lengthOutOfRange("resourceArn", resourceArn, 1, 1283));
+        }
+        return violations;
+    }
+
+    private static void throwIfAny(List<String> violations) {
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationException(violations);
+        }
+    }
+
+    private static void addIfPresent(List<String> violations, String violation) {
+        if (violation != null) {
+            violations.add(violation);
+        }
+    }
+
+    static Target target(String arn, String region, String callerAccount) {
+        if (!AwsArnUtils.looksLikeArn(arn)) {
+            throw invalid(INVALID_PARAMETER + "ARNs must start with 'arn:': " + arn);
+        }
+        int partitionEnd = arn.indexOf(':', 4);
+        if (partitionEnd < 0) {
+            throw invalid(INVALID_PARAMETER + "Second colon partition not found: " + arn);
+        }
+        String partition = arn.substring(4, partitionEnd);
+        if (partition.isEmpty()) {
+            throw invalid(INVALID_PARAMETER + "Partition must be non-empty: " + arn);
+        }
+        int vendorEnd = arn.indexOf(':', partitionEnd + 1);
+        if (vendorEnd < 0) {
+            throw invalid(INVALID_PARAMETER + "Third colon vendor not found: " + arn);
+        }
+        String vendor = arn.substring(partitionEnd + 1, vendorEnd);
+        if (vendor.isEmpty()) {
+            throw invalid(INVALID_PARAMETER + "Vendor must be non-empty: " + arn);
+        }
+        int regionEnd = arn.indexOf(':', vendorEnd + 1);
+        if (regionEnd < 0) {
+            throw invalid(INVALID_PARAMETER + "Fourth colon (region/namespace delimiter) not found: " + arn);
+        }
+        String arnRegion = arn.substring(vendorEnd + 1, regionEnd);
+        int accountEnd = arn.indexOf(':', regionEnd + 1);
+        if (accountEnd < 0) {
+            throw invalid(INVALID_PARAMETER + "Fifth colon (namespace/relative-id delimiter) not found: " + arn);
+        }
+        String account = arn.substring(regionEnd + 1, accountEnd);
+        String relativeId = arn.substring(accountEnd + 1);
+        if (relativeId.isEmpty()) {
+            throw invalid(INVALID_PARAMETER + "The Relative Id must be non-empty: " + arn);
+        }
+        if (!"dynamodb".equals(vendor) || !partition.equals(AwsRegions.partitionFor(region))
+                || !arnRegion.equals(region) || account.isEmpty()) {
+            throw invalid(INVALID_PARAMETER + "Invalid resource Arn: " + arn);
+        }
+        if (!account.equals(callerAccount)) {
+            throw invalid("This action is only supported by accounts that match the resource owner’s account.");
+        }
+        if (!relativeId.startsWith("table/")) {
+            throw invalid(INVALID_PARAMETER + "Provided Arn is not a DynamoDB resource arn: " + arn);
+        }
+        String[] parts = relativeId.substring("table/".length()).split("/", -1);
+        boolean table = parts.length == 1 && !parts[0].isEmpty();
+        boolean index = parts.length == 3 && "index".equals(parts[1]) && !parts[2].isEmpty();
+        boolean stream = parts.length == 3 && "stream".equals(parts[1]) && !parts[2].isEmpty();
+        if (index) {
+            throw invalid(INVALID_PARAMETER + "Invalid resource arn provided, only table or stream is accepted. "
+                    + "Provided resource arn: " + arn);
+        }
+        if (!table && !stream) {
+            throw invalid(INVALID_PARAMETER + "Provided Arn is not a DynamoDB resource arn: " + arn);
+        }
+        String streamLabel = stream ? parts[2] : null;
+        String name = parts[0];
+        if (name.length() < 3 || 255 < name.length() || !DynamoDbTableNames.TABLE_NAME_CHARS.matcher(name).matches()) {
+            throw invalid("Invalid TableArn: Invalid TableName provided: " + name);
+        }
+        return new Target(name, streamLabel);
+    }
+
+    static JsonNode requirePolicyDocument(String policy) {
+        if (policy.getBytes(StandardCharsets.UTF_8).length > MAX_POLICY_BYTES) {
+            throw invalid(INVALID_PARAMETER + "Maximum policy size of 20480 bytes exceeded");
+        }
+        JsonNode tree = parseDocument(policy);
+        if (tree == null) {
+            throw invalid(INVALID_PARAMETER + "Invalid policy document: This policy contains invalid Json");
+        }
+        if (tree.isNull()) {
+            throw invalid(INVALID_PARAMETER + "Invalid policy document: This text appears not to be a policy");
+        }
+        return tree;
+    }
+
+    static JsonNode parseDocument(String policy) {
+        try (JsonParser parser = STRICT.createParser(policy)) {
+            JsonToken first = parser.nextToken();
+            if (first == JsonToken.VALUE_NULL) {
+                return STRICT.nullNode();
+            }
+            if (first != JsonToken.START_OBJECT) {
+                return null;
+            }
+            return parser.readValueAsTree();
+        } catch (JacksonException e) {
+            return null;
+        }
+    }
+
+    private static AwsException invalid(String message) {
+        return new AwsException("ValidationException", message, 400);
+    }
+}

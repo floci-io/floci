@@ -4323,53 +4323,89 @@ public class DynamoDbService {
 
     private static final String NO_POLICY_REVISION_ID = "NO_POLICY";
 
-    public String putResourcePolicy(String resourceArn, String policy, String expectedRevisionId, String region) {
-        synchronized (resourcePolicyLock) {
-            TableDefinition table = findTableByArn(resourceArn, region);
-            boolean revisionMatches = NO_POLICY_REVISION_ID.equals(expectedRevisionId)
-                    ? table.getResourcePolicy() == null
-                    : expectedRevisionId == null || expectedRevisionId.equals(table.getResourcePolicyRevisionId());
-            if (!revisionMatches) {
-                throw new AwsException("PolicyNotFoundException",
-                        "Policy with revision id " + expectedRevisionId + " does not exist for: " + resourceArn, 400);
+    DynamoDbResourcePolicies.Target resourcePolicyTarget(String arn, String region) {
+        return DynamoDbResourcePolicies.target(arn, region, regionResolver.getAccountId());
+    }
+
+    private static AwsException policyNotFound(String detail) {
+        return new AwsException("PolicyNotFoundException",
+                "Resource-based policy not found for the provided ResourceArn: " + detail, 400);
+    }
+
+    private TableDefinition tableForResourcePolicy(String tableName, String region) {
+        return tableStore.get(regionKey(region, tableName))
+                .orElseThrow(() -> resourceNotFoundException(tableName));
+    }
+
+    private static void checkExpectedRevision(TableDefinition table, String tableName, String expected) {
+        if (expected == null) {
+            return;
+        }
+        String attached = table.getResourcePolicyRevisionId();
+        boolean noPolicyExpected = NO_POLICY_REVISION_ID.equals(expected);
+        if (table.getResourcePolicy() == null) {
+            if (!noPolicyExpected) {
+                throw policyNotFound("Requested update for policy with revision id " + expected + ", but table "
+                        + tableName + " has no associated policy.");
             }
-            String revisionId = UUID.randomUUID().toString();
+        } else if (noPolicyExpected) {
+            throw policyNotFound("Requested policy update expecting none to be present for table " + tableName
+                    + ", but a policy exists with revision id " + attached + ".");
+        } else if (!expected.equals(attached)) {
+            throw policyNotFound("Requested update for policy with revision id " + expected
+                    + ", but the policy associated to target table " + tableName + " has revision id "
+                    + attached + ".");
+        }
+    }
+
+    public String putResourcePolicy(String tableName, String policy, JsonNode document, String expectedRevisionId,
+                                    String region) {
+        synchronized (resourcePolicyLock) {
+            TableDefinition table = tableForResourcePolicy(tableName, region);
+            checkExpectedRevision(table, tableName, expectedRevisionId);
+            String attachedRevision = table.getResourcePolicyRevisionId();
+            if (table.getResourcePolicy() != null
+                    && document.equals(DynamoDbResourcePolicies.parseDocument(table.getResourcePolicy()))) {
+                return attachedRevision;
+            }
+            long revision = clock.millis();
+            if (table.getResourcePolicy() != null && attachedRevision != null) {
+                try {
+                    revision = Math.max(revision, Long.parseLong(attachedRevision) + 1);
+                } catch (NumberFormatException ignored) {
+                    // A revision id that is not a number has no successor to keep ahead of.
+                }
+            }
+            String revisionId = Long.toString(revision);
             table.setResourcePolicy(policy);
             table.setResourcePolicyRevisionId(revisionId);
-            String storageKey = regionKey(region, table.getTableName());
-            tableStore.put(storageKey, table);
-            LOG.debugv("Put resource policy: {0}", resourceArn);
+            tableStore.put(regionKey(region, table.getTableName()), table);
+            LOG.debugv("Put resource policy: {0}", tableName);
             return revisionId;
         }
     }
 
-    public ResourcePolicyResult getResourcePolicy(String resourceArn, String region) {
-        TableDefinition table = findTableByArn(resourceArn, region);
+    public ResourcePolicyResult getResourcePolicy(String tableName, String resourceArn, String region) {
+        TableDefinition table = tableForResourcePolicy(tableName, region);
         if (table.getResourcePolicy() == null) {
-            throw new AwsException("PolicyNotFoundException",
-                    "No resource policy found for: " + resourceArn, 400);
+            throw policyNotFound(resourceArn);
         }
         return new ResourcePolicyResult(table.getResourcePolicy(), table.getResourcePolicyRevisionId());
     }
 
-    public String deleteResourcePolicy(String resourceArn, String expectedRevisionId, String region) {
+    /** The revision id of the policy removed, or null when none was attached. */
+    public String deleteResourcePolicy(String tableName, String expectedRevisionId, String region) {
         synchronized (resourcePolicyLock) {
-            TableDefinition table = findTableByArn(resourceArn, region);
+            TableDefinition table = tableForResourcePolicy(tableName, region);
+            checkExpectedRevision(table, tableName, expectedRevisionId);
             if (table.getResourcePolicy() == null) {
-                throw new AwsException("PolicyNotFoundException",
-                        "No resource policy found for: " + resourceArn, 400);
-            }
-            if (expectedRevisionId != null
-                    && !expectedRevisionId.equals(table.getResourcePolicyRevisionId())) {
-                throw new AwsException("PolicyNotFoundException",
-                        "Policy with revision id " + expectedRevisionId + " does not exist for: " + resourceArn, 400);
+                return null;
             }
             String revisionId = table.getResourcePolicyRevisionId();
             table.setResourcePolicy(null);
             table.setResourcePolicyRevisionId(null);
-            String storageKey = regionKey(region, table.getTableName());
-            tableStore.put(storageKey, table);
-            LOG.debugv("Deleted resource policy: {0}", resourceArn);
+            tableStore.put(regionKey(region, table.getTableName()), table);
+            LOG.debugv("Deleted resource policy: {0}", tableName);
             return revisionId;
         }
     }
