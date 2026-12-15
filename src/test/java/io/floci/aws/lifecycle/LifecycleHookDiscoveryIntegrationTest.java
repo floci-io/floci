@@ -55,6 +55,7 @@ class LifecycleHookDiscoveryIntegrationTest {
                 "Amazon MQ runtime",
                 "CloudWatch metric key index",
                 "CodeArtifact root package groups",
+                "DMS replication tasks",
                 "DocumentDB runtime",
                 "DynamoDB Streams pollers",
                 "DynamoDB backend",
