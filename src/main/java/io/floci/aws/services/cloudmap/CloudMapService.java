@@ -205,10 +205,13 @@ public class CloudMapService implements StoredResourceArns {
                         + " is not one of TYPE, NAME, HTTP_NAME, RESOURCE_OWNER.", 400);
             }
         }
-        List<String> query = null;
+        List<List<String>> query = null;
         if (!filters.isEmpty()) {
-            query = filters.stream().map(filter -> filter.name() + ":" + filter.condition() + ":"
-                    + String.join(",", filter.values().stream().distinct().sorted().toList())).sorted().toList();
+            query = filters.stream().map(filter -> {
+                List<String> entry = new ArrayList<>(List.of(filter.name(), filter.condition()));
+                entry.addAll(filter.values().stream().distinct().sorted().toList());
+                return entry;
+            }).sorted(Comparator.comparing(List::toString)).toList();
         }
         PaginatedResult<Namespace> page = paginate(listNamespaces(region), Namespace::getId, maxResults, nextToken,
                 "ListNamespaces", region, query);

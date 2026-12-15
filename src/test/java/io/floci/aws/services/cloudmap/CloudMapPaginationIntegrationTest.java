@@ -257,6 +257,10 @@ class CloudMapPaginationIntegrationTest {
         assertNotNull(token);
         invalid(() -> client.listNamespaces(request -> request.filters(other).nextToken(token)));
         invalid(() -> client.listNamespaces(request -> request.filters(filter("OWNER", "EQ", "SELF"))));
+        NamespaceFilter joined = NamespaceFilter.builder().name("NAME").values("namespace-a,namespace-b").build();
+        NamespaceFilter split = NamespaceFilter.builder().name("NAME").values("namespace-a", "namespace-b").build();
+        String joinedToken = client.listNamespaces(request -> request.maxResults(1).filters(joined)).nextToken();
+        invalid(() -> client.listNamespaces(request -> request.filters(split).nextToken(joinedToken)));
         String unfiltered = client.listNamespaces(request -> request.maxResults(1)).nextToken();
         assertEquals(List.of("ns-b", "ns-c"), client.listNamespaces(request -> request.nextToken(unfiltered))
                 .namespaces().stream().map(item -> item.id()).toList());
