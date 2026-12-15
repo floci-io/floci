@@ -5780,7 +5780,12 @@ UNCHECKED_OMISSIONS: dict[tuple[str, str], str] = {
         "ap-southeast-1 on 2026-12-15): a policy allowing bedrock:InvokeModel only on an inference profile and its "
         "foundation-model ARNs lets a Converse naming no projectIdentifier through the profile, as does one allowing "
         "only the foundation model for a Converse on that model; an explicit Deny on arn:aws:bedrock:*:*:project/* "
-        "does not refuse it, and no project appears in any AccessDenied message"),
+        "does not refuse it, and no project appears in any AccessDenied message. A second run (boto3 1.45 against "
+        "ap-northeast-1 on 2026-12-15) found the same for each of Converse, ConverseStream, InvokeModel and "
+        "InvokeModelWithResponseStream: with no projectIdentifier, a policy granting only the profile and its "
+        "foundation models, an Allow * with a Deny on project/*, and an Allow * with a Deny on everything but "
+        "inference profiles and foundation models all let the request through, while a control granting only the "
+        "profile is refused"),
 }
 
 
@@ -8285,6 +8290,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"error: {_shown(args.output)} could not be read ({e})", file=sys.stderr)
             return 1
         problems = validate(document)
+        try:
+            check_unchecked_omissions()
+        except ValueError as e:
+            problems.append(str(e))
         if not problems and args.check:
             data, _ = resolve_botocore_data(args.botocore_data)
             problems = stale_namespaces(document) + derive(document, data)

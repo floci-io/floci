@@ -5402,6 +5402,17 @@ def test_an_unchecked_omission_needs_its_evidence_and_a_vendored_sentence_naming
         r.check_unchecked_omissions()
 
 
+def test_the_offline_check_refuses_an_unchecked_omission_with_no_evidence(tmp_path, monkeypatch, capsys):
+    source = tmp_path / "members.json"
+    monkeypatch.setitem(r.MEMBER_SOURCES, "bedrock", source)
+    source.write_text(json.dumps({"omitted": [OMITTED_PROJECT]}))
+    monkeypatch.setattr(r, "UNCHECKED_OMISSIONS", {("bedrock", "projectIdentifier"): "probes"})
+    output = tmp_path / "iam-request-resources.json"
+    output.write_text("{}", encoding="utf-8")
+    assert r.main(["--check", "--output", str(output)]) == 1
+    assert "no link to the measurement" in capsys.readouterr().err
+
+
 SPECIFIED_MODEL = {"operation": "Converse", "sentence": "To deny all inference access to resources that you specify in "
                                                         "the modelId field, you need to deny access to the "
                                                         "bedrock:InvokeModel and "
