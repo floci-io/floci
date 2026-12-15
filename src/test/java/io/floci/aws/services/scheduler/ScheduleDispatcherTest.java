@@ -15,6 +15,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
 
 import java.time.Duration;
@@ -625,8 +627,8 @@ class ScheduleDispatcherTest {
     @Test
     void sendsExhaustedOccurrenceToDeadLetterQueueWithSchedulerAttributes() {
         Schedule s = failingSchedule("dead-letter", "at(2026-04-21T09:17:54)", new RetryPolicy(3600, 2));
-        doThrow(new AwsException("AWS.SimpleQueueService.NonExistentQueue",
-                "The specified queue does not exist.", 400)).when(invoker).invoke(eq(s), any(), any(), anyInt());
+        doThrow(new AwsException("ThrottlingException", "Rate exceeded", 400))
+                .when(invoker).invoke(eq(s), any(), any(), anyInt());
 
         dispatcher.tick(Instant.parse("2026-04-21T09:18:00Z"));
         dispatcher.tick(Instant.parse("2026-04-21T09:19:00Z"));
@@ -635,8 +637,8 @@ class ScheduleDispatcherTest {
         verify(invoker, times(3)).invoke(eq(s), any(), any(), anyInt());
         Map<String, MessageAttributeValue> attributes = deadLetters(1).get(0);
         assertEquals(9, attributes.size());
-        assertEquals("AWS.SimpleQueueService.NonExistentQueue", attribute(attributes, "ERROR_CODE"));
-        assertEquals("The specified queue does not exist.", attribute(attributes, "ERROR_MESSAGE"));
+        assertEquals("ThrottlingException", attribute(attributes, "ERROR_CODE"));
+        assertEquals("Rate exceeded", attribute(attributes, "ERROR_MESSAGE"));
         assertFalse(attribute(attributes, "EXECUTION_ID").isBlank());
         assertEquals("MaximumRetryAttempts", attribute(attributes, "EXHAUSTED_RETRY_CONDITION"));
         assertEquals("false", attribute(attributes, "IS_PAYLOAD_TRUNCATED"));
@@ -645,6 +647,50 @@ class ScheduleDispatcherTest {
         assertEquals(s.getArn(), attribute(attributes, "SCHEDULE_ARN"));
         assertEquals(SQS_TARGET_ARN, attribute(attributes, "TARGET_ARN"));
         verify(invoker, never()).invoke(argThat(schedule -> DLQ_TARGET_ARN.equals(schedule.getTarget().getArn())), any());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"AWS.SimpleQueueService.NonExistentQueue,400", "AccessDenied,403", "ResourceNotFoundException,404"})
+    void aRefusalGoesToTheDeadLetterQueueWithoutRetriesOrACondition(String errorCode, int status) {
+        Schedule s = failingSchedule("refused", "at(2026-04-21T09:17:54)", new RetryPolicy(3600, 2));
+        doThrow(new AwsException(errorCode, "refused", status)).when(invoker).invoke(eq(s), any(), any(), anyInt());
+
+        dispatcher.tick(Instant.parse("2026-04-21T09:18:00Z"));
+        dispatcher.tick(Instant.parse("2026-04-21T09:21:00Z"));
+
+        verify(invoker, times(1)).invoke(eq(s), any(), any(), anyInt());
+        Map<String, MessageAttributeValue> attributes = deadLetters(1).get(0);
+        assertEquals(8, attributes.size());
+        assertFalse(attributes.containsKey("EXHAUSTED_RETRY_CONDITION"));
+        assertEquals(errorCode, attribute(attributes, "ERROR_CODE"));
+        assertEquals("0", attribute(attributes, "RETRY_ATTEMPTS"));
+    }
+
+    @Test
+    void aRefusalWithNoRetriesAllowedIsExhaustedByMaximumRetryAttempts() {
+        Schedule s = failingSchedule("refused-at-once", "at(2026-04-21T09:17:54)", new RetryPolicy(3600, 0));
+        doThrow(new AwsException("AWS.SimpleQueueService.NonExistentQueue",
+                "The specified queue does not exist.", 400)).when(invoker).invoke(eq(s), any(), any(), anyInt());
+
+        dispatcher.tick(Instant.parse("2026-04-21T09:18:00Z"));
+
+        Map<String, MessageAttributeValue> attributes = deadLetters(1).get(0);
+        assertEquals("MaximumRetryAttempts", attribute(attributes, "EXHAUSTED_RETRY_CONDITION"));
+        assertEquals("0", attribute(attributes, "RETRY_ATTEMPTS"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"ThrottlingException,400", "TooManyRequestsException,429",
+            "ActiveStatementsExceededException,400", "ServiceUnavailable,503"})
+    void throttlingAndServerErrorsAreRetried(String errorCode, int status) {
+        Schedule s = failingSchedule("retried", "at(2026-04-21T09:17:54)", new RetryPolicy(3600, 2));
+        doThrow(new AwsException(errorCode, "busy", status)).when(invoker).invoke(eq(s), any(), any(), anyInt());
+
+        dispatcher.tick(Instant.parse("2026-04-21T09:18:00Z"));
+        dispatcher.tick(Instant.parse("2026-04-21T09:19:00Z"));
+
+        verify(invoker, times(2)).invoke(eq(s), any(), any(), anyInt());
+        verifyNoInteractions(sqsService);
     }
 
     @Test
