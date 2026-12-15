@@ -313,6 +313,118 @@ class RequestResourcesTest {
                 prefix + "subnet/subnet-first", prefix + "subnet/subnet-third")), checked.toString());
     }
 
+    /**
+     * A launch naming its template by its name, which the API takes instead of its id, is checked on the template its
+     * service finds by that name; one giving the id is checked on that template, the name beside it unread.
+     */
+    @Test
+    void aLaunchNamingItsTemplateByItsNameIsCheckedOnTheTemplateFoundByIt() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        StoredResourceArns stored = templatesByName(prefix);
+        String launch = "Action=RunInstances&MinCount=1&MaxCount=1&ImageId=ami-0own";
+        assertTrue(of("ec2:RunInstances", form(launch + "&LaunchTemplate.LaunchTemplateName=web"), stored)
+                .contains(prefix + "launch-template/lt-web"));
+        List<String> byId = of("ec2:RunInstances", form(launch + "&LaunchTemplate.LaunchTemplateId=lt-0id"
+                + "&LaunchTemplate.LaunchTemplateName=web"), stored);
+        assertTrue(byId.contains(prefix + "launch-template/lt-0id"), byId.toString());
+        assertFalse(byId.contains(prefix + "launch-template/lt-web"), byId.toString());
+    }
+
+    /**
+     * Each config of a fleet naming its template by its name is checked on the template found by it, a config giving
+     * the id before it hiding none, and one giving both read by its id alone, as the handler reads it.
+     */
+    @Test
+    void aFleetIsCheckedOnEachConfigsTemplateNamedByItsName() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        String fleet = "Action=CreateFleet&Type=instant&TargetCapacitySpecification.TotalTargetCapacity=1"
+                + "&LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId=lt-0first"
+                + "&LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version=1"
+                + "&LaunchTemplateConfigs.2.LaunchTemplateSpecification.LaunchTemplateName=second"
+                + "&LaunchTemplateConfigs.2.LaunchTemplateSpecification.Version=1"
+                + "&LaunchTemplateConfigs.3.LaunchTemplateSpecification.LaunchTemplateId=lt-0third"
+                + "&LaunchTemplateConfigs.3.LaunchTemplateSpecification.LaunchTemplateName=ignored"
+                + "&LaunchTemplateConfigs.3.LaunchTemplateSpecification.Version=1";
+        List<String> checked = of("ec2:CreateFleet", form(fleet), templatesByName(prefix));
+        assertTrue(checked.containsAll(List.of(prefix + "launch-template/lt-0first",
+                prefix + "launch-template/lt-second", prefix + "launch-template/lt-0third")), checked.toString());
+        assertFalse(checked.contains(prefix + "launch-template/lt-ignored"), checked.toString());
+    }
+
+    /**
+     * A JSON body giving a template's id a JSON null names it by its name all the same, as a body leaving the id out
+     * does, in a launch's structure and in a fleet's config alike.
+     */
+    @Test
+    void aBodyNullingATemplatesIdBesideItsNameIsCheckedOnTheTemplateFoundByTheName() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        StoredResourceArns stored = templatesByName(prefix);
+        List<String> launch = of("ec2:RunInstances", json("""
+                {"MinCount":1,"MaxCount":1,"ImageId":"ami-0own",
+                 "LaunchTemplate":{"LaunchTemplateId":null,"LaunchTemplateName":"web"}}
+                """), stored);
+        assertTrue(launch.contains(prefix + "launch-template/lt-web"), launch.toString());
+        List<String> fleet = of("ec2:CreateFleet", json("""
+                {"Type":"instant","TargetCapacitySpecification":{"TotalTargetCapacity":1},
+                 "LaunchTemplateConfigs":[{"LaunchTemplateSpecification":
+                   {"LaunchTemplateId":null,"LaunchTemplateName":"second","Version":"1"}}]}
+                """), stored);
+        assertTrue(fleet.contains(prefix + "launch-template/lt-second"), fleet.toString());
+    }
+
+    /**
+     * A form spelling a list's structures as Query does ({@code Configs.member.N.}) gives a field nested in one, and
+     * each of them is read apart, past one giving none of the field read: a row reading them is not EC2's alone.
+     */
+    @Test
+    void aQueryFormsStructuresAreEachReadForAFieldNestedInThem() throws Exception {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        ContainerRequestContext request = form("Action=Configure&Configs.member.1.Spec.Id=lt-0first"
+                + "&Configs.member.2.Spec.Name=second");
+        assertEquals(List.of(prefix + "launch-template/lt-second"), RequestResources.resourceArns("ec2:Configure",
+                configured("\"when\": {\"Configs[].Spec.Id\": [null]}"), request, "aws", "us-east-1",
+                "000000000000", templatesByName(prefix), Map.of()));
+        assertEquals(List.of(prefix + "launch-template/lt-first"), RequestResources.resourceArns("ec2:Configure",
+                configured("\"when\": {}"), form("Action=Configure&Configs.member.1.Spec.Name=first"), "aws",
+                "us-east-1", "000000000000", templatesByName(prefix), Map.of()));
+    }
+
+    /** A row of an operation no table reads, finding a template by each config's {@code Spec.Name} {@code beside}. */
+    private static RequestResourceMembers.Resource configured(String beside) throws Exception {
+        String table = """
+                {
+                  "namespaces": {"ec2": ["ec2"]},
+                  "arnFormats": {"ec2": {
+                    "launch-template": "arn:${Partition}:ec2:${Region}:${Account}:launch-template/${LaunchTemplateId}"
+                  }},
+                  "operations": {"ec2:Configure": {"resources": [
+                    {"type": "launch-template", "fill": {}, "find": ["Configs[].Spec.Name"], %s}
+                  ]}}
+                }
+                """.formatted(beside);
+        return RequestResourceMembers.parse(new ByteArrayInputStream(table.getBytes(StandardCharsets.UTF_8)))
+                .operations().get("ec2:Configure").getFirst();
+    }
+
+    /** EC2's launch templates, each found by its id, or by its name as {@code lt-<name>}. */
+    private static StoredResourceArns templatesByName(String prefix) {
+        return new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "ec2";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                if (!"launch-template".equals(type) || names.size() != 1) {
+                    return Optional.empty();
+                }
+                String name = names.getFirst();
+                return Optional.of(prefix + "launch-template/" + (name.startsWith("lt-") ? name : "lt-" + name));
+            }
+        };
+    }
+
     @Test
     void vpcEndpointModificationChecksAddedAndRemovedResources() {
         String prefix = "arn:aws:ec2:us-east-1:000000000000:";

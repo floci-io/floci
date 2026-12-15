@@ -26,6 +26,7 @@ import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * The resources a request names, as ARNs, for the namespaces {@link RequestResourceMembers} reads: those whose
@@ -1291,17 +1292,30 @@ public final class RequestResources {
     /**
      * Whether each member the resource is named {@code when} has one of its values and no member it is named
      * {@code unless} has one of those, an empty one for absent, or given a JSON null that the resource reads as no
-     * value of its own, as a handler reading it with {@code asText(null)} does (Cloud Map's {@code NamespaceId}).
+     * value of its own, as a handler reading it with {@code asText(null)} does (Cloud Map's {@code NamespaceId}). A
+     * field of each of a list's structures holds for each of them apart, as {@link #found} reads them.
      */
     private static boolean applies(RequestResourceMembers.Resource resource, Map<String, String> form, JsonNode body,
                                    Map<String, RequestResourceMembers.ArnFormat> formats) {
+        return holds(resource, false, member -> first(resource, form, body, member, formats));
+    }
+
+    /**
+     * Whether each member the resource is named {@code when} by, among those that are a field of each of a list's
+     * structures or among the others as {@code elementWise} says, has one of its values as {@code read} reads it, and
+     * none it is named {@code unless} by has one of those.
+     */
+    private static boolean holds(RequestResourceMembers.Resource resource, boolean elementWise,
+                                 UnaryOperator<String> read) {
         for (Map.Entry<String, List<String>> member : resource.when().entrySet()) {
-            if (!member.getValue().contains(first(resource, form, body, member.getKey(), formats))) {
+            if (RequestResourceMembers.elementWise(member.getKey()) == elementWise
+                    && !member.getValue().contains(read.apply(member.getKey()))) {
                 return false;
             }
         }
         for (Map.Entry<String, List<String>> member : resource.unless().entrySet()) {
-            if (member.getValue().contains(first(resource, form, body, member.getKey(), formats))) {
+            if (RequestResourceMembers.elementWise(member.getKey()) == elementWise
+                    && member.getValue().contains(read.apply(member.getKey()))) {
                 return false;
             }
         }
@@ -1310,12 +1324,69 @@ public final class RequestResources {
 
     private static String first(RequestResourceMembers.Resource resource, Map<String, String> form, JsonNode body,
                                 String member, Map<String, RequestResourceMembers.ArnFormat> formats) {
-        RequestResourceMembers.Member read = new RequestResourceMembers.Member(member, false);
-        if (isNull(body, read)) {
+        RequestResourceMembers.Member read = RequestResourceMembers.conditionMember(member);
+        if (nullOnPath(body, read)) {
             return "";
         }
         List<String> given = given(resource, form, body, read, formats);
         return given.isEmpty() ? "" : given.getFirst();
+    }
+
+    /**
+     * Whether each field of {@code element}, one of a list's structures, the resource is named {@code when} by has one
+     * of its values and none it is named {@code unless} by has one of those, an empty one for absent or a JSON null.
+     */
+    private static boolean appliesTo(RequestResourceMembers.Resource resource, Map<String, String> form,
+                                     Element element) {
+        return holds(resource, true,
+                member -> element.first(form, RequestResourceMembers.conditionMember(member).field()));
+    }
+
+    /**
+     * One of a list's structures: where a form gives its fields ({@code prefix}, {@code Name.member.N.}), or the
+     * body's structure ({@code node}).
+     */
+    private record Element(String prefix, JsonNode node) {
+
+        /** The first value it gives {@code field}, any deep, or {@code ""} for none or a JSON null. */
+        String first(Map<String, String> form, RequestResourceMembers.Member field) {
+            List<String> values = new ArrayList<>();
+            if (node == null) {
+                addFormValues(values, form, prefix, field);
+            } else if (!nullOnPath(node, field)) {
+                addElement(values, node, field);
+            }
+            return values.isEmpty() ? "" : values.getFirst();
+        }
+    }
+
+    /**
+     * Each of the structures of the list {@code list} names: in a form, from 1 to the first the request gives nothing
+     * of, whichever of its fields the others give, or each a {@link ReadPastAGap} numbers; each a body's list holds.
+     */
+    private static List<Element> elements(Map<String, String> form, JsonNode body,
+                                          RequestResourceMembers.Member list) {
+        List<Element> elements = new ArrayList<>();
+        if (!form.isEmpty()) {
+            List<AwsQueryLists.IndexedMember> numbered = AwsQueryLists.members(form.keySet(), list.name(), null);
+            if (form instanceof ReadPastAGap) {
+                for (AwsQueryLists.IndexedMember element : numbered) {
+                    elements.add(new Element(element.prefix() + ".", null));
+                }
+                return elements;
+            }
+            Set<String> given = form instanceof Ec2Form ec2 ? ec2.elements : numbered.stream()
+                    .map(AwsQueryLists.IndexedMember::prefix).collect(Collectors.toSet());
+            String key = list.name() + ".member.";
+            for (int i = 1; given.contains(key + i); i++) {
+                elements.add(new Element(key + i + ".", null));
+            }
+        } else if (body != null && body.isObject() && body.path(list.name()).isArray()) {
+            for (JsonNode element : body.path(list.name())) {
+                elements.add(new Element(null, element));
+            }
+        }
+        return elements;
     }
 
     /**
@@ -1695,6 +1766,18 @@ public final class RequestResources {
             if (account == null) {
                 return;
             }
+            RequestResourceMembers.Member list = resource.find().getFirst();
+            if (!RequestResourceMembers.elementWiseMembers(resource.when(), resource.unless()).isEmpty()) {
+                // Each structure of the list its own: a config naming a template by its name, giving no id of it.
+                for (Element element : elements(form, body, list)) {
+                    String value = element.first(form, list.field());
+                    if (!value.isEmpty() && appliesTo(resource, form, element)) {
+                        foundOne(arns, resource.types().getFirst(), List.of(list.path()), List.of(value), Map.of(),
+                                formats, partition, region, account, accountId, stored);
+                    }
+                }
+                return;
+            }
             for (String value : values(form, body, resource.find().getFirst())) {
                 foundOne(arns, resource.types().getFirst(), List.of(resource.find().getFirst().path()),
                         List.of(value), Map.of(), formats, partition, region, account, accountId, stored);
@@ -1839,6 +1922,24 @@ public final class RequestResources {
      */
     private static boolean isNull(JsonNode body, RequestResourceMembers.Member member) {
         return body != null && body.isObject() && body.path(member.name()).isNull();
+    }
+
+    /**
+     * As {@link #isNull}, for the member a condition reads, any deep: whether a body gives it, or a structure it is a
+     * field of, a JSON null.
+     */
+    private static boolean nullOnPath(JsonNode body, RequestResourceMembers.Member member) {
+        JsonNode node = body;
+        for (RequestResourceMembers.Member step = member; step != null && !step.list(); step = step.field()) {
+            if (node == null || !node.isObject()) {
+                return false;
+            }
+            node = node.path(step.name());
+            if (node.isNull()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -2191,7 +2292,7 @@ public final class RequestResources {
         }
     }
 
-    /** Whether a form gives a list's element, or the field of it that is read. */
+    /** Whether a form gives a list's element, or the field of it that is read, any deep. */
     private static boolean given(Map<String, String> form, String element, RequestResourceMembers.Member field) {
         if (field == null) {
             return form.containsKey(element);
@@ -2199,7 +2300,11 @@ public final class RequestResources {
         if (form instanceof Ec2Form ec2) {
             return ec2.elements.contains(element);
         }
-        return form.containsKey(element + "." + field.name() + (field.list() ? ".member.1" : ""));
+        StringBuilder key = new StringBuilder(element);
+        for (RequestResourceMembers.Member step = field; step != null; step = step.list() ? null : step.field()) {
+            key.append('.').append(step.name()).append(step.list() ? ".member.1" : "");
+        }
+        return form.containsKey(key.toString());
     }
 
     /** A body's selector values, traversing structures, array elements and map values. */

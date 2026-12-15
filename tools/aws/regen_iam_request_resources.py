@@ -2279,18 +2279,14 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
         opened = current is not None and current.get("fill") == {} and "made" not in current
         fill = dict(current["fill"]) if current else {}
         unfilled = [v for v in variables if v not in fill]
-        # An optional id and name documented as mutually exclusive selectors name the same stored resource.
-        # Keep the id path, and resolve the name only when that id is absent (EC2 launch templates).
-        if not creating and len(variables) == 1 and not unfilled and kind_of(variables[0]) == "id":
-            selector = fill[variables[0]]
-            optional = optional_members(models, name)
-            names = [path for path, fact in facts.items()
-                     if path in optional and not fact["nested"] and not fact["path"].endswith("[]")
-                     and doc_kind(fact["lead"]) == "name" and doc_names(fact["lead"], kind, formats)
-                     and "either" in (_member_documentation(models, name, path) or "").lower()
-                     and "but not both" in (_member_documentation(models, name, path) or "").lower()]
-            if selector in optional and len(names) == 1:
-                resources.append({"type": kind, "fill": {}, "find": names, "when": {selector: [None]}})
+        # An optional id and name documented as mutually exclusive selectors name the same stored resource, the two
+        # members of the request or fields of one structure of it, the one each element of a list holds included.
+        # Keep the id path, and resolve the name only when that id is absent (EC2 launch templates): a create's too,
+        # where the type is not the one it makes (RunInstances' `LaunchTemplate.LaunchTemplateName`).
+        selecting = (not creating or not related(made, stem(kind))) and len(variables) == 1 \
+            and kind_of(variables[0]) == "id"
+        if selecting and not unfilled:
+            resources += exclusive_name_find(models, name, kind, formats, facts, fill[variables[0]])
         if len(unfilled) != 1:
             continue
         variable = unfilled[0]
@@ -2341,6 +2337,8 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
             current["fill"] = dict(sorted(fill.items()))
         else:
             resources.append({"type": kind, "fill": dict(sorted(fill.items()))})
+        if selecting:
+            resources += exclusive_name_find(models, name, kind, formats, facts, path)
     # A type of two variables is named by the one member whose documentation spells it as its format does, which its
     # service finds as its handler resolves it, each element of a list: ECS's `taskDefinition`, "The family and revision
     # (family:revision) or full ARN of the task definition to run", Batch's DeregisterJobDefinition `jobDefinition`,
@@ -2549,6 +2547,52 @@ def optional_members(models: dict[str, dict], operation: str) -> set[str]:
         for name, member in root.get("members", {}).items():
             if name not in required and model["shapes"][member["shape"]].get("type") == "string":
                 found.add(name)
+    return found
+
+
+def exclusive_name_find(models: dict[str, dict], operation: str, kind: str, formats: dict[str, str],
+                        facts: dict[str, dict], selector: str) -> list[dict]:
+    """The type, found by its service by the one member documented as its name given instead of `selector`, the id
+    filling it (`exclusive_siblings`), when the request leaves that id out; none where no one member is."""
+    siblings = exclusive_siblings(models, operation, selector)
+    names = [path for path, fact in facts.items()
+             if path in siblings and not fact["path"].endswith("[]")
+             and doc_kind(fact["lead"]) == "name" and doc_names(fact["lead"], kind, formats)]
+    return [{"type": kind, "fill": {}, "find": names, "when": {selector: [None]}}] if len(names) == 1 else []
+
+
+def exclusive_siblings(models: dict[str, dict], operation: str, selector: str) -> set[str]:
+    """The members of the operation's request beside `selector`, an optional member holding a string, in the same
+    structure, documented as given instead of it: "You must specify either the launch template ID or the launch
+    template name, but not both", or naming it ("You must specify the `LaunchTemplateName` or the `LaunchTemplateId`,
+    but not both"); by their paths as `selector` spells its own (`LaunchTemplateConfigs[].LaunchTemplateSpecification
+    .LaunchTemplateName`). None where `selector` is required, or holds no string."""
+    found: set[str] = set()
+    steps = selector.split(".")
+    for model in models.values():
+        spec = model["operations"].get(operation)
+        if spec is None or "input" not in spec or not READ_PROTOCOLS & _protocols(model):
+            continue
+        shapes = model["shapes"]
+        structure = shapes[spec["input"]["shape"]]
+        for step in steps[:-1]:
+            ref = structure.get("members", {}).get(step.removesuffix("[]"))
+            shape = shapes[ref["shape"]] if ref else {}
+            if step.endswith("[]") and shape.get("type") == "list":
+                shape = shapes[shape["member"]["shape"]]
+            structure = shape
+        field = steps[-1]
+        members = structure.get("members", {})
+        if field not in members or field in structure.get("required", []) \
+                or shapes[members[field]["shape"]].get("type") != "string":
+            continue
+        prefix = ".".join(steps[:-1])
+        for other, ref in members.items():
+            text = _lead_text(ref.get("documentation"))
+            if other != field and other not in structure.get("required", []) \
+                    and shapes[ref["shape"]].get("type") == "string" and "but not both" in text \
+                    and ("either" in text or field.lower() in text):
+                found.add(f"{prefix}.{other}" if prefix else other)
     return found
 
 
@@ -7561,9 +7605,13 @@ def render(document: dict) -> str:
 # Gates
 # --------------------------------------------------------------------------- #
 PATH_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\[])?$")
-# A member a service finds a resource by: one list, or a value at any depth of structures
-# (`AlternateIdentifier.ExternalId.Id`).
-FIND_PATH_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\[]|(\.[A-Za-z][A-Za-z0-9_]*)*)$")
+# A member a service finds a resource by: one list, a value at any depth of structures
+# (`AlternateIdentifier.ExternalId.Id`), or one at any depth of each of a list's structures
+# (`LaunchTemplateConfigs[].LaunchTemplateSpecification.LaunchTemplateName`).
+FIND_PATH_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\[](\.[A-Za-z][A-Za-z0-9_]*)*|(\.[A-Za-z][A-Za-z0-9_]*)*)$")
+# A member a resource is named `when` or `unless` it has a value by: a value at any depth of structures, or one of
+# each of a list's structures, which holds for each of them apart beside a find by that list.
+WHEN_PATH_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\[](\.[A-Za-z][A-Za-z0-9_]*)+|(\.[A-Za-z][A-Za-z0-9_]*)*)$")
 # A member of a request's body at any depth, as `body_only_identifiers` writes it: `Delete.Objects[].Key`.
 BODY_PATH_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\[])?(\.[A-Za-z][A-Za-z0-9_]*(\[])?)*$")
 # A member filling a variable may also be a field of a structure, or of a structure inside one, or of each element of
@@ -7907,7 +7955,7 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
             not find or (fill and not (isinstance(fill, dict) and set(map(str, fill.values())) <= set(find)))
             or set(resource) & FOUND_ONLY)) \
             or not all(isinstance(path, str) and FIND_PATH_RE.match(path)
-                       and (not path.endswith("[]") or len(find) == 1) for path in find):
+                       and ("[]" not in path or len(find) == 1) for path in find):
         return [f"{operation} finds {kinds[0]} by {find!r}, which are no members of one value each or one list, or "
                 f"beside a fill of other members or members reading it otherwise"]
     variables = set(VARIABLE_RE.findall(formats[kinds[0]])) - KNOWN_VARIABLES
@@ -7966,11 +8014,15 @@ def _resource_problems(operation: str, resource: object, types: set[str], format
 
 def _conditions_problems(operation: str, kinds: list[str], resource: dict) -> list[str]:
     """What is wrong with the members' values a resource is named `when` or `unless` the request gives."""
+    find = resource.get("find") if isinstance(resource.get("find"), list) else []
     for key in ("when", "unless"):
         when = resource.get(key, {})
         if not isinstance(when, dict) or not all(
-                isinstance(path, str) and PATH_RE.match(path) and not path.endswith("[]") and isinstance(values, list)
-                and values and all(value is None or isinstance(value, str) for value in values) for path, values in when.items()):
+                isinstance(path, str) and WHEN_PATH_RE.match(path) and isinstance(values, list)
+                and values and all(value is None or isinstance(value, str) for value in values)
+                and ("[]" not in path or len(find) == 1 and isinstance(find[0], str)
+                     and find[0].startswith(path.split("[]", 1)[0] + "[]."))
+                for path, values in when.items()):
             return [f"{operation} names {kinds[0]} {key} {when!r}, which is no member's values"]
     return []
 

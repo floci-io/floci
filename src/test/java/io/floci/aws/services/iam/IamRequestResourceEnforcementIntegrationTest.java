@@ -1333,7 +1333,8 @@ class IamRequestResourceEnforcementIntegrationTest {
      * handler reads it (not the SDK's {@code SecurityGroupIds}, which it ignores, nor a list numbered from past 1), nor
      * one onto an existing interface, which has its own groups; a deny on its image refuses a launch giving a blank
      * image, which the handler replaces with it. Each resource
-     * carries {@code ec2:LaunchTemplate}, the template's ARN, and {@code ec2:IsLaunchTemplateResource}, true unless the
+     * carries {@code ec2:LaunchTemplate}, the template's ARN, whether the launch names it by its id or its name, and
+     * {@code ec2:IsLaunchTemplateResource}, true unless the
      * request names the resource itself, so the EC2 user guide's policy allowing a launch "only if they use a specific
      * launch template" lets such a launch through and refuses one overriding the template's group.
      */
@@ -1392,6 +1393,11 @@ class IamRequestResourceEnforcementIntegrationTest {
                 + "\"Condition\":{\"ArnLike\":{\"ec2:LaunchTemplate\":\"arn:aws:ec2:" + REGION + ":" + ACCOUNT
                 + ":launch-template/" + template + "\"},\"Bool\":{\"ec2:IsLaunchTemplateResource\":\"true\"}}}");
         templateLaunchDryRun(onlyTheTemplate, template).post("/").then().statusCode(412)
+                .body(containsString("DryRunOperation"));
+        // A launch naming the template by its name is given its ARN as one naming its id is.
+        onlyTheTemplate.query("ec2", "RunInstances").formParam("Version", "2016-11-15")
+                .formParam("LaunchTemplate.LaunchTemplateName", templateName).formParam("MinCount", "1")
+                .formParam("MaxCount", "1").formParam("DryRun", "true").post("/").then().statusCode(412)
                 .body(containsString("DryRunOperation"));
         refused(templateLaunchDryRun(onlyTheTemplate, template).formParam("SecurityGroupId.1", other)
                 .post("/").then(), "ec2:RunInstances");

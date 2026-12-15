@@ -18,6 +18,7 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /**
  * The resources each operation's request names, for the namespaces whose ARNs {@code ResourceArnBuilder} does not
@@ -61,11 +62,12 @@ final class RequestResourceMembers {
     /** The names an EC2 Query request sends a path's steps under, joined by {@code .}. */
     private static final Pattern EC2_QUERY_WIRE = Pattern.compile("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)*");
     /**
-     * A member a service finds a resource by: one list, or a value at any depth of structures, as a lookup's request
-     * gives it ({@code AlternateIdentifier.ExternalId.Id}).
+     * A member a service finds a resource by: one list, a value at any depth of structures, as a lookup's request
+     * gives it ({@code AlternateIdentifier.ExternalId.Id}), or one at any depth of each of a list's structures
+     * ({@code LaunchTemplateConfigs[].LaunchTemplateSpecification.LaunchTemplateName}).
      */
-    private static final Pattern FOUND_MEMBER =
-            Pattern.compile("[A-Za-z][A-Za-z0-9_]*(\\[]|(\\.[A-Za-z][A-Za-z0-9_]*)*)");
+    private static final Pattern FOUND_MEMBER = Pattern.compile(
+            "[A-Za-z][A-Za-z0-9_]*(\\[](\\.[A-Za-z][A-Za-z0-9_]*)*|(\\.[A-Za-z][A-Za-z0-9_]*)*)");
     /** An ARN format's leading resource type word, and the rest of its resource. */
     private static final Pattern RESOURCE_PART = Pattern.compile(
             "^arn:\\$\\{Partition}:[^:]*:[^:]*:[^:]*:([A-Za-z][A-Za-z0-9-]*)(.*)$");
@@ -1397,7 +1399,8 @@ final class RequestResourceMembers {
                         + resource.path("through") + ", no member naming types with a format, or beside "
                         + "members reading it otherwise");
             }
-            return new Resource(types, null, Map.of(), values(operation, String.join(", ", types), resource.path("when")),
+            return new Resource(types, null, Map.of(),
+                    values(operation, String.join(", ", types), resource.path("when"), false),
                     Map.of(), Map.of(), null, Map.of(), false, List.of(), endpoint, through);
         }
         if (resource.has("arn")) {
@@ -1454,8 +1457,16 @@ final class RequestResourceMembers {
             throw new IllegalStateException(RESOURCE_NAME + " fills " + type + " for " + operation
                     + " from more than one list");
         }
-        Map<String, List<String>> when = values(operation, type, resource.path("when"));
-        Map<String, List<String>> unless = values(operation, type, resource.path("unless"));
+        Map<String, List<String>> when = values(operation, type, resource.path("when"), true);
+        Map<String, List<String>> unless = values(operation, type, resource.path("unless"), true);
+        // A field of each of a list's structures names the resource for each of them, so only beside a find by one
+        // member of that list, which is read for each of them too.
+        List<String> elementWise = elementWiseMembers(when, unless);
+        if (!elementWise.isEmpty() && (find.size() != 1 || !find.getFirst().list() || find.getFirst().field() == null
+                || elementWise.stream().anyMatch(path -> !path.startsWith(find.getFirst().name() + "[].")))) {
+            throw new IllegalStateException(RESOURCE_NAME + " names a " + type + " for " + operation + " when "
+                    + elementWise + " of each of a list's structures, beside no find by that list");
+        }
         boolean byDefault = resource.has("default");
         if (byDefault && (!resource.path("default").isBoolean() || !resource.path("default").booleanValue()
                 || !fill.isEmpty() || when.isEmpty() || resource.properties().stream().map(Map.Entry::getKey)
@@ -1553,7 +1564,7 @@ final class RequestResourceMembers {
             throw new IllegalStateException(RESOURCE_NAME + " names the user signing a request of " + operation
                     + " as " + types + ", no one type with a format, or beside members reading it otherwise");
         }
-        return new Resource(types, null, Map.of(), values(operation, types.getFirst(), resource.path("when")),
+        return new Resource(types, null, Map.of(), values(operation, types.getFirst(), resource.path("when"), false),
                 Map.of(), Map.of(), null, Map.of(), false, List.of(), null, null, false, Map.of(), Map.of(), Map.of(),
                 false, null, null, Map.of(), null, null, true);
     }
@@ -1640,11 +1651,18 @@ final class RequestResourceMembers {
         return arnMember("a service's selector", path);
     }
 
-    /** The values each member named in {@code when} or {@code unless} may have, an empty one for the member absent. */
-    private static Map<String, List<String>> values(String operation, String type, JsonNode members) {
+    /**
+     * The values each member named in {@code when} or {@code unless} may have, an empty one for the member absent; a
+     * field of each of a list's structures only where {@code elementWise}, for a resource the caller then checks is
+     * found by that list ({@link #elementWise}), and never for one read through another or as the signer.
+     */
+    private static Map<String, List<String>> values(String operation, String type, JsonNode members,
+                                                    boolean elementWise) {
         Map<String, List<String>> values = new LinkedHashMap<>();
         members.properties().forEach(member -> {
-            if (member(operation, member.getKey()).list() || !member.getValue().isArray() || member.getValue().isEmpty()) {
+            Member read = foundMember(operation, member.getKey());
+            if (read.list() && read.field() == null || !elementWise && elementWise(member.getKey())
+                    || !member.getValue().isArray() || member.getValue().isEmpty()) {
                 throw new IllegalStateException(RESOURCE_NAME + " names a " + type + " for " + operation
                         + " when or unless " + member.getKey() + " has no values");
             }
@@ -1683,15 +1701,44 @@ final class RequestResourceMembers {
         return path.endsWith("[]") ? new Member(path.substring(0, path.length() - 2), true) : new Member(path, false);
     }
 
-    /** A member a service finds a resource by: {@code Name[]}, {@code Name}, or a field of its structures, any deep. */
+    /**
+     * A member a service finds a resource by: {@code Name[]}, {@code Name}, or a field of its structures, or of each of
+     * a list's, any deep.
+     */
     private static Member foundMember(String operation, String path) {
         if (!FOUND_MEMBER.matcher(path).matches()) {
             throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + " at " + path
                     + ", which is no member");
         }
         int dot = path.indexOf('.');
-        return dot < 0 ? member(operation, path)
-                : new Member(path.substring(0, dot), false, foundMember(operation, path.substring(dot + 1)));
+        if (dot < 0) {
+            return member(operation, path);
+        }
+        Member step = member(operation, path.substring(0, dot));
+        return new Member(step.name(), step.list(), foundMember(operation, path.substring(dot + 1)));
+    }
+
+    /**
+     * The member a path the table names a resource {@code when} or {@code unless} by reads: a member, a field of its
+     * structures any deep, or of each of a list's structures, read for each of them ({@link #elementWise}).
+     */
+    static Member conditionMember(String path) {
+        return foundMember("", path);
+    }
+
+    /**
+     * Whether a resource is named {@code when} or {@code unless} a member has a value by a field of each of a list's
+     * structures, which holds for each of them apart: a resource found by a field of each of that list's structures
+     * from those it holds for (CreateFleet's template named by its name in each config giving no id).
+     */
+    static boolean elementWise(String path) {
+        return path.contains("[]");
+    }
+
+    /** The members a resource is named {@code when} or {@code unless} by that are {@link #elementWise}. */
+    static List<String> elementWiseMembers(Map<String, List<String>> when, Map<String, List<String>> unless) {
+        return Stream.concat(when.keySet().stream(), unless.keySet().stream())
+                .filter(RequestResourceMembers::elementWise).toList();
     }
 
     /** A path an EC2 Query request sends under other names, its steps each a structure or a list of them. */
