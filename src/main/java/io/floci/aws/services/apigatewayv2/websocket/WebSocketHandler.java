@@ -680,7 +680,7 @@ public class WebSocketHandler {
         final Map<String, String> finalStageVariables = stageVariables;
         final Route finalRoute = route;
         final String finalConnectionId = connectionId;
-        final boolean twoWay = answersClient(region, apiId, route);
+        boolean twoWay = answersClient(region, apiId, route);
         vertx.executeBlocking(() -> {
             return integrationInvoker.invoke(region, finalIntegration, finalRoute.getRouteKey(), eventJson,
                     finalStageVariables, Collections.emptyMap(), Collections.emptyMap());

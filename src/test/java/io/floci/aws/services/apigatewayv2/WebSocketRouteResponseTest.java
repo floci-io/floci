@@ -184,7 +184,6 @@ class WebSocketRouteResponseTest {
         assertEquals("extracted-body", capture.getResponse(15, TimeUnit.SECONDS));
 
         ws.sendClose(WebSocket.NORMAL_CLOSURE, "done").join();
-        Thread.sleep(500);
     }
 
     // ──────────────────────────── Test 3: Body field extracted from Lambda response ────────────────────────────
