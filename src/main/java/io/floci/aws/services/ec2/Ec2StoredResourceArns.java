@@ -1,6 +1,7 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
@@ -96,25 +97,85 @@ public class Ec2StoredResourceArns implements StoredResourceArns {
         if (!"ec2:RunInstances".equals(operation)) {
             return List.of();
         }
-        MultivaluedMap<String, String> sent = new MultivaluedHashMap<>();
-        request.forEach(sent::putSingle);
-        LaunchTemplateData taken = ec2.heldLaunchTemplateData(region, request.get("LaunchTemplate.LaunchTemplateId"),
-                        request.get("LaunchTemplate.LaunchTemplateName"), request.get("LaunchTemplate.Version"))
-                .map(data -> Ec2LaunchTemplateInputs.taken(data, sent)).orElse(null);
-        LaunchTemplateData.NetworkInterface placed = taken == null ? null : taken.primaryNetworkInterface();
-        boolean existingInterface = isSet(request.get("NetworkInterface.1.NetworkInterfaceId"))
-                || placed != null && isSet(placed.getNetworkInterfaceId());
+        Launch launch = launch(request, region);
         return switch (type) {
             case "volume" -> List.of(arn(region, "volume/*"));
-            case "network-interface" -> existingInterface ? List.of() : List.of(arn(region, "network-interface/*"));
-            case "security-group" -> existingInterface
-                    || !Ec2LaunchTemplateInputs.requestSecurityGroupIds(sent).isEmpty()
-                    || taken != null && !taken.getSecurityGroupIds().isEmpty() ? List.of()
-                    : ec2.launchDefaultSecurityGroupId(region, launchSubnetId(sent, placed),
+            case "network-interface" -> launch.existingInterface() != null ? List.of()
+                    : List.of(arn(region, "network-interface/*"));
+            case "security-group" -> launch.existingInterface() != null
+                    || !Ec2LaunchTemplateInputs.requestSecurityGroupIds(launch.sent()).isEmpty()
+                    || launch.taken() != null && !launch.taken().getSecurityGroupIds().isEmpty() ? List.of()
+                    : ec2.launchDefaultSecurityGroupId(region, launch.subnetId(),
                             request.get("Placement.AvailabilityZone"), request.get("Placement.HostId"))
                             .map(group -> arn(region, "security-group/" + group)).stream().toList();
             default -> List.of();
         };
+    }
+
+    /**
+     * The resources RunInstances makes beside its instances, each as EC2 will hold it once made
+     * ({@link Ec2Service#runInstances}): the network interface it makes where it is placed on none, in the subnet,
+     * VPC and zone it is placed in ({@link Ec2Service#launchPlacement}), and each volume its image and block device
+     * mappings give it, in that zone ({@link Ec2Service#launchVolumes}). None for another operation, or another type.
+     */
+    @Override
+    public List<Object> made(String operation, String type, Map<String, String> request, String region) {
+        if (!"ec2:RunInstances".equals(operation) || !"volume".equals(type) && !"network-interface".equals(type)) {
+            return List.of();
+        }
+        Launch launch = launch(request, region);
+        if ("network-interface".equals(type) && launch.existingInterface() != null) {
+            return List.of();
+        }
+        // Placed on an existing interface, the launch is in that interface's subnet, and refused where it names one the
+        // caller holds none under, making nothing.
+        Optional<String> held = launch.existingInterface() == null ? Optional.empty()
+                : ec2.heldInterfaceSubnetId(region, launch.existingInterface());
+        if (launch.existingInterface() != null && held.isEmpty()) {
+            return List.of();
+        }
+        String subnetId = held.orElse(launch.subnetId());
+        Optional<Ec2Service.LaunchPlacement> placement = ec2.launchPlacement(region, subnetId,
+                request.get("Placement.AvailabilityZone"), request.get("Placement.HostId"));
+        if ("network-interface".equals(type)) {
+            return placement.<List<Object>>map(found -> List.of(Ec2Service.launchInterface(found))).orElse(List.of());
+        }
+        List<LaunchTemplateData.BlockDeviceMapping> mappings;
+        try {
+            mappings = Ec2LaunchTemplateInputs.launchMappings(launch.template(),
+                    Ec2LaunchTemplateInputs.blockDeviceMappings(launch.sent(), ""));
+        } catch (AwsException expected) {
+            // The launch refuses the same mappings itself, so it makes no volume to check.
+            return List.of();
+        }
+        String imageId = isSet(request.get("ImageId")) ? request.get("ImageId")
+                : launch.taken() == null ? null : launch.taken().getImageId();
+        return List.copyOf(ec2.launchVolumes(region, imageId, mappings,
+                placement.map(Ec2Service.LaunchPlacement::availabilityZone).orElse(null)));
+    }
+
+    /**
+     * A launch request as the handler reads it: its own parameters ({@code sent}), its launch template's data and what
+     * it takes from them ({@link Ec2LaunchTemplateInputs#taken}), null for none, the existing interface it is placed
+     * on, its own or its template's, null for none, and the subnet it names, its own else its template's primary
+     * interface's.
+     */
+    private record Launch(MultivaluedMap<String, String> sent, LaunchTemplateData template, LaunchTemplateData taken,
+                          String existingInterface, String subnetId) {
+    }
+
+    private Launch launch(Map<String, String> request, String region) {
+        MultivaluedMap<String, String> sent = new MultivaluedHashMap<>();
+        request.forEach(sent::putSingle);
+        LaunchTemplateData template = ec2.heldLaunchTemplateData(region,
+                request.get("LaunchTemplate.LaunchTemplateId"), request.get("LaunchTemplate.LaunchTemplateName"),
+                request.get("LaunchTemplate.Version")).orElse(null);
+        LaunchTemplateData taken = template == null ? null : Ec2LaunchTemplateInputs.taken(template, sent);
+        LaunchTemplateData.NetworkInterface placed = taken == null ? null : taken.primaryNetworkInterface();
+        String existingInterface = isSet(request.get("NetworkInterface.1.NetworkInterfaceId"))
+                ? request.get("NetworkInterface.1.NetworkInterfaceId")
+                : placed != null && isSet(placed.getNetworkInterfaceId()) ? placed.getNetworkInterfaceId() : null;
+        return new Launch(sent, template, taken, existingInterface, launchSubnetId(sent, placed));
     }
 
     /** The subnet a launch names, as the handler reads it: its own, else its launch template's primary interface's. */

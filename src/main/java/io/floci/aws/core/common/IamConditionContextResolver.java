@@ -2122,6 +2122,45 @@ public class IamConditionContextResolver {
     }
 
     /**
+     * {@code contexts}, each once for every resource of its type the request makes that the caller's EC2 ARN
+     * {@code resource} with its id open ({@code volume/*}) stands for ({@link StoredResourceArns#made}), with the
+     * generated resource keys that resource will hold in place of the context's own ({@link #putResourceKeys}): a
+     * launch's root and data volumes, each with its own {@code ec2:Encrypted}, and the interface it makes, with its
+     * subnet. Two resources holding the same keys give one context. {@code contexts} as they are where the request
+     * makes none of the type.
+     */
+    public List<Map<String, List<String>>> withMadeResources(String scope, String action, String resource,
+                                                             String region, String accountId,
+                                                             Map<String, String> form,
+                                                             List<Map<String, List<String>>> contexts) {
+        if (!"ec2".equals(scope) || RequestResources.hasIndividualTargets(action) || !AwsArnUtils.isArn(resource)) {
+            return contexts;
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(resource);
+        String type = arn.resourceType();
+        if (!"ec2".equals(arn.service()) || type.isEmpty() || !"*".equals(arn.resourceAfterType())
+                || !region.equals(arn.region()) || !accountId.equals(arn.accountId())) {
+            return contexts;
+        }
+        Map<String, RequestResourceMembers.ResourceKey> keys = ec2ResourceKeys(type);
+        StoredResourceArns stored = keys.isEmpty() ? null : storedResourceArns("ec2");
+        List<Object> made = stored == null ? List.of() : stored.made(action, type, form, region);
+        if (made.isEmpty()) {
+            return contexts;
+        }
+        Set<Map<String, List<String>>> result = new LinkedHashSet<>();
+        for (Map<String, List<String>> context : contexts) {
+            for (Object each : made) {
+                Map<String, List<String>> held = context == null ? new LinkedHashMap<>() : new LinkedHashMap<>(context);
+                held.keySet().removeAll(keys.keySet());
+                putResourceKeys(held, region, type, each);
+                result.add(held);
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    /**
      * The structure keys a create's request gives the resource of its type it makes ({@code made}): each the ARN of
      * its type, every variable filled by the EC2 Query parameter the table gives it, a Region or account the request
      * leaves out being the request's own, in that Region's partition ({@code CreateVpcPeeringConnection}'s

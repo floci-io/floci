@@ -19,6 +19,7 @@ import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Ec2Exception;
 import software.amazon.awssdk.services.ec2.model.LaunchTemplate;
 import software.amazon.awssdk.services.ec2.model.RunInstancesResponse;
+import software.amazon.awssdk.services.ec2.model.Volume;
 
 import java.net.URI;
 import java.util.List;
@@ -32,6 +33,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -341,6 +343,58 @@ class Ec2LaunchTemplateNameIamIntegrationTest {
                 worker.shutdownNow();
                 assertTrue(worker.awaitTermination(15, TimeUnit.SECONDS));
                 remove(admin, template.launchTemplateId());
+            }
+        }
+    }
+
+    /**
+     * A launch makes its volumes with the EBS defaults its authorization read for them, whatever they become in
+     * between: a launch allowed only encrypted volumes, encrypted by the Region's default, does not make one that is
+     * not when encryption by default is turned off before it stores them. Runs in a Region no other test launches in,
+     * as it turns encryption by default on there.
+     */
+    @Test
+    void aLaunchMakesItsVolumesWithTheEncryptionDefaultsItsAuthorizationRead() throws Exception {
+        Region region = Region.of("me-central-1");
+        try (Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "test", region, endpoint)) {
+            admin.enableEbsEncryptionByDefault(r -> { });
+            CountDownLatch read = new CountDownLatch(1);
+            CountDownLatch changed = new CountDownLatch(1);
+            doAnswer(invocation -> {
+                Object made = invocation.callRealMethod();
+                read.countDown();
+                assertTrue(changed.await(15, TimeUnit.SECONDS), "encryption by default must be off before the launch");
+                return made;
+            }).when(resources).made(eq("ec2:RunInstances"), eq("volume"), anyMap(), eq("me-central-1"));
+            String policy = """
+                    {"Version":"2012-10-17","Statement":[
+                      {"Effect":"Allow","Action":"ec2:RunInstances","NotResource":"arn:aws:ec2:*:*:volume/*"},
+                      {"Effect":"Allow","Action":"ec2:RunInstances","Resource":"arn:aws:ec2:*:*:volume/*",
+                       "Condition":{"Bool":{"ec2:Encrypted":"true"}}}]}
+                    """;
+            ExecutorService worker = Executors.newSingleThreadExecutor();
+            try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "lt-pin-ebs-", "launch", policy);
+                    Ec2Client caller = AwsTestClients.create(Ec2Client.builder(), user.accessKeyId(),
+                            user.secretAccessKey(), region, endpoint)) {
+                Future<RunInstancesResponse> launch = worker.submit(() -> caller.runInstances(r -> r.minCount(1)
+                        .maxCount(1).imageId("ami-0abcdef1234567890").instanceType("t3.micro")));
+                assertTrue(read.await(15, TimeUnit.SECONDS), "IAM must read the volumes the launch makes");
+                admin.disableEbsEncryptionByDefault(r -> { });
+                changed.countDown();
+                String instance = launch.get(15, TimeUnit.SECONDS).instances().getFirst().instanceId();
+                try {
+                    List<Volume> volumes = admin.describeVolumes(r -> r.filters(
+                            f -> f.name("attachment.instance-id").values(instance))).volumes();
+                    assertFalse(volumes.isEmpty());
+                    assertTrue(volumes.stream().allMatch(Volume::encrypted), volumes::toString);
+                } finally {
+                    admin.terminateInstances(r -> r.instanceIds(instance));
+                }
+            } finally {
+                changed.countDown();
+                worker.shutdownNow();
+                assertTrue(worker.awaitTermination(15, TimeUnit.SECONDS));
+                admin.disableEbsEncryptionByDefault(r -> { });
             }
         }
     }

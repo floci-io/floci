@@ -1447,6 +1447,80 @@ class IamRequestResourceEnforcementIntegrationTest {
                 .post("/").then().statusCode(412).body(containsString("DryRunOperation"));
     }
 
+    /**
+     * The EC2 User Guide's policy denying a launch into any subnet but one, "by denying permission to create a network
+     * interface, except where subnet subnet-12345678 is specified": the launch into that subnet goes through, and one
+     * into another subnet is refused, as the interface the launch makes carries the subnet it is made in.
+     */
+    @Test
+    void theGuidesPolicyKeepingLaunchesToOneSubnetChecksTheInterfaceTheLaunchMakes() {
+        String own = "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":";
+        String allowed = Ec2Service.defaultSubnetId(REGION, "a", ACCOUNT);
+        User user = user("res-made-subnet");
+        user.policy("{\"Effect\":\"Deny\",\"Action\":\"ec2:RunInstances\",\"Resource\":[\"" + own
+                + "network-interface/*\"],\"Condition\":{\"ArnNotEquals\":{\"ec2:Subnet\":\"" + own + "subnet/"
+                + allowed + "\"}}}," + allowOn("ec2:RunInstances", List.of("arn:aws:ec2:" + REGION + "::image/ami-*",
+                own + "network-interface/*", own + "instance/*", own + "subnet/*", own + "volume/*",
+                own + "key-pair/*", own + "security-group/*")));
+        runInstancesDryRun(user).formParam("SubnetId", allowed)
+                .post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+        refused(runInstancesDryRun(user).formParam("SubnetId", Ec2Service.defaultSubnetId(REGION, "b", ACCOUNT))
+                .post("/").then(), "ec2:RunInstances");
+    }
+
+    /**
+     * The EC2 User Guide's policy that "allows users to launch instances only if the EBS volumes for the instance are
+     * encrypted": a launch whose root volume is encrypted goes through, and one whose root volume is not, or which
+     * makes another volume that is not, is refused, each volume the launch makes being checked on its own keys.
+     */
+    @Test
+    void theGuidesPolicyAllowingOnlyEncryptedVolumesChecksEachVolumeTheLaunchMakes() {
+        User user = user("res-made-encrypted");
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"ec2:RunInstances\",\"Resource\":[\"arn:aws:ec2:*:*:volume/*\"],"
+                + "\"Condition\":{\"Bool\":{\"ec2:Encrypted\":\"true\"}}}," + allowOn("ec2:RunInstances",
+                List.of("arn:aws:ec2:*::image/ami-*", "arn:aws:ec2:*:*:network-interface/*",
+                        "arn:aws:ec2:*:*:instance/*", "arn:aws:ec2:*:*:subnet/*", "arn:aws:ec2:*:*:key-pair/*",
+                        "arn:aws:ec2:*:*:security-group/*")));
+        runInstancesDryRun(user).formParam("BlockDeviceMapping.1.DeviceName", "/dev/xvda")
+                .formParam("BlockDeviceMapping.1.Ebs.Encrypted", "true")
+                .post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+        refused(runInstancesDryRun(user).post("/").then(), "ec2:RunInstances");
+        refused(runInstancesDryRun(user).formParam("BlockDeviceMapping.1.DeviceName", "/dev/xvda")
+                .formParam("BlockDeviceMapping.1.Ebs.Encrypted", "true")
+                .formParam("BlockDeviceMapping.2.DeviceName", "/dev/sdf")
+                .formParam("BlockDeviceMapping.2.Ebs.VolumeSize", "10")
+                .post("/").then(), "ec2:RunInstances");
+    }
+
+    /**
+     * The EC2 User Guide's policy that "requires users to tag any instances and volumes that are created by
+     * RunInstances" with two tags: a launch tagging both with them goes through, and one tagging neither is refused.
+     */
+    @Test
+    void theGuidesPolicyRequiringTagsOnTheInstanceAndVolumeChecksTheVolumeTheLaunchMakes() {
+        String own = "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":";
+        User user = user("res-made-tagged");
+        user.policy(allowOn("ec2:RunInstances", List.of("arn:aws:ec2:" + REGION + "::image/*", own + "subnet/*",
+                own + "network-interface/*", own + "security-group/*", own + "key-pair/*"))
+                + ",{\"Effect\":\"Allow\",\"Action\":\"ec2:RunInstances\",\"Resource\":[\"" + own + "volume/*\",\""
+                + own + "instance/*\"],\"Condition\":{\"StringEquals\":{\"aws:RequestTag/environment\":\"production\","
+                + "\"aws:RequestTag/purpose\":\"webserver\"}}},{\"Effect\":\"Allow\",\"Action\":\"ec2:CreateTags\","
+                + "\"Resource\":\"" + own + "*/*\",\"Condition\":{\"StringEquals\":"
+                + "{\"ec2:CreateAction\":\"RunInstances\"}}}");
+        RequestSpecification tagged = runInstancesDryRun(user);
+        int spec = 1;
+        for (String type : List.of("instance", "volume")) {
+            tagged.formParam("TagSpecification." + spec + ".ResourceType", type)
+                    .formParam("TagSpecification." + spec + ".Tag.1.Key", "environment")
+                    .formParam("TagSpecification." + spec + ".Tag.1.Value", "production")
+                    .formParam("TagSpecification." + spec + ".Tag.2.Key", "purpose")
+                    .formParam("TagSpecification." + spec + ".Tag.2.Value", "webserver");
+            spec++;
+        }
+        tagged.post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+        refused(runInstancesDryRun(user).post("/").then(), "ec2:RunInstances");
+    }
+
     /** An Allow of {@code action} on each of {@code resources}. */
     private static String allowOn(String action, List<String> resources) {
         return "{\"Effect\":\"Allow\",\"Action\":\"" + action + "\",\"Resource\":[\""

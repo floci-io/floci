@@ -5669,9 +5669,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             // Planned under the lock DeregisterImage deletes snapshots under, so a snapshot a
             // mapping names is still there when its volume is stored.
             Image image = findImageForCapture(region, imageId);
-            String rootDeviceName = image != null && image.getRootDeviceName() != null
-                    ? image.getRootDeviceName() : new Instance().getRootDeviceName();
-            List<LaunchVolume> launchVolumes = planLaunchVolumes(region, image, rootDeviceName, launchMappings);
+            String rootDeviceName = rootDeviceName(image);
+            List<LaunchVolume> launchVolumes = planLaunchVolumes(image, rootDeviceName, launchMappings,
+                    snapshotId -> snapshots.get(key(region, snapshotId)));
+            Ec2EbsEncryptionService.EbsDefaults ebsDefaults = launchEbsDefaults(region);
             if (!config.services().ec2().mock()) {
                 // A CreateImage AMI is not in the catalog, so resolve through its source. The
                 // ancestor supplies the guest runtime (systemd vs minimal, cloud-init), which a
@@ -5836,7 +5837,8 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
                             for (LaunchVolume planned : launchVolumes) {
                                 Volume volume = newVolume(region, az, planned.volumeType(), planned.size(),
                                         planned.encrypted(), planned.kmsKeyId(), planned.iops(), planned.throughput(),
-                                        planned.snapshotId());
+                                        planned.snapshotId(), ebsDefaults.encryptedByDefault(),
+                                        ebsDefaults::kmsKeyId);
                                 volume.setState("in-use");
                                 VolumeAttachment attachment = new VolumeAttachment();
                                 attachment.setVolumeId(volume.getVolumeId());
@@ -6165,30 +6167,61 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /**
      * The security group a launch takes where it names none and is placed on no existing network interface
-     * ({@link #runInstances}): the {@code default} group of the VPC of the subnet {@code subnetId} names, else of the
-     * subnet the zone it is placed in holds (the one it names, else its dedicated host's, {@link #launchZone}), else of
-     * the region's first zone's default subnet, else of the default VPC. Read without creating defaults or changing
-     * what is held: a region not given its default network yet, which the launch gives it first, has the default
-     * group, unless the launch names a subnet or a zone that network has none in. Empty where the subnet or zone the
-     * launch names holds none. The subnet it takes for a launch naming none is the one the launch then takes
-     * ({@link #pinnedLaunchSubnet}).
+     * ({@link #runInstances}): the {@code default} group of the VPC it is placed in ({@link #launchPlacement}). Read
+     * without creating defaults or changing what is held: a region not given its default network yet, which the launch
+     * gives it first, has the default group. Empty where the subnet or zone the launch names holds none.
      */
     Optional<String> launchDefaultSecurityGroupId(String region, String subnetId, String availabilityZone,
                                                   String hostId) {
         String account = callerAccountId();
+        return onLaunchNetwork(region, account, unseeded -> launchPlacement(region, account, subnetId,
+                availabilityZone, hostId, unseeded).flatMap(placement -> placement.seeding()
+                ? Optional.of(defaultSecurityGroupId(region, account))
+                : AccountAwareStorageBackend.readAllInAccount(securityGroups, account,
+                        key -> key.startsWith(region + "::")).stream()
+                .filter(group -> placement.vpcId().equals(group.getVpcId())
+                        && DEFAULT_SECURITY_GROUP_NAME.equals(group.getGroupName()))
+                .map(SecurityGroup::getGroupId)
+                .findFirst()));
+    }
+
+    /**
+     * Where a launch is placed: the subnet it takes, null where the region holds none for it, and that subnet's VPC
+     * and zone; {@code seeding} where the launch gives the region its default network first, which holds none of them
+     * yet.
+     */
+    record LaunchPlacement(String subnetId, String vpcId, String availabilityZone, boolean seeding) {
+    }
+
+    /**
+     * Where a launch is placed ({@link #runInstances}): in the subnet {@code subnetId} names, else in the subnet the
+     * zone it is placed in holds (the one it names, else its dedicated host's, {@link #launchZone}), else in the
+     * region's first zone's default subnet, else in the default VPC. Read without creating defaults or changing what
+     * is held: a region not given its default network yet, which the launch gives it first, is placed in that
+     * network's subnet, unless the launch names a subnet or a zone that network has none in. Empty where the subnet or
+     * zone the launch names holds none. The subnet it takes for a launch naming none is the one the launch then takes
+     * ({@link #pinnedLaunchSubnet}).
+     */
+    Optional<LaunchPlacement> launchPlacement(String region, String subnetId, String availabilityZone, String hostId) {
+        String account = callerAccountId();
+        return onLaunchNetwork(region, account,
+                unseeded -> launchPlacement(region, account, subnetId, availabilityZone, hostId, unseeded));
+    }
+
+    /** {@code read} of the account's network in the region, told whether the region is not given its defaults yet. */
+    private <T> T onLaunchNetwork(String region, String account, Function<Boolean, T> read) {
         if (seededAccountRegions.contains(account + "::" + region)) {
-            return launchDefaultGroup(region, account, subnetId, availabilityZone, hostId, false);
+            return read.apply(false);
         }
         // Seeding holds this lock until the default network is whole (ensureDefaultResources), so the network is read
         // whole or not at all.
         synchronized (seededAccountRegions) {
-            return launchDefaultGroup(region, account, subnetId, availabilityZone, hostId,
-                    !seededAccountRegions.contains(account + "::" + region));
+            return read.apply(!seededAccountRegions.contains(account + "::" + region));
         }
     }
 
-    private Optional<String> launchDefaultGroup(String region, String account, String subnetId,
-                                                String availabilityZone, String hostId, boolean unseeded) {
+    private Optional<LaunchPlacement> launchPlacement(String region, String account, String subnetId,
+                                                      String availabilityZone, String hostId, boolean unseeded) {
         Predicate<String> inRegion = key -> key.startsWith(region + "::");
         boolean namesSubnet = subnetId != null && !subnetId.isEmpty();
         String zone = launchZone(availabilityZone, subnetId, null, () -> hostId == null || hostId.isBlank() ? null
@@ -6201,11 +6234,12 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             Optional<String> seeded = Arrays.stream(MODELLED_ZONE_SUFFIXES)
                     .filter(suffix -> namesSubnet ? subnetId.equals(defaultSubnetId(region, suffix, account))
                             : !namesZone || zone.equals(region + suffix))
-                    .findFirst().map(suffix -> defaultSubnetId(region, suffix, account));
+                    .findFirst();
             if (!namesSubnet) {
-                seeded.ifPresent(found -> pinLaunchSubnet(region, zone, found));
+                seeded.ifPresent(found -> pinLaunchSubnet(region, zone, defaultSubnetId(region, found, account)));
             }
-            return seeded.map(found -> defaultSecurityGroupId(region, account));
+            return seeded.map(found -> new LaunchPlacement(defaultSubnetId(region, found, account),
+                    defaultVpcId(region, account), region + found, true));
         }
         List<Subnet> held = AccountAwareStorageBackend.readAllInAccount(subnets, account, inRegion);
         String pinned = namesSubnet ? subnetId : pinnedLaunchSubnet(region, zone);
@@ -6218,12 +6252,88 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (!namesSubnet) {
             subnet.ifPresent(found -> pinLaunchSubnet(region, zone, found.getSubnetId()));
         }
-        String vpcId = subnet.map(Subnet::getVpcId).orElseGet(() -> heldDefaultVpcId(region, account));
-        return AccountAwareStorageBackend.readAllInAccount(securityGroups, account, inRegion).stream()
-                .filter(group -> vpcId.equals(group.getVpcId())
-                        && DEFAULT_SECURITY_GROUP_NAME.equals(group.getGroupName()))
-                .map(SecurityGroup::getGroupId)
-                .findFirst();
+        return Optional.of(subnet.map(found -> new LaunchPlacement(found.getSubnetId(), found.getVpcId(),
+                        found.getAvailabilityZone(), false))
+                .orElseGet(() -> new LaunchPlacement(null, heldDefaultVpcId(region, account),
+                        AvailabilityZones.first(region), false)));
+    }
+
+    /**
+     * The network interface a launch placed on no existing one makes where it is placed ({@code placement}), as EC2
+     * will hold it, without the id it is given when made: in the subnet, VPC and zone of the placement.
+     */
+    static NetworkInterface launchInterface(LaunchPlacement placement) {
+        NetworkInterface made = new NetworkInterface();
+        made.setSubnetId(placement.subnetId());
+        made.setVpcId(placement.vpcId());
+        made.setAvailabilityZone(placement.availabilityZone());
+        return made;
+    }
+
+    /**
+     * The volumes a launch of {@code imageId} applying {@code mappings} makes in {@code availabilityZone}, as EC2 will
+     * hold them, without the ids they are given when made ({@link #planLaunchVolumes}): each encrypted where its
+     * mapping or its snapshot is, or the region encrypts new volumes by default. Read without changing what is held.
+     * None where the image's or the launch's mappings refuse the launch, which then makes none. The launch then makes
+     * its volumes with the region's EBS defaults read here ({@link #launchEbsDefaults}), whatever they become between.
+     */
+    List<Volume> launchVolumes(String region, String imageId, List<LaunchTemplateData.BlockDeviceMapping> mappings,
+                               String availabilityZone) {
+        String account = callerAccountId();
+        Image image = imageId == null || imageId.isBlank() ? null
+                : AccountAwareStorageBackend.readInAccount(registeredImages, account, key(region, imageId))
+                .or(() -> imageCatalog.findByIdOrAlias(imageId).map(Ec2ImageCatalog.CatalogImage::toImage))
+                .orElse(null);
+        Ec2EbsEncryptionService.EbsDefaults pinned = launchSelections(selections ->
+                selections.pinnedEbsDefaults(account, region));
+        Ec2EbsEncryptionService.EbsDefaults defaults = pinned != null ? pinned : ebsEncryptionService == null
+                ? Ec2EbsEncryptionService.STARTING_DEFAULTS : ebsEncryptionService.heldEbsDefaults(account, region);
+        launchSelections(selections -> {
+            selections.pinEbsDefaults(account, region, defaults);
+            return null;
+        });
+        List<LaunchVolume> planned;
+        try {
+            planned = planLaunchVolumes(image, rootDeviceName(image), mappings, snapshotId ->
+                    AccountAwareStorageBackend.readInAccount(snapshots, account, key(region, snapshotId)));
+        } catch (AwsException expected) {
+            // The launch refuses the same image and mappings itself, so it makes no volume to check.
+            return List.of();
+        }
+        return planned.stream().map(volume -> {
+            Volume made = newVolume(region, availabilityZone, volume.volumeType(), volume.size(), volume.encrypted(),
+                    volume.kmsKeyId(), volume.iops(), volume.throughput(), volume.snapshotId(),
+                    defaults.encryptedByDefault(), defaults::kmsKeyId);
+            made.setVolumeId(null);
+            return made;
+        }).toList();
+    }
+
+    /**
+     * The EBS defaults the volumes a launch makes take: those its authorization read for them
+     * ({@link #launchVolumes}), else the region's.
+     */
+    private Ec2EbsEncryptionService.EbsDefaults launchEbsDefaults(String region) {
+        Ec2EbsEncryptionService.EbsDefaults pinned = launchSelections(selections ->
+                selections.pinnedEbsDefaults(callerAccountId(), region));
+        return pinned != null ? pinned
+                : new Ec2EbsEncryptionService.EbsDefaults(ebsEncryptionByDefault(region), ebsDefaultKmsKeyId(region));
+    }
+
+    /**
+     * The subnet of the network interface {@code networkInterfaceId} a launch is placed on, as the launch reads it
+     * ({@link #requireStandaloneNetworkInterface}), read without changing what is held; empty where the caller holds
+     * none under it.
+     */
+    Optional<String> heldInterfaceSubnetId(String region, String networkInterfaceId) {
+        return AccountAwareStorageBackend.readInAccount(networkInterfaces, callerAccountId(),
+                key(region, networkInterfaceId)).map(NetworkInterface::getSubnetId);
+    }
+
+    /** The device an instance of {@code image} boots from: the image's root device, else the default one. */
+    private static String rootDeviceName(Image image) {
+        return image != null && image.getRootDeviceName() != null
+                ? image.getRootDeviceName() : new Instance().getRootDeviceName();
     }
 
     /**
@@ -6242,22 +6352,23 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
 
     /** Records, for the rest of the request, the subnet a launch naming none placed in {@code zone} takes. */
     private void pinLaunchSubnet(String region, String zone, String subnetId) {
-        try {
-            if (launchTemplateSelections != null) {
-                launchTemplateSelections.get().pinSubnet(callerAccountId(), region, zone, subnetId);
-            }
-        } catch (ContextNotActiveException expected) {
-            LOG.debug("No active request context for launch subnet selection");
-        }
+        launchSelections(selections -> {
+            selections.pinSubnet(callerAccountId(), region, zone, subnetId);
+            return null;
+        });
     }
 
     /** The subnet {@link #pinLaunchSubnet} recorded for a launch naming none placed in {@code zone}, or null. */
     private String pinnedLaunchSubnet(String region, String zone) {
+        return launchSelections(selections -> selections.pinnedSubnet(callerAccountId(), region, zone));
+    }
+
+    /** {@code use} of what the request has pinned for its launch, null outside a request. */
+    private <T> T launchSelections(Function<Ec2LaunchTemplateSelections, T> use) {
         try {
-            return launchTemplateSelections == null ? null
-                    : launchTemplateSelections.get().pinnedSubnet(callerAccountId(), region, zone);
+            return launchTemplateSelections == null ? null : use.apply(launchTemplateSelections.get());
         } catch (ContextNotActiveException expected) {
-            LOG.debug("No active request context for launch subnet selection");
+            LOG.debug("No active request context for launch selections");
             return null;
         }
     }
@@ -11875,8 +11986,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      * @see <a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-block-device-mapping.html">Add block device mappings to Amazon EC2 instance</a>
      * @see <a href="https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/preserving-volumes-on-termination.html">Preserve data when an instance is terminated</a>
      */
-    private List<LaunchVolume> planLaunchVolumes(String region, Image image, String rootDeviceName,
-                                                 List<LaunchTemplateData.BlockDeviceMapping> launchMappings) {
+    private List<LaunchVolume> planLaunchVolumes(Image image, String rootDeviceName,
+                                                 List<LaunchTemplateData.BlockDeviceMapping> launchMappings,
+                                                 Function<String, Optional<Snapshot>> snapshot) {
         requireValidLaunchDevices(launchMappings);
         List<LaunchTemplateData.BlockDeviceMapping> amiMappings = new ArrayList<>();
         if (image != null && image.getBlockDeviceMappings() != null) {
@@ -11924,10 +12036,10 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             }
             String snapshotId = ebs.getSnapshotId() == null || ebs.getSnapshotId().isBlank()
                     ? null : ebs.getSnapshotId();
-            Snapshot snapshot = snapshotId == null ? null : snapshots.get(key(region, snapshotId))
+            Snapshot source = snapshotId == null ? null : snapshot.apply(snapshotId)
                     .orElseThrow(() -> new AwsException("InvalidSnapshot.NotFound",
                             "The snapshot '" + snapshotId + "' does not exist.", 400));
-            Integer snapshotSize = snapshot == null ? null : snapshot.getVolumeSize();
+            Integer snapshotSize = source == null ? null : source.getVolumeSize();
             // With neither a size nor a sized snapshot, the root gets the default root size and
             // any other device 0, which leaves the size to CreateVolume's default.
             int size = ebs.getVolumeSize() != null ? ebs.getVolumeSize()
@@ -11942,7 +12054,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             int iops = takesIops && ebs.getIops() != null ? ebs.getIops() : 0;
             Integer throughput = "gp3".equals(volumeType) ? ebs.getThroughput() : null;
             planned.add(new LaunchVolume(mapping.getDeviceName(), snapshotId, size, volumeType, iops, throughput,
-                    Boolean.TRUE.equals(ebs.getEncrypted()) || snapshot != null && snapshot.isEncrypted(),
+                    Boolean.TRUE.equals(ebs.getEncrypted()) || source != null && source.isEncrypted(),
                     ebs.getKmsKeyId(), !Boolean.FALSE.equals(ebs.getDeleteOnTermination())));
         }
         return planned;
@@ -18832,6 +18944,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     private Volume newVolume(String region, String availabilityZone, String volumeType, int size,
                              boolean encrypted, String kmsKeyId, int iops, Integer throughput,
                              String snapshotId) {
+        return newVolume(region, availabilityZone, volumeType, size, encrypted, kmsKeyId, iops, throughput,
+                snapshotId, ebsEncryptionByDefault(region), () -> ebsDefaultKmsKeyId(region));
+    }
+
+    /**
+     * As above, the Region encrypting new volumes by default where {@code encryptedByDefault} says so, with the key
+     * {@code defaultKmsKeyId} gives.
+     */
+    private Volume newVolume(String region, String availabilityZone, String volumeType, int size,
+                             boolean encrypted, String kmsKeyId, int iops, Integer throughput,
+                             String snapshotId, boolean encryptedByDefault, Supplier<String> defaultKmsKeyId) {
         String effectiveType = volumeType != null ? volumeType : "gp2";
         Volume vol = new Volume();
         vol.setVolumeId("vol-" + randomHex(17));
@@ -18840,9 +18963,9 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         vol.setSize(size > 0 ? size : 8);
         // With encryption by default on, AWS encrypts every new volume and the Encrypted parameter
         // cannot opt out of it.
-        vol.setEncrypted(encrypted || ebsEncryptionByDefault(region));
+        vol.setEncrypted(encrypted || encryptedByDefault);
         if (vol.isEncrypted()) {
-            vol.setKmsKeyId(kmsKeyId != null && !kmsKeyId.isBlank() ? kmsKeyId : ebsDefaultKmsKeyId(region));
+            vol.setKmsKeyId(kmsKeyId != null && !kmsKeyId.isBlank() ? kmsKeyId : defaultKmsKeyId.get());
         }
         vol.setIops(iops > 0 ? iops : (volumeType != null && volumeType.startsWith("io") ? iops : 0));
         // Throughput is a gp3-only attribute; AWS reports 125 MiB/s by default for gp3.

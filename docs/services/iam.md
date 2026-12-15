@@ -2858,7 +2858,8 @@ for each shape its request may take, is checked on each resource of a type a sce
 for the request beside those the request names: EC2's `RunInstances`, whose scenarios (`EC2-VPC-EBS`,
 `EC2-VPC-EBS-Subnet`, `EC2-VPC-InstanceStore` and the others) require a security group in every one, a network
 interface in every VPC one, a volume in each EBS one and a subnet only in the `-Subnet` ones, is checked on
-`volume/*` for the root volume every Floci launch makes, on `network-interface/*` for the interface it makes unless
+`volume/*` for each volume it makes, the root every Floci launch makes among them, on `network-interface/*` for the
+interface it makes unless
 it is placed on an existing one, and on the `default` security group of the VPC it is placed in (by its subnet, else
 its zone or its dedicated host's) where it has no group of its own, of its launch template's or of an existing
 interface; a launch naming no subnet is not checked on the default subnet it takes, and is placed in the subnet the
@@ -2868,12 +2869,21 @@ images, so it lets a launch through, a policy leaving out either made resource r
 single group refuses a launch taking the VPC's default. `tools/aws/fetch_required_resource_types.py` copies each
 scenario's starred types from the reference's page, `used` in `iam-request-resources.json` marks each type a scenario
 requires that the operation does not make, and EC2 answers which of its resources the launch uses as its handler applies
-the request. The made interface and volume carry none of their own keys yet (`ec2:Subnet`, `ec2:VolumeType`).
+the request. Each resource the launch makes is checked on its own, on the keys it will hold (`StoredResourceArns.made`),
+which are the generated `resourceKeys` of `iam-request-resources.json` for its type, valued from the resource as EC2
+will hold it, as they are for a resource it holds: the interface on the subnet, VPC and zone it is placed in
+(`ec2:Subnet`, `ec2:Vpc`, `ec2:AvailabilityZone`), each volume on its type, zone, encryption and key as the image's
+block device mappings, the launch's own over them, its snapshot and the Region's encryption by default give it
+(`ec2:VolumeType`, `ec2:Encrypted`, `ec2:KmsKeyId`). So the guide's policy keeping launches to one subnet "by denying
+permission to create a network interface, except where subnet subnet-12345678 is specified" lets a launch into that
+subnet through, and its policy that "allows users to launch instances only if the EBS volumes for the instance are
+encrypted" refuses a launch making any volume that is not. The launch then makes its volumes with the Region's
+encryption by default and default key the check read, whatever they become in between.
 A create is checked as well on each type the reference stars in its action's own row, as required, that its request
 names nothing of, on the one it makes (`type/*`): `CreateFleet`, which requires `instance*` and names no instance, on
 `instance/*` for the instances it launches, `CreateImage` on `snapshot/*` beside its image, and a transit gateway's
 attachments on `transit-gateway-attachment/*`, so a policy leaving that type out refuses the create as AWS does.
-Like a launch's made interface and volume, these carry none of their own keys yet (`ec2:InstanceType` on a fleet's
+Unlike a launch's made interface and volumes, these carry none of their own keys yet (`ec2:InstanceType` on a fleet's
 instances), so a grant on them conditioned on such a key refuses the create.
 A field of each value of a map of structures, named after a type the action acts
 on, names one resource for each: an FIS experiment template's create and update are checked on each action

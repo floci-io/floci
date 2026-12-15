@@ -16,6 +16,7 @@ import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.Ec2StoredResourceArns;
 import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.Tag;
+import io.floci.aws.services.ec2.model.Volume;
 import io.floci.aws.services.ec2.model.VpcPeeringConnection;
 import io.floci.aws.services.ec2.model.VpcPeeringConnectionVpcInfo;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
@@ -1344,6 +1345,86 @@ class IamConditionContextResolverTest {
                 spellings(), mock(Instance.class), requestContext, new RegionResolver("us-east-1", "123456789012"),
                 config, null,
                 serviceCatalog, Clock.fixed(now, ZoneOffset.UTC));
+    }
+
+    /**
+     * A check on the open ARN of a type the request makes is made once for each resource of it the service says the
+     * request makes, with the generated keys that resource will hold in place of the context's own, the request's
+     * other keys kept; two holding the same keys are checked once. A named resource, another account's open ARN, and
+     * a type the request makes none of keep their contexts.
+     */
+    @Test
+    void eachResourceARequestMakesIsCheckedOnTheKeysItWillHold() {
+        Volume root = madeVolume(true);
+        Volume data = madeVolume(false);
+        NetworkInterface placed = new NetworkInterface();
+        placed.setSubnetId("subnet-a");
+        placed.setVpcId("vpc-a");
+        placed.setAvailabilityZone("us-east-1a");
+        IamConditionContextResolver reading = resolverReading(new StoredResourceArns() {
+            @Override
+            public String namespace() {
+                return "ec2";
+            }
+
+            @Override
+            public Optional<String> find(String type, List<String> names, String region) {
+                return Optional.empty();
+            }
+
+            @Override
+            public List<Object> made(String operation, String type, Map<String, String> request, String region) {
+                if (!"ec2:RunInstances".equals(operation) || !"ami-1".equals(request.get("ImageId"))) {
+                    return List.of();
+                }
+                return switch (type) {
+                    case "volume" -> List.of(root, data, madeVolume(false));
+                    case "network-interface" -> List.of(placed);
+                    default -> List.of();
+                };
+            }
+        });
+        String own = "arn:aws:ec2:us-east-1:123456789012:";
+        Map<String, String> form = Map.of("ImageId", "ami-1");
+        List<Map<String, List<String>>> contexts = List.of(Map.of("ec2:Encrypted", List.of("stale"),
+                "ec2:KmsKeyId", List.of("stale"), "aws:RequestTag/Team", List.of("payments")));
+
+        List<Map<String, List<String>>> volumes = reading.withMadeResources("ec2", "ec2:RunInstances",
+                own + "volume/*", "us-east-1", "123456789012", form, contexts);
+        assertEquals(2, volumes.size());
+        assertEquals(List.of("true"), volumes.get(0).get("ec2:Encrypted"));
+        assertEquals(List.of("false"), volumes.get(1).get("ec2:Encrypted"));
+        for (Map<String, List<String>> volume : volumes) {
+            assertEquals(List.of("us-east-1a"), volume.get("ec2:AvailabilityZone"));
+            assertEquals(List.of("gp3"), volume.get("ec2:VolumeType"));
+            assertEquals(List.of("payments"), volume.get("aws:RequestTag/Team"));
+            assertFalse(volume.containsKey("ec2:VolumeID"));
+            assertFalse(volume.containsKey("ec2:KmsKeyId"));
+        }
+
+        List<Map<String, List<String>>> interfaces = reading.withMadeResources("ec2", "ec2:RunInstances",
+                own + "network-interface/*", "us-east-1", "123456789012", form, contexts);
+        assertEquals(1, interfaces.size());
+        assertEquals(List.of(own + "subnet/subnet-a"), interfaces.getFirst().get("ec2:Subnet"));
+        assertEquals(List.of(own + "vpc/vpc-a"), interfaces.getFirst().get("ec2:Vpc"));
+        assertEquals(List.of("us-east-1a"), interfaces.getFirst().get("ec2:AvailabilityZone"));
+
+        for (String kept : List.of(own + "volume/vol-1", "arn:aws:ec2:us-east-1:222222222222:volume/*",
+                own + "instance/*")) {
+            assertSame(contexts, reading.withMadeResources("ec2", "ec2:RunInstances", kept, "us-east-1",
+                    "123456789012", form, contexts), kept);
+        }
+        assertSame(contexts, reading.withMadeResources("ec2", "ec2:RunInstances", own + "volume/*", "us-east-1",
+                "123456789012", Map.of("ImageId", "ami-2"), contexts));
+    }
+
+    /** A gp3 volume in us-east-1a, encrypted or not, without the id it is given when made. */
+    private static Volume madeVolume(boolean encrypted) {
+        Volume volume = new Volume();
+        volume.setAvailabilityZone("us-east-1a");
+        volume.setVolumeType("gp3");
+        volume.setEncrypted(encrypted);
+        return volume;
     }
 
     /** A resolver whose only finder of stored resources is {@code stored}. */

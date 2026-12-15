@@ -6,6 +6,10 @@ import jakarta.ws.rs.core.MultivaluedMap;
 import java.util.ArrayList;
 import java.util.List;
 
+import static io.floci.aws.services.ec2.Ec2QueryProtocol.anyParamStartsWith;
+import static io.floci.aws.services.ec2.Ec2QueryProtocol.boolParam;
+import static io.floci.aws.services.ec2.Ec2QueryProtocol.intParam;
+
 /**
  * What RunInstances takes from its launch template beside the request's own parameters, read by the launch and by its
  * authorization alike, so that IAM checks the resources the launch applies: the template's image, key pair, security
@@ -95,6 +99,57 @@ final class Ec2LaunchTemplateInputs {
     /** Whether a launch request sends a network interface of its own, which the template's then do not place. */
     static boolean suppliesInterfaces(MultivaluedMap<String, String> request) {
         return request.keySet().stream().anyMatch(name -> name.startsWith("NetworkInterface."));
+    }
+
+    /**
+     * The block device mappings a launch request gives, its own {@code BlockDeviceMapping.N} for an empty
+     * {@code prefix}, else those of the launch template data under it.
+     */
+    static List<LaunchTemplateData.BlockDeviceMapping> blockDeviceMappings(MultivaluedMap<String, String> p,
+                                                                          String prefix) {
+        List<LaunchTemplateData.BlockDeviceMapping> mappings = new ArrayList<>();
+        for (int i = 1; ; i++) {
+            // An empty prefix reads RunInstances' own top-level BlockDeviceMapping.N members.
+            String base = (prefix.isEmpty() ? "" : prefix + ".") + "BlockDeviceMapping." + i;
+            if (!anyParamStartsWith(p, base + ".")) {
+                break;
+            }
+            LaunchTemplateData.BlockDeviceMapping mapping = new LaunchTemplateData.BlockDeviceMapping();
+            mapping.setDeviceName(p.getFirst(base + ".DeviceName"));
+            mapping.setVirtualName(p.getFirst(base + ".VirtualName"));
+            mapping.setNoDevice(p.getFirst(base + ".NoDevice"));
+            if (anyParamStartsWith(p, base + ".Ebs.")) {
+                LaunchTemplateData.Ebs ebs = new LaunchTemplateData.Ebs();
+                ebs.setEncrypted(boolParam(p, base + ".Ebs.Encrypted"));
+                ebs.setDeleteOnTermination(boolParam(p, base + ".Ebs.DeleteOnTermination"));
+                ebs.setIops(intParam(p, base + ".Ebs.Iops"));
+                ebs.setKmsKeyId(p.getFirst(base + ".Ebs.KmsKeyId"));
+                ebs.setSnapshotId(p.getFirst(base + ".Ebs.SnapshotId"));
+                ebs.setVolumeSize(intParam(p, base + ".Ebs.VolumeSize"));
+                ebs.setVolumeType(p.getFirst(base + ".Ebs.VolumeType"));
+                ebs.setThroughput(intParam(p, base + ".Ebs.Throughput"));
+                mapping.setEbs(ebs);
+            }
+            mappings.add(mapping);
+        }
+        return mappings;
+    }
+
+    /**
+     * The block device mappings a launch applies: the request's own ({@code own}) merged over those of its
+     * {@code template}, device by device; {@code own} where the launch has no template.
+     */
+    static List<LaunchTemplateData.BlockDeviceMapping> launchMappings(
+            LaunchTemplateData template, List<LaunchTemplateData.BlockDeviceMapping> own) {
+        if (template == null) {
+            return own;
+        }
+        // Checked on each side before the merge, which would fold a device named twice into one;
+        // a request entry spelling a template device differently ("xvdf") then merges into it.
+        Ec2Service.requireValidLaunchDevices(template.getBlockDeviceMappings());
+        Ec2Service.requireValidLaunchDevices(own);
+        return LaunchTemplateData.BlockDeviceMapping.merge(template.getBlockDeviceMappings(),
+                Ec2Service.spelledAs(template.getBlockDeviceMappings(), own));
     }
 
     private static boolean isSet(String value) {
