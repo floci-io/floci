@@ -225,10 +225,12 @@ Beyond the members' names, botocore's shapes and documentation say what a member
 - a member the vendored API reference of its namespace (`MEMBER_SOURCES`) says a request may leave out, acting then
   on a default of the type it fills ("If you omit projectIdentifier or specify default, this includes permission on
   the default project for your account"), names for such a request the resource whose variable holds the value the
-  page says leaving it out stands for (`fixed`, `when`): Bedrock's `project/default`; and a member it says names the
-  resources the action the operation is checked as denies inference on ("To deny all inference access to resources
-  that you specify in the modelId field, ..."), names the action's types no other member names through it
-  (`through`), which the reader asks the service for: the model or inference profile a Converse's `modelId` gives.
+  page says leaving it out stands for (`fixed`, `when`), unless AWS was measured not to check that default
+  (`UNCHECKED_OMISSIONS`: Bedrock's `project/default`, which a Converse naming no project is not checked on); and a
+  member it says names the resources the action the operation is checked as denies inference on ("To deny all
+  inference access to resources that you specify in the modelId field, ..."), names the action's types no other
+  member names through it (`through`), which the reader asks the service for: the model or inference profile a
+  Converse's `modelId` gives.
 A URI or query member can carry the same name-or-ARN alternative as a body member. An integer shape
 whose name matches an otherwise unfilled ARN variable (optionally ending in `Number`) supplies that variable, and a
 label of a REST path holding an integer fills a variable as a string member does, whatever its shape is named
@@ -4619,7 +4621,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
                                                  models)
         if source is not None and "arnExamples" in source:
             resources = with_empty_variables(resources, source["arnExamples"], formats)
-        omitted = member_sentences(operation, "omitted")
+        omitted = checked_omissions(operation, member_sentences(operation, "omitted"))
         if omitted:
             resources = with_omitted_values(operation, resources, omitted)
         specified = member_sentences(operation, "specified")
@@ -5766,6 +5768,41 @@ def _left_out(resource: dict, variable: str, value: str) -> dict:
 # `with_omitted_values` and `with_specified_resources` read them.
 MEMBER_SOURCES = {"bedrock": fetch_bedrock_runtime_required_actions.OUTPUT}
 MEMBER_FETCHERS = {"bedrock": fetch_bedrock_runtime_required_actions}
+
+# UNCHECKED_OMISSIONS: the members the vendored API reference says a request may leave out, acting then on a default
+# (`omitted`), where AWS was measured not to check that default. MEASURED's rules 1 and 4 hold for an entry: its
+# evidence is AWS itself and links to where the measurement is. An entry naming a member the vendored file says nothing
+# of is refused (`check_unchecked_omissions`), so it goes once the page stops saying it. A request naming the member is
+# still checked on what it names; only the default a request leaving it out stands for is dropped.
+UNCHECKED_OMISSIONS: dict[tuple[str, str], str] = {
+    ("bedrock", "projectIdentifier"): (
+        "real AWS probes in https://github.com/floci-io/floci/issues/11165 (boto3 1.42 against ap-northeast-1 and "
+        "ap-southeast-1 on 2026-12-15): a policy allowing bedrock:InvokeModel only on an inference profile and its "
+        "foundation-model ARNs lets a Converse naming no projectIdentifier through the profile, as does one allowing "
+        "only the foundation model for a Converse on that model; an explicit Deny on arn:aws:bedrock:*:*:project/* "
+        "does not refuse it, and no project appears in any AccessDenied message"),
+}
+
+
+def checked_omissions(operation: str, omitted: list[dict]) -> list[dict]:
+    """The vendored sentences on a member left out whose default AWS checks: those `UNCHECKED_OMISSIONS` does not
+    name."""
+    namespace = operation.split(":", 1)[0]
+    return [row for row in omitted if (namespace, row["member"]) not in UNCHECKED_OMISSIONS]
+
+
+def check_unchecked_omissions() -> None:
+    """Refuse an `UNCHECKED_OMISSIONS` entry with no link to its evidence, or naming a member its namespace's vendored
+    API reference says nothing of a request leaving out."""
+    for (namespace, member), evidence in UNCHECKED_OMISSIONS.items():
+        if "https://" not in evidence:
+            raise ValueError(f"UNCHECKED_OMISSIONS gives {namespace} {member} with no link to the measurement of AWS "
+                             f"it rests on")
+        source = MEMBER_SOURCES.get(namespace)
+        rows = [] if source is None else json.loads(source.read_text(encoding="utf-8")).get("omitted", [])
+        if not any(row["member"] == member for row in rows):
+            raise ValueError(f"UNCHECKED_OMISSIONS gives {namespace} {member}, which the vendored API reference no "
+                             f"longer says a request may leave out: take it out")
 
 
 def member_sentences(operation: str, kind: str) -> list[dict]:
@@ -7279,6 +7316,7 @@ def build(documents: list[dict], provenance: str, data: Path, botocore: str) -> 
     authorized = authorized_by(documents)
     check_forwarded(authorized)
     check_authorized_against(documents, covered)
+    check_unchecked_omissions()
     forwarded = forwarded_actions(documents)
     sources = load_statement_sources()
     statement_types = statement_actions(documents, sources)

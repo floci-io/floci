@@ -5375,6 +5375,33 @@ def test_a_member_the_api_reference_says_a_request_may_leave_out_names_the_defau
                                                                        "Other": "other"})], [OMITTED_PROJECT])
 
 
+def test_a_default_aws_was_measured_not_to_check_is_left_out_and_a_named_member_still_checked():
+    # Measured on AWS (#11165): a Converse naming no projectIdentifier is not checked on project/default.
+    assert r.checked_omissions("bedrock:Converse", [OMITTED_PROJECT]) == []
+    assert r.checked_omissions("other:Converse", [OMITTED_PROJECT]) == [OMITTED_PROJECT]
+    operations = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
+    for operation in ("bedrock:Converse", "bedrock:ConverseStream", "bedrock:InvokeModel",
+                      "bedrock:InvokeModelWithResponseStream"):
+        projects = [resource for resource in operations[operation]["resources"] if resource.get("type") == "project"]
+        assert [{key: value for key, value in resource.items() if key != "apis"} for resource in projects] == [
+            {"type": "project", "fill": {"ResourceId": "projectIdentifier"}}], operation
+
+
+def test_an_unchecked_omission_needs_its_evidence_and_a_vendored_sentence_naming_its_member(tmp_path, monkeypatch):
+    source = tmp_path / "members.json"
+    monkeypatch.setitem(r.MEMBER_SOURCES, "bedrock", source)
+    source.write_text(json.dumps({"omitted": [OMITTED_PROJECT]}))
+    monkeypatch.setattr(r, "UNCHECKED_OMISSIONS", {("bedrock", "projectIdentifier"): "probes in https://example.test"})
+    r.check_unchecked_omissions()
+    monkeypatch.setattr(r, "UNCHECKED_OMISSIONS", {("bedrock", "projectIdentifier"): "probes"})
+    with pytest.raises(ValueError, match="no link to the measurement"):
+        r.check_unchecked_omissions()
+    monkeypatch.setattr(r, "UNCHECKED_OMISSIONS", {("bedrock", "projectIdentifier"): "probes in https://example.test"})
+    source.write_text(json.dumps({"omitted": []}))
+    with pytest.raises(ValueError, match="no longer says a request may leave out: take it out"):
+        r.check_unchecked_omissions()
+
+
 SPECIFIED_MODEL = {"operation": "Converse", "sentence": "To deny all inference access to resources that you specify in "
                                                         "the modelId field, you need to deny access to the "
                                                         "bedrock:InvokeModel and "
@@ -5432,8 +5459,8 @@ def test_the_member_the_api_reference_says_names_what_inference_actions_deny_nam
 
 def test_the_table_reads_invoke_model_s_project_and_model_as_converse_s():
     # InvokeModel's page says what Converse's does of its project and its modelId, and InvokeModel carries its project
-    # in a header: so it is checked on the project the header names, the account's default one when it names none,
-    # and the model its modelId names, not the account's marketplace/model-endpoint/all-access.
+    # in a header: so it is checked on the project the header names and the model its modelId names, not the account's
+    # marketplace/model-endpoint/all-access.
     operations = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
     for operation, converse in (("bedrock:InvokeModel", "bedrock:Converse"),
                                 ("bedrock:InvokeModelWithResponseStream", "bedrock:ConverseStream")):

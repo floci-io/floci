@@ -41,6 +41,7 @@ class IamAuthorizedActionEnforcementIntegrationTest {
     final PartitionCleanup cleanup = new PartitionCleanup();
 
     private static final String ACCOUNT_ID = "000000000000";
+    private static final String SONNET_PROFILE = "us.anthropic.claude-sonnet-4-6";
 
     @BeforeAll
     static void configureRestAssured() {
@@ -203,47 +204,68 @@ class IamAuthorizedActionEnforcementIntegrationTest {
     }
 
     @Test
-    void converseNamingNoProjectIsCheckedOnTheAccountsDefaultProject() {
-        // The API reference: "If you omit projectIdentifier or specify default, this includes permission on the
-        // default project for your account."
-        String accessKeyId = userWithPolicy("""
+    void inferenceNamingNoProjectIsCheckedOnTheProfileAndItsModelsAlone() {
+        // Measured on AWS (https://github.com/floci-io/floci/issues/11165): the policy the Bedrock user guide
+        // recommends, allowing the inference profile and its foundation models alone, lets a request naming no
+        // project through, and no project appears in any AccessDenied.
+        String profileAndModels = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":["bedrock:InvokeModel","bedrock:InvokeModelWithResponseStream"],
+                   "Resource":["arn:aws:bedrock:us-east-1:%s:inference-profile/%s",
+                               "arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-4-6"]}
+                ]}""".formatted(ACCOUNT_ID, SONNET_PROFILE));
+
+        converse(profileAndModels, SONNET_PROFILE, "converse", "").statusCode(200);
+        converse(profileAndModels, SONNET_PROFILE, "converse-stream", "").statusCode(200);
+        invokeModel(profileAndModels, SONNET_PROFILE, Map.of()).statusCode(200);
+        // A request naming a project is checked on it, which this policy does not allow.
+        converse(profileAndModels, SONNET_PROFILE, "converse", ", \"projectIdentifier\": \"proj_other\"")
+                .statusCode(403)
+                .body(containsString("project/proj_other"));
+    }
+
+    @Test
+    void aDenyOnEveryProjectRefusesOnlyARequestNamingOne() {
+        // Measured on AWS (https://github.com/floci-io/floci/issues/11165): an explicit Deny on project/* does not
+        // refuse a request naming no project.
+        String projectsDenied = userWithPolicy("""
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Action":["bedrock:InvokeModel","bedrock:InvokeModelWithResponseStream"],
                    "Resource":"*"},
                   {"Effect":"Deny","Action":["bedrock:InvokeModel","bedrock:InvokeModelWithResponseStream"],
-                   "Resource":"arn:aws:bedrock:*:%s:project/default"}
-                ]}""".formatted(ACCOUNT_ID));
+                   "Resource":"arn:aws:bedrock:*:*:project/*"}
+                ]}""");
 
-        converse(accessKeyId, "converse")
+        converse(projectsDenied, SONNET_PROFILE, "converse", "").statusCode(200);
+        converse(projectsDenied, "converse-stream").statusCode(200);
+        invokeModel(projectsDenied, "amazon.nova-micro-v1:0", Map.of()).statusCode(200);
+        converseInProject(projectsDenied, "proj_other")
                 .statusCode(403)
                 .body("__type", equalTo("AccessDeniedException"))
-                .body(containsString("project/default"));
-        converse(accessKeyId, "converse-stream")
+                .body(containsString("project/proj_other"));
+        converseInProject(projectsDenied, "default")
                 .statusCode(403)
                 .body(containsString("project/default"));
-        converseInProject(accessKeyId, "default")
+        invokeModel(projectsDenied, "amazon.nova-micro-v1:0", Map.of("X-Amzn-Bedrock-ProjectIdentifier", "proj_other"))
                 .statusCode(403)
-                .body(containsString("project/default"));
-        converseInProject(accessKeyId, "proj_other").statusCode(200);
+                .body(containsString("project/proj_other"));
     }
 
     @Test
-    void invokeModelIsCheckedOnTheModelItsModelIdNamesAndTheProjectItsHeaderNamesOrTheDefault() {
+    void invokeModelIsCheckedOnTheModelItsModelIdNamesAndTheProjectItsHeaderNames() {
         // InvokeModel's API reference says what Converse's does: "This operation requires permission for the
-        // bedrock:InvokeModel action on both the inference target and the project. If you omit projectIdentifier or
-        // specify default, this includes permission on the default project for your account."
-        String defaultDenied = userWithPolicy("""
+        // bedrock:InvokeModel action on both the inference target and the project."
+        String projectDenied = userWithPolicy("""
                 {"Version":"2012-10-17","Statement":[
                   {"Effect":"Allow","Action":"bedrock:InvokeModel","Resource":"*"},
                   {"Effect":"Deny","Action":"bedrock:InvokeModel","Resource":"arn:aws:bedrock:*:%s:project/default"}
                 ]}""".formatted(ACCOUNT_ID));
-        invokeModel(defaultDenied, "amazon.nova-micro-v1:0", Map.of())
+        invokeModel(projectDenied, "amazon.nova-micro-v1:0", Map.of()).statusCode(200);
+        invokeModel(projectDenied, "amazon.nova-micro-v1:0", Map.of("X-Amzn-Bedrock-ProjectIdentifier", "default"))
                 .statusCode(403)
                 .body("__type", equalTo("AccessDeniedException"))
                 .body(containsString("project/default"));
-        invokeModel(defaultDenied, "amazon.nova-micro-v1:0", Map.of("X-Amzn-Bedrock-ProjectIdentifier", "default"))
-                .statusCode(403);
-        invokeModel(defaultDenied, "amazon.nova-micro-v1:0", Map.of("X-Amzn-Bedrock-ProjectIdentifier", "proj_other"))
+        invokeModel(projectDenied, "amazon.nova-micro-v1:0", Map.of("X-Amzn-Bedrock-ProjectIdentifier", "proj_other"))
                 .statusCode(200);
 
         String modelDenied = userWithPolicy("""
@@ -257,13 +279,12 @@ class IamAuthorizedActionEnforcementIntegrationTest {
                 .body(containsString("foundation-model/amazon.nova-micro-v1:0"));
         invokeModel(modelDenied, "amazon.nova-lite-v1:0", Map.of()).statusCode(200);
 
-        // A grant of the model and the default project covers it, the account's marketplace endpoint aside.
+        // A grant of the model alone covers it, the account's marketplace endpoint and its projects aside.
         String scoped = userWithPolicy("""
                 {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":"bedrock:InvokeModel","Resource":[
-                    "arn:aws:bedrock:*::foundation-model/amazon.nova-micro-v1:0",
-                    "arn:aws:bedrock:*:%s:project/default"]}
-                ]}""".formatted(ACCOUNT_ID));
+                  {"Effect":"Allow","Action":"bedrock:InvokeModel",
+                   "Resource":"arn:aws:bedrock:*::foundation-model/amazon.nova-micro-v1:0"}
+                ]}""");
         invokeModel(scoped, "amazon.nova-micro-v1:0", Map.of()).statusCode(200);
         invokeModel(scoped, "amazon.nova-lite-v1:0", Map.of()).statusCode(403);
     }
@@ -375,14 +396,15 @@ class IamAuthorizedActionEnforcementIntegrationTest {
     }
 
     @Test
-    void aGrantOfTheModelAndTheProjectAloneCoversConverseOnThatModel() {
-        // Not on the account's marketplace/model-endpoint/all-access, which a request naming no endpoint never uses.
+    void aGrantOfTheModelAloneCoversConverseOnThatModel() {
+        // Not on the account's marketplace/model-endpoint/all-access, which a request naming no endpoint never uses,
+        // nor on a project, which a request naming none is not checked on (measured on AWS,
+        // https://github.com/floci-io/floci/issues/11165).
         String scoped = userWithPolicy("""
                 {"Version":"2012-10-17","Statement":[
-                  {"Effect":"Allow","Action":"bedrock:InvokeModel","Resource":[
-                    "arn:aws:bedrock:*::foundation-model/amazon.nova-micro-v1:0",
-                    "arn:aws:bedrock:*:%s:project/default"]}
-                ]}""".formatted(ACCOUNT_ID));
+                  {"Effect":"Allow","Action":"bedrock:InvokeModel",
+                   "Resource":"arn:aws:bedrock:*::foundation-model/amazon.nova-micro-v1:0"}
+                ]}""");
         converseOn(scoped, "amazon.nova-micro-v1:0").statusCode(200);
         converseOn(scoped, "amazon.nova-lite-v1:0")
                 .statusCode(403)

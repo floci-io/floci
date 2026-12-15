@@ -1182,8 +1182,8 @@ class RequestResourceMembersTest {
 
     /**
      * Whether a request giving these members names a resource no member fills, finds or holds the ARN of, which only
-     * its {@code when} and {@code unless} select: Bedrock's default project, for a {@code Converse} with no
-     * {@code projectIdentifier}. A resource its service gives as its default, or as one it uses for the request, is
+     * its {@code when} and {@code unless} select: the default a vendored API reference says a request leaving a
+     * member out acts on. A resource its service gives as its default, or as one it uses for the request, is
      * named only where the test's service gives one.
      */
     private static boolean selectedAlone(Resource resource, Map<Member, String> given) {

@@ -180,8 +180,9 @@ pages say they require: none of them is an IAM action of its own, so a policy na
 `bedrock:Converse` or `bedrock:StartAsyncInvoke` grants nothing. A `Converse`,
 `ConverseStream`, `InvokeModel` or `InvokeModelWithResponseStream` is also checked on the
 project it names, `Converse`'s in its `projectIdentifier` and `InvokeModel`'s in its
-`X-Amzn-Bedrock-ProjectIdentifier` header, and one leaving it out on the account's default
-project, `project/default`, as their pages say. The guardrail
+`X-Amzn-Bedrock-ProjectIdentifier` header. One that names no project is checked on its model or
+inference profile alone, not on the account's `project/default`: AWS was measured not to check
+it, though the API reference says leaving the project out includes it. The guardrail
 an `InvokeModel`, `InvokeModelWithResponseStream`, `Converse` or `ConverseStream` applies is its
 `bedrock:GuardrailIdentifier` condition key, its ARN followed by `:` and a numeric version or its
 ARN alone for `DRAFT`, so a policy can require a guardrail (see [IAM](iam.md)). Floci checks the
