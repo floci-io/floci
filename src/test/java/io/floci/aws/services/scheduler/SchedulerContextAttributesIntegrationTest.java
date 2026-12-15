@@ -111,12 +111,11 @@ class SchedulerContextAttributesIntegrationTest {
         String queueName = uniqueName("ctx-retry-q");
         String scheduleName = uniqueName("ctx-retry");
         Instant fireAt = Instant.now().plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
-        // The queue does not exist yet, so the first attempt fails and is retried on a later tick.
+        String queueUrl = harness.createQueue(queueName);
         harness.createSchedule(scheduleName, atExpression(fireAt), "ENABLED", queueArn(queueName), CONTEXT_INPUT);
-        ScheduleDispatcher dispatcher = harness.dispatcherFor(scheduleName);
+        ScheduleDispatcher dispatcher = harness.dispatcherFor(scheduleName, 1);
 
         dispatcher.tick(fireAt.plusSeconds(1));
-        String queueUrl = harness.createQueue(queueName);
         dispatcher.tick(fireAt.plusSeconds(120));
 
         JsonNode body = singleBody(queueUrl);
@@ -137,7 +136,7 @@ class SchedulerContextAttributesIntegrationTest {
         Schedule schedule = schedulerService.getSchedule(scheduleName, null, REGION);
         schedule.getTarget().setDeadLetterConfig(new DeadLetterConfig(queueArn(dlqName)));
         schedule.getTarget().setRetryPolicy(expiresByAge ? new RetryPolicy(180, 10) : new RetryPolicy(3600, 1));
-        ScheduleDispatcher dispatcher = harness.dispatcherFor(scheduleName);
+        ScheduleDispatcher dispatcher = harness.dispatcherFor(scheduleName, Integer.MAX_VALUE);
 
         dispatcher.tick(fireAt.plusSeconds(1));
         dispatcher.tick(fireAt.plusSeconds(61));

@@ -93,15 +93,17 @@ cluster without `DbUser`, the database user is `IAMR:<role name>`. The SQL runs 
 delay other schedules. Pool saturation rejects admission and follows Scheduler retries.
 `WithEvent=true` emits a terminal EventBridge event in the schedule account and region,
 with the target role ARN as `principal`. Delivery succeeds once the Data API accepts the request;
-a SQL error is recorded on the statement and does not trigger Scheduler retries, while a request
-the Data API rejects (an unknown cluster, a malformed request) is retried like any failed
-delivery. When `redshift` or `redshift-data` is disabled the target fails with
+a SQL error is recorded on the statement and does not trigger Scheduler retries, and a request
+the Data API rejects (an unknown cluster, a malformed request) is not retried. When `redshift` or `redshift-data` is disabled the target fails with
 `ServiceNotAvailableException`.
 
 ### Retries and dead-letter queues
 
 A failed invocation is retried after a deterministic capped exponential delay
-until the target's `RetryPolicy` is exhausted. The delay starts at 60 seconds
+until the target's `RetryPolicy` is exhausted. A request the target refuses is
+not retried: an error with a 4xx status, other than throttling, goes to the
+dead-letter queue at once. Throttling, 5xx errors and failures inside Floci are
+retried. The delay starts at 60 seconds
 and is capped at 86400 seconds. Missing fields use the AWS defaults:
 `MaximumEventAgeInSeconds=86400` and `MaximumRetryAttempts=185`. Retries run
 when due, without undocumented AWS jitter. Each occurrence retries
@@ -116,7 +118,10 @@ queue, Floci sends the fully materialized target request as a JSON body to that
 queue with the message attributes
 `ERROR_CODE`, `ERROR_MESSAGE`, `EXECUTION_ID`, `EXHAUSTED_RETRY_CONDITION`,
 `IS_PAYLOAD_TRUNCATED`, `RETRY_ATTEMPTS`, `SCHEDULED_TIME`, `SCHEDULE_ARN`, and
-`TARGET_ARN`. FIFO queues and non-SQS ARNs are logged and skipped. An `at`
+`TARGET_ARN`. `EXHAUSTED_RETRY_CONDITION` is left out for a refused request unless
+`MaximumRetryAttempts` is 0, as
+[AWS documents](https://docs.aws.amazon.com/scheduler/latest/UserGuide/configuring-schedule-dlq.html#configuring-schedule-dlq-dead-letter-event)
+for permanent errors. FIFO queues and non-SQS ARNs are logged and skipped. An `at`
 schedule with `ActionAfterCompletion=DELETE` is deleted once its occurrence is
 delivered or exhausted. The body uses the request fields of the target
 service's API: SQS `MessageBody` and `QueueUrl` (plus `MessageGroupId` for FIFO

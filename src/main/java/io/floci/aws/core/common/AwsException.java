@@ -56,6 +56,14 @@ public class AwsException extends RuntimeException {
         return httpStatus;
     }
 
+    public boolean isThrottling() {
+        String code = errorCode != null ? errorCode : "";
+        return httpStatus == 429
+                || code.contains("Throttl")
+                || code.contains("TooManyRequests")
+                || "ActiveStatementsExceededException".equals(code);
+    }
+
     /**
      * Returns the extended data for structured error responses, or {@code null} if not present.
      * Used for schema validation errors that include {@code reason: "CODE_ERROR"} and

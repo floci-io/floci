@@ -26,6 +26,7 @@ import static io.floci.aws.services.scheduler.SchedulerTestHarness.queueArn;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.uniqueName;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
 @QuarkusTest
 class SchedulerUniversalSqsIntegrationTest {
@@ -80,6 +81,8 @@ class SchedulerUniversalSqsIntegrationTest {
         Message message = dead.get(0);
         assertEquals(errorCode, message.getMessageAttributes().get("ERROR_CODE").getStringValue());
         assertEquals(errorMessage, message.getMessageAttributes().get("ERROR_MESSAGE").getStringValue());
+        assertEquals("0", message.getMessageAttributes().get("RETRY_ATTEMPTS").getStringValue());
+        assertFalse(message.getMessageAttributes().containsKey("EXHAUSTED_RETRY_CONDITION"));
         assertEquals(input, message.getBody());
     }
 
@@ -122,7 +125,7 @@ class SchedulerUniversalSqsIntegrationTest {
         Schedule schedule = schedulerService.getSchedule(scheduleName, null, REGION);
         if (dlqName != null) {
             schedule.getTarget().setDeadLetterConfig(new DeadLetterConfig(queueArn(dlqName)));
-            schedule.getTarget().setRetryPolicy(new RetryPolicy(60, 0));
+            schedule.getTarget().setRetryPolicy(new RetryPolicy(3600, 2));
         }
         harness.dispatcherFor(scheduleName).tick(fireAt.plusSeconds(5));
     }
