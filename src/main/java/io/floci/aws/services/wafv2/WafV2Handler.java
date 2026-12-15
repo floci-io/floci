@@ -167,8 +167,7 @@ public class WafV2Handler {
         return listPage(request, "WebACLs", service.listWebAcls(text(request, "Scope")), WebAcl::getDescription);
     }
 
-    private <T extends WafV2Resource> Response listPage(JsonNode request, String key, List<T> all,
-                                                        Function<T, String> descriptionOf) {
+    private <T> PaginatedResult<T> pageOf(JsonNode request, String key, List<T> all, Function<T, String> cursorOf) {
         Integer limit = Pagination.parseMaxResults(request, "Limit", INVALID_PARAMETER);
         if (limit != null && (limit < 1 || limit > MAX_LIST_LIMIT)) {
             throw new AwsException(INVALID_PARAMETER, "Limit must be between 1 and " + MAX_LIST_LIMIT + ".", 400);
@@ -178,10 +177,14 @@ public class WafV2Handler {
             throw new AwsException(INVALID_PARAMETER,
                     "NextMarker must be between 1 and " + MAX_MARKER_LENGTH + " characters.", 400);
         }
-        PaginatedResult<T> page = Pagination.slice(all, resource -> resource.getName() + ":" + resource.getId(),
-                limit == null ? MAX_LIST_LIMIT : limit, marker, pageMarkers,
+        return Pagination.slice(all, cursorOf, limit == null ? MAX_LIST_LIMIT : limit, marker, pageMarkers,
                 key + ":" + service.pageScope(text(request, "Scope")),
                 token -> new AwsException(INVALID_PARAMETER, "Invalid NextMarker.", 400));
+    }
+
+    private <T extends WafV2Resource> Response listPage(JsonNode request, String key, List<T> all,
+                                                        Function<T, String> descriptionOf) {
+        PaginatedResult<T> page = pageOf(request, key, all, resource -> resource.getName() + ":" + resource.getId());
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode arr = response.putArray(key);
         for (T resource : page.items()) {
@@ -381,14 +384,21 @@ public class WafV2Handler {
     }
 
     private Response handleListLoggingConfigurations(JsonNode request) {
-        ObjectNode response = objectMapper.createObjectNode();
-        ArrayNode arr = response.putArray("LoggingConfigurations");
+        List<JsonNode> configurations = new ArrayList<>();
         for (String stored : service.listLoggingConfigurations(text(request, "Scope"))) {
             try {
-                arr.add(objectMapper.readTree(stored));
+                configurations.add(objectMapper.readTree(stored));
             } catch (Exception ignored) {
                 // skip unparseable stored config
             }
+        }
+        PaginatedResult<JsonNode> page = pageOf(request, "LoggingConfigurations", configurations,
+                configuration -> configuration.path("ResourceArn").asString(""));
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode arr = response.putArray("LoggingConfigurations");
+        page.items().forEach(arr::add);
+        if (page.nextToken() != null) {
+            response.put("NextMarker", page.nextToken());
         }
         return Response.ok(response).build();
     }
