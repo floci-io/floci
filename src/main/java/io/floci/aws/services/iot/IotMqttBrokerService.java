@@ -362,7 +362,7 @@ public class IotMqttBrokerService implements Resettable {
         tlsServer = null;
         keyManager = null;
         sessionsByClient.values().forEach(session -> {
-            // Ended before the close, so a broker shutdown publishes no disconnected event.
+            // Ended before the close, so a broker shutdown publishes neither the will nor a disconnected event.
             session.ended().set(true);
             closeEndpoint(session);
         });
@@ -422,10 +422,18 @@ public class IotMqttBrokerService implements Resettable {
     }
 
     boolean disconnectClient(String clientId, boolean cleanSession) {
+        return disconnectClient(clientId, cleanSession, false);
+    }
+
+    boolean disconnectClient(String clientId, boolean cleanSession, boolean preventWillMessage) {
         ClientSession session;
         synchronized (sessionLock) {
             session = sessionsByClient.get(clientId);
-            if (session == null || !endSession(session, API_INITIATED_DISCONNECT)) {
+            if (session == null) {
+                return false;
+            }
+            boolean sessionEnded = endSession(session, API_INITIATED_DISCONNECT, session.sessionExpirySeconds(), !preventWillMessage);
+            if (!sessionEnded) {
                 return false;
             }
             if (cleanSession) {
@@ -499,9 +507,9 @@ public class IotMqttBrokerService implements Resettable {
      * connection. The plaintext listener stays open to every client except one that names a custom
      * authorizer, see {@link #authorizeCustom}. A WebSocket client that names none goes through the
      * default authorizer unless its upgrade carries a SigV4 signature, which is not verified.
-     * A will no client could publish, QoS above 1 or a wildcard in its topic, is refused before
-     * any of this on either listener: MQTT 5 with AWS's reason code, MQTT 3.1.1 closed without
-     * a CONNACK.
+     * A will no client could publish, QoS above 1, a wildcard in its topic or a disallowed
+     * {@code $} topic, is refused before any of this on either listener: MQTT 5 with AWS's
+     * reason code, MQTT 3.1.1 closed without a CONNACK.
      */
     void handleEndpoint(MqttEndpoint endpoint, boolean verifyDevice) {
         long connectNanos = nanoTime.getAsLong();
@@ -669,9 +677,12 @@ public class IotMqttBrokerService implements Resettable {
             endpoint.publishHandler(message -> handlePublish(session, message));
             endpoint.pingHandler(ignored -> received(session));
             endpoint.publishAcknowledgeHandler(ignored -> received(session));
-            endpoint.disconnectMessageHandler(message -> endSession(session, CLIENT_INITIATED_DISCONNECT,
-                    session.sessionExpirySeconds() == 0 ? 0 : Math.min(PERSISTENT_SESSION_EXPIRY_SECONDS,
-                            sessionExpiryInterval(message.properties(), session.sessionExpirySeconds()))));
+            endpoint.disconnectMessageHandler(message -> {
+                long expirySeconds = session.sessionExpirySeconds() == 0 ? 0 : Math.min(PERSISTENT_SESSION_EXPIRY_SECONDS,
+                        sessionExpiryInterval(message.properties(), session.sessionExpirySeconds()));
+                boolean withWill = message.code() != MqttDisconnectReasonCode.NORMAL;
+                endSession(session, CLIENT_INITIATED_DISCONNECT, expirySeconds, withWill);
+            });
             endpoint.closeHandler(ignored -> endSession(session, keepAliveExpired(session) ? MQTT_KEEP_ALIVE_TIMEOUT : CONNECTION_LOST));
             MqttProperties connack = new MqttProperties();
             if (requestedSessionExpiry > sessionExpirySeconds) {
@@ -707,7 +718,7 @@ public class IotMqttBrokerService implements Resettable {
         publishPresence(session, "connected", null);
     }
 
-    /** Why the will's QoS or topic makes the broker refuse the CONNECT, or null when neither does. */
+    /** Why the will's QoS, topic or retain flag makes the broker refuse the CONNECT, or null if valid. */
     private static Refusal willRefusal(MqttWill will) {
         if (will == null || !will.isWillFlag()) {
             return null;
@@ -723,6 +734,15 @@ public class IotMqttBrokerService implements Resettable {
         // AWS IoT Core answers a wildcard as not authorized, even when the policies allow every topic.
         if (topic.contains("#") || topic.contains("+")) {
             return Refusal.NOT_AUTHORIZED;
+        }
+        if (topic.startsWith("$")) {
+            if (will.isWillRetain()) {
+                return Refusal.RETAIN_ON_RESERVED_TOPIC;
+            }
+            // AWS IoT Core accepts a will on a reserved topic only under $aws/things/ and $aws/rules/.
+            if (!topic.startsWith("$aws/things/") && !topic.startsWith("$aws/rules/")) {
+                return Refusal.RESERVED_TOPIC;
+            }
         }
         return null;
     }
@@ -1135,12 +1155,14 @@ public class IotMqttBrokerService implements Resettable {
      * versionNumber counts up only while the session is still the client id's current one, so a
      * session replaced by a newer connection leaves it alone. A current session with a session
      * expiry is stored for its reconnect with its subscriptions; one without drops them.
+     * The will is published as well, except after an MQTT 3.1.1 DISCONNECT, an MQTT 5 DISCONNECT
+     * with reason code 0x00 or a DeleteConnection that sets preventWillMessage.
      */
     private boolean endSession(ClientSession session, String reason) {
-        return endSession(session, reason, session.sessionExpirySeconds());
+        return endSession(session, reason, session.sessionExpirySeconds(), true);
     }
 
-    private boolean endSession(ClientSession session, String reason, long sessionExpirySeconds) {
+    private boolean endSession(ClientSession session, String reason, long sessionExpirySeconds, boolean withWill) {
         synchronized (sessionLock) {
             if (!session.ended().compareAndSet(false, true)) {
                 return false;
@@ -1156,6 +1178,9 @@ public class IotMqttBrokerService implements Resettable {
             }
             if (sessionExpirySeconds == 0) {
                 subscriptionsByClient.remove(session.clientId());
+            }
+            if (withWill) {
+                publishWill(session);
             }
             publishPresence(session, "disconnected", reason);
             return true;
@@ -1186,6 +1211,26 @@ public class IotMqttBrokerService implements Resettable {
             vertx.cancelTimer(stored.expiryTimer());
         }
         return stored;
+    }
+
+    private void publishWill(ClientSession session) {
+        MqttWill will = session.endpoint().will();
+        if (will == null || !will.isWillFlag()) {
+            return;
+        }
+        long endedNanos = nanoTime.getAsLong();
+        long admitted = ruleState.get();
+        vertx.runOnContext(ignored -> {
+            if ((admitted & (RULES_RESETTING | RULES_STOPPED)) != 0 || ruleState.get() != admitted) {
+                return;
+            }
+            String topic = will.getWillTopic();
+            byte[] payload = will.getWillMessageBytes();
+            // The Device Shadow service ignores a will, but subscribers and topic rules still receive it.
+            iotService.get().publish(topic, payload, will.isWillRetain(), will.getWillQos(), null,
+                    session.clientId(), rules -> evaluateRulesOnWorker(topic, rules, admitted));
+            fanOut(topic, payload, will.getWillQos(), will.getWillProperties(), endedNanos, subscriber -> true);
+        });
     }
 
     /**
@@ -1350,7 +1395,10 @@ public class IotMqttBrokerService implements Resettable {
         NOT_AUTHORIZED(MqttConnectReturnCode.CONNECTION_REFUSED_NOT_AUTHORIZED_5,
                 "Client is not authenticated/authorized to send the message"),
         QOS_2_NOT_SUPPORTED(MqttConnectReturnCode.CONNECTION_REFUSED_QOS_NOT_SUPPORTED, "QOS 2 is not supported"),
-        MALFORMED_PACKET(MqttConnectReturnCode.CONNECTION_REFUSED_MALFORMED_PACKET, "Packet is malformed");
+        MALFORMED_PACKET(MqttConnectReturnCode.CONNECTION_REFUSED_MALFORMED_PACKET, "Packet is malformed"),
+        RETAIN_ON_RESERVED_TOPIC(MqttConnectReturnCode.CONNECTION_REFUSED_UNSPECIFIED_ERROR,
+                "The retain parameter can't be true when publishing to a reserved topic."),
+        RESERVED_TOPIC(MqttConnectReturnCode.CONNECTION_REFUSED_TOPIC_NAME_INVALID, "Topic can't start with $");
 
         private final MqttConnectReturnCode code;
         private final String text;
