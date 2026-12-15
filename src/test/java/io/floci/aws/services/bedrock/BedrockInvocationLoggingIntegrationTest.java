@@ -7,12 +7,14 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.bedrock.BedrockClient;
+import software.amazon.awssdk.services.bedrock.model.AccessDeniedException;
 import software.amazon.awssdk.services.bedrock.model.BedrockException;
 import software.amazon.awssdk.services.bedrock.model.GetModelInvocationLoggingConfigurationRequest;
 import software.amazon.awssdk.services.bedrock.model.LoggingConfig;
 import software.amazon.awssdk.services.bedrock.model.ValidationException;
 
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.emptyString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.nullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -60,6 +62,22 @@ class BedrockInvocationLoggingIntegrationTest {
                 client.deleteModelInvocationLoggingConfiguration(r -> { });
             }
             assertNull(read(client));
+        }
+    }
+
+    /** AWS documents no response body for Put and Delete. */
+    @Test
+    void putAndDeleteAnswer200WithAnEmptyBody() {
+        try {
+            given().header("Authorization", AUTHORIZATION)
+                    .contentType("application/json")
+                    .body("{\"loggingConfig\":{\"s3Config\":{\"bucketName\":\"invocation-logs\"}}}")
+                    .when().put("/logging/modelinvocations")
+                    .then().statusCode(200).body(emptyString());
+        } finally {
+            given().header("Authorization", AUTHORIZATION)
+                    .when().delete("/logging/modelinvocations")
+                    .then().statusCode(200).body(emptyString());
         }
     }
 
@@ -139,6 +157,21 @@ class BedrockInvocationLoggingIntegrationTest {
                     () -> client.putModelInvocationLoggingConfiguration(r -> r.loggingConfig(c -> c
                             .cloudWatchConfig(w -> w.logGroupName("g").roleArn("not-a-role")))));
             assertEquals("The provided role ARN is invalid.", e.awsErrorDetails().errorMessage());
+            assertNull(read(client));
+        }
+    }
+
+    /** Measured on AWS: checked before the too-short bucket name the same request carries. */
+    @Test
+    void roleArnOfAnotherAccountIsAccessDenied() {
+        try (BedrockClient client = client(OTHER_ACCOUNT, Region.CA_CENTRAL_1)) {
+            AccessDeniedException e = assertThrows(AccessDeniedException.class,
+                    () -> client.putModelInvocationLoggingConfiguration(r -> r.loggingConfig(c -> c
+                            .cloudWatchConfig(w -> w.logGroupName("g").roleArn(ROLE_ARN))
+                            .s3Config(s -> s.bucketName("ab")))));
+            assertEquals(403, e.statusCode());
+            assertEquals("AccessDeniedException", e.awsErrorDetails().errorCode());
+            assertEquals("Cross-account pass role is not allowed.", e.awsErrorDetails().errorMessage());
             assertNull(read(client));
         }
     }

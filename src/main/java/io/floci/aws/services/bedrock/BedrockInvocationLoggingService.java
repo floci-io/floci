@@ -1,5 +1,6 @@
 package io.floci.aws.services.bedrock;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.SmithyValidationErrors.Violations;
@@ -42,10 +43,12 @@ public class BedrockInvocationLoggingService {
     private static final String KEY_PREFIX = "keyPrefix";
 
     private static final String VALIDATION_EXCEPTION = "ValidationException";
+    private static final String ACCESS_DENIED_EXCEPTION = "AccessDeniedException";
     private static final String SERIALIZATION_EXCEPTION = "SerializationException";
     private static final String UNEXPECTED_TOKEN = "Unexpected token received from parser";
     private static final String INVALID_ROLE_ARN = "The provided role ARN is invalid.";
     private static final String NO_LOGGING_DESTINATION = "At least one logging config must be specified.";
+    private static final String CROSS_ACCOUNT_PASS_ROLE = "Cross-account pass role is not allowed.";
 
     /** The {@code Boolean} members of {@code LoggingConfig} in the AWS model. */
     private static final List<String> DATA_DELIVERY_FLAGS = List.of("textDataDeliveryEnabled",
@@ -92,10 +95,11 @@ public class BedrockInvocationLoggingService {
 
     /**
      * Checks the whole request before storing anything, in the order AWS answers: a member of the
-     * wrong JSON type first, then the model's constraints, then the role ARN, then the rule that a
-     * destination is named. The stored copy gains AWS's default for each delivery flag left out.
+     * wrong JSON type first, then a role ARN outside the caller's account, then the model's
+     * constraints, then a role ARN that is not one, then the rule that a destination is named. The
+     * stored copy gains AWS's default for each delivery flag left out.
      */
-    public synchronized void putConfiguration(JsonNode request, String region) {
+    public synchronized void putConfiguration(JsonNode request, String region, String accountId) {
         JsonNode loggingConfig = request.get(LOGGING_CONFIG);
         if (isAbsent(loggingConfig)) {
             throw SmithyValidationErrors.validationException(SmithyValidationErrors.notNull(LOGGING_CONFIG));
@@ -105,11 +109,15 @@ public class BedrockInvocationLoggingService {
         }
         List<String> violations = new ArrayList<>();
         validateLoggingConfig(config, violations);
+        JsonNode roleArn = config.path(CLOUD_WATCH_CONFIG).path(ROLE_ARN);
+        boolean isRoleArn = roleArn.isString() && ROLE_ARN_PATTERN.matcher(roleArn.asString()).matches();
+        if (isRoleArn && !AwsArnUtils.parse(roleArn.asString()).accountId().equals(accountId)) {
+            throw new AwsException(ACCESS_DENIED_EXCEPTION, CROSS_ACCOUNT_PASS_ROLE, 403);
+        }
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.validationException(violations);
         }
-        JsonNode roleArn = config.path(CLOUD_WATCH_CONFIG).path(ROLE_ARN);
-        if (roleArn.isString() && !ROLE_ARN_PATTERN.matcher(roleArn.asString()).matches()) {
+        if (roleArn.isString() && !isRoleArn) {
             throw new AwsException(VALIDATION_EXCEPTION, INVALID_ROLE_ARN, 400);
         }
         if (isAbsent(config.get(CLOUD_WATCH_CONFIG)) && isAbsent(config.get(S3_CONFIG))) {

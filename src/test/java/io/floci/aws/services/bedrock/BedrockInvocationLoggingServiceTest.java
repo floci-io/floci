@@ -21,7 +21,9 @@ class BedrockInvocationLoggingServiceTest {
 
     private static final String REGION = "us-east-1";
     private static final String OTHER_REGION = "eu-west-1";
-    private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/bedrock-logging";
+    private static final String ACCOUNT = "000000000000";
+    private static final String ROLE_ARN = "arn:aws:iam::" + ACCOUNT + ":role/bedrock-logging";
+    private static final String CROSS_ACCOUNT_PASS_ROLE = "Cross-account pass role is not allowed.";
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private BedrockInvocationLoggingService service;
@@ -44,7 +46,7 @@ class BedrockInvocationLoggingServiceTest {
     }
 
     private AwsException rejected(String json) {
-        return assertThrows(AwsException.class, () -> service.putConfiguration(mapper.readTree(json), REGION));
+        return assertThrows(AwsException.class, () -> service.putConfiguration(mapper.readTree(json), REGION, ACCOUNT));
     }
 
     @Test
@@ -55,17 +57,17 @@ class BedrockInvocationLoggingServiceTest {
     @Test
     void putStoresEveryMemberAsSent() {
         ObjectNode request = fullRequest();
-        service.putConfiguration(request, REGION);
+        service.putConfiguration(request, REGION, ACCOUNT);
 
         assertEquals(request.get("loggingConfig"), service.getConfiguration(REGION).orElseThrow());
     }
 
     @Test
     void putReplacesTheWholeConfiguration() {
-        service.putConfiguration(fullRequest(), REGION);
+        service.putConfiguration(fullRequest(), REGION, ACCOUNT);
         service.putConfiguration(mapper.readTree("""
                 {"loggingConfig":{"s3Config":{"bucketName":"second"}}}
-                """), REGION);
+                """), REGION, ACCOUNT);
 
         assertEquals(mapper.readTree("""
                 {"s3Config":{"bucketName":"second"},"textDataDeliveryEnabled":true,
@@ -78,7 +80,7 @@ class BedrockInvocationLoggingServiceTest {
     void flagsLeftOutAreStoredAsTrueExceptAudio() {
         service.putConfiguration(mapper.readTree("""
                 {"loggingConfig":{"s3Config":{"bucketName":"bucket"},"imageDataDeliveryEnabled":false}}
-                """), REGION);
+                """), REGION, ACCOUNT);
 
         ObjectNode stored = service.getConfiguration(REGION).orElseThrow();
         assertEquals(mapper.readTree("""
@@ -90,7 +92,7 @@ class BedrockInvocationLoggingServiceTest {
 
     @Test
     void configurationIsScopedToTheRegion() {
-        service.putConfiguration(fullRequest(), REGION);
+        service.putConfiguration(fullRequest(), REGION, ACCOUNT);
 
         assertTrue(service.getConfiguration(OTHER_REGION).isEmpty());
         service.deleteConfiguration(OTHER_REGION);
@@ -99,7 +101,7 @@ class BedrockInvocationLoggingServiceTest {
 
     @Test
     void deleteRemovesTheConfigurationAndIsIdempotent() {
-        service.putConfiguration(fullRequest(), REGION);
+        service.putConfiguration(fullRequest(), REGION, ACCOUNT);
         service.deleteConfiguration(REGION);
         assertTrue(service.getConfiguration(REGION).isEmpty());
 
@@ -110,7 +112,7 @@ class BedrockInvocationLoggingServiceTest {
     @Test
     void mutatingTheRequestOrTheReadCannotChangeTheStoredConfiguration() {
         ObjectNode request = fullRequest();
-        service.putConfiguration(request, REGION);
+        service.putConfiguration(request, REGION, ACCOUNT);
         ((ObjectNode) request.get("loggingConfig")).put("textDataDeliveryEnabled", false);
         ((ObjectNode) service.getConfiguration(REGION).orElseThrow()).put("imageDataDeliveryEnabled", true);
 
@@ -153,9 +155,54 @@ class BedrockInvocationLoggingServiceTest {
         service.putConfiguration(mapper.readTree("""
                 {"loggingConfig":{"cloudWatchConfig":{"logGroupName":"g",
                   "roleArn":"arn:aws-us-gov:iam::000000000000:role/r"}}}
-                """), REGION);
+                """), REGION, ACCOUNT);
 
         assertTrue(service.getConfiguration(REGION).isPresent());
+    }
+
+    /** Measured on AWS: a role ARN without an account or in another account, in any partition. */
+    @ParameterizedTest
+    @ValueSource(strings = {"arn:aws:iam:::role/x", "arn:aws-cn:iam:::role/x", "arn:aws:iam::123456789012:role/x"})
+    void roleArnOutsideTheCallersAccountIsAccessDenied(String roleArn) {
+        AwsException e = rejected("""
+                {"loggingConfig":{"cloudWatchConfig":{"logGroupName":"g","roleArn":"%s"}}}
+                """.formatted(roleArn));
+
+        assertEquals("AccessDeniedException", e.getErrorCode());
+        assertEquals(403, e.getHttpStatus());
+        assertEquals(CROSS_ACCOUNT_PASS_ROLE, e.getMessage());
+    }
+
+    @Test
+    void roleArnInTheCallersAccountIsAccepted() {
+        service.putConfiguration(mapper.readTree("""
+                {"loggingConfig":{"cloudWatchConfig":{"logGroupName":"g","roleArn":"arn:aws:iam::123456789012:role/x"}}}
+                """), REGION, "123456789012");
+
+        assertTrue(service.getConfiguration(REGION).isPresent());
+    }
+
+    /** Measured on AWS: the 403 wins over a too-short bucket name and an empty log group name. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "{\"loggingConfig\":{\"cloudWatchConfig\":{\"logGroupName\":\"g\",\"roleArn\":\"arn:aws:iam:::role/x\"},"
+                    + "\"s3Config\":{\"bucketName\":\"ab\"}}}",
+            "{\"loggingConfig\":{\"cloudWatchConfig\":{\"logGroupName\":\"\",\"roleArn\":\"arn:aws:iam:::role/x\"}}}"})
+    void crossAccountRoleIsReportedBeforeConstraintViolations(String json) {
+        AwsException e = rejected(json);
+
+        assertEquals("AccessDeniedException", e.getErrorCode());
+        assertEquals(CROSS_ACCOUNT_PASS_ROLE, e.getMessage());
+    }
+
+    @Test
+    void wrongJsonTypeIsReportedBeforeTheCrossAccountRole() {
+        AwsException e = rejected("""
+                {"loggingConfig":{"cloudWatchConfig":{"logGroupName":"g","roleArn":"arn:aws:iam:::role/x"},
+                  "textDataDeliveryEnabled":1}}
+                """);
+
+        assertEquals("SerializationException", e.getErrorCode());
     }
 
     @Test
@@ -286,7 +333,7 @@ class BedrockInvocationLoggingServiceTest {
 
     @Test
     void rejectedPutLeavesTheStoredConfigurationUntouched() {
-        service.putConfiguration(fullRequest(), REGION);
+        service.putConfiguration(fullRequest(), REGION, ACCOUNT);
         rejected("{\"loggingConfig\":{\"s3Config\":{\"bucketName\":\"ab\"}}}");
 
         assertEquals(fullRequest().get("loggingConfig"), service.getConfiguration(REGION).orElseThrow());

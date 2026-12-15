@@ -27,7 +27,7 @@ every configuration that references it.
 `loggingConfig`, replacing any configuration already there. `GET` returns it, and
 answers 200 without `loggingConfig` when none is stored, as the AWS model allows.
 `DELETE` removes it and also succeeds when none is stored, since the AWS model marks the
-operation idempotent.
+operation idempotent. `PUT` and `DELETE` answer 200 with an empty body, as AWS documents.
 
 Only the configuration is stored. Floci delivers no invocation logs: Bedrock Runtime
 calls write nothing to the CloudWatch Logs group or the S3 bucket the configuration
@@ -43,15 +43,19 @@ The request is checked before anything is stored, in the order AWS answers:
    `*DataDeliveryEnabled` flag, `NUMBER_VALUE cannot be converted to String` for a number
    given as `logGroupName`, and `Unexpected token received from parser` for a string
    given as a flag.
-2. A constraint violation of the AWS model is rejected with `ValidationException`:
+2. A `roleArn` that is an IAM role ARN with no account id, or with an account id other
+   than the caller's, is rejected with HTTP 403 `AccessDeniedException` and
+   `Cross-account pass role is not allowed.`, even when the request also breaks a
+   constraint below. Floci checks only the account in the ARN; the role is not looked up.
+3. A constraint violation of the AWS model is rejected with `ValidationException`:
    `loggingConfig` is required, `cloudWatchConfig` needs `logGroupName` (1 to 512
    characters) and `roleArn` (at most 2048 characters), and each S3 configuration
    (`s3Config` and `cloudWatchConfig.largeDataDeliveryS3Config`) needs `bucketName` (3 to
    63 characters) and takes an optional `keyPrefix` of at most 1024 characters. A length
    violation names the member without quoting its value, as AWS does.
-3. A `roleArn` that is not an IAM role ARN (in any partition) is rejected with
+4. A `roleArn` that is not an IAM role ARN (in any partition) is rejected with
    `ValidationException` and `The provided role ARN is invalid.`
-4. A configuration with neither `cloudWatchConfig` nor `s3Config` is rejected with
+5. A configuration with neither `cloudWatchConfig` nor `s3Config` is rejected with
    `ValidationException` and `At least one logging config must be specified.`
 
 AWS reads some strings as booleans where a flag belongs (`"yes"`, `"no"`, `"false"`).
