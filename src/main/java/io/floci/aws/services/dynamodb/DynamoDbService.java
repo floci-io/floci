@@ -3060,7 +3060,7 @@ public class DynamoDbService {
         if (newPk != null) {
             validateAttributeValueShape(newPk);
         }
-        if (origPk != null && newPk != null && !attributeValuesEqual(origPk, newPk)) {
+        if (origPk != null && (newPk == null || !attributeValuesEqual(origPk, newPk))) {
             throw new AwsException("ValidationException",
                     "One or more parameter values were invalid: Cannot update attribute " + pkName
                     + ". This attribute is part of the key", 400);
@@ -3072,7 +3072,7 @@ public class DynamoDbService {
             if (newSk != null) {
                 validateAttributeValueShape(newSk);
             }
-            if (origSk != null && newSk != null && !attributeValuesEqual(origSk, newSk)) {
+            if (origSk != null && (newSk == null || !attributeValuesEqual(origSk, newSk))) {
                 throw new AwsException("ValidationException",
                         "One or more parameter values were invalid: Cannot update attribute " + skName
                         + ". This attribute is part of the key", 400);

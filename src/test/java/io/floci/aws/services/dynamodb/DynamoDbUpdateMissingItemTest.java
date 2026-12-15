@@ -1,5 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.dynamodb.model.DynamoDbStreamRecord;
@@ -17,6 +18,7 @@ import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DynamoDbUpdateMissingItemTest {
@@ -181,6 +183,50 @@ class DynamoDbUpdateMissingItemTest {
                   {"Update": {"TableName": "Tbl", "Key": {"pk": {"S": "solo"}}, "UpdateExpression": "REMOVE a"}}]}
                 """);
         assertFalse(stored("solo"));
+    }
+
+    @Test
+    void removingAKeyAttributeIsRefusedOnAMissingAndAnExistingItem() {
+        call("PutItem", """
+                {"TableName": "Idx", "Item": {"pk": {"S": "e"}, "sk": {"S": "s"}, "a": {"S": "x"}}}
+                """);
+        for (String pk : new String[]{"missing", "e"}) {
+            String key = "\"Key\": {\"pk\": {\"S\": \"" + pk + "\"}, \"sk\": {\"S\": \"s\"}}";
+            assertKeyRefused("pk", "{\"TableName\": \"Idx\", " + key
+                    + ", \"UpdateExpression\": \"REMOVE pk SET b = :v\", \"ExpressionAttributeValues\": {\":v\": {\"S\": \"v\"}}}");
+            assertKeyRefused("sk", "{\"TableName\": \"Idx\", " + key + ", \"UpdateExpression\": \"REMOVE c, sk\"}");
+            assertKeyRefused("pk", "{\"TableName\": \"Idx\", " + key
+                    + ", \"AttributeUpdates\": {\"pk\": {\"Action\": \"DELETE\"}}}");
+        }
+        JsonNode missing = call("GetItem", """
+                {"TableName": "Idx", "Key": {"pk": {"S": "missing"}, "sk": {"S": "s"}}}
+                """);
+        assertFalse(missing.has("Item"));
+        JsonNode existing = call("GetItem", """
+                {"TableName": "Idx", "Key": {"pk": {"S": "e"}, "sk": {"S": "s"}}}
+                """);
+        assertEquals(3, existing.get("Item").size());
+    }
+
+    private void assertKeyRefused(String attribute, String request) {
+        AwsException e = assertThrows(AwsException.class, () -> call("UpdateItem", request));
+        assertThat(e.getErrorCode(), is("ValidationException"));
+        assertThat(e.getMessage(), is("One or more parameter values were invalid: Cannot update attribute "
+                + attribute + ". This attribute is part of the key"));
+    }
+
+    @Test
+    void transactionRemovingAKeyAttributeIsRefusedAndStoresNothing() {
+        AwsException e = assertThrows(AwsException.class, () -> call("TransactWriteItems", """
+                {"TransactItems": [
+                  {"Put": {"TableName": "Tbl", "Item": {"pk": {"S": "put"}}}},
+                  {"Update": {"TableName": "Tbl", "Key": {"pk": {"S": "upd"}}, "UpdateExpression": "REMOVE pk SET b = :v",
+                    "ExpressionAttributeValues": {":v": {"S": "v"}}}}]}
+                """));
+        assertThat(e.getMessage(),
+                is("One or more parameter values were invalid: Cannot update attribute pk. This attribute is part of the key"));
+        assertFalse(stored("put"));
+        assertFalse(stored("upd"));
     }
 
     @Test
