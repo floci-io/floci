@@ -1163,6 +1163,8 @@ public class AutoScalingQueryHandler {
                 .start("PutScalingPolicyResponse", NS)
                   .start("PutScalingPolicyResult")
                     .elem("PolicyARN", policy.getPolicyArn())
+                    // Floci creates no CloudWatch alarm for a policy, so the list it answers is empty.
+                    .start("Alarms").end("Alarms")
                   .end("PutScalingPolicyResult")
                   .raw(AwsQueryResponse.responseMetadata())
                 .end("PutScalingPolicyResponse").build());
