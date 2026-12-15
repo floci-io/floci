@@ -9,8 +9,22 @@ import org.junit.jupiter.params.provider.NullAndEmptySource;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class RequestContextTest {
+
+    @Test
+    void asAccountRunsAsTheAccountAndRestoresTheRequestsOwnAfterAThrowToo() {
+        RequestContext context = new RequestContext();
+        context.setAccountId("111111111111");
+
+        assertEquals("222222222222", context.asAccount("222222222222", context::getAccountId));
+        assertEquals("111111111111", context.getAccountId());
+        assertThrows(IllegalStateException.class, () -> context.asAccount("222222222222", () -> {
+            throw new IllegalStateException("refused");
+        }));
+        assertEquals("111111111111", context.getAccountId());
+    }
 
     private static final RegionResolver COMMERCIAL_DEPLOYMENT = new RegionResolver("us-east-1", PartitionMatrix.ACCOUNT);
 
