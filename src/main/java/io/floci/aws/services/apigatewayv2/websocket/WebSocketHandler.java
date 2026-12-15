@@ -680,6 +680,7 @@ public class WebSocketHandler {
         final Map<String, String> finalStageVariables = stageVariables;
         final Route finalRoute = route;
         final String finalConnectionId = connectionId;
+        boolean twoWay = answersClient(region, apiId, route);
         vertx.executeBlocking(() -> {
             return integrationInvoker.invoke(region, finalIntegration, finalRoute.getRouteKey(), eventJson,
                     finalStageVariables, Collections.emptyMap(), Collections.emptyMap());
@@ -687,8 +688,7 @@ public class WebSocketHandler {
             if (result.functionError() != null) {
                 warnIntegrationFailed(finalRoute.getRouteKey(), finalConnectionId, result.functionError());
             }
-            // Route response handling (Requirements 5.1–5.3)
-            if (finalRoute.getRouteResponseSelectionExpression() != null && result.body() != null) {
+            if (twoWay && result.body() != null) {
                 try {
                     JsonNode responseJson = objectMapper.readTree(result.body());
                     if (responseJson.has("body")) {
@@ -713,6 +713,16 @@ public class WebSocketHandler {
                     finalConnectionId, requestId);
             safeWriteTextMessage(ws, errorFrame, finalConnectionId);
         });
+    }
+
+    /**
+     * Whether a message route sends the integration's reply back to the client. AWS sends it when the route has a
+     * route response, with or without a {@code routeResponseSelectionExpression}. Floci also sends it for a route
+     * that has only the expression, as it always has, where AWS sends nothing.
+     */
+    private boolean answersClient(String region, String apiId, Route route) {
+        return route.getRouteResponseSelectionExpression() != null
+                || !apiGatewayV2Service.getRouteResponses(region, apiId, route.getRouteId()).isEmpty();
     }
 
     /**
