@@ -968,6 +968,24 @@ def test_an_actions_scenarios_give_the_types_its_service_says_a_request_uses():
     assert r.with_used(named, set()) == named
 
 
+def test_a_create_makes_each_type_its_action_requires_that_its_request_names_none_of():
+    named = [{"type": "fleet", "fill": {}, "made": True}, {"type": "subnet", "fill": {"SubnetId": "SubnetId"}}]
+    # The reference stars `fleet*` and `instance*`: the fleet it makes already, the instances it launches added.
+    assert r.with_required_made(named, "ec2:CreateFleet", {"fleet", "instance", "subnet"}) == named + [
+        {"type": "instance", "fill": {}, "made": True}]
+    assert r.with_required_made(named, "ec2:CreateFleet", set()) == named
+    # An operation of another verb makes nothing it does not name: an instance profile's disassociation.
+    assert r.with_required_made([], "ec2:DisassociateIamInstanceProfile", {"instance"}) == []
+
+
+def test_the_vendored_table_checks_a_fleet_on_the_instances_it_launches():
+    table = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
+    assert {"type": "instance", "fill": {}, "made": True, "apis": ["ec2/2016-11-15"]} in \
+        table["ec2:CreateFleet"]["resources"]
+    assert {"type": "snapshot", "fill": {}, "made": True, "apis": ["ec2/2016-11-15"]} in \
+        table["ec2:CreateImage"]["resources"]
+
+
 def test_a_type_its_service_uses_is_read_no_other_way():
     types, formats = ["volume"], {"volume": "arn:${Partition}:ec2:${Region}:${Account}:volume/${VolumeId}"}
     assert r._resource_problems("ec2:RunInstances", {"type": "volume", "fill": {}, "used": True}, types, formats) == []

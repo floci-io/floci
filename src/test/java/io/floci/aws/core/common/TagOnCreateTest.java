@@ -583,12 +583,35 @@ class TagOnCreateTest {
                                 List.of(volumeTags)),
                         new TagOnCreate.OwnCheck(List.of(image), List.of(instanceTags, volumeTags))),
                 TagOnCreate.ownChecks(tagging, "ec2:RunInstances", "aws", "us-east-1", "123456789012",
-                        List.of(image, instance)));
+                        List.of(image, instance), List.of(instance)));
         // A request whose tags name no resource type is checked with each set on every resource.
         Tagging queue = TagOnCreate.of("sqs:TagQueue", form("Action=TagQueue&QueueUrl=u&Tag.1.Key=team"
                 + "&Tag.1.Value=blue")).orElseThrow();
         assertEquals(List.of(new TagOnCreate.OwnCheck(List.of("q"), List.of(instanceTags))),
-                TagOnCreate.ownChecks(queue, "sqs:TagQueue", "aws", "us-east-1", "123456789012", List.of("q")));
+                TagOnCreate.ownChecks(queue, "sqs:TagQueue", "aws", "us-east-1", "123456789012", List.of("q"),
+                        List.of()));
+    }
+
+    /**
+     * A resource a create makes of a type none of its tag specifications names is made with none of their tags, and
+     * so is checked with none: a fleet tagging only itself makes untagged instances, which the fleet's tags neither
+     * satisfy nor refuse.
+     */
+    @Test
+    void aMadeResourceNoTagSpecificationNamesIsCheckedWithNoneOfTheirTags() {
+        Tagging tagging = TagOnCreate.of("ec2:CreateFleet", form("Action=CreateFleet&Type=instant"
+                + "&TagSpecification.1.ResourceType=fleet&TagSpecification.1.Tag.1.Key=team"
+                + "&TagSpecification.1.Tag.1.Value=blue")).orElseThrow();
+        Map<String, List<String>> fleetTags = Map.of("aws:RequestTag/team", List.of("blue"),
+                "aws:TagKeys", List.of("team"));
+        String fleet = "arn:aws:ec2:us-east-1:123456789012:fleet/*";
+        String instance = "arn:aws:ec2:us-east-1:123456789012:instance/*";
+        String subnet = "arn:aws:ec2:us-east-1:123456789012:subnet/subnet-1";
+        assertEquals(List.of(new TagOnCreate.OwnCheck(List.of(fleet), List.of(fleetTags)),
+                        new TagOnCreate.OwnCheck(List.of(instance), List.of()),
+                        new TagOnCreate.OwnCheck(List.of(subnet), List.of(fleetTags))),
+                TagOnCreate.ownChecks(tagging, "ec2:CreateFleet", "aws", "us-east-1", "123456789012",
+                        List.of(fleet, subnet, instance), List.of(fleet, instance)));
     }
 
     /** A Logs create or tag call carries the tags it asks to attach, and an untag call the keys it asks to remove. */

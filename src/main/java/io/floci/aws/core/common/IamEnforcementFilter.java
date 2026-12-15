@@ -651,7 +651,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             // Each tag specification's tags on the resources of its type (TagOnCreate#ownChecks).
             List<TagOnCreate.OwnCheck> ownChecks = tagOnCreate.filter(TagOnCreate.Tagging::requestTags)
                     .map(tagging -> TagOnCreate.ownChecks(tagging, resolvedOperation.operation(), requestPartition(),
-                            region, accountId, resources))
+                            region, accountId, resources, RequestResources.created(resolvedOperation.operation(), ctx,
+                                    requestPartition(), region, accountId,
+                                    IamActionRegistry.pathLabels(credentialScope, ctx))))
                     .orElse(List.of(new TagOnCreate.OwnCheck(resources, List.of())));
             for (TagOnCreate.OwnCheck check : ownChecks) {
                 if (abortIfDenied(ctx, caller, principal, action, credentialScope, check.resources(),

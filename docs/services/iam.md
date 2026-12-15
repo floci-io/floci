@@ -2869,6 +2869,12 @@ single group refuses a launch taking the VPC's default. `tools/aws/fetch_require
 scenario's starred types from the reference's page, `used` in `iam-request-resources.json` marks each type a scenario
 requires that the operation does not make, and EC2 answers which of its resources the launch uses as its handler applies
 the request. The made interface and volume carry none of their own keys yet (`ec2:Subnet`, `ec2:VolumeType`).
+A create is checked as well on each type the reference stars in its action's own row, as required, that its request
+names nothing of, on the one it makes (`type/*`): `CreateFleet`, which requires `instance*` and names no instance, on
+`instance/*` for the instances it launches, `CreateImage` on `snapshot/*` beside its image, and a transit gateway's
+attachments on `transit-gateway-attachment/*`, so a policy leaving that type out refuses the create as AWS does.
+Like a launch's made interface and volume, these carry none of their own keys yet (`ec2:InstanceType` on a fleet's
+instances), so a grant on them conditioned on such a key refuses the create.
 A field of each value of a map of structures, named after a type the action acts
 on, names one resource for each: an FIS experiment template's create and update are checked on each action
 its `actions` map names by `actionId`, `action/<actionId>`. Every other request is checked on `*`, as is an
@@ -3921,11 +3927,13 @@ wherever the Service Reference lists those keys for it or for a resource it acts
 null" hold as on AWS. EC2's `RunInstances` is checked on the instance with the instance's tags and on
 the volume with the volume's, as the EC2 User Guide's policies require each of its own ("The tag must
 be applied to both instances and volumes"), a type it is not checked on otherwise taking the ARN the
-Service Reference gives it; its other resources, such as the image and the subnet, are checked with
-each set. It is checked once for each reading of the tags and refused if any is denied: the
-sets its handler reads, those under any other spelling (below), and none where its handler reads
-none, so a deny on a tag holds whichever reading a handler applies, and a create that requires a tag
-gets it only where its handler applies it. A request that carries no tags needs only its own action.
+Service Reference gives it; a resource it makes of a type no set names, such as the instances of a fleet
+whose request tags only the fleet, is checked with none of them, as it is made with none; its other
+resources, such as the image and the subnet, are checked with each set. It is checked once for each
+reading of the tags and refused if any is denied: the sets its handler reads, those under any other
+spelling (below), and none where its handler reads none, so a deny on a tag holds whichever reading a
+handler applies, and a create that requires a tag gets it only where its handler applies it. A request
+that carries no tags needs only its own action.
 As with passed roles, an operation Floci does not serve is in the table too.
 - The tags are read from a top-level request member named `Tags`, `TagList`, `TagSpecifications` or
   the like that holds a tag list or map, as the Floci handler that applies them reads it, so the check
