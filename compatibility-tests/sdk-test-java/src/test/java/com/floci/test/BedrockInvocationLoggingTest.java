@@ -20,9 +20,13 @@ import static org.assertj.core.api.Assertions.catchThrowableOfType;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class BedrockInvocationLoggingTest {
 
+    /** The account the client signs as, so same-account and cross-account roles do not depend on the server's default. */
+    private static final String ACCOUNT = "210987654321";
+    private static final String OTHER_ACCOUNT = "123456789012";
+
     private static final LoggingConfig CONFIG = LoggingConfig.builder()
             .cloudWatchConfig(c -> c.logGroupName("/aws/bedrock/sdk-compat")
-                    .roleArn("arn:aws:iam::000000000000:role/sdk-compat-bedrock-logging")
+                    .roleArn("arn:aws:iam::" + ACCOUNT + ":role/sdk-compat-bedrock-logging")
                     .largeDataDeliveryS3Config(s -> s.bucketName("sdk-compat-large").keyPrefix("large/")))
             .s3Config(s -> s.bucketName("sdk-compat-logs").keyPrefix("logs/"))
             .textDataDeliveryEnabled(true)
@@ -32,13 +36,11 @@ class BedrockInvocationLoggingTest {
             .audioDataDeliveryEnabled(false)
             .build();
 
-    private static final String OTHER_ACCOUNT = "123456789012";
-
     private static BedrockClient bedrock;
 
     @BeforeAll
     static void setup() {
-        bedrock = TestFixtures.bedrockClient();
+        bedrock = TestFixtures.bedrockClient(ACCOUNT);
         bedrock.deleteModelInvocationLoggingConfiguration(r -> { });
     }
 
@@ -47,10 +49,9 @@ class BedrockInvocationLoggingTest {
         if (bedrock != null) {
             try {
                 bedrock.deleteModelInvocationLoggingConfiguration(r -> { });
-            } catch (Exception e) {
-                System.out.println("Invocation logging cleanup skipped: " + e.getMessage());
+            } finally {
+                bedrock.close();
             }
-            bedrock.close();
         }
     }
 
