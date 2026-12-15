@@ -152,16 +152,18 @@ public class ElbV2QueryHandler {
         List<String> arns = memberList(p, "LoadBalancerArns");
         List<String> names = memberList(p, "Names");
 
-        List<LoadBalancer> lbs = service.describeLoadBalancers(region, arns, names, null, null);
+        ElbV2Paging<LoadBalancer> page = ElbV2Paging.of(p, service.describeLoadBalancers(region, arns, names, null, null),
+                LoadBalancer::getLoadBalancerArn);
 
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeLoadBalancersResponse", AwsNamespaces.ELB_V2)
                 .start("DescribeLoadBalancersResult")
                   .start("LoadBalancers");
-        for (LoadBalancer lb : lbs) {
+        for (LoadBalancer lb : page.items()) {
             xml.start("member").raw(loadBalancerXml(lb)).end("member");
         }
         xml.end("LoadBalancers")
+           .elem("NextMarker", page.nextMarker())
            .end("DescribeLoadBalancersResult")
            .raw(AwsQueryResponse.responseMetadata())
            .end("DescribeLoadBalancersResponse");
@@ -321,16 +323,18 @@ public class ElbV2QueryHandler {
         List<String> tgArns = memberList(p, "TargetGroupArns");
         List<String> names = memberList(p, "Names");
 
-        List<TargetGroup> tgs = service.describeTargetGroups(region, lbArn, tgArns, names);
+        ElbV2Paging<TargetGroup> page = ElbV2Paging.of(p, service.describeTargetGroups(region, lbArn, tgArns, names),
+                TargetGroup::getTargetGroupArn);
 
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeTargetGroupsResponse", AwsNamespaces.ELB_V2)
                 .start("DescribeTargetGroupsResult")
                   .start("TargetGroups");
-        for (TargetGroup tg : tgs) {
+        for (TargetGroup tg : page.items()) {
             xml.start("member").raw(targetGroupXml(tg)).end("member");
         }
         xml.end("TargetGroups")
+           .elem("NextMarker", page.nextMarker())
            .end("DescribeTargetGroupsResult")
            .raw(AwsQueryResponse.responseMetadata())
            .end("DescribeTargetGroupsResponse");
@@ -442,16 +446,18 @@ public class ElbV2QueryHandler {
         String lbArn = p.getFirst("LoadBalancerArn");
         List<String> listenerArns = memberList(p, "ListenerArns");
 
-        List<Listener> result = service.describeListeners(region, lbArn, listenerArns);
+        ElbV2Paging<Listener> page = ElbV2Paging.of(p, service.describeListeners(region, lbArn, listenerArns),
+                Listener::getListenerArn);
 
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeListenersResponse", AwsNamespaces.ELB_V2)
                 .start("DescribeListenersResult")
                   .start("Listeners");
-        for (Listener l : result) {
+        for (Listener l : page.items()) {
             xml.start("member").raw(listenerXml(l)).end("member");
         }
         xml.end("Listeners")
+           .elem("NextMarker", page.nextMarker())
            .end("DescribeListenersResult")
            .raw(AwsQueryResponse.responseMetadata())
            .end("DescribeListenersResponse");
@@ -563,16 +569,17 @@ public class ElbV2QueryHandler {
         String listenerArn = p.getFirst("ListenerArn");
         List<String> ruleArns = memberList(p, "RuleArns");
 
-        List<Rule> result = service.describeRules(region, listenerArn, ruleArns);
+        ElbV2Paging<Rule> page = ElbV2Paging.of(p, service.describeRules(region, listenerArn, ruleArns), Rule::getRuleArn);
 
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeRulesResponse", AwsNamespaces.ELB_V2)
                 .start("DescribeRulesResult")
                   .start("Rules");
-        for (Rule r : result) {
+        for (Rule r : page.items()) {
             xml.start("member").raw(ruleXml(r, region)).end("member");
         }
         xml.end("Rules")
+           .elem("NextMarker", page.nextMarker())
            .end("DescribeRulesResult")
            .raw(AwsQueryResponse.responseMetadata())
            .end("DescribeRulesResponse");
