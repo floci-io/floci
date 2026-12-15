@@ -14,6 +14,7 @@ import tools.jackson.databind.node.NullNode;
 import java.util.Map;
 import java.util.stream.Stream;
 
+import static io.floci.aws.testing.TestPatterns.UUID_V4_PATTERN;
 import static org.junit.jupiter.api.Assertions.*;
 
 class JsonataEvaluatorTest {
@@ -442,7 +443,7 @@ class JsonataEvaluatorTest {
         JsonNode statesVar = objectMapper.createObjectNode();
         JsonNode result = evaluator.evaluate("{% $uuid() %}", statesVar);
         assertTrue(result.asString()
-                .matches("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"));
+                .matches("^" + UUID_V4_PATTERN + "$"));
     }
 
     @Test
