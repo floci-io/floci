@@ -945,4 +945,24 @@ class ElastiCacheQueryHandlerTest {
         assertEquals(AuthMode.NO_AUTH, capturedRequest.authMode(),
                 "TransitEncryptionEnabled=true without AuthToken must not default to IAM (should be NO_AUTH)");
     }
+
+    @Test
+    void describeCacheEngineVersions_passesFiltersAndListsEachVersion() {
+        when(service.describeCacheEngineVersions(any(), any(), any(), anyBoolean())).thenReturn(List.of(
+                new ElastiCacheService.CacheEngineVersion("valkey", "8.1", "valkey8")));
+        MultivaluedMap<String, String> p = params();
+        p.add("Engine", "valkey");
+        p.add("EngineVersion", "8.1");
+        p.add("DefaultOnly", "true");
+
+        Response response = handler.handle("DescribeCacheEngineVersions", p, "us-east-1");
+        String body = (String) response.getEntity();
+        assertEquals(200, response.getStatus(), body);
+        verify(service).describeCacheEngineVersions("valkey", "8.1", null, true);
+        assertTrue(body.contains("<CacheEngineVersions><CacheEngineVersion><Engine>valkey</Engine>"
+                + "<EngineVersion>8.1</EngineVersion><CacheParameterGroupFamily>valkey8</CacheParameterGroupFamily>"
+                + "<CacheEngineDescription>Valkey</CacheEngineDescription>"
+                + "<CacheEngineVersionDescription>Valkey 8.1</CacheEngineVersionDescription>"
+                + "</CacheEngineVersion></CacheEngineVersions>"), body);
+    }
 }

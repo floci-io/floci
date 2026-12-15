@@ -3181,4 +3181,28 @@ class ElastiCacheServiceTest {
         assertEquals("InvalidParameterCombination", ex.getErrorCode());
         assertEquals(400, ex.getHttpStatus());
     }
+
+    // ── Engine versions ──────────────────────────────────────────────────────
+
+    @Test
+    void describeCacheEngineVersions_honoursEachFilter() {
+        List<ElastiCacheService.CacheEngineVersion> all = service.describeCacheEngineVersions(null, null, null, false);
+        assertTrue(all.stream().map(ElastiCacheService.CacheEngineVersion::engine).toList()
+                .containsAll(List.of("redis", "valkey", "memcached")));
+        // every family it reports is one a parameter group can be created in
+        all.stream().map(ElastiCacheService.CacheEngineVersion::family).distinct().forEach(family ->
+                service.createCacheParameterGroup("pg-" + family.replace(".", "-"), family, "d", Map.of()));
+
+        assertTrue(service.describeCacheEngineVersions("valkey", null, null, false).stream()
+                .allMatch(v -> v.engine().equals("valkey")));
+        assertEquals(List.of(new ElastiCacheService.CacheEngineVersion("redis", "7.1", "redis7")),
+                service.describeCacheEngineVersions("Redis", "7.1", null, false));
+        assertEquals(List.of("6.0", "6.2"), service.describeCacheEngineVersions(null, null, "redis6.x", false)
+                .stream().map(ElastiCacheService.CacheEngineVersion::engineVersion).toList());
+        assertTrue(service.describeCacheEngineVersions("redis", "0.1", null, false).isEmpty());
+        assertEquals(List.of("1.6.22", "7.1", "9.0"), service.describeCacheEngineVersions(null, null, null, true)
+                .stream().map(ElastiCacheService.CacheEngineVersion::engineVersion).toList());
+        assertEquals(List.of("6.2"), service.describeCacheEngineVersions("redis", null, "redis6.x", true)
+                .stream().map(ElastiCacheService.CacheEngineVersion::engineVersion).toList());
+    }
 }

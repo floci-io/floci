@@ -3822,11 +3822,54 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
 
     // ── Cache Parameter Groups ────────────────────────────────────────────────
 
-    /** The families AWS accepts, and validates a create against. */
-    private static final List<String> PARAMETER_GROUP_FAMILIES = List.of(
-            "memcached1.4", "memcached1.5", "memcached1.6",
-            "redis2.6", "redis2.8", "redis3.2", "redis4.0", "redis5.0", "redis6.x", "redis7",
-            "valkey7", "valkey8", "valkey9");
+    /** One engine version DescribeCacheEngineVersions reports, with its parameter group family. */
+    public record CacheEngineVersion(String engine, String engineVersion, String family) {}
+
+    /**
+     * The engine versions floci reports, oldest first within each engine, one or more per
+     * parameter group family. Representative rather than exhaustive: AWS lists more patch versions
+     * for the older families.
+     */
+    private static final List<CacheEngineVersion> ENGINE_VERSIONS = List.of(
+            new CacheEngineVersion("memcached", "1.4.34", "memcached1.4"),
+            new CacheEngineVersion("memcached", "1.5.16", "memcached1.5"),
+            new CacheEngineVersion("memcached", "1.6.22", "memcached1.6"),
+            new CacheEngineVersion("redis", "2.6.13", "redis2.6"),
+            new CacheEngineVersion("redis", "2.8.24", "redis2.8"),
+            new CacheEngineVersion("redis", "3.2.10", "redis3.2"),
+            new CacheEngineVersion("redis", "4.0.10", "redis4.0"),
+            new CacheEngineVersion("redis", "5.0.6", "redis5.0"),
+            new CacheEngineVersion("redis", "6.0", "redis6.x"),
+            new CacheEngineVersion("redis", "6.2", "redis6.x"),
+            new CacheEngineVersion("redis", "7.0", "redis7"),
+            new CacheEngineVersion("redis", "7.1", "redis7"),
+            new CacheEngineVersion("valkey", "7.2", "valkey7"),
+            new CacheEngineVersion("valkey", "8.0", "valkey8"),
+            new CacheEngineVersion("valkey", "8.1", "valkey8"),
+            new CacheEngineVersion("valkey", "9.0", "valkey9"));
+
+    /** The families AWS accepts, and validates a create against: one per engine version above. */
+    private static final List<String> PARAMETER_GROUP_FAMILIES = ENGINE_VERSIONS.stream()
+            .map(CacheEngineVersion::family).distinct().toList();
+
+    /**
+     * DescribeCacheEngineVersions. Each filter narrows the catalogue when given; {@code defaultOnly}
+     * keeps the newest matching version of each engine.
+     */
+    public List<CacheEngineVersion> describeCacheEngineVersions(String engine, String engineVersion,
+                                                                String family, boolean defaultOnly) {
+        List<CacheEngineVersion> matches = ENGINE_VERSIONS.stream()
+                .filter(v -> engine == null || engine.isBlank() || v.engine().equalsIgnoreCase(engine))
+                .filter(v -> engineVersion == null || engineVersion.isBlank() || v.engineVersion().equals(engineVersion))
+                .filter(v -> family == null || family.isBlank() || v.family().equals(family))
+                .toList();
+        if (!defaultOnly) {
+            return matches;
+        }
+        Map<String, CacheEngineVersion> newest = new LinkedHashMap<>();
+        matches.forEach(v -> newest.put(v.engine(), v));
+        return List.copyOf(newest.values());
+    }
 
     /** The families AWS also publishes a cluster-mode default for. */
     private static final List<String> CLUSTER_MODE_FAMILIES = List.of(

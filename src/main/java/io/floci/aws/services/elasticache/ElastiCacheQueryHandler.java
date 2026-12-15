@@ -103,6 +103,7 @@ public class ElastiCacheQueryHandler {
             case "AddTagsToResource" -> handleAddTagsToResource(params, region);
             case "RemoveTagsFromResource" -> handleRemoveTagsFromResource(params, region);
             case "ListTagsForResource" -> handleListTagsForResource(params);
+            case "DescribeCacheEngineVersions" -> handleDescribeCacheEngineVersions(params);
             case "CreateSnapshot" -> handleCreateSnapshot(params);
             case "DescribeSnapshots" -> handleDescribeSnapshots(params);
             case "DeleteSnapshot" -> handleDeleteSnapshot(params);
@@ -489,6 +490,31 @@ public class ElastiCacheQueryHandler {
                 .toList()));
         xml.elem("ARN", g.getArn());
         return xml.build();
+    }
+
+    // ── Engine Versions ───────────────────────────────────────────────────────
+
+    private Response handleDescribeCacheEngineVersions(MultivaluedMap<String, String> params) {
+        XmlBuilder xml = new XmlBuilder().start("CacheEngineVersions");
+        for (ElastiCacheService.CacheEngineVersion v : service.describeCacheEngineVersions(
+                params.getFirst("Engine"), params.getFirst("EngineVersion"),
+                params.getFirst("CacheParameterGroupFamily"), Boolean.parseBoolean(params.getFirst("DefaultOnly")))) {
+            String engineName = switch (v.engine()) {
+                case "memcached" -> "Memcached";
+                case "valkey" -> "Valkey";
+                default -> "Redis";
+            };
+            xml.start("CacheEngineVersion")
+                    .elem("Engine", v.engine())
+                    .elem("EngineVersion", v.engineVersion())
+                    .elem("CacheParameterGroupFamily", v.family())
+                    .elem("CacheEngineDescription", engineName)
+                    .elem("CacheEngineVersionDescription", engineName + " " + v.engineVersion())
+                    .end("CacheEngineVersion");
+        }
+        xml.end("CacheEngineVersions");
+        return Response.ok(AwsQueryResponse.envelope("DescribeCacheEngineVersions", AwsNamespaces.EC,
+                xml.build())).build();
     }
 
     // ── Cache Clusters (Memcached, and single-node Redis/Valkey) ──────────────
