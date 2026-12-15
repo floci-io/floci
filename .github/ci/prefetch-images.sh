@@ -58,6 +58,9 @@ if starts SsmSessionManagerDockerNightlyIntegrationTest; then
     pull debian:bookworm-slim
     pull postgres:17
 fi
+if starts RdsPgCronDockerNightlyIntegrationTest; then
+    pull "$(awk '$1 == "FROM" {print $2; exit}' src/test/resources/rds/pg-cron/Dockerfile)"
+fi
 if starts RdsIntegrationRetryPermissionDockerNightlyIntegrationTest; then
     pull postgres:16-alpine
 fi

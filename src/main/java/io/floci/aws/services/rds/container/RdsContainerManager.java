@@ -1310,6 +1310,17 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
                     depth text := current_setting('floci.extension_privilege', true);
                     actor name := COALESCE(NULLIF(current_setting('role'), 'none'), session_user);
                 BEGIN
+                    -- The trusted install script creates cron as the bootstrap user. Let RDS administrators
+                    -- delegate usage only on the schema that PostgreSQL records as part of this installation.
+                    IF TG_TAG = 'CREATE EXTENSION' AND EXISTS (
+                            SELECT FROM pg_event_trigger_ddl_commands() c JOIN pg_extension e
+                                ON c.classid = 'pg_extension'::regclass AND c.objid = e.oid
+                            JOIN pg_depend d ON d.refclassid = c.classid AND d.refobjid = e.oid AND d.deptype = 'e'
+                            JOIN pg_namespace n ON d.classid = 'pg_namespace'::regclass AND d.objid = n.oid
+                            WHERE e.extname = 'pg_cron' AND n.nspname = 'cron')
+                            AND EXISTS (SELECT FROM pg_roles WHERE rolname = 'rds_superuser') THEN
+                        GRANT USAGE ON SCHEMA cron TO rds_superuser WITH GRANT OPTION;
+                    END IF;
                     IF depth = '1' THEN
                         PERFORM set_config('floci.extension_privilege', '', true);
                         EXECUTE format('REVOKE CREATE ON DATABASE %I FROM %I', current_database(), actor);
