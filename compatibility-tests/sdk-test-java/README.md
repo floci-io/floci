@@ -2,7 +2,7 @@
 
 Compatibility tests for [Floci](https://github.com/hectorvent/floci) using the **AWS SDK for Java v2 (2.31.8)**.
 
-Runs 352 tests across 17 test classes against a live Floci instance — no mocks.
+Runs 2981 tests across 436 test classes against a live Floci instance — no mocks.
 
 ## Services Covered
 
@@ -26,6 +26,8 @@ Runs 352 tests across 17 test classes against a live Floci instance — no mocks
 | `Ec2Tests`                       | EC2 instances, VPCs, security groups, subnets            |
 | `AppSyncTest`                    | GraphQL API CRUDL, data sources, resolvers, functions, types, API keys, tags, schema validation |
 | `EcsTests`                       | ECS clusters, task definitions, services                 |
+| `PaymentCryptographyDataPlaneTest` | Payment Cryptography data plane: encrypt, decrypt, MAC |
+| `PaymentCryptographyPinTest`     | Payment Cryptography PIN operations: generate, verify, translate |
 
 ## Adding a New Test
 
@@ -55,6 +57,7 @@ just test-java
 | ---------------- | ----------------------- | -------------------------------------------------- |
 | `FLOCI_ENDPOINT` | `http://localhost:4566` | Floci emulator endpoint                            |
 | `AWS_REGION`     | `us-east-1`             | Region the `TestFixtures` clients sign for         |
+| `HOT_RELOAD_BASE_DIR` | `/tmp/floci-hot-reload` | Where `LambdaHotReloadTest` writes its function code: a directory the Docker daemon can see, listed in Floci's `FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ALLOWED_PATHS` (as `docker/compose.hot-reload.yml` does) |
 
 AWS credentials are always `test` / `test`. Setting `AWS_REGION=cn-north-1` (with Floci started
 with `FLOCI_DEFAULT_REGION=cn-north-1`) runs the suite in the China partition; the nightly

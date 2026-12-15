@@ -1,0 +1,84 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/eks/latest/APIReference/API_CreateCluster.html",
+      "https://docs.aws.amazon.com/eks/latest/userguide/service_IAM_role.html",
+      "https://docs.aws.amazon.com/eks/latest/APIReference/API_ComputeConfigRequest.html",
+      "https://docs.aws.amazon.com/eks/latest/userguide/auto-learn-iam.html",
+      "https://docs.aws.amazon.com/eks/latest/userguide/create-node-role.html",
+      "https://docs.aws.amazon.com/eks/latest/APIReference/API_CreatePodIdentityAssociation.html",
+      "https://docs.aws.amazon.com/eks/latest/userguide/pod-id-assign-target-role.html",
+      "https://docs.aws.amazon.com/eks/latest/APIReference/API_UpdatePodIdentityAssociation.html",
+      "https://docs.aws.amazon.com/eks/latest/APIReference/API_CreateAccessEntry.html",
+      "https://docs.aws.amazon.com/eks/latest/userguide/creating-access-entries.html"
+    ],
+    "fetcher": "tools/aws/fetch_eks_roles.py",
+    "retrieved": "2026-12-06",
+    "note": "Each member's description on its API reference page, copied as it stands; where it names the EKS Auto Mode IAM reference, that page's section of its role; and the title of the user guide's page of the role and the service principals its trust policies name, or, for a member naming no role the request passes (passesNone), the sentence of its description saying so and the user guide's sentence it joins, and for a member naming a role the request passes only while another member holds a value its entry lists (when), the user guide's sentence saying so."
+  },
+  "members": [
+    {
+      "operation": "CreateCluster",
+      "member": "roleArn",
+      "description": "The Amazon Resource Name (ARN) of the IAM role that provides permissions for the Kubernetes control plane to make calls to AWS API operations on your behalf. For more information, see Amazon EKS Service IAM Role in the Amazon EKS User Guide .",
+      "rolePage": "https://docs.aws.amazon.com/eks/latest/userguide/service_IAM_role.html",
+      "title": "Amazon EKS cluster IAM role - Amazon EKS",
+      "trustedBy": [
+        "eks.amazonaws.com"
+      ]
+    },
+    {
+      "type": "ComputeConfigRequest",
+      "member": "nodeRoleArn",
+      "description": "The ARN of the IAM Role EKS will assign to EC2 Managed Instances in your EKS Auto Mode cluster. This value cannot be changed after the compute capability of EKS Auto Mode is enabled. For more information, see the IAM Reference in the Amazon EKS User Guide .",
+      "reference": "https://docs.aws.amazon.com/eks/latest/userguide/auto-learn-iam.html",
+      "section": "Node IAM role",
+      "sectionText": "The Node IAM role is an AWS Identity and Access Management (IAM) role used by Amazon EKS to manage permissions for worker nodes in Kubernetes clusters. This role grants EC2 instances running as Kubernetes nodes the necessary permissions to interact with AWS services and resources, and is automatically configured with Kubernetes RBAC permissions using EKS access entries. You must attach AWS IAM policies to this role. EKS Auto Mode attaches Kubernetes RBAC permissions to this role automatically using EKS access entries. AWS suggests naming this role AmazonEKSAutoNodeRole . With EKS Auto Mode, AWS suggests creating a single Node IAM Role per AWS account. This role has limited permissions. The key permissions include assuming a Pod Identity Role, and pulling images from ECR. AWS suggests the following AWS managed IAM policies: AmazonEKSWorkerNodeMinimalPolicy AmazonEC2ContainerRegistryPullOnly For more information about the Node IAM Role and AWS managed IAM policies, see: AWS managed policies for Amazon Elastic Kubernetes Service Amazon EKS node IAM role For more information about Kubernetes access, see: Review access policy permissions",
+      "rolePage": "https://docs.aws.amazon.com/eks/latest/userguide/create-node-role.html",
+      "title": "Amazon EKS node IAM role - Amazon EKS",
+      "trustedBy": [
+        "ec2.amazonaws.com"
+      ]
+    },
+    {
+      "operation": "CreatePodIdentityAssociation",
+      "member": "targetRoleArn",
+      "description": "The Amazon Resource Name (ARN) of the target IAM role to associate with the service account. This role is assumed by using the EKS Pod Identity association role, then the credentials for this role are injected into the Pod. When you run applications on Amazon EKS, your application might need to access AWS resources from a different role that exists in the same or different AWS account. For example, your application running in \u201cAccount A\u201d might need to access resources, such as Amazon S3 buckets in \u201cAccount B\u201d or within \u201cAccount A\u201d itself. You can create a association to access AWS resources in \u201cAccount B\u201d by creating two IAM roles: a role in \u201cAccount A\u201d and a role in \u201cAccount B\u201d (which can be the same or different account), each with the necessary trust and permission policies. After you provide these roles in the IAM role and Target IAM role fields, EKS will perform role chaining to ensure your application gets the required permissions. This means Role A will assume Role B, allowing your Pods to securely access resources like S3 buckets in the target account.",
+      "sentence": "This role is assumed by using the EKS Pod Identity association role, then the credentials for this role are injected into the Pod.",
+      "guidePage": "https://docs.aws.amazon.com/eks/latest/userguide/pod-id-assign-target-role.html",
+      "guideSentence": "The EKS Pod Identity role must be in your EKS cluster\u2019s account due to IAM PassRole requirements, while the Target IAM Role can be in any AWS account.",
+      "passesNone": true
+    },
+    {
+      "operation": "UpdatePodIdentityAssociation",
+      "member": "targetRoleArn",
+      "description": "The Amazon Resource Name (ARN) of the target IAM role to associate with the service account. This role is assumed by using the EKS Pod Identity association role, then the credentials for this role are injected into the Pod. When you run applications on Amazon EKS, your application might need to access AWS resources from a different role that exists in the same or different AWS account. For example, your application running in \u201cAccount A\u201d might need to access resources, such as buckets in \u201cAccount B\u201d or within \u201cAccount A\u201d itself. You can create a association to access AWS resources in \u201cAccount B\u201d by creating two IAM roles: a role in \u201cAccount A\u201d and a role in \u201cAccount B\u201d (which can be the same or different account), each with the necessary trust and permission policies. After you provide these roles in the IAM role and Target IAM role fields, EKS will perform role chaining to ensure your application gets the required permissions. This means Role A will assume Role B, allowing your Pods to securely access resources like S3 buckets in the target account.",
+      "sentence": "This role is assumed by using the EKS Pod Identity association role, then the credentials for this role are injected into the Pod.",
+      "guidePage": "https://docs.aws.amazon.com/eks/latest/userguide/pod-id-assign-target-role.html",
+      "guideSentence": "The EKS Pod Identity role must be in your EKS cluster\u2019s account due to IAM PassRole requirements, while the Target IAM Role can be in any AWS account.",
+      "passesNone": true
+    },
+    {
+      "operation": "CreateAccessEntry",
+      "member": "principalArn",
+      "description": "The ARN of the IAM principal for the AccessEntry . You can specify one ARN for each access entry. You can't specify the same ARN in more than one access entry. This value can't be changed after access entry creation. The valid principals differ depending on the type of the access entry in the type field. For STANDARD access entries, you can use every IAM principal type. For nodes ( EC2 , EC2_LINUX , EC2_WINDOWS , FARGATE_LINUX , and HYBRID_LINUX ), the only valid ARN is IAM roles. You can't use the STS session principal type with access entries because this is a temporary principal for each session and not a permanent identity that can be assigned permissions. IAM best practices recommend using IAM roles with temporary credentials, rather than IAM users with long-term credentials.",
+      "guidePage": "https://docs.aws.amazon.com/eks/latest/userguide/creating-access-entries.html",
+      "guideSentence": "If you create an access entry with type EC2_LINUX or EC2_WINDOWS , the IAM principal creating the access entry must have the iam:PassRole permission.",
+      "when": {
+        "type": "EC2_LINUX"
+      },
+      "namesRole": true
+    },
+    {
+      "operation": "CreateAccessEntry",
+      "member": "principalArn",
+      "description": "The ARN of the IAM principal for the AccessEntry . You can specify one ARN for each access entry. You can't specify the same ARN in more than one access entry. This value can't be changed after access entry creation. The valid principals differ depending on the type of the access entry in the type field. For STANDARD access entries, you can use every IAM principal type. For nodes ( EC2 , EC2_LINUX , EC2_WINDOWS , FARGATE_LINUX , and HYBRID_LINUX ), the only valid ARN is IAM roles. You can't use the STS session principal type with access entries because this is a temporary principal for each session and not a permanent identity that can be assigned permissions. IAM best practices recommend using IAM roles with temporary credentials, rather than IAM users with long-term credentials.",
+      "guidePage": "https://docs.aws.amazon.com/eks/latest/userguide/creating-access-entries.html",
+      "guideSentence": "If you create an access entry with type EC2_LINUX or EC2_WINDOWS , the IAM principal creating the access entry must have the iam:PassRole permission.",
+      "when": {
+        "type": "EC2_WINDOWS"
+      },
+      "namesRole": true
+    }
+  ]
+}

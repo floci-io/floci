@@ -17,6 +17,8 @@ import java.security.Signature;
 import java.security.interfaces.RSAPublicKey;
 import java.security.spec.RSAPublicKeySpec;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -434,6 +436,105 @@ class CognitoFeaturesTest {
                 .userPoolId(poolId)
                 .filter("email = \"nobody@nowhere.invalid\""));
         assertThat(resp.users()).isEmpty();
+    }
+
+    @Test
+    @Order(57)
+    void listUsersPagesWithLimitAndPaginationToken() {
+        String pagedPoolId = cognito.createUserPool(b -> b.poolName("compat-paged-pool")).userPool().id();
+        try {
+            for (int i = 0; i < 61; i++) {
+                String username = "paged-" + i;
+                cognito.adminCreateUser(b -> b
+                        .userPoolId(pagedPoolId)
+                        .username(username)
+                        .messageAction(MessageActionType.SUPPRESS));
+            }
+
+            for (Integer limit : Arrays.asList(null, 0)) {
+                ListUsersResponse first = cognito.listUsers(b -> b.userPoolId(pagedPoolId).limit(limit));
+                assertThat(first.users()).hasSize(60);
+                ListUsersResponse last = cognito.listUsers(b -> b
+                        .userPoolId(pagedPoolId)
+                        .limit(limit)
+                        .paginationToken(first.paginationToken()));
+                assertThat(last.users()).hasSize(1);
+                assertThat(last.paginationToken()).isNull();
+            }
+
+            assertThat(cognito.listUsersPaginator(b -> b.userPoolId(pagedPoolId).limit(25)).users())
+                    .extracting(UserType::username)
+                    .hasSize(61)
+                    .doesNotHaveDuplicates();
+        } finally {
+            cognito.deleteUserPool(b -> b.userPoolId(pagedPoolId));
+        }
+    }
+
+    @Test
+    @Order(58)
+    void listGroupsAndListUsersInGroupPageWithLimitAndNextToken() {
+        String pagedPoolId = cognito.createUserPool(b -> b.poolName("compat-paged-groups")).userPool().id();
+        try {
+            for (int i = 0; i < 3; i++) {
+                String name = "paged-" + i;
+                cognito.createGroup(b -> b.userPoolId(pagedPoolId).groupName(name));
+                cognito.adminCreateUser(b -> b
+                        .userPoolId(pagedPoolId)
+                        .username(name)
+                        .messageAction(MessageActionType.SUPPRESS));
+                cognito.adminAddUserToGroup(b -> b.userPoolId(pagedPoolId).groupName("paged-0").username(name));
+            }
+
+            ListGroupsResponse firstGroups = cognito.listGroups(b -> b.userPoolId(pagedPoolId).limit(2));
+            assertThat(firstGroups.groups()).extracting(GroupType::groupName).containsExactly("paged-0", "paged-1");
+            assertThat(firstGroups.nextToken()).isNotNull();
+            assertThat(cognito.listGroupsPaginator(b -> b.userPoolId(pagedPoolId).limit(1)).groups())
+                    .extracting(GroupType::groupName)
+                    .containsExactly("paged-0", "paged-1", "paged-2");
+
+            ListUsersInGroupResponse firstMembers = cognito.listUsersInGroup(b -> b
+                    .userPoolId(pagedPoolId).groupName("paged-0").limit(2));
+            assertThat(firstMembers.users()).extracting(UserType::username).containsExactly("paged-0", "paged-1");
+            assertThat(firstMembers.nextToken()).isNotNull();
+            assertThat(cognito.listUsersInGroupPaginator(b -> b
+                    .userPoolId(pagedPoolId).groupName("paged-0").limit(1)).users())
+                    .extracting(UserType::username)
+                    .containsExactly("paged-0", "paged-1", "paged-2");
+        } finally {
+            cognito.deleteUserPool(b -> b.userPoolId(pagedPoolId));
+        }
+    }
+
+    @Test
+    @Order(58)
+    void listUserPoolClientsAndListResourceServersPageWithMaxResultsAndNextToken() {
+        String pagedPoolId = cognito.createUserPool(b -> b.poolName("compat-paged-clients")).userPool().id();
+        try {
+            List<String> clientIds = new ArrayList<>();
+            for (int i = 0; i < 3; i++) {
+                String name = "paged-" + i;
+                clientIds.add(cognito.createUserPoolClient(b -> b.userPoolId(pagedPoolId).clientName(name))
+                        .userPoolClient().clientId());
+                cognito.createResourceServer(b -> b.userPoolId(pagedPoolId).identifier(name).name(name));
+            }
+
+            ListUserPoolClientsResponse firstClients = cognito.listUserPoolClients(b -> b
+                    .userPoolId(pagedPoolId).maxResults(2));
+            assertThat(firstClients.userPoolClients()).hasSize(2);
+            assertThat(firstClients.nextToken()).isNotNull();
+            assertThat(cognito.listUserPoolClientsPaginator(b -> b.userPoolId(pagedPoolId).maxResults(1))
+                    .userPoolClients())
+                    .extracting(UserPoolClientDescription::clientId)
+                    .containsExactlyInAnyOrderElementsOf(clientIds);
+
+            assertThat(cognito.listResourceServersPaginator(b -> b.userPoolId(pagedPoolId).maxResults(1))
+                    .resourceServers())
+                    .extracting(ResourceServerType::identifier)
+                    .containsExactly("paged-0", "paged-1", "paged-2");
+        } finally {
+            cognito.deleteUserPool(b -> b.userPoolId(pagedPoolId));
+        }
     }
 
     @Test

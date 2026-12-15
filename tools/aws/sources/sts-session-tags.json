@@ -1,0 +1,32 @@
+{
+  "_source": {
+    "page": "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_session-tags.html",
+    "fetcher": "tools/aws/fetch_sts_session_tags.py",
+    "retrieved": "2026-11-29",
+    "note": "The page's sentences on the session tags a federated assume passes, copied as they stand, with what each names: the SAML attribute or the token claim each operation's section carries them in, the action a role an identity provider is connected to needs of its trust policy, and the keys a request and the session's later requests carry them as."
+  },
+  "federated": [
+    {
+      "operation": "AssumeRoleWithSAML",
+      "attribute": "https://aws.amazon.com/SAML/Attributes/PrincipalTag:{TagKey}",
+      "row": "To pass SAML attributes as session tags, include the Attribute element with the Name attribute set to https://aws.amazon.com/SAML/Attributes/PrincipalTag:{TagKey}."
+    },
+    {
+      "operation": "AssumeRoleWithWebIdentity",
+      "claim": "https://aws.amazon.com/tags",
+      "row": "The nested claim format uses a structure within the https://aws.amazon.com/tags namespace in the JWT."
+    }
+  ],
+  "permission": {
+    "action": "sts:TagSession",
+    "identityProvider": "When using session tags, trust policies for all roles connected to the identity provider (IdP) passing tags must have the sts:TagSession permission."
+  },
+  "requestKey": {
+    "key": "aws:RequestTag",
+    "sentence": "aws:RequestTag \u2013 Compares the tag key-value pair passed in the request with the tag pair you specified in the policy."
+  },
+  "sessionKey": {
+    "key": "aws:PrincipalTag",
+    "sentence": "When you use the session credentials to make a subsequent request, the request context includes the aws:PrincipalTag context key."
+  }
+}

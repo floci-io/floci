@@ -1,0 +1,20 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/eks/latest/userguide/creating-access-entries.html",
+      "https://docs.aws.amazon.com/eks/latest/APIReference/API_AccessEntry.html"
+    ],
+    "fetcher": "tools/aws/fetch_eks_access_entry_principals.py",
+    "retrieved": "2026-12-09",
+    "note": "The guide's sentence giving a resource one principal's ARN that no other resource of its kind includes, and the data type's member the API reference describes as that ARN, copied as they stand, with the type, the data type and the member they name."
+  },
+  "entries": [
+    {
+      "type": "access-entry",
+      "shape": "AccessEntry",
+      "member": "principalArn",
+      "sentence": "An access entry includes the Amazon Resource Name (ARN) of one, and only one, existing IAM principal. An IAM principal can’t be included in more than one access entry.",
+      "described": "The ARN of the IAM principal for the access entry."
+    }
+  ]
+}

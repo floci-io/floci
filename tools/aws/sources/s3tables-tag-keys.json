@@ -1,0 +1,19 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/table-bucket-tagging.html#table-bucket-condition-key",
+      "https://docs.aws.amazon.com/AmazonS3/latest/userguide/table-bucket-tagging.html#table-bucket-condition-key-request-tag"
+    ],
+    "fetcher": "tools/aws/fetch_s3tables_tag_keys.py",
+    "retrieved": "2026-12-05",
+    "note": "The S3 User Guide's sentence saying a key acts on the request's tags when a resource is created with tags, and its sentence naming the operation that creates one, copied as they stand."
+  },
+  "keys": [
+    {
+      "key": "s3tables:TableBucketTag/",
+      "operation": "CreateTableBucket",
+      "sentence": "When you create a table bucket with tags, this condition key acts on the tags in the request.",
+      "operationSentence": "This condition key applies when tag keys are passed in a TagResource or CreateTableBucket API operation request, or when tagging or creating a table bucket with tags using the Amazon S3 Console, the AWS Command Line Interface (CLI), or the AWS SDKs."
+    }
+  ]
+}

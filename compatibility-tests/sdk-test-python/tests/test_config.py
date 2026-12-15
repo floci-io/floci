@@ -215,8 +215,9 @@ class TestComplianceLoop:
 class TestRecorderChannelLifecycle:
     """Test configuration recorder and delivery channel lifecycle."""
 
-    def test_recorder_and_channel_lifecycle(self, config_client):
+    def test_recorder_and_channel_lifecycle(self, config_client, unique_name):
         """Test recorder/channel setup, the guarded channel delete, and both deletes."""
+        channel_name = f"channel-{unique_name}"
         config_client.put_configuration_recorder(
             ConfigurationRecorder={
                 "name": "default",
@@ -226,21 +227,59 @@ class TestRecorderChannelLifecycle:
         )
 
         try:
+            with pytest.raises(ClientError) as exc:
+                config_client.start_configuration_recorder(ConfigurationRecorderName="default")
+            assert exc.value.response["Error"]["Code"] == "NoAvailableDeliveryChannelException"
+            assert exc.value.response["ResponseMetadata"]["HTTPStatusCode"] == 400
+            status = config_client.describe_configuration_recorder_status()[
+                "ConfigurationRecordersStatus"
+            ][0]
+            assert status["recording"] is False
+            assert status.get("lastStartTime") is None
+
             config_client.put_delivery_channel(
-                DeliveryChannel={"name": "default", "s3BucketName": "config-bucket"}
+                DeliveryChannel={"name": channel_name, "s3BucketName": "config-bucket"}
             )
+            with pytest.raises(ClientError) as exc:
+                config_client.describe_delivery_channels(DeliveryChannelNames=["missing-channel"])
+            assert exc.value.response["Error"]["Code"] == "NoSuchDeliveryChannelException"
+            assert exc.value.response["Error"]["Message"] == (
+                "Cannot find delivery channel with specified name 'missing-channel'."
+            )
+
             config_client.start_configuration_recorder(ConfigurationRecorderName="default")
 
             with pytest.raises(ClientError) as exc:
-                config_client.delete_delivery_channel(DeliveryChannelName="default")
+                config_client.delete_delivery_channel(DeliveryChannelName=channel_name)
             assert exc.value.response["Error"]["Code"] == "LastDeliveryChannelDeleteFailedException"
+            assert exc.value.response["Error"]["Message"] == (
+                f"Failed to delete last specified delivery channel with name '{channel_name}', "
+                "because there is a running configuration recorder."
+            )
 
             config_client.stop_configuration_recorder(ConfigurationRecorderName="default")
-            config_client.delete_delivery_channel(DeliveryChannelName="default")
+            config_client.delete_delivery_channel(DeliveryChannelName=channel_name)
+
+            stopped = config_client.describe_configuration_recorder_status()[
+                "ConfigurationRecordersStatus"
+            ][0]
+            with pytest.raises(ClientError) as exc:
+                config_client.start_configuration_recorder(ConfigurationRecorderName="default")
+            assert exc.value.response["Error"]["Code"] == "NoAvailableDeliveryChannelException"
+            assert config_client.describe_configuration_recorder_status()[
+                "ConfigurationRecordersStatus"
+            ][0] == stopped
+
+            missing_message = f"Cannot find delivery channel with specified name '{channel_name}'."
+            with pytest.raises(ClientError) as exc:
+                config_client.describe_delivery_channels(DeliveryChannelNames=[channel_name])
+            assert exc.value.response["Error"]["Code"] == "NoSuchDeliveryChannelException"
+            assert exc.value.response["Error"]["Message"] == missing_message
 
             with pytest.raises(ClientError) as exc:
-                config_client.delete_delivery_channel(DeliveryChannelName="default")
+                config_client.delete_delivery_channel(DeliveryChannelName=channel_name)
             assert exc.value.response["Error"]["Code"] == "NoSuchDeliveryChannelException"
+            assert exc.value.response["Error"]["Message"] == missing_message
         finally:
             config_client.delete_configuration_recorder(ConfigurationRecorderName="default")
 

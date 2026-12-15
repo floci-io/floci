@@ -1,0 +1,64 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-configure-dead-letter-queue-redrive.html"
+    ],
+    "fetcher": "tools/aws/fetch_sqs_redrive_permissions.py",
+    "retrieved": "2026-11-29",
+    "note": "Each group of permissions the developer guide's steps to configure a dead-letter queue redrive give, copied as it stands, with the steps it is in, the resource its heading names and each action it lists."
+  },
+  "groups": [
+    {
+      "section": "To configure permissions for an encrypted queue pair (a source queue with a dead-letter queue)",
+      "heading": "Permissions for the DLQ (source queue):",
+      "resource": "source queue",
+      "actions": [
+        "sqs:StartMessageMoveTask",
+        "sqs:CancelMessageMoveTask",
+        "sqs:ListMessageMoveTasks",
+        "sqs:ReceiveMessage",
+        "sqs:DeleteMessage",
+        "sqs:GetQueueAttributes",
+        "sqs:ListDeadLetterSourceQueues"
+      ]
+    },
+    {
+      "section": "To configure permissions for an encrypted queue pair (a source queue with a dead-letter queue)",
+      "heading": "Permissions for destination queue:",
+      "resource": "destination queue",
+      "actions": [
+        "sqs:SendMessage"
+      ]
+    },
+    {
+      "section": "To configure permissions for an encrypted queue pair (a source queue with a dead-letter queue)",
+      "heading": "Permissions for KMS keys:",
+      "resource": "KMS keys",
+      "actions": [
+        "kms:Decrypt",
+        "kms:GenerateDataKey"
+      ]
+    },
+    {
+      "section": "To configure permissions using a non-encrypted queue pair (a source queue with a dead-letter queue)",
+      "heading": "Permissions for the DLQ (source queue):",
+      "resource": "source queue",
+      "actions": [
+        "sqs:StartMessageMoveTask",
+        "sqs:CancelMessageMoveTask",
+        "sqs:ListMessageMoveTasks",
+        "sqs:ReceiveMessage",
+        "sqs:DeleteMessage",
+        "sqs:ListDeadLetterSourceQueues"
+      ]
+    },
+    {
+      "section": "To configure permissions using a non-encrypted queue pair (a source queue with a dead-letter queue)",
+      "heading": "Permissions for destination queue:",
+      "resource": "destination queue",
+      "actions": [
+        "sqs:SendMessage"
+      ]
+    }
+  ]
+}

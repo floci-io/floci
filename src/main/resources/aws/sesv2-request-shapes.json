@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_sesv2_shapes.py",
-    "botocore": "botocore 1.43.118 (local/aws/botocore)"
+    "botocore": "botocore 1.44.22 (local/aws/botocore)"
   },
   "operations": {
     "AssociateEmailIdentityCertificate": "AssociateEmailIdentityCertificateRequest",
@@ -82,6 +82,7 @@
     "ListTenantResources": "ListTenantResourcesRequest",
     "ListTenants": "ListTenantsRequest",
     "PutAccountDedicatedIpWarmupAttributes": "PutAccountDedicatedIpWarmupAttributesRequest",
+    "PutAccountDeliveryAttributes": "PutAccountDeliveryAttributesRequest",
     "PutAccountDetails": "PutAccountDetailsRequest",
     "PutAccountPricingAttributes": "PutAccountPricingAttributesRequest",
     "PutAccountSendingAttributes": "PutAccountSendingAttributesRequest",
@@ -122,6 +123,9 @@
     "UpdateReputationEntityPolicy": "UpdateReputationEntityPolicyRequest"
   },
   "shapes": {
+    "AccountSharedPoolDeliveryMode": {
+      "type": "string"
+    },
     "AdditionalContactEmailAddress": {
       "type": "string"
     },
@@ -522,7 +526,8 @@
       "members": {
         "TlsPolicy": "TlsPolicy",
         "SendingPoolName": "PoolName",
-        "MaxDeliverySeconds": "MaxDeliverySeconds"
+        "MaxDeliverySeconds": "MaxDeliverySeconds",
+        "SharedPoolDeliveryMode": "SharedPoolDeliveryMode"
       }
     },
     "Description": {
@@ -1081,6 +1086,9 @@
     "MailFromDomainName": {
       "type": "string"
     },
+    "MailManagerRuleSetArn": {
+      "type": "string"
+    },
     "MailType": {
       "type": "string"
     },
@@ -1167,6 +1175,15 @@
     "MessageTagValue": {
       "type": "string"
     },
+    "MessageThreading": {
+      "type": "structure",
+      "members": {
+        "Status": "FeatureStatus",
+        "ReplyToLocalPartPrefix": "ReplyToLocalPartPrefix",
+        "ReplyToDisplayName": "ReplyToDisplayName",
+        "ReplyRuleSetArn": "MailManagerRuleSetArn"
+      }
+    },
     "Metric": {
       "type": "string"
     },
@@ -1219,6 +1236,12 @@
         "AutoWarmupEnabled": "Enabled"
       }
     },
+    "PutAccountDeliveryAttributesRequest": {
+      "type": "structure",
+      "members": {
+        "SharedPoolDeliveryMode": "AccountSharedPoolDeliveryMode"
+      }
+    },
     "PutAccountDetailsRequest": {
       "type": "structure",
       "members": {
@@ -1266,7 +1289,8 @@
       "members": {
         "TlsPolicy": "TlsPolicy",
         "SendingPoolName": "SendingPoolName",
-        "MaxDeliverySeconds": "MaxDeliverySeconds"
+        "MaxDeliverySeconds": "MaxDeliverySeconds",
+        "SharedPoolDeliveryMode": "SharedPoolDeliveryMode"
       }
     },
     "PutConfigurationSetReputationOptionsRequest": {
@@ -1405,6 +1429,12 @@
         "ReplacementTemplateData": "EmailTemplateData"
       }
     },
+    "ReplyToDisplayName": {
+      "type": "string"
+    },
+    "ReplyToLocalPartPrefix": {
+      "type": "string"
+    },
     "ReportName": {
       "type": "string"
     },
@@ -1494,6 +1524,9 @@
       "type": "string"
     },
     "SendingStatus": {
+      "type": "string"
+    },
+    "SharedPoolDeliveryMode": {
       "type": "string"
     },
     "SignatureFormat": {
@@ -1688,7 +1721,8 @@
       "type": "structure",
       "members": {
         "CustomRedirectDomain": "CustomRedirectDomain",
-        "HttpsPolicy": "HttpsPolicy"
+        "HttpsPolicy": "HttpsPolicy",
+        "MessageThreading": "MessageThreading"
       }
     },
     "UnsubscribeAll": {
@@ -1708,7 +1742,8 @@
       "type": "structure",
       "members": {
         "ConfigurationSetName": "ConfigurationSetName",
-        "MessageSecurityOptions": "MessageSecurityOptions"
+        "MessageSecurityOptions": "MessageSecurityOptions",
+        "TrackingOptions": "TrackingOptions"
       }
     },
     "UpdateContactListRequest": {

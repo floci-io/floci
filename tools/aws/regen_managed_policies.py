@@ -3,8 +3,8 @@
 
 Three files back `AwsManagedPolicies`, all keyed by policy name and sorted by it:
 
-- `managed-policies.yaml`: the catalog, each policy's name and path (and, for a few, a
-  description).
+- `managed-policies.yaml`: the catalog, each policy's name and path, `attachable: false` for a
+  policy AWS refuses to attach to users, groups and roles (and, for a few, a description).
 - `managed-policy-documents.json`: the document of each policy's current default version.
 - `managed-policy-versions.json`: that version's id, the policy's creation date and the date
   of its current default version.
@@ -14,7 +14,7 @@ checkout: `aws/managed_policies.json` lists every policy with its ARN, default v
 update date, and `aws/managedpolicies/<name>.json` holds its document. A policy the dataset marks
 deprecated has no ARN there and leaves the catalog, except the names in `RETAINED`.
 
-Two fields are not in the dataset and are carried over from the vendored files instead of being
+Three fields are not in the dataset and are carried over from the vendored files instead of being
 regenerated:
 
 - `createDate`, the "Creation time" published on each policy's page of the AWS managed policy
@@ -22,6 +22,12 @@ regenerated:
   the catalog takes the dataset's date when it is on `v1`, which is then its creation date too;
   on a later version it has no recorded creation date until one is sourced from its reference
   page (`--fetch-create-dates` reads the page of every policy past `v1` that still has none).
+- `attachable`, whether the "Using this policy" section of each policy's reference page says
+  "You can attach <name> to your users, groups, and roles." or "You cannot attach this policy to
+  your users, groups, or roles." (a policy for a service-linked role). Only `false` is written; a
+  policy without the field is attachable. Every regeneration reads the page of each policy new to
+  the catalog, and `--fetch-attachability` reads the page of every policy; a page that cannot be
+  read, or says neither, keeps the vendored value (attachable for a new policy, with a warning).
 - `description`, kept for the policies Floci seeded before the catalog was generated.
 
 Nothing is hand-typed. When the checkout is absent (CI), `--check` only verifies the vendored
@@ -30,15 +36,18 @@ files parse, agree with each other and keep their shape; a regeneration needs `l
 Run from anywhere in the repo:
     python3 tools/aws/regen_managed_policies.py            # rewrite the vendored files in place
     python3 tools/aws/regen_managed_policies.py --check    # exit 1 when the vendored files are stale
+    python3 tools/aws/regen_managed_policies.py --fetch-attachability  # also re-read every policy's attachability
 """
 from __future__ import annotations
 
 import argparse
 import json
 import re
+import subprocess
 import sys
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -53,9 +62,11 @@ DATASET_DOCUMENTS = "aws/managedpolicies"
 REFERENCE_PAGE = "https://docs.aws.amazon.com/aws-managed-policy/latest/reference/{name}.html"
 
 # Deprecated policies that stay resolvable. AWS keeps a deprecated policy attachable to the
-# entities that already had it, and Floci resolved AWSLambdaFullAccess before the catalog was
-# generated (#2194), so dropping it would break configurations that work today.
-RETAINED = ("AWSLambdaFullAccess",)
+# entities that already had it, so a policy Floci already served stays in the catalog once the
+# dataset deprecates it: dropping it would break the attachments stored for it. Floci resolved
+# AWSLambdaFullAccess before the catalog was generated (#2194); the dataset deprecated the two
+# AWS IoT Events policies after Floci had vendored them.
+RETAINED = ("AWSIoTEventsFullAccess", "AWSIoTEventsReadOnlyAccess", "AWSLambdaFullAccess")
 
 HEADER = """\
 # AWS managed policy catalog.
@@ -80,6 +91,11 @@ HEADER = """\
 # creation date too. A policy past v1 whose page cannot be read has no createDate. Only the
 # default version's document is bundled, so superseded version ids resolve to NoSuchEntity.
 #
+# attachable: false marks a policy whose reference page says "You cannot attach this policy to
+# your users, groups, or roles.", a policy AWS keeps for a service-linked role; AttachUserPolicy,
+# AttachGroupPolicy and AttachRolePolicy refuse it with PolicyNotAttachable. Every other policy
+# attaches.
+#
 # Names and paths derive from the public AWS managed policy list, via
 # https://github.com/iann0036/iam-dataset (MIT). To refresh against a real account:
 #   aws iam list-policies --scope AWS
@@ -91,8 +107,12 @@ NAME_RE = re.compile(r"[\w+=,.@-]{1,128}")
 PATH_RE = re.compile(r"/(?:[\x21-\x7e]+/)?")
 VERSION_RE = re.compile(r"v[1-9][0-9]*")
 INSTANT_RE = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z")
-CATALOG_ENTRY_RE = re.compile(r'^  - name: (".*")\n    path: (".*")\n(?:    description: (".*")\n)?', re.MULTILINE)
+CATALOG_ENTRY_RE = re.compile(
+    r'^  - name: (".*")\n    path: (".*")\n(?:    attachable: (false)\n)?(?:    description: (".*")\n)?', re.MULTILINE)
 CREATION_TIME_RE = re.compile(r"Creation time\s*:\s*([A-Z][a-z]+ \d{1,2}, \d{4}, \d{2}:\d{2}) UTC")
+NOT_ATTACHABLE_RE = re.compile(r"You cannot attach this policy to your users, groups, or roles\.")
+ATTACHABLE_RE = re.compile(r"You can attach [\w+=,.@-]+ to your users, groups, and roles\.")
+FETCH_WORKERS = 8
 
 
 # --------------------------------------------------------------------------- #
@@ -105,7 +125,9 @@ def parse_catalog(text: str) -> list[dict]:
     for match in CATALOG_ENTRY_RE.finditer(text):
         entry = {"name": json.loads(match.group(1)), "path": json.loads(match.group(2))}
         if match.group(3) is not None:
-            entry["description"] = json.loads(match.group(3))
+            entry["attachable"] = False
+        if match.group(4) is not None:
+            entry["description"] = json.loads(match.group(4))
         entries.append(entry)
     return entries
 
@@ -143,23 +165,50 @@ def parse_creation_time(html: str) -> str | None:
     return parsed.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def fetch_creation_time(name: str) -> str | None:
-    """The creation time on the policy's reference page, or None when the page cannot be read:
-    a policy AWS no longer documents has none, and it must not stop the other policies."""
+def parse_attachability(html: str) -> bool | None:
+    """What the page's "Using this policy" section says: False for a policy AWS refuses to attach to
+    users, groups and roles, True for one it attaches, None when the page says neither."""
+    text = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", html))
+    if NOT_ATTACHABLE_RE.search(text):
+        return False
+    if ATTACHABLE_RE.search(text):
+        return True
+    return None
+
+
+def read_reference_page(name: str, purpose: str) -> str | None:
+    """The policy's reference page, or None when it cannot be read: a policy AWS no longer
+    documents has none, and it must not stop the other policies."""
     request = urllib.request.Request(REFERENCE_PAGE.format(name=name), headers={"User-Agent": "floci-regen"})
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
-            return parse_creation_time(response.read().decode("utf-8", "replace"))
+            return response.read().decode("utf-8", "replace")
     except (urllib.error.URLError, TimeoutError) as e:
-        print(f"warning: no creation date for {name}: its reference page could not be read ({e})", file=sys.stderr)
+        print(f"warning: no {purpose} for {name}: its reference page could not be read ({e})", file=sys.stderr)
         return None
+
+
+def fetch_creation_time(name: str) -> str | None:
+    html = read_reference_page(name, "creation date")
+    return None if html is None else parse_creation_time(html)
+
+
+def fetch_attachability(name: str) -> bool | None:
+    html = read_reference_page(name, "attachability")
+    if html is None:
+        return None
+    attachable = parse_attachability(html)
+    if attachable is None:
+        print(f"warning: no attachability for {name}: its reference page says neither", file=sys.stderr)
+    return attachable
 
 
 # --------------------------------------------------------------------------- #
 # Generation
 # --------------------------------------------------------------------------- #
 def build(dataset: Path, vendored_catalog: list[dict], vendored_versions: dict,
-          fetch_create_date=None) -> tuple[list[dict], dict, dict]:
+          fetch_create_date=None, fetch_attachable=None,
+          refetch_attachability: bool = False) -> tuple[list[dict], dict, dict]:
     listing = json.loads((dataset / DATASET_LIST).read_text(encoding="utf-8"))["policies"]
     by_name = {policy["name"]: policy for policy in listing}
     previous = {entry["name"]: entry for entry in vendored_catalog}
@@ -179,10 +228,21 @@ def build(dataset: Path, vendored_catalog: list[dict], vendored_versions: dict,
                 raise ValueError(f"retained policy {name} has no vendored path to keep")
             selected[name] = (previous[name]["path"], by_name[name])
 
+    fetched: dict[str, bool | None] = {}
+    if fetch_attachable is not None:
+        names = [name for name in sorted(selected) if refetch_attachability or name not in previous]
+        with ThreadPoolExecutor(max_workers=FETCH_WORKERS) as pool:
+            fetched = dict(zip(names, pool.map(fetch_attachable, names)))
+
     catalog, documents, versions = [], {}, {}
     for name in sorted(selected):
         path, policy = selected[name]
         entry = {"name": name, "path": path}
+        attachable = fetched.get(name)
+        if attachable is None:
+            attachable = previous.get(name, {}).get("attachable", True)
+        if not attachable:
+            entry["attachable"] = False
         if previous.get(name, {}).get("description"):
             entry["description"] = previous[name]["description"]
         catalog.append(entry)
@@ -213,6 +273,8 @@ def render_catalog(catalog: list[dict]) -> str:
     lines = [HEADER, "policies:\n"]
     for entry in catalog:
         lines.append(f"  - name: {json.dumps(entry['name'])}\n    path: {json.dumps(entry['path'])}\n")
+        if entry.get("attachable") is False:
+            lines.append("    attachable: false\n")
         if "description" in entry:
             lines.append(f"    description: {json.dumps(entry['description'])}\n")
     return "".join(lines)
@@ -292,12 +354,49 @@ def self_check(resources: Path) -> list[str]:
     return problems
 
 
+def drift_summary(vendored: tuple[list[dict], dict, dict], fresh: tuple[list[dict], dict, dict],
+                  dataset: Path) -> str:
+    """What a fresh generation changes, so a failing check says whether the dataset moved on or the
+    vendored files were edited: the policies it adds and removes, and how many it changes."""
+    old_entries = {entry["name"]: entry for entry in vendored[0]}
+    new_entries = {entry["name"]: entry for entry in fresh[0]}
+    added, removed = sorted(new_entries.keys() - old_entries.keys()), sorted(old_entries.keys() - new_entries.keys())
+    changed = sorted(name for name in old_entries.keys() & new_entries.keys()
+                     if old_entries[name] != new_entries[name]
+                     or vendored[1].get(name) != fresh[1].get(name) or vendored[2].get(name) != fresh[2].get(name))
+    commit = dataset_commit(dataset)
+    lines = [f"  dataset {dataset}" + (f" at {commit}" if commit else "")
+             + f": {len(added)} added, {len(removed)} removed, {len(changed)} changed"]
+    for label, names in (("added", added), ("removed", removed), ("changed", changed)):
+        if names:
+            lines.append(f"  {label}: {', '.join(names[:5])}" + (f" and {len(names) - 5} more" if len(names) > 5 else ""))
+    return "\n".join(lines)
+
+
+def dataset_commit(dataset: Path) -> str | None:
+    """The short commit of the iam-dataset checkout, or None when the directory is not the root of a
+    git checkout of its own. Copied dataset files under this repository would otherwise be labelled
+    with this repository's commit."""
+    try:
+        result = subprocess.run(["git", "-C", str(dataset), "rev-parse", "--show-toplevel", "--short", "HEAD"],
+                                capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    lines = result.stdout.split()
+    if result.returncode != 0 or len(lines) != 2 or Path(lines[0]).resolve() != dataset.resolve():
+        return None
+    return lines[1]
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--check", action="store_true", help="exit 1 when the vendored files differ from a fresh generation")
     parser.add_argument("--dataset", type=Path, default=LOCAL_DATASET, help="iam-dataset checkout")
     parser.add_argument("--fetch-create-dates", action="store_true",
                         help="read the AWS managed policy reference page of each policy past v1 that has no creation time")
+    parser.add_argument("--fetch-attachability", action="store_true",
+                        help="read the AWS managed policy reference page of every policy, not only the new ones, "
+                             "and record whether it attaches")
     parser.add_argument("--resources", type=Path, default=RESOURCES, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     rel = args.resources.relative_to(REPO_ROOT) if args.resources.is_relative_to(REPO_ROOT) else args.resources
@@ -316,7 +415,8 @@ def main(argv: list[str] | None = None) -> int:
 
     vendored_catalog, _, vendored_versions = read_vendored(args.resources)
     catalog, documents, versions = build(args.dataset, vendored_catalog, vendored_versions,
-                                         fetch_creation_time if args.fetch_create_dates else None)
+                                         fetch_creation_time if args.fetch_create_dates else None,
+                                         fetch_attachability, args.fetch_attachability)
     rendered = render(catalog, documents, versions)
     if args.check:
         stale = [name for name, text in rendered.items()
@@ -324,6 +424,7 @@ def main(argv: list[str] | None = None) -> int:
         if stale:
             print(f"error: {', '.join(stale)} under {rel} differ from a fresh generation. "
                   "Run 'make aws-data-sync' and commit the result.")
+            print(drift_summary(read_vendored(args.resources), (catalog, documents, versions), args.dataset))
             return 1
         print(f"{rel}: managed-policy catalog is up to date ({len(catalog)} policies)")
         return 0
