@@ -4776,8 +4776,9 @@ floci populates:
 - `s3:x-amz-server-side-encryption` and `s3:x-amz-server-side-encryption-aws-kms-key-id`: the
   encryption a request asks for, for `s3:PutObject`, from the `x-amz-server-side-encryption` and
   `x-amz-server-side-encryption-aws-kms-key-id` headers of a `PutObject`, `CopyObject` or
-  `CreateMultipartUpload`. `s3:x-amz-server-side-encryption` holds the header's text, and
-  `s3:x-amz-server-side-encryption-aws-kms-key-id` the ARN of the KMS key the header names: a key's ARN
+  `CreateMultipartUpload`, and from the form fields of those names of a browser POST, whose caller is
+  the form's credential. `s3:x-amz-server-side-encryption` holds the header's or field's text, and
+  `s3:x-amz-server-side-encryption-aws-kms-key-id` the ARN of the KMS key it names: a key's ARN
   as it is, and a key ID, an alias name or an alias's ARN as the ARN of the key KMS finds by it in the
   caller's account and the bucket's Region, where S3 reads the key,
   `arn:aws:kms:us-east-1:123456789012:key/` followed by its ID, even for a presigned write signed for

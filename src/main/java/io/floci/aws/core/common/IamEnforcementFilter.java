@@ -1910,6 +1910,14 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
     }
 
     /**
+     * The account that owns the credential {@code authorizationHeader} names, read as {@link #authorizeForwarded}
+     * reads its caller's: a browser POST's form credential, which no filter reads.
+     */
+    public String credentialAccountId(String authorizationHeader) {
+        return resolveCredentialAccountId(accountResolver.extractAccessKeyId(authorizationHeader), authorizationHeader);
+    }
+
+    /**
      * As the public overloads; a denial is also recorded in CloudTrail when {@code deniedEvent} is given,
      * {@code requestConditions}, when given, joins the condition context, and an account's root key is checked as the
      * account's root, its service control policies aside, when {@code accountRootChecked} is set

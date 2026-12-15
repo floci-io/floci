@@ -2,6 +2,8 @@ package io.floci.aws.core.common;
 
 import jakarta.enterprise.context.RequestScoped;
 
+import java.util.function.Supplier;
+
 /**
  * Holds per-request derived values, account ID, region and partition, extracted from the
  * incoming AWS credential and Authorization header. Populated by
@@ -31,6 +33,20 @@ public class RequestContext {
 
     public void setAccountId(String accountId) {
         this.accountId = accountId;
+    }
+
+    /**
+     * What {@code work} gives run as a request of {@code accountId}, whose stores it reads, the request's own account
+     * restored after it, whatever it throws: a browser POST names its caller only in its form.
+     */
+    public <T> T asAccount(String accountId, Supplier<T> work) {
+        String own = this.accountId;
+        this.accountId = accountId;
+        try {
+            return work.get();
+        } finally {
+            this.accountId = own;
+        }
     }
 
     public String getRegion() {

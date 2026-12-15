@@ -4459,7 +4459,6 @@ public class S3Controller {
             throw new AwsException("InvalidArgument",
                 "KMS key ID requires aws:kms or aws:kms:dsse server-side encryption.", 400);
         }
-        Map<String, List<String>> requestConditions = S3ObjectActions.encryptionConditions(encryption, kmsKeyId);
 
         /*
          * IamEnforcementFilter's own filter() method only ever sees the Authorization header or,
@@ -4474,6 +4473,15 @@ public class S3Controller {
         String credential = lcFields.get("x-amz-credential");
         rejectUnknownPostRegion(credential);
         rejectClosedPostAccount(credential);
+        // The form's KMS key is read as a PutObject's header is, where S3 reads it: in the bucket's Region and the
+        // account of the form's credential, the caller's, read as a request of that account, as KMS reads a caller's
+        // own keys, the AWS managed key under alias/aws/s3 included. A form naming none is read in the request's.
+        String formAccount = credential == null || credential.isEmpty() ? requestContext.getAccountId()
+                : iamEnforcementFilter.credentialAccountId(AccountResolver.SIGV4_SCHEME + " Credential=" + credential);
+        String bucketRegion = s3Service.findBucketRegion(bucket).orElse(null);
+        Map<String, List<String>> requestConditions = requestContext.asAccount(formAccount,
+                () -> conditionContextResolver.withFoundResourceArns("s3:PutObject",
+                        S3ObjectActions.encryptionConditions(encryption, kmsKeyId), null, bucketRegion));
         boolean signedForm = isSignedPost(lcFields);
         String formPolicy = lcFields.get("policy");
         boolean hasPolicy = formPolicy != null && !formPolicy.isEmpty();
