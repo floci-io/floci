@@ -851,8 +851,12 @@ public class ApiGatewayExecuteController {
     private String cacheKeyFor(GatewayResponseScope scope, Stage stage, MethodSetting setting,
                                ApiGatewayResource resource, String path, Integration integration,
                                AuthorizerResult authorizerResult) {
-        if (stage == null || !stage.isCacheClusterEnabled()) return null;
-        if (setting == null || !setting.isCachingEnabled() || setting.getCacheTtlInSeconds() <= 0) return null;
+        if (stage == null || !stage.isCacheClusterEnabled()) {
+            return null;
+        }
+        if (setting == null || !setting.isCachingEnabled() || setting.getCacheTtlInSeconds() <= 0) {
+            return null;
+        }
 
         StringBuilder key = new StringBuilder();
         key.append(integration.getCacheNamespace() != null
