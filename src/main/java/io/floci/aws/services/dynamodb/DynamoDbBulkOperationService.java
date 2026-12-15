@@ -190,13 +190,13 @@ public class DynamoDbBulkOperationService implements Resettable {
             String tableStatus = table.getTableStatus();
             if (!"ACTIVE".equals(tableStatus) && !"UPDATING".equals(tableStatus)) {
                 throw new AwsException("ResourceInUseException",
-                        "Attempt to change a resource which is still in use: Table: " + table.getTableName()
+                        DynamoDbService.RESOURCE_IN_USE + "Table: " + table.getTableName()
                         + " is in " + tableStatus + " state", 400);
             }
             List<BulkOperation> active = activeOperations(region);
             if (active.stream().anyMatch(op -> op.getTableName().equals(table.getTableName()))) {
                 throw new AwsException("ResourceInUseException",
-                        "Attempt to change a resource which is still in use: Table: " + table.getTableName()
+                        DynamoDbService.RESOURCE_IN_USE + "Table: " + table.getTableName()
                         + " already has a bulk operation in progress", 400);
             }
             if (MAX_ACTIVE_PER_TIER <= active.stream()
