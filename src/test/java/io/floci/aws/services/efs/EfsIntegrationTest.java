@@ -1,5 +1,6 @@
 package io.floci.aws.services.efs;
 
+import io.floci.aws.testing.Ec2Requests;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
@@ -82,28 +83,46 @@ class EfsIntegrationTest {
             .body("ProvisionedThroughputInMibps", equalTo(50.0f));
     }
 
+    private static final String ACCOUNT = "000000000000";
+    private static final String REGION = "us-east-1";
+
+    /** A VPC and a subnet in {@code availabilityZone} made through the EC2 API: a mount target reads its placement there. */
+    private record Network(String vpcId, String subnetId) {}
+
+    private static Network networkIn(String availabilityZone, String thirdOctet) {
+        String vpcId = Ec2Requests.createVpc(ACCOUNT, "10." + thirdOctet + ".0.0/24");
+        String subnetId = Ec2Requests.ec2("CreateSubnet", ACCOUNT, REGION)
+                .formParam("VpcId", vpcId)
+                .formParam("CidrBlock", "10." + thirdOctet + ".0.0/25")
+                .formParam("AvailabilityZone", availabilityZone)
+                .post("/").then().statusCode(200).extract().path("CreateSubnetResponse.subnet.subnetId");
+        return new Network(vpcId, subnetId);
+    }
+
     @Test
     @Order(4)
     void createMountTarget() {
+        Network network = networkIn("us-east-1b", "41");
         mountTargetId = given()
             .contentType("application/json")
             .body("""
                 {
                     "FileSystemId": "%s",
-                    "SubnetId": "subnet-12345",
+                    "SubnetId": "%s",
                     "SecurityGroups": ["sg-11111"]
                 }
-                """.formatted(fileSystemId))
+                """.formatted(fileSystemId, network.subnetId()))
         .when()
             .post("/2015-02-01/mount-targets")
         .then()
             .statusCode(200)
             .body("MountTargetId", startsWith("fsmt-"))
             .body("FileSystemId", equalTo(fileSystemId))
-            .body("SubnetId", equalTo("subnet-12345"))
-            .body("AvailabilityZoneName", equalTo("us-east-1a"))
+            .body("SubnetId", equalTo(network.subnetId()))
+            .body("VpcId", equalTo(network.vpcId()))
+            .body("AvailabilityZoneName", equalTo("us-east-1b"))
             // The zone id EC2 reports for the same zone, so a mount target agrees with its subnet.
-            .body("AvailabilityZoneId", equalTo("use1-az1"))
+            .body("AvailabilityZoneId", equalTo("use1-az2"))
             .extract().jsonPath().getString("MountTargetId");
     }
 
@@ -307,9 +326,9 @@ class EfsIntegrationTest {
         given()
             .contentType("application/json")
             .body("""
-                {"FileSystemId": "%s", "SubnetId": "subnet-0123456789abcdef0",
+                {"FileSystemId": "%s", "SubnetId": "%s",
                  "IpAddressType": "IPV6_ONLY", "Ipv6Address": "2600:1f18::1"}
-                """.formatted(ipv6FileSystemId))
+                """.formatted(ipv6FileSystemId, networkIn("us-east-1a", "42").subnetId()))
         .when()
             .post("/2015-02-01/mount-targets")
         .then()
@@ -344,8 +363,8 @@ class EfsIntegrationTest {
         given()
             .contentType("application/json")
             .body("""
-                {"FileSystemId": "%s", "SubnetId": "subnet-0123456789abcdef0", "IpAddressType": "DUAL_STACK"}
-                """.formatted(dualFileSystemId))
+                {"FileSystemId": "%s", "SubnetId": "%s", "IpAddressType": "DUAL_STACK"}
+                """.formatted(dualFileSystemId, networkIn("us-east-1a", "43").subnetId()))
         .when()
             .post("/2015-02-01/mount-targets")
         .then()
@@ -366,17 +385,19 @@ class EfsIntegrationTest {
             .statusCode(201)
             .extract().jsonPath().getString("FileSystemId");
 
+        String subnetId = networkIn("us-east-1a", "44").subnetId();
         for (String contradiction : new String[] {
                 "\"IpAddressType\": \"IPV4_ONLY\", \"Ipv6Address\": \"2600:1f18::1\"",
                 "\"IpAddressType\": \"IPV6_ONLY\", \"IpAddress\": \"10.0.5.5\""}) {
             given()
                 .contentType("application/json")
                 .body("{\"FileSystemId\": \"" + fileSystemWithBadRequests
-                        + "\", \"SubnetId\": \"subnet-0123456789abcdef0\", " + contradiction + "}")
+                        + "\", \"SubnetId\": \"" + subnetId + "\", " + contradiction + "}")
             .when()
                 .post("/2015-02-01/mount-targets")
             .then()
-                .statusCode(400);
+                .statusCode(400)
+                .body(containsString("cannot be specified when IpAddressType"));
         }
 
         given()
@@ -415,5 +436,35 @@ class EfsIntegrationTest {
         .then()
             .statusCode(200)
             .body("MountTargets", empty());
+    }
+
+    @Test
+    @Order(40)
+    void createMountTargetInASubnetEc2DoesNotHoldIsRefused() {
+        String unknownSubnetFileSystemId = given()
+            .contentType("application/json")
+            .body("{\"CreationToken\": \"mount-target-unknown-subnet\"}")
+        .when()
+            .post("/2015-02-01/file-systems")
+        .then()
+            .statusCode(201)
+            .extract().jsonPath().getString("FileSystemId");
+
+        given()
+            .contentType("application/json")
+            .body("{\"FileSystemId\": \"%s\", \"SubnetId\": \"subnet-0123456789abcdef0\"}"
+                    .formatted(unknownSubnetFileSystemId))
+        .when()
+            .post("/2015-02-01/mount-targets")
+        .then()
+            .statusCode(400)
+            .body(containsString("SubnetNotFound"));
+
+        given()
+        .when()
+            .get("/2015-02-01/mount-targets?FileSystemId=" + unknownSubnetFileSystemId)
+        .then()
+            .statusCode(200)
+            .body("MountTargets", hasSize(0));
     }
 }
