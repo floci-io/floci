@@ -26,6 +26,7 @@ import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.stream.IntStream;
 
+import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
@@ -856,7 +857,7 @@ class ApplicationAutoScalingIntegrationTest {
                                 .scalableDimension(read).scheduledActionName("a")));
                 assertTrue(missing.awsErrorDetails().errorMessage().matches(
                         "No scheduled action found for service namespace: dynamodb, scalable target ID: "
-                                + "[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}, scheduled action name: a"));
+                                + UUID_PATTERN + ", scheduled action name: a"));
                 assertEquals(1, client.describeScheduledActions(b -> b.serviceNamespace("dynamodb")
                         .resourceId(resource).scheduledActionNames("a")).scheduledActions().size());
 

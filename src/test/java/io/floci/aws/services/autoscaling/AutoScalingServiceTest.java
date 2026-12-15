@@ -50,6 +50,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import java.util.zip.GZIPOutputStream;
 
+import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.anyList;
 import static org.mockito.Mockito.anyString;
@@ -1364,7 +1365,7 @@ class AutoScalingServiceTest {
         String policyArn = service.putScalingPolicy(REGION, "test-asg", "scale-out", "SimpleScaling",
                 "ChangeInCapacity", 1, 0, null, null).getPolicyArn();
         assertTrue(policyArn.matches("arn:aws:autoscaling:us-east-1:000000000000:scalingPolicy:"
-                + "\\p{XDigit}{8}(-\\p{XDigit}{4}){3}-\\p{XDigit}{12}:autoScalingGroupName/test-asg:"
+                + UUID_PATTERN + ":autoScalingGroupName/test-asg:"
                 + "policyName/scale-out"), policyArn);
         assertEquals(policyArn, service.putScalingPolicy(REGION, "test-asg", "scale-out", "SimpleScaling",
                 "ChangeInCapacity", 2, 0, null, null).getPolicyArn());
@@ -1372,7 +1373,7 @@ class AutoScalingServiceTest {
         String actionArn = service.putScheduledUpdateGroupAction(REGION, "test-asg", "morning",
                 null, null, "0 7 * * 1-5", null, 0, 1, 1).getScheduledActionArn();
         assertTrue(actionArn.matches("arn:aws:autoscaling:us-east-1:000000000000:scheduledUpdateGroupAction:"
-                + "\\p{XDigit}{8}(-\\p{XDigit}{4}){3}-\\p{XDigit}{12}:autoScalingGroupName/test-asg:"
+                + UUID_PATTERN + ":autoScalingGroupName/test-asg:"
                 + "scheduledActionName/morning"), actionArn);
         assertEquals(actionArn, service.putScheduledUpdateGroupAction(REGION, "test-asg", "morning",
                 null, null, "0 8 * * 1-5", null, 0, 1, 1).getScheduledActionArn());
