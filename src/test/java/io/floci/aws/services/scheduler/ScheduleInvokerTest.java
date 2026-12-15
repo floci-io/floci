@@ -20,6 +20,7 @@ import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.SqsParameters;
 import io.floci.aws.services.scheduler.model.Target;
 import io.floci.aws.services.sns.SnsService;
+import io.floci.aws.services.sqs.SqsJsonHandler;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.services.stepfunctions.StepFunctionsService;
@@ -37,6 +38,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -46,10 +48,12 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.AdditionalMatchers.aryEq;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
@@ -68,6 +72,7 @@ class ScheduleInvokerTest {
     private static final Instant SCHEDULED_AT = Instant.parse("2026-04-21T09:17:54Z");
 
     private SqsService sqsService;
+    private SqsJsonHandler sqsJson;
     private LambdaService lambdaService;
     private SnsService snsService;
     private EventBridgeService eventBridgeService;
@@ -79,6 +84,7 @@ class ScheduleInvokerTest {
     @BeforeEach
     void setUp() {
         sqsService = mock(SqsService.class);
+        sqsJson = mock(SqsJsonHandler.class);
         lambdaService = mock(LambdaService.class);
         snsService = mock(SnsService.class);
         eventBridgeService = mock(EventBridgeService.class);
@@ -98,7 +104,7 @@ class ScheduleInvokerTest {
         when(config.baseUrl()).thenReturn("http://localhost:4566");
         ServiceRegistry serviceRegistry = mock(ServiceRegistry.class);
         when(serviceRegistry.isServiceEnabled("redshift-data")).thenReturn(redshiftEnabled && redshiftDataEnabled);
-        return new ScheduleInvoker(sqsService, lambdaService, snsService,
+        return new ScheduleInvoker(sqsService, sqsJson, lambdaService, snsService,
                 eventBridgeService, ecsService, stepFunctionsService, redshiftDataService,
                 JacksonConfig.jsonMapper(), config, regionResolver, serviceRegistry);
     }
@@ -122,7 +128,7 @@ class ScheduleInvokerTest {
     }
 
     @Test
-    void aScheduleWithoutAnArnLivesInTheDeploymentDefaultRegion() {
+    void aScheduleWithoutAnArnLivesInTheDeploymentDefaultRegion() throws Exception {
         ScheduleInvoker chinaInvoker = invoker(true, true, new RegionResolver("cn-north-1", "000000000000"));
         Target target = new Target();
         target.setArn("arn:aws:scheduler:::aws-sdk:sqs:sendMessage");
@@ -132,13 +138,11 @@ class ScheduleInvokerTest {
         schedule.setTarget(target);
 
         chinaInvoker.invoke(schedule, SCHEDULED_AT);
-        verify(sqsService).sendMessage(eq("http://localhost:4566/000000000000/q"), eq("hi"), eq(0),
-                isNull(), isNull(), any(), eq("cn-north-1"));
+        verify(sqsJson).handle(eq("SendMessage"), any(), eq("cn-north-1"));
 
         schedule.setArn("arn:aws:scheduler:eu-west-1:000000000000:schedule/default/nightly");
         chinaInvoker.invoke(schedule, SCHEDULED_AT);
-        verify(sqsService).sendMessage(eq("http://localhost:4566/000000000000/q"), eq("hi"), eq(0),
-                isNull(), isNull(), any(), eq("eu-west-1"));
+        verify(sqsJson).handle(eq("SendMessage"), any(), eq("eu-west-1"));
     }
 
     @Test
@@ -341,59 +345,69 @@ class ScheduleInvokerTest {
                 any(), any(), any(), any());
     }
 
-    @Test
-    void universalSqsSendMessageReadsQueueUrlBodyAndFifoIdsFromInputWithoutAttributes() {
-        Target target = new Target();
-        target.setArn("arn:aws:scheduler:::aws-sdk:sqs:sendMessage");
-        target.setRoleArn("arn:aws:iam::000000000000:role/x");
-        target.setInput("{\"QueueUrl\":\"http://localhost:4566/000000000000/q.fifo\","
-                + "\"MessageBody\":\"hi\",\"MessageGroupId\":\"g1\","
-                + "\"MessageDeduplicationId\":\"dedup-1\"}");
-
-        invoke(target, "us-east-1");
-
-        verify(sqsService).sendMessage(eq("http://localhost:4566/000000000000/q.fifo"),
-                eq("hi"), eq(0), eq("g1"), eq("dedup-1"),
-                argThat(attrs -> attrs == null || attrs.isEmpty()), eq("us-east-1"));
+    private JsonNode sentRequest() throws Exception {
+        ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
+        verify(sqsJson).handle(eq("SendMessage"), request.capture(), eq("us-east-1"));
+        return request.getValue();
     }
 
     @Test
-    void universalSqsSendMessageForwardsStringAndBinaryMessageAttributesWithoutBase64Decoding() {
-        String queueUrl = "http://localhost:4566/000000000000/q.fifo";
-        // AWS delivers a base64-looking BinaryValue as its own text, it does not decode it
-        String binaryValueBase64 = "aGVsbG8=";
+    void universalSqsSendMessagePassesTheInputToTheSqsJsonHandler() throws Exception {
+        String input = "{\"QueueUrl\":\"http://localhost:4566/000000000000/q.fifo\","
+                + "\"MessageBody\":\"hi\",\"MessageGroupId\":\"g1\","
+                + "\"MessageDeduplicationId\":\"dedup-1\",\"DelaySeconds\":5,"
+                + "\"MessageSystemAttributes\":{\"AWSTraceHeader\":{\"DataType\":\"String\","
+                + "\"StringValue\":\"Root=1-5759e988-bd862e3fe1be46a994272793\"}}}";
         Target target = new Target();
         target.setArn("arn:aws:scheduler:::aws-sdk:sqs:sendMessage");
         target.setRoleArn("arn:aws:iam::000000000000:role/x");
-        target.setInput("{\"QueueUrl\":\"" + queueUrl + "\","
-                + "\"MessageBody\":\"hi\","
-                + "\"MessageGroupId\":\"g1\","
-                + "\"MessageDeduplicationId\":\"dedup-1\","
-                + "\"MessageAttributes\":{"
-                + "\"StringAttr\":{\"DataType\":\"String.Custom\",\"StringValue\":\"value\"},"
-                + "\"BinaryAttr\":{\"DataType\":\"Binary.Custom\",\"BinaryValue\":\""
-                + binaryValueBase64 + "\"}}}");
+        target.setInput(input);
 
         invoke(target, "us-east-1");
 
-        ArgumentCaptor<Map<String, MessageAttributeValue>> attributesCaptor = ArgumentCaptor.captor();
-        verify(sqsService).sendMessage(eq(queueUrl), eq("hi"), eq(0), eq("g1"), eq("dedup-1"),
-                attributesCaptor.capture(), eq("us-east-1"));
+        assertEquals(JacksonConfig.jsonMapper().readTree(input), sentRequest());
+        verify(sqsService, never()).sendMessage(anyString(), anyString(), anyInt(), any(), any(), any(), anyString());
+    }
 
-        Map<String, MessageAttributeValue> attributes = attributesCaptor.getValue();
-        assertEquals(2, attributes.size());
+    @Test
+    void universalSqsSendMessageEncodesBinaryValuesSoTheHandlerDecodesToTheirText() throws Exception {
+        String input = "{\"QueueUrl\":\"http://localhost:4566/000000000000/q\","
+                + "\"MessageBody\":\"hi\","
+                + "\"MessageAttributes\":{"
+                + "\"StringAttr\":{\"DataType\":\"String.Custom\",\"StringValue\":\"value\"},"
+                + "\"BinaryAttr\":{\"DataType\":\"Binary.Custom\",\"BinaryValue\":\"aGVsbG8=\"}},"
+                + "\"MessageSystemAttributes\":{"
+                + "\"AWSTraceHeader\":{\"DataType\":\"Binary\",\"BinaryValue\":\"aGVsbG8=\"}}}";
+        Target target = new Target();
+        target.setArn("arn:aws:scheduler:::aws-sdk:sqs:sendMessage");
+        target.setRoleArn("arn:aws:iam::000000000000:role/x");
+        target.setInput(input);
+        String encoded = Base64.getEncoder().encodeToString("aGVsbG8=".getBytes(StandardCharsets.UTF_8));
 
-        MessageAttributeValue stringAttribute = attributes.get("StringAttr");
-        assertNotNull(stringAttribute);
-        assertEquals("String.Custom", stringAttribute.getDataType());
-        assertEquals("value", stringAttribute.getStringValue());
-        assertNull(stringAttribute.getBinaryValue());
+        invoke(target, "us-east-1");
 
-        MessageAttributeValue binaryAttribute = attributes.get("BinaryAttr");
-        assertNotNull(binaryAttribute);
-        assertEquals("Binary.Custom", binaryAttribute.getDataType());
-        assertArrayEquals(binaryValueBase64.getBytes(StandardCharsets.UTF_8), binaryAttribute.getBinaryValue());
-        assertNull(binaryAttribute.getStringValue());
+        JsonNode request = sentRequest();
+        assertEquals("value", request.path("MessageAttributes").path("StringAttr").path("StringValue").asString());
+        assertEquals("String.Custom", request.path("MessageAttributes").path("StringAttr").path("DataType").asString());
+        assertEquals(encoded, request.path("MessageAttributes").path("BinaryAttr").path("BinaryValue").asString());
+        assertEquals(encoded,
+                request.path("MessageSystemAttributes").path("AWSTraceHeader").path("BinaryValue").asString());
+        assertEquals(input, target.getInput());
+    }
+
+    @Test
+    void universalSqsSendMessageFailureReachesTheCallerUnchanged() throws Exception {
+        AwsException refused = new AwsException("AWS.SimpleQueueService.UnsupportedOperation",
+                "Message attribute list values in SendMessage operation are not supported.", 400);
+        when(sqsJson.handle(eq("SendMessage"), any(), eq("us-east-1"))).thenThrow(refused);
+        Target target = new Target();
+        target.setArn("arn:aws:scheduler:::aws-sdk:sqs:sendMessage");
+        target.setRoleArn("arn:aws:iam::000000000000:role/x");
+        target.setInput("{\"QueueUrl\":\"http://localhost:4566/000000000000/q\",\"MessageBody\":\"hi\"}");
+
+        AwsException thrown = assertThrows(AwsException.class, () -> invoke(target, "us-east-1"));
+
+        assertSame(refused, thrown);
     }
 
     @Test
@@ -507,52 +521,22 @@ class ScheduleInvokerTest {
     }
 
     @Test
-    void universalSqsSendMessageUsesUtf8BytesOfRawBinaryValue() {
-        String queueUrl = "http://localhost:4566/000000000000/q";
+    void universalSqsSendMessageUsesUtf8BytesOfRawBinaryValue() throws Exception {
         Target target = new Target();
         target.setArn("arn:aws:scheduler:::aws-sdk:sqs:sendMessage");
         target.setRoleArn("arn:aws:iam::000000000000:role/x");
         // Protobuf-like payload with control characters plus U+0080 and U+00FF, as JSON escapes
-        target.setInput("{\"QueueUrl\":\"" + queueUrl + "\","
+        target.setInput("{\"QueueUrl\":\"http://localhost:4566/000000000000/q\","
                 + "\"MessageBody\":\"hi\","
                 + "\"MessageAttributes\":{"
                 + "\"BinaryAttr\":{\"DataType\":\"Binary\",\"BinaryValue\":\"\\nA\\u0080\\u0001\\u00ff\\u0000B\"}}}");
 
         invoke(target, "us-east-1");
 
-        ArgumentCaptor<Map<String, MessageAttributeValue>> attributesCaptor = ArgumentCaptor.captor();
-        verify(sqsService).sendMessage(eq(queueUrl), eq("hi"), eq(0), isNull(), isNull(),
-                attributesCaptor.capture(), eq("us-east-1"));
-
         // Same bytes real AWS delivers for this Input: the UTF-8 encoding of the decoded JSON string
         byte[] expected = {0x0a, 0x41, (byte) 0xc2, (byte) 0x80, 0x01, (byte) 0xc3, (byte) 0xbf, 0x00, 0x42};
-        assertArrayEquals(expected, attributesCaptor.getValue().get("BinaryAttr").getBinaryValue());
-    }
-
-    @Test
-    void universalSqsSendMessageSkipsAttributesWithoutDataType() {
-        String queueUrl = "http://localhost:4566/000000000000/q.fifo";
-        Target target = new Target();
-        target.setArn("arn:aws:scheduler:::aws-sdk:sqs:sendMessage");
-        target.setRoleArn("arn:aws:iam::000000000000:role/x");
-        target.setInput("{\"QueueUrl\":\"" + queueUrl + "\","
-                + "\"MessageBody\":\"hi\","
-                + "\"MessageGroupId\":\"g1\","
-                + "\"MessageDeduplicationId\":\"dedup-1\","
-                + "\"MessageAttributes\":{"
-                + "\"MissingType\":{\"StringValue\":\"ignored\"},"
-                + "\"Valid\":{\"DataType\":\"String\",\"StringValue\":\"value\"}"
-                + "}}");
-
-        invoke(target, "us-east-1");
-
-        ArgumentCaptor<Map<String, MessageAttributeValue>> attributesCaptor = ArgumentCaptor.captor();
-        verify(sqsService).sendMessage(eq(queueUrl), eq("hi"), eq(0), eq("g1"), eq("dedup-1"),
-                attributesCaptor.capture(), eq("us-east-1"));
-
-        Map<String, MessageAttributeValue> attributes = attributesCaptor.getValue();
-        assertEquals(1, attributes.size());
-        assertEquals("value", attributes.get("Valid").getStringValue());
+        String encoded = sentRequest().path("MessageAttributes").path("BinaryAttr").path("BinaryValue").asString();
+        assertArrayEquals(expected, Base64.getDecoder().decode(encoded));
     }
 
     @Test
@@ -816,7 +800,7 @@ class ScheduleInvokerTest {
     }
 
     @Test
-    void universalTargetInputHasContextAttributesReplacedBeforeTheCall() {
+    void universalTargetInputHasContextAttributesReplacedBeforeTheCall() throws Exception {
         Target target = new Target();
         target.setArn("arn:aws:scheduler:::aws-sdk:sqs:sendMessage");
         target.setRoleArn("arn:aws:iam::000000000000:role/x");
@@ -826,9 +810,8 @@ class ScheduleInvokerTest {
 
         invoker.invoke(scheduleIn("us-east-1", target), SCHEDULED_AT, "0123456789abcdef", 2);
 
-        verify(sqsService).sendMessage(eq("http://localhost:4566/000000000000/q"),
-                eq(SCHEDULE_ARN + "|2026-04-21T09:17:54Z|0123456789abcdef|2"), eq(0), isNull(), isNull(),
-                argThat(attrs -> attrs == null || attrs.isEmpty()), eq("us-east-1"));
+        assertEquals(SCHEDULE_ARN + "|2026-04-21T09:17:54Z|0123456789abcdef|2",
+                sentRequest().path("MessageBody").asString());
     }
 
     @Test

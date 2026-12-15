@@ -35,6 +35,7 @@ final class SchedulerTestHarness {
     static final String REGION = "us-east-1";
     static final String ROLE_ARN = "arn:aws:iam::000000000000:role/scheduler-role";
 
+    private static final String ACCOUNT = "000000000000";
     private static final String SFN_CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final DateTimeFormatter SCHEDULE_TIME =
@@ -47,6 +48,7 @@ final class SchedulerTestHarness {
     private final List<String> scheduleNames = new ArrayList<>();
     private final List<ScheduleDispatcher> dispatchers = new ArrayList<>();
     private final List<String> stateMachineArns = new ArrayList<>();
+    private final List<String> queueUrls = new ArrayList<>();
 
     SchedulerTestHarness(SchedulerService schedulerService, ScheduleInvoker scheduleInvoker,
                          SqsService sqsService, EmulatorConfig config) {
@@ -123,6 +125,16 @@ final class SchedulerTestHarness {
     ScheduleDispatcher unscopedDispatcher() {
         return track(new ScheduleDispatcher(schedulerService, scheduleInvoker, sqsService, config,
                 new RegionResolver(config)));
+    }
+
+    String createQueue(String queueName) {
+        String queueUrl = sqsService.createQueue(queueName, Map.of(), REGION).getQueueUrl();
+        queueUrls.add(queueUrl);
+        return queueUrl;
+    }
+
+    static String queueArn(String queueName) {
+        return "arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":" + queueName;
     }
 
     String createStateMachine(String name, String definition) {
@@ -206,6 +218,9 @@ final class SchedulerTestHarness {
             given().header("X-Amz-Target", "AWSStepFunctions.DeleteStateMachine")
                     .contentType(SFN_CONTENT_TYPE).body(Map.of("stateMachineArn", stateMachineArn))
                     .when().post("/").then().statusCode(200);
+        }
+        for (String queueUrl : queueUrls) {
+            sqsService.deleteQueue(queueUrl, REGION);
         }
     }
 

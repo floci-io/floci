@@ -19,12 +19,11 @@ import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
-import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.REGION;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.atExpression;
+import static io.floci.aws.services.scheduler.SchedulerTestHarness.queueArn;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.uniqueName;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -37,7 +36,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class SchedulerContextAttributesIntegrationTest {
 
-    private static final String ACCOUNT = "000000000000";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String CONTEXT_INPUT = "{\"arn\":\"<aws.scheduler.schedule-arn>\","
             + "\"time\":\"<aws.scheduler.scheduled-time>\","
@@ -56,7 +54,6 @@ class SchedulerContextAttributesIntegrationTest {
     @Inject
     EmulatorConfig config;
 
-    private final List<String> queueUrls = new ArrayList<>();
     private SchedulerTestHarness harness;
 
     @BeforeEach
@@ -67,15 +64,12 @@ class SchedulerContextAttributesIntegrationTest {
     @AfterEach
     void cleanUp() {
         harness.cleanUp();
-        for (String queueUrl : queueUrls) {
-            sqsService.deleteQueue(queueUrl, REGION);
-        }
     }
 
     @Test
     void atScheduleDeliversInputWithContextAttributesReplaced() throws Exception {
         String queueName = uniqueName("ctx-at-q");
-        String queueUrl = createQueue(queueName);
+        String queueUrl = harness.createQueue(queueName);
         String scheduleName = uniqueName("ctx-at");
         Instant fireAt = Instant.now().plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
         harness.createSchedule(scheduleName, atExpression(fireAt), "ENABLED", queueArn(queueName), CONTEXT_INPUT);
@@ -96,7 +90,7 @@ class SchedulerContextAttributesIntegrationTest {
     @Test
     void rateScheduleDeliversEachOccurrenceWithItsScheduledTime() throws Exception {
         String queueName = uniqueName("ctx-rate-q");
-        String queueUrl = createQueue(queueName);
+        String queueUrl = harness.createQueue(queueName);
         String scheduleName = uniqueName("ctx-rate");
         Instant firstFire = harness.createRecurringSchedule(scheduleName, "rate(1 minute)", queueArn(queueName),
                 CONTEXT_INPUT);
@@ -122,7 +116,7 @@ class SchedulerContextAttributesIntegrationTest {
         ScheduleDispatcher dispatcher = harness.dispatcherFor(scheduleName);
 
         dispatcher.tick(fireAt.plusSeconds(1));
-        String queueUrl = createQueue(queueName);
+        String queueUrl = harness.createQueue(queueName);
         dispatcher.tick(fireAt.plusSeconds(120));
 
         JsonNode body = singleBody(queueUrl);
@@ -136,7 +130,7 @@ class SchedulerContextAttributesIntegrationTest {
     void deadLetterBodyMatchesLastAttemptContext(boolean expiresByAge) throws Exception {
         String queueName = uniqueName("ctx-missing-q");
         String dlqName = uniqueName("ctx-dlq");
-        String dlqUrl = createQueue(dlqName);
+        String dlqUrl = harness.createQueue(dlqName);
         String scheduleName = uniqueName("ctx-dlq-schedule");
         Instant fireAt = Instant.now().plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
         harness.createSchedule(scheduleName, atExpression(fireAt), "ENABLED", queueArn(queueName), CONTEXT_INPUT);
@@ -171,7 +165,7 @@ class SchedulerContextAttributesIntegrationTest {
     @Test
     void inputWithoutContextAttributesIsDeliveredUnchanged() {
         String queueName = uniqueName("ctx-plain-q");
-        String queueUrl = createQueue(queueName);
+        String queueUrl = harness.createQueue(queueName);
         String scheduleName = uniqueName("ctx-plain");
         Instant fireAt = Instant.now().plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
         String input = "{\"hello\":\"<world>\",\"n\":1}";
@@ -187,7 +181,7 @@ class SchedulerContextAttributesIntegrationTest {
     @Test
     void executionIdsDifferBetweenOccurrences() throws Exception {
         String queueName = uniqueName("ctx-ids-q");
-        String queueUrl = createQueue(queueName);
+        String queueUrl = harness.createQueue(queueName);
         String scheduleName = uniqueName("ctx-ids");
         Instant firstFire = harness.createRecurringSchedule(scheduleName, "rate(1 minute)", queueArn(queueName),
                 CONTEXT_INPUT);
@@ -209,15 +203,5 @@ class SchedulerContextAttributesIntegrationTest {
         String body = messages.get(0).getBody();
         assertTrue(!body.contains("<aws.scheduler."), body);
         return MAPPER.readTree(body);
-    }
-
-    private String createQueue(String queueName) {
-        String queueUrl = sqsService.createQueue(queueName, Map.of(), REGION).getQueueUrl();
-        queueUrls.add(queueUrl);
-        return queueUrl;
-    }
-
-    private static String queueArn(String queueName) {
-        return "arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":" + queueName;
     }
 }
