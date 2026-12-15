@@ -182,6 +182,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     private static final String MIN_COMPRESSION_PATH = "/minimumCompressionSize";
     /** The largest {@code minimumCompressionSize} AWS accepts: 10 MiB. */
     private static final int MAX_MINIMUM_COMPRESSION_SIZE = 10_485_760;
+    /** A stage's cache cluster size, in GB, when one is enabled without a size. */
+    private static final String DEFAULT_CACHE_CLUSTER_SIZE = "0.5";
     private static final String TLS_1_2 = "TLS_1_2";
     /** The API type a mapping to a REST API is stored with, beside a v2 API's protocol type. */
     private static final String REST_API_TYPE = "REST";
@@ -1120,7 +1122,10 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
      * Points {@code stageName} at {@code deploymentId}, creating the stage if it doesn't exist.
      *
      * <p>The API does not document collision behavior. Repointing preserves existing stage
-     * settings and supports repeated deployments.
+     * settings and supports repeated deployments. The request's {@code cacheClusterEnabled},
+     * {@code cacheClusterSize} and {@code tracingEnabled} apply to the stage, and a redeploy that
+     * leaves one out keeps the stage's, as AWS does (measured): {@code cacheClusterEnabled: false}
+     * turns an existing cache cluster off, keeping its size.
      */
     private synchronized void deployStage(String region, String apiId, String stageName, String deploymentId,
                                           Map<String, Object> request) {
@@ -1142,9 +1147,29 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         if (variables != null) {
             stage.setVariables(variables);
         }
+        applyCacheClusterAndTracing(stage, request);
 
         stageStore.put(key, stage);
         LOG.infov("Deployed stage {0} of API {1} to deployment {2}", stageName, apiId, deploymentId);
+    }
+
+    /**
+     * Applies a CreateStage or CreateDeployment request's {@code cacheClusterEnabled},
+     * {@code cacheClusterSize} and {@code tracingEnabled} to {@code stage}, each one the request
+     * carries, keeping the stage's own where it carries none. A size applies when the cache cluster
+     * ends up enabled, and an enabled cluster given none keeps its own or gets 0.5 GB.
+     */
+    private static void applyCacheClusterAndTracing(Stage stage, Map<String, Object> request) {
+        if (request.get("cacheClusterEnabled") instanceof Boolean cacheClusterEnabled) {
+            stage.setCacheClusterEnabled(cacheClusterEnabled);
+        }
+        if (stage.isCacheClusterEnabled()) {
+            stage.setCacheClusterSize(request.get("cacheClusterSize") instanceof String size ? size
+                    : Objects.requireNonNullElse(stage.getCacheClusterSize(), DEFAULT_CACHE_CLUSTER_SIZE));
+        }
+        if (request.get("tracingEnabled") instanceof Boolean tracingEnabled) {
+            stage.setTracingEnabled(tracingEnabled);
+        }
     }
 
     public List<Deployment> getDeployments(String region, String apiId) {
@@ -1285,12 +1310,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         Map<String, String> variables = (Map<String, String>) request.get("variables");
         if (variables != null) stage.setVariables(variables);
 
-        if (Boolean.TRUE.equals(request.get("cacheClusterEnabled"))) {
-            stage.setCacheClusterEnabled(true);
-            stage.setCacheClusterSize((String) request.getOrDefault("cacheClusterSize", "0.5"));
-        }
-
-        stage.setTracingEnabled(Boolean.TRUE.equals(request.get("tracingEnabled")));
+        applyCacheClusterAndTracing(stage, request);
         if (request.get("tags") instanceof Map<?, ?> tags) {
             tags.forEach((k, v) -> {
                 if (k instanceof String key && v instanceof String val) stage.getTags().put(key, val);
