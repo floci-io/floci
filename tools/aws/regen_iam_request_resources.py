@@ -79,12 +79,14 @@ one id appended (`CreateListener` acts on a load balancer and makes `listener/ap
 tagging action a create's tags need is checked on it, as AWS checks it on the resource being tagged. A create
 that names another resource beside the one it makes, the pipeline a webhook connects to or the namespace a
 service is made in, marks the one it makes `made`, of a type, or with an ARN format's leading resource word,
-related to its name past the verb, so its tags are checked there alone. A create whose request carries tags,
-whose action acts on other types alone, makes the resource of the type it is named after when the request names
-every variable of it, a field of a top-level structure included (`makes`): Glue's `CreateConnection` acts on its
-connection type and the catalog, and its tags go on `connection/<ConnectionInput.Name>`. A variable its service
-mints, which no request names, stays open there as in every resource a create makes: EFS's `CreateAccessPoint` acts
-on its file system, and its tags go on `access-point/*`.
+related to its name past the verb, so its tags are checked there alone. A type the Service Authorization Reference
+stars as required in a create's own row (`required_types`) that the request names nothing of is one it makes too
+(`with_required_made`): `CreateFleet` requires `instance*` and launches its instances. A create whose request
+carries tags, whose action acts on other types alone, makes the resource of the type it is named after when the
+request names every variable of it, a field of a top-level structure included (`makes`): Glue's `CreateConnection`
+acts on its connection type and the catalog, and its tags go on `connection/<ConnectionInput.Name>`. A variable its
+service mints, which no request names, stays open there as in every resource a create makes: EFS's
+`CreateAccessPoint` acts on its file system, and its tags go on `access-point/*`.
 
 A type of no variables of its own, the account's one (Glue's `catalog`), is named by every request, so it is no
 alternative to the unnamed type a create makes: `CreateDatabase` is checked on it and on the database its
@@ -4648,6 +4650,7 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
     if uses is not None and not (uses and all("action" in use for use in uses)):
         resources = measured_resources(operation, types, formats, resources)
     resources = without_passed_roles(resources, operation)
+    resources = with_required_made(resources, operation, required_types(upstream["action"], types))
     resources = with_used(resources, scenario_types(upstream["action"], types))
     entry = {"action": upstream["action"], "types": types, **({"actions": actions} if actions else {}),
              "resources": resources}
@@ -5292,6 +5295,18 @@ def scenario_types(action: str, types: list[str]) -> set[str]:
         raise ValueError(f"{action}: a scenario of the Service Authorization Reference requires "
                          f"{sorted(required - set(types))}, which the Service Reference does not give it")
     return required
+
+
+def with_required_made(resources: list[dict], operation: str, required: set[str]) -> list[dict]:
+    """The resources and, for a create (`CREATING_RE`), each type the vendored Service Authorization Reference marks
+    the action as requiring (`required_types`) that no row of the operation names or makes, as one it makes: what a
+    create needs and its request names nothing of is what it creates. CreateFleet requires an `instance`, which its
+    request names none of, as it launches its instances; CreateImage a `snapshot`, which it makes of each of the
+    instance's volumes. An operation read through its targets (`id_targets`) returns before this, and is unchanged."""
+    if not CREATING_RE.match(operation.split(":", 1)[1]):
+        return resources
+    named = {kind for resource in resources for kind in _kinds(resource)}
+    return resources + [{"type": kind, "fill": {}, "made": True} for kind in sorted(required - named)]
 
 
 def with_used(resources: list[dict], required: set[str]) -> list[dict]:

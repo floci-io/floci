@@ -943,11 +943,13 @@ final class TagOnCreate {
      * where none is of it, in the request's partition, Region and account. So EC2's {@code RunInstances} is checked on
      * the instance with the instance's tags and on the volume with the volume's, as the EC2 User Guide's policies
      * require each of its own ("The tag must be applied to both instances and volumes"), and a volume's tags never
-     * stand in for an instance's nor refuse it. Every other resource is checked with each set, as are all of them for
-     * a request whose tags name no resource type.
+     * stand in for an instance's nor refuse it. A resource the create makes, among {@code created}, of a type no set
+     * names is checked with none of them, as it is made with none: a fleet's instances, where the request tags only
+     * the fleet. Every other resource is checked with each set, as are all of them for a request whose tags name no
+     * resource type.
      */
     static List<OwnCheck> ownChecks(Tagging tagging, String operation, String partition, String region,
-                                    String accountId, List<String> resources) {
+                                    String accountId, List<String> resources, List<String> created) {
         Map<String, String> arns = TagOnCreateMembers.table().resourceArns()
                 .getOrDefault(operation.substring(0, operation.indexOf(':')), Map.of());
         Map<String, List<TagSet>> byType = new LinkedHashMap<>();
@@ -975,12 +977,19 @@ final class TagOnCreate {
             sets.forEach(set -> contexts.add(requestTagContext(tagging, set)));
             checks.add(new OwnCheck(matching.isEmpty() ? List.of(arn) : matching, contexts));
         });
-        List<String> rest = resources.stream().filter(resource -> !typed.contains(resource)).toList();
+        List<String> untagged = resources.stream()
+                .filter(resource -> !typed.contains(resource) && created.contains(resource)).toList();
+        if (!untagged.isEmpty()) {
+            checks.add(new OwnCheck(untagged, List.of()));
+        }
+        List<String> rest = resources.stream()
+                .filter(resource -> !typed.contains(resource) && !untagged.contains(resource)).toList();
         if (!rest.isEmpty()) {
             checks.add(new OwnCheck(rest, requestTagContexts(tagging)));
             return checks;
         }
-        // Every resource is of a type a set names: a set naming none, and the keys a request removes, go on each.
+        // Every resource is of a type a set names, or made with none: a set naming none, and the keys a request
+        // removes, go on each.
         List<Map<String, List<String>>> untyped = new ArrayList<>();
         tagging.checked().stream().filter(set -> !byType.containsKey(set.resourceType()))
                 .forEach(set -> untyped.add(requestTagContext(tagging, set)));
