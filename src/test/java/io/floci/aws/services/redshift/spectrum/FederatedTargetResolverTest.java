@@ -116,6 +116,37 @@ class FederatedTargetResolverTest {
     }
 
     @Test
+    void resolvesAuroraMysqlClusterAndOpensConnectionWithMillisecondTimeouts() throws Exception {
+        DbCluster cluster = new DbCluster();
+        cluster.setDbClusterIdentifier("aurora-my");
+        cluster.setDbClusterArn("arn:aws:rds:us-east-1:000000000000:cluster:aurora-my");
+        cluster.setEngine(DatabaseEngine.MYSQL);
+        cluster.setEndpoint(new DbEndpoint("aurora-my.local", 13306));
+        cluster.setContainerHost("my-backend.internal");
+        cluster.setContainerPort(53306);
+        when(rdsService.listDbInstances(isNull(), eq(REGION))).thenReturn(List.of());
+        when(rdsService.listDbClusters(isNull(), eq(REGION))).thenReturn(List.of(cluster));
+        when(rdsService.connectablePort(cluster)).thenReturn(13306);
+
+        RdsBackendGate.Lease lease = mock(RdsBackendGate.Lease.class);
+        when(backendGate.enterRuntime(cluster.getDbClusterArn(), true)).thenReturn(lease);
+        when(endpointResolver.resolveBackendEndpoint(cluster.getDbClusterArn(), DatabaseEngine.MYSQL))
+                .thenReturn(new EndpointInfo("my-backend.internal", 53306));
+
+        ResolvedBackend resolved = resolver.resolve(binding(FederatedEngine.MYSQL, "aurora-my.local", 13306),
+                ACCOUNT, REGION);
+        assertThat(resolved.engine(), equalTo(DatabaseEngine.MYSQL));
+
+        try (RdsBackendConnector.BackendConnection handle = resolver.openConnection(resolved)) {
+            assertThat(openedUrl.get(), equalTo(
+                    "jdbc:mysql://my-backend.internal:53306/orders?sslMode=REQUIRED&allowPublicKeyRetrieval=false"));
+            assertThat(openedProps.get().getProperty("connectTimeout"), equalTo("5000"));
+            assertThat(openedProps.get().getProperty("socketTimeout"), equalTo("30000"));
+        }
+        verify(lease).close();
+    }
+
+    @Test
     void resolvesAuroraClusterByReaderOrCustomEndpoint() {
         DbCluster cluster = new DbCluster();
         cluster.setDbClusterIdentifier("aurora-1");
