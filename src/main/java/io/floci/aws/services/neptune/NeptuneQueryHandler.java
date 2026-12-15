@@ -129,8 +129,14 @@ public class NeptuneQueryHandler {
     }
 
     public List<String> instanceRowsXml(String filterId, String region) {
+        return instanceRowsXml(filterId, region, List.of());
+    }
+
+    /** The instance rows of the clusters a {@code db-cluster-id} filter names; every row when it is empty. */
+    public List<String> instanceRowsXml(String filterId, String region, Collection<String> clusterIds) {
         return service.listDbInstances(filterId).stream()
                 .filter(i -> inRegion(i.getDbInstanceArn(), region))
+                .filter(i -> RdsFamilyQuerySupport.inCluster(i.getDbClusterIdentifier(), i.getDbInstanceArn(), clusterIds))
                 .map(this::instanceInnerXml)
                 .toList();
     }

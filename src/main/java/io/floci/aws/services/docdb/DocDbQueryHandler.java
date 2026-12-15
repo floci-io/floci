@@ -137,7 +137,15 @@ public class DocDbQueryHandler {
     }
 
     public List<String> instanceRowsXml(String filterId) {
-        return service.listDbInstances(filterId).stream().map(this::instanceInnerXml).toList();
+        return instanceRowsXml(filterId, List.of());
+    }
+
+    /** The instance rows of the clusters a {@code db-cluster-id} filter names; every row when it is empty. */
+    public List<String> instanceRowsXml(String filterId, Collection<String> clusterIds) {
+        return service.listDbInstances(filterId).stream()
+                .filter(i -> RdsFamilyQuerySupport.inCluster(i.getDbClusterIdentifier(), i.getDbInstanceArn(), clusterIds))
+                .map(this::instanceInnerXml)
+                .toList();
     }
 
     private Response handleDescribeGlobalClusters(MultivaluedMap<String, String> params) {
