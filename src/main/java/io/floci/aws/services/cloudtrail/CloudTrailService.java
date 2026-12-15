@@ -565,7 +565,7 @@ public class CloudTrailService implements StoredResourceArns, Resettable {
     public void emitManagementEvent(ManagementEventInput in, String otherAccount, ObjectNode otherIdentity) {
         Instant eventTime = Instant.now();
         String sharedEventId = UUID.randomUUID().toString();
-        String requestId = in.requestId() != null ? in.requestId() : UUID.randomUUID().toString();
+        String requestId = in.requestId() != null ? in.requestId() : AwsRequestIds.current();
         emitManagementEvent(withIdentity(in, in.userIdentity(), requestId), eventTime, sharedEventId);
         RequestScopes.runAs(otherAccount, () ->
                 emitManagementEvent(withIdentity(in, otherIdentity, requestId), eventTime, sharedEventId));
