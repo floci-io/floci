@@ -1374,6 +1374,20 @@ public class DynamoDbService {
         return scopedItemsKey(storageKey) + "/index/" + indexName;
     }
 
+    void startIopsWindow(TableDefinition updated, String region) {
+        String canonicalTableName = updated.getTableName();
+        synchronized (tableControlLock(canonicalTableName, region)) {
+            String storageKey = regionKey(region, canonicalTableName);
+            boolean stored = tableStore.get(storageKey)
+                    .filter(table -> Objects.equals(table.getTableId(), updated.getTableId()))
+                    .filter(TableDefinition::isIopsUpdating)
+                    .isPresent();
+            if (stored && !pendingWindows.containsKey(scopedItemsKey(storageKey))) {
+                startUpdatingWindow(updated, region);
+            }
+        }
+    }
+
     /** Starts the window of each index UpdateTable stored as CREATING that has none yet. */
     void startIndexWindows(TableDefinition updated, String region) {
         String canonicalTableName = updated.getTableName();
@@ -3276,6 +3290,14 @@ public class DynamoDbService {
                     gsiDeletes, gsiUpdates, reservedCapacity(region), region);
         }
 
+        String currentBilling = table.getBillingMode() != null ? table.getBillingMode() : "PROVISIONED";
+        boolean billingSwitch = billingMode != null && !billingMode.equals(currentBilling);
+        boolean iopsChange = readCapacity != null || writeCapacity != null || billingSwitch;
+        if (iopsChange) {
+            // A table stored without warm throughput derives it from the capacity this change replaces.
+            table.setWarmReadUnitsPerSecond(table.getWarmReadUnitsPerSecond());
+            table.setWarmWriteUnitsPerSecond(table.getWarmWriteUnitsPerSecond());
+        }
         ProvisionedThroughput throughput = table.getProvisionedThroughput();
         if (readCapacity != null) {
             throughput.setPendingReadCapacityUnits(readCapacity);
@@ -3283,7 +3305,6 @@ public class DynamoDbService {
         if (writeCapacity != null) {
             throughput.setPendingWriteCapacityUnits(writeCapacity);
         }
-        boolean billingSwitch = billingMode != null && !billingMode.equals(table.getBillingMode());
         if (billingSwitch) {
             table.setBillingMode(billingMode);
             if ("PAY_PER_REQUEST".equals(billingMode)) {
@@ -3293,7 +3314,7 @@ public class DynamoDbService {
             // A billing switch shows its capacity at once. Only its warm throughput waits for the window.
             takePendingCapacity(throughput);
         }
-        if (readCapacity != null || writeCapacity != null || billingSwitch) {
+        if (iopsChange) {
             table.setIopsUpdating(true);
             if (!fromApi || tableStateWindows.updatingMs() == 0) {
                 applyPendingThroughput(table);
@@ -3389,7 +3410,7 @@ public class DynamoDbService {
     void requireNoChangeDuringIndexAllocation(String tableName, boolean provisionedThroughput, String billingMode,
                                               boolean onDemandThroughput, boolean streamSpecification,
                                               String tableClass, String region) {
-        TableDefinition table = tableStore.get(regionKey(region, canonicalTableName(region, tableName))).orElse(null);
+        TableDefinition table = findTable(tableName, region).orElse(null);
         if (table == null) {
             return;
         }
@@ -3422,7 +3443,7 @@ public class DynamoDbService {
     void requireNoChangeDuringIopsUpdate(String tableName, boolean provisionedThroughput, String billingMode,
                                          boolean streamSpecification, boolean tableClass,
                                          boolean indexCreateOrDelete, String region) {
-        TableDefinition table = tableStore.get(regionKey(region, canonicalTableName(region, tableName))).orElse(null);
+        TableDefinition table = findTable(tableName, region).orElse(null);
         if (table == null || !table.isIopsUpdating()) {
             return;
         }

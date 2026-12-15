@@ -615,11 +615,13 @@ public class NativeDynamoDbJsonHandler {
 
     private Response handleDescribeTable(JsonNode request, String region) {
         String tableName = JsonNodes.asText(request.path("TableName"));
-        TableDefinition table = dynamoDbService.describeTable(tableName, region);
-
         ObjectNode response = objectMapper.createObjectNode();
-        response.set("Table", "DELETING".equals(table.getTableStatus())
-                ? deletingTableNode(table) : tableToNode(table));
+        // The windows' timers change the table under this lock, so the answer never mixes both sides of one.
+        synchronized (dynamoDbService.tableControlLock(tableName, region)) {
+            TableDefinition table = dynamoDbService.describeTable(tableName, region);
+            response.set("Table", "DELETING".equals(table.getTableStatus())
+                    ? deletingTableNode(table) : tableToNode(table));
+        }
         return Response.ok(response).build();
     }
 
@@ -2308,6 +2310,10 @@ public class NativeDynamoDbJsonHandler {
 
         if (!gsiThroughputUpdates.isEmpty()) {
             TableDefinition currentTable = dynamoDbService.describeTable(tableName, region);
+            // DynamoDB refuses a change during a throughput change before the quota and index checks below.
+            dynamoDbService.requireNoChangeDuringIopsUpdate(tableName, throughput != null, settings.billingMode(),
+                    settings.streamEnabled() != null, settings.tableClass() != null,
+                    !gsiCreates.isEmpty() || !gsiDeletes.isEmpty(), region);
             if (throughput != null) {
                 DynamoDbCapacityQuotas.requireWithinTableQuota(
                         throughput.readCapacityUnits(), throughput.writeCapacityUnits(), region);
@@ -2389,9 +2395,10 @@ public class NativeDynamoDbJsonHandler {
                 }
                 tableNode = tableToNode(table);
             } finally {
-                // An update that fails after it stored a new index still leaves that index a window to end.
+                // An update that fails after it stored a new index or throughput still leaves it a window to end.
                 if (before != null) {
                     dynamoDbService.startIndexWindows(before, region);
+                    dynamoDbService.startIopsWindow(before, region);
                 }
             }
         }

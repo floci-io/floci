@@ -6,6 +6,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.dynamodb.backend.DynamoDbTableAccess;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
@@ -23,6 +24,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -588,6 +590,126 @@ class DynamoDbTableStateWindowTest {
         assertEquals(7L, table.getProvisionedThroughput().getWriteCapacityUnits());
         assertEquals(6L, table.getWarmReadUnitsPerSecond());
         assertThat(table.isIopsUpdating(), is(false));
+    }
+
+    @Test
+    void updateTable_iopsUpdating_countsThePendingIncreaseAgainstTheAccountQuota() {
+        useWindows(0, 0, WINDOW_MS);
+        for (String name : List.of("Aaa", "Bbb", "Ccc")) {
+            call("CreateTable", createRequest(name, ""));
+        }
+        call("UpdateTable", "{\"TableName\": \"Aaa\", \"ProvisionedThroughput\": "
+                + "{\"ReadCapacityUnits\": 40000, \"WriteCapacityUnits\": 5}}");
+
+        AwsException e = refused("UpdateTable", "{\"TableName\": \"Bbb\", \"ProvisionedThroughput\": "
+                + "{\"ReadCapacityUnits\": 40000, \"WriteCapacityUnits\": 5}}");
+
+        assertThat(e.getErrorCode(), is("LimitExceededException"));
+    }
+
+    @Test
+    void updateTable_iopsUpdating_checksAnIndexIncreaseOnTopOfThePendingTableIncrease() {
+        useWindows(0, 0, WINDOW_MS);
+        call("CreateTable", createRequest("Aaa", GSI));
+        call("CreateTable", createRequest("Bbb", ""));
+        call("UpdateTable", "{\"TableName\": \"Bbb\", \"ProvisionedThroughput\": "
+                + "{\"ReadCapacityUnits\": 39990, \"WriteCapacityUnits\": 5}}");
+        call("UpdateTable", "{\"TableName\": \"Aaa\", \"ProvisionedThroughput\": "
+                + "{\"ReadCapacityUnits\": 40000, \"WriteCapacityUnits\": 5}}");
+        String indexUpdate = "{\"TableName\": \"Aaa\", \"GlobalSecondaryIndexUpdates\": [{\"Update\": "
+                + "{\"IndexName\": \"byG\", \"ProvisionedThroughput\": "
+                + "{\"ReadCapacityUnits\": %d, \"WriteCapacityUnits\": 5}}}]}";
+
+        call("UpdateTable", indexUpdate.formatted(10));
+        AwsException e = refused("UpdateTable", indexUpdate.formatted(11));
+
+        assertThat(e.getErrorCode(), is("LimitExceededException"));
+    }
+
+    @Test
+    void updateTable_iopsUpdating_refusesBeforeTheQuotaAndIndexChecksOfAnIndexUpdate() {
+        useWindows(0, 0, WINDOW_MS);
+        call("CreateTable", createRequest("Tbl", GSI));
+        call("UpdateTable", throughputUpdate(6, 7));
+
+        assertIopsRefused("""
+                {"TableName": "Tbl", "ProvisionedThroughput": {"ReadCapacityUnits": 1000000, "WriteCapacityUnits": 1},
+                 "GlobalSecondaryIndexUpdates": [{"Update": {"IndexName": "nope",
+                   "ProvisionedThroughput": {"ReadCapacityUnits": 1000000, "WriteCapacityUnits": 1}}}]}
+                """, "Table IOPS are currently being updated.");
+    }
+
+    @Test
+    void updateTable_iopsUpdating_leavesInternalCallersAlone() {
+        useWindows(0, 0, WINDOW_MS);
+        call("CreateTable", createRequest("Tbl", ""));
+        call("UpdateTable", throughputUpdate(6, 7));
+
+        new NativeDynamoDbTableService(service, new DynamoDbStreamService(mapper, new InMemoryStorage<>()), null)
+                .updateThroughput("Tbl", new DynamoDbTableAccess.ThroughputChange(new DynamoDbTableAccess.ThroughputSpec(
+                        new DynamoDbTableAccess.CapacityUnits(8, 9), null), Map.of()), REGION);
+
+        assertShows(described(), 8, 9, 8, 9);
+        timer.endWindows();
+        assertShows(described(), 8, 9, 8, 9);
+        call("UpdateTable", throughputUpdate(10, 10));
+    }
+
+    @Test
+    void updateTable_provisionedModeOnATableStoredWithoutOne_isNoChange() {
+        useWindows(0, 0, WINDOW_MS);
+        call("CreateTable", createRequest("Tbl", ""));
+        service.describeTable("Tbl", REGION).setBillingMode(null);
+
+        call("UpdateTable", "{\"TableName\": \"Tbl\", \"BillingMode\": \"PROVISIONED\"}");
+
+        assertThat(service.describeTable("Tbl", REGION).isIopsUpdating(), is(false));
+        call("UpdateTable", throughputUpdate(6, 7));
+    }
+
+    @Test
+    void updateTable_onATableStoredWithoutWarmThroughput_keepsItsOldWarmThroughputUntilTheWindowEnds() {
+        useWindows(0, 0, WINDOW_MS);
+        call("CreateTable", createRequest("Tbl", ""));
+        TableDefinition stored = service.describeTable("Tbl", REGION);
+        stored.setWarmReadUnitsPerSecond(0);
+        stored.setWarmWriteUnitsPerSecond(0);
+
+        call("UpdateTable", "{\"TableName\": \"Tbl\", \"BillingMode\": \"PAY_PER_REQUEST\"}");
+
+        assertShows(described(), 0, 0, 5, 5);
+        timer.endWindows();
+        assertShows(described(), 0, 0, 12000, 4000);
+    }
+
+    @Test
+    void updateTable_failingAfterItStoredTheThroughput_stillStartsItsWindow() {
+        AtomicInteger putsBeforeFailure = new AtomicInteger(-1);
+        InMemoryStorage<String, TableDefinition> tables = new InMemoryStorage<>() {
+            @Override
+            public synchronized void put(String key, TableDefinition table) {
+                if (putsBeforeFailure.getAndDecrement() == 0) {
+                    throw new IllegalStateException("write failed");
+                }
+                super.put(key, table);
+            }
+        };
+        timer = new ManualWindowTimer();
+        DynamoDbStreamService streams = new DynamoDbStreamService(mapper, new InMemoryStorage<>());
+        service = new DynamoDbService(tables, new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"),
+                streams, null, new DynamoDbService.TableStateWindows(0, 0, WINDOW_MS, timer));
+        handler = new NativeDynamoDbJsonHandler(service, streams, null, mapper);
+        call("CreateTable", createRequest("Tbl", ""));
+        putsBeforeFailure.set(1);
+
+        assertThrows(IllegalStateException.class, () -> handle("UpdateTable", throughputUpdate(6, 7)));
+
+        assertThat(timer.delays(), is(List.of(WINDOW_MS)));
+        assertThat(statusOf("Tbl"), is("UPDATING"));
+        timer.endWindows();
+        assertThat(statusOf("Tbl"), is("ACTIVE"));
+        assertShows(described(), 6, 7, 6, 7);
+        call("UpdateTable", throughputUpdate(8, 8));
     }
 
     @Test
