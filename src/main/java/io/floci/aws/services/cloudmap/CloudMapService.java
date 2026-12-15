@@ -197,9 +197,39 @@ public class CloudMapService implements StoredResourceArns {
         return result;
     }
 
-    public PaginatedResult<Namespace> listNamespaces(String region, Integer maxResults, String nextToken) {
-        return paginate(listNamespaces(region), Namespace::getId, maxResults, nextToken,
-                "ListNamespaces", region, null);
+    public PaginatedResult<Namespace> listNamespaces(String region, List<NamespaceFilter> filters,
+                                                     Integer maxResults, String nextToken) {
+        Map<String, List<String>> query = new TreeMap<>();
+        for (NamespaceFilter filter : filters) {
+            query.put(filter.name() + ":" + filter.condition(), filter.values().stream().distinct().sorted().toList());
+        }
+        PaginatedResult<Namespace> page = paginate(listNamespaces(region), Namespace::getId, maxResults, nextToken,
+                "ListNamespaces", region, query);
+        List<Namespace> items = page.items().stream().filter(ns -> matchesNamespaceFilters(ns, filters)).toList();
+        return new PaginatedResult<>(items, page.nextToken());
+    }
+
+    public record NamespaceFilter(String name, String condition, List<String> values) {
+    }
+
+    private boolean matchesNamespaceFilters(Namespace ns, List<NamespaceFilter> filters) {
+        for (NamespaceFilter filter : filters) {
+            boolean prefix = "BEGINS_WITH".equals(filter.condition());
+            boolean ok = switch (filter.name()) {
+                case "TYPE" -> matchesNamespaceValue(ns.getType(), filter.values(), prefix);
+                case "NAME", "HTTP_NAME" -> matchesNamespaceValue(ns.getName(), filter.values(), prefix);
+                case "RESOURCE_OWNER" -> filter.values().contains("SELF");
+                default -> true;
+            };
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean matchesNamespaceValue(String actual, List<String> values, boolean prefix) {
+        return values.stream().anyMatch(value -> prefix ? actual.startsWith(value) : actual.equals(value));
     }
 
     public void updateNamespace(String id, String description) {
