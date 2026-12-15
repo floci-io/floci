@@ -183,7 +183,7 @@ public class SsmJsonHandler {
                 regionResolver.getAccountId());
         long version = ssmService.putParameter(name, value, type, description, overwrite, tags,
                 optionalText(request, "KeyId"), optionalText(request, "AllowedPattern"),
-                optionalText(request, "Tier"), policies, lastModifiedUser, region);
+                optionalText(request, "Tier"), policies, optionalText(request, "DataType"), lastModifiedUser, region);
 
         return Response.ok(new PutParameterResponse(version)).build();
     }

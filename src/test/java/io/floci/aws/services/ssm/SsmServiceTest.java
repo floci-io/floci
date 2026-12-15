@@ -2057,6 +2057,38 @@ class SsmServiceTest {
     }
 
     @Test
+    void putParameterStoresTheDataTypeItIsGiven() {
+        String region = "us-east-1";
+        ssmService.putParameter("/image", "ami-0123456789abcdef0", "String", null, false, null, null, null, null,
+                null, "aws:ec2:image", null, region);
+        ssmService.putParameter("/plain", "v", "String", null, false, region);
+
+        assertEquals("aws:ec2:image", ssmService.getParameter("/image", false, region).getDataType());
+        assertEquals("text", ssmService.getParameter("/plain", false, region).getDataType());
+        assertEquals(List.of("/image"), describedNames(List.of(filter("DataType", null, "aws:ec2:image")), region));
+    }
+
+    @Test
+    void putParameterKeepsTheStoredDataTypeWhenAnOverwriteNamesNone() {
+        String region = "us-east-1";
+        ssmService.putParameter("/image", "ami-0123456789abcdef0", "String", null, false, null, null, null, null,
+                null, "aws:ec2:image", null, region);
+        ssmService.putParameter("/image", "ami-0fedcba9876543210", "String", null, true, region);
+
+        assertEquals("aws:ec2:image", ssmService.getParameter("/image", false, region).getDataType());
+    }
+
+    @Test
+    void putParameterRefusesADataTypeAWSDoesNotOffer() {
+        AwsException e = assertThrows(AwsException.class, () -> ssmService.putParameter("/p", "v", "String", null,
+                false, null, null, null, null, null, "bogus", null, "us-east-1"));
+
+        assertEquals("ValidationException", e.getErrorCode());
+        assertEquals(400, e.getHttpStatus());
+        assertTrue(ssmService.getParameters(List.of("/p"), false, "us-east-1").isEmpty());
+    }
+
+    @Test
     void describeParametersRejectsInvalidFilters() {
         assertFilterError("InvalidFilterKey", filter("Label", null, "prod"));
         assertFilterError("InvalidFilterKey", filter("tag:", null, "x"));
