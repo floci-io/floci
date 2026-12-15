@@ -11,9 +11,6 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.ext.Provider;
 
-import java.util.UUID;
-import java.util.concurrent.ThreadLocalRandom;
-
 /**
  * Adds AWS request-id response headers to every HTTP response.
  *
@@ -77,17 +74,5 @@ public class AwsRequestIdFilter implements ContainerResponseFilter {
             }
         }
         return null;
-    }
-
-    /**
-     * A new request ID, a version 4 UUID. A handler that records the ID of the request it answers mints it here and
-     * sets it as {@code x-amzn-RequestId}, which this filter keeps and repeats. A request ID is not a secret, so it
-     * does not need SecureRandom.
-     */
-    public static String newRequestId() {
-        ThreadLocalRandom random = ThreadLocalRandom.current();
-        long high = (random.nextLong() & 0xFFFFFFFFFFFF0FFFL) | 0x0000000000004000L;
-        long low = (random.nextLong() & 0x3FFFFFFFFFFFFFFFL) | 0x8000000000000000L;
-        return new UUID(high, low).toString();
     }
 }

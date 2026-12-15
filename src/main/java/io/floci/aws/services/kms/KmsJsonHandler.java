@@ -3,7 +3,7 @@ package io.floci.aws.services.kms;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.AwsRequestIdFilter;
+import io.floci.aws.core.common.AwsRequestIds;
 import io.floci.aws.core.common.ElapsedConditionKeys;
 import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.JsonNodes;
@@ -394,22 +394,21 @@ public class KmsJsonHandler {
      * The result of the cryptographic operation {@code action} performed, or DryRunOperationException for a dry run.
      * A use the request condition key table gives a key's record as holding is recorded on each key the result names in
      * the members the table gives ({@link ElapsedConditionKeys#recordedResources}), ReEncrypt's two, with the ID of
-     * this request, which the result answers with, so that GetKeyLastUsage's {@code KmsRequestId} is the one the
-     * caller read; a dry run uses none.
+     * this request ({@link AwsRequestIds#current()}), which the response's headers carry, so that GetKeyLastUsage's
+     * {@code KmsRequestId} is the one the caller read; a dry run uses none.
      */
     private Response used(String action, boolean dryRun, Response result) {
         if (dryRun) {
             throw KmsService.dryRunOperation();
         }
-        String requestId = AwsRequestIdFilter.newRequestId();
         if (result.getEntity() instanceof JsonNode body) {
             List<String> keyArns = new ArrayList<>();
             for (String member : ElapsedConditionKeys.recordedResources("kms:" + action)) {
                 keyArns.add(JsonNodes.asText(body.path(member), null));
             }
-            service.recordUses(action, keyArns, requestId);
+            service.recordUses(action, keyArns, AwsRequestIds.current());
         }
-        return Response.fromResponse(result).header("x-amzn-RequestId", requestId).build();
+        return result;
     }
 
     // Blob fields arrive base64-encoded on the wire. A value that is not valid base64 is a

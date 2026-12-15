@@ -35,6 +35,14 @@ public final class AwsRequestIds {
         return held(currentRequest(), true);
     }
 
+    /**
+     * A new request ID, a UUID, for a request of its own that is not the one being served, such as a KMS use another
+     * service makes on the caller's behalf.
+     */
+    public static String mint() {
+        return mint(false);
+    }
+
     /** {@link #current()} or {@link #s3()} for {@code request}, for a caller that holds it already. */
     public static String of(RoutingContext request, boolean s3) {
         return held(request, s3);

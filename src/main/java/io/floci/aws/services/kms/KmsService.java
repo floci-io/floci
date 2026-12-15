@@ -3,7 +3,7 @@ package io.floci.aws.services.kms;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
-import io.floci.aws.core.common.AwsRequestIdFilter;
+import io.floci.aws.core.common.AwsRequestIds;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.ElapsedConditionKeys;
 import io.floci.aws.core.common.RegionResolver;
@@ -2654,7 +2654,7 @@ public class KmsService implements ResourceProvider {
      * another service makes on the caller's behalf, as {@link #recordUses} records one, with its own request ID.
      */
     public void recordUse(String operation, String keyArn) {
-        recordUses(operation, Collections.singletonList(keyArn), AwsRequestIdFilter.newRequestId());
+        recordUses(operation, Collections.singletonList(keyArn), AwsRequestIds.mint());
     }
 
     /**
