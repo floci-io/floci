@@ -24,6 +24,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
+import static io.floci.aws.services.scheduler.SchedulerTestHarness.UUID_PATTERN;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
@@ -561,8 +562,8 @@ class ScheduleDispatcherTest {
         assertEquals(List.of(1, 2), attempts.getAllValues());
         String firstExecutionId = executionIds.getAllValues().get(0);
         String retryExecutionId = executionIds.getAllValues().get(1);
-        assertTrue(firstExecutionId.matches("[0-9a-f]{16}"), firstExecutionId);
-        assertTrue(retryExecutionId.matches("[0-9a-f]{16}"), retryExecutionId);
+        assertTrue(firstExecutionId.matches(UUID_PATTERN), firstExecutionId);
+        assertTrue(retryExecutionId.matches(UUID_PATTERN), retryExecutionId);
         assertNotEquals(firstExecutionId, retryExecutionId);
         verify(invoker).materializeRequest(s, scheduledAt, firstExecutionId, 1);
         verify(invoker).materializeRequest(s, scheduledAt, retryExecutionId, 2);
@@ -636,7 +637,8 @@ class ScheduleDispatcherTest {
 
         verify(invoker, times(3)).invoke(eq(s), any(), any(), anyInt());
         Map<String, MessageAttributeValue> attributes = deadLetters(1).get(0);
-        assertEquals(9, attributes.size());
+        assertEquals(10, attributes.size());
+        assertEquals("false", attribute(attributes, "CONTAINS_INVALID_PAYLOAD"));
         assertEquals("ThrottlingException", attribute(attributes, "ERROR_CODE"));
         assertEquals("Rate exceeded", attribute(attributes, "ERROR_MESSAGE"));
         assertFalse(attribute(attributes, "EXECUTION_ID").isBlank());
@@ -660,7 +662,7 @@ class ScheduleDispatcherTest {
 
         verify(invoker, times(1)).invoke(eq(s), any(), any(), anyInt());
         Map<String, MessageAttributeValue> attributes = deadLetters(1).get(0);
-        assertEquals(8, attributes.size());
+        assertEquals(9, attributes.size());
         assertFalse(attributes.containsKey("EXHAUSTED_RETRY_CONDITION"));
         assertEquals(errorCode, attribute(attributes, "ERROR_CODE"));
         assertEquals("0", attribute(attributes, "RETRY_ATTEMPTS"));

@@ -69,11 +69,12 @@ on every invocation, for templated and universal (`aws-sdk`) targets alike:
 `<aws.scheduler.schedule-arn>` with the schedule ARN,
 `<aws.scheduler.scheduled-time>` with the occurrence's scheduled time in UTC
 to the second (for example `2026-04-21T09:17:54Z`), `<aws.scheduler.execution-id>`
-with a 16-character hex id, and `<aws.scheduler.attempt-number>` with the
+with a UUID, and `<aws.scheduler.attempt-number>` with the
 1-based attempt number. Each attempted invocation, retries included, gets its
 own execution id and increments the attempt number; a dead-letter message
 reports the last attempt's id as `EXECUTION_ID`. The dead-letter body carries
-the last attempt's request, with matching context attributes.
+the last attempt's request, with matching context attributes. A Step Functions
+execution is named with the execution id.
 
 `CreateSchedule` and `UpdateSchedule` reject a non-JSON `Input` for Lambda,
 Step Functions, and EventBridge targets with a `ValidationException`, as AWS
@@ -116,20 +117,21 @@ asynchronously, so function errors are not retried by the scheduler.
 When an occurrence is exhausted and `DeadLetterConfig.Arn` names a standard SQS
 queue, Floci sends the fully materialized target request as a JSON body to that
 queue with the message attributes
-`ERROR_CODE`, `ERROR_MESSAGE`, `EXECUTION_ID`, `EXHAUSTED_RETRY_CONDITION`,
-`IS_PAYLOAD_TRUNCATED`, `RETRY_ATTEMPTS`, `SCHEDULED_TIME`, `SCHEDULE_ARN`, and
-`TARGET_ARN`. `EXHAUSTED_RETRY_CONDITION` is left out for a refused request unless
+`CONTAINS_INVALID_PAYLOAD` (`false`), `ERROR_CODE`, `ERROR_MESSAGE`,
+`EXECUTION_ID`, `EXHAUSTED_RETRY_CONDITION`, `IS_PAYLOAD_TRUNCATED`,
+`RETRY_ATTEMPTS`, `SCHEDULED_TIME`, `SCHEDULE_ARN`, and `TARGET_ARN`. `EXHAUSTED_RETRY_CONDITION` is left out for a refused request unless
 `MaximumRetryAttempts` is 0, as
 [AWS documents](https://docs.aws.amazon.com/scheduler/latest/UserGuide/configuring-schedule-dlq.html#configuring-schedule-dlq-dead-letter-event)
 for permanent errors. FIFO queues and non-SQS ARNs are logged and skipped. An `at`
 schedule with `ActionAfterCompletion=DELETE` is deleted once its occurrence is
-delivered or exhausted. The body uses the request fields of the target
-service's API: SQS `MessageBody` and `QueueUrl` (plus `MessageGroupId` for FIFO
-queues), Lambda `FunctionName`, `InvocationType`, and `Payload`, SNS `TopicArn`
-and `Message`, Step Functions `stateMachineArn` and `input`, EventBridge
-`Entries`, and ECS `cluster`, `taskDefinition`, and `count` with the configured
-launch type, group, and network configuration. Non-JSON input of a universal
-target is encoded as a JSON string field.
+delivered or exhausted. The body holds the members of the target service's SDK
+request in alphabetical order, as AWS writes it: SQS `MessageBody`,
+`MessageGroupId` for FIFO queues and `QueueUrl`, Lambda `FunctionName`,
+`InvocationType` and `Payload`, SNS `Message` and `TopicArn`, Step Functions
+`Input`, `Name` and `StateMachineArn`, EventBridge `Entries` with the event bus
+ARN as `EventBusName`, and ECS `Cluster`, `Count` and `TaskDefinition` with the
+configured `Group`, `LaunchType` and `NetworkConfiguration`. Non-JSON input of
+a universal target is encoded as a JSON string field.
 
 ## CloudFormation
 

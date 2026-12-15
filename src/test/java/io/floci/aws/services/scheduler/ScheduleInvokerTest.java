@@ -43,6 +43,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import static io.floci.aws.services.scheduler.SchedulerTestHarness.UUID_PATTERN;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -70,6 +71,7 @@ class ScheduleInvokerTest {
 
     private static final String TOPIC_ARN = "arn:aws:sns:us-east-1:000000000000:repro-topic";
     private static final Instant SCHEDULED_AT = Instant.parse("2026-04-21T09:17:54Z");
+    private static final String EXECUTION_ID = "0b6b2092-d7c9-4f14-84d1-d57ac8fab3ce";
 
     private SqsService sqsService;
     private SqsJsonHandler sqsJson;
@@ -213,9 +215,38 @@ class ScheduleInvokerTest {
                 materializeRequest(target, "us-east-1"));
     }
 
-    // The expected bodies below use the request field names of each target service's API
-    // (Lambda Invoke, SNS Publish, Step Functions StartExecution, EventBridge PutEvents, ECS RunTask),
-    // matching the SQS SendMessage example in the Scheduler dead-letter queue guide.
+    // AWS writes each target's SDK request with its members in alphabetical order.
+
+    @Test
+    void materializesFifoSqsRequestWithTheGroupIdBeforeTheQueueUrl() {
+        Target target = new Target();
+        target.setArn("arn:aws:sqs:us-east-1:000000000000:queue.fifo");
+        target.setInput("payload");
+        target.setSqsParameters(new SqsParameters("g1"));
+
+        assertEquals("{\"MessageBody\":\"payload\",\"MessageGroupId\":\"g1\","
+                + "\"QueueUrl\":\"http://localhost:4566/000000000000/queue.fifo\"}",
+                materializeRequest(target, "us-east-1"));
+    }
+
+    @Test
+    void materializesEcsRunTaskRequestWithoutUnsetSecurityGroups() {
+        Target target = new Target();
+        target.setArn("arn:aws:ecs:us-east-1:000000000000:cluster/proof");
+        EcsParameters ecsParameters = new EcsParameters();
+        ecsParameters.setTaskDefinitionArn("arn:aws:ecs:us-east-1:000000000000:task-definition/proof:1");
+        AwsVpcConfiguration vpc = new AwsVpcConfiguration();
+        vpc.setSubnets(List.of("subnet-a"));
+        NetworkConfiguration network = new NetworkConfiguration();
+        network.setAwsvpcConfiguration(vpc);
+        ecsParameters.setNetworkConfiguration(network);
+        target.setEcsParameters(ecsParameters);
+
+        assertEquals("{\"Cluster\":\"arn:aws:ecs:us-east-1:000000000000:cluster/proof\",\"Count\":1,"
+                + "\"NetworkConfiguration\":{\"AwsvpcConfiguration\":{\"Subnets\":[\"subnet-a\"]}},"
+                + "\"TaskDefinition\":\"arn:aws:ecs:us-east-1:000000000000:task-definition/proof:1\"}",
+                materializeRequest(target, "us-east-1"));
+    }
 
     @Test
     void materializesLambdaInvokeRequestForDeadLetterBody() {
@@ -234,7 +265,7 @@ class ScheduleInvokerTest {
         target.setArn(TOPIC_ARN);
         target.setInput("plain text");
 
-        assertEquals("{\"TopicArn\":\"" + TOPIC_ARN + "\",\"Message\":\"plain text\"}",
+        assertEquals("{\"Message\":\"plain text\",\"TopicArn\":\"" + TOPIC_ARN + "\"}",
                 materializeRequest(target, "us-east-1"));
     }
 
@@ -244,9 +275,10 @@ class ScheduleInvokerTest {
         target.setArn("arn:aws:states:eu-west-1:000000000000:stateMachine:scheduled-workflow");
         target.setInput("{\"order\":{\"id\":42}}");
 
-        assertEquals("{\"stateMachineArn\":\"arn:aws:states:eu-west-1:000000000000:stateMachine:scheduled-workflow\","
-                + "\"input\":\"{\\\"order\\\":{\\\"id\\\":42}}\"}",
-                materializeRequest(target, "us-east-1"));
+        assertEquals("{\"Input\":\"{\\\"order\\\":{\\\"id\\\":42}}\","
+                + "\"Name\":\"" + EXECUTION_ID + "\","
+                + "\"StateMachineArn\":\"arn:aws:states:eu-west-1:000000000000:stateMachine:scheduled-workflow\"}",
+                invoker.materializeRequest(scheduleIn("us-east-1", target), SCHEDULED_AT, EXECUTION_ID, 1));
     }
 
     @Test
@@ -256,8 +288,8 @@ class ScheduleInvokerTest {
         target.setInput("{\"hello\":\"world\"}");
         target.setEventBridgeParameters(new EventBridgeParameters("Order Placed", "my.app"));
 
-        assertEquals("{\"Entries\":[{\"EventBusName\":\"my-bus\",\"Source\":\"my.app\","
-                + "\"DetailType\":\"Order Placed\",\"Detail\":\"{\\\"hello\\\":\\\"world\\\"}\"}]}",
+        assertEquals("{\"Entries\":[{\"Detail\":\"{\\\"hello\\\":\\\"world\\\"}\",\"DetailType\":\"Order Placed\","
+                + "\"EventBusName\":\"arn:aws:events:us-east-1:000000000000:event-bus/my-bus\",\"Source\":\"my.app\"}]}",
                 materializeRequest(target, "us-east-1"));
     }
 
@@ -279,11 +311,11 @@ class ScheduleInvokerTest {
         ecsParameters.setNetworkConfiguration(network);
         target.setEcsParameters(ecsParameters);
 
-        assertEquals("{\"cluster\":\"arn:aws:ecs:us-east-1:000000000000:cluster/proof\","
-                + "\"taskDefinition\":\"arn:aws:ecs:us-east-1:000000000000:task-definition/proof:1\","
-                + "\"count\":2,\"launchType\":\"FARGATE\",\"group\":\"batch-group\","
-                + "\"networkConfiguration\":{\"awsvpcConfiguration\":{\"subnets\":[\"subnet-a\",\"subnet-b\"],"
-                + "\"securityGroups\":[\"sg-a\"],\"assignPublicIp\":\"DISABLED\"}}}",
+        assertEquals("{\"Cluster\":\"arn:aws:ecs:us-east-1:000000000000:cluster/proof\",\"Count\":2,"
+                + "\"Group\":\"batch-group\",\"LaunchType\":\"FARGATE\","
+                + "\"NetworkConfiguration\":{\"AwsvpcConfiguration\":{\"AssignPublicIp\":\"DISABLED\","
+                + "\"SecurityGroups\":[\"sg-a\"],\"Subnets\":[\"subnet-a\",\"subnet-b\"]}},"
+                + "\"TaskDefinition\":\"arn:aws:ecs:us-east-1:000000000000:task-definition/proof:1\"}",
                 materializeRequest(target, "us-east-1"));
     }
 
@@ -589,9 +621,9 @@ class ScheduleInvokerTest {
         target.setRoleArn("arn:aws:iam::000000000000:role/scheduler-role");
         target.setInput(input);
 
-        invoke(target, "us-east-1");
+        invoker.invoke(scheduleIn("us-east-1", target), SCHEDULED_AT, EXECUTION_ID, 1);
 
-        verify(stepFunctionsService).startExecution(stateMachineArn, null, input, "eu-west-1");
+        verify(stepFunctionsService).startExecution(stateMachineArn, EXECUTION_ID, input, "eu-west-1");
     }
 
     @Test
@@ -603,7 +635,7 @@ class ScheduleInvokerTest {
         invoke(target, "us-east-1");
 
         ArgumentCaptor<String> input = ArgumentCaptor.forClass(String.class);
-        verify(stepFunctionsService).startExecution(eq(stateMachineArn), isNull(), input.capture(), eq("us-east-1"));
+        verify(stepFunctionsService).startExecution(eq(stateMachineArn), anyString(), input.capture(), eq("us-east-1"));
         assertDefaultScheduledEvent(input.getValue(), "us-east-1", "2026-04-21T09:17:54Z");
     }
 
@@ -613,7 +645,7 @@ class ScheduleInvokerTest {
         Target target = new Target();
         target.setArn(stateMachineArn);
         target.setInput("{}");
-        when(stepFunctionsService.startExecution(stateMachineArn, null, "{}", "us-east-1"))
+        when(stepFunctionsService.startExecution(eq(stateMachineArn), anyString(), eq("{}"), eq("us-east-1")))
                 .thenThrow(new AwsException("StateMachineDoesNotExist", "State machine does not exist", 400));
 
         AwsException error = assertThrows(AwsException.class,
@@ -645,7 +677,7 @@ class ScheduleInvokerTest {
         ArgumentCaptor<List<Map<String, Object>>> captor = ArgumentCaptor.forClass(List.class);
         verify(eventBridgeService).putEvents(captor.capture(), eq("us-east-1"));
         Map<String, Object> entry = captor.getValue().get(0);
-        assertEquals("my-bus", entry.get("EventBusName"));
+        assertEquals("arn:aws:events:us-east-1:000000000000:event-bus/my-bus", entry.get("EventBusName"));
         assertEquals("my.app", entry.get("Source"));
         assertEquals("Order Placed", entry.get("DetailType"));
         assertEquals("{\"hello\":\"world\"}", entry.get("Detail"));
@@ -836,7 +868,7 @@ class ScheduleInvokerTest {
 
         ArgumentCaptor<String> body = ArgumentCaptor.forClass(String.class);
         verify(sqsService).sendMessage(anyString(), body.capture(), eq(0), isNull(), isNull(), eq("us-east-1"));
-        assertTrue(body.getValue().matches("[0-9a-f]{16}/1"), body.getValue());
+        assertTrue(body.getValue().matches(UUID_PATTERN + "/1"), body.getValue());
     }
 
     @Test

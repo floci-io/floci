@@ -324,6 +324,7 @@ public class ScheduleDispatcher implements Resettable {
         }
 
         Map<String, MessageAttributeValue> attributes = new LinkedHashMap<>();
+        attributes.put("CONTAINS_INVALID_PAYLOAD", stringAttribute("false"));
         attributes.put("ERROR_CODE", stringAttribute(delivery.errorCode()));
         attributes.put("ERROR_MESSAGE", stringAttribute(delivery.errorMessage()));
         attributes.put("EXECUTION_ID", stringAttribute(delivery.executionId()));
