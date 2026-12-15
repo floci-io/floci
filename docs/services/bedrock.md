@@ -42,7 +42,7 @@ The request is checked before anything is stored, in the order AWS answers:
    example `NUMBER_VALUE cannot be converted to Boolean` for a number given as a
    `*DataDeliveryEnabled` flag, `NUMBER_VALUE cannot be converted to String` for a number
    given as `logGroupName`, and `Unexpected token received from parser` for a string
-   given as a flag.
+   given as a flag that names no boolean (see below).
 2. A `roleArn` that is an IAM role ARN with no account id, or with an account id other
    than the caller's, is rejected with HTTP 403 `AccessDeniedException` and
    `Cross-account pass role is not allowed.`, even when the request also breaks a
@@ -58,9 +58,10 @@ The request is checked before anything is stored, in the order AWS answers:
 5. A configuration with neither `cloudWatchConfig` nor `s3Config` is rejected with
    `ValidationException` and `At least one logging config must be specified.`
 
-AWS reads some strings as booleans where a flag belongs (`"yes"`, `"no"`, `"false"`).
-Floci refuses every string there with `SerializationException`, an intentional
-deviation: the AWS SDKs, the AWS CLI and Terraform always send JSON booleans.
+A flag given as a string is read as a boolean, in any case: `true`, `yes`, `y`, `t` or
+`1` as true, and `false`, `no`, `n`, `f` or `0` as false, the set AWS reads for SES v2
+and KMS. On Bedrock, `"yes"`, `"no"` and `"false"` were measured, and the configuration
+stores and returns the JSON boolean, not the string.
 
 The configuration is returned as it was stored, except that `textDataDeliveryEnabled`,
 `imageDataDeliveryEnabled`, `embeddingDataDeliveryEnabled` and `videoDataDeliveryEnabled`

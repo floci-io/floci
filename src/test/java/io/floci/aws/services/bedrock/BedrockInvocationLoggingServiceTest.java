@@ -270,18 +270,15 @@ class BedrockInvocationLoggingServiceTest {
         assertEquals("At least one logging config must be specified.", e.getMessage());
     }
 
-    /**
-     * The number and string cases are measured on AWS. AWS reads some strings as booleans
-     * ("yes", "no", "false"); Floci refuses every string where a flag belongs.
-     */
+    /** The number and string cases are measured on AWS: a string that names no boolean is refused. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
             "{\"loggingConfig\":{\"s3Config\":{\"bucketName\":\"b\"},\"textDataDeliveryEnabled\":1}}"
                     + "|NUMBER_VALUE cannot be converted to Boolean",
             "{\"loggingConfig\":{\"s3Config\":{\"bucketName\":\"bucket\"},\"textDataDeliveryEnabled\":\"abc\"}}"
                     + "|Unexpected token received from parser",
-            "{\"loggingConfig\":{\"textDataDeliveryEnabled\":\"yes\"}}|Unexpected token received from parser",
-            "{\"loggingConfig\":{\"s3Config\":{\"bucketName\":\"bucket\"},\"videoDataDeliveryEnabled\":\"false\"}}"
+            "{\"loggingConfig\":{\"textDataDeliveryEnabled\":\"abc\"}}|Unexpected token received from parser",
+            "{\"loggingConfig\":{\"s3Config\":{\"bucketName\":\"bucket\"},\"audioDataDeliveryEnabled\":\"abc\"}}"
                     + "|Unexpected token received from parser",
             "{\"loggingConfig\":{\"cloudWatchConfig\":{\"logGroupName\":123,\"roleArn\":\"x\"}}}"
                     + "|NUMBER_VALUE cannot be converted to String",
@@ -310,6 +307,49 @@ class BedrockInvocationLoggingServiceTest {
 
         assertEquals("SerializationException", e.getErrorCode());
         assertNull(e.getMessage());
+    }
+
+    /** Measured on AWS for "yes", "no" and "false"; the rest is the set JsonBooleanCoercion reads. */
+    @ParameterizedTest
+    @CsvSource({"yes,true", "no,false", "false,false", "TRUE,true", "t,true", "0,false"})
+    void flagGivenAsAStringIsStoredAsTheBooleanItNames(String flag, boolean expected) {
+        ObjectNode request = (ObjectNode) mapper.readTree("""
+                {"loggingConfig":{"s3Config":{"bucketName":"bucket"},"textDataDeliveryEnabled":"%s",
+                  "audioDataDeliveryEnabled":"%s"}}
+                """.formatted(flag, flag));
+        ObjectNode sent = request.deepCopy();
+        service.putConfiguration(request, REGION, ACCOUNT);
+
+        ObjectNode stored = service.getConfiguration(REGION).orElseThrow();
+        assertTrue(stored.get("textDataDeliveryEnabled").isBoolean());
+        assertEquals(expected, stored.get("textDataDeliveryEnabled").booleanValue());
+        assertTrue(stored.get("audioDataDeliveryEnabled").isBoolean());
+        assertEquals(expected, stored.get("audioDataDeliveryEnabled").booleanValue());
+        assertTrue(stored.get("imageDataDeliveryEnabled").booleanValue());
+        assertEquals(sent, request);
+    }
+
+    @Test
+    void flagStringNamingNoBooleanIsReportedBeforeTheCrossAccountRole() {
+        AwsException e = rejected("""
+                {"loggingConfig":{"cloudWatchConfig":{"logGroupName":"g","roleArn":"arn:aws:iam:::role/x"},
+                  "textDataDeliveryEnabled":"abc"}}
+                """);
+
+        assertEquals("SerializationException", e.getErrorCode());
+        assertEquals("Unexpected token received from parser", e.getMessage());
+    }
+
+    @Test
+    void flagStringNamingABooleanStillGoesThroughTheLaterChecks() {
+        AwsException crossAccount = rejected("""
+                {"loggingConfig":{"cloudWatchConfig":{"logGroupName":"g","roleArn":"arn:aws:iam:::role/x"},
+                  "textDataDeliveryEnabled":"yes"}}
+                """);
+        AwsException noDestination = rejected("{\"loggingConfig\":{\"textDataDeliveryEnabled\":\"no\"}}");
+
+        assertEquals("AccessDeniedException", crossAccount.getErrorCode());
+        assertEquals("At least one logging config must be specified.", noDestination.getMessage());
     }
 
     @Test

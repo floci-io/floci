@@ -186,7 +186,36 @@ class BedrockInvocationLoggingIntegrationTest {
         }
     }
 
-    /** Measured on AWS, except that AWS reads some strings as booleans where Floci refuses all of them. */
+    /** Measured on AWS: a flag sent as "yes" reads back as true, "no" and "false" as false. */
+    @Test
+    void flagGivenAsAStringReadsBackAsTheBooleanItNames() {
+        String authorization = AUTHORIZATION.replace("us-east-1", "sa-east-1");
+        try (BedrockClient client = client(ACCOUNT, Region.SA_EAST_1)) {
+            given().header("Authorization", authorization)
+                    .contentType("application/json")
+                    .body("{\"loggingConfig\":{\"s3Config\":{\"bucketName\":\"invocation-logs\"},"
+                            + "\"textDataDeliveryEnabled\":\"yes\",\"imageDataDeliveryEnabled\":\"no\","
+                            + "\"audioDataDeliveryEnabled\":\"false\"}}")
+                    .when().put("/logging/modelinvocations")
+                    .then().statusCode(200);
+            try {
+                given().header("Authorization", authorization)
+                        .when().get("/logging/modelinvocations")
+                        .then().statusCode(200)
+                        .body("loggingConfig.textDataDeliveryEnabled", equalTo(true))
+                        .body("loggingConfig.imageDataDeliveryEnabled", equalTo(false))
+                        .body("loggingConfig.audioDataDeliveryEnabled", equalTo(false));
+                assertEquals(LoggingConfig.builder().s3Config(s -> s.bucketName("invocation-logs"))
+                        .textDataDeliveryEnabled(true).imageDataDeliveryEnabled(false)
+                        .embeddingDataDeliveryEnabled(true).videoDataDeliveryEnabled(true)
+                        .audioDataDeliveryEnabled(false).build(), read(client));
+            } finally {
+                client.deleteModelInvocationLoggingConfiguration(r -> { });
+            }
+        }
+    }
+
+    /** Measured on AWS: a string that names no boolean is refused. */
     @ParameterizedTest
     @CsvSource(delimiter = '|', value = {
             "{\"loggingConfig\":{\"s3Config\":{\"bucketName\":\"bucket\"},\"textDataDeliveryEnabled\":1}}"

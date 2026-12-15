@@ -2,6 +2,7 @@ package io.floci.aws.services.bedrock;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonBooleanCoercion;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.SmithyValidationErrors.Violations;
 import io.floci.aws.core.storage.StorageFactory;
@@ -12,6 +13,7 @@ import org.jboss.logging.Logger;
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -97,7 +99,8 @@ public class BedrockInvocationLoggingService {
      * Checks the whole request before storing anything, in the order AWS answers: a member of the
      * wrong JSON type first, then a role ARN outside the caller's account, then the model's
      * constraints, then a role ARN that is not one, then the rule that a destination is named. The
-     * stored copy gains AWS's default for each delivery flag left out.
+     * stored copy holds each delivery flag given as a string as the boolean it names, and gains AWS's
+     * default for each flag left out; the request itself is left as sent.
      */
     public synchronized void putConfiguration(JsonNode request, String region, String accountId) {
         JsonNode loggingConfig = request.get(LOGGING_CONFIG);
@@ -107,9 +110,10 @@ public class BedrockInvocationLoggingService {
         if (!(loggingConfig instanceof ObjectNode config)) {
             throw serializationException(notAStructure(loggingConfig));
         }
+        ObjectNode stored = config.deepCopy();
         List<String> violations = new ArrayList<>();
-        validateLoggingConfig(config, violations);
-        JsonNode roleArn = config.path(CLOUD_WATCH_CONFIG).path(ROLE_ARN);
+        validateLoggingConfig(stored, violations);
+        JsonNode roleArn = stored.path(CLOUD_WATCH_CONFIG).path(ROLE_ARN);
         boolean isRoleArn = roleArn.isString() && ROLE_ARN_PATTERN.matcher(roleArn.asString()).matches();
         if (isRoleArn && !AwsArnUtils.parse(roleArn.asString()).accountId().equals(accountId)) {
             throw new AwsException(ACCESS_DENIED_EXCEPTION, CROSS_ACCOUNT_PASS_ROLE, 403);
@@ -120,10 +124,9 @@ public class BedrockInvocationLoggingService {
         if (roleArn.isString() && !isRoleArn) {
             throw new AwsException(VALIDATION_EXCEPTION, INVALID_ROLE_ARN, 400);
         }
-        if (isAbsent(config.get(CLOUD_WATCH_CONFIG)) && isAbsent(config.get(S3_CONFIG))) {
+        if (isAbsent(stored.get(CLOUD_WATCH_CONFIG)) && isAbsent(stored.get(S3_CONFIG))) {
             throw new AwsException(VALIDATION_EXCEPTION, NO_LOGGING_DESTINATION, 400);
         }
-        ObjectNode stored = config.deepCopy();
         for (String flag : DEFAULT_ENABLED_FLAGS) {
             if (isAbsent(stored.get(flag))) {
                 stored.put(flag, true);
@@ -143,7 +146,8 @@ public class BedrockInvocationLoggingService {
         LOG.infov("Deleted Bedrock model invocation logging configuration for {0}", region);
     }
 
-    private static void validateLoggingConfig(JsonNode loggingConfig, List<String> violations) {
+    /** Checks {@code loggingConfig}, the copy to store, replacing each flag given as a string with its boolean. */
+    private static void validateLoggingConfig(ObjectNode loggingConfig, List<String> violations) {
         String cloudWatchPath = LOGGING_CONFIG + "." + CLOUD_WATCH_CONFIG;
         JsonNode cloudWatch = loggingConfig.get(CLOUD_WATCH_CONFIG);
         if (!isAbsent(cloudWatch)) {
@@ -157,10 +161,25 @@ public class BedrockInvocationLoggingService {
         validateS3Config(loggingConfig.get(S3_CONFIG), LOGGING_CONFIG + "." + S3_CONFIG, violations);
         for (String flag : DATA_DELIVERY_FLAGS) {
             JsonNode value = loggingConfig.get(flag);
-            if (!isAbsent(value) && !value.isBoolean()) {
+            if (value instanceof StringNode string) {
+                loggingConfig.put(flag, readFlag(string));
+            } else if (!isAbsent(value) && !value.isBoolean()) {
                 throw serializationException(notABoolean(value));
             }
         }
+    }
+
+    /**
+     * The boolean a flag given as a string names, as {@link JsonBooleanCoercion#named} reads it (AWS
+     * measured: {@code "yes"} is stored as true, {@code "no"} and {@code "false"} as false). Any other
+     * string is refused with the parser's message.
+     */
+    private static boolean readFlag(StringNode value) {
+        Boolean named = JsonBooleanCoercion.named(value.stringValue());
+        if (named == null) {
+            throw serializationException(UNEXPECTED_TOKEN);
+        }
+        return named;
     }
 
     private static void validateS3Config(JsonNode s3Config, String path, List<String> violations) {
@@ -202,10 +221,7 @@ public class BedrockInvocationLoggingService {
         return new AwsException(SERIALIZATION_EXCEPTION, message, 400);
     }
 
-    /**
-     * AWS's message for a JSON value given where a {@code Boolean} member belongs (measured). AWS
-     * reads some strings as booleans; Floci refuses every string, which no SDK sends.
-     */
+    /** AWS's message for a JSON value other than a string given where a {@code Boolean} member belongs (measured). */
     private static String notABoolean(JsonNode value) {
         return switch (value.getNodeType()) {
             case NUMBER -> "NUMBER_VALUE cannot be converted to Boolean";
