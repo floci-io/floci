@@ -430,8 +430,12 @@ public class CodeDeployService {
     }
 
     public PaginatedResult<String> listApplications(String region, String nextToken) {
-        return Pagination.paginate(listApplications(region), name -> name, 100, nextToken,
-                "codedeploy:ListApplications:" + regionResolver.getAccountId() + ":" + region,
+        return page("ListApplications", region, listApplications(region), nextToken);
+    }
+
+    public PaginatedResult<String> page(String operation, String region, List<String> all, String nextToken) {
+        return Pagination.paginate(all, name -> name, 100, nextToken,
+                "codedeploy:" + operation + ":" + regionResolver.getAccountId() + ":" + region,
                 token -> new AwsException("InvalidNextTokenException", "Invalid nextToken.", 400));
     }
 
