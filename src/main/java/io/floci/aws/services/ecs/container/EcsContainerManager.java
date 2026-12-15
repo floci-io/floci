@@ -446,7 +446,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
             }
             for (ContainerDefinition def : launchOrder) {
                 awaitDependencies(def, containerIds);
-                String containerName = ContainerStorageHelper.dockerName(config, "ecs-" + taskId + "-" + def.getName());
+                String containerName = taskContainerName(taskId, def.getName());
 
                 // RunTask containerOverrides matched by container name: command replaces
                 // the task-def command; environment is merged over the task-def environment.
@@ -533,6 +533,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 specBuilder.withHealthCheck(EcsHealthCheck.toDocker(def.getHealthCheck()));
                 if (Boolean.TRUE.equals(def.getReadonlyRootFilesystem())) {
                     specBuilder.withReadonlyRootfs();
+                    taskVolumeNames.add(ContainerLifecycleManager.trustVolumeName(containerName));
                 }
                 if (Boolean.TRUE.equals(def.getPrivileged())) {
                     specBuilder.withPrivileged(true);
@@ -739,6 +740,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 firelensVolumeName, namespaceEniId, region, stopTimeouts, taskVolumeNames);
     }
 
+    private String taskContainerName(String taskId, String name) {
+        return ContainerStorageHelper.dockerName(config, "ecs-" + taskId + "-" + name);
+    }
+
     private String taskVolumeName(EcsTask task, Volume volume) {
         return ContainerStorageHelper.dockerName(config,
                 "ecs-task-volume-" + Digests.sha256Hex(task.getTaskArn() + "|" + volume.name()));
@@ -747,12 +752,16 @@ public class EcsContainerManager implements DnsClientVpcSource {
     /** Reconstructs only task-owned volumes referenced by a container, without creating them. */
     public Set<String> taskVolumeNames(EcsTask task, TaskDefinition definition) {
         Set<String> referenced = new HashSet<>();
+        Set<String> names = new LinkedHashSet<>();
         for (ContainerDefinition container : definition.getContainerDefinitions()) {
+            if (Boolean.TRUE.equals(container.getReadonlyRootFilesystem())) {
+                names.add(ContainerLifecycleManager.trustVolumeName(taskContainerName(extractTaskId(task.getTaskArn()),
+                        container.getName())));
+            }
             if (container.getMountPoints() != null) {
                 container.getMountPoints().forEach(mount -> referenced.add(mount.sourceVolume()));
             }
         }
-        Set<String> names = new LinkedHashSet<>();
         if (definition.getVolumes() != null) {
             for (Volume volume : definition.getVolumes()) {
                 if (referenced.contains(volume.name()) && isEphemeralVolume(volume)) {

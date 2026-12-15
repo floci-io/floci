@@ -32,6 +32,7 @@ import com.github.dockerjava.api.model.WaitContainerCondition;
 import com.github.dockerjava.core.command.WaitContainerResultCallback;
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.StripedLocks;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -109,7 +110,9 @@ public class ContainerLifecycleManager {
 
     /** Volumes whose shared-ownership root has already been initialised this process (run-once guard). */
     private final ConcurrentHashMap<String, Boolean> initializedSharedVolumes = new ConcurrentHashMap<>();
-    private record TrustSeed(String name, Map<String, String> labels, String target, String volume) {}
+    private record TrustSeed(String name, Map<String, String> labels) {}
+    private static final String TRUST_VOLUME_LABEL = "io.floci.ca-trust-volume";
+    private final Set<String> pendingTrustVolumeCleanup = ConcurrentHashMap.newKeySet();
     private final Set<TrustSeed> pendingTrustSeedCleanup = ConcurrentHashMap.newKeySet();
 
     private final StripedLocks accessPointVolumeLocks = new StripedLocks(64);
@@ -403,8 +406,8 @@ public class ContainerLifecycleManager {
         if (caBundle.isEmpty()) {
             return createContainer(spec, resolvedImage, platform, hostConfig, spec.env());
         }
-        String trustDirectory = spec.readonlyRootfs()
-                ? "/floci-trust-" + UUID.randomUUID() : ContainerCaBundle.CONTAINER_DIR;
+        String volume = spec.readonlyRootfs() ? trustVolumeName(spec.name()) : null;
+        String trustDirectory = volume != null ? "/floci-trust-" + UUID.randomUUID() : ContainerCaBundle.CONTAINER_DIR;
         List<String> env = ContainerCaBundle.appendEnv(spec.env(), trustDirectory);
         Path javaTrustStore = null;
         List<String> jvmImageEnv = List.of();
@@ -423,15 +426,25 @@ public class ContainerLifecycleManager {
         }
         List<Mount> originalMounts = hostConfig.getMounts();
         if (spec.readonlyRootfs()) {
-            // Docker owns this anonymous volume and removes it with the task's other anonymous volumes.
+            // Docker 28 requires a source name for a read-only volume mount. ECS owns its lifetime.
             List<Mount> mounts = originalMounts == null ? new ArrayList<>() : new ArrayList<>(originalMounts);
-            mounts.add(new Mount().withType(MountType.VOLUME).withTarget(trustDirectory).withReadOnly(true)
-                    .withVolumeOptions(new VolumeOptions().withNoCopy(true).withLabels(mergedLabels(spec.labels()))));
+            Map<String, String> labels = mergedLabels(spec.labels());
+            labels.put(TRUST_VOLUME_LABEL, "true");
+            mounts.add(new Mount().withType(MountType.VOLUME).withSource(volume).withTarget(trustDirectory).withReadOnly(true)
+                    .withVolumeOptions(new VolumeOptions().withNoCopy(true).withLabels(labels)));
             hostConfig.withMounts(mounts);
         }
-        String containerId = createContainer(spec, resolvedImage, platform, hostConfig, env);
+        String containerId;
+        try {
+            containerId = createContainer(spec, resolvedImage, platform, hostConfig, env);
+        } finally {
+            // Even a create whose response was lost may have allocated the named mount.
+            if (volume != null) {
+                pendingTrustVolumeCleanup.add(volume);
+            }
+        }
         boolean copied = spec.readonlyRootfs()
-                ? populateReadOnlyTrustVolume(spec, containerId, trustDirectory, resolvedImage, platform,
+                ? populateReadOnlyTrustVolume(spec, containerId, volume, resolvedImage, platform,
                         caBundle.get(), javaTrustStore)
                 : copyCaBundle(containerId, caBundle.get(), javaTrustStore);
         if (copied) {
@@ -445,18 +458,24 @@ public class ContainerLifecycleManager {
         } else {
             dockerClient.removeContainerCmd(containerId).withForce(true).exec();
         }
+        if (volume != null) {
+            removeVolume(volume);
+        }
         hostConfig.withMounts(originalMounts);
         return createContainer(spec, resolvedImage, platform, hostConfig, spec.env());
     }
 
+    /** The private volume owned by a read-only task container, also derivable when recovering its task handle. */
+    public static String trustVolumeName(String containerName) {
+        return "floci-trust-" + (containerName == null ? UUID.randomUUID()
+                : Digests.sha256Hex(containerName));
+    }
+
     // Seed just the target's trust volume through the Docker API. This also works with a remote daemon:
     // neither a host bind path nor a writable task root filesystem is needed. The helper never starts.
-    private boolean populateReadOnlyTrustVolume(ContainerSpec spec, String containerId, String directory, String image,
+    private boolean populateReadOnlyTrustVolume(ContainerSpec spec, String containerId, String volume, String image,
                                                 String platform, Path bundle, Path javaTrustStore) {
         try {
-            String volume = dockerClient.inspectContainerCmd(containerId).exec().getMounts().stream()
-                    .filter(mount -> directory.equals(mount.getDestination().getPath()))
-                    .map(InspectContainerResponse.Mount::getName).findFirst().orElseThrow();
             Mount writable = new Mount().withType(MountType.VOLUME).withSource(volume)
                     .withTarget(ContainerCaBundle.CONTAINER_DIR).withVolumeOptions(new VolumeOptions().withNoCopy(true));
             String attempt = UUID.randomUUID().toString();
@@ -475,7 +494,7 @@ public class ContainerLifecycleManager {
             } catch (RuntimeException failure) {
                 if (mayHaveCreatedContainer(failure)) {
                     // A delayed response or an unreadable inventory may have exhausted the recovery budget.
-                    pendingTrustSeedCleanup.add(new TrustSeed(helperName, labels, containerId, volume));
+                    pendingTrustSeedCleanup.add(new TrustSeed(helperName, labels));
                 }
                 throw failure;
             }
@@ -485,7 +504,7 @@ public class ContainerLifecycleManager {
                 try {
                     removeIfExistsStrict(helperId, true);
                 } catch (RuntimeException cleanupFailure) {
-                    pendingTrustSeedCleanup.add(new TrustSeed(helperName, labels, containerId, volume));
+                    pendingTrustSeedCleanup.add(new TrustSeed(helperName, labels));
                     LOG.warnv(cleanupFailure, "Will retry removing CA seed helper {0}", helperId);
                 }
             }
@@ -501,16 +520,21 @@ public class ContainerLifecycleManager {
             try {
                 findByNameStrict(seed.name()).filter(container -> matchesSpec(container, seed.labels()))
                         .ifPresent(container -> removeIfExistsStrict(container.getId(), true));
-                try {
-                    dockerClient.inspectContainerCmd(seed.target()).exec();
-                } catch (NotFoundException gone) {
-                    // The target owned the anonymous mount. Docker left it behind if the helper still held it.
-                    removeVolumeStrict(seed.volume());
-                }
                 pendingTrustSeedCleanup.remove(seed);
             } catch (RuntimeException failure) {
                 LOG.debugv(failure, "CA seed cleanup pending for {0}", seed.name());
             }
+        }
+        Set<String> unused = new HashSet<>(pendingTrustVolumeCleanup);
+        if (!unused.isEmpty()) {
+            // One inventory for all outstanding volumes, including callers without an ECS task handle.
+            // Docker also refuses removal if a mount was attached after the inventory was read.
+            ListVolumesResponse inUse = dockerClient.listVolumesCmd().withDanglingFilter(false)
+                    .withFilter("label", List.of(TRUST_VOLUME_LABEL + "=true")).exec();
+            for (InspectVolumeResponse volume : inUse.getVolumes()) {
+                unused.remove(volume.getName());
+            }
+            unused.forEach(this::removeVolume);
         }
     }
 
@@ -1405,9 +1429,11 @@ public class ContainerLifecycleManager {
         try {
             dockerClient.removeVolumeCmd(volumeName).exec();
             LOG.debugv("Removed volume {0}", volumeName);
+            pendingTrustVolumeCleanup.remove(volumeName);
             return true;
         } catch (NotFoundException e) {
             // Already gone, which satisfies the caller's goal just as much as removing it would.
+            pendingTrustVolumeCleanup.remove(volumeName);
             return true;
         } catch (Exception e) {
             LOG.warnv("Error removing volume {0}: {1}", volumeName, e.getMessage());

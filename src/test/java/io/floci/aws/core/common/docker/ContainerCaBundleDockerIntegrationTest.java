@@ -21,6 +21,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A container Floci launches, with no setup of its own, calls Floci over HTTPS and a public
@@ -165,6 +166,10 @@ class ContainerCaBundleDockerIntegrationTest {
         List<String> trustVolumes = List.of();
         try {
             if (spec.readonlyRootfs()) {
+                assertTrue(dockerClient.inspectContainerCmd(info.containerId()).exec().getHostConfig().getMounts()
+                        .stream().filter(mount -> Boolean.TRUE.equals(mount.getReadOnly()))
+                        .allMatch(mount -> mount.getSource() != null && !mount.getSource().isBlank()),
+                        "Docker 28 refuses a read-only volume mount without a source name");
                 trustVolumes = dockerClient.inspectContainerCmd(info.containerId()).exec().getMounts().stream()
                         .filter(mount -> mount.getName() != null && Boolean.FALSE.equals(mount.getRW()))
                         .map(mount -> mount.getName()).toList();
@@ -177,6 +182,7 @@ class ContainerCaBundleDockerIntegrationTest {
         } finally {
             dockerClient.removeContainerCmd(info.containerId()).withForce(true).withRemoveVolumes(true).exec();
         }
+        lifecycle.retryTrustSeedCleanup();
         for (String volume : trustVolumes) {
             assertThrows(NotFoundException.class, () -> dockerClient.inspectVolumeCmd(volume).exec());
         }
