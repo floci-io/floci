@@ -908,7 +908,8 @@ floci:
       mock: false
     duck:
       # url: http://floci-duck:3000   # set to skip container management
-      default-image: "floci/floci-duck:0.4.3"
+      default-image: "floci/floci-duck:1.1.0"
+      # token: change-me   # floci-duck then requires it as a bearer token on /query and /execute
     glue:
       enabled: true
       job-run-duration-seconds: 0   # 0 = job runs succeed as soon as they start
