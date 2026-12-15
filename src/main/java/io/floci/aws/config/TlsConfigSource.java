@@ -96,7 +96,6 @@ public class TlsConfigSource implements ConfigSource {
                 "host.docker.internal"));
         for (String region : AwsRegions.KNOWN_IDS.stream().sorted().toList()) {
             sans.add("*.dkr.ecr." + region + ".localhost.floci.io");
-            sans.add("*.execute-api." + region + ".localhost.floci.io");
         }
         return List.copyOf(sans);
     }

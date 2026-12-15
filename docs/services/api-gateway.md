@@ -1061,7 +1061,9 @@ execute-api host Floci routes, named like load balancer DNS names:
 APIs), so a client that calls the `ApiEndpoint` it was given reaches Floci. `localhost.floci.io`
 resolves to the loopback address in public DNS; set `FLOCI_HOSTNAME` to a name your clients resolve
 to Floci (another container's, for example) to use it as the suffix instead. Scheme and port follow
-`FLOCI_BASE_URL` (`https`/`wss` with TLS). Set
+`FLOCI_BASE_URL` (`https`/`wss` with TLS). Floci's default TLS certificate does not name the
+execute-api hosts, so over TLS a client either sets `FLOCI_HOSTNAME` to a name the certificate
+covers or skips hostname verification. Set
 `FLOCI_SERVICES_APIGATEWAYV2_ENDPOINT_STRATEGY=aws` to report AWS's
 `https://{apiId}.execute-api.{region}.amazonaws.com` instead. The endpoint is fixed when the API
 is created, so an API created before this setting changed keeps the form it was created with.

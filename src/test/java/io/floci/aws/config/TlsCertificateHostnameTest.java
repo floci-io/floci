@@ -480,7 +480,7 @@ class TlsCertificateHostnameTest {
     }
 
     @Test
-    void defaultSansIncludeRegionalWildcardsForAllAwsRegions() throws Exception {
+    void defaultSansIncludeEcrRegionalHostnamesForAllAwsRegions() throws Exception {
         System.setProperty("floci.tls.enabled", "true");
         System.setProperty("floci.tls.self-signed", "true");
         System.setProperty("floci.storage.persistent-path", tempDir.toString());
@@ -497,11 +497,6 @@ class TlsCertificateHostnameTest {
                     "DEFAULT_SAN_HOSTNAMES missing ECR wildcard for region " + region);
             assertTrue(sans.contains(expectedWildcard),
                     "Certificate SANs missing ECR wildcard for region " + region);
-        }
-        for (String region : AwsRegions.advertised("aws")) {
-            String expectedWildcard = "*.execute-api." + region + ".localhost.floci.io";
-            assertTrue(sans.contains(expectedWildcard),
-                    "Certificate SANs missing execute-api wildcard " + expectedWildcard);
         }
     }
 
