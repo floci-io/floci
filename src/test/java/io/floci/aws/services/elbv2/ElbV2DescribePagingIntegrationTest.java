@@ -141,9 +141,29 @@ class ElbV2DescribePagingIntegrationTest {
     }
 
     @Test
+    void blankPageSizeIsRejected() {
+        ElasticLoadBalancingV2Exception rejected = assertThrows(ElasticLoadBalancingV2Exception.class,
+                () -> elb.describeListeners(r -> r.loadBalancerArn(loadBalancerArns.get(0))
+                        .overrideConfiguration(c -> c.putRawQueryParameter("PageSize", ""))));
+        assertEquals("ValidationError", rejected.awsErrorDetails().errorCode());
+    }
+
+    @Test
+    void pageResumesAfterTheLastReturnedTargetGroupWasDeleted() {
+        DescribeTargetGroupsResponse first = elb.describeTargetGroups(r -> r.targetGroupArns(targetGroupArns).pageSize(2));
+        String lastReturned = first.targetGroups().get(1).targetGroupArn();
+        AlbFixtures.deleteTargetGroup(lastReturned);
+        DescribeTargetGroupsResponse second = elb.describeTargetGroups(
+                r -> r.pageSize(400).marker(first.nextMarker()));
+        assertEquals(false, second.targetGroups().stream().anyMatch(g -> g.targetGroupArn().equals(lastReturned)));
+        assertEquals(true, second.targetGroups().stream()
+                .anyMatch(g -> targetGroupArns.contains(g.targetGroupArn())));
+    }
+
+    @Test
     void unknownMarkerIsRejected() {
         ElasticLoadBalancingV2Exception rejected = assertThrows(ElasticLoadBalancingV2Exception.class,
-                () -> elb.describeTargetGroups(r -> r.marker("not-a-marker")));
+                () -> elb.describeTargetGroups(r -> r.marker("not a marker!")));
         assertEquals("ValidationError", rejected.awsErrorDetails().errorCode());
     }
 }

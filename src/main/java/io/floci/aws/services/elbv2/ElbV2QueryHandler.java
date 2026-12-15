@@ -569,7 +569,7 @@ public class ElbV2QueryHandler {
         String listenerArn = p.getFirst("ListenerArn");
         List<String> ruleArns = memberList(p, "RuleArns");
 
-        ElbV2Paging<Rule> page = ElbV2Paging.of(p, service.describeRules(region, listenerArn, ruleArns), Rule::getRuleArn);
+        ElbV2Paging<Rule> page = ElbV2Paging.of(p, service.describeRules(region, listenerArn, ruleArns), ElbV2Service::ruleOrderKey);
 
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeRulesResponse", AwsNamespaces.ELB_V2)
