@@ -3248,8 +3248,11 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         return domainStore.scan(k -> k.startsWith(prefix));
     }
 
-    public PaginatedResult<CustomDomain> getDomainNamePage(String region, Integer limit, String position) {
-        return pageById(getDomainNames(region), CustomDomain::getDomainName, limit, position);
+    public PaginatedResult<CustomDomain> getDomainNamePage(String region, Integer limit, String position,
+                                                           String resourceOwner) {
+        // Only owned domains are stored until cross-account private domain sharing is supported.
+        List<CustomDomain> domains = "OTHER_ACCOUNTS".equals(resourceOwner) ? List.of() : getDomainNames(region);
+        return pageById(domains, CustomDomain::getDomainName, limit, position);
     }
 
     /**
