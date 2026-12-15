@@ -135,7 +135,10 @@ public class WebSocketConnectionManager implements Resettable {
             if (ws != null) {
                 try {
                     ws.close();
-                } catch (Exception ignored) {}
+                } catch (Exception e) {
+                    LOG.debugv("Failed to close WebSocket connection {0} during reset: {1}",
+                            connectionId, e.toString());
+                }
             }
         }
         serverInitiatedCloses.clear();
