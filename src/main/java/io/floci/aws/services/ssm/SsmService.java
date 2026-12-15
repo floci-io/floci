@@ -695,7 +695,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         parameter.setKeyId(history.getKeyId() != null ? history.getKeyId()
                 : history.getVersion() == current.getVersion() ? current.getKeyId() : null);
         parameter.setArn(current.getArn());
-        parameter.setDataType(current.getDataType());
+        parameter.setDataType(history.getDataType() != null ? history.getDataType() : current.getDataType());
         return parameter;
     }
 

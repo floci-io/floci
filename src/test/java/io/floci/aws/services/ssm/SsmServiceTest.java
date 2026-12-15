@@ -2085,6 +2085,8 @@ class SsmServiceTest {
 
         assertEquals("ValidationException", e.getErrorCode());
         assertEquals(400, e.getHttpStatus());
+        assertEquals("The following data type is not supported: bogus (Data type names are all lowercase.)",
+                e.getMessage());
         assertTrue(ssmService.getParameters(List.of("/p"), false, "us-east-1").isEmpty());
     }
 
