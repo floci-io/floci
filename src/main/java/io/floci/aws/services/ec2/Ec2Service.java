@@ -5919,7 +5919,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
      */
     List<Reservation> describeInstances(String region, List<String> instanceIds,
                                         List<Map.Entry<String, List<String>>> filters, boolean includeManaged) {
-        validateDescribeInstancesFilters(filters);
+        requireSupportedFilters(filterNames(filters), DESCRIBE_INSTANCES_FILTER_NAMES);
         return groupIntoReservations(matchingInstances(region, instanceIds, filters, includeManaged));
     }
 
@@ -6070,19 +6070,6 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             "virtualization-type",
             "vpc-id");
 
-    private static void validateDescribeInstancesFilters(List<Map.Entry<String, List<String>>> filters) {
-        if (filters == null || filters.isEmpty()) {
-            return;
-        }
-        for (Map.Entry<String, List<String>> filter : filters) {
-            String name = filter.getKey();
-            if (name == null || name.startsWith("tag:") || DESCRIBE_INSTANCES_FILTER_NAMES.contains(name)) {
-                continue;
-            }
-            throw new AwsException("InvalidParameterValue", "The filter '" + name + "' is invalid", 400);
-        }
-    }
-
     private static final int DESCRIBE_INSTANCES_MIN_MAX_RESULTS = 5;
     private static final int DESCRIBE_INSTANCES_MAX_MAX_RESULTS = 1000;
 
@@ -6101,7 +6088,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             throw new AwsException("InvalidParameterCombination",
                     "The parameter instancesSet cannot be used with the parameter maxResults", 400);
         }
-        validateDescribeInstancesFilters(filters);
+        requireSupportedFilters(filterNames(filters), DESCRIBE_INSTANCES_FILTER_NAMES);
         if (maxResults != null && maxResults < DESCRIBE_INSTANCES_MIN_MAX_RESULTS) {
             throw new AwsException("InvalidParameterValue", "Value ( " + maxResults
                     + " ) for parameter maxResults is invalid. Expecting a value greater than "
@@ -17119,7 +17106,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     private static List<String> filterNames(List<Map.Entry<String, List<String>>> filters) {
-        return filters.stream().map(Map.Entry::getKey).toList();
+        return filters == null ? List.of() : filters.stream().map(Map.Entry::getKey).toList();
     }
 
     /** The values of every filter named {@code name}, in request order. */
