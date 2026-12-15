@@ -973,7 +973,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         validateInstanceOptionGroup(optionGroupName, engineParam, engineVersion, effectiveRegion);
         // resolved with the other validations, before a port is taken or a container started
         DbInstanceSettings resolvedSettings = withEffectiveWindows(settings, null)
-                .withKmsKeyId(resolveKmsKeyArn(settings.kmsKeyId(), effectiveRegion));
+                .withKmsKeyId(resolveKmsKeyArn(settings.kmsKeyId(), effectiveRegion))
+                .withPerformanceInsightsKmsKeyId(resolvePerformanceInsightsKeyArn(settings, null, effectiveRegion));
         if (isBlank(dbClusterIdentifier) && !isAuroraEngine(engineParam)) {
             resolvedSettings = resolvedSettings.withIopsDefaultType();
             resolvedSettings.validateStorageType();
@@ -4717,7 +4718,8 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
         DbInstanceScalingChanges resolvedScaling = scaling.resolveFor(instance);
         String previousEngineVersion = instance.getEngineVersion();
         boolean restartForUpgrade = requiresMinorEngineRestart(instance, resolvedScaling.engineVersion());
-        DbInstanceSettings effective = withEffectiveWindows(settings, instance);
+        DbInstanceSettings effective = withEffectiveWindows(settings, instance)
+                .withPerformanceInsightsKmsKeyId(resolvePerformanceInsightsKeyArn(settings, instance, effectiveRegion));
         if (isBlank(instance.getDbClusterIdentifier()) && !isAuroraEngine(engineName(instance))) {
             effective.validateStorageType();
             effective.validateStorageMembers(instance.getStorageType());
@@ -5141,6 +5143,23 @@ public class RdsService implements ContainerTeardown, Resettable, ResourceProvid
             return settings;
         }
         return settings.withKmsKeyId(DEFAULT_RDS_KMS_KEY_ALIAS);
+    }
+
+    /**
+     * A live account reports the Performance Insights key as a key ARN: the key asked for, which is refused
+     * like any other key it cannot use, or, once Performance Insights is turned on without one, the account's
+     * default RDS key. An instance that already has a key keeps it when a request names none.
+     */
+    private String resolvePerformanceInsightsKeyArn(DbInstanceSettings settings, DbInstance current, String region) {
+        if (!isBlank(settings.performanceInsightsKmsKeyId())) {
+            return resolveKmsKeyArn(settings.performanceInsightsKmsKeyId(), region);
+        }
+        boolean turnedOn = Boolean.TRUE.equals(settings.performanceInsightsEnabled());
+        boolean hasKey = current != null && !isBlank(current.getPerformanceInsightsKmsKeyId());
+        if (!turnedOn || hasKey || kmsService == null) {
+            return null;
+        }
+        return resolveKmsKeyArn(DEFAULT_RDS_KMS_KEY_ALIAS, region);
     }
 
     private static AwsException kmsKeyNotAccessible(String kmsKeyId) {
