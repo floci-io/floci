@@ -2,6 +2,7 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.core.storage.InMemoryStorage;
@@ -15,6 +16,9 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -337,6 +341,25 @@ class DynamoDbResourcePolicyTest {
         assertNotEquals(second, third);
         assertEquals(third, put("{\"a\":1,\"b\":2}", null));
         assertEquals(reordered, call("GetResourcePolicy", request(TABLE_ARN, null, null)).get("Policy").asString());
+    }
+
+    @Test
+    void aPolicyPutAgainAfterADeleteInTheSameMillisecondGetsANewRevision() throws Exception {
+        DynamoDbService service = new DynamoDbService(new InMemoryStorage<>(), new InMemoryStorage<>(), null, null,
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new RegionResolver(REGION, ACCOUNT), null, null,
+                null, null, 0, 0, 0, Clock.fixed(Instant.parse("2026-01-01T00:00:00Z"), ZoneOffset.UTC));
+        handler = new NativeDynamoDbJsonHandler(service, null, null, mapper);
+        service.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
+                List.of(new AttributeDefinition("userId", "S")), 5L, 5L, REGION);
+
+        String deleted = put(DOC, null);
+        call("DeleteResourcePolicy", request(TABLE_ARN, null, null));
+        String attached = put(DOC, null);
+
+        assertEquals(Long.parseLong(deleted) + 1, Long.parseLong(attached));
+        assertFails("DeleteResourcePolicy", request(TABLE_ARN, null, deleted), "PolicyNotFoundException",
+                NOT_FOUND_PREFIX + "Requested update for policy with revision id " + deleted
+                        + ", but the policy associated to target table Users has revision id " + attached + ".");
     }
 
     @Test

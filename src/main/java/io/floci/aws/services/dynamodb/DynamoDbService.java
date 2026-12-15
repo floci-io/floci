@@ -4363,15 +4363,15 @@ public class DynamoDbService {
         synchronized (resourcePolicyLock) {
             TableDefinition table = tableForResourcePolicy(tableName, region);
             checkExpectedRevision(table, tableName, expectedRevisionId);
-            String attachedRevision = table.getResourcePolicyRevisionId();
+            String lastRevision = table.getResourcePolicyRevisionId();
             if (table.getResourcePolicy() != null
                     && document.equals(DynamoDbResourcePolicies.parseDocument(table.getResourcePolicy()))) {
-                return attachedRevision;
+                return lastRevision;
             }
             long revision = clock.millis();
-            if (table.getResourcePolicy() != null && attachedRevision != null) {
+            if (lastRevision != null) {
                 try {
-                    revision = Math.max(revision, Long.parseLong(attachedRevision) + 1);
+                    revision = Math.max(revision, Long.parseLong(lastRevision) + 1);
                 } catch (NumberFormatException ignored) {
                     // A revision id that is not a number has no successor to keep ahead of.
                 }
@@ -4403,7 +4403,6 @@ public class DynamoDbService {
             }
             String revisionId = table.getResourcePolicyRevisionId();
             table.setResourcePolicy(null);
-            table.setResourcePolicyRevisionId(null);
             tableStore.put(regionKey(region, table.getTableName()), table);
             LOG.debugv("Deleted resource policy: {0}", tableName);
             return revisionId;

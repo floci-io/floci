@@ -59,8 +59,9 @@ public class TableDefinition {
     private List<String> replicaRegions;
     private String globalTableHomeRegion;
     // Resource-based policy attached via PutResourcePolicy (JSON policy document text), and the
-    // opaque revision id AWS hands back so callers can pass ExpectedRevisionId for optimistic
-    // concurrency on subsequent Put/DeleteResourcePolicy calls. Null when no policy is attached.
+    // revision id AWS hands back so callers can pass ExpectedRevisionId for optimistic
+    // concurrency on subsequent Put/DeleteResourcePolicy calls. The policy is null when none is
+    // attached. The revision id outlives a delete, so the next policy never reuses it.
     private String resourcePolicy;
     private String resourcePolicyRevisionId;
     // Null until the first UpdateContributorInsights call on the table itself.
