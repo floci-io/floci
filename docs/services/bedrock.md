@@ -189,7 +189,11 @@ key against the guardrail the request names; the runtime does not apply a guardr
 or the reply (see [Bedrock Runtime](bedrock-runtime.md#out-of-scope)). Each of them,
 and `StartAsyncInvoke`, is checked on the foundation model or inference profile its `modelId`
 names, as their pages' notes say, and an inference profile on the foundation model of each
-Region it routes to as well, as the Bedrock guide says. They are not checked on the account's
+Region it routes to as well, as the Bedrock guide says. A global profile such as
+`global.anthropic.claude-sonnet-4-6` is checked on the profile, the regionless foundation model
+`arn:<partition>:bedrock:::foundation-model/<model id>` and the calling Region's foundation model,
+in that order, as AWS checks it, so a policy granting the profile and every Regional model but not
+the regionless one is refused on the regionless ARN. They are not checked on the account's
 `marketplace/model-endpoint/all-access`, which a request naming a model or a profile does not
 use, so a grant of the model and the project covers them.
 
@@ -229,7 +233,8 @@ The answers depend on the calling Region, as on AWS:
 - A system-defined inference profile is listed only in its source Regions. Its
   `models` are the foundation models in the destination Regions the card gives for
   the calling Region, so `us.amazon.nova-lite-v1:0` called from `us-west-1` routes to four Regions and from
-  `us-east-1` to three. `GetInferenceProfile` on a profile the Region cannot use returns
+  `us-east-1` to three. A global profile's `models` are the regionless foundation model
+  (`arn:aws:bedrock:::foundation-model/<model id>`) followed by the calling Region's, as AWS lists them. `GetInferenceProfile` on a profile the Region cannot use returns
   `ResourceNotFoundException`.
 - `inferenceTypesSupported` includes `ON_DEMAND` where the model is served in the Region
   itself, and `INFERENCE_PROFILE` where a seeded system-defined profile can be called from

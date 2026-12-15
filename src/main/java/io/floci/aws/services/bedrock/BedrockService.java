@@ -513,9 +513,24 @@ public class BedrockService implements ResourceProvider {
                 "SYSTEM_DEFINED");
     }
 
+    /**
+     * The models a system-defined profile lists from {@code region}, in GetInferenceProfile's order: a global
+     * profile's regionless foundation model first, then the model of each Region the profile routes to.
+     */
     private List<String> systemProfileModelArns(BedrockModelCatalog.InferenceProfile profile, String region) {
-        return profile.routes().get(region).stream()
-                .map(destination -> foundationModelArn(profile.modelId(), destination)).toList();
+        Stream<String> destinations = profile.routes().get(region).stream()
+                .map(destination -> foundationModelArn(profile.modelId(), destination));
+        if (!profile.global()) {
+            return destinations.toList();
+        }
+        return Stream.concat(Stream.of(regionlessFoundationModelArn(profile.modelId(), region)), destinations)
+                .toList();
+    }
+
+    /** The foundation model's ARN without a Region, in the partition of the Region the request is in. */
+    private String regionlessFoundationModelArn(String modelId, String region) {
+        return AwsArnUtils.Arn.global(regionResolver.partitionForRegion(region), "bedrock", "",
+                FOUNDATION_MODEL_PREFIX + modelId).toString();
     }
 
     public String foundationModelArn(String modelId, String region) {
@@ -524,8 +539,9 @@ public class BedrockService implements ResourceProvider {
 
     /**
      * The ARNs of the inference target {@code modelId} names in the Region, by its id or its ARN: an inference
-     * profile Floci holds and the foundation model of each Region it routes to, which AWS checks a request naming the
-     * profile on as well; otherwise the model the runtime invokes, which takes any identifier: the ARN given, or the
+     * profile Floci holds and the models it lists, which AWS checks a request naming the profile on as well, in that
+     * order (a global profile's regionless foundation model, then the foundation model of each Region it routes to);
+     * otherwise the model the runtime invokes, which takes any identifier: the ARN given, or the
      * Region's foundation model of the id given, whether or not the catalog lists it.
      */
     public List<String> inferenceTargetArns(String modelId, String region) {

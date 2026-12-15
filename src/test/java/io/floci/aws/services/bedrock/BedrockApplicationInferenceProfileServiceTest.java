@@ -1,6 +1,8 @@
 package io.floci.aws.services.bedrock;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.bedrock.model.ApplicationInferenceProfile;
@@ -89,6 +91,43 @@ class BedrockApplicationInferenceProfileServiceTest {
                 service.inferenceTargetArns("example.unlisted-v1:0", REGION));
         String foreign = "arn:aws:bedrock:us-east-1:111122223333:inference-profile/us.amazon.nova-micro-v1:0";
         assertEquals(List.of(foreign), service.inferenceTargetArns(foreign, REGION));
+    }
+
+    @Test
+    void aGlobalProfileTargetsTheRegionlessModelThenTheCallersRegionsModel() {
+        String profileArn = "arn:aws:bedrock:us-east-1:" + ACCOUNT
+                + ":inference-profile/global.anthropic.claude-sonnet-4-6";
+        String regionless = "arn:aws:bedrock:::foundation-model/anthropic.claude-sonnet-4-6";
+        String regional = "arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-sonnet-4-6";
+
+        assertEquals(List.of(regionless, regional),
+                service.getInferenceProfile("global.anthropic.claude-sonnet-4-6", REGION).models());
+        assertEquals(List.of(profileArn, regionless, regional),
+                service.inferenceTargetArns("global.anthropic.claude-sonnet-4-6", REGION));
+        assertEquals(List.of(profileArn, regionless, regional), service.inferenceTargetArns(profileArn, REGION));
+        ApplicationInferenceProfile copy = service.createApplicationInferenceProfile(
+                "global copy", null, profileArn, Map.of(), REGION);
+        assertEquals(List.of(regionless, regional), copy.getModels());
+    }
+
+    @Test
+    void everyGlobalProfileTargetsTheRegionlessModelOfTheCallersPartitionInEachSourceRegion() {
+        List<BedrockModelCatalog.InferenceProfile> globalProfiles = BedrockModelCatalog.PROFILES.stream()
+                .filter(profile -> profile.inferenceProfileId().startsWith("global.")).toList();
+        assertFalse(globalProfiles.isEmpty());
+        for (BedrockModelCatalog.InferenceProfile profile : globalProfiles) {
+            for (String region : profile.routes().keySet()) {
+                String partition = AwsRegions.partitionFor(region);
+                String model = "foundation-model/" + profile.modelId();
+                assertEquals(List.of(
+                                new AwsArnUtils.Arn(partition, "bedrock", region, ACCOUNT,
+                                        "inference-profile/" + profile.inferenceProfileId()).toString(),
+                                AwsArnUtils.Arn.global(partition, "bedrock", "", model).toString(),
+                                AwsArnUtils.Arn.of("bedrock", region, "", model).toString()),
+                        service.inferenceTargetArns(profile.inferenceProfileId(), region),
+                        profile.inferenceProfileId() + " from " + region);
+            }
+        }
     }
 
     @Test
