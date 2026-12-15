@@ -19,7 +19,6 @@ final class DynamoDbResourcePolicies {
 
     static final int MAX_POLICY_BYTES = 20480;
 
-    private static final String INVALID_PARAMETER = "One or more parameter values were invalid: ";
     private static final ObjectMapper STRICT = JsonMapper.builder().build();
 
     record Target(String tableName, String streamLabel) {}
@@ -66,58 +65,58 @@ final class DynamoDbResourcePolicies {
 
     static Target target(String arn, String region, String callerAccount) {
         if (!AwsArnUtils.looksLikeArn(arn)) {
-            throw invalid(INVALID_PARAMETER + "ARNs must start with 'arn:': " + arn);
+            throw DynamoDbService.invalidParameter("ARNs must start with 'arn:': " + arn);
         }
         int partitionEnd = arn.indexOf(':', 4);
         if (partitionEnd < 0) {
-            throw invalid(INVALID_PARAMETER + "Second colon partition not found: " + arn);
+            throw DynamoDbService.invalidParameter("Second colon partition not found: " + arn);
         }
         String partition = arn.substring(4, partitionEnd);
         if (partition.isEmpty()) {
-            throw invalid(INVALID_PARAMETER + "Partition must be non-empty: " + arn);
+            throw DynamoDbService.invalidParameter("Partition must be non-empty: " + arn);
         }
         int vendorEnd = arn.indexOf(':', partitionEnd + 1);
         if (vendorEnd < 0) {
-            throw invalid(INVALID_PARAMETER + "Third colon vendor not found: " + arn);
+            throw DynamoDbService.invalidParameter("Third colon vendor not found: " + arn);
         }
         String vendor = arn.substring(partitionEnd + 1, vendorEnd);
         if (vendor.isEmpty()) {
-            throw invalid(INVALID_PARAMETER + "Vendor must be non-empty: " + arn);
+            throw DynamoDbService.invalidParameter("Vendor must be non-empty: " + arn);
         }
         int regionEnd = arn.indexOf(':', vendorEnd + 1);
         if (regionEnd < 0) {
-            throw invalid(INVALID_PARAMETER + "Fourth colon (region/namespace delimiter) not found: " + arn);
+            throw DynamoDbService.invalidParameter("Fourth colon (region/namespace delimiter) not found: " + arn);
         }
         String arnRegion = arn.substring(vendorEnd + 1, regionEnd);
         int accountEnd = arn.indexOf(':', regionEnd + 1);
         if (accountEnd < 0) {
-            throw invalid(INVALID_PARAMETER + "Fifth colon (namespace/relative-id delimiter) not found: " + arn);
+            throw DynamoDbService.invalidParameter("Fifth colon (namespace/relative-id delimiter) not found: " + arn);
         }
         String account = arn.substring(regionEnd + 1, accountEnd);
         String relativeId = arn.substring(accountEnd + 1);
         if (relativeId.isEmpty()) {
-            throw invalid(INVALID_PARAMETER + "The Relative Id must be non-empty: " + arn);
+            throw DynamoDbService.invalidParameter("The Relative Id must be non-empty: " + arn);
         }
         if (!"dynamodb".equals(vendor) || !partition.equals(AwsRegions.partitionFor(region))
                 || !arnRegion.equals(region) || account.isEmpty()) {
-            throw invalid(INVALID_PARAMETER + "Invalid resource Arn: " + arn);
+            throw DynamoDbService.invalidParameter("Invalid resource Arn: " + arn);
         }
         if (!account.equals(callerAccount)) {
-            throw invalid("This action is only supported by accounts that match the resource owner’s account.");
+            throw DynamoDbTableNames.notResourceOwner();
         }
         if (!relativeId.startsWith("table/")) {
-            throw invalid(INVALID_PARAMETER + "Provided Arn is not a DynamoDB resource arn: " + arn);
+            throw DynamoDbService.invalidParameter("Provided Arn is not a DynamoDB resource arn: " + arn);
         }
         String[] parts = relativeId.substring("table/".length()).split("/", -1);
         boolean table = parts.length == 1 && !parts[0].isEmpty();
         boolean index = parts.length == 3 && "index".equals(parts[1]) && !parts[2].isEmpty();
         boolean stream = parts.length == 3 && "stream".equals(parts[1]) && !parts[2].isEmpty();
         if (index) {
-            throw invalid(INVALID_PARAMETER + "Invalid resource arn provided, only table or stream is accepted. "
+            throw DynamoDbService.invalidParameter("Invalid resource arn provided, only table or stream is accepted. "
                     + "Provided resource arn: " + arn);
         }
         if (!table && !stream) {
-            throw invalid(INVALID_PARAMETER + "Provided Arn is not a DynamoDB resource arn: " + arn);
+            throw DynamoDbService.invalidParameter("Provided Arn is not a DynamoDB resource arn: " + arn);
         }
         String streamLabel = stream ? parts[2] : null;
         String name = parts[0];
@@ -129,14 +128,14 @@ final class DynamoDbResourcePolicies {
 
     static JsonNode requirePolicyDocument(String policy) {
         if (policy.getBytes(StandardCharsets.UTF_8).length > MAX_POLICY_BYTES) {
-            throw invalid(INVALID_PARAMETER + "Maximum policy size of 20480 bytes exceeded");
+            throw DynamoDbService.invalidParameter("Maximum policy size of 20480 bytes exceeded");
         }
         JsonNode tree = parseDocument(policy);
         if (tree == null) {
-            throw invalid(INVALID_PARAMETER + "Invalid policy document: This policy contains invalid Json");
+            throw DynamoDbService.invalidParameter("Invalid policy document: This policy contains invalid Json");
         }
         if (tree.isNull()) {
-            throw invalid(INVALID_PARAMETER + "Invalid policy document: This text appears not to be a policy");
+            throw DynamoDbService.invalidParameter("Invalid policy document: This text appears not to be a policy");
         }
         return tree;
     }

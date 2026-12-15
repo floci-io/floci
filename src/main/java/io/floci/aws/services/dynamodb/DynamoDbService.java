@@ -4048,8 +4048,7 @@ public class DynamoDbService {
             throw new AwsException("ValidationException", "Invalid Request: Invalid TableArn: Invalid Table ARN", 400);
         }
         if (!arn.accountId().equals(regionResolver.getAccountId())) {
-            throw new AwsException("ValidationException",
-                    "This action is only supported by accounts that match the resource owner’s account.", 400);
+            throw DynamoDbTableNames.notResourceOwner();
         }
         requireSseOverrideAcrossRegions(arn.region(), region, sseOverride);
         return new DynamoDbTableNames.ResolvedTableRef(tableName, arn.region());
@@ -4068,7 +4067,7 @@ public class DynamoDbService {
         }
     }
 
-    private static AwsException invalidParameter(String message) {
+    static AwsException invalidParameter(String message) {
         return new AwsException("ValidationException", "One or more parameter values were invalid: " + message, 400);
     }
 
