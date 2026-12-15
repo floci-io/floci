@@ -104,10 +104,10 @@ Gateway Load Balancer listeners require omitted `Port` and `Protocol` fields on 
 
 ## Behavior Notes
 
-- `DescribeLoadBalancers`, `DescribeTargetGroups`, `DescribeListeners`, `DescribeRules`,
-  `DescribeAccountLimits` and `DescribeListenerCertificates` return their complete matching
-  results without a `NextMarker`. These handlers do not yet split results using `PageSize`
-  or resume from `Marker`.
+- `DescribeLoadBalancers`, `DescribeTargetGroups`, `DescribeListeners` and `DescribeRules` split
+  results by `PageSize` (1 to 400) and resume from `Marker`, answering a `NextMarker` while more
+  remain. Without `PageSize` they return every match. `DescribeAccountLimits` and
+  `DescribeListenerCertificates` return their complete results without a `NextMarker`.
 - HTTP and HTTPS target groups use their configured protocol for both application requests
   and WebSocket upgrades. An HTTPS target requires a TLS handshake; a failed handshake
   never falls back to plaintext. Backend certificates may be self-signed or expired, as on
