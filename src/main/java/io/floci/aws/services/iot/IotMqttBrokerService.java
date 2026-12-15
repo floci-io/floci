@@ -429,8 +429,11 @@ public class IotMqttBrokerService implements Resettable {
         ClientSession session;
         synchronized (sessionLock) {
             session = sessionsByClient.get(clientId);
-            if (session == null || !endSession(session, API_INITIATED_DISCONNECT,
-                    session.sessionExpirySeconds(), !preventWillMessage)) {
+            if (session == null) {
+                return false;
+            }
+            boolean sessionEnded = endSession(session, API_INITIATED_DISCONNECT, session.sessionExpirySeconds(), !preventWillMessage);
+            if (!sessionEnded) {
                 return false;
             }
             if (cleanSession) {
@@ -504,8 +507,9 @@ public class IotMqttBrokerService implements Resettable {
      * connection. The plaintext listener stays open to every client except one that names a custom
      * authorizer, see {@link #authorizeCustom}. A WebSocket client that names none goes through the
      * default authorizer unless its upgrade carries a SigV4 signature, which is not verified.
-     * Both listeners check the will's QoS, topic and retain flag before authorization. On refusal
-     * the broker returns AWS's reason code on MQTT 5 and closes without a CONNACK on MQTT 3.1.1.
+     * A will no client could publish, QoS above 1, a wildcard in its topic or a disallowed
+     * {@code $} topic, is refused before any of this on either listener: MQTT 5 with AWS's
+     * reason code, MQTT 3.1.1 closed without a CONNACK.
      */
     void handleEndpoint(MqttEndpoint endpoint, boolean verifyDevice) {
         long connectNanos = nanoTime.getAsLong();
@@ -673,10 +677,12 @@ public class IotMqttBrokerService implements Resettable {
             endpoint.publishHandler(message -> handlePublish(session, message));
             endpoint.pingHandler(ignored -> received(session));
             endpoint.publishAcknowledgeHandler(ignored -> received(session));
-            endpoint.disconnectMessageHandler(message -> endSession(session, CLIENT_INITIATED_DISCONNECT,
-                    session.sessionExpirySeconds() == 0 ? 0 : Math.min(PERSISTENT_SESSION_EXPIRY_SECONDS,
-                            sessionExpiryInterval(message.properties(), session.sessionExpirySeconds())),
-                    message.code() != MqttDisconnectReasonCode.NORMAL));
+            endpoint.disconnectMessageHandler(message -> {
+                long expirySeconds = session.sessionExpirySeconds() == 0 ? 0 : Math.min(PERSISTENT_SESSION_EXPIRY_SECONDS,
+                        sessionExpiryInterval(message.properties(), session.sessionExpirySeconds()));
+                boolean withWill = message.code() != MqttDisconnectReasonCode.NORMAL;
+                endSession(session, CLIENT_INITIATED_DISCONNECT, expirySeconds, withWill);
+            });
             endpoint.closeHandler(ignored -> endSession(session, keepAliveExpired(session) ? MQTT_KEEP_ALIVE_TIMEOUT : CONNECTION_LOST));
             MqttProperties connack = new MqttProperties();
             if (requestedSessionExpiry > sessionExpirySeconds) {
@@ -1145,11 +1151,12 @@ public class IotMqttBrokerService implements Resettable {
 
     /**
      * Ends the session once: the first reason reported wins, and only that one publishes the
-     * disconnected event, records how the session ended for fleet indexing, and gets true. A
-     * DISCONNECT publishes the will unless it is MQTT 3.1.1 or carries reason code 0x00. DeleteConnection can suppress it.
-     * The versionNumber counts up only while the session is still the client id's current one, so a
+     * disconnected event, records how the session ended for fleet indexing, and gets true. The
+     * versionNumber counts up only while the session is still the client id's current one, so a
      * session replaced by a newer connection leaves it alone. A current session with a session
      * expiry is stored for its reconnect with its subscriptions; one without drops them.
+     * The will is published as well, except after an MQTT 3.1.1 DISCONNECT, an MQTT 5 DISCONNECT
+     * with reason code 0x00 or a DeleteConnection that sets preventWillMessage.
      */
     private boolean endSession(ClientSession session, String reason) {
         return endSession(session, reason, session.sessionExpirySeconds(), true);
@@ -1211,7 +1218,7 @@ public class IotMqttBrokerService implements Resettable {
         if (will == null || !will.isWillFlag()) {
             return;
         }
-        long publishedNanos = nanoTime.getAsLong();
+        long endedNanos = nanoTime.getAsLong();
         long admitted = ruleState.get();
         vertx.runOnContext(ignored -> {
             if ((admitted & (RULES_RESETTING | RULES_STOPPED)) != 0 || ruleState.get() != admitted) {
@@ -1222,7 +1229,7 @@ public class IotMqttBrokerService implements Resettable {
             // The Device Shadow service ignores a will, but subscribers and topic rules still receive it.
             iotService.get().publish(topic, payload, will.isWillRetain(), will.getWillQos(), null,
                     session.clientId(), rules -> evaluateRulesOnWorker(topic, rules, admitted));
-            fanOut(topic, payload, will.getWillQos(), will.getWillProperties(), publishedNanos, subscriber -> true);
+            fanOut(topic, payload, will.getWillQos(), will.getWillProperties(), endedNanos, subscriber -> true);
         });
     }
 
