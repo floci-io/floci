@@ -207,11 +207,17 @@ jobs:
         env:
           NATIVE_ARGS: ${{ inputs.native-args }}
           ARCH_PREFIX: ${{ runner.arch == 'ARM64' && 'arch -x86_64' || '' }}
-        # NATIVE_ARGS splits on spaces into separate Maven arguments.
+        # The Intel runner (four slow cores, 14 GiB) is slow enough that building the universe takes
+        # about 12 minutes, much of it in GC, and native-image's watchdog aborts any stage that shows
+        # no progress for 10: so it waits 30 here. Compact object headers shrink every object the
+        # builder holds, which eases that GC, and a 10 GB heap, under the default 11.4 GB, leaves
+        # the rest of the memory to macOS and Maven. With all three, 2.7.0 built in 37 minutes at a
+        # 9.6 GB peak RSS. NATIVE_ARGS splits on spaces into separate Maven arguments.
         run: |
           read -ra extra <<< "$NATIVE_ARGS"
           ${ARCH_PREFIX} mvn clean package -Dnative -DskipTests -B \
-            -Dquarkus.native.additional-build-args-append=-march=x86-64-v2 \
+            -Dquarkus.native.native-image-xmx=10g \
+            -Dquarkus.native.additional-build-args-append=-march=x86-64-v2,-J-XX:+UseCompactObjectHeaders,-H:+UnlockExperimentalVMOptions,-H:DeadlockWatchdogInterval=30,-H:-UnlockExperimentalVMOptions \
             ${extra[@]+"${extra[@]}"}
 
       - name: Verify the binary is x86_64
