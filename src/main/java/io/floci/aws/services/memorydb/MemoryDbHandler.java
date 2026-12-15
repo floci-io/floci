@@ -4,6 +4,8 @@ import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsJson11Controller;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.services.memorydb.model.Acl;
 import io.floci.aws.services.memorydb.model.AuthMode;
 import io.floci.aws.services.memorydb.model.Cluster;
@@ -18,9 +20,11 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 /**
  * MemoryDB JSON 1.1 handler. Dispatched from {@link AwsJson11Controller} under the
@@ -30,6 +34,8 @@ import java.util.Map;
 public class MemoryDbHandler {
 
     private static final Logger LOG = Logger.getLogger(MemoryDbHandler.class);
+    private static final String INVALID_PARAMETER = "InvalidParameterValueException";
+    private static final int DEFAULT_PAGE_SIZE = 100;
 
     private final MemoryDbService service;
     private final ObjectMapper objectMapper;
@@ -93,12 +99,34 @@ public class MemoryDbHandler {
         return Response.ok(response).build();
     }
 
+    private <T> PaginatedResult<T> page(String operation, JsonNode request, String region,
+                                        Collection<T> all, Function<T, String> nameOf) {
+        Integer maxResults = Pagination.parseMaxResults(request, "MaxResults", INVALID_PARAMETER);
+        if (maxResults != null && maxResults < 1) {
+            throw new AwsException(INVALID_PARAMETER, "MaxResults must be at least 1.", 400);
+        }
+        String nextToken = Pagination.parseNextToken(request, "NextToken", INVALID_PARAMETER);
+        return Pagination.paginate(new ArrayList<>(all), nameOf,
+                maxResults == null ? DEFAULT_PAGE_SIZE : Math.min(maxResults, DEFAULT_PAGE_SIZE), nextToken,
+                "memorydb:" + operation + ":" + region,
+                token -> new AwsException(INVALID_PARAMETER, "Invalid NextToken.", 400));
+    }
+
+    private static void putNextToken(ObjectNode response, PaginatedResult<?> page) {
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
+        }
+    }
+
     private Response handleDescribeClusters(JsonNode request, String region) {
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode arr = response.putArray("Clusters");
-        for (Cluster cluster : service.describeClusters(text(request, "ClusterName"), region)) {
+        PaginatedResult<Cluster> page = page("DescribeClusters", request, region,
+                service.describeClusters(text(request, "ClusterName"), region), Cluster::getName);
+        for (Cluster cluster : page.items()) {
             arr.add(clusterNode(cluster));
         }
+        putNextToken(response, page);
         return Response.ok(response).build();
     }
 
@@ -133,9 +161,12 @@ public class MemoryDbHandler {
     private Response handleDescribeUsers(JsonNode request, String region) {
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode arr = response.putArray("Users");
-        for (User user : service.describeUsers(text(request, "UserName"), region)) {
+        PaginatedResult<User> page = page("DescribeUsers", request, region,
+                service.describeUsers(text(request, "UserName"), region), User::getName);
+        for (User user : page.items()) {
             arr.add(userNode(user));
         }
+        putNextToken(response, page);
         return Response.ok(response).build();
     }
 
@@ -160,9 +191,12 @@ public class MemoryDbHandler {
     private Response handleDescribeAcls(JsonNode request, String region) {
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode arr = response.putArray("ACLs");
-        for (Acl acl : service.describeAcls(text(request, "ACLName"), region)) {
+        PaginatedResult<Acl> page = page("DescribeACLs", request, region,
+                service.describeAcls(text(request, "ACLName"), region), Acl::getName);
+        for (Acl acl : page.items()) {
             arr.add(aclNode(acl));
         }
+        putNextToken(response, page);
         return Response.ok(response).build();
     }
 

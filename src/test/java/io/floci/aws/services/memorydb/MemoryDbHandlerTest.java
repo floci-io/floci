@@ -1,5 +1,6 @@
 package io.floci.aws.services.memorydb;
 
+import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.memorydb.model.Acl;
 import io.floci.aws.services.memorydb.model.AuthMode;
@@ -15,9 +16,12 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
+import static org.hamcrest.MatcherAssert.assertThat;
+import static org.hamcrest.Matchers.is;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -116,5 +120,110 @@ class MemoryDbHandlerTest {
         JsonNode request = objectMapper.readTree("{}");
         Response response = handler.handle("Bogus", request, "us-east-1");
         assertEquals(400, response.getStatus());
+    }
+
+    @Test
+    void describeClustersPagesByMaxResultsAndNextToken() throws Exception {
+        List<Cluster> clusters = List.of(cluster("a"), cluster("b"), cluster("c"));
+        when(service.describeClusters(any(), eq("us-east-1"))).thenReturn(clusters);
+
+        JsonNode first = body(handler.handle("DescribeClusters",
+                objectMapper.readTree("{\"MaxResults\":2}"), "us-east-1"));
+        assertThat(names(first, "Clusters"), is(List.of("a", "b")));
+        String token = first.path("NextToken").asString();
+
+        JsonNode second = body(handler.handle("DescribeClusters",
+                objectMapper.readTree("{\"MaxResults\":2,\"NextToken\":\"" + token + "\"}"), "us-east-1"));
+        assertThat(names(second, "Clusters"), is(List.of("c")));
+        assertThat(second.has("NextToken"), is(false));
+    }
+
+    @Test
+    void describeUsersPagesByMaxResultsAndNextToken() throws Exception {
+        when(service.describeUsers(any(), eq("us-east-1"))).thenReturn(List.of(user("a"), user("b"), user("c")));
+
+        JsonNode first = body(handler.handle("DescribeUsers",
+                objectMapper.readTree("{\"MaxResults\":2}"), "us-east-1"));
+        assertThat(names(first, "Users"), is(List.of("a", "b")));
+        String token = first.path("NextToken").asString();
+
+        JsonNode second = body(handler.handle("DescribeUsers",
+                objectMapper.readTree("{\"MaxResults\":2,\"NextToken\":\"" + token + "\"}"), "us-east-1"));
+        assertThat(names(second, "Users"), is(List.of("c")));
+        assertThat(second.has("NextToken"), is(false));
+    }
+
+    @Test
+    void describeAclsPagesByMaxResultsAndNextToken() throws Exception {
+        when(service.describeAcls(any(), eq("us-east-1"))).thenReturn(List.of(acl("a"), acl("b"), acl("c")));
+
+        JsonNode first = body(handler.handle("DescribeACLs",
+                objectMapper.readTree("{\"MaxResults\":2}"), "us-east-1"));
+        assertThat(names(first, "ACLs"), is(List.of("a", "b")));
+        String token = first.path("NextToken").asString();
+
+        JsonNode second = body(handler.handle("DescribeACLs",
+                objectMapper.readTree("{\"MaxResults\":2,\"NextToken\":\"" + token + "\"}"), "us-east-1"));
+        assertThat(names(second, "ACLs"), is(List.of("c")));
+        assertThat(second.has("NextToken"), is(false));
+    }
+
+    @Test
+    void describeClustersRefusesATokenFromAnotherOperation() throws Exception {
+        when(service.describeClusters(any(), eq("us-east-1"))).thenReturn(List.of(cluster("a"), cluster("b")));
+        when(service.describeUsers(any(), eq("us-east-1"))).thenReturn(List.of(user("a"), user("b")));
+        String userToken = body(handler.handle("DescribeUsers",
+                objectMapper.readTree("{\"MaxResults\":1}"), "us-east-1")).path("NextToken").asString();
+
+        Response response = handler.handle("DescribeClusters",
+                objectMapper.readTree("{\"NextToken\":\"" + userToken + "\"}"), "us-east-1");
+
+        assertEquals(400, response.getStatus());
+        assertEquals("InvalidParameterValueException", ((AwsErrorResponse) response.getEntity()).type());
+    }
+
+    @Test
+    void describeClustersRefusesAMaxResultsBelowOne() throws Exception {
+        when(service.describeClusters(any(), eq("us-east-1"))).thenReturn(List.of(cluster("a")));
+
+        Response response = handler.handle("DescribeClusters",
+                objectMapper.readTree("{\"MaxResults\":0}"), "us-east-1");
+
+        assertEquals(400, response.getStatus());
+        assertEquals("InvalidParameterValueException", ((AwsErrorResponse) response.getEntity()).type());
+    }
+
+    private static Cluster cluster(String name) {
+        Cluster cluster = new Cluster();
+        cluster.setName(name);
+        cluster.setStatus(ClusterStatus.AVAILABLE);
+        cluster.setClusterEndpoint(new Endpoint("localhost", 6400));
+        cluster.setCreatedAt(Instant.now());
+        return cluster;
+    }
+
+    private static User user(String name) {
+        User user = new User();
+        user.setName(name);
+        user.setAuthMode(AuthMode.PASSWORD);
+        return user;
+    }
+
+    private static Acl acl(String name) {
+        Acl acl = new Acl();
+        acl.setName(name);
+        return acl;
+    }
+
+    private static JsonNode body(Response response) {
+        return (JsonNode) response.getEntity();
+    }
+
+    private static List<String> names(JsonNode body, String member) {
+        List<String> names = new ArrayList<>();
+        for (JsonNode node : body.path(member)) {
+            names.add(node.path("Name").asString());
+        }
+        return names;
     }
 }
