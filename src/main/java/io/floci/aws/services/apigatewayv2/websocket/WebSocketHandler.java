@@ -19,6 +19,7 @@ import io.floci.aws.services.apigatewayv2.model.Api;
 import io.floci.aws.services.apigatewayv2.model.Integration;
 import io.floci.aws.services.apigatewayv2.model.Route;
 import io.floci.aws.services.apigatewayv2.model.Stage;
+import io.vertx.core.Future;
 import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.ServerWebSocket;
@@ -441,20 +442,24 @@ public class WebSocketHandler {
 
     /**
      * Complete the WebSocket upgrade, register the connection, and attach message/close handlers.
+     *
+     * <p>The connection is registered before {@code toWebSocket()} writes the 101, as AWS holds the upgrade until
+     * {@code $connect} completes: a client that has read the 101 finds its connection through {@code @connections}.
      */
-    private void completeUpgrade(RoutingContext ctx, String connectionId, String apiId,
-                                 String stageName, String region, long connectedAt,
-                                 String sourceIp, String userAgent) {
-        ctx.request().toWebSocket().onSuccess(ws -> {
-            // Register the connection
-            ConnectionInfo connectionInfo = new ConnectionInfo(
-                    connectionId, apiId, stageName, region,
-                    connectedAt, connectedAt, sourceIp, userAgent);
-            connectionManager.register(connectionId, connectionInfo, ws);
-
-            LOG.debugv("WebSocket connection {0} established for API {1}/{2}",
-                    connectionId, apiId, stageName);
-
+    void completeUpgrade(RoutingContext ctx, String connectionId, String apiId,
+                         String stageName, String region, long connectedAt,
+                         String sourceIp, String userAgent) {
+        connectionManager.register(connectionId, new ConnectionInfo(
+                connectionId, apiId, stageName, region,
+                connectedAt, connectedAt, sourceIp, userAgent));
+        Future<ServerWebSocket> upgrade;
+        try {
+            upgrade = ctx.request().toWebSocket();
+        } catch (RuntimeException e) {
+            connectionManager.unregister(connectionId);
+            throw e;
+        }
+        upgrade.onSuccess(ws -> {
             // Attach text message handler
             ws.textMessageHandler(msg -> {
                 // Enforce payload size limit (AWS: 128 KB for WebSocket frames)
@@ -485,9 +490,20 @@ public class WebSocketHandler {
             // Attach close handler
             ws.closeHandler(v -> onClose(ws, connectionId, apiId, stageName, region));
 
+            // With its handlers in place, the socket is published and the posts and closes waiting for it go ahead
+            if (!connectionManager.attachSocket(connectionId, ws)) {
+                // Removed while the upgrade was completing (a reset): close it without a $disconnect
+                ws.closeHandler(null);
+                ws.close();
+                return;
+            }
+            LOG.debugv("WebSocket connection {0} established for API {1}/{2}",
+                    connectionId, apiId, stageName);
+
             // Schedule idle timeout check
             scheduleIdleTimeout(connectionId, connectedAt);
         }).onFailure(err -> {
+            connectionManager.unregister(connectionId);
             LOG.warnv("WebSocket upgrade failed for connection {0}: {1}",
                     connectionId, err.getMessage());
         });
