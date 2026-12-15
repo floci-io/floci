@@ -5376,9 +5376,15 @@ def test_a_member_the_api_reference_says_a_request_may_leave_out_names_the_defau
 
 
 def test_a_default_aws_was_measured_not_to_check_is_left_out_and_a_named_member_still_checked():
-    # Measured on AWS (#11165): a Converse naming no projectIdentifier is not checked on project/default.
+    # Measured on AWS (#11165), each of the four: a request naming no projectIdentifier is not checked on
+    # project/default. The exception is per operation, so one not measured in the namespace keeps the check.
     assert r.checked_omissions("bedrock:Converse", [OMITTED_PROJECT]) == []
     assert r.checked_omissions("other:Converse", [OMITTED_PROJECT]) == [OMITTED_PROJECT]
+    unmeasured = dict(OMITTED_PROJECT, operation="StartAsyncInvoke")
+    assert r.checked_omissions("bedrock:StartAsyncInvoke", [unmeasured]) == [unmeasured]
+    assert sorted(r.UNCHECKED_OMISSIONS) == [
+        ("bedrock:Converse", "projectIdentifier"), ("bedrock:ConverseStream", "projectIdentifier"),
+        ("bedrock:InvokeModel", "projectIdentifier"), ("bedrock:InvokeModelWithResponseStream", "projectIdentifier")]
     operations = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
     for operation in ("bedrock:Converse", "bedrock:ConverseStream", "bedrock:InvokeModel",
                       "bedrock:InvokeModelWithResponseStream"):
@@ -5391,13 +5397,17 @@ def test_an_unchecked_omission_needs_its_evidence_and_a_vendored_sentence_naming
     source = tmp_path / "members.json"
     monkeypatch.setitem(r.MEMBER_SOURCES, "bedrock", source)
     source.write_text(json.dumps({"omitted": [OMITTED_PROJECT]}))
-    monkeypatch.setattr(r, "UNCHECKED_OMISSIONS", {("bedrock", "projectIdentifier"): "probes in https://example.test"})
+    monkeypatch.setattr(r, "UNCHECKED_OMISSIONS", {("bedrock:Converse", "projectIdentifier"): "probes in https://example.test"})
     r.check_unchecked_omissions()
-    monkeypatch.setattr(r, "UNCHECKED_OMISSIONS", {("bedrock", "projectIdentifier"): "probes"})
+    monkeypatch.setattr(r, "UNCHECKED_OMISSIONS", {("bedrock:Converse", "projectIdentifier"): "probes"})
     with pytest.raises(ValueError, match="no link to the measurement"):
         r.check_unchecked_omissions()
-    monkeypatch.setattr(r, "UNCHECKED_OMISSIONS", {("bedrock", "projectIdentifier"): "probes in https://example.test"})
+    monkeypatch.setattr(r, "UNCHECKED_OMISSIONS", {("bedrock:Converse", "projectIdentifier"): "probes in https://example.test"})
     source.write_text(json.dumps({"omitted": []}))
+    with pytest.raises(ValueError, match="no longer says a request may leave out: take it out"):
+        r.check_unchecked_omissions()
+    # A sentence on the member for another operation does not stand for this one.
+    source.write_text(json.dumps({"omitted": [dict(OMITTED_PROJECT, operation="ConverseStream")]}))
     with pytest.raises(ValueError, match="no longer says a request may leave out: take it out"):
         r.check_unchecked_omissions()
 
@@ -5406,7 +5416,7 @@ def test_the_offline_check_refuses_an_unchecked_omission_with_no_evidence(tmp_pa
     source = tmp_path / "members.json"
     monkeypatch.setitem(r.MEMBER_SOURCES, "bedrock", source)
     source.write_text(json.dumps({"omitted": [OMITTED_PROJECT]}))
-    monkeypatch.setattr(r, "UNCHECKED_OMISSIONS", {("bedrock", "projectIdentifier"): "probes"})
+    monkeypatch.setattr(r, "UNCHECKED_OMISSIONS", {("bedrock:Converse", "projectIdentifier"): "probes"})
     output = tmp_path / "iam-request-resources.json"
     output.write_text("{}", encoding="utf-8")
     assert r.main(["--check", "--output", str(output)]) == 1
