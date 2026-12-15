@@ -1,7 +1,7 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.services.redshiftdata.RedshiftDataJsonHandler;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
@@ -11,6 +11,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 
@@ -46,7 +47,7 @@ class AslExecutorRedshiftDataDisabledTest {
 
     private void runTask(boolean parentEnabled, boolean childEnabled, String suffix,
                          String status, String error, String cause) {
-        ObjectMapper objectMapper = new ObjectMapper();
+        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         ServiceRegistry serviceRegistry = mock(ServiceRegistry.class);
         when(serviceRegistry.isServiceEnabled("redshift-data")).thenReturn(parentEnabled && childEnabled);

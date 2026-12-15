@@ -1,11 +1,9 @@
 package io.floci.aws.services.eventbridge;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.eventbridge.model.Archive;
 import io.floci.aws.services.eventbridge.model.ArchivedEvent;
 import io.floci.aws.services.eventbridge.model.EventBus;
@@ -15,6 +13,8 @@ import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import io.vertx.core.Vertx;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -49,9 +49,9 @@ class EventBridgeSchedulerIntegrationTest {
         StorageBackend<String, Rule> ruleStore = new InMemoryStorage<>();
         StorageBackend<String, List<Target>> targetStore = new InMemoryStorage<>();
 
-        EventBridgeInvoker invoker = new EventBridgeInvoker(null, null, null, new ObjectMapper(), createConfig());
+        EventBridgeInvoker invoker = new EventBridgeInvoker(null, null, null, JacksonConfig.jsonMapper(), createConfig());
         TargetDispatcher dispatcher = new TargetDispatcher(invoker, null, "http://localhost:4566", Clock.systemUTC(), null);
-        scheduler = new RuleScheduler(vertx, createConfig(), new ObjectMapper(), dispatcher);
+        scheduler = new RuleScheduler(vertx, createConfig(), JacksonConfig.jsonMapper(), dispatcher);
 
         ReplayDispatcher replayDispatcher = new ReplayDispatcher(vertx);
         eventBridgeService = new EventBridgeService(
@@ -59,7 +59,7 @@ class EventBridgeSchedulerIntegrationTest {
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new RegionResolver(REGION, ACCOUNT),
-                new ObjectMapper(), scheduler, dispatcher, replayDispatcher,
+                JacksonConfig.jsonMapper(), scheduler, dispatcher, replayDispatcher,
                 new ResourceGroupsTaggingService(null), mock(AppSyncTargetValidator.class), null);
     }
 

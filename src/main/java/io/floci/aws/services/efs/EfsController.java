@@ -1,5 +1,6 @@
 package io.floci.aws.services.efs;
 
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.efs.model.AccessPointDescription;
@@ -51,7 +52,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 @Path("/2015-02-01")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class EfsController {
 

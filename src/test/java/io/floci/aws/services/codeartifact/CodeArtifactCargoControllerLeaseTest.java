@@ -1,15 +1,17 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.codeartifact.CodeArtifactService.AuthorizationTokenScope;
 import io.floci.aws.testing.ParallelLocks;
+import jakarta.ws.rs.ForbiddenException;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -58,6 +60,7 @@ class CodeArtifactCargoControllerLeaseTest {
     private CodeArtifactCargoExternalConnectionImporter externalConnectionImporter;
     private CodeArtifactCargoUpstreamRepositoryImporter upstreamRepositoryImporter;
     private CodeArtifactCargoController controller;
+    private CodeArtifactPackageAuthorizer packageAuthorizer;
     private HttpHeaders headers;
 
     @BeforeEach
@@ -66,8 +69,9 @@ class CodeArtifactCargoControllerLeaseTest {
         kellnr = mock(KellnrSidecarClient.class);
         externalConnectionImporter = mock(CodeArtifactCargoExternalConnectionImporter.class);
         upstreamRepositoryImporter = mock(CodeArtifactCargoUpstreamRepositoryImporter.class);
+        packageAuthorizer = mock(CodeArtifactPackageAuthorizer.class);
         controller = new CodeArtifactCargoController(service, kellnr, externalConnectionImporter,
-                upstreamRepositoryImporter, new ObjectMapper());
+                upstreamRepositoryImporter, JacksonConfig.jsonMapper(), packageAuthorizer);
         // Default: no external connection configured, so the merge is a pure pass-through of
         // whatever Kellnr's own local lookup returned, exactly what the real importer itself does
         // when cargoExternalConnectionName resolves to null. Individual tests override this to
@@ -313,6 +317,26 @@ class CodeArtifactCargoControllerLeaseTest {
         verify(kellnr).endUse(REPO_ID);
     }
 
+    /**
+     * A publish the token's caller may not make is refused with 403 on the crate its metadata names, before the
+     * package's origin configuration is looked at: the crate never reaches Kellnr, and the staged body and the lease
+     * are released.
+     */
+    @Test
+    void publishTheTokensCallerMayNotMakeIsRefusedFirst() throws Exception {
+        doThrow(new ForbiddenException()).when(packageAuthorizer).requirePublish(any(), eq(DOMAIN), eq(REPOSITORY),
+                eq("cargo"), eq(new CodeArtifactPackageAuthorizer.PackageName(null, "democrate")));
+        byte[] body = publishBody("democrate", "1.0.0", "crate-bytes");
+
+        assertThrows(ForbiddenException.class, () -> controller.publish(headers, DOMAIN, REPOSITORY,
+                "api/v1/crates/new", new ByteArrayInputStream(body)));
+        verify(service, never()).requireContainerBackedPackagePublishAllowed(any(), any(), any(), any(), any(),
+                any(), any());
+        verify(kellnr, never()).publishRawWireBody(any(), any(), anyLong());
+        verify(service).deleteStagedAssetBody(any());
+        verify(kellnr).endUse(REPO_ID);
+    }
+
     @Test
     void publishForwardsKellnrsOwnRejectionVerbatimWithoutCompletingTheBookkeeping() throws Exception {
         when(kellnr.publishRawWireBody(eq(REPO_ID), any(Path.class), anyLong()))
@@ -377,7 +401,7 @@ class CodeArtifactCargoControllerLeaseTest {
     }
 
     private static byte[] publishBody(String name, String version, String crateContent) throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         byte[] metadata = mapper.writeValueAsBytes(Map.of("name", name, "vers", version));
         byte[] crate = crateContent.getBytes(StandardCharsets.UTF_8);
         ByteBuffer buffer = ByteBuffer.allocate(4 + metadata.length + 4 + crate.length).order(ByteOrder.LITTLE_ENDIAN);

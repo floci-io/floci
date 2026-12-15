@@ -1,8 +1,7 @@
 package io.floci.aws.services.firehose;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription;
 import io.floci.aws.services.firehose.model.DeliveryStreamDescription.DataFormatConversionConfiguration;
@@ -29,6 +28,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatchers;
 import org.mockito.Mockito;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -74,7 +75,7 @@ class FirehoseParquetConverterTest {
     private FlociDuckClient duckClient;
     private S3Service s3Service;
     private FirehoseParquetConverter converter;
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @BeforeEach
     void setUp() {
@@ -227,22 +228,22 @@ class FirehoseParquetConverterTest {
         List<JsonNode> lines = errorLines();
         assertEquals(2, lines.size());
         JsonNode mismatch = lines.get(0);
-        assertEquals("DataFormatConversion.MalformedData", mismatch.get("lastErrorCode").asText());
+        assertEquals("DataFormatConversion.MalformedData", mismatch.get("lastErrorCode").asString());
         assertEquals("Data does not match the schema. For input string: \"oops\"",
-                mismatch.get("lastErrorMessage").asText());
+                mismatch.get("lastErrorMessage").asString());
         assertEquals(1, mismatch.get("attemptsMade").asInt());
         assertEquals(DELIVERY_TIME.toEpochMilli(), mismatch.get("arrivalTimestamp").asLong());
         assertEquals("{\"ticker\": \"BAD\", \"price\": \"oops\"}\n",
-                new String(Base64.getDecoder().decode(mismatch.get("rawData").asText()),
+                new String(Base64.getDecoder().decode(mismatch.get("rawData").asString()),
                         StandardCharsets.UTF_8));
-        assertEquals("000000000000", mismatch.get("dataCatalogTable").get("catalogId").asText());
-        assertEquals("db", mismatch.get("dataCatalogTable").get("databaseName").asText());
-        assertEquals("LATEST", mismatch.get("dataCatalogTable").get("versionId").asText());
+        assertEquals("000000000000", mismatch.get("dataCatalogTable").get("catalogId").asString());
+        assertEquals("db", mismatch.get("dataCatalogTable").get("databaseName").asString());
+        assertEquals("LATEST", mismatch.get("dataCatalogTable").get("versionId").asString());
 
         JsonNode unparseable = lines.get(1);
-        assertEquals("DataFormatConversion.ParseError", unparseable.get("lastErrorCode").asText());
-        assertTrue(unparseable.get("lastErrorMessage").asText().startsWith("Encountered malformed JSON."),
-                "message was: " + unparseable.get("lastErrorMessage").asText());
+        assertEquals("DataFormatConversion.ParseError", unparseable.get("lastErrorCode").asString());
+        assertTrue(unparseable.get("lastErrorMessage").asString().startsWith("Encountered malformed JSON."),
+                "message was: " + unparseable.get("lastErrorMessage").asString());
     }
 
     @ParameterizedTest
@@ -252,7 +253,7 @@ class FirehoseParquetConverterTest {
                 List.of(content.getBytes(StandardCharsets.UTF_8)), DELIVERY_TIME);
 
         assertEquals(1, outcome.failedRecords());
-        assertEquals("DataFormatConversion.ParseError", errorLines().get(0).get("lastErrorCode").asText());
+        assertEquals("DataFormatConversion.ParseError", errorLines().get(0).get("lastErrorCode").asString());
     }
 
     @Test
@@ -263,7 +264,7 @@ class FirehoseParquetConverterTest {
 
         assertEquals(1, outcome.convertedRecords());
         assertEquals(1, outcome.failedRecords());
-        assertEquals("DataFormatConversion.ParseError", errorLines().get(0).get("lastErrorCode").asText());
+        assertEquals("DataFormatConversion.ParseError", errorLines().get(0).get("lastErrorCode").asString());
     }
 
     // Values DuckDB's CAST would reject must fail their own record, not the COPY:
@@ -281,9 +282,9 @@ class FirehoseParquetConverterTest {
         assertTrue(stagedNdjson().contains("{\"qty\":127}"), "staged rows were: " + stagedNdjson());
 
         JsonNode line = errorLines().get(0);
-        assertEquals("DataFormatConversion.MalformedData", line.get("lastErrorCode").asText());
+        assertEquals("DataFormatConversion.MalformedData", line.get("lastErrorCode").asString());
         assertEquals("Data does not match the schema. Value 128 is out of range for column qty"
-                + " of type TINYINT.", line.get("lastErrorMessage").asText());
+                + " of type TINYINT.", line.get("lastErrorMessage").asString());
     }
 
     @Test
@@ -299,9 +300,9 @@ class FirehoseParquetConverterTest {
         assertTrue(stagedNdjson().contains("{\"amount\":12.35}"), "staged rows were: " + stagedNdjson());
 
         JsonNode line = errorLines().get(0);
-        assertEquals("DataFormatConversion.MalformedData", line.get("lastErrorCode").asText());
+        assertEquals("DataFormatConversion.MalformedData", line.get("lastErrorCode").asString());
         assertEquals("Data does not match the schema. Value 12345.67 is out of range for column amount"
-                + " of type DECIMAL(4,2).", line.get("lastErrorMessage").asText());
+                + " of type DECIMAL(4,2).", line.get("lastErrorMessage").asString());
     }
 
     @Test
@@ -316,9 +317,9 @@ class FirehoseParquetConverterTest {
                 "staged rows were: " + stagedNdjson());
 
         JsonNode line = errorLines().get(0);
-        assertEquals("DataFormatConversion.MalformedData", line.get("lastErrorCode").asText());
+        assertEquals("DataFormatConversion.MalformedData", line.get("lastErrorCode").asString());
         assertEquals("Data does not match the schema. Value 18446744073709551616 is out of range"
-                + " for column ts of type TIMESTAMP.", line.get("lastErrorMessage").asText());
+                + " for column ts of type TIMESTAMP.", line.get("lastErrorMessage").asString());
     }
 
     @Test
@@ -331,8 +332,8 @@ class FirehoseParquetConverterTest {
         converter.deliver(stream, BUCKET, List.of(record("not json")), DELIVERY_TIME);
 
         JsonNode catalogTable = errorLines().get(0).get("dataCatalogTable");
-        assertEquals("111122223333", catalogTable.get("catalogId").asText());
-        assertEquals("eu-west-1", catalogTable.get("region").asText());
+        assertEquals("111122223333", catalogTable.get("catalogId").asString());
+        assertEquals("eu-west-1", catalogTable.get("region").asString());
     }
 
     // Probed against real AWS (us-west-2, 2026-09-08): an epoch number below 1e12
@@ -415,7 +416,7 @@ class FirehoseParquetConverterTest {
 
         assertEquals(1, outcome.failedRecords());
         assertEquals("DataFormatConversion.MalformedData",
-                errorLines().get(0).get("lastErrorCode").asText());
+                errorLines().get(0).get("lastErrorCode").asString());
     }
 
     @ParameterizedTest
@@ -462,7 +463,7 @@ class FirehoseParquetConverterTest {
 
         assertEquals(1, outcome.failedRecords());
         assertEquals("DataFormatConversion.MalformedData",
-                errorLines().get(0).get("lastErrorCode").asText());
+                errorLines().get(0).get("lastErrorCode").asString());
     }
 
     // A scale near Integer.MIN_VALUE overflows the digit count if it is taken as an int,
@@ -477,7 +478,7 @@ class FirehoseParquetConverterTest {
 
         assertEquals(1, outcome.failedRecords());
         assertEquals("DataFormatConversion.MalformedData",
-                errorLines().get(0).get("lastErrorCode").asText());
+                errorLines().get(0).get("lastErrorCode").asString());
     }
 
     // Rounding these the long way would write the exponent out in full.
@@ -529,7 +530,7 @@ class FirehoseParquetConverterTest {
         List<JsonNode> lines = errorLines();
         assertEquals(2, lines.size());
         assertTrue(lines.stream().allMatch(line ->
-                "DataFormatConversion.InternalError".equals(line.get("lastErrorCode").asText())),
+                "DataFormatConversion.InternalError".equals(line.get("lastErrorCode").asString())),
                 "error lines were: " + lines);
     }
 
@@ -580,7 +581,7 @@ class FirehoseParquetConverterTest {
         List<JsonNode> lines = errorLines();
         assertEquals(2, lines.size());
         assertTrue(lines.stream().allMatch(line ->
-                "DataFormatConversion.InternalError".equals(line.get("lastErrorCode").asText())),
+                "DataFormatConversion.InternalError".equals(line.get("lastErrorCode").asString())),
                 "error lines were: " + lines);
         verify(s3Service, never()).putObject(eq(BUCKET), endsWithSuffix(".parquet"), any(),
                 anyString(), anyMap());
@@ -611,8 +612,8 @@ class FirehoseParquetConverterTest {
         assertEquals(1, outcome.failedRecords());
         verify(duckClient, never()).execute(anyString(), anyString(), isNull(), any());
         JsonNode line = errorLines().get(0);
-        assertEquals("DataFormatConversion.EntityNotFoundException", line.get("lastErrorCode").asText());
-        assertEquals("Table not found: db.events", line.get("lastErrorMessage").asText());
+        assertEquals("DataFormatConversion.EntityNotFoundException", line.get("lastErrorCode").asString());
+        assertEquals("Table not found: db.events", line.get("lastErrorMessage").asString());
     }
 
     @Test
@@ -625,8 +626,8 @@ class FirehoseParquetConverterTest {
 
         assertEquals(0, outcome.convertedRecords());
         JsonNode line = errorLines().get(0);
-        assertEquals("DataFormatConversion.UnsupportedSchema", line.get("lastErrorCode").asText());
-        assertTrue(line.get("lastErrorMessage").asText().contains("binary"));
+        assertEquals("DataFormatConversion.UnsupportedSchema", line.get("lastErrorCode").asString());
+        assertTrue(line.get("lastErrorMessage").asString().contains("binary"));
     }
 
     @ParameterizedTest
@@ -654,9 +655,9 @@ class FirehoseParquetConverterTest {
 
         assertEquals(0, outcome.convertedRecords());
         JsonNode line = errorLines().get(0);
-        assertEquals("DataFormatConversion.UnsupportedSchema", line.get("lastErrorCode").asText());
-        assertTrue(line.get("lastErrorMessage").asText().contains(hiveType),
-                "message was: " + line.get("lastErrorMessage").asText());
+        assertEquals("DataFormatConversion.UnsupportedSchema", line.get("lastErrorCode").asString());
+        assertTrue(line.get("lastErrorMessage").asString().contains(hiveType),
+                "message was: " + line.get("lastErrorMessage").asString());
     }
 
     // Glue stores the column list without checking its elements, and a crash here
@@ -670,7 +671,7 @@ class FirehoseParquetConverterTest {
 
         assertEquals(0, outcome.convertedRecords());
         assertEquals("DataFormatConversion.UnsupportedSchema",
-                errorLines().get(0).get("lastErrorCode").asText());
+                errorLines().get(0).get("lastErrorCode").asString());
     }
 
     // Past the double range the value is already infinity by the time it is read, so
@@ -687,7 +688,7 @@ class FirehoseParquetConverterTest {
         assertEquals(1, outcome.convertedRecords());
         assertEquals(1, outcome.failedRecords());
         assertEquals("DataFormatConversion.MalformedData",
-                errorLines().get(0).get("lastErrorCode").asText());
+                errorLines().get(0).get("lastErrorCode").asString());
     }
 
     // DuckDB refuses the cast, which would take the whole batch rather than this record.
@@ -704,9 +705,9 @@ class FirehoseParquetConverterTest {
         assertTrue(stagedNdjson().contains("{\"ratio\":1.5}"), "staged rows were: " + stagedNdjson());
 
         JsonNode line = errorLines().get(0);
-        assertEquals("DataFormatConversion.MalformedData", line.get("lastErrorCode").asText());
-        assertTrue(line.get("lastErrorMessage").asText().contains("of type FLOAT"),
-                "message was: " + line.get("lastErrorMessage").asText());
+        assertEquals("DataFormatConversion.MalformedData", line.get("lastErrorCode").asString());
+        assertTrue(line.get("lastErrorMessage").asString().contains("of type FLOAT"),
+                "message was: " + line.get("lastErrorMessage").asString());
     }
 
     @ParameterizedTest
@@ -719,9 +720,9 @@ class FirehoseParquetConverterTest {
 
         assertEquals(0, outcome.convertedRecords());
         JsonNode line = errorLines().get(0);
-        assertEquals("DataFormatConversion.UnsupportedSchema", line.get("lastErrorCode").asText());
-        assertTrue(line.get("lastErrorMessage").asText().contains(hiveType),
-                "message was: " + line.get("lastErrorMessage").asText());
+        assertEquals("DataFormatConversion.UnsupportedSchema", line.get("lastErrorCode").asString());
+        assertTrue(line.get("lastErrorMessage").asString().contains(hiveType),
+                "message was: " + line.get("lastErrorMessage").asString());
     }
 
     @Test
@@ -736,8 +737,8 @@ class FirehoseParquetConverterTest {
         assertEquals(1, outcome.failedRecords());
         assertNull(outcome.dataKey());
         JsonNode line = errorLines().get(0);
-        assertEquals("DataFormatConversion.InternalError", line.get("lastErrorCode").asText());
-        assertTrue(line.get("lastErrorMessage").asText().contains("floci-duck is unreachable"));
+        assertEquals("DataFormatConversion.InternalError", line.get("lastErrorCode").asString());
+        assertTrue(line.get("lastErrorMessage").asString().contains("floci-duck is unreachable"));
 
         verify(s3Service).deleteObject(eq(STAGING), endsWithSuffix(".ndjson"));
     }
@@ -802,6 +803,6 @@ class FirehoseParquetConverterTest {
         assertEquals(1, outcome.convertedRecords());
         assertTrue(stagedNdjson().contains("\"price\":2.25,\"qty\":20"));
         assertEquals("Data does not match the schema. For input string: \"maybe\"",
-                errorLines().get(0).get("lastErrorMessage").asText());
+                errorLines().get(0).get("lastErrorMessage").asString());
     }
 }

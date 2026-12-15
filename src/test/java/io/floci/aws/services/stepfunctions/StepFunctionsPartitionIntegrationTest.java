@@ -1,7 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.PartitionMatrix;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -10,6 +9,8 @@ import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 
@@ -28,7 +29,7 @@ class StepFunctionsPartitionIntegrationTest {
 
     private static final String REGION = "cn-north-1";
     private static final String JSON_1_0 = "application/x-amz-json-1.0";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @RegisterExtension
     final PartitionCleanup cleanup = new PartitionCleanup();
@@ -64,12 +65,12 @@ class StepFunctionsPartitionIntegrationTest {
 
             String executionArn = startExecution(stateMachineArn);
             JsonNode execution = awaitTerminal(executionArn);
-            assertEquals("SUCCEEDED", execution.path("status").asText(),
-                    resource + " -> " + execution.path("error").asText() + ": " + execution.path("cause").asText());
-            assertTrue(MAPPER.readTree(execution.path("output").asText()).has("MessageId"), execution.toString());
+            assertEquals("SUCCEEDED", execution.path("status").asString(),
+                    resource + " -> " + execution.path("error").asString() + ": " + execution.path("cause").asString());
+            assertTrue(MAPPER.readTree(execution.path("output").asString()).has("MessageId"), execution.toString());
 
             JsonNode message = receiveSingleMessage(queueUrl);
-            assertEquals("from " + resource, message.path("Body").asText());
+            assertEquals("from " + resource, message.path("Body").asString());
         }
     }
 
@@ -110,7 +111,7 @@ class StepFunctionsPartitionIntegrationTest {
                 .header("X-Amz-Target", "AmazonSQS.DeleteMessage")
                 .contentType(JSON_1_0)
                 .body("{\"QueueUrl\":\"" + queueUrl + "\",\"ReceiptHandle\":\""
-                        + messages.get(0).path("ReceiptHandle").asText() + "\"}")
+                        + messages.get(0).path("ReceiptHandle").asString() + "\"}")
                 .when().post("/").then().statusCode(200);
         return messages.get(0);
     }
@@ -158,6 +159,6 @@ class StepFunctionsPartitionIntegrationTest {
                     .when().post("/");
             response.then().statusCode(200);
             return MAPPER.readTree(response.body().asString());
-        }, execution -> !"RUNNING".equals(execution.path("status").asText()));
+        }, execution -> !"RUNNING".equals(execution.path("status").asString()));
     }
 }

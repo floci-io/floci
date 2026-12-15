@@ -1,13 +1,14 @@
 package io.floci.aws.services.secretsmanager;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AccountResolver;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
@@ -22,7 +23,7 @@ class SecretsManagerEventPublisherTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "661100000003";
     private static final String ARN = "arn:aws:secretsmanager:us-east-1:661100000003:secret:example";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private CloudTrailService trails;
     private EventBridgeService events;
     private SecretsManagerEventPublisher publisher;
@@ -57,9 +58,9 @@ class SecretsManagerEventPublisherTest {
         CloudTrailService.ManagementEventInput input = capture.getValue();
         assertEquals("secretsmanager.amazonaws.com", input.eventSource());
         assertEquals("example-access-key", input.accessKeyId());
-        assertEquals("AWSCURRENT", input.requestParameters().path("versionStages").get(0).asText());
+        assertEquals("AWSCURRENT", input.requestParameters().path("versionStages").get(0).asString());
         assertEquals(3, input.requestParameters().size());
-        assertEquals(ARN, input.responseElements().path("arn").asText());
+        assertEquals(ARN, input.responseElements().path("arn").asString());
         assertFalse(input.requestParameters().toString().contains("sensitive-"));
         verifyNoInteractions(events);
         assertEquals(1, deliveries.size());

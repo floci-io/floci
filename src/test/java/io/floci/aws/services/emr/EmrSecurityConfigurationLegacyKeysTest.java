@@ -1,10 +1,10 @@
 package io.floci.aws.services.emr;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.emr.model.EmrCluster;
 import io.floci.aws.services.emr.model.SecurityConfiguration;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Instant;
 import java.util.List;

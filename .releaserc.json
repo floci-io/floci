@@ -6,6 +6,7 @@
   "plugins": [
     "@semantic-release/commit-analyzer",
     "@semantic-release/release-notes-generator",
+    "./.github/release-tooling/contributors.mjs",
     [
       "@semantic-release/changelog",
       {

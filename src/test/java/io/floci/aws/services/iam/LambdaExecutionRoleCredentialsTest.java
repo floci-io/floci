@@ -1,11 +1,11 @@
 package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.launcher.LambdaExecutionRoleCredentials;
 import io.floci.aws.services.lambda.model.LambdaFunction;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -64,6 +64,38 @@ class LambdaExecutionRoleCredentialsTest {
         assertEquals(
                 "arn:aws:sts::000000000000:assumed-role/LambdaExecutionRole/function",
                 iamService.resolveCallerArn(session.accessKeyId()).orElseThrow());
+    }
+
+    @Test
+    void anAccountSessionResolvesToItsAccountUntilItIsRevoked() {
+        SessionCreds first = credentials.forAccount("111122223333");
+        SessionCreds second = credentials.forAccount("111122223333");
+
+        assertTrue(first.accessKeyId().startsWith("ASIA"));
+        assertNotEquals(first.accessKeyId(), second.accessKeyId());
+        assertEquals(Optional.of("111122223333"), iamService.resolveAccountId(first.accessKeyId()));
+
+        credentials.unregister("111122223333", first.accessKeyId());
+
+        assertEquals(Optional.empty(), iamService.resolveAccountId(first.accessKeyId()));
+        assertEquals(Optional.of("111122223333"), iamService.resolveAccountId(second.accessKeyId()));
+    }
+
+    @Test
+    void anAccountSessionActsAsTheAccountRoot() {
+        SessionCreds session = credentials.forAccount("111122223333");
+
+        assertEquals(Optional.of("arn:aws:iam::111122223333:root"),
+                iamService.resolveCallerArn(session.accessKeyId()));
+    }
+
+    @Test
+    void anAccountSessionLeftByAStoppedProcessIsSweptAtStartup() {
+        SessionCreds orphaned = credentials.forAccount("111122223333");
+
+        assertEquals(1, iamService.sweepOrphanedLambdaExecutionRoleSessions());
+
+        assertEquals(Optional.empty(), iamService.resolveAccountId(orphaned.accessKeyId()));
     }
 
     @Test

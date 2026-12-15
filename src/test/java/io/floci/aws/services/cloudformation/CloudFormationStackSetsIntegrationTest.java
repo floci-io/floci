@@ -1,6 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.SqsQueueAssertions;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 
@@ -67,17 +68,7 @@ class CloudFormationStackSetsIntegrationTest {
     }
 
     private void assertQueueAbsent(String account, String queueName) {
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .formParam("Action", "GetQueueUrl")
-            .formParam("QueueName", queueName)
-            .header("Authorization", auth(account, "sqs"))
-        .when().post("/")
-        .then()
-            .statusCode(400)
-            // Query protocol renders the XML ErrorResponse with the legacy Query code;
-            // QueueDoesNotExist is its JSON-protocol __type equivalent (see AwsException).
-            .body(containsString("AWS.SimpleQueueService.NonExistentQueue"));
+        SqsQueueAssertions.assertQueueAbsent(queueName, auth(account, "sqs"));
     }
 
     @Test

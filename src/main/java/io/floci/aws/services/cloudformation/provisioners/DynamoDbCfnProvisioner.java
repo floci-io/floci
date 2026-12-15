@@ -1,13 +1,9 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeType;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -28,6 +24,12 @@ import io.floci.aws.services.dynamodb.model.TableDefinition;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeType;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigInteger;
 import java.util.ArrayList;
@@ -67,7 +69,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     static final String REPLICA = "Custom::DynamoDBReplica";
 
     private static final Logger LOG = Logger.getLogger(DynamoDbCfnProvisioner.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final TimeToLive TIME_TO_LIVE_OFF = new TimeToLive(false, null);
     private static final ThroughputSpec NO_THROUGHPUT = new ThroughputSpec(null, null);
     private static final String PAY_PER_REQUEST = "PAY_PER_REQUEST";
@@ -227,7 +229,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                     JsonNode nonKeyAttrArray = projection.path("NonKeyAttributes");
                     if (!nonKeyAttrArray.isMissingNode() && nonKeyAttrArray.isArray()) {
                         for (JsonNode nonKeyAttr : nonKeyAttrArray) {
-                            nonKeyAttributes.add(nonKeyAttr.asText());
+                            nonKeyAttributes.add(JsonNodes.asText(nonKeyAttr));
                         }
                     }
                 }
@@ -464,7 +466,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
 
     private static boolean sameUnits(Long desired, JsonNode prior) {
         boolean priorDeclared = prior != null && !prior.isNull();
-        return desired == null ? !priorDeclared : priorDeclared && prior.asLong() == desired;
+        return desired == null ? !priorDeclared : priorDeclared && JsonNodes.asLong(prior, 0L) == desired;
     }
 
     private static JsonNode priorIndex(JsonNode priorProperties, String indexName, ProvisionContext ctx) {
@@ -799,7 +801,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static CapacityUnits capacityUnits(JsonNode node) {
-        return new CapacityUnits(node.path("read").asLong(), node.path("write").asLong());
+        return new CapacityUnits(JsonNodes.asLong(node.path("read"), 0L), JsonNodes.asLong(node.path("write"), 0L));
     }
 
     /**
@@ -856,16 +858,16 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         JsonNode snapshot;
         try {
             snapshot = MAPPER.readTree(raw);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not read the DynamoDB table update snapshot for "
                     + resource.getLogicalId(), e);
         }
-        Scope scope = new Scope(snapshot.path("accountId").asText(), snapshot.path("region").asText());
-        String tableName = snapshot.path("tableName").asText();
+        Scope scope = new Scope(JsonNodes.asText(snapshot.path("accountId")), JsonNodes.asText(snapshot.path("region")));
+        String tableName = JsonNodes.asText(snapshot.path("tableName"));
         TableDefinition table = dynamoDb.tables().describeTable(scope, tableName);
 
         Map<String, String> tags = new LinkedHashMap<>();
-        snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), tag.getValue().asText()));
+        snapshot.path("tags").properties().forEach(tag -> tags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
         reconcileTags(scope, table.getTableArn(),
                 dynamoDb.tables().listTagsOfResource(scope, table.getTableArn()), tags);
 
@@ -877,14 +879,14 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                     new ThroughputSpec(capacityUnits(snapshot.get("tableCapacity")), null), priorIndexes);
         }
 
-        if (snapshot.path("streamEnabled").asBoolean()) {
-            table = dynamoDb.tables().enableStream(scope, tableName, snapshot.path("streamViewType").textValue());
+        if (JsonNodes.asBoolean(snapshot.path("streamEnabled"), false)) {
+            table = dynamoDb.tables().enableStream(scope, tableName, snapshot.path("streamViewType").stringValue(null));
         } else if (table.isStreamEnabled()) {
             table = dynamoDb.tables().disableStream(scope, tableName);
         }
 
-        TimeToLive priorTtl = new TimeToLive(snapshot.path("ttlEnabled").asBoolean(),
-                snapshot.path("ttlAttributeName").textValue());
+        TimeToLive priorTtl = new TimeToLive(JsonNodes.asBoolean(snapshot.path("ttlEnabled"), false),
+                snapshot.path("ttlAttributeName").stringValue(null));
         TimeToLive currentTtl = dynamoDb.tables().timeToLive(scope, tableName);
         requireTimeToLiveChangeAllowed(currentTtl, priorTtl);
         reconcileTimeToLive(scope, tableName, currentTtl, priorTtl);
@@ -892,8 +894,8 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         if (snapshot.has("kinesisDestinations")) {
             List<KinesisDestinationSpec> priorDestinations = new ArrayList<>();
             for (JsonNode destination : snapshot.path("kinesisDestinations")) {
-                priorDestinations.add(new KinesisDestinationSpec(destination.path("streamArn").asText(),
-                        destination.path("precision").asText()));
+                priorDestinations.add(new KinesisDestinationSpec(JsonNodes.asText(destination.path("streamArn")),
+                        JsonNodes.asText(destination.path("precision"))));
             }
             table = reconcileKinesisDestinations(scope, tableName, table, priorDestinations, false);
         }
@@ -1033,8 +1035,8 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         }
         for (JsonNode entry : tagsNode) {
             JsonNode resolved = engine.resolveNode(entry);
-            String key = resolved.path("Key").asText(null);
-            String value = resolved.path("Value").asText("");
+            String key = JsonNodes.asText(resolved.path("Key"), null);
+            String value = JsonNodes.asText(resolved.path("Value"), "");
             if (key != null) {
                 out.put(key, value);
             }

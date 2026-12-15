@@ -1,9 +1,8 @@
 package io.floci.aws.services.opensearch.model;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.floci.core.storage.StorageJson;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 
@@ -14,11 +13,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class OpenSearchVpcEndpointJacksonRoundTripTest {
 
     /** Same configuration {@code PersistentStorage}, {@code HybridStorage} and {@code WalStorage} use. */
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = StorageJson.mapper();
 
     OpenSearchVpcEndpointJacksonRoundTripTest() {
-        mapper.registerModule(new JavaTimeModule());
-        mapper.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
     }
 
     @Test

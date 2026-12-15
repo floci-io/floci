@@ -1,10 +1,8 @@
 package io.floci.aws.services.securityhub;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
@@ -14,6 +12,9 @@ import io.floci.aws.services.securityhub.model.SecurityHubState;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
 import java.util.HashSet;
@@ -40,7 +41,7 @@ class SecurityHubFindingsServiceTest {
     @TempDir
     Path tempDir;
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private AccountAwareStorageBackend<Map<String, ObjectNode>> storage;
     private SecurityHubFindingsService service;
     private SecurityHubService hub;
@@ -70,23 +71,23 @@ class SecurityHubFindingsServiceTest {
         assertEquals(1, result.successCount());
         assertTrue(result.failedFindings().isEmpty());
         ObjectNode read = onlyFinding(service, REGION);
-        assertEquals("FAILED", read.path("Compliance").path("Status").asText());
-        assertEquals("IAM.1", read.path("Compliance").path("SecurityControlId").asText());
-        assertEquals("MEDIUM", read.path("Severity").path("Label").asText());
-        assertEquals("MEDIUM", read.path("FindingProviderFields").path("Severity").path("Label").asText());
+        assertEquals("FAILED", read.path("Compliance").path("Status").asString());
+        assertEquals("IAM.1", read.path("Compliance").path("SecurityControlId").asString());
+        assertEquals("MEDIUM", read.path("Severity").path("Label").asString());
+        assertEquals("MEDIUM", read.path("FindingProviderFields").path("Severity").path("Label").asString());
         assertEquals(40, read.path("Severity").path("Normalized").asInt());
         assertEquals(40, read.path("FindingProviderFields").path("Severity").path("Normalized").asInt());
         assertEquals(read.path("Types"), read.path("FindingProviderFields").path("Types"));
         assertEquals(80, read.path("FindingProviderFields").path("Confidence").asInt());
         assertEquals(70, read.path("FindingProviderFields").path("Criticality").asInt());
         assertEquals(read.path("RelatedFindings"), read.path("FindingProviderFields").path("RelatedFindings"));
-        assertEquals("test", read.path("ProductFields").path("source").asText());
-        assertEquals("Default", read.path("ProductName").asText());
-        assertEquals("Personal", read.path("CompanyName").asText());
-        assertEquals(REGION, read.path("Region").asText());
-        assertEquals("NEW", read.path("Workflow").path("Status").asText());
-        assertEquals("ACTIVE", read.path("RecordState").asText());
-        assertEquals("AwsIamRole", read.path("Resources").path(0).path("Type").asText());
+        assertEquals("test", read.path("ProductFields").path("source").asString());
+        assertEquals("Default", read.path("ProductName").asString());
+        assertEquals("Personal", read.path("CompanyName").asString());
+        assertEquals(REGION, read.path("Region").asString());
+        assertEquals("NEW", read.path("Workflow").path("Status").asString());
+        assertEquals("ACTIVE", read.path("RecordState").asString());
+        assertEquals("AwsIamRole", read.path("Resources").path(0).path("Type").asString());
     }
 
     @Test
@@ -101,7 +102,7 @@ class SecurityHubFindingsServiceTest {
         StorageFactory secondFactory = persistentFactory();
         SecurityHubFindingsService reopened = new SecurityHubFindingsService(secondFactory, hub,
                 new RegionResolver(REGION, ACCOUNT));
-        assertEquals("persisted", onlyFinding(reopened, REGION).path("Id").asText());
+        assertEquals("persisted", onlyFinding(reopened, REGION).path("Id").asString());
         secondFactory.shutdownAll();
     }
 
@@ -123,7 +124,7 @@ class SecurityHubFindingsServiceTest {
         assertEquals(4, result.failedFindings().size());
         assertEquals(List.of("InvalidAccess", "InvalidAccess", "InvalidInput", "InvalidInput"),
                 result.failedFindings().stream().map(SecurityHubFindingsService.ImportFailure::errorCode).toList());
-        assertEquals("valid", onlyFinding(service, REGION).path("Id").asText());
+        assertEquals("valid", onlyFinding(service, REGION).path("Id").asString());
     }
 
     @Test
@@ -146,7 +147,7 @@ class SecurityHubFindingsServiceTest {
                 result.failedFindings().stream().map(SecurityHubFindingsService.ImportFailure::id).toList());
         assertTrue(result.failedFindings().stream().allMatch(failure -> "InvalidInput".equals(failure.errorCode())));
         assertEquals(Set.of("valid", "no-compliance"), Set.copyOf(service.getFindings(REGION,
-                objectMapper.createObjectNode()).items().stream().map(item -> item.path("Id").asText()).toList()));
+                objectMapper.createObjectNode()).items().stream().map(item -> item.path("Id").asString()).toList()));
     }
 
     @Test
@@ -172,24 +173,24 @@ class SecurityHubFindingsServiceTest {
         first.put("ProductName", "Caller product");
         first.put("CompanyName", "Caller company");
         assertEquals(1, service.batchImportFindings(REGION, batch(first)).successCount());
-        assertEquals("Caller product", onlyFinding(service, REGION).path("ProductName").asText());
-        assertEquals("Caller company", onlyFinding(service, REGION).path("CompanyName").asText());
+        assertEquals("Caller product", onlyFinding(service, REGION).path("ProductName").asString());
+        assertEquals("Caller company", onlyFinding(service, REGION).path("CompanyName").asString());
 
         ObjectNode updated = first.deepCopy();
         updated.put("UpdatedAt", "2026-11-06T11:00:00Z");
         updated.put("ProductName", "Renamed product");
         updated.put("CompanyName", "Renamed company");
         assertEquals(1, service.batchImportFindings(REGION, batch(updated)).successCount());
-        assertEquals("Renamed product", onlyFinding(service, REGION).path("ProductName").asText());
-        assertEquals("Renamed company", onlyFinding(service, REGION).path("CompanyName").asText());
+        assertEquals("Renamed product", onlyFinding(service, REGION).path("ProductName").asString());
+        assertEquals("Renamed company", onlyFinding(service, REGION).path("CompanyName").asString());
 
         ObjectNode withoutNames = first.deepCopy();
         withoutNames.put("UpdatedAt", "2026-11-06T12:00:00Z");
         withoutNames.remove("ProductName");
         withoutNames.remove("CompanyName");
         assertEquals(1, service.batchImportFindings(REGION, batch(withoutNames)).successCount());
-        assertEquals("Renamed product", onlyFinding(service, REGION).path("ProductName").asText());
-        assertEquals("Renamed company", onlyFinding(service, REGION).path("CompanyName").asText());
+        assertEquals("Renamed product", onlyFinding(service, REGION).path("ProductName").asString());
+        assertEquals("Renamed company", onlyFinding(service, REGION).path("CompanyName").asString());
     }
 
     @Test
@@ -284,7 +285,7 @@ class SecurityHubFindingsServiceTest {
         assertEquals("InvalidInput", result.failedFindings().getFirst().errorCode());
         assertEquals(Set.of("multiline-title", "multiline-description", "one-character-title",
                 "one-character-description"), Set.copyOf(service.getFindings(REGION,
-                objectMapper.createObjectNode()).items().stream().map(item -> item.path("Id").asText()).toList()));
+                objectMapper.createObjectNode()).items().stream().map(item -> item.path("Id").asString()).toList()));
     }
 
     @Test
@@ -297,10 +298,10 @@ class SecurityHubFindingsServiceTest {
         original.putObject("UserDefinedFields").put("reviewedBy", "analyst");
         original.put("VerificationState", "UNKNOWN");
         service.batchImportFindings(REGION, batch(original));
-        assertEquals("NEW", onlyFinding(service, REGION).path("Workflow").path("Status").asText());
-        assertEquals("investigating", onlyFinding(service, REGION).path("Note").path("Text").asText());
-        assertEquals("analyst", onlyFinding(service, REGION).path("UserDefinedFields").path("reviewedBy").asText());
-        assertEquals("UNKNOWN", onlyFinding(service, REGION).path("VerificationState").asText());
+        assertEquals("NEW", onlyFinding(service, REGION).path("Workflow").path("Status").asString());
+        assertEquals("investigating", onlyFinding(service, REGION).path("Note").path("Text").asString());
+        assertEquals("analyst", onlyFinding(service, REGION).path("UserDefinedFields").path("reviewedBy").asString());
+        assertEquals("UNKNOWN", onlyFinding(service, REGION).path("VerificationState").asString());
         storage.getForAccount(ACCOUNT, REGION).orElseThrow().values().iterator().next()
                 .putObject("Workflow").put("Status", "NOTIFIED");
 
@@ -315,11 +316,11 @@ class SecurityHubFindingsServiceTest {
 
         assertEquals(1, result.successCount());
         ObjectNode read = onlyFinding(service, REGION);
-        assertEquals("updated", read.path("Title").asText());
-        assertEquals("NOTIFIED", read.path("Workflow").path("Status").asText());
-        assertEquals("investigating", read.path("Note").path("Text").asText());
-        assertEquals("analyst", read.path("UserDefinedFields").path("reviewedBy").asText());
-        assertEquals("UNKNOWN", read.path("VerificationState").asText());
+        assertEquals("updated", read.path("Title").asString());
+        assertEquals("NOTIFIED", read.path("Workflow").path("Status").asString());
+        assertEquals("investigating", read.path("Note").path("Text").asString());
+        assertEquals("analyst", read.path("UserDefinedFields").path("reviewedBy").asString());
+        assertEquals("UNKNOWN", read.path("VerificationState").asString());
 
         ObjectNode duplicate = finding("one", ACCOUNT, REGION);
         duplicate.put("Title", "ignored second item");
@@ -330,7 +331,7 @@ class SecurityHubFindingsServiceTest {
         SecurityHubFindingsService.ImportResult duplicates = service.batchImportFindings(REGION,
                 batch(firstInBatch, duplicate));
         assertEquals(2, duplicates.successCount());
-        assertEquals("first in batch", onlyFinding(service, REGION).path("Title").asText());
+        assertEquals("first in batch", onlyFinding(service, REGION).path("Title").asString());
     }
 
     @Test
@@ -362,9 +363,9 @@ class SecurityHubFindingsServiceTest {
 
         assertEquals(1, service.batchImportFindings(REGION, batch(first)).successCount());
         ObjectNode read = onlyFinding(service, REGION);
-        assertEquals("HIGH", read.path("Severity").path("Label").asText());
-        assertEquals("Software and Configuration Checks/Vulnerabilities/CVE", read.path("Types").path(0).asText());
-        assertEquals(REGION, read.path("Region").asText());
+        assertEquals("HIGH", read.path("Severity").path("Label").asString());
+        assertEquals("Software and Configuration Checks/Vulnerabilities/CVE", read.path("Types").path(0).asString());
+        assertEquals(REGION, read.path("Region").asString());
 
         ObjectNode updated = first.deepCopy();
         updated.put("UpdatedAt", "2026-11-06T11:00:00Z");
@@ -372,9 +373,9 @@ class SecurityHubFindingsServiceTest {
         updated.put("CompanyName", "Renamed Company");
         assertEquals(1, service.batchImportFindings(REGION, batch(updated)).successCount());
         read = onlyFinding(service, REGION);
-        assertEquals("Renamed Product", read.path("ProductName").asText());
-        assertEquals("Renamed Company", read.path("CompanyName").asText());
-        assertEquals(REGION, read.path("Region").asText());
+        assertEquals("Renamed Product", read.path("ProductName").asString());
+        assertEquals("Renamed Company", read.path("CompanyName").asString());
+        assertEquals(REGION, read.path("Region").asString());
     }
 
     @Test
@@ -389,8 +390,8 @@ class SecurityHubFindingsServiceTest {
         assertEquals(1, service.batchImportFindings(REGION, batch(updated)).successCount());
 
         ObjectNode read = onlyFinding(service, REGION);
-        assertEquals("HIGH", read.path("Severity").path("Label").asText());
-        assertEquals("HIGH", read.path("FindingProviderFields").path("Severity").path("Label").asText());
+        assertEquals("HIGH", read.path("Severity").path("Label").asString());
+        assertEquals("HIGH", read.path("FindingProviderFields").path("Severity").path("Label").asString());
         assertEquals(read.path("Types"), read.path("FindingProviderFields").path("Types"));
     }
 
@@ -406,10 +407,10 @@ class SecurityHubFindingsServiceTest {
         assertEquals(1, service.batchImportFindings(REGION, batch(first)).successCount());
 
         ObjectNode read = onlyFinding(service, REGION);
-        assertEquals("HIGH", read.path("Severity").path("Label").asText());
-        assertEquals("HIGH", read.path("FindingProviderFields").path("Severity").path("Label").asText());
-        assertEquals("provider/type", read.path("Types").path(0).asText());
-        assertEquals("provider/type", read.path("FindingProviderFields").path("Types").path(0).asText());
+        assertEquals("HIGH", read.path("Severity").path("Label").asString());
+        assertEquals("HIGH", read.path("FindingProviderFields").path("Severity").path("Label").asString());
+        assertEquals("provider/type", read.path("Types").path(0).asString());
+        assertEquals("provider/type", read.path("FindingProviderFields").path("Types").path(0).asString());
     }
 
     @Test
@@ -424,8 +425,8 @@ class SecurityHubFindingsServiceTest {
         assertEquals(1, service.batchImportFindings(REGION, batch(updated)).successCount());
 
         ObjectNode read = onlyFinding(service, REGION);
-        assertEquals("LOW", read.path("Severity").path("Label").asText());
-        assertEquals("CRITICAL", read.path("FindingProviderFields").path("Severity").path("Label").asText());
+        assertEquals("LOW", read.path("Severity").path("Label").asString());
+        assertEquals("CRITICAL", read.path("FindingProviderFields").path("Severity").path("Label").asString());
     }
 
     @Test
@@ -459,7 +460,7 @@ class SecurityHubFindingsServiceTest {
 
         assertEquals(1, service.batchImportFindings(REGION, batch(equal)).successCount());
         assertEquals(1, service.batchImportFindings(REGION, batch(older)).successCount());
-        assertEquals("original", onlyFinding(service, REGION).path("Title").asText());
+        assertEquals("original", onlyFinding(service, REGION).path("Title").asString());
     }
 
     @Test
@@ -472,7 +473,7 @@ class SecurityHubFindingsServiceTest {
 
         assertEquals(1, result.successCount());
         assertTrue(result.failedFindings().isEmpty());
-        assertEquals("2026-11-06T11:00:00Z", onlyFinding(service, REGION).path("UpdatedAt").asText());
+        assertEquals("2026-11-06T11:00:00Z", onlyFinding(service, REGION).path("UpdatedAt").asString());
     }
 
     @Test
@@ -515,7 +516,7 @@ class SecurityHubFindingsServiceTest {
         assertEquals(1, result.successCount());
         assertEquals(2, result.failedFindings().size());
         assertTrue(result.failedFindings().stream().allMatch(error -> "InvalidInput".equals(error.errorCode())));
-        assertEquals("valid", onlyFinding(service, REGION).path("Id").asText());
+        assertEquals("valid", onlyFinding(service, REGION).path("Id").asString());
     }
 
     @Test
@@ -534,7 +535,7 @@ class SecurityHubFindingsServiceTest {
         assertEquals(List.of("bad-product-fields", "bad-related-findings", "bad-provider-related"),
                 result.failedFindings().stream().map(SecurityHubFindingsService.ImportFailure::id).toList());
         assertTrue(result.failedFindings().stream().allMatch(error -> "InvalidInput".equals(error.errorCode())));
-        assertEquals("valid", onlyFinding(service, REGION).path("Id").asText());
+        assertEquals("valid", onlyFinding(service, REGION).path("Id").asString());
     }
 
     @Test
@@ -558,12 +559,12 @@ class SecurityHubFindingsServiceTest {
         assertTrue(result.failedFindings().isEmpty());
         List<ObjectNode> imported = service.getFindings(REGION, objectMapper.createObjectNode()).items();
         assertEquals(3, imported.size());
-        assertTrue(imported.stream().filter(item -> "sparse".equals(item.path("Id").asText()))
+        assertTrue(imported.stream().filter(item -> "sparse".equals(item.path("Id").asString()))
                 .allMatch(item -> !item.has("Severity") && !item.has("Types")));
-        assertEquals(60, imported.stream().filter(item -> "provider-only".equals(item.path("Id").asText()))
+        assertEquals(60, imported.stream().filter(item -> "provider-only".equals(item.path("Id").asString()))
                 .findFirst().orElseThrow().path("Severity").path("Normalized").asInt());
-        assertEquals("MEDIUM", imported.stream().filter(item -> "normalized-only".equals(item.path("Id").asText()))
-                .findFirst().orElseThrow().path("Severity").path("Label").asText());
+        assertEquals("MEDIUM", imported.stream().filter(item -> "normalized-only".equals(item.path("Id").asString()))
+                .findFirst().orElseThrow().path("Severity").path("Label").asString());
     }
 
     @Test
@@ -596,7 +597,7 @@ class SecurityHubFindingsServiceTest {
                 "RecordState", "ACTIVE", "ComplianceStatus", "FAILED",
                 "ComplianceSecurityControlId", "IAM.1");
         for (Map.Entry<String, String> filter : singleMatch.entrySet()) {
-            assertEquals("first", findWithFilter(filter.getKey(), filter.getValue()).getFirst().path("Id").asText(),
+            assertEquals("first", findWithFilter(filter.getKey(), filter.getValue()).getFirst().path("Id").asString(),
                     filter.getKey());
         }
         Map<String, String> bothMatch = Map.of("ProductArn", productArn(ACCOUNT, REGION),
@@ -633,7 +634,7 @@ class SecurityHubFindingsServiceTest {
         states.add(predicate("A", "PREFIX"));
         states.add(predicate("ARCHIVED", "NOT_EQUALS"));
         assertEquals("first", service.getFindings(REGION, query(filters, null, null))
-                .items().getFirst().path("Id").asText());
+                .items().getFirst().path("Id").asString());
 
         states.removeAll();
         states.add(predicate("ACTIVE", "EQUALS"));
@@ -651,11 +652,11 @@ class SecurityHubFindingsServiceTest {
         assertEquals(1, first.items().size());
         assertNotNull(first.nextToken());
         Set<String> ids = new HashSet<>();
-        ids.add(first.items().getFirst().path("Id").asText());
+        ids.add(first.items().getFirst().path("Id").asString());
         String token = first.nextToken();
         while (token != null) {
             PaginatedResult<ObjectNode> page = service.getFindings(REGION, query(null, 1, token));
-            ids.add(page.items().getFirst().path("Id").asText());
+            ids.add(page.items().getFirst().path("Id").asString());
             token = page.nextToken();
         }
         assertEquals(Set.of("one", "two", "three"), ids);
@@ -779,7 +780,7 @@ class SecurityHubFindingsServiceTest {
     }
 
     private static ObjectNode onlyFinding(SecurityHubFindingsService service, String region) {
-        List<ObjectNode> found = service.getFindings(region, new ObjectMapper().createObjectNode()).items();
+        List<ObjectNode> found = service.getFindings(region, JacksonConfig.jsonMapper().createObjectNode()).items();
         assertEquals(1, found.size());
         return found.getFirst();
     }

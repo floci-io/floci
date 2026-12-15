@@ -1,8 +1,10 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.VendoredResources;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -41,7 +43,7 @@ final class IamPaginators {
                      List<String> resultKeys, Integer defaultItems) {
     }
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static final class Holder {
         static final Map<String, Paginator> OPERATIONS = VendoredResources.read(RESOURCE_NAME,
@@ -72,7 +74,7 @@ final class IamPaginators {
 
     private static Paginator paginator(String operation, JsonNode node) {
         List<String> resultKeys = new ArrayList<>();
-        node.path("resultKeys").forEach(key -> resultKeys.add(key.asText()));
+        node.path("resultKeys").forEach(key -> resultKeys.add(JsonNodes.asText(key)));
         String inputToken = text(node, "inputToken");
         String outputToken = text(node, "outputToken");
         String moreResults = text(node, "moreResults");
@@ -81,11 +83,11 @@ final class IamPaginators {
         }
         JsonNode defaultItems = node.path("defaultItems");
         return new Paginator(inputToken, outputToken, text(node, "limitKey"), moreResults,
-                List.copyOf(resultKeys), defaultItems.isInt() ? defaultItems.asInt() : null);
+                List.copyOf(resultKeys), defaultItems.isInt() ? JsonNodes.asInt(defaultItems, 0) : null);
     }
 
     private static String text(JsonNode node, String field) {
         JsonNode value = node.path(field);
-        return value.isTextual() ? value.asText() : null;
+        return value.isString() ? JsonNodes.asText(value) : null;
     }
 }

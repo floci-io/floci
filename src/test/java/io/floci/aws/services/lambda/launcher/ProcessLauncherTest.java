@@ -3,13 +3,13 @@ package io.floci.aws.services.lambda.launcher;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
-import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
-import io.floci.aws.core.common.port.PortAllocator;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.iam.model.SessionCreds;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaFileSystemConfig;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.PendingInvocation;
+import io.floci.aws.services.lambda.runtime.RuntimeApiPortAllocator;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServer;
 import io.floci.aws.services.lambda.runtime.RuntimeApiServerFactory;
 import io.floci.aws.testing.ParallelLocks;
@@ -46,6 +46,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
@@ -174,7 +175,7 @@ class ProcessLauncherTest {
                 .anyMatch(dir -> Files.isExecutable(Path.of(dir, "curl"))), "the bootstrap needs curl");
         Vertx vertx = Vertx.vertx();
         try {
-            PortAllocator ports = mock(PortAllocator.class);
+            RuntimeApiPortAllocator ports = mock(RuntimeApiPortAllocator.class);
             when(ports.allocate()).thenReturn(freePort());
             RuntimeApiServer server = new RuntimeApiServerFactory(vertx, ports).create();
             when(runtimeApiServerFactory.create()).thenReturn(server);
@@ -294,6 +295,18 @@ class ProcessLauncherTest {
     }
 
     @Test
+    void aStoredHotReloadPathOutsideTheAllowListIsNotRun() throws IOException {
+        Path outside = Files.createTempDirectory(output, "outside");
+        Path bootstrap = outside.resolve("bootstrap");
+        Files.writeString(bootstrap, "#!/bin/sh\nexec sleep 30\n");
+        Files.setPosixFilePermissions(bootstrap, PosixFilePermissions.fromString("rwxr-xr-x"));
+        LambdaFunction fn = function(null);
+        fn.setHotReloadHostPath(outside.toString());
+
+        assertRejected(fn, "not under an allowed hot-reload mount prefix");
+    }
+
+    @Test
     void aNonExecutableHotReloadBootstrapIsRejected() throws IOException {
         LambdaFunction fn = function(null);
         fn.setHotReloadHostPath(codeDirectory("exec sleep 30\n", false).toString());
@@ -342,8 +355,10 @@ class ProcessLauncherTest {
     }
 
     private ProcessLauncher launcherBoundTo(String host) {
-        EmulatorConfig config = mock(EmulatorConfig.class);
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
         when(config.defaultAccountId()).thenReturn("000000000000");
+        when(config.services().lambda().hotReload().enabled()).thenReturn(true);
+        when(config.services().lambda().hotReload().allowedPaths()).thenReturn(Optional.of(List.of(tempDir.toString())));
         RegionResolver regionResolver = mock(RegionResolver.class);
         when(regionResolver.regionOf(FUNCTION_ARN)).thenReturn(REGION);
         return new ProcessLauncher(config, regionResolver, runtimeApiServerFactory, awsEnv, logStreamer,

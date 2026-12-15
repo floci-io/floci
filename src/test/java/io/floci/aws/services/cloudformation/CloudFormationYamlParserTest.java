@@ -1,17 +1,18 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class CloudFormationYamlParserTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private JsonNode parse(String yaml) throws Exception {
         return new CloudFormationYamlParser(mapper).parse(yaml);
@@ -21,14 +22,14 @@ class CloudFormationYamlParserTest {
     void cidrShorthandExpandsToFnCidr() throws Exception {
         JsonNode cidr = parse("Value: !Cidr [\"10.0.0.0/16\", 4, 8]").get("Value").get("Fn::Cidr");
         assertTrue(cidr.isArray());
-        assertEquals("10.0.0.0/16", cidr.get(0).asText());
+        assertEquals("10.0.0.0/16", cidr.get(0).asString());
         assertEquals(4, cidr.get(1).asInt());
         assertEquals(8, cidr.get(2).asInt());
     }
 
     @Test
     void getAzsShorthandExpandsToFnGetAZs() throws Exception {
-        assertEquals("", parse("Value: !GetAZs \"\"").get("Value").get("Fn::GetAZs").asText());
+        assertEquals("", parse("Value: !GetAZs \"\"").get("Value").get("Fn::GetAZs").asString());
     }
 
     @Test
@@ -62,7 +63,7 @@ class CloudFormationYamlParserTest {
                 Region: us-west-2
             """);
         assertEquals(longForm, shorthand);
-        assertEquals("Producer", shorthand.get("SubnetId").get("Fn::GetStackOutput").get("StackName").asText());
+        assertEquals("Producer", shorthand.get("SubnetId").get("Fn::GetStackOutput").get("StackName").asString());
     }
 
     @ParameterizedTest
@@ -77,21 +78,21 @@ class CloudFormationYamlParserTest {
               Fn::GetAtt: [Vpc, CidrBlock]
             """);
         assertEquals(longForm, shorthand);
-        assertEquals("CidrBlock", shorthand.get("Value").get("Fn::GetAtt").get(1).asText());
+        assertEquals("CidrBlock", shorthand.get("Value").get("Fn::GetAtt").get(1).asString());
     }
 
     @Test
     void getAttSequenceFormPreservesANestedIntrinsic() throws Exception {
         JsonNode shorthand = parse("Value: !GetAtt [Vpc, !Ref AttributeName]\n");
-        assertEquals("AttributeName", shorthand.get("Value").get("Fn::GetAtt").get(1).get("Ref").asText());
+        assertEquals("AttributeName", shorthand.get("Value").get("Fn::GetAtt").get(1).get("Ref").asString());
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"Vpc.CidrBlock", "Vpc", "Vpc.", ".CidrBlock", ""})
     void getAttScalarFormPreservesItsOriginalString(String operand) throws Exception {
         JsonNode getAtt = parse("Value: !GetAtt '" + operand + "'").get("Value").get("Fn::GetAtt");
-        assertTrue(getAtt.isTextual());
-        assertEquals(operand, getAtt.textValue());
+        assertTrue(getAtt.isString());
+        assertEquals(operand, getAtt.stringValue());
     }
 
     @Test
@@ -104,10 +105,10 @@ class CloudFormationYamlParserTest {
                   PolicyDocument:
                     Version: 2012-10-17
             """);
-        assertTrue(node.get("AWSTemplateFormatVersion").isTextual());
-        assertEquals("2010-09-09", node.get("AWSTemplateFormatVersion").asText());
+        assertTrue(node.get("AWSTemplateFormatVersion").isString());
+        assertEquals("2010-09-09", node.get("AWSTemplateFormatVersion").asString());
         JsonNode version = node.get("Resources").get("Policy").get("Properties").get("PolicyDocument").get("Version");
-        assertTrue(version.isTextual());
-        assertEquals("2012-10-17", version.asText());
+        assertTrue(version.isString());
+        assertEquals("2012-10-17", version.asString());
     }
 }

@@ -1,8 +1,7 @@
 package io.floci.aws.services.dynamodb.backend;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.dynamodb.backend.DynamoDbItemAccess.ScanPage;
@@ -24,6 +23,8 @@ import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.ConnectException;
@@ -37,6 +38,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -65,7 +67,9 @@ class DynamoDbLocalBackendTest {
     private static final String STREAM_RESOURCE = "table/orders/stream/2026-09-27T00:03:07.048";
     private static final String REPLICAS_UNSUPPORTED = "Replicas are not supported by the DynamoDB Local backend";
 
-    private final ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
+            .findAndAddModules()
+            .build();
     private final DynamoDbLocalClient client = mock(DynamoDbLocalClient.class);
     private final KinesisService kinesisService = mock(KinesisService.class);
     private final AccountAwareStorageBackend<Map<String, String>> tags =
@@ -149,7 +153,7 @@ class DynamoDbLocalBackendTest {
 
         JsonNode requestItems = sent("BatchWriteItem").path("RequestItems");
         List<String> names = new ArrayList<>();
-        requestItems.fieldNames().forEachRemaining(names::add);
+        requestItems.propertyNames().iterator().forEachRemaining(names::add);
         assertEquals(List.of("orders", "users"), names);
         assertEquals(json("[{\"PutRequest\":{\"Item\":{\"pk\":{\"S\":\"a\"}}}}]"), requestItems.path("orders"));
     }
@@ -165,31 +169,172 @@ class DynamoDbLocalBackendTest {
                 + "{\"Delete\":{\"TableName\":\"audit\",\"Key\":{\"pk\":{\"S\":\"c\"}}}}]}");
 
         JsonNode items = sent("TransactWriteItems").path("TransactItems");
-        assertEquals("orders", items.path(0).path("Put").path("TableName").asText());
-        assertEquals("users", items.path(1).path("ConditionCheck").path("TableName").asText());
-        assertEquals("audit", items.path(2).path("Delete").path("TableName").asText());
+        assertEquals("orders", items.path(0).path("Put").path("TableName").asString());
+        assertEquals("users", items.path(1).path("ConditionCheck").path("TableName").asString());
+        assertEquals("audit", items.path(2).path("Delete").path("TableName").asString());
     }
 
     @Test
-    void foreignAccountOrPartitionArnNotFound() throws Exception {
-        for (String foreign : List.of("arn:aws:dynamodb:eu-west-1:999999999999:table/orders",
-                "arn:aws-cn:dynamodb:eu-west-1:123456789012:table/orders")) {
-            AwsException error = assertThrows(AwsException.class,
-                    () -> execute("GetItem", "{\"TableName\":\"" + foreign + "\",\"Key\":{}}"));
+    void foreignAccountArnDeniedAndForeignPartitionArnRefused() throws Exception {
+        String otherAccount = "arn:aws:dynamodb:eu-west-1:999999999999:table/orders";
+        AwsException denied = assertThrows(AwsException.class,
+                () -> execute("GetItem", "{\"TableName\":\"" + otherAccount + "\",\"Key\":{}}"));
+        assertEquals("AccessDeniedException", denied.getErrorCode());
+        assertEquals("The caller is not authorized to access the specified resource.", denied.getMessage());
 
-            assertEquals("ResourceNotFoundException", error.getErrorCode());
-            assertEquals("Requested resource not found: Table: " + foreign + " not found", error.getMessage());
-        }
+        String otherPartition = "arn:aws-cn:dynamodb:eu-west-1:123456789012:table/orders";
+        AwsException refused = assertThrows(AwsException.class,
+                () -> execute("GetItem", "{\"TableName\":\"" + otherPartition + "\",\"Key\":{}}"));
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertEquals("1 validation error detected: Value '" + otherPartition
+                + "' at 'tableName' failed to satisfy constraint: Invalid AWS partition", refused.getMessage());
         neverSent("GetItem");
     }
 
     @Test
+    void requireOneAccountRefusesRequestItemsOfTwoAccounts() throws Exception {
+        String other = "arn:aws:dynamodb:eu-west-1:999999999999:table/items";
+        AwsException error = assertThrows(AwsException.class, () -> DynamoDbLocalBackend.requireOneAccount(SCOPE,
+                json("{\"RequestItems\":{\"orders\":[],\"" + other + "\":[]}}")));
+        assertEquals("ValidationException", error.getErrorCode());
+        assertEquals("Invalid request! All tables in the request must be from a single account.",
+                error.getMessage());
+        DynamoDbLocalBackend.requireOneAccount(SCOPE,
+                json("{\"RequestItems\":{\"orders\":[],\"" + ORDERS_ARN + "\":[]}}"));
+    }
+
+    @Test
+    void requireOneAccountRefusesTransactItemsOfTwoAccounts() throws Exception {
+        String other = "arn:aws:dynamodb:eu-west-1:999999999999:table/items";
+        AwsException error = assertThrows(AwsException.class, () -> DynamoDbLocalBackend.requireOneAccount(SCOPE,
+                json("{\"TransactItems\":[{\"Put\":{\"TableName\":\"orders\"}},"
+                        + "{\"Delete\":{\"TableName\":\"" + other + "\"}}]}")));
+        assertEquals("Invalid request! All tables in the request must be from a single account.",
+                error.getMessage());
+    }
+
+    @Test
+    void requireOneAccountIgnoresMembersThatAreNotTransactOperations() throws Exception {
+        String other = "arn:aws:dynamodb:eu-west-1:999999999999:table/items";
+        DynamoDbLocalBackend.requireOneAccount(SCOPE, json("{\"TransactItems\":[{\"Put\":"
+                + "{\"TableName\":\"orders\"}},{\"Foo\":{\"TableName\":\"" + other + "\"}}]}"));
+        DynamoDbLocalBackend.requireOneAccount(SCOPE, json("{\"TransactStatements\":[{\"Statement\":"
+                + "\"SELECT * FROM orders\"}]}"));
+    }
+
+    @Test
+    void requireOneAccountReportsAMalformedArnBeforeTheAccountRule() throws Exception {
+        AwsException error = assertThrows(AwsException.class, () -> DynamoDbLocalBackend.requireOneAccount(SCOPE,
+                json("{\"RequestItems\":{\"orders\":[],"
+                        + "\"arn:aws:dynamodb:eu-west-1:12345:table/items\":[]}}")));
+        assertEquals("ValidationException", error.getErrorCode());
+        assertTrue(error.getMessage().startsWith("Table ARN has invalid account id"), error.getMessage());
+    }
+
+    @Test
+    void requireOneAccountReportsAnUnknownPartitionBeforeTheAccountRule() throws Exception {
+        for (String unknown : List.of("arn::dynamodb:eu-west-1:999999999999:table/items",
+                "arn:notaws:dynamodb:eu-west-1:999999999999:table/items")) {
+            AwsException error = assertThrows(AwsException.class, () -> DynamoDbLocalBackend.requireOneAccount(SCOPE,
+                    json("{\"RequestItems\":{\"orders\":[],\"" + unknown + "\":[]}}")));
+            assertEquals("Invalid table ARN: " + unknown, error.getMessage());
+        }
+    }
+
+    @Test
+    void requireOneAccountListsTheFaultsOfEveryTransactItemBeforeTheAccountRule() throws Exception {
+        String otherRegion = "arn:aws:dynamodb:us-east-1:123456789012:table/items";
+        String otherType = PUBLIC + "dummy/items";
+        AwsException error = assertThrows(AwsException.class, () -> DynamoDbLocalBackend.requireOneAccount(SCOPE,
+                json("{\"TransactItems\":[{\"Put\":{\"TableName\":\"" + ORDERS_ARN + "\"}},"
+                        + "{\"Delete\":{\"TableName\":\"" + otherRegion + "\"}},"
+                        + "{\"ConditionCheck\":{\"TableName\":\"" + otherType + "\"}}]}")));
+        assertEquals("ValidationException", error.getErrorCode());
+        assertEquals("2 validation errors detected: Value '" + otherRegion
+                + "' at 'transactItems.2.member.delete.tableName' failed to satisfy constraint: Invalid AWS region; "
+                + "Value '" + otherType + "' at 'transactItems.3.member.conditionCheck.tableName' "
+                + "failed to satisfy constraint: Invalid resource type", error.getMessage());
+    }
+
+    @Test
+    void requireOneAccountIgnoresTransactItemsThatAreNotAList() throws Exception {
+        JsonNode body = json("{\"TableName\":\"orders\",\"TransactItems\":{\"unused\":{}}}");
+        assertDoesNotThrow(() -> DynamoDbLocalBackend.requireOneAccount(SCOPE, body));
+    }
+
+    @Test
     void requestItemsNamingOneTableTwiceRejected() throws Exception {
+        String put = "[{\"PutRequest\":{\"Item\":{\"pk\":{\"S\":\"a\"}}}}]";
         AwsException error = assertThrows(AwsException.class, () -> execute("BatchWriteItem",
-                "{\"RequestItems\":{\"" + ORDERS_ARN + "\":[],\"orders\":[]}}"));
+                "{\"RequestItems\":{\"" + ORDERS_ARN + "\":" + put + ",\"orders\":" + put + "}}"));
 
         assertEquals("ValidationException", error.getErrorCode());
+        assertEquals("Table orders is named more than once in RequestItems", error.getMessage());
         neverSent("BatchWriteItem");
+    }
+
+    @Test
+    void faultyRequestItemsKeysGetTheMapKeysConstraint() throws Exception {
+        String otherRegion = "arn:aws:dynamodb:us-east-1:123456789012:table/orders";
+        String get = "{\"" + otherRegion + "\":{\"Keys\":[{\"pk\":{\"S\":\"a\"}}]}}";
+        AwsException arn = assertThrows(AwsException.class, () -> execute("BatchGetItem",
+                "{\"RequestItems\":" + get + ",\"ReturnConsumedCapacity\":\"BAD\"}"));
+        assertEquals("2 validation errors detected: Value '" + get + "' at 'requestItems' failed to satisfy "
+                + "constraint: Map keys must satisfy constraint: [Valid resource name or resource arn must be given. "
+                + "Valid resource arn format is 'arn:<awsPartition>:<vendor>:<region>:<subscriber>:"
+                + "resourceType/resourceName', where Resource name must have length less than or equal to 255, "
+                + "Resource name must have length greater than or equal to 3, Resource name must satisfy regular "
+                + "expression pattern: [a-zA-Z0-9_.-]+]; Value 'BAD' at 'returnConsumedCapacity' failed to satisfy "
+                + "constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]", arn.getMessage());
+
+        String write = "{\"ab\":[{\"PutRequest\":{\"Item\":{\"pk\":{\"S\":\"a\"}}}}]}";
+        AwsException name = assertThrows(AwsException.class, () -> execute("BatchWriteItem",
+                "{\"RequestItems\":" + write + "}"));
+        String writeEcho = "{ab=[WriteRequest(putRequest=PutRequest(item={pk=AttributeValue(s=a, n=null, b=null, "
+                + "iNT=null, dECIMAL=null, dOUBLE=null, sS=null, nS=null, bS=null, iNTSET=null, dECIMALSET=null, "
+                + "dOUBLESET=null, m=null, l=null, nULL=null, bOOL=null)}, workloadProfileName=null), deleteRequest=null)]}";
+        assertEquals("1 validation error detected: Value '" + writeEcho + "' at 'requestItems' failed to satisfy "
+                + "constraint: Map keys must satisfy constraint: [Member must have length less than or equal to 255, "
+                + "Member must have length greater than or equal to 3, Member must satisfy regular expression "
+                + "pattern: [a-zA-Z0-9_.-]+]", name.getMessage());
+        neverSent("BatchGetItem");
+        neverSent("BatchWriteItem");
+    }
+
+    @Test
+    void requestItemsSizesAreCheckedBeforeTheKeys() throws Exception {
+        AwsException error = assertThrows(AwsException.class, () -> execute("BatchGetItem",
+                "{\"RequestItems\":{\"arn:aws:dynamodb:us-east-1:123456789012:table/orders\":{\"Keys\":[]}}}"));
+
+        assertEquals("1 validation error detected: Value at 'RequestItems.arn:aws:dynamodb:us-east-1:123456789012:"
+                + "table/orders.member.Keys' failed to satisfy constraint: Member must have length greater than or "
+                + "equal to 1", error.getMessage());
+        neverSent("BatchGetItem");
+    }
+
+    @Test
+    void nullBatchMembersAreRefusedBeforeForwarding() throws Exception {
+        AwsException get = assertThrows(AwsException.class,
+                () -> execute("BatchGetItem", "{\"RequestItems\":{\"orders\":{}}}"));
+        AwsException write = assertThrows(AwsException.class,
+                () -> execute("BatchWriteItem", "{\"RequestItems\":{\"orders\":null}}"));
+        AwsException missing = assertThrows(AwsException.class, () -> execute("BatchGetItem", "{}"));
+
+        assertEquals("1 validation error detected: Value null at 'requestItems.orders.member.keys' failed to satisfy "
+                + "constraint: Member must not be null", get.getMessage());
+        assertEquals("The batch write request list for a table cannot be null or empty: orders", write.getMessage());
+        assertEquals("The requestItems parameter is required for BatchGetItem", missing.getMessage());
+        neverSent("BatchGetItem");
+        neverSent("BatchWriteItem");
+    }
+
+    @Test
+    void streamsCallNamedLikeABatchIsForwardedUnchecked() throws Exception {
+        answer(Api.DYNAMODB_STREAMS, "BatchGetItem", 200, "{}");
+
+        execute(Api.DYNAMODB_STREAMS, "BatchGetItem", "{\"RequestItems\":{\"ab\":{\"Keys\":[]}}}");
+
+        assertTrue(sent(Api.DYNAMODB_STREAMS, "BatchGetItem").path("RequestItems").has("ab"));
     }
 
     @Test
@@ -198,7 +343,8 @@ class DynamoDbLocalBackendTest {
                 "{\"TableName\":\"arn:aws:dynamodb:us-east-1:123456789012:table/orders\",\"Key\":{}}"));
 
         assertEquals("ValidationException", error.getErrorCode());
-        assertEquals("Region 'us-east-1' in ARN does not match request region 'eu-west-1'", error.getMessage());
+        assertEquals("1 validation error detected: Value 'arn:aws:dynamodb:us-east-1:123456789012:table/orders' "
+                + "at 'tableName' failed to satisfy constraint: Invalid AWS region", error.getMessage());
         neverSent("GetItem");
     }
 
@@ -209,7 +355,7 @@ class DynamoDbLocalBackendTest {
 
         Reply reply = execute("CreateTable", "{\"TableName\":\"" + ORDERS_ARN + "\"}");
 
-        assertEquals(ORDERS_ARN, sent("CreateTable").path("TableName").asText());
+        assertEquals(ORDERS_ARN, sent("CreateTable").path("TableName").asString());
         assertEquals(400, reply.status());
     }
 
@@ -219,7 +365,7 @@ class DynamoDbLocalBackendTest {
 
         execute(Api.DYNAMODB_STREAMS, "DescribeStream", "{\"StreamArn\":\"" + PUBLIC + STREAM_RESOURCE + "\"}");
 
-        assertEquals(LOCAL + STREAM_RESOURCE, sent(Api.DYNAMODB_STREAMS, "DescribeStream").path("StreamArn").asText());
+        assertEquals(LOCAL + STREAM_RESOURCE, sent(Api.DYNAMODB_STREAMS, "DescribeStream").path("StreamArn").asString());
     }
 
     @Test
@@ -231,8 +377,8 @@ class DynamoDbLocalBackendTest {
                 "{\"ExclusiveStartStreamArn\":\"" + PUBLIC + STREAM_RESOURCE + "\"}");
 
         assertEquals(LOCAL + STREAM_RESOURCE,
-                sent(Api.DYNAMODB_STREAMS, "ListStreams").path("ExclusiveStartStreamArn").asText());
-        assertEquals(PUBLIC + STREAM_RESOURCE, reply.body().path("LastEvaluatedStreamArn").asText());
+                sent(Api.DYNAMODB_STREAMS, "ListStreams").path("ExclusiveStartStreamArn").asString());
+        assertEquals(PUBLIC + STREAM_RESOURCE, reply.body().path("LastEvaluatedStreamArn").asString());
     }
 
     @Test
@@ -259,9 +405,9 @@ class DynamoDbLocalBackendTest {
 
         JsonNode table = execute("DescribeTable", "{\"TableName\":\"orders\"}").body().path("Table");
 
-        assertEquals(ORDERS_ARN, table.path("TableArn").asText());
-        assertEquals(ORDERS_ARN + "/index/g", table.path("GlobalSecondaryIndexes").path(0).path("IndexArn").asText());
-        assertEquals(PUBLIC + STREAM_RESOURCE, table.path("LatestStreamArn").asText());
+        assertEquals(ORDERS_ARN, table.path("TableArn").asString());
+        assertEquals(ORDERS_ARN + "/index/g", table.path("GlobalSecondaryIndexes").path(0).path("IndexArn").asString());
+        assertEquals(PUBLIC + STREAM_RESOURCE, table.path("LatestStreamArn").asString());
     }
 
     @Test
@@ -272,7 +418,7 @@ class DynamoDbLocalBackendTest {
         Reply reply = execute("DescribeTable", "{\"TableName\":\"orders\"}");
 
         assertEquals("Requested resource not found: Table: " + ORDERS_ARN + " not found",
-                reply.body().path("message").asText());
+                reply.body().path("message").asString());
     }
 
     @Test
@@ -282,7 +428,7 @@ class DynamoDbLocalBackendTest {
 
         Reply reply = execute(Api.DYNAMODB_STREAMS, "GetRecords", "{\"ShardIterator\":\"it\"}");
 
-        assertEquals(REGION, reply.body().path("Records").path(0).path("awsRegion").asText());
+        assertEquals(REGION, reply.body().path("Records").path(0).path("awsRegion").asString());
     }
 
     @Test
@@ -294,10 +440,10 @@ class DynamoDbLocalBackendTest {
         Reply reply = execute(Api.DYNAMODB_STREAMS, "GetRecords", "{\"ShardIterator\":\"it\"}");
 
         JsonNode record = reply.body().path("Records").path(0);
-        assertEquals("REMOVE", record.path("eventName").asText());
+        assertEquals("REMOVE", record.path("eventName").asString());
         assertEquals(json("{\"Type\":\"Service\",\"PrincipalId\":\"dynamodb.amazonaws.com\"}"),
                 record.path("userIdentity"));
-        assertEquals("a", record.path("dynamodb").path("OldImage").path("pk").path("S").asText());
+        assertEquals("a", record.path("dynamodb").path("OldImage").path("pk").path("S").asString());
     }
 
     @Test
@@ -408,8 +554,9 @@ class DynamoDbLocalBackendTest {
     }
 
     @Test
-    void tagArnOfAnotherRegionOrPartitionIsNotFound() throws Exception {
-        for (String foreign : List.of("arn:aws:dynamodb:us-east-1:123456789012:table/orders",
+    void tagArnOfAnotherAccountRegionOrPartitionIsNotFound() throws Exception {
+        for (String foreign : List.of("arn:aws:dynamodb:eu-west-1:999999999999:table/orders",
+                "arn:aws:dynamodb:us-east-1:123456789012:table/orders",
                 "arn:aws-cn:dynamodb:cn-north-1:123456789012:table/orders")) {
             AwsException error = assertThrows(AwsException.class,
                     () -> execute("UntagResource", "{\"ResourceArn\":\"" + foreign + "\",\"TagKeys\":[]}"));

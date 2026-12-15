@@ -1,10 +1,9 @@
 package io.floci.aws.services.verifiedpermissions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.verifiedpermissions.model.Policy;
 import io.floci.aws.services.verifiedpermissions.model.PolicyTemplate;
 import io.floci.aws.testing.ParallelLocks;
@@ -13,6 +12,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -38,7 +39,7 @@ import static org.mockito.Mockito.when;
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class CedarSidecarClientTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final AtomicReference<String> lastPath = new AtomicReference<>();
     private final AtomicReference<JsonNode> lastBody = new AtomicReference<>();
     private HttpServer server;
@@ -65,7 +66,7 @@ class CedarSidecarClientTest {
         client.validateSchema("{\"Demo\":{}}");
 
         assertThat(lastPath.get(), equalTo("/v1/schema/validate"));
-        assertThat(lastBody.get().get("schema").asText(), equalTo("{\"Demo\":{}}"));
+        assertThat(lastBody.get().get("schema").asString(), equalTo("{\"Demo\":{}}"));
     }
 
     @Test
@@ -74,7 +75,7 @@ class CedarSidecarClientTest {
 
         client.validateEntityType("Demo::User");
 
-        assertThat(lastBody.get().get("entityType").asText(), equalTo("Demo::User"));
+        assertThat(lastBody.get().get("entityType").asString(), equalTo("Demo::User"));
     }
 
     @Test
@@ -83,10 +84,10 @@ class CedarSidecarClientTest {
 
         CedarSidecarClient.ParsedPolicy parsed = client.parsePolicy("forbid(principal, action, resource);", true);
 
-        assertThat(lastBody.get().get("statement").asText(), equalTo("forbid(principal, action, resource);"));
+        assertThat(lastBody.get().get("statement").asString(), equalTo("forbid(principal, action, resource);"));
         assertThat(lastBody.get().get("template").asBoolean(), is(true));
         assertThat(parsed.effect(), equalTo("Forbid"));
-        assertThat(parsed.ast().get("effect").asText(), equalTo("forbid"));
+        assertThat(parsed.ast().get("effect").asString(), equalTo("forbid"));
     }
 
     @Test
@@ -95,8 +96,8 @@ class CedarSidecarClientTest {
 
         client.validatePolicy("{\"Demo\":{}}", "permit(principal, action, resource);", false);
 
-        assertThat(lastBody.get().get("schema").asText(), equalTo("{\"Demo\":{}}"));
-        assertThat(lastBody.get().get("statement").asText(), equalTo("permit(principal, action, resource);"));
+        assertThat(lastBody.get().get("schema").asString(), equalTo("{\"Demo\":{}}"));
+        assertThat(lastBody.get().get("statement").asString(), equalTo("permit(principal, action, resource);"));
         assertThat(lastBody.get().get("template").asBoolean(), is(false));
     }
 
@@ -112,9 +113,9 @@ class CedarSidecarClientTest {
 
         CedarSidecarClient.EvaluationResult result = client.authorize(request, List.of(policy), Map.of("t1", template));
 
-        assertThat(lastBody.get().get("request").get("principal").get("entityId").asText(), equalTo("a"));
-        assertThat(lastBody.get().get("policies").get(0).get("policyId").asText(), equalTo("deny"));
-        assertThat(lastBody.get().get("templates").get("t1").get("policyTemplateId").asText(), equalTo("t1"));
+        assertThat(lastBody.get().get("request").get("principal").get("entityId").asString(), equalTo("a"));
+        assertThat(lastBody.get().get("policies").get(0).get("policyId").asString(), equalTo("deny"));
+        assertThat(lastBody.get().get("templates").get("t1").get("policyTemplateId").asString(), equalTo("t1"));
         assertThat(result.decision(), equalTo("DENY"));
         assertThat(result.determiningPolicyIds(), contains("deny"));
         assertThat(result.errors(), contains("e1"));

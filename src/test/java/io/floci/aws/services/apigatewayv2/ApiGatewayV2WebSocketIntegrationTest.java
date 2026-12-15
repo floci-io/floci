@@ -38,7 +38,7 @@ class ApiGatewayV2WebSocketIntegrationTest {
                 .body("routeSelectionExpression", equalTo("$request.body.action"))
                 .body("description", equalTo("A test WS API"))
                 .body("apiKeySelectionExpression", equalTo("$request.header.x-api-key"))
-                .body("apiEndpoint", startsWith("wss://"))
+                .body("apiEndpoint", matchesPattern("ws://[a-z0-9]+\\.execute-api\\.us-east-1\\.localhost\\.floci\\.io(:\\d+)?"))
                 .extract().path("apiId");
     }
 
@@ -70,7 +70,7 @@ class ApiGatewayV2WebSocketIntegrationTest {
                 .body("routeSelectionExpression", equalTo("$request.body.action"))
                 .body("description", equalTo("A test WS API"))
                 .body("apiKeySelectionExpression", equalTo("$request.header.x-api-key"))
-                .body("apiEndpoint", startsWith("wss://"))
+                .body("apiEndpoint", matchesPattern("ws://[a-z0-9]+\\.execute-api\\.us-east-1\\.localhost\\.floci\\.io(:\\d+)?"))
                 .body("createdDate", notNullValue());
     }
 
@@ -108,7 +108,7 @@ class ApiGatewayV2WebSocketIntegrationTest {
                 .body("protocolType", equalTo("WEBSOCKET"))
                 .body("routeSelectionExpression", equalTo("$request.body.action"))
                 .body("apiKeySelectionExpression", equalTo("$request.header.x-api-key"))
-                .body("apiEndpoint", startsWith("wss://"));
+                .body("apiEndpoint", matchesPattern("ws://[a-z0-9]+\\.execute-api\\.us-east-1\\.localhost\\.floci\\.io(:\\d+)?"));
     }
 
     @Test
@@ -368,7 +368,7 @@ class ApiGatewayV2WebSocketIntegrationTest {
                 .body("apiId", notNullValue())
                 .body("name", equalTo("http-compat-api"))
                 .body("protocolType", equalTo("HTTP"))
-                .body("apiEndpoint", startsWith("https://"))
+                .body("apiEndpoint", matchesPattern("http://[a-z0-9]+\\.execute-api\\.us-east-1\\.localhost\\.floci\\.io(:\\d+)?"))
                 // AWS defaults must be populated even when not provided
                 .body("routeSelectionExpression", equalTo("${request.method} ${request.path}"))
                 .body("apiKeySelectionExpression", equalTo("$request.header.x-api-key"))

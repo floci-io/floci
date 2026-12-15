@@ -1,9 +1,8 @@
 package io.floci.aws.services.glue;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.glue.model.Crawler;
 import io.floci.aws.services.glue.model.CrawlerRunRecord;
@@ -25,8 +24,10 @@ import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.MutableClock;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -397,7 +398,7 @@ class GlueTriggerServiceTest {
     /** Records persisted before the count moved keep it readable, and it is never written back to them. */
     @Test
     void aLegacyRunCountIsReadButNotWritten() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JobRunBookkeeping legacy = mapper.readValue(
                 "{\"originRunId\":\"jr_a\",\"completionOrder\":3,\"triggeredRuns\":42}", JobRunBookkeeping.class);
         FinishedCrawl legacyCrawl = mapper.readValue(

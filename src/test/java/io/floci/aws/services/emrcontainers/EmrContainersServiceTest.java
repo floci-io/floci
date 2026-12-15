@@ -1,13 +1,10 @@
 package io.floci.aws.services.emrcontainers;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SparkConnectTargets;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.eks.EksService;
 import io.floci.aws.services.eks.model.AccessConfig;
 import io.floci.aws.services.eks.model.Cluster;
@@ -16,8 +13,12 @@ import io.floci.aws.services.emrserverless.SessionServers;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.MutableClock;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -59,7 +60,7 @@ class EmrContainersServiceTest {
     private static final String ROLE = "arn:aws:iam::000000000000:role/emr-job";
     private static final String RELEASE = "emr-7.5.0-latest";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private MutableClock clock;
     private EksService eks;
     // The retries' backoffs a docker service waits for, which the test ends when it chooses.
@@ -105,7 +106,7 @@ class EmrContainersServiceTest {
         return service.createVirtualCluster(json("""
                 {"name": "vc", "clientToken": "%s",
                  "containerProvider": {"type": "EKS", "id": "%s", "info": {"eksInfo": {"namespace": "spark"}}}}
-                """.formatted(UUID.randomUUID(), eksCluster))).get("id").textValue();
+                """.formatted(UUID.randomUUID(), eksCluster))).get("id").stringValue();
     }
 
     private ObjectNode startJobRun(EmrContainersService service, String virtualClusterId) {
@@ -128,10 +129,10 @@ class EmrContainersServiceTest {
         assertEquals(EmrContainersService.VIRTUAL_CLUSTER_ID_LENGTH, id.length());
         assertTrue(id.matches("[0-9a-z]+"));
         assertEquals("arn:aws:emr-containers:us-east-1:000000000000:/virtualclusters/" + id,
-                cluster.get("arn").textValue());
-        assertEquals("RUNNING", cluster.get("state").textValue());
-        assertEquals("2026-01-01T00:00:00Z", cluster.get("createdAt").textValue());
-        assertEquals("spark", cluster.at("/containerProvider/info/eksInfo/namespace").textValue());
+                cluster.get("arn").stringValue());
+        assertEquals("RUNNING", cluster.get("state").stringValue());
+        assertEquals("2026-01-01T00:00:00Z", cluster.get("createdAt").stringValue());
+        assertEquals("spark", cluster.at("/containerProvider/info/eksInfo/namespace").stringValue());
         assertFalse(cluster.has("_clientToken"), "Floci's own members never leave the service");
     }
 
@@ -143,8 +144,8 @@ class EmrContainersServiceTest {
                  "containerProvider": {"type": "EKS", "id": "analytics", "info": {"eksInfo": {"namespace": "a"}}}}
                 """;
 
-        String first = service.createVirtualCluster(json(body)).get("id").textValue();
-        String second = service.createVirtualCluster(json(body)).get("id").textValue();
+        String first = service.createVirtualCluster(json(body)).get("id").stringValue();
+        String second = service.createVirtualCluster(json(body)).get("id").stringValue();
 
         assertEquals(first, second);
     }
@@ -155,29 +156,29 @@ class EmrContainersServiceTest {
         String clusterId = virtualCluster(service, EKS_CLUSTER);
 
         ObjectNode started = startJobRun(service, clusterId);
-        JsonNode run = jobRun(service, clusterId, started.get("id").textValue());
+        JsonNode run = jobRun(service, clusterId, started.get("id").stringValue());
 
-        assertEquals(EmrContainersService.JOB_RUN_ID_LENGTH, started.get("id").textValue().length());
-        assertEquals("COMPLETED", run.get("state").textValue());
+        assertEquals(EmrContainersService.JOB_RUN_ID_LENGTH, started.get("id").stringValue().length());
+        assertEquals("COMPLETED", run.get("state").stringValue());
         assertEquals(run.get("createdAt"), run.get("finishedAt"));
-        assertEquals("arn:aws:iam::000000000000:root", run.get("createdBy").textValue());
-        assertEquals(RELEASE, run.get("releaseLabel").textValue());
+        assertEquals("arn:aws:iam::000000000000:root", run.get("createdBy").stringValue());
+        assertEquals(RELEASE, run.get("releaseLabel").stringValue());
     }
 
     @Test
     void jobRunStaysRunningForTheConfiguredDurationThenCompletes() {
         EmrContainersService service = service(60);
         String clusterId = virtualCluster(service, EKS_CLUSTER);
-        String id = startJobRun(service, clusterId).get("id").textValue();
+        String id = startJobRun(service, clusterId).get("id").stringValue();
 
-        assertEquals("RUNNING", jobRun(service, clusterId, id).get("state").textValue());
+        assertEquals("RUNNING", jobRun(service, clusterId, id).get("state").stringValue());
         clock.advance(Duration.ofSeconds(59));
-        assertEquals("RUNNING", jobRun(service, clusterId, id).get("state").textValue());
+        assertEquals("RUNNING", jobRun(service, clusterId, id).get("state").stringValue());
         clock.advance(Duration.ofSeconds(1));
 
         JsonNode run = jobRun(service, clusterId, id);
-        assertEquals("COMPLETED", run.get("state").textValue());
-        assertEquals("2026-01-01T00:01:00Z", run.get("finishedAt").textValue());
+        assertEquals("COMPLETED", run.get("state").stringValue());
+        assertEquals("2026-01-01T00:01:00Z", run.get("finishedAt").stringValue());
     }
 
     @Test
@@ -185,26 +186,26 @@ class EmrContainersServiceTest {
         EmrContainersService service = service(0);
         String clusterId = virtualCluster(service, "gone");
 
-        JsonNode run = jobRun(service, clusterId, startJobRun(service, clusterId).get("id").textValue());
+        JsonNode run = jobRun(service, clusterId, startJobRun(service, clusterId).get("id").stringValue());
 
-        assertEquals("FAILED", run.get("state").textValue());
-        assertEquals("Cluster gone does not exist.", run.get("stateDetails").textValue());
-        assertEquals("CLUSTER_UNAVAILABLE", run.get("failureReason").textValue());
+        assertEquals("FAILED", run.get("state").stringValue());
+        assertEquals("Cluster gone does not exist.", run.get("stateDetails").stringValue());
+        assertEquals("CLUSTER_UNAVAILABLE", run.get("failureReason").stringValue());
     }
 
     @Test
     void runningJobRunIsCancelledOnceAndThenRefused() {
         EmrContainersService service = service(600);
         String clusterId = virtualCluster(service, EKS_CLUSTER);
-        String id = startJobRun(service, clusterId).get("id").textValue();
+        String id = startJobRun(service, clusterId).get("id").stringValue();
 
         service.cancelJobRun(clusterId, id);
-        assertEquals("CANCELLED", jobRun(service, clusterId, id).get("state").textValue());
+        assertEquals("CANCELLED", jobRun(service, clusterId, id).get("state").stringValue());
 
         AwsException again = assertThrows(AwsException.class, () -> service.cancelJobRun(clusterId, id));
         assertEquals("ValidationException", again.getErrorCode());
         clock.advance(Duration.ofHours(1));
-        assertEquals("CANCELLED", jobRun(service, clusterId, id).get("state").textValue(),
+        assertEquals("CANCELLED", jobRun(service, clusterId, id).get("state").stringValue(),
                 "a cancelled run never completes when its duration passes");
     }
 
@@ -239,19 +240,19 @@ class EmrContainersServiceTest {
                      "MainClass": {"type": "STRING", "defaultValue": "Main"},
                      "Executors": {"type": "NUMBER", "defaultValue": "2"}},
                    "jobTags": {"team": "data", "tier": "batch"}}}
-                """.formatted(UUID.randomUUID(), ROLE, RELEASE))).get("id").textValue();
+                """.formatted(UUID.randomUUID(), ROLE, RELEASE))).get("id").stringValue();
 
         String id = service.startJobRun(clusterId, json("""
                 {"clientToken": "%s", "jobTemplateId": "%s",
                  "jobTemplateParameters": {"EntryPoint": "s3://bucket/app.jar", "Executors": "4"},
                  "tags": {"tier": "adhoc"}}
-                """.formatted(UUID.randomUUID(), templateId))).get("id").textValue();
+                """.formatted(UUID.randomUUID(), templateId))).get("id").stringValue();
         JsonNode run = jobRun(service, clusterId, id);
 
-        assertEquals("s3://bucket/app.jar", run.at("/jobDriver/sparkSubmitJobDriver/entryPoint").textValue());
+        assertEquals("s3://bucket/app.jar", run.at("/jobDriver/sparkSubmitJobDriver/entryPoint").stringValue());
         assertEquals("--class Main --conf spark.executor.instances=4 ${Kept}",
-                run.at("/jobDriver/sparkSubmitJobDriver/sparkSubmitParameters").textValue());
-        assertEquals(ROLE, run.get("executionRoleArn").textValue());
+                run.at("/jobDriver/sparkSubmitJobDriver/sparkSubmitParameters").stringValue());
+        assertEquals(ROLE, run.get("executionRoleArn").stringValue());
         assertEquals(Map.of("team", "data", "tier", "adhoc"), mapper.convertValue(run.get("tags"), Map.class));
 
         AwsException missing = assertThrows(AwsException.class, () -> service.startJobRun(clusterId, json("""
@@ -304,7 +305,7 @@ class EmrContainersServiceTest {
         return service.createVirtualCluster(json("""
                 {"name": "vc", "clientToken": "%s", "schedulerConfiguration": %s,
                  "containerProvider": {"type": "EKS", "id": "%s", "info": {"eksInfo": {"namespace": "spark"}}}}
-                """.formatted(UUID.randomUUID(), schedulerConfiguration, EKS_CLUSTER))).get("id").textValue();
+                """.formatted(UUID.randomUUID(), schedulerConfiguration, EKS_CLUSTER))).get("id").stringValue();
     }
 
     private JsonNode schedulerStatus(EmrContainersService service, String clusterId) {
@@ -315,21 +316,21 @@ class EmrContainersServiceTest {
     void aRunBeyondTheRunningLimitWaitsPendingAndStartsWhenASlotFreesUp() {
         EmrContainersService service = service(600);
         String clusterId = limitedVirtualCluster(service, "{\"maxConcurrentJobRuns\": 1}");
-        String first = startJobRun(service, clusterId).get("id").textValue();
+        String first = startJobRun(service, clusterId).get("id").stringValue();
         clock.advance(Duration.ofSeconds(1));
-        String second = startJobRun(service, clusterId).get("id").textValue();
+        String second = startJobRun(service, clusterId).get("id").stringValue();
 
-        assertEquals("RUNNING", jobRun(service, clusterId, first).get("state").textValue());
-        assertEquals("PENDING", jobRun(service, clusterId, second).get("state").textValue());
+        assertEquals("RUNNING", jobRun(service, clusterId, first).get("state").stringValue());
+        assertEquals("PENDING", jobRun(service, clusterId, second).get("state").stringValue());
         assertEquals(1, schedulerStatus(service, clusterId).get("currentConcurrentJobRuns").intValue());
         assertEquals(1, schedulerStatus(service, clusterId).get("currentInQueueJobRuns").intValue());
 
         // Read only after both have ended: the second started the moment the first's slot freed up.
         clock.advance(Duration.ofHours(1));
-        assertEquals("2026-01-01T00:10:00Z", jobRun(service, clusterId, first).get("finishedAt").textValue());
+        assertEquals("2026-01-01T00:10:00Z", jobRun(service, clusterId, first).get("finishedAt").stringValue());
         JsonNode run = jobRun(service, clusterId, second);
-        assertEquals("COMPLETED", run.get("state").textValue());
-        assertEquals("2026-01-01T00:20:00Z", run.get("finishedAt").textValue());
+        assertEquals("COMPLETED", run.get("state").stringValue());
+        assertEquals("2026-01-01T00:20:00Z", run.get("finishedAt").stringValue());
         assertFalse(run.has("_queuePosition"), "Floci's own members never leave the service");
         assertEquals(0, schedulerStatus(service, clusterId).get("currentInQueueJobRuns").intValue());
     }
@@ -341,7 +342,7 @@ class EmrContainersServiceTest {
         startJobRun(service, clusterId);
         List<String> queued = new ArrayList<>();
         for (int i = 0; i < 100; i++) {
-            queued.add(startJobRun(service, clusterId).get("id").textValue());
+            queued.add(startJobRun(service, clusterId).get("id").stringValue());
         }
 
         AwsException full = assertThrows(AwsException.class, () -> startJobRun(service, clusterId));
@@ -351,12 +352,12 @@ class EmrContainersServiceTest {
 
         clock.advance(Duration.ofMinutes(30));
         JsonNode timedOut = jobRun(service, clusterId, queued.get(0));
-        assertEquals("FAILED", timedOut.get("state").textValue());
-        assertEquals("2026-01-01T00:30:00Z", timedOut.get("finishedAt").textValue());
-        assertTrue(timedOut.get("stateDetails").textValue().contains("30 minutes"), timedOut.toString());
+        assertEquals("FAILED", timedOut.get("state").stringValue());
+        assertEquals("2026-01-01T00:30:00Z", timedOut.get("finishedAt").stringValue());
+        assertTrue(timedOut.get("stateDetails").stringValue().contains("30 minutes"), timedOut.toString());
         assertEquals(0, schedulerStatus(service, clusterId).get("currentInQueueJobRuns").intValue());
-        String next = startJobRun(service, clusterId).get("id").textValue();
-        assertEquals("PENDING", jobRun(service, clusterId, next).get("state").textValue(),
+        String next = startJobRun(service, clusterId).get("id").stringValue();
+        assertEquals("PENDING", jobRun(service, clusterId, next).get("state").stringValue(),
                 "the first run still holds the one running slot");
     }
 
@@ -364,22 +365,22 @@ class EmrContainersServiceTest {
     void aCancelledRunOrARaisedLimitStartsTheQueuedRunsInOrderAtOnce() {
         EmrContainersService service = service(600);
         String clusterId = limitedVirtualCluster(service, "{\"maxConcurrentJobRuns\": 1}");
-        String first = startJobRun(service, clusterId).get("id").textValue();
-        String second = startJobRun(service, clusterId).get("id").textValue();
-        String third = startJobRun(service, clusterId).get("id").textValue();
+        String first = startJobRun(service, clusterId).get("id").stringValue();
+        String second = startJobRun(service, clusterId).get("id").stringValue();
+        String third = startJobRun(service, clusterId).get("id").stringValue();
 
         clock.advance(Duration.ofMinutes(1));
         service.cancelJobRun(clusterId, first);
-        assertEquals("RUNNING", jobRun(service, clusterId, second).get("state").textValue());
-        assertEquals("PENDING", jobRun(service, clusterId, third).get("state").textValue());
+        assertEquals("RUNNING", jobRun(service, clusterId, second).get("state").stringValue());
+        assertEquals("PENDING", jobRun(service, clusterId, third).get("state").stringValue());
 
         clock.advance(Duration.ofMinutes(1));
         JsonNode raised = service.updateVirtualCluster(clusterId,
                 json("{\"clientToken\": \"u\", \"schedulerConfiguration\": {\"maxConcurrentJobRuns\": 2}}"));
         assertEquals(2, raised.at("/virtualCluster/schedulerStatus/currentConcurrentJobRuns").intValue());
         clock.advance(Duration.ofHours(1));
-        assertEquals("2026-01-01T00:11:00Z", jobRun(service, clusterId, second).get("finishedAt").textValue());
-        assertEquals("2026-01-01T00:12:00Z", jobRun(service, clusterId, third).get("finishedAt").textValue());
+        assertEquals("2026-01-01T00:11:00Z", jobRun(service, clusterId, second).get("finishedAt").stringValue());
+        assertEquals("2026-01-01T00:12:00Z", jobRun(service, clusterId, third).get("finishedAt").stringValue());
     }
 
     @Test
@@ -389,11 +390,11 @@ class EmrContainersServiceTest {
         for (int i = 0; i < 1000; i++) {
             startJobRun(service, clusterId);
         }
-        String beyond = startJobRun(service, clusterId).get("id").textValue();
+        String beyond = startJobRun(service, clusterId).get("id").stringValue();
 
-        assertEquals("PENDING", jobRun(service, clusterId, beyond).get("state").textValue());
+        assertEquals("PENDING", jobRun(service, clusterId, beyond).get("state").stringValue());
         clock.advance(Duration.ofHours(1));
-        assertEquals("2026-01-01T00:20:00Z", jobRun(service, clusterId, beyond).get("finishedAt").textValue());
+        assertEquals("2026-01-01T00:20:00Z", jobRun(service, clusterId, beyond).get("finishedAt").stringValue());
     }
 
     @Test
@@ -413,7 +414,7 @@ class EmrContainersServiceTest {
         service.describeVirtualCluster(clusterId);
         assertEquals(before + 1, runs.writes, "five runs completed, five started and completed");
         List<String> states = service.listJobRuns(clusterId, ListQuery.of(null, null, null, null, null), null)
-                .findValuesAsText("state");
+                .findValuesAsString("state");
         assertEquals(List.of("COMPLETED"), states.stream().distinct().toList());
         assertEquals(before + 1, runs.writes, "a read with nothing to settle writes nothing");
     }
@@ -452,16 +453,16 @@ class EmrContainersServiceTest {
         // A job run that takes an hour, so it is still running when it is tagged.
         EmrContainersService service = service(3600);
         String clusterId = virtualCluster(service, EKS_CLUSTER);
-        String clusterArn = service.describeVirtualCluster(clusterId).at("/virtualCluster/arn").textValue();
+        String clusterArn = service.describeVirtualCluster(clusterId).at("/virtualCluster/arn").stringValue();
         service.tagResource(clusterArn, Map.of("team", "data", "env", "dev"));
         service.untagResource(clusterArn, List.of("env"));
-        String runArn = startJobRun(service, clusterId).get("arn").textValue();
+        String runArn = startJobRun(service, clusterId).get("arn").stringValue();
         service.tagResource(runArn, Map.of("team", "ops"));
         String templateArn = service.createJobTemplate(json("""
                 {"name": "tagged", "clientToken": "%s", "tags": {"team": "web"}, "jobTemplateData": {
                    "executionRoleArn": "%s", "releaseLabel": "%s",
                    "jobDriver": {"sparkSubmitJobDriver": {"entryPoint": "s3://bucket/pi.py"}}}}
-                """.formatted(UUID.randomUUID(), ROLE, RELEASE))).get("arn").textValue();
+                """.formatted(UUID.randomUUID(), ROLE, RELEASE))).get("arn").stringValue();
 
         assertEquals("emr-containers", service.namespace());
         assertEquals(Map.of("team", "data"), service.storedTags(clusterArn));
@@ -492,7 +493,7 @@ class EmrContainersServiceTest {
     void terminatingAVirtualClusterClearsItsTagsAndRefusesNewOnes() {
         EmrContainersService service = service(0);
         String clusterId = virtualCluster(service, EKS_CLUSTER);
-        String arn = service.describeVirtualCluster(clusterId).at("/virtualCluster/arn").textValue();
+        String arn = service.describeVirtualCluster(clusterId).at("/virtualCluster/arn").stringValue();
         service.tagResource(arn, Map.of("team", "data"));
         assertEquals(Map.of("team", "data"), service.listTags(arn));
 
@@ -501,7 +502,7 @@ class EmrContainersServiceTest {
         assertEquals(Map.of(), service.listTags(arn));
         AwsException error = assertThrows(AwsException.class, () -> service.tagResource(arn, Map.of("a", "b")));
         assertEquals("ValidationException", error.getErrorCode());
-        assertEquals("TERMINATED", service.describeVirtualCluster(clusterId).at("/virtualCluster/state").textValue());
+        assertEquals("TERMINATED", service.describeVirtualCluster(clusterId).at("/virtualCluster/state").stringValue());
     }
 
     @Test
@@ -512,7 +513,7 @@ class EmrContainersServiceTest {
         EmrContainersService east = service(0, REGION, stores);
         EmrContainersService west = service(0, "eu-west-1", stores);
         String clusterId = virtualCluster(east, EKS_CLUSTER);
-        String arn = east.describeVirtualCluster(clusterId).at("/virtualCluster/arn").textValue();
+        String arn = east.describeVirtualCluster(clusterId).at("/virtualCluster/arn").stringValue();
 
         for (Runnable call : List.<Runnable>of(() -> west.listTags(arn), () -> west.tagResource(arn, Map.of("a", "b")),
                 () -> west.untagResource(arn, List.of("team")))) {
@@ -537,7 +538,7 @@ class EmrContainersServiceTest {
             jobTags.put("template" + i, "v");
             requestTags.put("request" + i, "v");
         }
-        request.put("jobTemplateId", service.createJobTemplate(template).get("id").textValue());
+        request.put("jobTemplateId", service.createJobTemplate(template).get("id").stringValue());
 
         AwsException error = assertThrows(AwsException.class, () -> service.startJobRun(clusterId, request));
 
@@ -561,7 +562,7 @@ class EmrContainersServiceTest {
 
     private static List<String> ids(JsonNode items) {
         List<String> ids = new ArrayList<>();
-        items.forEach(item -> ids.add(item.get("id").textValue()));
+        items.forEach(item -> ids.add(item.get("id").stringValue()));
         return ids;
     }
 
@@ -571,7 +572,7 @@ class EmrContainersServiceTest {
         String arn = service.createJobTemplate(json("""
                 {"name": "t", "clientToken": "c", "jobTemplateData": {"executionRoleArn": "%s",
                  "releaseLabel": "%s", "jobDriver": {"sparkSqlJobDriver": {"entryPoint": "s3://b/q.sql"}}}}
-                """.formatted(ROLE, RELEASE))).get("arn").textValue();
+                """.formatted(ROLE, RELEASE))).get("arn").stringValue();
 
         AwsException error = assertThrows(AwsException.class, () -> service.tagResource(arn, Map.of("a", "b")));
 
@@ -588,16 +589,16 @@ class EmrContainersServiceTest {
         JsonNode onlyRunning = service.listVirtualClusters(
                 ListQuery.of(null, null, List.of("RUNNING"), null, null), null, null, null).get("virtualClusters");
         assertEquals(1, onlyRunning.size());
-        assertEquals(running, onlyRunning.get(0).get("id").textValue());
+        assertEquals(running, onlyRunning.get(0).get("id").stringValue());
 
         ObjectNode first = service.listVirtualClusters(ListQuery.of(null, null, null, "1", null), null, null, null);
         assertEquals(1, first.get("virtualClusters").size());
         ObjectNode second = service.listVirtualClusters(
-                ListQuery.of(null, null, null, "1", first.get("nextToken").textValue()), null, null, null);
+                ListQuery.of(null, null, null, "1", first.get("nextToken").stringValue()), null, null, null);
         assertEquals(1, second.get("virtualClusters").size());
         assertFalse(second.has("nextToken"));
-        assertTrue(first.at("/virtualClusters/0/id").textValue()
-                .compareTo(second.at("/virtualClusters/0/id").textValue()) < 0);
+        assertTrue(first.at("/virtualClusters/0/id").stringValue()
+                .compareTo(second.at("/virtualClusters/0/id").stringValue()) < 0);
     }
 
     @Test
@@ -614,7 +615,7 @@ class EmrContainersServiceTest {
                 null, null, null).get("virtualClusters");
 
         assertEquals(1, after.size());
-        assertEquals(later, after.get(0).get("id").textValue());
+        assertEquals(later, after.get(0).get("id").stringValue());
         assertEquals(1, before.size());
     }
 
@@ -625,14 +626,14 @@ class EmrContainersServiceTest {
         String endpointId = service.createManagedEndpoint(clusterId, json("""
                 {"name": "studio", "type": "JUPYTER_ENTERPRISE_GATEWAY", "releaseLabel": "%s",
                  "executionRoleArn": "%s", "clientToken": "e1"}
-                """.formatted(RELEASE, ROLE))).get("id").textValue();
+                """.formatted(RELEASE, ROLE))).get("id").stringValue();
         assertEquals(EmrContainersService.ENDPOINT_ID_LENGTH, endpointId.length());
 
         ObjectNode credentials = service.getManagedEndpointSessionCredentials(clusterId, endpointId,
                 json("{\"executionRoleArn\": \"%s\", \"credentialType\": \"TOKEN\"}".formatted(ROLE)));
-        assertFalse(credentials.at("/credentials/token").textValue().isEmpty());
+        assertFalse(credentials.at("/credentials/token").stringValue().isEmpty());
         assertEquals(credentials.get("credentials"), credentials.get("endpointCredentials"));
-        assertEquals("2026-01-01T00:15:00Z", credentials.get("expiresAt").textValue(),
+        assertEquals("2026-01-01T00:15:00Z", credentials.get("expiresAt").stringValue(),
                 "the API reference: the default duration is 15 minutes");
 
         AwsException tooLong = assertThrows(AwsException.class, () -> service.getManagedEndpointSessionCredentials(
@@ -643,7 +644,7 @@ class EmrContainersServiceTest {
 
         service.deleteManagedEndpoint(clusterId, endpointId);
         assertEquals("TERMINATED",
-                service.describeManagedEndpoint(clusterId, endpointId).at("/endpoint/state").textValue());
+                service.describeManagedEndpoint(clusterId, endpointId).at("/endpoint/state").stringValue());
         assertThrows(AwsException.class, () -> service.getManagedEndpointSessionCredentials(clusterId, endpointId,
                 json("{\"executionRoleArn\": \"%s\", \"credentialType\": \"TOKEN\"}".formatted(ROLE))));
     }
@@ -662,11 +663,11 @@ class EmrContainersServiceTest {
 
         String configurationId = service.createSecurityConfiguration(json("""
                 {"name": "sc", "clientToken": "s1", "securityConfigurationData": {}}
-                """)).get("id").textValue();
+                """)).get("id").stringValue();
         String clusterId = service.createVirtualCluster(json(body.formatted("b", configurationId)))
-                .get("id").textValue();
+                .get("id").stringValue();
         assertEquals(configurationId, service.describeVirtualCluster(clusterId)
-                .at("/virtualCluster/securityConfigurationId").textValue());
+                .at("/virtualCluster/securityConfigurationId").stringValue());
     }
 
     @Test
@@ -720,7 +721,7 @@ class EmrContainersServiceTest {
     }
 
     private static String state(JsonNode run) {
-        return run.get("state").textValue();
+        return run.get("state").stringValue();
     }
 
     @Test
@@ -729,7 +730,7 @@ class EmrContainersServiceTest {
         QueuedExecutor executor = new QueuedExecutor();
         EmrContainersService service = dockerService(runner, executor);
         String clusterId = virtualCluster(service, EKS_CLUSTER);
-        String id = startJobRun(service, clusterId).get("id").textValue();
+        String id = startJobRun(service, clusterId).get("id").stringValue();
 
         assertEquals("SUBMITTED", state(jobRun(service, clusterId, id)), "submitted while its container starts");
         List<String> whileRunning = new ArrayList<>();
@@ -740,7 +741,7 @@ class EmrContainersServiceTest {
         assertEquals(List.of("RUNNING"), whileRunning);
         JsonNode run = jobRun(service, clusterId, id);
         assertEquals("COMPLETED", state(run));
-        assertEquals("2026-01-01T00:00:42Z", run.get("finishedAt").textValue());
+        assertEquals("2026-01-01T00:00:42Z", run.get("finishedAt").stringValue());
         assertFalse(run.has("failureReason"));
         SparkJobRunner.Job job = runner.jobs.getFirst();
         assertEquals(id, job.runId());
@@ -757,15 +758,15 @@ class EmrContainersServiceTest {
         QueuedExecutor executor = new QueuedExecutor();
         EmrContainersService service = dockerService(runner, executor);
         String clusterId = virtualCluster(service, EKS_CLUSTER);
-        String id = startJobRun(service, clusterId).get("id").textValue();
+        String id = startJobRun(service, clusterId).get("id").stringValue();
 
         executor.runAll();
 
         JsonNode run = jobRun(service, clusterId, id);
         assertEquals("FAILED", state(run));
-        assertEquals("USER_ERROR", run.get("failureReason").textValue());
+        assertEquals("USER_ERROR", run.get("failureReason").stringValue());
         assertEquals("Jobrun failed. Main Spark container terminated with errors. Please refer logs uploaded to "
-                + "S3/CloudWatch based on your monitoring configuration.", run.get("stateDetails").textValue());
+                + "S3/CloudWatch based on your monitoring configuration.", run.get("stateDetails").stringValue());
     }
 
     @Test
@@ -775,15 +776,15 @@ class EmrContainersServiceTest {
         QueuedExecutor executor = new QueuedExecutor();
         EmrContainersService service = dockerService(runner, executor);
         String clusterId = virtualCluster(service, EKS_CLUSTER);
-        String id = startJobRun(service, clusterId).get("id").textValue();
+        String id = startJobRun(service, clusterId).get("id").stringValue();
 
         executor.runAll();
 
         JsonNode run = jobRun(service, clusterId, id);
         assertEquals("FAILED", state(run));
-        assertEquals("INTERNAL_ERROR", run.get("failureReason").textValue());
+        assertEquals("INTERNAL_ERROR", run.get("failureReason").stringValue());
         assertEquals("JobRun submission failed due to an internal error. Floci could not start its driver: "
-                + "Could not pull image", run.get("stateDetails").textValue());
+                + "Could not pull image", run.get("stateDetails").stringValue());
     }
 
     @Test
@@ -792,7 +793,7 @@ class EmrContainersServiceTest {
         QueuedExecutor executor = new QueuedExecutor();
         EmrContainersService service = dockerService(runner, executor);
         String clusterId = virtualCluster(service, EKS_CLUSTER);
-        String id = startJobRun(service, clusterId).get("id").textValue();
+        String id = startJobRun(service, clusterId).get("id").stringValue();
         List<String> afterCancel = new ArrayList<>();
         runner.whileRunning = () -> {
             service.cancelJobRun(clusterId, id);
@@ -818,7 +819,7 @@ class EmrContainersServiceTest {
         QueuedExecutor executor = new QueuedExecutor();
         EmrContainersService service = dockerService(runner, executor);
         String clusterId = virtualCluster(service, EKS_CLUSTER);
-        String id = startJobRun(service, clusterId).get("id").textValue();
+        String id = startJobRun(service, clusterId).get("id").stringValue();
 
         service.cancelJobRun(clusterId, id);
         executor.runAll();
@@ -833,8 +834,8 @@ class EmrContainersServiceTest {
         QueuedExecutor executor = new QueuedExecutor();
         EmrContainersService service = dockerService(runner, executor);
         String clusterId = limitedVirtualCluster(service, "{\"maxConcurrentJobRuns\": 1}");
-        String first = startJobRun(service, clusterId).get("id").textValue();
-        String second = startJobRun(service, clusterId).get("id").textValue();
+        String first = startJobRun(service, clusterId).get("id").stringValue();
+        String second = startJobRun(service, clusterId).get("id").stringValue();
 
         assertEquals("SUBMITTED", state(jobRun(service, clusterId, first)));
         assertEquals("PENDING", state(jobRun(service, clusterId, second)), "the submitted run holds the only slot");
@@ -856,7 +857,7 @@ class EmrContainersServiceTest {
         EmrContainersService service = dockerService(runner, executor);
         String clusterId = limitedVirtualCluster(service, "{\"maxConcurrentJobRuns\": 1}");
         startJobRun(service, clusterId);
-        String queued = startJobRun(service, clusterId).get("id").textValue();
+        String queued = startJobRun(service, clusterId).get("id").stringValue();
 
         service.cancelJobRun(clusterId, queued);
 
@@ -869,7 +870,7 @@ class EmrContainersServiceTest {
         List<AccountAwareStorageBackend<ObjectNode>> stores = stores();
         EmrContainersService earlier = dockerService(new FakeRunner(), new QueuedExecutor(), stores);
         String clusterId = virtualCluster(earlier, EKS_CLUSTER);
-        String id = startJobRun(earlier, clusterId).get("id").textValue();
+        String id = startJobRun(earlier, clusterId).get("id").stringValue();
 
         FakeRunner runner = new FakeRunner();
         QueuedExecutor executor = new QueuedExecutor();
@@ -877,8 +878,8 @@ class EmrContainersServiceTest {
         JsonNode run = jobRun(restarted, clusterId, id);
 
         assertEquals("FAILED", state(run));
-        assertEquals("INTERNAL_ERROR", run.get("failureReason").textValue());
-        assertEquals("Trouble monitoring your JobRun due to an internal error", run.get("stateDetails").textValue());
+        assertEquals("INTERNAL_ERROR", run.get("failureReason").stringValue());
+        assertEquals("Trouble monitoring your JobRun due to an internal error", run.get("stateDetails").stringValue());
         assertTrue(runner.leftoversRemoved.isEmpty(), "removed off the request's thread");
         executor.runAll();
         assertEquals(List.of(id), runner.leftoversRemoved, "a driver the startup's cleanup left goes");
@@ -913,12 +914,12 @@ class EmrContainersServiceTest {
         String id = service.startJobRun(clusterId, json("""
                 {"clientToken": "sql", "executionRoleArn": "%s", "releaseLabel": "%s",
                  "jobDriver": {"sparkSqlJobDriver": {"sparkSqlParameters": "--conf a=b"}}}
-                """.formatted(ROLE, RELEASE))).get("id").textValue();
+                """.formatted(ROLE, RELEASE))).get("id").stringValue();
 
         JsonNode run = jobRun(service, clusterId, id);
         assertEquals("FAILED", state(run));
-        assertEquals("VALIDATION_ERROR", run.get("failureReason").textValue());
-        assertEquals("JobRun submission failed.", run.get("stateDetails").textValue(),
+        assertEquals("VALIDATION_ERROR", run.get("failureReason").stringValue());
+        assertEquals("JobRun submission failed.", run.get("stateDetails").stringValue(),
                 "kept FAILED, as AWS's common errors page gives a run whose parameters are not valid, not refused");
         assertEquals(0, executor.queued(), "no container starts");
     }
@@ -931,13 +932,13 @@ class EmrContainersServiceTest {
         // The model's least queue depth.
         String clusterId = limitedVirtualCluster(service,
                 "{\"maxConcurrentJobRuns\": 1, \"maxInQueueJobRuns\": 100}");
-        String first = startJobRun(service, clusterId).get("id").textValue();
+        String first = startJobRun(service, clusterId).get("id").stringValue();
 
         assertEquals(1, schedulerStatus(service, clusterId).get("currentConcurrentJobRuns").intValue());
         assertEquals(0, schedulerStatus(service, clusterId).get("currentInQueueJobRuns").intValue());
         String last = null;
         for (int i = 0; i < 100; i++) {
-            last = startJobRun(service, clusterId).get("id").textValue();
+            last = startJobRun(service, clusterId).get("id").stringValue();
         }
         assertEquals("PENDING", state(jobRun(service, clusterId, last)), "the queue's hundredth place is free");
         assertEquals(100, schedulerStatus(service, clusterId).get("currentInQueueJobRuns").intValue());
@@ -956,9 +957,9 @@ class EmrContainersServiceTest {
         QueuedExecutor executor = new QueuedExecutor();
         EmrContainersService service = dockerService(runner, executor);
         String clusterId = limitedVirtualCluster(service, "{\"maxConcurrentJobRuns\": 1}");
-        String first = startJobRun(service, clusterId).get("id").textValue();
-        String second = startJobRun(service, clusterId).get("id").textValue();
-        String third = startJobRun(service, clusterId).get("id").textValue();
+        String first = startJobRun(service, clusterId).get("id").stringValue();
+        String second = startJobRun(service, clusterId).get("id").stringValue();
+        String third = startJobRun(service, clusterId).get("id").stringValue();
 
         executor.rejecting = true;
         executor.runNext();
@@ -967,9 +968,9 @@ class EmrContainersServiceTest {
         for (String refused : List.of(second, third)) {
             JsonNode run = jobRun(service, clusterId, refused);
             assertEquals("FAILED", state(run), "its slot then went to the next");
-            assertEquals("INTERNAL_ERROR", run.get("failureReason").textValue());
+            assertEquals("INTERNAL_ERROR", run.get("failureReason").stringValue());
             assertEquals("JobRun submission failed due to an internal error. Floci could not start its driver: "
-                    + "shutting down", run.get("stateDetails").textValue());
+                    + "shutting down", run.get("stateDetails").stringValue());
         }
     }
 
@@ -985,7 +986,7 @@ class EmrContainersServiceTest {
                  "configurationOverrides": {"monitoringConfiguration": {
                    "s3MonitoringConfiguration": {"logUri": "s3://logs"},
                    "cloudWatchMonitoringConfiguration": {"logGroupName": "jobs", "logStreamNamePrefix": "p"}}}}
-                """.formatted(ROLE, RELEASE))).get("id").textValue();
+                """.formatted(ROLE, RELEASE))).get("id").stringValue();
 
         executor.runAll();
 
@@ -1007,7 +1008,7 @@ class EmrContainersServiceTest {
                  "retryPolicyConfiguration": %s,
                  "configurationOverrides": {"monitoringConfiguration": {
                    "s3MonitoringConfiguration": {"logUri": "s3://logs"}}}}
-                """.formatted(UUID.randomUUID(), ROLE, RELEASE, retryPolicy))).get("id").textValue();
+                """.formatted(UUID.randomUUID(), ROLE, RELEASE, retryPolicy))).get("id").stringValue();
     }
 
     @Test
@@ -1035,7 +1036,7 @@ class EmrContainersServiceTest {
 
         JsonNode run = jobRun(service, clusterId, id);
         assertEquals("FAILED", state(run));
-        assertEquals("USER_ERROR", run.get("failureReason").textValue());
+        assertEquals("USER_ERROR", run.get("failureReason").stringValue());
         assertEquals(3, run.at("/retryPolicyExecution/currentAttemptCount").intValue());
         assertEquals(3, run.at("/retryPolicyConfiguration/maxAttempts").intValue());
         assertEquals(3, runner.jobs.size(), "a driver for each attempt");
@@ -1061,7 +1062,7 @@ class EmrContainersServiceTest {
         startJobRun(service, clusterId);
         String id = startRetriedJobRun(service, clusterId, "{\"maxAttempts\": 2}");
         // Queued as a run stored before runs kept their application's id was.
-        String arn = jobRun(service, clusterId, id).get("arn").textValue();
+        String arn = jobRun(service, clusterId, id).get("arn").stringValue();
         ObjectNode stored = stores.get(1).get(arn).orElseThrow().deepCopy();
         stored.remove("_sparkApplicationId");
         stores.get(1).put(arn, stored);
@@ -1137,7 +1138,7 @@ class EmrContainersServiceTest {
         EmrContainersService service = dockerService(runner, executor);
         String clusterId = limitedVirtualCluster(service, "{\"maxConcurrentJobRuns\": 1}");
         String id = startRetriedJobRun(service, clusterId, "{\"maxAttempts\": 2}");
-        String queued = startJobRun(service, clusterId).get("id").textValue();
+        String queued = startJobRun(service, clusterId).get("id").stringValue();
         executor.runAll();
         assertEquals("PENDING", state(jobRun(service, clusterId, queued)), "the retried run keeps its slot");
 
@@ -1199,7 +1200,7 @@ class EmrContainersServiceTest {
                    "jobDriver": {"sparkSubmitJobDriver": {"entryPoint": "s3://bucket/pi.py"}},
                    "configurationOverrides": {"monitoringConfiguration": {
                      "cloudWatchMonitoringConfiguration": {"logStreamNamePrefix": "p"}}}}}
-                """.formatted(UUID.randomUUID(), ROLE, RELEASE))).get("id").textValue();
+                """.formatted(UUID.randomUUID(), ROLE, RELEASE))).get("id").stringValue();
 
         AwsException fromTemplate = assertThrows(AwsException.class, () -> service.startJobRun(clusterId, json("""
                 {"clientToken": "%s", "jobTemplateId": "%s"}
@@ -1223,7 +1224,7 @@ class EmrContainersServiceTest {
     void immediateModeNeverStartsAContainer() {
         EmrContainersService service = service(0);
         String clusterId = virtualCluster(service, EKS_CLUSTER);
-        String id = startJobRun(service, clusterId).get("id").textValue();
+        String id = startJobRun(service, clusterId).get("id").stringValue();
 
         assertEquals("COMPLETED", state(jobRun(service, clusterId, id)));
     }
@@ -1314,7 +1315,7 @@ class EmrContainersServiceTest {
                      "RemoteMappingKernelManager.cull_idle_timeout": "3600",
                      "RemoteMappingKernelManager.cull_interval": "60",
                      "RemoteMappingKernelManager.cull_connected": "true"}}]}}
-                """.formatted(RELEASE, ROLE, UUID.randomUUID()))).get("id").textValue();
+                """.formatted(RELEASE, ROLE, UUID.randomUUID()))).get("id").stringValue();
     }
 
     private static JsonNode endpoint(EmrContainersService service, String clusterId, String endpointId) {
@@ -1332,7 +1333,7 @@ class EmrContainersServiceTest {
     private String sessionToken(EmrContainersService service, String clusterId, String endpointId) {
         return service.getManagedEndpointSessionCredentials(clusterId, endpointId,
                 json("{\"executionRoleArn\": \"%s\", \"credentialType\": \"TOKEN\"}".formatted(ROLE)))
-                .at("/credentials/token").textValue();
+                .at("/credentials/token").stringValue();
     }
 
     @Test
@@ -1371,9 +1372,9 @@ class EmrContainersServiceTest {
         JsonNode active = awaitEndpoint(service, clusterId, endpointId, "ACTIVE");
 
         assertEquals("http://floci.test:4566/_aws/emr-containers/endpoints/" + endpointId,
-                active.get("serverUrl").textValue());
+                active.get("serverUrl").stringValue());
         assertEquals("Endpoint created successfully. It took 3 Minutes 15 Seconds",
-                active.get("stateDetails").textValue());
+                active.get("stateDetails").stringValue());
         runner.stop(endpointId);
     }
 
@@ -1437,7 +1438,7 @@ class EmrContainersServiceTest {
                       "properties": {"container-image": "registry.internal/custom-notebook-spark:latest"}},
                      {"classification": "spark-scala-kubernetes",
                       "properties": {"container-image": "registry.internal/custom-notebook-scala:latest"}}]}]}}
-                """.formatted(RELEASE, ROLE, UUID.randomUUID()))).get("id").textValue();
+                """.formatted(RELEASE, ROLE, UUID.randomUUID()))).get("id").stringValue();
     }
 
     // What the gateway sends to start a kernel's container.
@@ -1560,9 +1561,9 @@ class EmrContainersServiceTest {
         runner.end(endpointId, SparkJobRunner.Outcome.exitedWith(1));
         JsonNode failed = awaitEndpoint(service, clusterId, endpointId, "TERMINATED_WITH_ERRORS");
 
-        assertEquals("INTERNAL_ERROR", failed.get("failureReason").textValue());
+        assertEquals("INTERNAL_ERROR", failed.get("failureReason").stringValue());
         assertEquals("The endpoint's Jupyter Enterprise Gateway exited with code 1.",
-                failed.get("stateDetails").textValue());
+                failed.get("stateDetails").stringValue());
         assertFalse(failed.has("serverUrl"));
     }
 
@@ -1577,9 +1578,9 @@ class EmrContainersServiceTest {
         service.shutdown();
         JsonNode lost = awaitEndpoint(service, clusterId, endpointId, "TERMINATED_WITH_ERRORS");
 
-        assertEquals("INTERNAL_ERROR", lost.get("failureReason").textValue());
+        assertEquals("INTERNAL_ERROR", lost.get("failureReason").stringValue());
         assertEquals("The endpoint's Jupyter Enterprise Gateway stopped with Floci.",
-                lost.get("stateDetails").textValue());
+                lost.get("stateDetails").stringValue());
         assertFalse(lost.has("serverUrl"));
         assertTrue(runner.stopped.isEmpty(), "nothing deleted it");
     }
@@ -1597,9 +1598,9 @@ class EmrContainersServiceTest {
         JsonNode lost = endpoint(restarted, clusterId, endpointId);
 
         assertEquals("TERMINATED_WITH_ERRORS", state(lost));
-        assertEquals("INTERNAL_ERROR", lost.get("failureReason").textValue());
+        assertEquals("INTERNAL_ERROR", lost.get("failureReason").stringValue());
         assertEquals("The endpoint's Jupyter Enterprise Gateway stopped with Floci.",
-                lost.get("stateDetails").textValue());
+                lost.get("stateDetails").stringValue());
         earlierRunner.stop(endpointId);
     }
 

@@ -20,6 +20,8 @@ import java.net.URI;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -28,6 +30,7 @@ import java.util.Optional;
 import static io.floci.aws.testing.ResteasyRequestFixtures.withRequest;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -85,6 +88,37 @@ class ExecuteApiSigV4AuthorizerTest {
 
         assertTrue(result.authorized(), String.valueOf(result.detail()));
         assertEquals("test", result.identity().accessKey());
+    }
+
+    @Test
+    void theCredentialReportedIsTheOneWhoseSignatureVerified() throws Exception {
+        liveSession("ASIAPRESIGNED", ISSUED_TOKEN);
+        Instant now = Instant.now();
+        String query = ExecuteApiRequestSigner.presignedQueryString(
+                "GET", PATH, HOST, "ASIAPRESIGNED", "session-secret", REGION, now, 900, ISSUED_TOKEN);
+        String unverified = "AWS4-HMAC-SHA256 Credential=test/20261002/" + REGION
+                + "/execute-api/aws4_request, SignedHeaders=host, Signature=x";
+
+        ExecuteApiSigV4Authorizer.Result presigned = authorizer.authorize(
+                "GET", headers(Map.of("Authorization", unverified)), uriInfo(PATH, query), null, null);
+        ExecuteApiSigV4Authorizer.Result headerSigned = authorizer.authorize("GET",
+                headers(ExecuteApiRequestSigner.signedHeaders("GET", PATH, Map.of(), HOST, null, "test", "test",
+                        REGION, now)), uriInfo(PATH, null), null, null);
+
+        String scope = "/" + DateTimeFormatter.ofPattern("yyyyMMdd").withZone(ZoneOffset.UTC).format(now) + "/"
+                + REGION + "/execute-api/aws4_request";
+        assertTrue(presigned.authorized(), String.valueOf(presigned.detail()));
+        assertEquals("ASIAPRESIGNED" + scope, presigned.credential());
+        assertTrue(headerSigned.authorized(), String.valueOf(headerSigned.detail()));
+        assertEquals("test" + scope, headerSigned.credential());
+    }
+
+    @Test
+    void aRejectedRequestReportsNoCredential() {
+        ExecuteApiSigV4Authorizer.Result result = authorizer.authorize(
+                "GET", headers(Map.of()), uriInfo(PATH, null), null, null);
+
+        assertNull(result.credential());
     }
 
     @Test

@@ -1,7 +1,9 @@
 package io.floci.aws.services.redshiftserverless;
 
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.redshiftserverless.model.ScheduledAction;
 import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.floci.aws.testing.TcpListenerProbe;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ExtractableResponse;
 import io.restassured.response.Response;
@@ -15,9 +17,7 @@ import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import java.net.InetSocketAddress;
-import java.net.Socket;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -108,7 +108,7 @@ class RedshiftServerlessRuntimeDockerNightlyIntegrationTest {
                 .pollDelay(Duration.ZERO)
                 .pollInterval(Duration.ofMillis(500))
                 .ignoreExceptions()
-                .until(() -> DriverManager.getConnection(jdbcUrl(), user, password), Objects::nonNull);
+                .until(() -> JdbcConnections.open(jdbcUrl(), user, password), Objects::nonNull);
     }
 
     private String executeAndWait(String sql) {
@@ -140,7 +140,7 @@ class RedshiftServerlessRuntimeDockerNightlyIntegrationTest {
             assertEquals(1, result.getInt(1));
         }
 
-        assertThrows(SQLException.class, () -> DriverManager.getConnection(jdbcUrl(), "admin", "wrong-password"));
+        assertThrows(SQLException.class, () -> JdbcConnections.open(jdbcUrl(), "admin", "wrong-password"));
     }
 
     @Test
@@ -234,7 +234,7 @@ class RedshiftServerlessRuntimeDockerNightlyIntegrationTest {
             assertTrue(rs.next());
             assertEquals(dbUser, rs.getString(1));
         }
-        assertThrows(SQLException.class, () -> DriverManager.getConnection(jdbcUrl(), dbUser, "stale-password"));
+        assertThrows(SQLException.class, () -> JdbcConnections.open(jdbcUrl(), dbUser, "stale-password"));
     }
 
     @Test
@@ -274,7 +274,7 @@ class RedshiftServerlessRuntimeDockerNightlyIntegrationTest {
                 "{\"namespaceName\":\"" + NAMESPACE + "\",\"adminUserPassword\":\"Rotated123\"}")
                 .then().statusCode(200);
         try {
-            assertThrows(SQLException.class, () -> DriverManager.getConnection(jdbcUrl(), "admin", ADMIN_PASSWORD));
+            assertThrows(SQLException.class, () -> JdbcConnections.open(jdbcUrl(), "admin", ADMIN_PASSWORD));
             try (Connection connection = connect("admin", "Rotated123")) {
                 assertTrue(connection.isValid(5));
             }
@@ -294,15 +294,17 @@ class RedshiftServerlessRuntimeDockerNightlyIntegrationTest {
         int port = RestAssuredJsonUtils.awsAction("RedshiftServerless", "CreateWorkgroup", """
                 {"workgroupName":"%s","namespaceName":"%s"}
                 """.formatted(workgroup, namespace)).then().statusCode(200).extract().path("workgroup.endpoint.port");
+        InetSocketAddress endpoint;
         try {
-            assertTrue(isListening(port), "the endpoint must be live once the workgroup is created");
+            endpoint = new InetSocketAddress("127.0.0.1", port);
+            assertTrue(TcpListenerProbe.accepts(endpoint), "the endpoint must be live once the workgroup is created");
         } finally {
             RestAssuredJsonUtils.awsAction("RedshiftServerless", "DeleteWorkgroup",
                     "{\"workgroupName\":\"" + workgroup + "\"}").then().statusCode(200);
             RestAssuredJsonUtils.awsAction("RedshiftServerless", "DeleteNamespace",
                     "{\"namespaceName\":\"" + namespace + "\"}").then().statusCode(200);
         }
-        assertFalse(isListening(port), "the endpoint must be closed once the workgroup is deleted");
+        assertFalse(TcpListenerProbe.accepts(endpoint), "the endpoint must be closed once the workgroup is deleted");
     }
 
     @Test
@@ -363,14 +365,5 @@ class RedshiftServerlessRuntimeDockerNightlyIntegrationTest {
                     return "FINISHED".equals(status);
                 });
         return id;
-    }
-
-    private static boolean isListening(int port) {
-        try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress("127.0.0.1", port), 1000);
-            return true;
-        } catch (Exception e) {
-            return false;
-        }
     }
 }

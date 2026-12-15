@@ -13,9 +13,16 @@ import java.util.Map;
 @RegisterForReflection
 public record MskViewBinding(String accountId, String clusterKey, String databaseName, String viewSchema,
                              String viewName, String topicSchema, String topicName, String select,
-                             Map<String, Long> checkpoints) implements SchemaBinding {
+                             Map<String, Long> checkpoints, String groupName) implements SchemaBinding {
     /** Separates the schema from the view in the registry key; a quoted identifier cannot be told apart otherwise. */
     private static final char KEY_SEPARATOR = '\u001f';
+
+    public MskViewBinding(String accountId, String clusterKey, String databaseName, String viewSchema,
+                          String viewName, String topicSchema, String topicName, String select,
+                          Map<String, Long> checkpoints) {
+        this(accountId, clusterKey, databaseName, viewSchema, viewName, topicSchema, topicName, select, checkpoints,
+                null);
+    }
 
     public MskViewBinding {
         SchemaBinding.require(accountId, "accountId");
@@ -49,6 +56,12 @@ public record MskViewBinding(String accountId, String clusterKey, String databas
         Map<String, Long> updated = new LinkedHashMap<>(checkpoints);
         lastLoaded.forEach((partition, offset) -> updated.put(Integer.toString(partition), offset));
         return new MskViewBinding(accountId, clusterKey, databaseName, viewSchema, viewName, topicSchema,
-                topicName, select, updated);
+                topicName, select, updated, groupName);
+    }
+
+    public MskViewBinding withDatabaseName(String newDatabaseName) {
+        String preservedGroup = groupName != null ? groupName : MskStreamingViews.groupOf(this);
+        return new MskViewBinding(accountId, clusterKey, newDatabaseName, viewSchema, viewName, topicSchema,
+                topicName, select, checkpoints, preservedGroup);
     }
 }

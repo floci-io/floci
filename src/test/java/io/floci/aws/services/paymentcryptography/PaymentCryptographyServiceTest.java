@@ -3,22 +3,25 @@ package io.floci.aws.services.paymentcryptography;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyAlias;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyKey;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyMpaTeamAssociation;
 import io.floci.aws.testing.ManualClock;
+import io.floci.core.storage.InMemoryStorage;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.x500.RDN;
 import org.bouncycastle.asn1.x500.style.BCStyle;
 import org.bouncycastle.pkcs.PKCS10CertificationRequest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import javax.crypto.Cipher;
 import javax.crypto.spec.SecretKeySpec;
-
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -39,6 +42,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -182,6 +186,16 @@ class PaymentCryptographyServiceTest {
         assertValidation(() -> createKey("us-east-1", "AES_256", "SYMMETRIC_KEY",
                 "TR31_S0_ASYMMETRIC_KEY_FOR_DIGITAL_SIGNATURE", Map.of("Sign", Boolean.TRUE)),
                 "may not be made of");
+    }
+
+    @Test
+    void aUsageTheReferenceDoesNotListIsRefused() {
+        // A key of a usage the reference does not list is not made, and no key is stored.
+        int before = service.listKeys("us-east-1", null).size();
+        assertValidation(() -> createKey("us-east-1", "AES_256", "SYMMETRIC_KEY",
+                "TR31_ZZ_MADE_UP_KEY", Map.of("Encrypt", Boolean.TRUE)),
+                "is not supported");
+        assertEquals(before, service.listKeys("us-east-1", null).size());
     }
 
     @Test
@@ -816,6 +830,47 @@ class PaymentCryptographyServiceTest {
         assertEquals("ValidationException", bad.getErrorCode());
     }
 
+    /**
+     * A key that carries no usage says nothing about what it is for, so an operation that
+     * needs one refuses it rather than run under a key of an unknown purpose.
+     */
+    @Test
+    void aKeyWithoutAUsageIsRefusedWhereAnOperationNeedsOne() {
+        PaymentCryptographyKey key = new PaymentCryptographyKey();
+        key.setArn("arn:aws:payment-cryptography:us-east-1:000000000000:key/without-a-usage");
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> PaymentCryptographyKeyRules.requireUsage(key,
+                        List.of("TR31_D0_SYMMETRIC_DATA_ENCRYPTION_KEY"), "encrypt data"));
+
+        assertEquals("ValidationException", refused.getErrorCode());
+        // The refusal names the key and says what the operation needs.
+        assertTrue(refused.getMessage().contains(key.getArn()), refused.getMessage());
+        assertTrue(refused.getMessage().contains("no usage"), refused.getMessage());
+        assertTrue(refused.getMessage().contains("encrypt data"), refused.getMessage());
+    }
+
+    /**
+     * A key that carries no modes says nothing about what it may be used for, so it may be
+     * used for nothing: the same answer a key of an empty map of modes gives.
+     */
+    @Test
+    void aKeyThatCarriesNoModesMayDoNothing() {
+        PaymentCryptographyKey key = new PaymentCryptographyKey();
+        key.setArn("arn:aws:payment-cryptography:us-east-1:000000000000:key/without-modes");
+        key.setKeyModesOfUse(null);
+
+        AwsException refused = assertThrows(AwsException.class,
+                () -> PaymentCryptographyKeyRules.requireMode(key, "Encrypt", "encrypt data"));
+
+        assertEquals("ValidationException", refused.getErrorCode());
+        assertTrue(refused.getMessage().contains("does not have the mode of use Encrypt"),
+                refused.getMessage());
+        // And it may not wrap or unwrap another key either.
+        assertFalse(PaymentCryptographyService.mayWrap(key));
+        assertFalse(PaymentCryptographyService.mayUnwrap(key));
+    }
+
     /** A request naming a state is answered with the keys in that state only. */
     @Test
     void theKeysAreListedByTheirState() {
@@ -1047,13 +1102,11 @@ class PaymentCryptographyServiceTest {
                 new String[] {"TR31_K0_KEY_ENCRYPTION_KEY", "AES_256"},
                 new String[] {"TR31_K1_KEY_BLOCK_PROTECTION_KEY", "AES_256"},
                 // The ISO 9797 MACs are defined over Triple DES.
-                new String[] {"TR31_M0_ISO_16609_MAC_KEY", "TDES_2KEY"},
                 new String[] {"TR31_M1_ISO_9797_1_MAC_KEY", "TDES_2KEY"},
                 new String[] {"TR31_M3_ISO_9797_3_MAC_KEY", "TDES_2KEY"},
                 new String[] {"TR31_M6_ISO_9797_5_CMAC_KEY", "AES_256"},
                 new String[] {"TR31_M7_HMAC_KEY", "AES_256"},
                 new String[] {"TR31_P0_PIN_ENCRYPTION_KEY", "AES_256"},
-                new String[] {"TR31_P1_PIN_GENERATION_KEY", "AES_256"},
                 new String[] {"TR31_V1_IBM3624_PIN_VERIFICATION_KEY", "AES_256"},
                 new String[] {"TR31_V2_VISA_PIN_VERIFICATION_KEY", "AES_256"});
 
@@ -1183,15 +1236,17 @@ class PaymentCryptographyServiceTest {
         assertEquals("ValidationException", refused.getErrorCode());
     }
 
-    @Test
-    void aRegionOfAnotherPartitionIsRefused() {
+    @ParameterizedTest
+    @ValueSource(strings = {"cn-north-1", "us-east-1"})
+    void aRegionAKeyCannotBeReplicatedToIsRefused(String region) {
         // A key is replicated within the partition it is in, as the reference says, so a
-        // Region of another partition is refused.
+        // Region of another partition is refused. The key is in the region of the request
+        // already, so naming that region is a request that cannot be carried out.
         AwsException refused = assertThrows(AwsException.class,
-                () -> createReplicatedKey(service, "us-east-1", List.of("cn-north-1")));
+                () -> createReplicatedKey(service, "us-east-1", List.of(region)));
 
         assertEquals("ValidationException", refused.getErrorCode());
-        assertTrue(refused.getMessage().contains("cn-north-1"), refused.getMessage());
+        assertTrue(refused.getMessage().contains(region), refused.getMessage());
         assertNoKeyWasMade();
     }
 
@@ -1256,18 +1311,6 @@ class PaymentCryptographyServiceTest {
         PaymentCryptographyKey replica = china.findKey("cn-north-1", primary.getKeyId());
         assertNotNull(replica, "the key is not in the region it is replicated to");
         assertTrue(replica.getArn().startsWith("arn:aws-cn:"), replica.getArn());
-    }
-
-    @Test
-    void theRegionOfTheRequestIsNotARegionToReplicateTo() {
-        // The key is in the region of the request already, so naming that region is a request
-        // that cannot be carried out.
-        AwsException refused = assertThrows(AwsException.class,
-                () -> createReplicatedKey(service, "us-east-1", List.of("us-east-1")));
-
-        assertEquals("ValidationException", refused.getErrorCode());
-        assertTrue(refused.getMessage().contains("us-east-1"), refused.getMessage());
-        assertNoKeyWasMade();
     }
 
     @Test
@@ -1837,53 +1880,37 @@ class PaymentCryptographyServiceTest {
             "Organization", "Floci",
             "Country", "IE");
 
-    @Test
-    void aKeyPairSignsACertificateSigningRequest() {
-        PaymentCryptographyKey pair = signingKeyPair("RSA_2048",
-                "TR31_S0_ASYMMETRIC_KEY_FOR_DIGITAL_SIGNATURE", Map.of("Sign", Boolean.TRUE));
+    @ParameterizedTest
+    @MethodSource("theKeyPairsThatSignACertificateSigningRequest")
+    void aKeyPairSignsACertificateSigningRequest(String algorithm, String usage,
+            Map<String, Boolean> modes, String digest) {
+        // The model names four digests, and each of them signs. The key pair of the TR-34
+        // usage signs as well: the reference's own import flow signs the request with one,
+        // whose modes of use are unwrapping and decrypting, so the mode of use of the key
+        // does not narrow the operation. So does a key pair on a curve.
+        PaymentCryptographyKey pair = signingKeyPair(algorithm, usage, modes);
 
-        String answer = service.certificateSigningRequest(pair, "SHA256", CSR_SUBJECT);
+        String answer = service.certificateSigningRequest(pair, digest, CSR_SUBJECT);
 
         // The answer is the PEM of the request, base64 encoded, as the reference's own
         // answer carries it.
         String pem = pemOf(answer);
         assertTrue(pem.startsWith("-----BEGIN CERTIFICATE REQUEST-----"), pem);
         assertTrue(pem.trim().endsWith("-----END CERTIFICATE REQUEST-----"), pem);
-        assertCertificateSigningRequestVerifies(answer, pair, "SHA256");
+        assertCertificateSigningRequestVerifies(answer, pair, digest);
     }
 
-    @Test
-    void aKeyPairSignsACertificateSigningRequestWithSha224() {
-        // The model names four digests, and each of them signs.
-        PaymentCryptographyKey pair = signingKeyPair("RSA_2048",
-                "TR31_S0_ASYMMETRIC_KEY_FOR_DIGITAL_SIGNATURE", Map.of("Sign", Boolean.TRUE));
-
-        String answer = service.certificateSigningRequest(pair, "SHA224", CSR_SUBJECT);
-
-        assertCertificateSigningRequestVerifies(answer, pair, "SHA224");
-    }
-
-    @Test
-    void aKeyPairOfTheTr34UsageSignsACertificateSigningRequest() {
-        // The reference's own import flow signs the request with a key pair of the TR-34
-        // usage, whose modes of use are unwrapping and decrypting, so the mode of use of
-        // the key does not narrow the operation.
-        PaymentCryptographyKey pair = signingKeyPair("RSA_2048", "TR31_K2_TR34_ASYMMETRIC_KEY",
-                Map.of("Unwrap", Boolean.TRUE, "Decrypt", Boolean.TRUE));
-
-        String answer = service.certificateSigningRequest(pair, "SHA512", CSR_SUBJECT);
-
-        assertCertificateSigningRequestVerifies(answer, pair, "SHA512");
-    }
-
-    @Test
-    void anEllipticCurveKeyPairSignsACertificateSigningRequest() {
-        PaymentCryptographyKey pair = signingKeyPair("ECC_NIST_P256",
-                "TR31_S0_ASYMMETRIC_KEY_FOR_DIGITAL_SIGNATURE", Map.of("Sign", Boolean.TRUE));
-
-        String answer = service.certificateSigningRequest(pair, "SHA384", CSR_SUBJECT);
-
-        assertCertificateSigningRequestVerifies(answer, pair, "SHA384");
+    /** The key pairs that sign a request, and the digest each of them signs it with. */
+    static Stream<Arguments> theKeyPairsThatSignACertificateSigningRequest() {
+        return Stream.of(
+                Arguments.of("RSA_2048", "TR31_S0_ASYMMETRIC_KEY_FOR_DIGITAL_SIGNATURE",
+                        Map.of("Sign", Boolean.TRUE), "SHA256"),
+                Arguments.of("RSA_2048", "TR31_S0_ASYMMETRIC_KEY_FOR_DIGITAL_SIGNATURE",
+                        Map.of("Sign", Boolean.TRUE), "SHA224"),
+                Arguments.of("RSA_2048", "TR31_K2_TR34_ASYMMETRIC_KEY",
+                        Map.of("Unwrap", Boolean.TRUE, "Decrypt", Boolean.TRUE), "SHA512"),
+                Arguments.of("ECC_NIST_P256", "TR31_S0_ASYMMETRIC_KEY_FOR_DIGITAL_SIGNATURE",
+                        Map.of("Sign", Boolean.TRUE), "SHA384"));
     }
 
     @Test

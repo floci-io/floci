@@ -1,13 +1,14 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.util.UUID;
@@ -26,7 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class CognitoOptionalTotpMfaIntegrationTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String PASSWORD = "Perm1234!";
 
     @Inject
@@ -49,7 +50,7 @@ class CognitoOptionalTotpMfaIntegrationTest {
                 """.formatted(clientId, username, PASSWORD);
 
         String accessToken = cognitoJson("InitiateAuth", loginRequest)
-                .path("AuthenticationResult").path("AccessToken").asText();
+                .path("AuthenticationResult").path("AccessToken").asString();
         cognitoAction("SetUserMFAPreference", """
                 {"AccessToken":"%s","SoftwareTokenMfaSettings":{"Enabled":true,"PreferredMfa":true}}
                 """.formatted(accessToken))
@@ -59,12 +60,12 @@ class CognitoOptionalTotpMfaIntegrationTest {
 
         String secret = cognitoJson("AssociateSoftwareToken", """
                 {"AccessToken":"%s"}
-                """.formatted(accessToken)).path("SecretCode").asText();
+                """.formatted(accessToken)).path("SecretCode").asString();
         assertEquals("SUCCESS", cognitoJson("VerifySoftwareToken", """
                 {"AccessToken":"%s","UserCode":"%s"}
-                """.formatted(accessToken, CognitoTotp.code(secret, clock.instant()))).path("Status").asText());
+                """.formatted(accessToken, CognitoTotp.code(secret, clock.instant()))).path("Status").asString());
         assertFalse(cognitoJson("InitiateAuth", loginRequest)
-                .path("AuthenticationResult").path("AccessToken").asText().isEmpty());
+                .path("AuthenticationResult").path("AccessToken").asString().isEmpty());
         cognitoAction("GetUser", accessTokenBody(accessToken))
                 .then().statusCode(200)
                 .body("$", not(hasKey("UserMFASettingList")))
@@ -86,21 +87,21 @@ class CognitoOptionalTotpMfaIntegrationTest {
                 .body("PreferredMfaSetting", equalTo("SOFTWARE_TOKEN_MFA"));
 
         JsonNode challenged = cognitoJson("InitiateAuth", loginRequest);
-        assertEquals("SOFTWARE_TOKEN_MFA", challenged.path("ChallengeName").asText());
+        assertEquals("SOFTWARE_TOKEN_MFA", challenged.path("ChallengeName").asString());
         assertTrue(challenged.path("AuthenticationResult").isMissingNode());
         JsonNode signedIn = cognitoJson("RespondToAuthChallenge", """
                 {"ClientId":"%s","ChallengeName":"SOFTWARE_TOKEN_MFA","Session":"%s",
                  "ChallengeResponses":{"USERNAME":"%s","SOFTWARE_TOKEN_MFA_CODE":"%s"}}
-                """.formatted(clientId, challenged.path("Session").asText(), username,
+                """.formatted(clientId, challenged.path("Session").asString(), username,
                 CognitoTotp.code(secret, clock.instant())));
-        assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asText().isEmpty());
+        assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asString().isEmpty());
 
         cognitoAction("AdminSetUserMFAPreference", """
                 {"UserPoolId":"%s","Username":"%s","SoftwareTokenMfaSettings":{"Enabled":false}}
                 """.formatted(poolId, username))
                 .then().statusCode(200);
         assertFalse(cognitoJson("InitiateAuth", loginRequest)
-                .path("AuthenticationResult").path("AccessToken").asText().isEmpty());
+                .path("AuthenticationResult").path("AccessToken").asString().isEmpty());
         cognitoAction("AdminGetUser", """
                 {"UserPoolId":"%s","Username":"%s"}
                 """.formatted(poolId, username))
@@ -118,7 +119,7 @@ class CognitoOptionalTotpMfaIntegrationTest {
         String accessToken = cognitoJson("InitiateAuth", """
                 {"ClientId":"%s","AuthFlow":"USER_PASSWORD_AUTH",
                  "AuthParameters":{"USERNAME":"%s","PASSWORD":"%s"}}
-                """.formatted(clientId, username, PASSWORD)).path("AuthenticationResult").path("AccessToken").asText();
+                """.formatted(clientId, username, PASSWORD)).path("AuthenticationResult").path("AccessToken").asString();
         String userAuthRequest = """
                 {"ClientId":"%s","AuthFlow":"USER_AUTH","AuthParameters":{"USERNAME":"%s"}}
                 """.formatted(clientId, username);
@@ -135,7 +136,7 @@ class CognitoOptionalTotpMfaIntegrationTest {
                 .body("AvailableChallenges", contains("PASSWORD", "PASSWORD_SRP", "EMAIL_OTP"));
 
         String secret = cognitoJson("AssociateSoftwareToken", accessTokenBody(accessToken))
-                .path("SecretCode").asText();
+                .path("SecretCode").asString();
         cognitoJson("VerifySoftwareToken", """
                 {"AccessToken":"%s","UserCode":"%s"}
                 """.formatted(accessToken, CognitoTotp.code(secret, clock.instant())));
@@ -151,7 +152,7 @@ class CognitoOptionalTotpMfaIntegrationTest {
                 {"ClientId":"%s","AuthFlow":"USER_AUTH",
                  "AuthParameters":{"USERNAME":"%s","PREFERRED_CHALLENGE":"PASSWORD","PASSWORD":"%s"}}
                 """.formatted(clientId, username, PASSWORD));
-        assertEquals("SOFTWARE_TOKEN_MFA", challenged.path("ChallengeName").asText());
+        assertEquals("SOFTWARE_TOKEN_MFA", challenged.path("ChallengeName").asString());
         assertTrue(challenged.path("AuthenticationResult").isMissingNode());
     }
 
@@ -159,7 +160,7 @@ class CognitoOptionalTotpMfaIntegrationTest {
     void softwareTokenChallengeNamesTheSubAndDeviceOfAnEmailUsernameUser() throws Exception {
         String poolId = cognitoJson("CreateUserPool", """
                 {"PoolName":"EmailTotpPool","UsernameAttributes":["email"]}
-                """).path("UserPool").path("Id").asText();
+                """).path("UserPool").path("Id").asString();
         cognitoJson("SetUserPoolMfaConfig", """
                 {"UserPoolId":"%s","MfaConfiguration":"OPTIONAL",
                  "SoftwareTokenMfaConfiguration":{"Enabled":true}}
@@ -168,13 +169,13 @@ class CognitoOptionalTotpMfaIntegrationTest {
                 {"UserPoolId":"%s","ClientName":"email-totp-client","GenerateSecret":true,
                  "ExplicitAuthFlows":["ALLOW_ADMIN_USER_PASSWORD_AUTH","ALLOW_REFRESH_TOKEN_AUTH"]}
                 """.formatted(poolId)).path("UserPoolClient");
-        String clientId = client.path("ClientId").asText();
-        String clientSecret = client.path("ClientSecret").asText();
+        String clientId = client.path("ClientId").asString();
+        String clientSecret = client.path("ClientSecret").asString();
         String email = "totp-" + UUID.randomUUID() + "@example.com";
         String sub = cognitoJson("AdminCreateUser", """
                 {"UserPoolId":"%s","Username":"%s","MessageAction":"SUPPRESS",
                  "UserAttributes":[{"Name":"email","Value":"%s"},{"Name":"email_verified","Value":"true"}]}
-                """.formatted(poolId, email, email)).path("User").path("Username").asText();
+                """.formatted(poolId, email, email)).path("User").path("Username").asString();
         assertNotEquals(email, sub);
         cognitoJson("AdminSetUserPassword", """
                 {"UserPoolId":"%s","Username":"%s","Password":"%s","Permanent":true}
@@ -185,12 +186,12 @@ class CognitoOptionalTotpMfaIntegrationTest {
                 """.formatted(poolId, clientId, email, PASSWORD, secretHash(clientId, clientSecret, email));
 
         String accessToken = cognitoJson("AdminInitiateAuth", loginRequest)
-                .path("AuthenticationResult").path("AccessToken").asText();
+                .path("AuthenticationResult").path("AccessToken").asString();
         String secret = cognitoJson("AssociateSoftwareToken", accessTokenBody(accessToken))
-                .path("SecretCode").asText();
+                .path("SecretCode").asString();
         assertEquals("SUCCESS", cognitoJson("VerifySoftwareToken", """
                 {"AccessToken":"%s","UserCode":"%s","FriendlyDeviceName":"repro-device"}
-                """.formatted(accessToken, CognitoTotp.code(secret, clock.instant()))).path("Status").asText());
+                """.formatted(accessToken, CognitoTotp.code(secret, clock.instant()))).path("Status").asString());
         cognitoAction("AdminSetUserMFAPreference", """
                 {"UserPoolId":"%s","Username":"%s",
                  "SoftwareTokenMfaSettings":{"Enabled":true,"PreferredMfa":true}}
@@ -198,19 +199,19 @@ class CognitoOptionalTotpMfaIntegrationTest {
                 .then().statusCode(200);
 
         JsonNode challenged = cognitoJson("AdminInitiateAuth", loginRequest);
-        assertEquals("SOFTWARE_TOKEN_MFA", challenged.path("ChallengeName").asText());
+        assertEquals("SOFTWARE_TOKEN_MFA", challenged.path("ChallengeName").asString());
         JsonNode parameters = challenged.path("ChallengeParameters");
-        assertEquals(sub, parameters.path("USER_ID_FOR_SRP").asText());
-        assertEquals("repro-device", parameters.path("FRIENDLY_DEVICE_NAME").asText());
+        assertEquals(sub, parameters.path("USER_ID_FOR_SRP").asString());
+        assertEquals("repro-device", parameters.path("FRIENDLY_DEVICE_NAME").asString());
         assertEquals(2, parameters.size());
 
-        String userIdForSrp = parameters.path("USER_ID_FOR_SRP").asText();
+        String userIdForSrp = parameters.path("USER_ID_FOR_SRP").asString();
         JsonNode signedIn = cognitoJson("AdminRespondToAuthChallenge", """
                 {"UserPoolId":"%s","ClientId":"%s","ChallengeName":"SOFTWARE_TOKEN_MFA","Session":"%s",
                  "ChallengeResponses":{"USERNAME":"%s","SECRET_HASH":"%s","SOFTWARE_TOKEN_MFA_CODE":"%s"}}
-                """.formatted(poolId, clientId, challenged.path("Session").asText(), userIdForSrp,
+                """.formatted(poolId, clientId, challenged.path("Session").asString(), userIdForSrp,
                 secretHash(clientId, clientSecret, userIdForSrp), CognitoTotp.code(secret, clock.instant())));
-        assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asText().isEmpty());
+        assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asString().isEmpty());
     }
 
     @Test
@@ -224,9 +225,9 @@ class CognitoOptionalTotpMfaIntegrationTest {
                  "AuthParameters":{"USERNAME":"%s","PASSWORD":"%s"}}
                 """.formatted(clientId, username, PASSWORD);
         String accessToken = cognitoJson("InitiateAuth", loginRequest)
-                .path("AuthenticationResult").path("AccessToken").asText();
+                .path("AuthenticationResult").path("AccessToken").asString();
         String secret = cognitoJson("AssociateSoftwareToken", accessTokenBody(accessToken))
-                .path("SecretCode").asText();
+                .path("SecretCode").asString();
         cognitoJson("VerifySoftwareToken", """
                 {"AccessToken":"%s","UserCode":"%s"}
                 """.formatted(accessToken, CognitoTotp.code(secret, clock.instant())));
@@ -236,17 +237,17 @@ class CognitoOptionalTotpMfaIntegrationTest {
                 .then().statusCode(200);
 
         JsonNode challenged = cognitoJson("InitiateAuth", loginRequest);
-        assertEquals("SOFTWARE_TOKEN_MFA", challenged.path("ChallengeName").asText());
+        assertEquals("SOFTWARE_TOKEN_MFA", challenged.path("ChallengeName").asString());
         JsonNode parameters = challenged.path("ChallengeParameters");
-        assertEquals(username, parameters.path("USER_ID_FOR_SRP").asText());
+        assertEquals(username, parameters.path("USER_ID_FOR_SRP").asString());
         assertEquals(1, parameters.size());
 
         JsonNode signedIn = cognitoJson("RespondToAuthChallenge", """
                 {"ClientId":"%s","ChallengeName":"SOFTWARE_TOKEN_MFA","Session":"%s",
                  "ChallengeResponses":{"USERNAME":"%s","SOFTWARE_TOKEN_MFA_CODE":"%s"}}
-                """.formatted(clientId, challenged.path("Session").asText(),
-                parameters.path("USER_ID_FOR_SRP").asText(), CognitoTotp.code(secret, clock.instant())));
-        assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asText().isEmpty());
+                """.formatted(clientId, challenged.path("Session").asString(),
+                parameters.path("USER_ID_FOR_SRP").asString(), CognitoTotp.code(secret, clock.instant())));
+        assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asString().isEmpty());
     }
 
     @Test
@@ -258,9 +259,9 @@ class CognitoOptionalTotpMfaIntegrationTest {
         String accessToken = cognitoJson("InitiateAuth", """
                 {"ClientId":"%s","AuthFlow":"USER_PASSWORD_AUTH",
                  "AuthParameters":{"USERNAME":"%s","PASSWORD":"%s"}}
-                """.formatted(clientId, username, PASSWORD)).path("AuthenticationResult").path("AccessToken").asText();
+                """.formatted(clientId, username, PASSWORD)).path("AuthenticationResult").path("AccessToken").asString();
         String secret = cognitoJson("AssociateSoftwareToken", accessTokenBody(accessToken))
-                .path("SecretCode").asText();
+                .path("SecretCode").asString();
         String tooLong = "d".repeat(CognitoAuthFlowHandler.MAX_FRIENDLY_DEVICE_NAME_LENGTH + 1);
 
         cognitoAction("VerifySoftwareToken", """
@@ -289,44 +290,44 @@ class CognitoOptionalTotpMfaIntegrationTest {
                  "AuthParameters":{"USERNAME":"%s","PASSWORD":"%s"}}
                 """.formatted(clientId, username, PASSWORD);
         String accessToken = cognitoJson("InitiateAuth", loginRequest)
-                .path("AuthenticationResult").path("AccessToken").asText();
+                .path("AuthenticationResult").path("AccessToken").asString();
         int limit = CognitoAuthFlowHandler.MAX_FRIENDLY_DEVICE_NAME_LENGTH;
         // JSON escapes keep the request ASCII whatever charset the client encodes it with.
         String escapedEmoji = "\\uD83D\\uDE00";
 
         String rejectedSecret = cognitoJson("AssociateSoftwareToken", accessTokenBody(accessToken))
-                .path("SecretCode").asText();
+                .path("SecretCode").asString();
         Response rejected = cognitoAction("VerifySoftwareToken", """
                 {"AccessToken":"%s","UserCode":"%s","FriendlyDeviceName":"%s"}
                 """.formatted(accessToken, CognitoTotp.code(rejectedSecret, clock.instant()),
                 escapedEmoji.repeat(limit + 1)));
         assertEquals(400, rejected.statusCode());
         JsonNode error = JSON.readTree(rejected.asByteArray());
-        assertEquals("InvalidParameterException", error.path("__type").asText());
+        assertEquals("InvalidParameterException", error.path("__type").asString());
         assertEquals("1 validation error detected: Value '" + "\uD83D\uDE00".repeat(limit + 1)
                 + "' at 'friendlyDeviceName' failed to satisfy constraint: "
-                + "Member must have length less than or equal to 131072", error.path("message").asText());
+                + "Member must have length less than or equal to 131072", error.path("message").asString());
 
         String secret = cognitoJson("AssociateSoftwareToken", accessTokenBody(accessToken))
-                .path("SecretCode").asText();
+                .path("SecretCode").asString();
         assertEquals("SUCCESS", cognitoJson("VerifySoftwareToken", """
                 {"AccessToken":"%s","UserCode":"%s","FriendlyDeviceName":"%s"}
                 """.formatted(accessToken, CognitoTotp.code(secret, clock.instant()), escapedEmoji.repeat(limit)))
-                .path("Status").asText());
+                .path("Status").asString());
         cognitoAction("SetUserMFAPreference", """
                 {"AccessToken":"%s","SoftwareTokenMfaSettings":{"Enabled":true,"PreferredMfa":true}}
                 """.formatted(accessToken))
                 .then().statusCode(200);
         JsonNode challenged = JSON.readTree(cognitoAction("InitiateAuth", loginRequest).asByteArray());
         assertEquals("\uD83D\uDE00".repeat(limit),
-                challenged.path("ChallengeParameters").path("FRIENDLY_DEVICE_NAME").asText());
+                challenged.path("ChallengeParameters").path("FRIENDLY_DEVICE_NAME").asString());
     }
 
     private static String createOptionalPool() throws Exception {
         String poolId = cognitoJson("CreateUserPool", """
                 {"PoolName":"OptionalTotpPool","UserPoolTier":"ESSENTIALS",
                  "Policies":{"SignInPolicy":{"AllowedFirstAuthFactors":["PASSWORD","EMAIL_OTP"]}}}
-                """).path("UserPool").path("Id").asText();
+                """).path("UserPool").path("Id").asString();
         cognitoJson("SetUserPoolMfaConfig", """
                 {"UserPoolId":"%s","MfaConfiguration":"OPTIONAL",
                  "SoftwareTokenMfaConfiguration":{"Enabled":true}}
@@ -338,7 +339,7 @@ class CognitoOptionalTotpMfaIntegrationTest {
         return cognitoJson("CreateUserPoolClient", """
                 {"UserPoolId":"%s","ClientName":"optional-totp-client",
                  "ExplicitAuthFlows":["ALLOW_USER_PASSWORD_AUTH","ALLOW_USER_AUTH"]}
-                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asText();
+                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
     }
 
     private static void createUser(String poolId, String username) throws Exception {

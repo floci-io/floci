@@ -1,11 +1,11 @@
 package io.floci.aws.services.iot.rules;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.BooleanNode;
-import com.fasterxml.jackson.databind.node.DecimalNode;
-import com.fasterxml.jackson.databind.node.LongNode;
-import com.fasterxml.jackson.databind.node.NullNode;
-import com.fasterxml.jackson.databind.node.TextNode;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.BooleanNode;
+import tools.jackson.databind.node.DecimalNode;
+import tools.jackson.databind.node.LongNode;
+import tools.jackson.databind.node.NullNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.math.BigDecimal;
 import java.util.List;
@@ -105,7 +105,7 @@ public record RuleSql(List<Projection> projections, String topicFilter, Expr whe
     }
 
     public static Literal text(String value) {
-        return new Literal(TextNode.valueOf(value));
+        return new Literal(StringNode.valueOf(value));
     }
 
     public static Literal number(long value) {

@@ -1,11 +1,11 @@
 package io.floci.aws.services.redshift.spectrum;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.services.glue.GlueService;
@@ -25,12 +25,18 @@ import io.floci.aws.services.s3.model.S3Object;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.math.RoundingMode;
+import java.net.URLDecoder;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
@@ -61,7 +67,7 @@ import java.util.stream.Stream;
 @ApplicationScoped
 public class ExternalTableMaterializer {
     private static final Logger LOG = Logger.getLogger(ExternalTableMaterializer.class);
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     public static final String SCRATCH_BUCKET = S3Service.REDSHIFT_SPECTRUM_SCRATCH_BUCKET;
     private static final String SQLSTATE_LOAD_FAILED = "58030";
     private static final String SQLSTATE_INSUFFICIENT_PRIVILEGE = "42501";
@@ -110,6 +116,10 @@ public class ExternalTableMaterializer {
 
     /** Partitions an uncommitted transaction loaded, valid only while the table's generation is unchanged. */
     private record PendingPartitions(LoadedPartitions state, String definitions, long generation) { }
+
+    /** Snapshot of one cached table entry, used to prune only unchanged stale destination entries on rename. */
+    record TableSnapshot(String fingerprint, String schemaSignature, LoadedPartitions loadedPartitions,
+                         long generation) { }
 
     public void finishCycle(BackendSql backend) {
         pendingLoads.remove(backend);
@@ -489,12 +499,13 @@ public class ExternalTableMaterializer {
     }
 
     public void forget(String clusterKey, String databaseName, String schemaName, String tableName) {
-        forgetMatching(key -> key.equals(clusterKey + "|" + databaseName + "|" + schemaName + "|" + tableName));
+        String target = tableKey(clusterKey, databaseName, schemaName, tableName);
+        forgetMatching(key -> key.equals(target));
     }
 
     /** Reloads data after a catalog change without dropping the table's grants and dependent views. */
     public void invalidateTable(String clusterKey, String databaseName, String schemaName, String tableName) {
-        String key = clusterKey + "|" + databaseName + "|" + schemaName + "|" + tableName;
+        String key = tableKey(clusterKey, databaseName, schemaName, tableName);
         ReentrantLock lock = locks.computeIfAbsent(key, ignored -> new ReentrantLock());
         lock.lock();
         try {
@@ -536,15 +547,127 @@ public class ExternalTableMaterializer {
         String prefix = schemaPrefix(clusterKey, databaseName, schemaName);
         return Stream.concat(fingerprints.keySet().stream(), loadedPartitions.keySet().stream())
                 .filter(key -> key.startsWith(prefix))
-                .map(key -> key.substring(prefix.length())).collect(Collectors.toSet());
+                .map(key -> URLDecoder.decode(key.substring(prefix.length()), StandardCharsets.UTF_8))
+                .collect(Collectors.toSet());
     }
 
     public void forgetCluster(String clusterKey) {
-        forgetMatching(key -> key.startsWith(clusterKey + "|"));
+        String prefix = clusterPrefix(clusterKey);
+        forgetMatching(key -> key.startsWith(prefix));
+    }
+
+    Map<String, TableSnapshot> snapshotDatabase(String clusterKey, String databaseName) {
+        String prefix = databasePrefix(clusterKey, databaseName);
+        Map<String, TableSnapshot> snapshot = new HashMap<>();
+        locks.forEach((key, lock) -> {
+            if (key.startsWith(prefix)) {
+                lock.lock();
+                try {
+                    String fingerprint = fingerprints.get(key);
+                    String signature = schemaSignatures.get(key);
+                    LoadedPartitions partitions = loadedPartitions.get(key);
+                    if (fingerprint != null || signature != null || partitions != null) {
+                        snapshot.put(key, new TableSnapshot(fingerprint, signature, partitions, generation(key)));
+                    }
+                } finally {
+                    lock.unlock();
+                }
+            }
+        });
+        return snapshot;
+    }
+
+    /** Moves every cached table state of a renamed database to its new name, keeping schema signatures intact. */
+    public void renameDatabase(String clusterKey, String from, String to) {
+        renameDatabase(clusterKey, from, to, Map.of());
+    }
+
+    void renameDatabase(String clusterKey, String from, String to, Map<String, TableSnapshot> staleAtTarget) {
+        if (from.equals(to)) {
+            return;
+        }
+        String oldPrefix = databasePrefix(clusterKey, from);
+        String newPrefix = databasePrefix(clusterKey, to);
+        Set<String> movedNewKeys = new HashSet<>();
+        List<String> keys = locks.keySet().stream().filter(key -> key.startsWith(oldPrefix)).toList();
+        for (String oldKey : keys) {
+            String newKey = newPrefix + oldKey.substring(oldPrefix.length());
+            movedNewKeys.add(newKey);
+            ReentrantLock oldLock = locks.computeIfAbsent(oldKey, ignored -> new ReentrantLock());
+            ReentrantLock newLock = locks.computeIfAbsent(newKey, ignored -> new ReentrantLock());
+            ReentrantLock first = oldKey.compareTo(newKey) < 0 ? oldLock : newLock;
+            ReentrantLock second = first == oldLock ? newLock : oldLock;
+            first.lock();
+            try {
+                second.lock();
+                try {
+                    moveEntry(fingerprints, oldKey, newKey);
+                    moveEntry(schemaSignatures, oldKey, newKey);
+                    moveEntry(loadedPartitions, oldKey, newKey);
+                    moveEntry(latestLoads, oldKey, newKey);
+                    pendingLoads.values().forEach(loads -> loads.remove(oldKey));
+                    pendingPartitions.values().forEach(staged -> staged.remove(oldKey));
+                    generations.merge(oldKey, 1L, Long::sum);
+                    generations.merge(newKey, 1L, Long::sum);
+                } finally {
+                    second.unlock();
+                }
+            } finally {
+                first.unlock();
+            }
+        }
+        if (staleAtTarget != null && !staleAtTarget.isEmpty()) {
+            staleAtTarget.forEach((staleKey, expected) -> {
+                if (movedNewKeys.contains(staleKey)) {
+                    return;
+                }
+                ReentrantLock lock = locks.computeIfAbsent(staleKey, ignored -> new ReentrantLock());
+                lock.lock();
+                try {
+                    if (Objects.equals(fingerprints.get(staleKey), expected.fingerprint())
+                            && Objects.equals(schemaSignatures.get(staleKey), expected.schemaSignature())
+                            && Objects.equals(loadedPartitions.get(staleKey), expected.loadedPartitions())
+                            && generation(staleKey) == expected.generation()) {
+                        fingerprints.remove(staleKey);
+                        dropHeld(staleKey);
+                        schemaSignatures.remove(staleKey);
+                        latestLoads.remove(staleKey);
+                        pendingLoads.values().forEach(loads -> loads.remove(staleKey));
+                    }
+                } finally {
+                    lock.unlock();
+                }
+            });
+        }
+    }
+
+    private static <V> void moveEntry(Map<String, V> map, String oldKey, String newKey) {
+        V value = map.remove(oldKey);
+        if (value != null) {
+            map.put(newKey, value);
+        } else {
+            map.remove(newKey);
+        }
+    }
+
+    private static String encodeKeyPart(String component) {
+        return URLEncoder.encode(component, StandardCharsets.UTF_8);
+    }
+
+    private static String clusterPrefix(String clusterKey) {
+        return encodeKeyPart(clusterKey) + "|";
+    }
+
+    private static String databasePrefix(String clusterKey, String databaseName) {
+        return clusterPrefix(clusterKey) + encodeKeyPart(databaseName) + "|";
     }
 
     private static String schemaPrefix(String clusterKey, String databaseName, String schemaName) {
-        return clusterKey + "|" + databaseName + "|" + schemaName + "|";
+        return databasePrefix(clusterKey, databaseName) + encodeKeyPart(schemaName) + "|";
+    }
+
+    private static String tableKey(String clusterKey, String databaseName, String schemaName, String tableName) {
+        return schemaPrefix(clusterKey, databaseName, schemaName) + encodeKeyPart(tableName);
     }
 
     private RedshiftRoleAccess.RoleSession openRoleSession(ExternalSchemaBinding binding, SpectrumSession session) {
@@ -682,11 +805,11 @@ public class ExternalTableMaterializer {
         JsonNode metadataJson;
         try {
             metadataJson = JSON.readTree(metadataObject.getData());
-        } catch (IOException exception) {
+        } catch (JacksonException exception) {
             throw new SpectrumSqlException("XX000", "Iceberg table metadata is not valid JSON");
         }
         IcebergPin pin = new IcebergPin(metadataObjectLocation, metadataObject.getETag(), null);
-        String currentSnapshotId = metadataJson.path("current-snapshot-id").asText();
+        String currentSnapshotId = JsonNodes.asText(metadataJson.path("current-snapshot-id"));
         if (currentSnapshotId.isBlank() || "-1".equals(currentSnapshotId)) {
             if (metadataJson.path("snapshots").size() > 0) {
                 // the scan could pick a snapshot whose manifests were never authorized
@@ -703,8 +826,8 @@ public class ExternalTableMaterializer {
         pin = new IcebergPin(metadataObjectLocation, metadataObject.getETag(), snapshotId);
         String manifestListPath = null;
         for (JsonNode snapshot : metadataJson.path("snapshots")) {
-            if (currentSnapshotId.equals(snapshot.path("snapshot-id").asText())) {
-                manifestListPath = snapshot.path("manifest-list").asText();
+            if (currentSnapshotId.equals(JsonNodes.asText(snapshot.path("snapshot-id")))) {
+                manifestListPath = JsonNodes.asText(snapshot.path("manifest-list"));
                 break;
             }
         }
@@ -761,7 +884,7 @@ public class ExternalTableMaterializer {
     }
 
     private String cacheKey(SpectrumSession session, ExternalSchemaBinding binding, String tableName) {
-        return session.clusterKey() + "|" + session.databaseName() + "|" + binding.schemaName() + "|" + tableName;
+        return tableKey(session.clusterKey(), session.databaseName(), binding.schemaName(), tableName);
     }
 
     private List<Partition> partitions(String accountId, ExternalSchemaBinding binding, Table table) {

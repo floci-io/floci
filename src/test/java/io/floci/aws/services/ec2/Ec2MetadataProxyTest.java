@@ -2,7 +2,6 @@ package io.floci.aws.services.ec2;
 
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.sun.net.httpserver.HttpServer;
-import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
 import io.floci.aws.testing.HelperShellFixture;
 import io.floci.aws.testing.ParallelLocks;
@@ -13,6 +12,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import java.net.InetSocketAddress;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -350,6 +350,207 @@ class Ec2MetadataProxyTest {
         }
     }
 
+    // Catches: a guest asked to install the address and NAT tools it has no capability to use.
+    @Test
+    void theRelayInstallAsksForTheRelayAndTheProbeOnly(@TempDir Path directory) throws Exception {
+        Path bin = Files.createDirectory(directory.resolve("bin"));
+        Path record = directory.resolve("tools");
+        Path arguments = directory.resolve("arguments");
+        HelperShellFixture.writeTool(bin, "dnf", HelperShellFixture.checkedToolEnvironment()
+                + "printf '%s\\n' \"$*\" >> \"$TEST_ARGUMENTS\"\n");
+
+        assertEquals(0, HelperShellFixture.run(Ec2MetadataProxy.installRelayCommand(), directory,
+                HelperShellFixture.applicationEnvironment(Map.of("PATH", bin.toString(),
+                        "TEST_RECORD", record.toString(), "TEST_ARGUMENTS", arguments.toString()))),
+                HelperShellFixture.output(directory));
+
+        assertEquals("install -y --allowerasing socat curl ca-certificates\n", Files.readString(arguments));
+    }
+
+    @Test
+    void theRelayInstallLeavesAGuestThatHasSocatAndCurlAlone(@TempDir Path directory) throws Exception {
+        Path bin = Files.createDirectory(directory.resolve("bin"));
+        Path packageCalls = directory.resolve("package-calls");
+        for (String tool : List.of("socat", "curl")) {
+            HelperShellFixture.writeTool(bin, tool, "exit 0\n");
+        }
+        HelperShellFixture.writeTool(bin, "apk", "printf '%s\\n' apk >> \"$TEST_RECORD\"\nexit 1\n");
+
+        assertEquals(0, HelperShellFixture.run(Ec2MetadataProxy.installRelayCommand(), directory,
+                Map.of("PATH", bin.toString(), "TEST_RECORD", packageCalls.toString())),
+                HelperShellFixture.output(directory));
+        assertFalse(Files.exists(packageCalls), "a guest with socat and curl must not wait on a package repository");
+    }
+
+    // Catches: a guest relay that still runs ip, nft or iptables, which fail without CAP_NET_ADMIN.
+    @Test
+    void theGuestRelayRunsNoNetworkAdministrationTool(@TempDir Path directory) throws Exception {
+        Path bin = Files.createDirectory(directory.resolve("bin"));
+        Path record = directory.resolve("tools");
+        for (String tool : List.of("ip", "nft", "iptables")) {
+            HelperShellFixture.writeTool(bin, tool, "printf '%s\\n' " + tool + " >> \"$TEST_RECORD\"\nexit 1\n");
+        }
+        HelperShellFixture.writeTool(bin, "socat", "printf 'socat %s\\n' \"$*\" >> \"$TEST_RECORD\"\n");
+        HelperShellFixture.writeTool(bin, "curl", "[ -s \"$TEST_RECORD\" ] || exit 1\n"
+                + "case \"$*\" in\n"
+                + "  *'/latest/api/token') printf '%s' fixture-token ;;\n"
+                + "  *'/latest/meta-data/instance-id') printf '%s' i-fixture ;;\n"
+                + "esac\n");
+
+        try {
+            assertEquals(0, HelperShellFixture.run(Ec2MetadataProxy.startRelayCommand("127.0.0.1", 9169, true),
+                    directory, Map.of("PATH", bin + ":/usr/bin:/bin", "TEST_RECORD", record.toString())),
+                    HelperShellFixture.output(directory));
+            assertEquals(List.of("socat TCP-LISTEN:42169,bind=169.254.169.254,fork,reuseaddr TCP:127.0.0.1:9169"),
+                    Files.readAllLines(record));
+        } finally {
+            deleteEc2ProxyFiles();
+        }
+    }
+
+    // Catches: a relay left running, and its PID file kept, after the endpoint never answered.
+    @Test
+    void theGuestRelayStopsTheSocatItStartedWhenTheEndpointNeverAnswers(@TempDir Path directory) throws Exception {
+        Path bin = Files.createDirectory(directory.resolve("bin"));
+        // A socat that stays up as "socat" until it is killed, a probe that never answers, and a sleep that
+        // returns at once so the twelve attempts take no time.
+        HelperShellFixture.writeTool(bin, "socat", "while :; do /bin/sleep 1; done\n");
+        HelperShellFixture.writeTool(bin, "curl", "exit 7\n");
+        HelperShellFixture.writeTool(bin, "sleep", "exit 0\n");
+
+        try {
+            assertEquals(1, HelperShellFixture.run(Ec2MetadataProxy.startRelayCommand("127.0.0.1", 9169, true),
+                    directory, Map.of("PATH", bin + ":/usr/bin:/bin")), HelperShellFixture.output(directory));
+            assertFalse(Files.exists(Path.of(EC2_RELAY_PID_FILE)), "the failed relay's PID file was kept");
+        } finally {
+            deleteEc2ProxyFiles();
+        }
+    }
+
+    // Catches: an address or redirect added again on every setup, or a redirect missing where the guest relay
+    // listens.
+    @Test
+    void theNamespaceScriptAddsTheAddressAndTheRedirectOnlyWhenMissing(@TempDir Path directory) throws Exception {
+        Path bin = Files.createDirectory(directory.resolve("bin"));
+        Path record = directory.resolve("commands");
+        Path state = Files.createDirectory(directory.resolve("state"));
+        HelperShellFixture.writeTool(bin, "ip", "printf 'ip %s\\n' \"$*\" >> \"$TEST_RECORD\"\n"
+                + "case \"$*\" in\n"
+                + "  'addr show dev lo') [ -f \"$TEST_STATE/address\" ] && printf '%s\\n'"
+                + " '    inet 169.254.169.254/32 scope global lo' ;;\n"
+                + "  'addr add 169.254.169.254/32 dev lo') : > \"$TEST_STATE/address\" ;;\n"
+                + "esac\n");
+        HelperShellFixture.writeTool(bin, "nft", "printf 'nft %s\\n' \"$*\" >> \"$TEST_RECORD\"\n"
+                + "case \"$*\" in\n"
+                + "  'list chain ip floci_imds output') [ -f \"$TEST_STATE/rule\" ] || exit 1\n"
+                + "    cat \"$TEST_STATE/rule\" ;;\n"
+                + "  'list table ip floci_imds') [ -f \"$TEST_STATE/table\" ] || exit 1 ;;\n"
+                + "  'add table ip floci_imds') : > \"$TEST_STATE/table\" ;;\n"
+                + "  '-f -') line=$(cat); printf '%s\\n' \"$line\" >> \"$TEST_RECORD\"\n"
+                + "    case \"$line\" in\n"
+                + "      'insert rule '*) printf '%s # handle 3\\n' \"${line#insert rule ip floci_imds output }\""
+                + " > \"$TEST_STATE/rule\" ;;\n"
+                + "    esac ;;\n"
+                + "esac\n");
+        HelperShellFixture.writeTool(bin, "iptables", "printf 'iptables %s\\n' \"$*\" >> \"$TEST_RECORD\"\nexit 1\n");
+        Map<String, String> environment = Map.of("PATH", bin + ":/usr/bin:/bin", "TEST_RECORD", record.toString(),
+                "TEST_STATE", state.toString());
+        String[] script = {"sh", "-c", Ec2MetadataProxy.metadataAddressScript()};
+
+        assertEquals(0, HelperShellFixture.run(script, directory, environment), HelperShellFixture.output(directory));
+        String first = Files.readString(record);
+        assertTrue(first.contains("ip addr add 169.254.169.254/32 dev lo"), first);
+        assertTrue(first.contains("add chain ip floci_imds output { type nat hook output priority -100;"), first);
+        assertTrue(first.contains("insert rule ip floci_imds output ip daddr 169.254.169.254 tcp dport 80"
+                + " dnat to 169.254.169.254:42169 comment \"floci-imds-relay-42169\""), first);
+
+        Files.delete(record);
+        assertEquals(0, HelperShellFixture.run(script, directory, environment), HelperShellFixture.output(directory));
+        String again = Files.readString(record);
+        assertFalse(again.contains("addr add"), again);
+        assertFalse(again.contains("insert rule") || again.contains("add table") || again.contains("add chain"),
+                again);
+        assertFalse(again.contains("iptables"), again);
+    }
+
+    // Catches: a namespace left without the redirect where nft cannot add it but iptables can.
+    @Test
+    void theNamespaceScriptRedirectsWithIptablesWhenNftCannot(@TempDir Path directory) throws Exception {
+        Path bin = Files.createDirectory(directory.resolve("bin"));
+        Path record = directory.resolve("commands");
+        HelperShellFixture.writeTool(bin, "ip", "case \"$*\" in\n"
+                + "  'addr show dev lo') printf '%s\\n' '    inet 169.254.169.254/32 scope global lo' ;;\n"
+                + "esac\n");
+        HelperShellFixture.writeTool(bin, "nft", "case \"$*\" in '-f -') cat >/dev/null ;; esac\nexit 1\n");
+        HelperShellFixture.writeTool(bin, "iptables", "printf '%s\\n' \"$*\" >> \"$TEST_RECORD\"\n"
+                + "case \"$*\" in\n"
+                + "  *' -C OUTPUT '*) exit 1 ;;\n"
+                + "esac\n");
+
+        assertEquals(0, HelperShellFixture.run(new String[]{"sh", "-c", Ec2MetadataProxy.metadataAddressScript()},
+                directory, Map.of("PATH", bin + ":/usr/bin:/bin", "TEST_RECORD", record.toString())),
+                HelperShellFixture.output(directory));
+        assertTrue(Files.readString(record).contains("-t nat -I OUTPUT 1 -d 169.254.169.254/32 -p tcp --dport 80"
+                + " -j DNAT --to-destination 169.254.169.254:42169"), Files.readString(record));
+    }
+
+    // Catches: a namespace that got the address but no redirect reported as a failure, which leaves the instance
+    // without IMDS where a relay on port 80 would serve it.
+    @Test
+    void theNamespaceScriptReportsTheAddressWithoutARedirect(@TempDir Path directory) throws Exception {
+        Path bin = Files.createDirectory(directory.resolve("bin"));
+        Path record = directory.resolve("commands");
+        HelperShellFixture.writeTool(bin, "ip", "printf 'ip %s\\n' \"$*\" >> \"$TEST_RECORD\"\n");
+        HelperShellFixture.writeTool(bin, "nft", "case \"$*\" in '-f -') cat >/dev/null ;; esac\nexit 1\n");
+        HelperShellFixture.writeTool(bin, "iptables", "exit 1\n");
+
+        assertEquals(Ec2MetadataProxy.ADDRESS_WITHOUT_REDIRECT, HelperShellFixture.run(
+                new String[]{"sh", "-c", Ec2MetadataProxy.metadataAddressScript()}, directory,
+                Map.of("PATH", bin + ":/usr/bin:/bin", "TEST_RECORD", record.toString())),
+                HelperShellFixture.output(directory));
+        assertTrue(Files.readString(record).contains("ip addr add 169.254.169.254/32 dev lo"));
+    }
+
+    // Catches: an address that could not be added read as "address only", so a relay starts that cannot bind.
+    @Test
+    void aMissingAddressIsNotReportedAsAMissingRedirect(@TempDir Path directory) throws Exception {
+        Path bin = Files.createDirectory(directory.resolve("bin"));
+        // Exits with the no-redirect status itself, so only the script's own handling keeps the two apart.
+        HelperShellFixture.writeTool(bin, "ip", "exit " + Ec2MetadataProxy.ADDRESS_WITHOUT_REDIRECT + "\n");
+        HelperShellFixture.writeTool(bin, "nft", "exit 0\n");
+        HelperShellFixture.writeTool(bin, "iptables", "exit 0\n");
+
+        int exit = HelperShellFixture.run(new String[]{"sh", "-c", Ec2MetadataProxy.metadataAddressScript()},
+                directory, Map.of("PATH", bin + ":/usr/bin:/bin"));
+
+        assertNotEquals(0, exit, HelperShellFixture.output(directory));
+        assertNotEquals(Ec2MetadataProxy.ADDRESS_WITHOUT_REDIRECT, exit, HelperShellFixture.output(directory));
+    }
+
+    // Catches: a relay without a redirect left on the relay port, which nothing sends port 80 to.
+    @Test
+    void withoutARedirectTheGuestRelayListensOnPort80Itself(@TempDir Path directory) throws Exception {
+        Path bin = Files.createDirectory(directory.resolve("bin"));
+        Path record = directory.resolve("tools");
+        HelperShellFixture.writeTool(bin, "socat", "printf 'socat %s\\n' \"$*\" >> \"$TEST_RECORD\"\n");
+        HelperShellFixture.writeTool(bin, "curl", "[ -s \"$TEST_RECORD\" ] || exit 1\n"
+                + "case \"$*\" in\n"
+                + "  *'/latest/api/token') printf '%s' fixture-token ;;\n"
+                + "  *'/latest/meta-data/instance-id') printf '%s' i-fixture ;;\n"
+                + "esac\n");
+
+        try {
+            assertEquals(0, HelperShellFixture.run(Ec2MetadataProxy.startRelayCommand("127.0.0.1", 9169, false),
+                    directory, Map.of("PATH", bin + ":/usr/bin:/bin", "TEST_RECORD", record.toString())),
+                    HelperShellFixture.output(directory));
+            assertEquals(List.of("socat TCP-LISTEN:80,bind=169.254.169.254,fork,reuseaddr TCP:127.0.0.1:9169"),
+                    Files.readAllLines(record));
+            assertTrue(Files.exists(Path.of("/tmp/floci-imds-proxy.pid")), "the port 80 relay keeps no PID file");
+        } finally {
+            deleteEc2ProxyFiles();
+        }
+    }
+
     private static void writeEc2StartTools(Path bin) throws Exception {
         HelperShellFixture.writeTool(bin, "ip", "printf '%s\\n' 'inet 169.254.169.254/32'\n");
         HelperShellFixture.writeTool(bin, "socat", "exit 0\n");
@@ -408,8 +609,7 @@ class Ec2MetadataProxyTest {
     void readinessProbeReadsTheInstanceIdWithATokenWhenTheInstanceRequiresOne(@TempDir Path directory)
             throws Exception {
         try (Ec2MetadataTestFixture fixture = new Ec2MetadataTestFixture()) {
-            fixture.start();
-            requireTokens(fixture.instance());
+            startMetadataProbeFixture(fixture);
 
             assertEquals(0, HelperShellFixture.run(probe(fixture.endpoint()), directory, Map.of()),
                     HelperShellFixture.output(directory));
@@ -422,8 +622,7 @@ class Ec2MetadataProxyTest {
         List<String> proxied = new CopyOnWriteArrayList<>();
         HttpServer proxy = HelperShellFixture.failingProxy(proxied);
         try (Ec2MetadataTestFixture fixture = new Ec2MetadataTestFixture()) {
-            fixture.start();
-            requireTokens(fixture.instance());
+            startMetadataProbeFixture(fixture);
 
             int result = HelperShellFixture.run(probe(fixture.endpoint()), directory, HelperShellFixture.proxyEnvironment(proxy));
 
@@ -582,9 +781,17 @@ class Ec2MetadataProxyTest {
         return new String[]{"sh", "-c", Ec2MetadataProxy.imdsProbeCommand(endpoint)};
     }
 
-    private static void requireTokens(Instance instance) {
+    private static void startMetadataProbeFixture(Ec2MetadataTestFixture fixture) throws Exception {
         LaunchTemplateData.MetadataOptions options = LaunchTemplateData.MetadataOptions.launchDefaults();
         options.setHttpTokens("required");
-        instance.setMetadataOptions(options);
+        fixture.instance().setMetadataOptions(options);
+        fixture.start();
+
+        // Warm the local server before the shell probe makes its one-second requests.
+        HttpResponse<String> token = fixture.putToken("60");
+        assertEquals(200, token.statusCode());
+        HttpResponse<String> instanceId = fixture.get("/latest/meta-data/instance-id", token.body());
+        assertEquals(200, instanceId.statusCode());
+        assertEquals(fixture.instance().getInstanceId(), instanceId.body());
     }
 }

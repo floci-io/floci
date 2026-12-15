@@ -1,9 +1,8 @@
 package io.floci.aws.services.firehose;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -31,6 +30,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
@@ -379,11 +380,11 @@ class FirehoseDataFormatConversionTest {
         DeliveryStreamDescription.Destination destination =
                 service.describeDeliveryStream("stream").getDestinations().get(0);
 
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         for (Object rendered : List.of(destination.getExtendedS3DestinationDescription(),
                 destination.getS3DestinationDescription())) {
             JsonNode json = mapper.valueToTree(rendered);
-            json.fieldNames().forEachRemaining(name -> assertTrue(Character.isUpperCase(name.charAt(0)),
+            json.propertyNames().iterator().forEachRemaining(name -> assertTrue(Character.isUpperCase(name.charAt(0)),
                     "unexpected non-AWS member rendered: " + name + " in " + json));
         }
     }

@@ -1,9 +1,9 @@
 package io.floci.aws.services.cloudhsmv2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Pem;
-import io.floci.aws.core.storage.StorageBackend;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.cloudhsmv2.model.Backup;
@@ -14,6 +14,7 @@ import io.floci.aws.services.cloudhsmv2.model.ClusterState;
 import io.floci.aws.services.cloudhsmv2.model.Hsm;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.bouncycastle.asn1.x500.X500Name;
@@ -27,6 +28,7 @@ import org.bouncycastle.pkcs.PKCS10CertificationRequest;
 import org.bouncycastle.pkcs.PKCS10CertificationRequestBuilder;
 import org.bouncycastle.pkcs.jcajce.JcaPKCS10CertificationRequestBuilder;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.io.StringReader;
 import java.io.StringWriter;
@@ -44,6 +46,7 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Collectors;
 
 /**
@@ -726,6 +729,22 @@ public class CloudHsmV2Service {
         }
         backup.setResourcePolicy(policy);
         backups.put(regionKey(region, id), backup);
+    }
+
+    /**
+     * The resource policy of the backup {@code arn} names, read in the account and Region the ARN names, whichever
+     * account asks: the one that shares the backup with other accounts; empty for another ARN, a backup CloudHSM does
+     * not hold, or one with no policy.
+     */
+    public Optional<String> storedBackupPolicy(String arn) {
+        return AwsArnUtils.resourceIfArnFor(arn, "cloudhsm")
+                .filter(resource -> resource.startsWith("backup/backup-"))
+                .flatMap(resource -> {
+                    AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+                    return AccountAwareStorageBackend.readInAccount(backups, parsed.accountId(),
+                            regionKey(parsed.region(), resource.substring("backup/".length())));
+                })
+                .map(Backup::getResourcePolicy);
     }
 
     public String getResourcePolicy(String resourceArn, String region) {

@@ -1,11 +1,11 @@
 package io.floci.aws.services.redshiftdata;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.StoredResourceArns;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
 
 @ApplicationScoped
 public class RedshiftDataJsonHandler {

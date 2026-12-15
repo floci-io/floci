@@ -1,6 +1,5 @@
 package io.floci.aws.services.emr;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.PaginatedResult;
@@ -15,6 +14,7 @@ import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -66,6 +66,8 @@ public class EmrNotebookExecutionService {
     static final int PAGE_SIZE = 50;
     static final Duration DEFAULT_LISTING_WINDOW = Duration.ofDays(30);
     private static final int ID_LENGTH = 29;
+    /** What a notebook execution's id begins with, as EMR's do; its run is kept as work on its cluster under it. */
+    static final String ID_PREFIX = "ex-";
     // A notebook execution's ARN's resource, before its id.
     static final String EXECUTION_RESOURCE = "notebook-execution/";
     private static final int MAX_NAME_LENGTH = 256;
@@ -140,7 +142,7 @@ public class EmrNotebookExecutionService {
 
         EmrNotebookExecution execution = EmrService.SNAPSHOT_MAPPER.convertValue(requested,
                 EmrNotebookExecution.class);
-        String id = "ex-" + EmrService.randomId(ID_LENGTH);
+        String id = ID_PREFIX + EmrService.randomId(ID_LENGTH);
         execution.setId(id);
         execution.setArn(regionResolver.buildArn("elasticmapreduce", region, EXECUTION_RESOURCE + id));
         execution.setEngineType(requested.getEngineType() != null ? requested.getEngineType() : "EMR");
@@ -155,6 +157,10 @@ public class EmrNotebookExecutionService {
         store.put(id, execution);
         if (execution.isContainerExecution()) {
             runNotebook(execution);
+        } else {
+            // Its cluster is not idle until it finishes by time; a run in a container keeps it so as it runs.
+            Duration run = runDuration.compareTo(MAX_RUN) < 0 ? runDuration : MAX_RUN;
+            clusters.workUntil(execution.getEngineId(), id, execution.getStartTime().plus(run));
         }
         // As stored: a run that could not be handed to its thread has ended it already.
         return copy(store.get(id).orElse(execution));
@@ -276,7 +282,11 @@ public class EmrNotebookExecutionService {
             clusters.stopOnCluster(executionId);
             return;
         }
-        end(execution, STOPPED, "Execution is stopped for cluster " + execution.getEngineId() + ".", now());
+        Instant now = now();
+        end(execution, STOPPED, "Execution is stopped for cluster " + execution.getEngineId() + ".", now);
+        if (!execution.isContainerExecution()) {
+            clusters.workUntil(execution.getEngineId(), executionId, now);
+        }
     }
 
     /**

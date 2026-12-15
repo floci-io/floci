@@ -1,10 +1,10 @@
 package io.floci.aws.testing;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.WriteProfile;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
 
 import java.util.Map;
 

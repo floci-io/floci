@@ -1,7 +1,8 @@
 package io.floci.aws.services.efs.model;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -13,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.assertNull;
  */
 class EfsZoneIdTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
     void aLegacyFileSystemReadsBackTheCurrentId() throws Exception {
@@ -29,7 +30,7 @@ class EfsZoneIdTest {
         assertEquals("apse1-az2", fs.getAvailabilityZoneId());
 
         String written = mapper.writeValueAsString(fs);
-        assertEquals("apse1-az2", mapper.readTree(written).get("AvailabilityZoneId").asText());
+        assertEquals("apse1-az2", mapper.readTree(written).get("AvailabilityZoneId").asString());
         assertEquals("apse1-az2", mapper.readValue(written, FileSystem.class).getAvailabilityZoneId());
     }
 
@@ -55,7 +56,7 @@ class EfsZoneIdTest {
         assertEquals("apse1-az1", mt.getAvailabilityZoneId());
 
         String written = mapper.writeValueAsString(mt);
-        assertEquals("apse1-az1", mapper.readTree(written).get("AvailabilityZoneId").asText());
+        assertEquals("apse1-az1", mapper.readTree(written).get("AvailabilityZoneId").asString());
         assertEquals("apse1-az1", mapper.readValue(written, MountTarget.class).getAvailabilityZoneId());
     }
 }

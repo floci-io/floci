@@ -2,8 +2,8 @@ package io.floci.aws.services.kms;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.kms.model.KmsKey;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;
@@ -69,7 +69,7 @@ class KmsImportGenerationConcurrencyServiceTest {
         private final CountDownLatch release = new CountDownLatch(1);
         private final ExecutorService workers = Executors.newFixedThreadPool(2);
         private final KmsService service = new KmsService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000")) {
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000")) {
             @Override
             KmsKeyImport.WrappingKeyPair generateImportWrappingKeyPair(String wrappingKeySpec) {
                 entered.countDown();

@@ -1,6 +1,6 @@
 package io.floci.aws.services.stepfunctions.model;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 /**
  * One attempt-keyed entry of a mocked service integration response, parsed from the

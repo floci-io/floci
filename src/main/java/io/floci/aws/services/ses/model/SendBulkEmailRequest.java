@@ -74,8 +74,8 @@ public record SendBulkEmailRequest(
 
         public SendBulkEmailRequest build() {
             return new SendBulkEmailRequest(source, sourceArn, replyToAddresses, returnPath, returnPathArn,
-                    configurationSetName, defaultEmailTags, tenantName, region, recipientLimitPerEntry, defaultContent,
-                    entries);
+                    configurationSetName, defaultEmailTags, tenantName, region, recipientLimitPerEntry,
+                    defaultContent, entries);
         }
     }
 }

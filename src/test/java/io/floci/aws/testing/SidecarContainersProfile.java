@@ -1,6 +1,6 @@
 package io.floci.aws.testing;
 
-import io.floci.aws.services.lambda.launcher.ImageCacheService;
+import io.floci.aws.core.common.docker.ImageCacheService;
 import io.floci.aws.testutil.FreePorts;
 import io.quarkus.arc.Arc;
 import io.quarkus.test.junit.QuarkusTestProfile;

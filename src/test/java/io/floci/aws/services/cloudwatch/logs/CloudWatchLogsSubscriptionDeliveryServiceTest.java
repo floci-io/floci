@@ -1,20 +1,21 @@
 package io.floci.aws.services.cloudwatch.logs;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.firehose.FirehoseService;
 import io.floci.aws.services.firehose.model.Record;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.LambdaFunction;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.enterprise.event.Event;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -49,7 +50,7 @@ class CloudWatchLogsSubscriptionDeliveryServiceTest {
     private static final String ACCOUNT = "123456789012";
     private static final String GROUP = "/app/production";
     private static final String STREAM = "backend-stream";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private CloudWatchLogsService logsService;
     private CloudWatchLogsSubscriptionDeliveryService deliveryService;
@@ -126,24 +127,24 @@ class CloudWatchLogsSubscriptionDeliveryServiceTest {
 
         JsonNode lambdaRoot = MAPPER.readTree(captor.getValue());
         assertTrue(lambdaRoot.has("awslogs"));
-        String base64Data = lambdaRoot.path("awslogs").path("data").asText();
+        String base64Data = lambdaRoot.path("awslogs").path("data").asString();
         assertNotNull(base64Data);
 
         byte[] decompressedBytes = decompress(Base64.getDecoder().decode(base64Data));
         JsonNode payload = MAPPER.readTree(decompressedBytes);
 
-        assertEquals("DATA_MESSAGE", payload.get("messageType").asText());
-        assertEquals(ACCOUNT, payload.get("owner").asText());
-        assertEquals(GROUP, payload.get("logGroup").asText());
-        assertEquals(STREAM, payload.get("logStream").asText());
+        assertEquals("DATA_MESSAGE", payload.get("messageType").asString());
+        assertEquals(ACCOUNT, payload.get("owner").asString());
+        assertEquals(GROUP, payload.get("logGroup").asString());
+        assertEquals(STREAM, payload.get("logStream").asString());
         assertEquals(1, payload.get("subscriptionFilters").size());
-        assertEquals("lambda-filter", payload.get("subscriptionFilters").get(0).asText());
+        assertEquals("lambda-filter", payload.get("subscriptionFilters").get(0).asString());
 
         JsonNode logEvents = payload.get("logEvents");
         assertEquals(1, logEvents.size());
-        assertEquals("ERROR: database connection timed out", logEvents.get(0).get("message").asText());
+        assertEquals("ERROR: database connection timed out", logEvents.get(0).get("message").asString());
         assertEquals(timestamp, logEvents.get(0).get("timestamp").asLong());
-        assertNotNull(logEvents.get(0).get("id").asText());
+        assertNotNull(logEvents.get(0).get("id").asString());
     }
 
     @Test
@@ -172,13 +173,13 @@ class CloudWatchLogsSubscriptionDeliveryServiceTest {
         byte[] decompressedBytes = decompress(dataCaptor.getValue());
         JsonNode payload = MAPPER.readTree(decompressedBytes);
 
-        assertEquals("DATA_MESSAGE", payload.get("messageType").asText());
-        assertEquals(ACCOUNT, payload.get("owner").asText());
-        assertEquals(GROUP, payload.get("logGroup").asText());
-        assertEquals(STREAM, payload.get("logStream").asText());
-        assertEquals("kinesis-filter", payload.get("subscriptionFilters").get(0).asText());
+        assertEquals("DATA_MESSAGE", payload.get("messageType").asString());
+        assertEquals(ACCOUNT, payload.get("owner").asString());
+        assertEquals(GROUP, payload.get("logGroup").asString());
+        assertEquals(STREAM, payload.get("logStream").asString());
+        assertEquals("kinesis-filter", payload.get("subscriptionFilters").get(0).asString());
         assertEquals(1, payload.get("logEvents").size());
-        assertEquals("user logged in", payload.get("logEvents").get(0).get("message").asText());
+        assertEquals("user logged in", payload.get("logEvents").get(0).get("message").asString());
     }
 
     @Test
@@ -228,13 +229,13 @@ class CloudWatchLogsSubscriptionDeliveryServiceTest {
         byte[] decompressedBytes = decompress(recordCaptor.getValue().getData());
         JsonNode payload = MAPPER.readTree(decompressedBytes);
 
-        assertEquals("DATA_MESSAGE", payload.get("messageType").asText());
-        assertEquals(ACCOUNT, payload.get("owner").asText());
-        assertEquals(GROUP, payload.get("logGroup").asText());
-        assertEquals(STREAM, payload.get("logStream").asText());
-        assertEquals("firehose-filter", payload.get("subscriptionFilters").get(0).asText());
+        assertEquals("DATA_MESSAGE", payload.get("messageType").asString());
+        assertEquals(ACCOUNT, payload.get("owner").asString());
+        assertEquals(GROUP, payload.get("logGroup").asString());
+        assertEquals(STREAM, payload.get("logStream").asString());
+        assertEquals("firehose-filter", payload.get("subscriptionFilters").get(0).asString());
         assertEquals(1, payload.get("logEvents").size());
-        assertEquals("CRITICAL: out of memory", payload.get("logEvents").get(0).get("message").asText());
+        assertEquals("CRITICAL: out of memory", payload.get("logEvents").get(0).get("message").asString());
     }
 
     @Test
@@ -266,13 +267,13 @@ class CloudWatchLogsSubscriptionDeliveryServiceTest {
         verify(lambdaService).invokeArn(eq(lambdaArn), captor.capture(), eq(InvocationType.Event));
 
         JsonNode root = MAPPER.readTree(captor.getValue());
-        byte[] decompressed = decompress(Base64.getDecoder().decode(root.path("awslogs").path("data").asText()));
+        byte[] decompressed = decompress(Base64.getDecoder().decode(root.path("awslogs").path("data").asString()));
         JsonNode payload = MAPPER.readTree(decompressed);
 
         JsonNode events = payload.get("logEvents");
         assertEquals(2, events.size());
-        assertEquals("WARN: disk usage high", events.get(0).get("message").asText());
-        assertEquals("WARN: memory usage high", events.get(1).get("message").asText());
+        assertEquals("WARN: disk usage high", events.get(0).get("message").asString());
+        assertEquals("WARN: memory usage high", events.get(1).get("message").asString());
     }
 
     @Test

@@ -3,6 +3,7 @@ package io.floci.aws.services.codeartifact;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -16,8 +17,10 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.logging.Level;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -96,14 +99,26 @@ class MavenExternalConnectionClientTest {
     }
 
     @Test
-    void fetchAssetReturnsEmptyOnA404() throws IOException {
+    void fetchAssetReturnsEmptyOnA404WithoutAWarning() throws IOException {
         server.createContext("/com/example/widget/1.0/widget-1.0.pom",
                 exchange -> respondEmpty(exchange, 404));
 
-        Optional<MavenExternalConnectionClient.FetchedAsset> result =
-                client.fetchAsset("fake", "com/example/widget/1.0/widget-1.0.pom");
+        List<String> warnings = warnings(() -> assertFalse(
+                client.fetchAsset("fake", "com/example/widget/1.0/widget-1.0.pom").isPresent()));
 
-        assertFalse(result.isPresent());
+        assertEquals(List.of(), warnings);
+    }
+
+    @Test
+    void fetchAssetReturnsEmptyOnARateLimitedResponseAndWarnsWithTheStatus() throws IOException {
+        server.createContext("/com/example/widget/1.0/widget-1.0.pom",
+                exchange -> respondEmpty(exchange, 429));
+
+        List<String> warnings = warnings(() -> assertFalse(
+                client.fetchAsset("fake", "com/example/widget/1.0/widget-1.0.pom").isPresent()));
+
+        assertEquals(List.of("External connection fake answered 429 for com/example/widget/1.0/widget-1.0.pom,"
+                + " treating it as not found"), warnings);
     }
 
     @Test
@@ -123,11 +138,48 @@ class MavenExternalConnectionClientTest {
     }
 
     @Test
-    void existsReturnsFalseOnA404HeadResponse() throws IOException {
+    void existsReturnsFalseOnA404HeadResponseWithoutAWarning() throws IOException {
         server.createContext("/com/example/widget/1.0/widget-1.0.jar",
                 exchange -> respondEmpty(exchange, 404));
 
-        assertFalse(client.exists("fake", "com/example/widget/1.0/widget-1.0.jar"));
+        List<String> warnings = warnings(() -> assertFalse(
+                client.exists("fake", "com/example/widget/1.0/widget-1.0.jar")));
+
+        assertEquals(List.of(), warnings);
+    }
+
+    @Test
+    void existsReturnsFalseOnARateLimitedHeadResponseAndWarnsWithTheStatus() throws IOException {
+        server.createContext("/com/example/widget/1.0/widget-1.0.jar",
+                exchange -> respondEmpty(exchange, 429));
+
+        List<String> warnings = warnings(() -> assertFalse(
+                client.exists("fake", "com/example/widget/1.0/widget-1.0.jar")));
+
+        assertEquals(List.of("External connection fake answered 429 for com/example/widget/1.0/widget-1.0.jar,"
+                + " treating it as not found"), warnings);
+    }
+
+    @Test
+    void aLineBreakInThePathDoesNotStartANewLogLine() throws IOException {
+        server.createContext("/", exchange -> respondEmpty(exchange, 429));
+
+        List<String> warnings = warnings(() -> assertFalse(
+                client.exists("fake", "com/example/widget-1.0.jar\r\nWARN forged\u2028line")));
+
+        assertEquals(List.of("External connection fake answered 429 for com/example/widget-1.0.jarWARN forgedline,"
+                + " treating it as not found"), warnings);
+    }
+
+    @Test
+    void aBidiOverrideInThePathDoesNotReorderTheLogLine() throws IOException {
+        server.createContext("/", exchange -> respondEmpty(exchange, 429));
+
+        List<String> warnings = warnings(() -> assertFalse(
+                client.exists("fake", "com/example/\u202Eraj.tegdiw\u202C")));
+
+        assertEquals(List.of("External connection fake answered 429 for com/example/raj.tegdiw,"
+                + " treating it as not found"), warnings);
     }
 
     @Test
@@ -181,6 +233,13 @@ class MavenExternalConnectionClientTest {
         server.createContext("/moved/widget-1.0.jar", exchange -> respondEmpty(exchange, 200));
 
         assertTrue(client.exists("fake", "com/example/widget/1.0/widget-1.0.jar"));
+    }
+
+    private static List<String> warnings(Runnable action) {
+        return LogCapture.captureFromThisThread(MavenExternalConnectionClient.class, action).stream()
+                .filter(record -> record.getLevel().intValue() >= Level.WARNING.intValue())
+                .map(LogCapture::formatted)
+                .toList();
     }
 
     private static void respondEmpty(HttpExchange exchange, int status) throws IOException {

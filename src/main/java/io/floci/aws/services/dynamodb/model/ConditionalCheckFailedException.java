@@ -1,7 +1,7 @@
 package io.floci.aws.services.dynamodb.model;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
+import tools.jackson.databind.JsonNode;
 
 
 public class ConditionalCheckFailedException extends AwsException {

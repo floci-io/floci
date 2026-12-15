@@ -1,7 +1,7 @@
 package io.floci.aws.services.appsync.graphql;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.appsync.graphql.util.AppSyncUtil;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.HashMap;

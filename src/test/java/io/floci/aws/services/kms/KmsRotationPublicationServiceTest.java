@@ -1,17 +1,19 @@
 package io.floci.aws.services.kms;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.kms.model.KmsKey;
 import io.floci.aws.testing.StorageTestBackends;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -41,9 +43,10 @@ class KmsRotationPublicationServiceTest {
     void rejectedWritePreservesSnapshotAndSuccessfulRetryPublishesOnce() throws Exception {
         Keys keys = new Keys();
         KmsService service = new KmsService(keys, new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(),
                 new RegionResolver("us-east-1", "000000000000"));
         KmsKey key = service.createKey("synthetic publication regression", "us-east-1");
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         byte[] plaintext = "before rejected rotation".getBytes(StandardCharsets.UTF_8);
         byte[] ciphertext = service.encrypt(key.getKeyId(), plaintext, "us-east-1");
         String location = "us-east-1::" + key.getKeyId();
@@ -92,20 +95,21 @@ class KmsRotationPublicationServiceTest {
             }
 
             @Override
-            public void putAllAtomically(Map<String, KmsKey> entries) {
-                if (reject[0] && entries.keySet().stream()
+            public void apply(StorageBatch<String, KmsKey> batch) {
+                if (reject[0] && batch.puts().keySet().stream()
                         .anyMatch(name -> name.startsWith(replicaRegion + "::"))) {
                     throw fault;
                 }
-                super.putAllAtomically(entries);
+                super.apply(batch);
             }
         };
         KmsService service = new KmsService(keys, new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(),
                 new RegionResolver(primaryRegion, "000000000000"));
         KmsKey primary = service.createKey("primary", "ENCRYPT_DECRYPT", "SYMMETRIC_DEFAULT",
                 null, Map.of(), null, true, primaryRegion);
         service.replicateKey(primary.getKeyId(), "replica", null, Map.of(), replicaRegion, primaryRegion);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode primaryBefore = mapper.valueToTree(service.describeKey(primary.getKeyId(), primaryRegion));
         ObjectNode replicaBefore = mapper.valueToTree(service.describeKey(primary.getKeyId(), replicaRegion));
         byte[] plaintext = "replica publication".getBytes(StandardCharsets.UTF_8);
@@ -184,7 +188,7 @@ class KmsRotationPublicationServiceTest {
     }
 
     private static KmsService service(StorageBackend<String, KmsKey> keys, String region) {
-        return new KmsService(keys, new InMemoryStorage<>(), new InMemoryStorage<>(),
+        return new KmsService(keys, new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new RegionResolver(region, "000000000000"));
     }
 }

@@ -1,16 +1,12 @@
 package io.floci.aws.services.ecr;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectReader;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -21,8 +17,6 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ecr.model.AuthorizationData;
 import io.floci.aws.services.ecr.model.Image;
@@ -36,9 +30,17 @@ import io.floci.aws.services.ecr.model.Repository;
 import io.floci.aws.services.ecr.model.RepositoryCreationTemplate;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecr.registry.RegistryHttpClient;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -77,7 +79,7 @@ public class EcrService implements ResourceProvider, Resettable {
     private static final Pattern REGISTRY_ID = Pattern.compile("[0-9]{12}");
     private static final String REPOSITORY_RESOURCE = "repository/";
     private static final Pattern LAYER_DIGEST = Pattern.compile("[a-zA-Z0-9-_+.]+:[a-fA-F0-9]+");
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     /** ECR's imageTag rule, which the service model bounds at 300 characters. */
     private static final Pattern ECR_IMAGE_TAG = Pattern.compile("[a-zA-Z0-9_.-]+");
     /** The OCI distribution spec's tag grammar, which the backing registry's manifest URL takes. */
@@ -228,7 +230,10 @@ public class EcrService implements ResourceProvider, Resettable {
         rule.setUpstreamRegistry(resolvedUpstreamRegistry);
         rule.setCredentialArn(credentialArn);
         rule.setCustomRoleArn(customRoleArn);
-        rule.setUpstreamRepositoryPrefix(upstreamPrefix);
+        boolean upstreamPrefixRequested = upstreamRepositoryPrefix != null && !upstreamRepositoryPrefix.isBlank();
+        rule.setUpstreamRepositoryPrefix(upstreamPrefixRequested || "ecr".equals(resolvedUpstreamRegistry)
+                ? upstreamPrefix
+                : null);
         rule.setCreatedAt(now);
         rule.setUpdatedAt(now);
         pullThroughCacheRuleStore.put(key, rule);
@@ -505,7 +510,7 @@ public class EcrService implements ResourceProvider, Resettable {
     private static boolean isJsonObject(String text) {
         try {
             return SINGLE_JSON_VALUE.readTree(text).isObject();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return false;
         }
     }
@@ -633,9 +638,7 @@ public class EcrService implements ResourceProvider, Resettable {
 
         List<Repository> out = new ArrayList<>();
         for (String name : repositoryNames) {
-            String key = key(region, account, name);
-            Repository repo = repoStore.get(key).orElseThrow(() -> notFound(name, account));
-            out.add(refreshRepositoryUri(repo, region));
+            out.add(requireRepo(name, account, region));
         }
         return out;
     }
@@ -672,7 +675,7 @@ public class EcrService implements ResourceProvider, Resettable {
         List<Repository> repositories = new ArrayList<>();
         List<ScanningConfigurationFailure> failures = new ArrayList<>();
         for (String name : repositoryNames) {
-            Optional<Repository> repository = repoStore.get(key(region, account, name));
+            Optional<Repository> repository = repositoryInAccount(account, key(region, account, name));
             if (repository.isPresent()) {
                 repositories.add(refreshRepositoryUri(repository.get(), region));
             } else {
@@ -704,7 +707,7 @@ public class EcrService implements ResourceProvider, Resettable {
                                                           String region) {
         String account = effectiveAccount(registryId);
         String key = key(region, account, repositoryName);
-        Repository repo = repoStore.get(key).orElseThrow(() -> notFound(repositoryName, account));
+        Repository repo = repositoryInAccount(account, key).orElseThrow(() -> notFound(repositoryName, account));
 
         // Check whether the registry has any images for this repo, tagged or not.
         // A test double with no HTTP client means no backing registry exists,
@@ -752,7 +755,7 @@ public class EcrService implements ResourceProvider, Resettable {
             deleteRepositoryStorageResolved(account, region, repositoryName);
         }
 
-        repoStore.delete(key);
+        AccountAwareStorageBackend.deleteInAccount(repoStore, account, key);
         lifecycleEvaluations.remove(key);
         // Drop cached image metadata for this repo.
         String metaPrefix = key + "::";
@@ -796,24 +799,69 @@ public class EcrService implements ResourceProvider, Resettable {
 
     public PaginatedResult<ImageIdentifier> listImages(String repositoryName, String registryId, String region,
                                                        Integer maxResults, String nextToken, String tagStatus) {
+        return listImages(repositoryName, registryId, region, maxResults, nextToken, tagStatus, null);
+    }
+
+    public PaginatedResult<ImageIdentifier> listImages(String repositoryName, String registryId, String region,
+                                                       Integer maxResults, String nextToken, String tagStatus,
+                                                       String imageStatus) {
         String status = normalizeTagStatus(tagStatus);
-        int limit = maxResults != null ? maxResults : 100;
-        if (limit < 1 || limit > 1000) {
-            throw new AwsException("InvalidParameterException", "maxResults must be between 1 and 1000", 400);
-        }
-        String namespace = "ListImages:" + region + ":" + effectiveAccount(registryId) + ":" + repositoryName
-                + ":" + status;
         Repository repo = requireRepo(repositoryName, registryId, region);
+        String namespace = imageNamespace("ListImages", repo, region, status, imageStatus);
+        requireResumableToken(nextToken, namespace);
+        if (selectsNoImage(imageStatus)) {
+            return new PaginatedResult<>(List.of(), null);
+        }
         requireRegistry();
         String internal = resolveRegistryRepoName(repo.getRegistryId(), region, repositoryName);
-        return callRegistry(() -> {
-            RegistryHttpClient http = registryManager.httpClient();
-            PaginatedResult<String> page = Pagination.paginate(
-                    imageReferences(http, repo.getRegistryId(), region, repositoryName, internal, status),
-                    Function.identity(), limit, nextToken, namespace,
-                    token -> new AwsException("InvalidParameterException", "Invalid nextToken", 400));
-            return new PaginatedResult<>(imageIdentifiers(http, internal, page.items()), page.nextToken());
-        }, EcrService::registryUnavailable);
+        PaginatedResult<String> page = pageImageReferences(namespace, repo, region, internal, status,
+                maxResults, nextToken);
+        return callRegistry(() -> new PaginatedResult<>(
+                imageIdentifiers(registryManager.httpClient(), internal, page.items()), page.nextToken()),
+                EcrService::registryUnavailable);
+    }
+
+    private PaginatedResult<String> pageImageReferences(String namespace, Repository repo, String region,
+                                                        String internal, String status, Integer maxResults,
+                                                        String nextToken) {
+        int limit = maxResults != null ? maxResults : 100;
+        return callRegistry(() -> Pagination.paginate(
+                imageReferences(registryManager.httpClient(), repo.getRegistryId(), region,
+                        repo.getRepositoryName(), internal, status),
+                Function.identity(), limit, nextToken, namespace, token -> invalidNextToken()),
+                EcrService::registryUnavailable);
+    }
+
+    /** The page-token namespace of one filtered image listing: the action, the scope, and both filters. */
+    private static String imageNamespace(String action, Repository repo, String region, String status,
+                                         String imageStatus) {
+        return action + ":" + region + ":" + repo.getRegistryId() + ":" + repo.getRepositoryName() + ":" + status
+                + ":" + imageScope(imageStatus);
+    }
+
+    /** A token names a position in one listing, so a token from another listing is refused before any read. */
+    private static void requireResumableToken(String nextToken, String namespace) {
+        if (nextToken != null && (nextToken.isEmpty() || !Pagination.tokenStartsWith(nextToken, namespace + ":"))) {
+            throw invalidNextToken();
+        }
+    }
+
+    /**
+     * How a page token sees the {@code imageStatus} filter. Nothing here is ever archived, so the statuses
+     * that name standard storage walk the same listing and share one scope; the archived ones walk nothing.
+     */
+    private static String imageScope(String imageStatus) {
+        return imageStatus == null || imageStatus.isEmpty()
+                || imageStatus.equals("ACTIVE") || imageStatus.equals("ANY") ? "ACTIVE" : imageStatus;
+    }
+
+    /** An image stays in standard storage here, so no archived or activating image exists to list. */
+    private static boolean selectsNoImage(String imageStatus) {
+        return "ARCHIVED".equals(imageStatus) || "ACTIVATING".equals(imageStatus);
+    }
+
+    private static AwsException invalidNextToken() {
+        return new AwsException("InvalidParameterException", "Invalid nextToken", 400);
     }
 
     /** A reference naming an untagged image is its digest; a tag cannot contain a colon, so the two never clash. */
@@ -870,7 +918,7 @@ public class EcrService implements ResourceProvider, Resettable {
                                                 List<ImageIdentifier> requested,
                                                 String registryId,
                                                 String region) {
-        return describeImages(repositoryName, requested, registryId, region, null);
+        return describeImages(repositoryName, requested, registryId, region, null, null, null);
     }
 
     public DescribeImagesResult describeImages(String repositoryName,
@@ -878,25 +926,62 @@ public class EcrService implements ResourceProvider, Resettable {
                                                 String registryId,
                                                 String region,
                                                 String tagStatus) {
+        return describeImages(repositoryName, requested, registryId, region, tagStatus, null, null);
+    }
+
+    public DescribeImagesResult describeImages(String repositoryName,
+                                                List<ImageIdentifier> requested,
+                                                String registryId,
+                                                String region,
+                                                String tagStatus,
+                                                Integer maxResults,
+                                                String nextToken) {
+        return describeImages(repositoryName, requested, registryId, region, tagStatus, null, maxResults, nextToken);
+    }
+
+    public DescribeImagesResult describeImages(String repositoryName,
+                                                List<ImageIdentifier> requested,
+                                                String registryId,
+                                                String region,
+                                                String tagStatus,
+                                                String imageStatus,
+                                                Integer maxResults,
+                                                String nextToken) {
+        boolean explicitRequest = requested != null && !requested.isEmpty();
+        if (explicitRequest && (maxResults != null || nextToken != null)) {
+            throw new AwsException("InvalidParameterException",
+                    "Pagination cannot be used with imageIds.", 400);
+        }
         String status = normalizeTagStatus(tagStatus);
         Repository repo = requireRepo(repositoryName, registryId, region);
+        String namespace = imageNamespace("DescribeImages", repo, region, status, imageStatus);
+        if (!explicitRequest) {
+            requireResumableToken(nextToken, namespace);
+            if (selectsNoImage(imageStatus)) {
+                return new DescribeImagesResult(List.of(), List.of(), null);
+            }
+        }
         requireRegistry();
         String internal = resolveRegistryRepoName(repo.getRegistryId(), region, repositoryName);
         RegistryHttpClient http = registryManager.httpClient();
 
         List<String> refs = new ArrayList<>();
-        if (requested == null || requested.isEmpty()) {
-            refs.addAll(callRegistry(
-                    () -> imageReferences(http, repo.getRegistryId(), region, repositoryName, internal, status),
-                    EcrService::registryUnavailable));
+        String responseNextToken = null;
+        if (!explicitRequest) {
+            PaginatedResult<String> page = pageImageReferences(namespace, repo, region, internal, status,
+                    maxResults, nextToken);
+            refs.addAll(page.items());
+            responseNextToken = page.nextToken();
         } else {
             for (ImageIdentifier id : requested) {
-                if (id.getImageTag() != null) refs.add(id.getImageTag());
-                else if (id.getImageDigest() != null) refs.add(id.getImageDigest());
+                if (id.getImageTag() != null) {
+                    refs.add(id.getImageTag());
+                } else if (id.getImageDigest() != null) {
+                    refs.add(id.getImageDigest());
+                }
             }
         }
 
-        boolean explicitRequest = requested != null && !requested.isEmpty();
         List<ImageDetail> details = new ArrayList<>();
         List<ImageFailure> failures = new ArrayList<>();
         for (String ref : refs) {
@@ -939,7 +1024,7 @@ public class EcrService implements ResourceProvider, Resettable {
                     "The image with imageId(s) " + requested + " does not exist within the repository with name '"
                             + repositoryName + "' in the registry with id '" + repo.getRegistryId() + "'", 400);
         }
-        return new DescribeImagesResult(details, failures);
+        return new DescribeImagesResult(details, failures, responseNextToken);
     }
 
     public BatchGetImageResult batchGetImage(String repositoryName,
@@ -1469,7 +1554,7 @@ public class EcrService implements ResourceProvider, Resettable {
         if (given != null && !given.isEmpty()) {
             return given;
         }
-        String own = root.path("mediaType").asText("");
+        String own = JsonNodes.asText(root.path("mediaType"), "");
         if (own.isEmpty()) {
             throw new AwsException("InvalidParameterException",
                     "imageManifestMediaType is required when the manifest has no mediaType", 400);
@@ -1754,7 +1839,11 @@ public class EcrService implements ResourceProvider, Resettable {
     }
 
     private String registrySettingsKey(String region) {
-        return region + "::" + regionResolver.getAccountId();
+        return registrySettingsKey(region, regionResolver.getAccountId());
+    }
+
+    private static String registrySettingsKey(String region, String accountId) {
+        return region + "::" + accountId;
     }
 
     private AwsException registryPolicyNotFound() {
@@ -1770,7 +1859,7 @@ public class EcrService implements ResourceProvider, Resettable {
                                                     boolean scanOnPush, String region) {
         Repository repo = requireRepo(repositoryName, registryId, region);
         repo.setScanOnPush(scanOnPush);
-        repoStore.put(key(region, repo.getRegistryId(), repositoryName), repo);
+        storeRepository(repo, region);
         return repo;
     }
 
@@ -1783,7 +1872,7 @@ public class EcrService implements ResourceProvider, Resettable {
         }
         Repository repo = requireRepo(repositoryName, registryId, region);
         repo.setImageTagMutability(mutability);
-        repoStore.put(key(region, repo.getRegistryId(), repositoryName), repo);
+        storeRepository(repo, region);
         return repo;
     }
 
@@ -1825,6 +1914,25 @@ public class EcrService implements ResourceProvider, Resettable {
         return AccountAwareStorageBackend.readInAccount(repoStore, account, key(region, account, repositoryName));
     }
 
+    /**
+     * The name of the repository whose stored ARN is {@code arn}, in the account the ARN names and the request's
+     * Region, as the tag calls act on it; an ARN of any other shape names no repository.
+     */
+    public String repositoryNameForArn(String arn, String region) {
+        return storedRepository(arn)
+                .filter(repo -> region.equals(AwsArnUtils.parse(arn).region()))
+                .map(Repository::getRepositoryName)
+                .orElseThrow(() -> notFoundForArn(arn));
+    }
+
+    /** The RepositoryNotFoundException for {@code arn}, naming what it gives as the repository and its account. */
+    private AwsException notFoundForArn(String arn) {
+        AwsArnUtils.Arn parsed = AwsArnUtils.isArnFor(arn, "ecr") ? AwsArnUtils.parse(arn) : null;
+        String resource = parsed == null ? "" : parsed.resource();
+        String name = resource.startsWith(REPOSITORY_RESOURCE) ? resource.substring(REPOSITORY_RESOURCE.length()) : resource;
+        return notFound(name, effectiveAccount(parsed == null || parsed.accountId().isEmpty() ? null : parsed.accountId()));
+    }
+
     public void tagResource(String repoName, String registryId, Map<String, String> tags, String region) {
         synchronized (tagLock) {
             Repository repo = requireRepo(repoName, registryId, region);
@@ -1834,7 +1942,7 @@ public class EcrService implements ResourceProvider, Resettable {
                 tags.forEach(updated::put);
                 repo.setTags(updated);
             }
-            repoStore.put(key(region, repo.getRegistryId(), repoName), repo);
+            storeRepository(repo, region);
         }
     }
 
@@ -1847,7 +1955,7 @@ public class EcrService implements ResourceProvider, Resettable {
                 tagKeys.forEach(updated::remove);
                 repo.setTags(updated);
             }
-            repoStore.put(key(region, repo.getRegistryId(), repoName), repo);
+            storeRepository(repo, region);
         }
     }
 
@@ -1890,6 +1998,44 @@ public class EcrService implements ResourceProvider, Resettable {
                 .orElse(Map.of());
     }
 
+    /**
+     * The repository policy ECR holds on the repository {@code arn} names, read in the account and Region it names, as
+     * {@link #storedTags} reads its tags, whichever account asks; empty for another ARN, a repository ECR does not
+     * hold, or one with no policy.
+     */
+    public Optional<String> storedRepositoryPolicy(String arn) {
+        return storedRepository(arn).map(Repository::getRepositoryPolicyText);
+    }
+
+    /** Whether a repository is stored under {@code arn} in the account and Region it names. */
+    public boolean holdsRepository(String arn) {
+        return storedRepository(arn).isPresent();
+    }
+
+    private Optional<Repository> storedRepository(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "ecr")) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String resource = parsed.resource();
+        if (!resource.startsWith(REPOSITORY_RESOURCE)) {
+            return Optional.empty();
+        }
+        return AccountAwareStorageBackend.readInAccount(repoStore, parsed.accountId(),
+                        key(parsed.region(), parsed.accountId(), resource.substring(REPOSITORY_RESOURCE.length())))
+                .filter(repo -> arn.equals(repo.getRepositoryArn()));
+    }
+
+    /**
+     * The registry policy of the private registry of {@code accountId} in {@code region}, whichever account asks,
+     * which governs replication into it and pull through cache; empty when it has none.
+     */
+    public Optional<String> storedRegistryPolicy(String accountId, String region) {
+        return AccountAwareStorageBackend.readInAccount(registrySettingsStore, accountId,
+                        registrySettingsKey(region, accountId))
+                .map(RegistrySettings::getPolicyText);
+    }
+
     public Repository putLifecyclePolicy(String repoName, String registryId, String policyText, String region) {
         validateLifecyclePolicyDocument(policyText);
         String lifecycleKey = key(region, effectiveAccount(registryId), repoName);
@@ -1897,7 +2043,7 @@ public class EcrService implements ResourceProvider, Resettable {
         try {
             Repository repo = requireRepo(repoName, registryId, region);
             repo.setLifecyclePolicyText(policyText);
-            repoStore.put(key(region, repo.getRegistryId(), repoName), repo);
+            storeRepository(repo, region);
             return repo;
         } finally {
             unlockLifecycle(lifecycleKey);
@@ -1944,7 +2090,7 @@ public class EcrService implements ResourceProvider, Resettable {
             String text = repo.getLifecyclePolicyText();
             Instant lastEvaluatedAt = lifecyclePolicyEvaluatedAt(repo, region);
             repo.setLifecyclePolicyText(null);
-            repoStore.put(key(region, repo.getRegistryId(), repoName), repo);
+            storeRepository(repo, region);
             lifecycleEvaluations.remove(key(region, repo.getRegistryId(), repoName));
             return new DeletedLifecyclePolicy(repo.getRegistryId(), repoName, text, lastEvaluatedAt);
         } finally {
@@ -1981,7 +2127,7 @@ public class EcrService implements ResourceProvider, Resettable {
         List<String> catalog;
         try {
             catalog = registryManager.httpClient().catalogStrict();
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             throw new IllegalStateException("ECR lifecycle sweep could not read the registry catalog", e);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -2169,18 +2315,18 @@ public class EcrService implements ResourceProvider, Resettable {
         JsonNode body = MAPPER.readTree(manifest.body());
         Set<String> listed = new HashSet<>();
         for (JsonNode child : body.path("manifests")) {
-            if (child.path("digest").isTextual()) {
-                listed.add(child.path("digest").asText());
+            if (child.path("digest").isString()) {
+                listed.add(JsonNodes.asText(child.path("digest")));
             }
         }
         JsonNode subject = body.path("subject").path("digest");
-        return new ManifestReferences(Set.copyOf(listed), subject.isTextual() ? subject.asText() : null);
+        return new ManifestReferences(Set.copyOf(listed), subject.isString() ? JsonNodes.asText(subject) : null);
     }
 
     public Repository setRepositoryPolicy(String repoName, String registryId, String policyText, String region) {
         Repository repo = requireRepo(repoName, registryId, region);
         repo.setRepositoryPolicyText(policyText);
-        repoStore.put(key(region, repo.getRegistryId(), repoName), repo);
+        storeRepository(repo, region);
         return repo;
     }
 
@@ -2196,7 +2342,7 @@ public class EcrService implements ResourceProvider, Resettable {
     public Repository deleteRepositoryPolicy(String repoName, String registryId, String region) {
         Repository repo = getRepositoryPolicy(repoName, registryId, region);
         repo.setRepositoryPolicyText(null);
-        repoStore.put(key(region, repo.getRegistryId(), repoName), repo);
+        storeRepository(repo, region);
         return repo;
     }
 
@@ -2227,7 +2373,11 @@ public class EcrService implements ResourceProvider, Resettable {
     // Result records
     // ============================================================
 
-    public record DescribeImagesResult(List<ImageDetail> imageDetails, List<ImageFailure> failures) {}
+    public record DescribeImagesResult(List<ImageDetail> imageDetails, List<ImageFailure> failures, String nextToken) {
+        public DescribeImagesResult(List<ImageDetail> imageDetails, List<ImageFailure> failures) {
+            this(imageDetails, failures, null);
+        }
+    }
     public record BatchGetImageResult(List<Image> images, List<ImageFailure> failures) {}
     public record BatchDeleteImageResult(List<ImageIdentifier> imageIds, List<ImageFailure> failures) {}
 
@@ -2237,7 +2387,8 @@ public class EcrService implements ResourceProvider, Resettable {
 
     private Repository requireRepo(String name, String registryId, String region) {
         String account = effectiveAccount(registryId);
-        Repository repo = repoStore.get(key(region, account, name)).orElseThrow(() -> notFound(name, account));
+        Repository repo = repositoryInAccount(account, key(region, account, name))
+                .orElseThrow(() -> notFound(name, account));
         return refreshRepositoryUri(repo, region);
     }
 
@@ -2321,8 +2472,14 @@ public class EcrService implements ResourceProvider, Resettable {
 
     private Repository refreshRepositoryUri(Repository repo, String region) {
         repo.setRepositoryUri(registryManager.getRepositoryUri(repo.getRegistryId(), region, repo.getRepositoryName()));
-        repoStore.put(key(region, repo.getRegistryId(), repo.getRepositoryName()), repo);
+        storeRepository(repo, region);
         return repo;
+    }
+
+    /** Writes {@code repo} in the account whose registry holds it, which a call naming its registryId need not be. */
+    private void storeRepository(Repository repo, String region) {
+        AccountAwareStorageBackend.putInAccount(repoStore, repo.getRegistryId(),
+                key(region, repo.getRegistryId(), repo.getRepositoryName()), repo);
     }
 
     private String registryRepositoryName(Repository repo, String region) {

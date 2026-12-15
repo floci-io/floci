@@ -5,6 +5,7 @@ import com.google.protobuf.Descriptors.DescriptorValidationException;
 import com.google.protobuf.Descriptors.FieldDescriptor;
 import com.google.protobuf.Descriptors.FileDescriptor;
 import com.google.protobuf.Descriptors.OneofDescriptor;
+import com.google.protobuf.DynamicMessage;
 import io.apicurio.registry.utils.protobuf.schema.FileDescriptorUtils;
 
 import java.io.IOException;
@@ -27,9 +28,11 @@ final class OtlpDescriptors {
 
     static final FieldDescriptor RESOURCE_FIELD;
     static final FieldDescriptor SCOPE_METRICS_LIST;
+    static final FieldDescriptor RESOURCE_METRICS_SCHEMA_URL;
 
     static final FieldDescriptor SCOPE_FIELD;
     static final FieldDescriptor METRICS_LIST;
+    static final FieldDescriptor SCOPE_METRICS_SCHEMA_URL;
 
     static final OneofDescriptor METRIC_DATA_ONEOF;
     static final FieldDescriptor GAUGE_FIELD;
@@ -45,13 +48,40 @@ final class OtlpDescriptors {
     static final FieldDescriptor HISTOGRAM_DATA_POINTS;
     static final FieldDescriptor EXPONENTIAL_HISTOGRAM_DATA_POINTS;
     static final FieldDescriptor SUMMARY_DATA_POINTS;
+    static final FieldDescriptor SUM_TEMPORALITY;
+    static final FieldDescriptor SUM_IS_MONOTONIC;
 
+    static final FieldDescriptor NUMBER_POINT_START_TIME_UNIX_NANO;
     static final FieldDescriptor NUMBER_POINT_TIME_UNIX_NANO;
     static final FieldDescriptor NUMBER_POINT_ATTRIBUTES;
+    static final FieldDescriptor NUMBER_POINT_AS_DOUBLE;
+    static final FieldDescriptor NUMBER_POINT_AS_INT;
+    static final FieldDescriptor NUMBER_POINT_FLAGS;
     static final FieldDescriptor HISTOGRAM_POINT_TIME_UNIX_NANO;
     static final FieldDescriptor HISTOGRAM_POINT_ATTRIBUTES;
+    static final FieldDescriptor HISTOGRAM_POINT_COUNT;
+    static final FieldDescriptor HISTOGRAM_POINT_SUM;
+    static final FieldDescriptor HISTOGRAM_POINT_BUCKET_COUNTS;
+    static final FieldDescriptor HISTOGRAM_POINT_EXPLICIT_BOUNDS;
+    static final FieldDescriptor HISTOGRAM_POINT_FLAGS;
+    static final FieldDescriptor HISTOGRAM_POINT_MIN;
+    static final FieldDescriptor HISTOGRAM_POINT_MAX;
+    static final FieldDescriptor HISTOGRAM_TEMPORALITY;
+    static final FieldDescriptor EXP_HISTOGRAM_POINT_START_TIME_UNIX_NANO;
     static final FieldDescriptor EXP_HISTOGRAM_POINT_TIME_UNIX_NANO;
     static final FieldDescriptor EXP_HISTOGRAM_POINT_ATTRIBUTES;
+    static final FieldDescriptor EXP_HISTOGRAM_POINT_COUNT;
+    static final FieldDescriptor EXP_HISTOGRAM_POINT_SUM;
+    static final FieldDescriptor EXP_HISTOGRAM_POINT_SCALE;
+    static final FieldDescriptor EXP_HISTOGRAM_POINT_ZERO_COUNT;
+    static final FieldDescriptor EXP_HISTOGRAM_POINT_POSITIVE;
+    static final FieldDescriptor EXP_HISTOGRAM_POINT_NEGATIVE;
+    static final FieldDescriptor EXP_HISTOGRAM_POINT_FLAGS;
+    static final FieldDescriptor EXP_HISTOGRAM_POINT_MIN;
+    static final FieldDescriptor EXP_HISTOGRAM_POINT_MAX;
+    static final FieldDescriptor EXP_HISTOGRAM_BUCKETS_OFFSET;
+    static final FieldDescriptor EXP_HISTOGRAM_BUCKETS_COUNTS;
+    static final FieldDescriptor EXP_HISTOGRAM_TEMPORALITY;
     static final FieldDescriptor SUMMARY_POINT_TIME_UNIX_NANO;
     static final FieldDescriptor SUMMARY_POINT_ATTRIBUTES;
 
@@ -124,8 +154,10 @@ final class OtlpDescriptors {
 
             RESOURCE_FIELD = resourceMetricsDesc.findFieldByName("resource");
             SCOPE_METRICS_LIST = resourceMetricsDesc.findFieldByName("scope_metrics");
+            RESOURCE_METRICS_SCHEMA_URL = resourceMetricsDesc.findFieldByName("schema_url");
             SCOPE_FIELD = scopeMetricsDesc.findFieldByName("scope");
             METRICS_LIST = scopeMetricsDesc.findFieldByName("metrics");
+            SCOPE_METRICS_SCHEMA_URL = scopeMetricsDesc.findFieldByName("schema_url");
 
             METRIC_DATA_ONEOF = metricDesc.getOneofs().get(0);
             GAUGE_FIELD = metricDesc.findFieldByName("gauge");
@@ -142,13 +174,43 @@ final class OtlpDescriptors {
             EXPONENTIAL_HISTOGRAM_DATA_POINTS =
                     metricsFile.findMessageTypeByName("ExponentialHistogram").findFieldByName("data_points");
             SUMMARY_DATA_POINTS = metricsFile.findMessageTypeByName("Summary").findFieldByName("data_points");
+            SUM_TEMPORALITY = metricsFile.findMessageTypeByName("Sum").findFieldByName("aggregation_temporality");
+            SUM_IS_MONOTONIC = metricsFile.findMessageTypeByName("Sum").findFieldByName("is_monotonic");
 
+            NUMBER_POINT_START_TIME_UNIX_NANO = numberPointDesc.findFieldByName("start_time_unix_nano");
             NUMBER_POINT_TIME_UNIX_NANO = numberPointDesc.findFieldByName("time_unix_nano");
             NUMBER_POINT_ATTRIBUTES = numberPointDesc.findFieldByName("attributes");
+            NUMBER_POINT_AS_DOUBLE = numberPointDesc.findFieldByName("as_double");
+            NUMBER_POINT_AS_INT = numberPointDesc.findFieldByName("as_int");
+            NUMBER_POINT_FLAGS = numberPointDesc.findFieldByName("flags");
             HISTOGRAM_POINT_TIME_UNIX_NANO = histPointDesc.findFieldByName("time_unix_nano");
             HISTOGRAM_POINT_ATTRIBUTES = histPointDesc.findFieldByName("attributes");
+            HISTOGRAM_POINT_COUNT = histPointDesc.findFieldByName("count");
+            HISTOGRAM_POINT_SUM = histPointDesc.findFieldByName("sum");
+            HISTOGRAM_POINT_BUCKET_COUNTS = histPointDesc.findFieldByName("bucket_counts");
+            HISTOGRAM_POINT_EXPLICIT_BOUNDS = histPointDesc.findFieldByName("explicit_bounds");
+            HISTOGRAM_POINT_FLAGS = histPointDesc.findFieldByName("flags");
+            HISTOGRAM_POINT_MIN = histPointDesc.findFieldByName("min");
+            HISTOGRAM_POINT_MAX = histPointDesc.findFieldByName("max");
+            HISTOGRAM_TEMPORALITY = metricsFile.findMessageTypeByName("Histogram")
+                    .findFieldByName("aggregation_temporality");
+            EXP_HISTOGRAM_POINT_START_TIME_UNIX_NANO = expHistPointDesc.findFieldByName("start_time_unix_nano");
             EXP_HISTOGRAM_POINT_TIME_UNIX_NANO = expHistPointDesc.findFieldByName("time_unix_nano");
             EXP_HISTOGRAM_POINT_ATTRIBUTES = expHistPointDesc.findFieldByName("attributes");
+            EXP_HISTOGRAM_POINT_COUNT = expHistPointDesc.findFieldByName("count");
+            EXP_HISTOGRAM_POINT_SUM = expHistPointDesc.findFieldByName("sum");
+            EXP_HISTOGRAM_POINT_SCALE = expHistPointDesc.findFieldByName("scale");
+            EXP_HISTOGRAM_POINT_ZERO_COUNT = expHistPointDesc.findFieldByName("zero_count");
+            EXP_HISTOGRAM_POINT_POSITIVE = expHistPointDesc.findFieldByName("positive");
+            EXP_HISTOGRAM_POINT_NEGATIVE = expHistPointDesc.findFieldByName("negative");
+            EXP_HISTOGRAM_POINT_FLAGS = expHistPointDesc.findFieldByName("flags");
+            EXP_HISTOGRAM_POINT_MIN = expHistPointDesc.findFieldByName("min");
+            EXP_HISTOGRAM_POINT_MAX = expHistPointDesc.findFieldByName("max");
+            Descriptor expHistBucketsDesc = expHistPointDesc.findNestedTypeByName("Buckets");
+            EXP_HISTOGRAM_BUCKETS_OFFSET = expHistBucketsDesc.findFieldByName("offset");
+            EXP_HISTOGRAM_BUCKETS_COUNTS = expHistBucketsDesc.findFieldByName("bucket_counts");
+            EXP_HISTOGRAM_TEMPORALITY = metricsFile.findMessageTypeByName("ExponentialHistogram")
+                    .findFieldByName("aggregation_temporality");
             SUMMARY_POINT_TIME_UNIX_NANO = summaryPointDesc.findFieldByName("time_unix_nano");
             SUMMARY_POINT_ATTRIBUTES = summaryPointDesc.findFieldByName("attributes");
 
@@ -191,6 +253,16 @@ final class OtlpDescriptors {
             }
             return new String(input.readAllBytes(), StandardCharsets.UTF_8);
         }
+    }
+
+    /** An attribute whose value is a string. */
+    static DynamicMessage keyValue(String key, String value) {
+        return DynamicMessage.newBuilder(KV_KEY.getContainingType())
+                .setField(KV_KEY, key)
+                .setField(KV_VALUE, DynamicMessage.newBuilder(STRING_VALUE.getContainingType())
+                        .setField(STRING_VALUE, value)
+                        .build())
+                .build();
     }
 
     private OtlpDescriptors() {}

@@ -1,19 +1,20 @@
 package io.floci.aws.services.resourceexplorer2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.resourceexplorer2.model.Index;
 import io.floci.aws.services.resourceexplorer2.model.View;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -47,7 +48,7 @@ class ResourceExplorer2PaginationOrderingTest {
     private final StorageBackend<String, View> viewStore = new InMemoryStorage<>();
     private final StorageBackend<String, String> defaultViewStore = new InMemoryStorage<>();
     private final RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     /** Zero-padded so lexical ARN order matches creation order, keeping the assertions readable. */
     private static String arn(int i) {
@@ -98,7 +99,7 @@ class ResourceExplorer2PaginationOrderingTest {
     private static List<String> arnsOf(ObjectNode response) {
         List<String> out = new ArrayList<>();
         for (JsonNode n : response.get("Resources")) {
-            out.add(n.get("Arn").asText());
+            out.add(n.get("Arn").asString());
         }
         return out;
     }
@@ -116,7 +117,7 @@ class ResourceExplorer2PaginationOrderingTest {
         do {
             ObjectNode r = service.listResources(null, 5, token, null, REGION);
             seen.addAll(arnsOf(r));
-            token = r.has("NextToken") ? r.get("NextToken").asText() : null;
+            token = r.has("NextToken") ? r.get("NextToken").asString() : null;
         } while (token != null);
 
         // Nothing dropped, nothing repeated — and in the order the offsets assume.
@@ -140,7 +141,7 @@ class ResourceExplorer2PaginationOrderingTest {
         do {
             ObjectNode r = service.search("", 5, token, null, REGION);
             seen.addAll(arnsOf(r));
-            token = r.has("NextToken") ? r.get("NextToken").asText() : null;
+            token = r.has("NextToken") ? r.get("NextToken").asString() : null;
         } while (token != null);
 
         assertEquals(25, seen.size());
@@ -157,7 +158,7 @@ class ResourceExplorer2PaginationOrderingTest {
 
         ObjectNode first = service.listResources(null, 5, null, null, REGION);
         List<String> seen = new ArrayList<>(arnsOf(first));
-        String token = first.get("NextToken").asText();
+        String token = first.get("NextToken").asString();
 
         // A resource appears between the two calls, as it would in a live emulator.
         provider.add(arn(99));
@@ -165,7 +166,7 @@ class ResourceExplorer2PaginationOrderingTest {
         do {
             ObjectNode r = service.listResources(null, 5, token, null, REGION);
             seen.addAll(arnsOf(r));
-            token = r.has("NextToken") ? r.get("NextToken").asText() : null;
+            token = r.has("NextToken") ? r.get("NextToken").asString() : null;
         } while (token != null);
 
         // The insert sorts past the pages already read, so it is appended rather than shifting the
@@ -213,9 +214,9 @@ class ResourceExplorer2PaginationOrderingTest {
         do {
             ObjectNode r = service.listSupportedResourceTypes(5, token);
             for (JsonNode n : r.get("ResourceTypes")) {
-                seen.add(n.get("ResourceType").asText());
+                seen.add(n.get("ResourceType").asString());
             }
-            token = r.has("NextToken") ? r.get("NextToken").asText() : null;
+            token = r.has("NextToken") ? r.get("NextToken").asString() : null;
         } while (token != null);
 
         List<String> expected = new ArrayList<>();

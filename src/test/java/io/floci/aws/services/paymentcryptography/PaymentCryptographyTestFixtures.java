@@ -1,9 +1,10 @@
 package io.floci.aws.services.paymentcryptography;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyKey;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -26,6 +27,34 @@ final class PaymentCryptographyTestFixtures {
 
     private PaymentCryptographyTestFixtures() {
     }
+
+    /**
+     * The members the parameters of an operation fill.
+     *
+     * <p>The import and the export fill members of the same names but not the same
+     * members, and the test classes that serve them ask for the same table, so it is
+     * here.
+     *
+     * @param operation the operation the parameters are for
+     * @param materialType the material type the parameters are for
+     * @param tokenMember the member the token is in
+     * @param algorithmMember the member the algorithm is in
+     * @param certificateMember the member the certificate is in
+     * @param chainMember the member the certificate chain is in
+     */
+    record ParameterMembers(String operation, String materialType, String tokenMember,
+            String algorithmMember, String certificateMember, String chainMember) {
+    }
+
+    /** The members the parameters of the import fill. */
+    static final ParameterMembers IMPORT_PARAMETERS = new ParameterMembers("Import",
+            "KEY_CRYPTOGRAM", "ImportToken", "WrappingKeyAlgorithm", "WrappingKeyCertificate",
+            "WrappingKeyCertificateChain");
+
+    /** The members the parameters of the export fill. */
+    static final ParameterMembers EXPORT_PARAMETERS = new ParameterMembers("Export",
+            "TR34_KEY_BLOCK", "ExportToken", "SigningKeyAlgorithm", "SigningKeyCertificate",
+            "SigningKeyCertificateChain");
 
     /**
      * A key of the algorithm and the usage, with the modes of use the test names.
@@ -75,7 +104,7 @@ final class PaymentCryptographyTestFixtures {
      * @return the body
      */
     static JsonNode request(Map<String, Object> members) {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         ObjectNode node = mapper.createObjectNode();
         members.forEach((name, value) -> {
             if (value instanceof JsonNode json) {

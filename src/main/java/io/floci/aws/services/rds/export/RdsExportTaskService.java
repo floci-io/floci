@@ -1,22 +1,23 @@
 package io.floci.aws.services.rds.export;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
+import io.floci.aws.core.common.concurrent.WorkerResetFence;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.ExportTask;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Observes;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -28,7 +29,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executor;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 
 /**
@@ -49,8 +49,6 @@ public class RdsExportTaskService implements Resettable {
     private static final Logger LOG = Logger.getLogger(RdsExportTaskService.class);
 
     static final String RESTART_FAILURE_CAUSE = "The emulator restarted before the export finished";
-    static final long RESET_DRAIN_TIMEOUT_MILLIS = 5_000L;
-    private static final long RESET_ADMISSION_WAIT_MILLIS = 30_000L;
     static final long GIB = 1_073_741_824L;
     private static final String KEY_PREFIX = "export-task::";
 
@@ -69,13 +67,11 @@ public class RdsExportTaskService implements Resettable {
     private final Clock clock;
     private final Executor workers;
     private final Object lock = new Object();
-    // Reset support, following SesExportJobService: beforeReset bumps the generation so a running
-    // worker stops writing, then waits for the workers already running, for a bounded time. A
-    // StartExportTask arriving meanwhile waits for afterReset rather than being wiped by it.
-    private final AtomicInteger generation = new AtomicInteger();
-    private boolean resetting;
-    private final Object workerMonitor = new Object();
-    private int activeWorkers;
+    // A running worker stops writing once a reset begins; a StartExportTask arriving meanwhile waits
+    // for the reset to finish rather than being wiped by it.
+    private final WorkerResetFence resetFence = new WorkerResetFence(lock, "RDS export",
+            () -> new AwsException("Throttling",
+                    "Export tasks are not accepted while the emulator is resetting.", 429));
 
     @Inject
     public RdsExportTaskService(StorageFactory storageFactory, RdsService rdsService, S3Service s3Service,
@@ -143,18 +139,18 @@ public class RdsExportTaskService implements Resettable {
         task.setRuntimeVolumeId("export-" + UUID.randomUUID().toString().replace("-", "").substring(0, 16));
 
         synchronized (lock) {
-            awaitResetFinished();
+            int startedIn = resetFence.admit();
             if (tasks.get(key(effectiveRegion, exportTaskIdentifier)).isPresent()) {
                 throw new AwsException("ExportTaskAlreadyExists",
                         "The export task with the ID " + exportTaskIdentifier + " already exists.", 400);
             }
             tasks.put(key(effectiveRegion, exportTaskIdentifier), task);
             ExportTask started = new ExportTask(task);
-            int startedIn = generation.get();
             // The worker runs on a fresh thread, where account-aware storage would otherwise fall
             // back to the default account and never find this task again.
             workers.execute(() -> RequestScopes.runAs(accountId, effectiveRegion,
-                    () -> run(effectiveRegion, exportTaskIdentifier, source, bucketInAnotherRegion, startedIn)));
+                    () -> resetFence.run(() -> runTask(effectiveRegion, exportTaskIdentifier, source,
+                            bucketInAnotherRegion, startedIn))));
             return started;
         }
     }
@@ -200,47 +196,10 @@ public class RdsExportTaskService implements Resettable {
         }
     }
 
-    // Holds lock. A start arriving while a reset drains would capture the already-bumped generation,
-    // so its task would be wiped by clear() after it was admitted. It waits for afterReset.
-    private void awaitResetFinished() {
-        long deadline = System.currentTimeMillis() + RESET_ADMISSION_WAIT_MILLIS;
-        while (resetting) {
-            long remaining = deadline - System.currentTimeMillis();
-            if (remaining <= 0) {
-                throw resettingNow();
-            }
-            try {
-                lock.wait(remaining);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw resettingNow();
-            }
-        }
-    }
-
-    private static AwsException resettingNow() {
-        return new AwsException("Throttling", "Export tasks are not accepted while the emulator is resetting.", 429);
-    }
-
-    private void run(String region, String taskId, SnapshotExportSource source, boolean bucketInAnotherRegion,
-                     int startedIn) {
-        synchronized (workerMonitor) {
-            activeWorkers++;
-        }
-        try {
-            runTask(region, taskId, source, bucketInAnotherRegion, startedIn);
-        } finally {
-            synchronized (workerMonitor) {
-                activeWorkers--;
-                workerMonitor.notifyAll();
-            }
-        }
-    }
-
     private void runTask(String region, String taskId, SnapshotExportSource source, boolean bucketInAnotherRegion,
                          int startedIn) {
         Optional<ExportTask> current = tasks.get(key(region, taskId));
-        if (current.isEmpty() || current.get().isTerminal() || generation.get() != startedIn) {
+        if (current.isEmpty() || current.get().isTerminal() || !resetFence.isCurrent(startedIn)) {
             return;
         }
         if (ExportTask.STATUS_CANCELING.equals(current.get().getStatus())) {
@@ -285,7 +244,7 @@ public class RdsExportTaskService implements Resettable {
 
             @Override
             public boolean abandonedByReset() {
-                return generation.get() != startedIn;
+                return !resetFence.isCurrent(startedIn);
             }
         };
         try {
@@ -302,7 +261,7 @@ public class RdsExportTaskService implements Resettable {
     private void finish(String region, String taskId, int startedIn, String status, String failureCause,
                         SnapshotExporter.Outcome outcome) {
         synchronized (lock) {
-            if (generation.get() != startedIn) {
+            if (!resetFence.isCurrent(startedIn)) {
                 LOG.infov("RDS export task {0} abandoned by an emulator reset", taskId);
                 return;
             }
@@ -428,39 +387,12 @@ public class RdsExportTaskService implements Resettable {
 
     @Override
     public void beforeReset() {
-        synchronized (lock) {
-            resetting = true;
-            generation.incrementAndGet();
-        }
-        boolean interrupted = false;
-        long deadline = System.currentTimeMillis() + RESET_DRAIN_TIMEOUT_MILLIS;
-        synchronized (workerMonitor) {
-            while (activeWorkers > 0) {
-                long remaining = deadline - System.currentTimeMillis();
-                if (remaining <= 0) {
-                    LOG.warnv("{0} RDS export worker(s) still running after {1}ms",
-                            activeWorkers, RESET_DRAIN_TIMEOUT_MILLIS);
-                    break;
-                }
-                try {
-                    workerMonitor.wait(remaining);
-                } catch (InterruptedException e) {
-                    // Keep draining to the deadline; the interrupt is re-asserted on the way out.
-                    interrupted = true;
-                }
-            }
-        }
-        if (interrupted) {
-            Thread.currentThread().interrupt();
-        }
+        resetFence.beforeReset();
     }
 
     @Override
     public void afterReset() {
-        synchronized (lock) {
-            resetting = false;
-            lock.notifyAll();
-        }
+        resetFence.afterReset();
     }
 
     @Override

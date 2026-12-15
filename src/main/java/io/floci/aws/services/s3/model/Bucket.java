@@ -35,6 +35,7 @@ public class Bucket {
     private boolean ownershipEnforced;
     private String requestPaymentPayer; // "BucketOwner" (default) or "Requester"; null until first PUT
     private String accelerateStatus; // "Enabled" or "Suspended"; null until first PUT
+    private String abacStatus; // "Enabled" or "Disabled"; null until the first PutBucketAbac, read as "Disabled"
     private String region;
     private boolean serviceOwned;
     private WebsiteConfiguration websiteConfiguration;
@@ -142,6 +143,9 @@ public class Bucket {
 
     public String getRequestPaymentPayer() { return requestPaymentPayer; }
     public void setRequestPaymentPayer(String requestPaymentPayer) { this.requestPaymentPayer = requestPaymentPayer; }
+
+    public String getAbacStatus() { return abacStatus; }
+    public void setAbacStatus(String abacStatus) { this.abacStatus = abacStatus; }
 
     public String getAccelerateStatus() { return accelerateStatus; }
     public void setAccelerateStatus(String accelerateStatus) { this.accelerateStatus = accelerateStatus; }

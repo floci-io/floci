@@ -1,6 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.HistoryEvent;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
@@ -8,6 +8,7 @@ import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -22,7 +23,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
@@ -103,7 +103,7 @@ class AslExecutorParallelCutTest {
     private static final String FAST_RESULT_BRANCH = """
             {"StartAt":"Out","States":{"Out":{"Type":"Pass","Result":"fast","End":true}}}""";
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private StepFunctionsService sfnService;
     private List<HistoryEvent> history;
     private Runnable nestedWaitStarted = () -> { };
@@ -134,7 +134,7 @@ class AslExecutorParallelCutTest {
         HistoryEvent parallelFailed = eventOfType("ParallelStateFailed");
         assertEquals(failure, parallelFailed.getPreviousEventId().longValue());
         assertTrue(aborted.get(0).getId() < parallelFailed.getId());
-        verify(sfnService, timeout(5_000)).stopExecution(eq(CHILD_ARN), eq(ABORT_CAUSE), isNull());
+        verify(sfnService, timeout(5_000)).stopChildExecution(eq(CHILD_ARN), eq(ABORT_CAUSE));
     }
 
     /** Fails against a declaration-order join after the default 300 s Task timeout; the limit ends it sooner. */
@@ -150,7 +150,7 @@ class AslExecutorParallelCutTest {
         assertEquals(failure, aborted.getPreviousEventId().longValue());
         assertEquals(failure, eventOfType("ParallelStateFailed").getPreviousEventId().longValue());
         assertTrue(aborted.getId() < eventOfType("ParallelStateFailed").getId());
-        verify(sfnService, timeout(5_000)).stopExecution(eq(CHILD_ARN), eq(ABORT_CAUSE), isNull());
+        verify(sfnService, timeout(5_000)).stopChildExecution(eq(CHILD_ARN), eq(ABORT_CAUSE));
     }
 
     /** The earlier branch's Wait really sleeps 20 s; a declaration-order join sees the failure only then. */
@@ -188,7 +188,7 @@ class AslExecutorParallelCutTest {
         assertEquals(2, aborted.size(), types().toString());
         assertTrue(aborted.stream().allMatch(event -> event.getPreviousEventId() == failure), types().toString());
         assertEquals(failure, eventOfType("ParallelStateFailed").getPreviousEventId().longValue());
-        verify(sfnService, timeout(5_000).times(2)).stopExecution(eq(CHILD_ARN), eq(ABORT_CAUSE), isNull());
+        verify(sfnService, timeout(5_000).times(2)).stopChildExecution(eq(CHILD_ARN), eq(ABORT_CAUSE));
     }
 
     @Test
@@ -223,7 +223,7 @@ class AslExecutorParallelCutTest {
         assertEquals("Boom", execution.getError());
         assertEquals("sibling failed", execution.getCause());
         assertEquals(1, eventsOfType("MapIterationFailed").size(), types().toString());
-        verify(sfnService, timeout(5_000)).stopExecution(eq(CHILD_ARN), eq(ABORT_CAUSE), isNull());
+        verify(sfnService, timeout(5_000)).stopChildExecution(eq(CHILD_ARN), eq(ABORT_CAUSE));
     }
 
     /**
@@ -248,7 +248,7 @@ class AslExecutorParallelCutTest {
         assertNull(tail.get(1).getDetails());
         assertEquals(Map.of("name", "P", "index", 1), tail.get(2).getDetails());
         assertEquals(tail.get(3).getId(), tail.get(4).getPreviousEventId().longValue());
-        verify(sfnService, timeout(5_000)).stopExecution(eq(CHILD_ARN), eq(ABORT_CAUSE), isNull());
+        verify(sfnService, timeout(5_000)).stopChildExecution(eq(CHILD_ARN), eq(ABORT_CAUSE));
     }
 
     @Test
@@ -359,7 +359,7 @@ class AslExecutorParallelCutTest {
 
         assertEquals("TIMED_OUT", execution.getStatus());
         assertTrue(types().stream().noneMatch(type -> type.endsWith("StateAborted")), types().toString());
-        verify(sfnService, timeout(5_000)).stopExecution(eq(CHILD_ARN), eq(ABORT_CAUSE), isNull());
+        verify(sfnService, timeout(5_000)).stopChildExecution(eq(CHILD_ARN), eq(ABORT_CAUSE));
     }
 
     private static Execution child() {

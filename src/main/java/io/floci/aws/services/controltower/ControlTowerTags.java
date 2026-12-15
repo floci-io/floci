@@ -1,7 +1,7 @@
 package io.floci.aws.services.controltower;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
+import tools.jackson.databind.JsonNode;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -28,11 +28,11 @@ final class ControlTowerTags {
             throw invalid();
         }
         Map<String, String> values = new LinkedHashMap<>();
-        tags.fields().forEachRemaining(entry -> {
-            if (!entry.getValue().isTextual()) {
+        tags.properties().iterator().forEachRemaining(entry -> {
+            if (!entry.getValue().isString()) {
                 throw invalid();
             }
-            values.put(entry.getKey(), entry.getValue().textValue());
+            values.put(entry.getKey(), entry.getValue().stringValue(null));
         });
         validate(values);
         return values;

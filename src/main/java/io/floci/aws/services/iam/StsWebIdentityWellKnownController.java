@@ -3,6 +3,7 @@ package io.floci.aws.services.iam;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.iam.WebIdentityTokenIssuer.Algorithm;
 import io.floci.aws.services.iam.WebIdentityTokenIssuer.PublishedKey;
@@ -40,7 +41,7 @@ import java.util.Map;
  */
 @ApplicationScoped
 @Path("_floci/sts/web-identity/{issuerId}/.well-known")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class StsWebIdentityWellKnownController {
 
     /** The byte length of a P-384 coordinate, which a JWK carries at full length. */

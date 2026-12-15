@@ -16,6 +16,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -156,6 +157,18 @@ class SigV4RequestValidatorTest {
     }
 
     @Test
+    void validateRefusesATokenSignedForATimeLaterThanTheClockSkewAllows() throws Exception {
+        IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDRDS", "secret-rds");
+        String later = SigV4TokenTestHelper.createRdsToken("db.example.local", 5432, "app_user",
+                "AKIDRDS", "secret-rds", Instant.now().plus(Duration.ofDays(30)), 900);
+        String withinSkew = SigV4TokenTestHelper.createRdsToken("db.example.local", 5432, "app_user",
+                "AKIDRDS", "secret-rds", Instant.now().plus(Duration.ofMinutes(10)), 900);
+
+        assertFalse(validate(iamService, later));
+        assertTrue(validate(iamService, withinSkew));
+    }
+
+    @Test
     void validateTakesAnExpiredTokenOnlyWithinTheGraceItIsGiven() throws Exception {
         IamService iamService = IamServiceTestHelper.iamServiceWithAccessKey("AKIDDSQL", "secret-dsql");
         String token = SigV4TokenTestHelper.createDsqlToken("abc.dsql.eu-west-1.localhost.floci.io", "eu-west-1",
@@ -217,5 +230,23 @@ class SigV4RequestValidatorTest {
         String rawQuery = token.substring(token.indexOf('?') + 1);
         return new SigV4RequestValidator(iamService).validate(
                 rawQuery, "db.example.local:5432", "DBUser", true, null, "RDS IAM token");
+    }
+
+    @Test
+    void sanitizeForLogStripsControlCharacters() {
+        assertEquals("AKIDINJECTEDLINE", SigV4RequestValidator.sanitizeForLog("AKID\r\nINJECTEDLINE\r\n\u0000\u0085"));
+    }
+
+    @Test
+    void sanitizeForLogStripsUnicodeLineSeparatorsAndFormatCharacters() {
+        assertEquals("AKIDraj.tegdiw",
+                SigV4RequestValidator.sanitizeForLog("AKID\u2028\u2029\u202Eraj.tegdiw\u202C\u200B\uFEFF"));
+    }
+
+    @Test
+    void sanitizeForLogKeepsPrintableTextAndNull() {
+        assertEquals("com/example/wid get-1.0.jar \u00e9\u65e5",
+                SigV4RequestValidator.sanitizeForLog("com/example/wid get-1.0.jar \u00e9\u65e5"));
+        assertNull(SigV4RequestValidator.sanitizeForLog(null));
     }
 }

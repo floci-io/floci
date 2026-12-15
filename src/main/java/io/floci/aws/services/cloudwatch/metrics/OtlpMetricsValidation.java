@@ -191,8 +191,12 @@ final class OtlpMetricsValidation {
         String metricUnit = (String) context.metric().getField(OtlpDescriptors.METRIC_UNIT);
         String scopeName = (String) scopeProto.getField(OtlpDescriptors.SCOPE_NAME);
         String scopeVersion = (String) scopeProto.getField(OtlpDescriptors.SCOPE_VERSION);
+        // "The maximum combined size of all labels and label values accepted for a series per datapoint": the schema
+        // URLs are labels of the series too, @resource.@schema_url and @instrumentation.@schema_url in PromQL.
+        String resourceSchemaUrl = (String) context.resource().getField(OtlpDescriptors.RESOURCE_METRICS_SCHEMA_URL);
+        String scopeSchemaUrl = (String) context.scope().getField(OtlpDescriptors.SCOPE_METRICS_SCHEMA_URL);
         long metadataSize = utf8Size(metricName) + utf8Size(metricUnit)
-                + utf8Size(scopeName) + utf8Size(scopeVersion)
+                + utf8Size(scopeName) + utf8Size(scopeVersion) + utf8Size(resourceSchemaUrl) + utf8Size(scopeSchemaUrl)
                 + attributesSize(resourceAttributes) + attributesSize(scopeAttributes) + attributesSize(attributes);
         if (metadataSize > MAX_METADATA_BYTES) {
             return "Maximum size of datapoint metadata exceeded: 40 KB [" + path + "].";

@@ -1,17 +1,19 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.s3vectors.S3VectorsService;
 import io.floci.aws.services.s3vectors.model.VectorBucket;
 import io.floci.aws.services.s3vectors.model.VectorIndex;
 import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -24,7 +26,7 @@ import java.util.regex.Pattern;
 @ApplicationScoped
 public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String PROPERTIES = "__FlociS3VectorsProperties";
     private static final String PROPERTIES_PRIOR = "__FlociS3VectorsPropertiesBeforeUpdate";
     private static final String TAG_SNAPSHOT = "__FlociS3VectorsTagsBeforeUpdate";
@@ -75,7 +77,7 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
         } else {
             String name = physicalName(props, "VectorBucketName", resource, ctx);
             rejectSameNameReplacement(ctx, updatesEntity, "bucket/" + name);
-            bucket = service.createVectorBucket(name, encryption(props, ctx, "AES256"), tags, ctx.region());
+            bucket = service.createVectorBucket(name, encryption(props, ctx, "AES256", true), tags, ctx.region());
         }
         resource.setPhysicalId(bucket.getVectorBucketArn());
         resource.getAttributes().put("VectorBucketArn", bucket.getVectorBucketArn());
@@ -109,11 +111,11 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
                     throw validation("NonFilterableMetadataKeys must be a list of strings.");
                 }
                 for (JsonNode key : metadataKeys) {
-                    keys.add(key.isTextual() ? key.textValue() : null);
+                    keys.add(key.isString() ? key.stringValue(null) : null);
                 }
             }
             index = service.createIndex(bucketName, name, dimension, dataType, distanceMetric,
-                    keys, encryption(props, ctx, null), tags, ctx.region());
+                    keys, encryption(props, ctx, null, false), tags, ctx.region());
         }
         resource.setPhysicalId(index.getIndexArn());
         resource.getAttributes().put("IndexArn", index.getIndexArn());
@@ -155,7 +157,12 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
         return S3VectorsService.arnParts(arn, index, "ValidationError");
     }
 
-    private static Object encryption(JsonNode props, ProvisionContext ctx, String defaultType) {
+    /**
+     * The encryption configuration {@code props} give, with {@code defaultType} for a left-out SseType. A KmsKeyArn
+     * goes only with aws:kms, and with {@code keyWithKms} it is required there too, as the reference says of a
+     * vector bucket's: "required if and only if SseType is set to aws:kms".
+     */
+    private static Object encryption(JsonNode props, ProvisionContext ctx, String defaultType, boolean keyWithKms) {
         JsonNode config = props.path("EncryptionConfiguration");
         if (config.isMissingNode() || config.isNull()) {
             return null;
@@ -168,6 +175,9 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
         if ((type != null && !"AES256".equals(type) && !"aws:kms".equals(type))
                 || (key != null && !"aws:kms".equals(type))) {
             throw validation("EncryptionConfiguration requires AES256 or aws:kms; KmsKeyArn requires aws:kms.");
+        }
+        if (keyWithKms && key == null && "aws:kms".equals(type)) {
+            throw validation("KmsKeyArn is required when SseType is aws:kms.");
         }
         if (type == null) {
             return null;
@@ -198,7 +208,7 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
     private static JsonNode readJson(String json) {
         try {
             return MAPPER.readTree(json);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Cannot read S3 Vectors CloudFormation update state", e);
         }
     }
@@ -250,7 +260,7 @@ public class S3VectorsCfnProvisioner implements CfnResourceProvisioner {
             return false;
         }
         Map<String, String> tags = new LinkedHashMap<>();
-        readJson(snapshot).fields().forEachRemaining(entry -> tags.put(entry.getKey(), entry.getValue().asText()));
+        readJson(snapshot).properties().iterator().forEachRemaining(entry -> tags.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
         String region = AwsArnUtils.parse(resource.getPhysicalId()).region();
         boolean index = "AWS::S3Vectors::Index".equals(resource.getResourceType());
         String[] parts = arnParts(resource.getPhysicalId(), index);

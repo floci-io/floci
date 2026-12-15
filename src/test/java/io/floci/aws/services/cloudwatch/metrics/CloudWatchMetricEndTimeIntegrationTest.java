@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -50,7 +49,7 @@ class CloudWatchMetricEndTimeIntegrationTest {
     }
 
     @Test
-    void queryAndJsonExcludeTheSharedBoundary() throws JsonProcessingException {
+    void queryAndJsonExcludeTheSharedBoundary() {
         String namespace = "EndBoundary/" + UUID.randomUUID();
         Instant start = Instant.now().truncatedTo(ChronoUnit.HOURS).minus(2, ChronoUnit.HOURS);
         Instant end = start.plus(1, ChronoUnit.HOURS);

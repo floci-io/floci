@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshift;
 
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.redshiftserverless.RedshiftServerlessService;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.QueryRequests;
@@ -17,7 +18,6 @@ import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -154,7 +154,7 @@ class RedshiftServerlessZeroEtlDockerNightlyIntegrationTest {
         // that does not resolve from the test JVM.
         String url = "jdbc:postgresql://127.0.0.1:" + endpointPort + "/" + DATABASE;
         List<String> eventIds = new ArrayList<>();
-        try (Connection connection = DriverManager.getConnection(url, "admin", ADMIN_PASSWORD);
+        try (Connection connection = JdbcConnections.open(url, "admin", ADMIN_PASSWORD);
              Statement statement = connection.createStatement();
              ResultSet rows = statement.executeQuery("SELECT event_id, new_image_json FROM " + landingTable)) {
             while (rows.next()) {

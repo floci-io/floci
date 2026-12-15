@@ -1,12 +1,13 @@
 package io.floci.aws.services.ec2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.storage.StorageBackend;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.util.Map;
 
@@ -28,6 +29,9 @@ public class Ec2EbsEncryptionService {
     /** The AWS-managed EBS key every account starts with. */
     static final String AWS_MANAGED_KEY_ALIAS = "alias/aws/ebs";
 
+    /** The defaults every account starts with: new volumes are not encrypted by default, and take the AWS key. */
+    static final EbsDefaults STARTING_DEFAULTS = new EbsDefaults(false, AWS_MANAGED_KEY_ALIAS);
+
     private static final String ENABLED_SUFFIX = "enabled";
     private static final String KMS_KEY_SUFFIX = "kmsKeyId";
 
@@ -45,7 +49,7 @@ public class Ec2EbsEncryptionService {
     }
 
     public boolean getEbsEncryptionByDefault(String region) {
-        return settings.get(key(region, ENABLED_SUFFIX)).map(Boolean::parseBoolean).orElse(false);
+        return encryptedByDefault(settings.get(key(region, ENABLED_SUFFIX)).orElse(null));
     }
 
     public boolean enableEbsEncryptionByDefault(String region) {
@@ -61,7 +65,33 @@ public class Ec2EbsEncryptionService {
     }
 
     public String getEbsDefaultKmsKeyId(String region) {
-        return settings.get(key(region, KMS_KEY_SUFFIX)).orElse(AWS_MANAGED_KEY_ALIAS);
+        return defaultKmsKeyId(settings.get(key(region, KMS_KEY_SUFFIX)).orElse(null));
+    }
+
+    /**
+     * {@link #getEbsEncryptionByDefault} and {@link #getEbsDefaultKmsKeyId} of {@code accountId}, read without moving a
+     * setting stored before accounts, for a check of what a request will make before it makes it.
+     */
+    EbsDefaults heldEbsDefaults(String accountId, String region) {
+        return new EbsDefaults(
+                encryptedByDefault(AccountAwareStorageBackend.readInAccount(settings, accountId,
+                        key(region, ENABLED_SUFFIX)).orElse(null)),
+                defaultKmsKeyId(AccountAwareStorageBackend.readInAccount(settings, accountId,
+                        key(region, KMS_KEY_SUFFIX)).orElse(null)));
+    }
+
+    /** Whether the stored setting, null for none, encrypts new volumes by default. */
+    private static boolean encryptedByDefault(String stored) {
+        return stored == null ? STARTING_DEFAULTS.encryptedByDefault() : Boolean.parseBoolean(stored);
+    }
+
+    /** The key the stored setting, null for none, encrypts a volume naming none with. */
+    private static String defaultKmsKeyId(String stored) {
+        return stored == null ? STARTING_DEFAULTS.kmsKeyId() : stored;
+    }
+
+    /** Whether a Region encrypts new volumes by default, and the key it encrypts one naming none with. */
+    record EbsDefaults(boolean encryptedByDefault, String kmsKeyId) {
     }
 
     public String modifyEbsDefaultKmsKeyId(String region, String kmsKeyId) {

@@ -1,14 +1,15 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AccountResolver;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
+import io.floci.aws.core.common.AwsQueryServiceResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestSourceAddress;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.cloudtrail.CloudTrailService;
+import io.floci.aws.services.cloudtrail.CloudTrailShapes;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.ext.web.RoutingContext;
@@ -16,6 +17,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Optional;
 
@@ -33,7 +35,7 @@ import java.util.Optional;
  * CloudTrail redacts the responseElements information", and the call's result otherwise. Which
  * call is read-only is AWS's Service Reference's access level ({@link IamActionResources#isReadOnly});
  * how each member is named and typed, which members are left out as sensitive, and the name each
- * error is recorded under are botocore's IAM model ({@link IamCloudTrailShapes}).
+ * error is recorded under are botocore's IAM model ({@link CloudTrailShapes}).
  *
  * <p>A call IAM enforcement refuses carries the code, the message and the request ID its refusal
  * answered with, so the record and the response match, and {@code "requestParameters": null}, as AWS
@@ -83,20 +85,20 @@ public class IamCloudTrailEvents {
         // A read-only call's result is left out: "When logging a read-only event, CloudTrail redacts
         // the responseElements information".
         ObjectNode result = answer.errorCode() == null && !IamActionResources.isReadOnly(action)
-                ? IamCloudTrailShapes.get().result(action, xml) : null;
+                ? CloudTrailShapes.of("iam").result(action, xml) : null;
         cloudTrail.emitManagementEvent(event(action, params, accounts.extractAccessKeyId(authorization), caller,
                 requestContext.getRegion(), request(currentRequest.getCurrent()), result, answer));
     }
 
     /**
      * The record of a call IAM enforcement refused with {@code refusal} before IAM ran it, named after the
-     * request's {@code Action} and carrying the code, message and request ID the refusal answered with; null
-     * for a request that names none.
+     * call the request names as the Query controller reads it ({@code Action}, else {@code Operation}) and
+     * carrying the code, message and request ID the refusal answered with; null for a request that names none.
      */
     public static CloudTrailService.ManagementEventInput denied(MultivaluedMap<String, String> params,
                                                                 String accessKeyId, String region,
                                                                 RoutingContext routingContext, Response refusal) {
-        String action = params.getFirst("Action");
+        String action = AwsQueryServiceResolver.action(params);
         if (action == null || action.isBlank()) {
             return null;
         }
@@ -105,7 +107,7 @@ public class IamCloudTrailEvents {
     }
 
     /** The request ID a Query response answered with, and for a failed one its error's code and message. */
-    private record Answer(String requestId, String errorCode, String errorMessage) {
+    record Answer(String requestId, String errorCode, String errorMessage) {
 
         static Answer of(String xml, boolean failed) {
             String code = failed ? XmlParser.extractFirst(xml, "Code", null) : null;
@@ -124,7 +126,7 @@ public class IamCloudTrailEvents {
                                                                 Answer answer) {
         String sourceIp = request == null ? null : RequestSourceAddress.of(request);
         String userAgent = request == null ? null : request.getHeader("User-Agent");
-        IamCloudTrailShapes shapes = IamCloudTrailShapes.get();
+        CloudTrailShapes shapes = CloudTrailShapes.of("iam");
         // IAM's events are recorded in the Region IAM's global endpoint signs for in the request's
         // partition, and as a global service's, which only a trail including global service events records.
         Optional<AwsPartition.GlobalEndpoint> iam = AwsPartitions.forRegionOrCommercial(region).globalEndpoint("iam");
@@ -132,6 +134,7 @@ public class IamCloudTrailEvents {
                 iam.map(AwsPartition.GlobalEndpoint::signingRegion).orElse(region), accessKeyId,
                 params == null ? null : shapes.requestParameters(action, params), result,
                 IamActionResources.isReadOnly(action), sourceIp, userAgent, answer.requestId(),
-                shapes.recordedErrorCode(answer.errorCode()), answer.errorMessage(), iam.isPresent(), caller);
+                shapes.recordedErrorCode(answer.errorCode()), answer.errorMessage(), iam.isPresent(), caller,
+                null, null);
     }
 }

@@ -1,13 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iot.IotAuthorizerService;
@@ -15,6 +9,13 @@ import io.floci.aws.services.iot.model.IotAuthorizer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -53,7 +54,7 @@ import static org.mockito.Mockito.when;
  */
 class IotAuthorizerCfnProvisionerTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
     private static final String STACK = "my-stack";
@@ -67,6 +68,7 @@ class IotAuthorizerCfnProvisionerTest {
     private final IotAuthorizerCfnProvisioner provisioner = new IotAuthorizerCfnProvisioner(service);
     /** What the mocked service holds, so describe and the tag calls see what earlier calls stored. */
     private final Map<String, IotAuthorizer> authorizers = new HashMap<>();
+    private JsonNode previousProperties;
 
     @BeforeEach
     void setUp() {
@@ -76,7 +78,7 @@ class IotAuthorizerCfnProvisionerTest {
             if (node == null || node.isMissingNode() || node.isNull()) {
                 return null;
             }
-            return node.asText();
+            return node.asString();
         });
         when(engine.resolveNode(any())).thenAnswer(i -> resolveNode(i.getArgument(0)));
         when(service.createAuthorizer(anyString(), any(), eq(REGION))).thenAnswer(i -> {
@@ -85,17 +87,17 @@ class IotAuthorizerCfnProvisionerTest {
             IotAuthorizer authorizer = new IotAuthorizer();
             authorizer.setAuthorizerName(name);
             authorizer.setAuthorizerArn(arn(name));
-            authorizer.setAuthorizerFunctionArn(body.path("authorizerFunctionArn").asText());
-            authorizer.setStatus(body.path("status").asText("INACTIVE"));
+            authorizer.setAuthorizerFunctionArn(body.path("authorizerFunctionArn").asString());
+            authorizer.setStatus(body.path("status").asString("INACTIVE"));
             authorizer.setSigningDisabled(body.path("signingDisabled").asBoolean(false));
             authorizer.setEnableCachingForHttp(body.path("enableCachingForHttp").asBoolean(false));
-            authorizer.setTokenKeyName(body.path("tokenKeyName").asText(null));
+            authorizer.setTokenKeyName(body.path("tokenKeyName").asString(null));
             if (body.path("tokenSigningPublicKeys").isObject()) {
                 authorizer.setTokenSigningPublicKeys(MAPPER.convertValue(body.get("tokenSigningPublicKeys"),
                         new TypeReference<Map<String, String>>() {}));
             }
             Map<String, String> tags = new TreeMap<>();
-            body.path("tags").forEach(tag -> tags.put(tag.path("Key").asText(), tag.path("Value").asText()));
+            body.path("tags").forEach(tag -> tags.put(tag.path("Key").asString(), tag.path("Value").asString()));
             authorizer.setTags(tags);
             authorizers.put(name, authorizer);
             return authorizer;
@@ -105,13 +107,13 @@ class IotAuthorizerCfnProvisionerTest {
             IotAuthorizer authorizer = stored(i.getArgument(0));
             JsonNode body = i.getArgument(1);
             if (body.has("status")) {
-                authorizer.setStatus(body.get("status").asText());
+                authorizer.setStatus(body.get("status").asString());
             }
             if (body.has("enableCachingForHttp")) {
                 authorizer.setEnableCachingForHttp(body.get("enableCachingForHttp").asBoolean());
             }
             if (body.has("authorizerFunctionArn")) {
-                authorizer.setAuthorizerFunctionArn(body.get("authorizerFunctionArn").asText());
+                authorizer.setAuthorizerFunctionArn(body.get("authorizerFunctionArn").asString());
             }
             return authorizer;
         });
@@ -143,7 +145,7 @@ class IotAuthorizerCfnProvisionerTest {
                  "enableCachingForHttp": true, "tags": [{"Key": "team", "Value": "a"}]}
                 """.formatted(FUNCTION)), REGION);
         assertEquals("auth", resource.getPhysicalId());
-        assertEquals(arn("auth"), resource.getAttributes().get("Arn"));
+        assertEquals(Map.of("Arn", arn("auth")), resource.getAttributes());
         verify(service, never()).tagResource(anyString(), anyMap());
     }
 
@@ -473,15 +475,31 @@ class IotAuthorizerCfnProvisionerTest {
 
     @Test
     void anUnchangedGeneratedNameIsKept() {
-        StackResource resource = create(props(null).put("SigningDisabled", true));
+        StackResource resource = create(signedProperties().set("Tags", tags("team", "a")));
         String generated = resource.getPhysicalId();
         clearInvocations(service);
 
-        update(resource, props(null).put("SigningDisabled", true).put("Status", "ACTIVE"));
+        update(resource, signedProperties().put("Status", "ACTIVE").set("Tags", tags("env", "dev")));
 
         assertEquals(generated, resource.getPhysicalId());
+        verify(service).updateAuthorizer(eq(generated), any(), eq(REGION));
+        assertEquals("ACTIVE", stored(generated).getStatus());
+        verify(service).untagResource(arn(generated), List.of("team"));
+        verify(service).tagResource(arn(generated), Map.of("env", "dev"));
         verify(service, never()).createAuthorizer(anyString(), any(), anyString());
         assertFalse(provisioner.hasReplacementUpdate(resource));
+    }
+
+    @Test
+    void declaringSigningDisabledFalseReplacesAnAuthorizerThatOmittedIt() {
+        StackResource resource = create(signedProperties());
+        assertSigningDefaultChangeReplaces(resource, signedProperties().put("SigningDisabled", false));
+    }
+
+    @Test
+    void droppingSigningDisabledFalseReplacesTheAuthorizer() {
+        StackResource resource = create(signedProperties().put("SigningDisabled", false));
+        assertSigningDefaultChangeReplaces(resource, signedProperties());
     }
 
     @Test
@@ -494,7 +512,12 @@ class IotAuthorizerCfnProvisionerTest {
         String generated = resource.getPhysicalId();
         assertTrue(generated.matches("Auth_[A-Za-z0-9]{12}"), generated);
         verify(service).createAuthorizer(eq(generated), any(), eq(REGION));
+        verify(service, never()).deleteAuthorizer(anyString(), anyString());
         assertEquals("auth", provisioner.updateCleanupPhysicalId(resource));
+
+        commit(resource);
+
+        verify(service).deleteAuthorizer("auth", REGION);
     }
 
     @Test
@@ -539,6 +562,7 @@ class IotAuthorizerCfnProvisionerTest {
         resource.setPhysicalId("Auth-1a2b3c4d");
         resource.getAttributes().put("Arn", "arn:aws:stub:::Auth");
 
+        previousProperties = props(null).put("SigningDisabled", true);
         update(resource, props(null).put("SigningDisabled", true));
 
         String generated = resource.getPhysicalId();
@@ -556,6 +580,7 @@ class IotAuthorizerCfnProvisionerTest {
         resource.setPhysicalId("Auth-1a2b3c4d");
         resource.getAttributes().put("Arn", "arn:aws:stub:::Auth");
 
+        previousProperties = props("auth").put("SigningDisabled", true);
         update(resource, props("auth").put("SigningDisabled", true));
 
         assertEquals("auth", resource.getPhysicalId());
@@ -583,6 +608,7 @@ class IotAuthorizerCfnProvisionerTest {
         StackResource resource = resource();
         resource.setPhysicalId("Auth-1a2b3c4d");
         resource.getAttributes().put("Arn", "arn:aws:stub:::Auth");
+        previousProperties = props("Auth-1a2b3c4d").put("SigningDisabled", true);
         update(resource, props("Auth-1a2b3c4d").put("SigningDisabled", true));
         verify(service).createAuthorizer(eq("Auth-1a2b3c4d"), any(), eq(REGION));
         clearInvocations(service);
@@ -628,12 +654,35 @@ class IotAuthorizerCfnProvisionerTest {
     private StackResource create(ObjectNode properties) {
         StackResource resource = resource();
         provisioner.provision(resource, properties, new ProvisionContext(engine, REGION, ACCOUNT, STACK));
+        previousProperties = properties;
         return resource;
     }
 
     private void update(StackResource resource, ObjectNode properties) {
-        provisioner.provision(resource, properties,
-                new ProvisionContext(engine, REGION, ACCOUNT, STACK, resource.getPhysicalId()));
+        provisioner.provision(resource, properties, updateContext(resource));
+    }
+
+    private ProvisionContext updateContext(StackResource resource) {
+        return new ProvisionContext(engine, REGION, ACCOUNT, STACK, resource.getPhysicalId(),
+                event -> {}, previousProperties);
+    }
+
+    private void assertSigningDefaultChangeReplaces(StackResource resource, ObjectNode properties) {
+        String original = resource.getPhysicalId();
+        clearInvocations(service);
+        ProvisionContext context = updateContext(resource);
+        assertTrue(context.changes(TYPE, properties).requiresReplacement(),
+                "The change in template declaration requires replacement");
+
+        provisioner.provision(resource, properties, context);
+
+        assertNotEquals(original, resource.getPhysicalId());
+        verify(service).createAuthorizer(eq(resource.getPhysicalId()), any(), eq(REGION));
+        assertEquals(original, provisioner.updateCleanupPhysicalId(resource));
+    }
+
+    private static ObjectNode signedProperties() {
+        return props(null).put("TokenKeyName", "tok").set("TokenSigningPublicKeys", keys());
     }
 
     private void commit(StackResource resource) {
@@ -678,7 +727,7 @@ class IotAuthorizerCfnProvisionerTest {
     private static JsonNode json(String text) {
         try {
             return MAPPER.readTree(text);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalArgumentException(e);
         }
     }
@@ -693,7 +742,7 @@ class IotAuthorizerCfnProvisionerTest {
             return node;
         }
         if (isNoValue(node)) {
-            return TextNode.valueOf("");
+            return StringNode.valueOf("");
         }
         if (node.has("Fn::If")) {
             return resolveNode(node.get("Fn::If").get(2));
@@ -704,7 +753,7 @@ class IotAuthorizerCfnProvisionerTest {
     }
 
     private static boolean isNoValue(JsonNode node) {
-        return node.isObject() && "AWS::NoValue".equals(node.path("Ref").asText());
+        return node.isObject() && "AWS::NoValue".equals(node.path("Ref").asString());
     }
 
     private static String nameOf(String arn) {

@@ -1,15 +1,6 @@
 package io.floci.aws.services.iot.rules;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.ObjectReader;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.BooleanNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.LongNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.iot.rules.RuleSql.Aliased;
 import io.floci.aws.services.iot.rules.RuleSql.ArrayLiteral;
 import io.floci.aws.services.iot.rules.RuleSql.Call;
@@ -25,8 +16,18 @@ import io.floci.aws.services.iot.rules.RuleSql.Path;
 import io.floci.aws.services.iot.rules.RuleSql.Projection;
 import io.floci.aws.services.iot.rules.RuleSql.SelectAll;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
+import tools.jackson.databind.cfg.JsonNodeFeature;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.BooleanNode;
+import tools.jackson.databind.node.LongNode;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
-import java.io.IOException;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -66,7 +67,8 @@ public final class RuleSqlEvaluator {
         this.objectMapper = objectMapper;
         this.payloadReader = objectMapper.reader()
                 .with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
-                .with(JsonNodeFactory.withExactBigDecimals(true));
+                // Decimals keep the scale they arrived with (Jackson 2: JsonNodeFactory.withExactBigDecimals).
+                .without(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES);
         this.clock = clock;
     }
 
@@ -98,7 +100,7 @@ public final class RuleSqlEvaluator {
         try {
             JsonNode document = payloadReader.readTree(payload);
             return document instanceof ObjectNode object ? object : null;
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             LOG.debugv(e, "Topic rule payload is not JSON");
             return null;
         }
@@ -165,10 +167,10 @@ public final class RuleSqlEvaluator {
     private JsonNode call(Call call, RuleSqlContext context, ObjectNode document) {
         return switch (call.function()) {
             case "topic" -> topic(call, context);
-            case "clientid" -> TextNode.valueOf(context.clientId() == null ? NO_MQTT_CLIENT : context.clientId());
+            case "clientid" -> StringNode.valueOf(context.clientId() == null ? NO_MQTT_CLIENT : context.clientId());
             case "timestamp" -> LongNode.valueOf(clock.millis());
-            case "accountid" -> TextNode.valueOf(context.accountId());
-            case "newuuid" -> TextNode.valueOf(UUID.randomUUID().toString());
+            case "accountid" -> StringNode.valueOf(context.accountId());
+            case "newuuid" -> StringNode.valueOf(UUID.randomUUID().toString());
             case "isNull" -> {
                 JsonNode argument = value(call.arguments().getFirst(), context, document);
                 yield BooleanNode.valueOf(argument != null && argument.isNull());
@@ -180,14 +182,14 @@ public final class RuleSqlEvaluator {
 
     private JsonNode topic(Call call, RuleSqlContext context) {
         if (call.arguments().isEmpty()) {
-            return TextNode.valueOf(context.topic());
+            return StringNode.valueOf(context.topic());
         }
         if (!(call.arguments().getFirst() instanceof Literal position)) {
             return null;
         }
         String[] segments = context.topic().split("/", -1);
-        long index = position.value().asLong();
-        return index < 1 || index > segments.length ? null : TextNode.valueOf(segments[(int) index - 1]);
+        long index = JsonNodes.asLong(position.value(), 0L);
+        return index < 1 || index > segments.length ? null : StringNode.valueOf(segments[(int) index - 1]);
     }
 
     private JsonNode stringPredicate(Call call, RuleSqlContext context, ObjectNode document) {
@@ -222,10 +224,10 @@ public final class RuleSqlEvaluator {
         if (value == null || value.isNull()) {
             return null;
         }
-        if (value.isTextual()) {
-            return value.textValue();
+        if (value.isString()) {
+            return value.stringValue(null);
         }
-        return value.isContainerNode() ? value.toString() : value.asText();
+        return value.isContainer() ? value.toString() : JsonNodes.asText(value);
     }
 
     private JsonNode compare(Comparison comparison, RuleSqlContext context, ObjectNode document) {
@@ -302,11 +304,11 @@ public final class RuleSqlEvaluator {
         if (value.isNumber()) {
             return value.decimalValue();
         }
-        if (value.isTextual() && NUMERIC_STRING.matcher(value.textValue()).matches()) {
+        if (value.isString() && NUMERIC_STRING.matcher(value.stringValue(null)).matches()) {
             try {
-                return new BigDecimal(value.textValue());
+                return new BigDecimal(value.stringValue(null));
             } catch (NumberFormatException e) {
-                LOG.debugv("Numeric string {0} is out of range and evaluates as Undefined", value.textValue());
+                LOG.debugv("Numeric string {0} is out of range and evaluates as Undefined", value.stringValue(null));
                 return null;
             }
         }
@@ -341,11 +343,11 @@ public final class RuleSqlEvaluator {
         if (value.isBoolean()) {
             return value.booleanValue();
         }
-        if (value.isTextual()) {
-            if (value.textValue().equalsIgnoreCase("true")) {
+        if (value.isString()) {
+            if (value.stringValue(null).equalsIgnoreCase("true")) {
                 return Boolean.TRUE;
             }
-            if (value.textValue().equalsIgnoreCase("false")) {
+            if (value.stringValue(null).equalsIgnoreCase("false")) {
                 return Boolean.FALSE;
             }
         }

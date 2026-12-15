@@ -1,8 +1,6 @@
 package io.floci.aws.services.sns;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.services.sns.model.PushNotification;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import jakarta.inject.Inject;
@@ -13,6 +11,9 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -23,7 +24,7 @@ import java.util.Map;
  * a way to assert what would have been sent. This controller exposes that capture.
  */
 @Path("/_aws/sns/push-notifications")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class SnsPushInspectionController {
 
     private final SnsService snsService;

@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 class XmlBuilderTest {
 
@@ -29,5 +30,12 @@ class XmlBuilderTest {
     @Test
     void isForbiddenAt_flagsOnlyASurrogateWithoutItsPair() {
         assertEquals("0,2,5", forbiddenIndexes("\uDE00a\uD83D😀\uD83D"));
+    }
+
+    @Test
+    void cleaned_replacesOnlyWhatXmlCannotCarry() {
+        assertEquals("a\uFFFDb\t\n\r😀\uFFFD", XmlBuilder.cleaned("a\u0001b\t\n\r😀\uD83D"));
+        assertEquals("plain", XmlBuilder.cleaned("plain"));
+        assertNull(XmlBuilder.cleaned(null));
     }
 }

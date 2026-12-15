@@ -1,14 +1,15 @@
 package io.floci.aws.services.redshiftdata;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ResolvedServiceCatalog;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.List;
@@ -23,7 +24,7 @@ class RedshiftDataEventPublisherTest {
     @Test
     @SuppressWarnings("unchecked")
     void publishesAwsEnvelopeInResourceAccountAndRegion() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         EventBridgeService events = mock(EventBridgeService.class);
         ServiceRegistry registry = mock(ServiceRegistry.class);
         when(registry.isServiceEnabled("events")).thenReturn(true);
@@ -46,11 +47,11 @@ class RedshiftDataEventPublisherTest {
         Map<String, Object> entry = entries.getValue().getFirst();
         assertEquals("aws.redshift-data", entry.get("Source"));
         assertEquals("Redshift Data Statement Status Change", entry.get("DetailType"));
-        assertEquals(statement.resourceArn, mapper.valueToTree(entry.get("Resources")).get(0).asText());
+        assertEquals(statement.resourceArn, mapper.valueToTree(entry.get("Resources")).get(0).asString());
         ObjectNode detail = (ObjectNode) mapper.readTree((String) entry.get("Detail"));
-        assertEquals("FINISHED", detail.path("state").asText());
+        assertEquals("FINISHED", detail.path("state").asString());
         assertEquals(3, detail.path("rows").asInt());
-        assertEquals(statement.principal, detail.path("principal").asText());
+        assertEquals(statement.principal, detail.path("principal").asString());
         assertEquals(statement.expiresAt.getEpochSecond(), detail.path("expireAt").asLong());
         assertEquals(statement.id.hashCode() & Integer.MAX_VALUE, detail.path("redshiftQueryId").asLong());
     }
@@ -60,7 +61,7 @@ class RedshiftDataEventPublisherTest {
         EventBridgeService events = mock(EventBridgeService.class);
         ServiceRegistry registry = mock(ServiceRegistry.class);
         when(registry.isServiceEnabled("events")).thenReturn(true);
-        RedshiftDataEventPublisher publisher = new RedshiftDataEventPublisher(events, new ObjectMapper(), registry);
+        RedshiftDataEventPublisher publisher = new RedshiftDataEventPublisher(events, JacksonConfig.jsonMapper(), registry);
         RedshiftDataStatementStore.StoredStatement statement = new RedshiftDataStatementStore.StoredStatement();
         statement.id = "id";
         statement.accountId = "111111111111";
@@ -82,7 +83,7 @@ class RedshiftDataEventPublisherTest {
         when(config.services().eventbridge().enabled()).thenReturn(false);
         ServiceRegistry registry = new ServiceRegistry(new ResolvedServiceCatalog(config));
         EventBridgeService events = mock(EventBridgeService.class);
-        RedshiftDataEventPublisher publisher = new RedshiftDataEventPublisher(events, new ObjectMapper(), registry);
+        RedshiftDataEventPublisher publisher = new RedshiftDataEventPublisher(events, JacksonConfig.jsonMapper(), registry);
         RedshiftDataStatementStore.StoredStatement statement = new RedshiftDataStatementStore.StoredStatement();
         statement.id = "id";
         statement.accountId = "111111111111";

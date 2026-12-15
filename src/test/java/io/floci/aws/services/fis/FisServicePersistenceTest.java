@@ -1,23 +1,24 @@
 package io.floci.aws.services.fis;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.PersistentStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.fis.model.Experiment;
 import io.floci.aws.services.fis.model.ExperimentTemplate;
 import io.floci.aws.services.fis.model.IdempotencyRecord;
 import io.floci.aws.services.fis.model.ResolvedTarget;
 import io.floci.aws.services.fis.model.SafetyLever;
 import io.floci.aws.services.fis.model.TargetAccountConfiguration;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.lang.reflect.Proxy;
 import java.nio.file.Path;
@@ -38,7 +39,7 @@ class FisServicePersistenceTest {
     @Test
     void templatesExperimentsAndSafetyLeverSurviveRestart(@TempDir Path directory) throws Exception {
         FisService first = newService(directory);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
 
         ObjectNode createdTemplate = first.createExperimentTemplate(REGION, mapper.readTree("""
                 {
@@ -59,8 +60,8 @@ class FisServicePersistenceTest {
                   "experimentOptions":{"accountTargeting":"multi-account"}
                 }
                 """));
-        String templateId = createdTemplate.path("experimentTemplate").path("id").asText();
-        String templateArn = createdTemplate.path("experimentTemplate").path("arn").asText();
+        String templateId = createdTemplate.path("experimentTemplate").path("id").asString();
+        String templateArn = createdTemplate.path("experimentTemplate").path("arn").asString();
         String targetAccountId = "111111111111";
         first.createTargetAccountConfiguration(REGION, templateId, targetAccountId, mapper.readTree("""
                 {
@@ -69,7 +70,7 @@ class FisServicePersistenceTest {
                 }
                 """));
         String actionArn = first.getAction(REGION, "aws:ec2:stop-instances")
-                .path("action").path("arn").asText();
+                .path("action").path("arn").asString();
         first.tagResource(REGION, actionArn, Map.of("owner", "persistence-test"));
 
         ObjectNode startedExperiment = first.startExperiment(REGION, mapper.readTree("""
@@ -80,7 +81,7 @@ class FisServicePersistenceTest {
                   "tags":{"purpose":"restart-test"}
                 }
                 """.formatted(templateId)));
-        String experimentId = startedExperiment.path("experiment").path("id").asText();
+        String experimentId = startedExperiment.path("experiment").path("id").asString();
 
         first.updateSafetyLeverState(REGION, "default", mapper.readTree("""
                 {"state":{"status":"engaged","reason":"persistence test"}}
@@ -99,30 +100,30 @@ class FisServicePersistenceTest {
 
         assertEquals(templateId,
                 restarted.getExperimentTemplate(REGION, templateId)
-                        .path("experimentTemplate").path("id").asText());
+                        .path("experimentTemplate").path("id").asString());
         assertEquals("persistence",
                 restarted.listTags(REGION, templateArn).get("environment"));
         assertEquals("persistent target account",
                 restarted.getTargetAccountConfiguration(REGION, templateId, targetAccountId)
-                        .path("targetAccountConfiguration").path("description").asText());
+                        .path("targetAccountConfiguration").path("description").asString());
         assertEquals(targetAccountId,
                 restarted.getExperimentTargetAccountConfiguration(REGION, experimentId, targetAccountId)
-                        .path("targetAccountConfiguration").path("accountId").asText());
+                        .path("targetAccountConfiguration").path("accountId").asString());
         assertEquals(1, restarted.listExperimentResolvedTargets(
                 REGION, experimentId, null, null, null).path("resolvedTargets").size());
         assertEquals("persistence-test", restarted.listTags(REGION, actionArn).get("owner"));
         assertEquals("completed",
                 restarted.getExperiment(REGION, experimentId)
-                        .path("experiment").path("state").path("status").asText());
+                        .path("experiment").path("state").path("status").asString());
         assertEquals("engaged",
                 restarted.getSafetyLever(REGION, "default")
-                        .path("safetyLever").path("state").path("status").asText());
+                        .path("safetyLever").path("state").path("status").asString());
     }
 
     @Test
     void templatesTagsAndIdempotencyRemainAccountIsolatedAcrossRestart(
             @TempDir Path directory) throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         RequestContext requestContext = new RequestContext();
         requestContext.setRegion(REGION);
         Instance<RequestContext> requestContextInstance = requestContextInstance(requestContext);
@@ -134,14 +135,14 @@ class FisServicePersistenceTest {
 
         requestContext.setAccountId(ACCOUNT_A);
         ObjectNode accountACreated = firstAccountA.createExperimentTemplate(REGION, accountARequest);
-        String accountATemplateId = accountACreated.path("experimentTemplate").path("id").asText();
-        String accountATemplateArn = accountACreated.path("experimentTemplate").path("arn").asText();
+        String accountATemplateId = accountACreated.path("experimentTemplate").path("id").asString();
+        String accountATemplateArn = accountACreated.path("experimentTemplate").path("arn").asString();
         firstAccountA.tagResource(REGION, accountATemplateArn, Map.of("owner", "account-a"));
 
         requestContext.setAccountId(ACCOUNT_B);
         ObjectNode accountBCreated = firstAccountB.createExperimentTemplate(REGION, accountBRequest);
-        String accountBTemplateId = accountBCreated.path("experimentTemplate").path("id").asText();
-        String accountBTemplateArn = accountBCreated.path("experimentTemplate").path("arn").asText();
+        String accountBTemplateId = accountBCreated.path("experimentTemplate").path("id").asString();
+        String accountBTemplateArn = accountBCreated.path("experimentTemplate").path("arn").asString();
         firstAccountB.tagResource(REGION, accountBTemplateArn, Map.of("owner", "account-b"));
 
         assertNotEquals(accountATemplateId, accountBTemplateId);
@@ -153,7 +154,7 @@ class FisServicePersistenceTest {
         requestContext.setAccountId(ACCOUNT_A);
         assertEquals(accountATemplateId,
                 restartedAccountA.createExperimentTemplate(REGION, accountARequest)
-                        .path("experimentTemplate").path("id").asText());
+                        .path("experimentTemplate").path("id").asString());
         assertEquals("account-a", restartedAccountA.listTags(REGION, accountATemplateArn).get("owner"));
         assertEquals(1, restartedAccountA.listExperimentTemplates(REGION, null, null)
                 .path("experimentTemplates").size());
@@ -163,7 +164,7 @@ class FisServicePersistenceTest {
         requestContext.setAccountId(ACCOUNT_B);
         assertEquals(accountBTemplateId,
                 restartedAccountB.createExperimentTemplate(REGION, accountBRequest)
-                        .path("experimentTemplate").path("id").asText());
+                        .path("experimentTemplate").path("id").asString());
         assertEquals("account-b", restartedAccountB.listTags(REGION, accountBTemplateArn).get("owner"));
         assertEquals(1, restartedAccountB.listExperimentTemplates(REGION, null, null)
                 .path("experimentTemplates").size());
@@ -176,7 +177,7 @@ class FisServicePersistenceTest {
     }
 
     private FisService newService(FisStores stores, String accountId) {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         RegionResolver regionResolver = new RegionResolver(REGION, accountId);
         FisCatalog catalog = new FisCatalog(mapper, regionResolver);
         return new FisService(stores, mapper, regionResolver, catalog);

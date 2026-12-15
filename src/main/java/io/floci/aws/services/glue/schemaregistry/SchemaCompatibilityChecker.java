@@ -1,10 +1,5 @@
 package io.floci.aws.services.glue.schemaregistry;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.apicurio.registry.content.ContentHandle;
 import io.apicurio.registry.content.canon.AvroContentCanonicalizer;
 import io.apicurio.registry.content.canon.ContentCanonicalizer;
@@ -23,6 +18,13 @@ import io.apicurio.registry.rules.validity.ContentValidator;
 import io.apicurio.registry.rules.validity.JsonSchemaContentValidator;
 import io.apicurio.registry.rules.validity.ProtobufContentValidator;
 import io.apicurio.registry.rules.validity.ValidityLevel;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -35,7 +37,7 @@ import java.util.stream.Collectors;
  */
 public final class SchemaCompatibilityChecker {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final Set<String> AVRO_RECORD_PROPERTIES = Set.of(
             "type", "name", "namespace", "doc", "aliases", "fields", "logicalType", "precision", "scale");
     private static final Set<String> AVRO_ENUM_PROPERTIES = Set.of(
@@ -101,7 +103,7 @@ public final class SchemaCompatibilityChecker {
             JsonNode schema = JSON.readTree(canonical);
             stripAvroCustomAttributes(schema);
             return schema.toString();
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalArgumentException("Unable to canonicalize AVRO schema", e);
         }
     }
@@ -112,7 +114,7 @@ public final class SchemaCompatibilityChecker {
                 stripAvroCustomAttributes(branch);
             }
         } else if (schema instanceof ObjectNode object) {
-            Set<String> properties = switch (object.path("type").asText()) {
+            Set<String> properties = switch (JsonNodes.asText(object.path("type"))) {
                 case "record", "error" -> AVRO_RECORD_PROPERTIES;
                 case "enum" -> AVRO_ENUM_PROPERTIES;
                 case "fixed" -> AVRO_FIXED_PROPERTIES;

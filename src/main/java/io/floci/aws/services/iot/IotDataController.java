@@ -1,10 +1,7 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.iot.model.IotRetainedMessage;
 import jakarta.inject.Inject;
@@ -20,13 +17,17 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.Base64;
 import java.util.UUID;
 
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class IotDataController {
 
     private final IotService iotService;
@@ -103,7 +104,7 @@ public class IotDataController {
     public Response deleteConnection(@PathParam("clientId") String clientId,
                                      @QueryParam("cleanSession") Boolean cleanSession,
                                      @QueryParam("preventWillMessage") Boolean preventWillMessage) {
-        iotService.deleteConnection(clientId, Boolean.TRUE.equals(cleanSession));
+        iotService.deleteConnection(clientId, Boolean.TRUE.equals(cleanSession), Boolean.TRUE.equals(preventWillMessage));
         return Response.ok().build();
     }
 

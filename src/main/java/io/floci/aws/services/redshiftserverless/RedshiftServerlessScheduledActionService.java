@@ -1,6 +1,5 @@
 package io.floci.aws.services.redshiftserverless;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -14,6 +13,7 @@ import io.floci.aws.services.redshiftserverless.model.ScheduledAction;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Clock;
 import java.time.Instant;

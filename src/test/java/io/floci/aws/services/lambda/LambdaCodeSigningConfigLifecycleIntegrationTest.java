@@ -4,19 +4,23 @@ import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
+import java.util.Map;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.hasItem;
+import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.matchesRegex;
+import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 
-/** Create, Get, Update, Delete and List for a code signing configuration. */
+/** Create, Get, Update, Delete and List for a code signing configuration, and its tags. */
 @QuarkusTest
 class LambdaCodeSigningConfigLifecycleIntegrationTest {
 
     private static final String BASE = "/2020-04-22/code-signing-configs";
+    private static final String TAGS = "/2017-03-31/tags/";
     private static final String PROFILE =
             "arn:aws:signer:us-east-1:000000000000:/signing-profiles/prof/AbCdEfGhIj";
 
@@ -154,5 +158,118 @@ class LambdaCodeSigningConfigLifecycleIntegrationTest {
                     + "\"CodeSigningPolicies\":{\"UntrustedArtifactOnDeployment\":\"Ignore\"}}")
             .when().post(BASE).then().statusCode(400)
             .body("__type", is("InvalidParameterValueException"));
+    }
+
+    @Test
+    void createKeepsTheTagsForListTagsAndOutOfTheConfig() {
+        String arn = given()
+            .contentType("application/json")
+            .body("{\"AllowedPublishers\":{\"SigningProfileVersionArns\":[\"" + PROFILE + "\"]},"
+                    + "\"Tags\":{\"team\":\"data\"}}")
+        .when()
+            .post(BASE)
+        .then()
+            .statusCode(201)
+            .body("CodeSigningConfig", not(hasKey("Tags")))
+            .extract().path("CodeSigningConfig.CodeSigningConfigArn");
+
+        given().when().get(BASE + "/" + arn).then()
+            .statusCode(200)
+            .body("CodeSigningConfig", not(hasKey("Tags")));
+        given().when().get(TAGS + arn).then()
+            .statusCode(200)
+            .body("Tags", is(Map.of("team", "data")));
+
+        given().contentType("application/json").body("{\"Tags\":{\"stage\":\"prod\"}}")
+            .when().post(TAGS + arn).then().statusCode(204);
+        given().when().get(TAGS + arn).then()
+            .statusCode(200)
+            .body("Tags", is(Map.of("team", "data", "stage", "prod")));
+    }
+
+    @Test
+    void aCreateWithAnInvalidTagKeyStoresNothing() {
+        given().contentType("application/json")
+            .body("{\"AllowedPublishers\":{\"SigningProfileVersionArns\":[\"" + PROFILE + "\"]},"
+                    + "\"Description\":\"bad tag key\",\"Tags\":{\"\":\"empty key\"}}")
+            .when().post(BASE).then().statusCode(400)
+            .body("__type", is("ValidationException"));
+
+        given().when().get(BASE).then().statusCode(200)
+            .body("CodeSigningConfigs.Description", not(hasItem("bad tag key")));
+    }
+
+    @Test
+    void tagResourceAndUntagResourceChangeTheTagsUntilTheConfigIsDeleted() {
+        String arn = create("{\"AllowedPublishers\":{\"SigningProfileVersionArns\":[\"" + PROFILE + "\"]}}");
+
+        given().when().get(TAGS + arn).then().statusCode(200).body("Tags", is(Map.of()));
+
+        given().contentType("application/json").body("{\"Tags\":{\"team\":\"data\",\"stage\":\"prod\"}}")
+            .when().post(TAGS + arn).then().statusCode(204);
+        given().queryParam("tagKeys", "team")
+            .when().delete(TAGS + arn).then().statusCode(204);
+        given().when().get(TAGS + arn).then()
+            .statusCode(200)
+            .body("Tags", is(Map.of("stage", "prod")));
+
+        given().when().delete(BASE + "/" + arn).then().statusCode(204);
+        given().when().get(TAGS + arn).then().statusCode(404)
+            .body("__type", is("ResourceNotFoundException"));
+        given().contentType("application/json").body("{\"Tags\":{\"team\":\"data\"}}")
+            .when().post(TAGS + arn).then().statusCode(404);
+        given().queryParam("tagKeys", "stage")
+            .when().delete(TAGS + arn).then().statusCode(404);
+    }
+
+    @Test
+    void tagOperationsReportAConfigTheCallerDoesNotHoldAsNotFound() {
+        String arn = create("{\"AllowedPublishers\":{\"SigningProfileVersionArns\":[\"" + PROFILE + "\"]}}");
+
+        for (String other : List.of(
+                "arn:aws:lambda:us-east-1:000000000000:code-signing-config:csc-abcdefghij1234567",
+                arn.replace(":000000000000:", ":111111111111:"),
+                arn.replace(":us-east-1:", ":us-west-2:"),
+                arn.replaceFirst("^arn:aws:", "arn:aws-cn:"))) {
+            given().when().get(TAGS + other).then().statusCode(404)
+                .body("__type", is("ResourceNotFoundException"));
+            given().contentType("application/json").body("{\"Tags\":{\"team\":\"data\"}}")
+                .when().post(TAGS + other).then().statusCode(404);
+            given().queryParam("tagKeys", "team")
+                .when().delete(TAGS + other).then().statusCode(404);
+        }
+        given().when().get(TAGS + arn).then().statusCode(200).body("Tags", is(Map.of()));
+    }
+
+    @Test
+    void aMalformedCodeSigningConfigArnIsStillRefusedByTheTagOperations() {
+        String malformed = "arn:aws:lambda:us-east-1:000000000000:code-signing-config:bogus";
+
+        given().when().get(TAGS + malformed).then().statusCode(400)
+            .body("__type", is("InvalidParameterValueException"));
+        given().contentType("application/json").body("{\"Tags\":{\"team\":\"data\"}}")
+            .when().post(TAGS + malformed).then().statusCode(400)
+            .body("__type", is("InvalidParameterValueException"));
+        given().queryParam("tagKeys", "team")
+            .when().delete(TAGS + malformed).then().statusCode(400)
+            .body("__type", is("InvalidParameterValueException"));
+
+        // The configuration ARN's pattern allows an empty partition; the tag operations' Resource pattern does not.
+        String noPartition = create("{\"AllowedPublishers\":{\"SigningProfileVersionArns\":[\"" + PROFILE + "\"]}}")
+                .replaceFirst("^arn:aws:", "arn::");
+        given().when().get(TAGS + noPartition).then().statusCode(400)
+            .body("__type", is("InvalidParameterValueException"));
+        given().contentType("application/json").body("{\"Tags\":{\"team\":\"data\"}}")
+            .when().post(TAGS + noPartition).then().statusCode(400)
+            .body("__type", is("InvalidParameterValueException"));
+        given().queryParam("tagKeys", "team")
+            .when().delete(TAGS + noPartition).then().statusCode(400)
+            .body("__type", is("InvalidParameterValueException"));
+
+        // Past the ARN's 200 characters, though the pattern alone would take the long partition.
+        String tooLong = "arn:aws-" + "a".repeat(150)
+                + ":lambda:us-east-1:000000000000:code-signing-config:csc-abcdefghij1234567";
+        given().when().get(TAGS + tooLong).then().statusCode(400)
+            .body("__type", is("ValidationException"));
     }
 }

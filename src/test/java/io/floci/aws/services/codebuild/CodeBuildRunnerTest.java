@@ -11,10 +11,14 @@ import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.StreamType;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerDetector;
+import io.floci.aws.core.common.docker.ContainerLogSink;
+import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -22,7 +26,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -43,7 +49,7 @@ class CodeBuildRunnerTest {
                 null, null, null, null, null, null, null);
 
         CodeBuildRunner.PhaseResult result = runner.runPhase("container-1", "/src", List.of(),
-                List.of("./build.sh"), 60, new AtomicBoolean(false));
+                List.of("./build.sh"), 60, new AtomicBoolean(false), null);
 
         assertTrue(result.failed());
         String expectedTail = "x".repeat(512 - "error: build step failed".length()) + "error: build step failed";
@@ -70,7 +76,7 @@ class CodeBuildRunnerTest {
                 null, null, null, null, null, null, null);
 
         CodeBuildRunner.PhaseResult result = runner.runPhase("container-1", "/src", List.of(),
-                List.of("./build.sh"), 0, new AtomicBoolean(false));
+                List.of("./build.sh"), 0, new AtomicBoolean(false), null);
 
         assertEquals("Phase timed out after 0 minutes", result.errorMessage());
         verify(neverCompletes).close();
@@ -85,9 +91,37 @@ class CodeBuildRunnerTest {
                 null, null, null, null, null, null, null);
 
         CodeBuildRunner.PhaseResult result = runner.runPhase("container-1", "/src", List.of(),
-                List.of("./test.sh"), 60, new AtomicBoolean(false));
+                List.of("./test.sh"), 60, new AtomicBoolean(false), null);
 
         assertEquals("Exit code 1: tests failed", result.errorMessage());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void aPhaseSendsEachLineItPrintsToTheBuildLogStream() {
+        DockerClient dockerClient = mock(DockerClient.class);
+        DockerClient streamingDockerClient = mock(DockerClient.class);
+        stubPhase(dockerClient, streamingDockerClient, List.of(
+                new Frame(StreamType.STDOUT, "hello-from-".getBytes(StandardCharsets.UTF_8)),
+                new Frame(StreamType.STDOUT, "codebuild\nsecond line\n".getBytes(StandardCharsets.UTF_8)),
+                new Frame(StreamType.STDERR, "warning: on stderr\n".getBytes(StandardCharsets.UTF_8)),
+                new Frame(StreamType.STDOUT, "no newline at the end".getBytes(StandardCharsets.UTF_8))), 0L);
+        ContainerLogSink sink = mock(ContainerLogSink.class);
+        ContainerLogStreamer streamer = new ContainerLogStreamer(dockerClient, sink);
+        CodeBuildRunner runner = new CodeBuildRunner(dockerClient, streamingDockerClient, null, null, streamer, null,
+                null, null, null, null, null, null, null, null);
+
+        CodeBuildRunner.PhaseResult result = runner.runPhase("container-1", "/src", List.of(), List.of("./build.sh"),
+                60, new AtomicBoolean(false),
+                streamer.execLineCallbackForAccount("111122223333", "/aws/codebuild/p", "2026/12/05/p/1", "us-east-1",
+                        "codebuild:p:1"));
+
+        assertTrue(result.succeeded());
+        ArgumentCaptor<List<ContainerLogSink.Event>> events = ArgumentCaptor.forClass(List.class);
+        verify(sink, atLeastOnce()).putEvents(eq("111122223333"), eq("/aws/codebuild/p"), eq("2026/12/05/p/1"),
+                events.capture(), eq("us-east-1"));
+        assertEquals(List.of("hello-from-codebuild", "second line", "warning: on stderr", "no newline at the end"),
+                events.getAllValues().stream().flatMap(List::stream).map(ContainerLogSink.Event::message).toList());
     }
 
     @Test
@@ -110,6 +144,16 @@ class CodeBuildRunnerTest {
      */
     private static void stubPhase(DockerClient dockerClient, DockerClient streamingDockerClient, byte[] chunk,
                                   int chunkCount, String lastLine, long exitCode) {
+        List<Frame> frames = new ArrayList<>();
+        for (int i = 0; i < chunkCount; i++) {
+            frames.add(new Frame(StreamType.STDOUT, chunk));
+        }
+        frames.add(new Frame(StreamType.STDERR, lastLine.getBytes(StandardCharsets.UTF_8)));
+        stubPhase(dockerClient, streamingDockerClient, frames, exitCode);
+    }
+
+    private static void stubPhase(DockerClient dockerClient, DockerClient streamingDockerClient, List<Frame> frames,
+                                  long exitCode) {
 
         ExecCreateCmd createCmd = mock(ExecCreateCmd.class, RETURNS_SELF);
         ExecCreateCmdResponse createResponse = mock(ExecCreateCmdResponse.class);
@@ -120,10 +164,7 @@ class CodeBuildRunnerTest {
         ExecStartCmd startCmd = mock(ExecStartCmd.class);
         when(startCmd.exec(any())).thenAnswer(invocation -> {
             ResultCallback.Adapter<Frame> callback = invocation.getArgument(0);
-            for (int i = 0; i < chunkCount; i++) {
-                callback.onNext(new Frame(StreamType.STDOUT, chunk));
-            }
-            callback.onNext(new Frame(StreamType.STDERR, lastLine.getBytes(StandardCharsets.UTF_8)));
+            frames.forEach(callback::onNext);
             callback.onComplete();
             return callback;
         });

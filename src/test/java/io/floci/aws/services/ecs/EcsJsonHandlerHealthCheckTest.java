@@ -1,9 +1,8 @@
 package io.floci.aws.services.ecs;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.ecs.container.EcsContainerManager;
 import io.floci.aws.services.ecs.container.HostVolumePolicy;
@@ -12,6 +11,8 @@ import io.floci.aws.services.ecs.model.TaskDefinition;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 
@@ -38,7 +39,7 @@ class EcsJsonHandlerHealthCheckTest {
 
     @BeforeEach
     void setUp() {
-        objectMapper = new ObjectMapper();
+        objectMapper = JacksonConfig.jsonMapper();
         EcsService service = mock(EcsService.class);
         when(service.registerTaskDefinition(any(RegisterTaskDefinitionRequest.class), anyString()))
                 .thenAnswer(inv -> {
@@ -87,8 +88,8 @@ class EcsJsonHandlerHealthCheckTest {
         JsonNode hc = container.path("healthCheck");
         assertTrue(hc.isObject(), "healthCheck should be an object");
         assertTrue(hc.path("command").isArray(), "command should be an array");
-        assertEquals("CMD-SHELL", hc.path("command").get(0).asText());
-        assertEquals("curl -f http://localhost/ || exit 1", hc.path("command").get(1).asText());
+        assertEquals("CMD-SHELL", hc.path("command").get(0).asString());
+        assertEquals("curl -f http://localhost/ || exit 1", hc.path("command").get(1).asString());
         assertEquals(30, hc.path("interval").asInt());
         assertEquals(5, hc.path("timeout").asInt());
         assertEquals(3, hc.path("retries").asInt());
@@ -143,8 +144,8 @@ class EcsJsonHandlerHealthCheckTest {
         JsonNode hc = container.path("healthCheck");
         assertTrue(hc.isObject());
         assertEquals(2, hc.path("command").size());
-        assertEquals("CMD", hc.path("command").get(0).asText());
-        assertEquals("/bin/check.sh", hc.path("command").get(1).asText());
+        assertEquals("CMD", hc.path("command").get(0).asString());
+        assertEquals("/bin/check.sh", hc.path("command").get(1).asString());
         assertTrue(hc.path("interval").isMissingNode(), "interval should be absent");
         assertTrue(hc.path("timeout").isMissingNode(), "timeout should be absent");
         assertTrue(hc.path("retries").isMissingNode(), "retries should be absent");

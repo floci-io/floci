@@ -1,9 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreControlService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreMemoryService;
 import io.floci.aws.services.bedrockagentcorecontrol.model.AgentRuntime;
@@ -14,6 +12,9 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.HashMap;
@@ -60,7 +61,7 @@ class BedrockAgentCoreCfnProvisionerTest {
     private final BedrockAgentCoreControlService runtimes = mock(BedrockAgentCoreControlService.class);
     private final BedrockAgentCoreMemoryService memories = mock(BedrockAgentCoreMemoryService.class);
     private final BedrockAgentCoreCfnProvisioner provisioner = new BedrockAgentCoreCfnProvisioner(runtimes, memories);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     /** A real engine (conditions and intrinsics resolve as in a stack) with no conditions defined. */
     private ProvisionContext ctx(String priorPhysicalId) {
@@ -276,6 +277,29 @@ class BedrockAgentCoreCfnProvisionerTest {
         verify(runtimes).tagByArn(REGION, RUNTIME_ARN, Map.of("team", "agents"));
         assertNull(r.getAttributes().get(BedrockAgentCoreCfnProvisioner.IN_PLACE_PRIOR_ATTR),
                 "a spent snapshot is removed so a later rollback does not restore stale state");
+    }
+
+    @Test
+    void aCreateOnlyChangeToARuntimeThatKeptItsNameIsRejected() {
+        AgentRuntime prior = runtime("one", Map.of());
+        when(runtimes.getAgentRuntime(RUNTIME_ID, REGION)).thenReturn(prior);
+        StackResource r = resource("AWS::BedrockAgentCore::Runtime");
+        r.setPhysicalId(RUNTIME_ID);
+        ObjectNode before = runtimeProps(mapper, "one", "agents");
+        before.putArray("CpuConfigurations").addObject().put("Architecture", "ARM64");
+        ObjectNode after = runtimeProps(mapper, "one", "agents");
+        after.putArray("CpuConfigurations").addObject().put("Architecture", "X86_64");
+        ProvisionContext update = new ProvisionContext(ctx(null).engine(), REGION, "000000000000", "my-stack",
+                RUNTIME_ID, event -> { }, before,
+                PropertyChanges.between("AWS::BedrockAgentCore::Runtime", true, before, after));
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, after, update));
+
+        assertEquals("ValidationError", e.getErrorCode());
+        assertTrue(e.getMessage().contains("custom-named resource requires replacing"), e.getMessage());
+        verify(runtimes, never()).updateAgentRuntime(any(), any(), any(), any(), any(), any(), any(), any(), any());
+        verify(runtimes, never()).createAgentRuntime(any(), any(), any(), any(), any(), any(), any(), any(), any(),
+                any());
     }
 
     @Test

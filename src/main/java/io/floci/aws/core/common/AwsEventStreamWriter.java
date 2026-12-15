@@ -1,7 +1,8 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.io.OutputStream;
@@ -25,6 +26,11 @@ public final class AwsEventStreamWriter {
         writeFrame(mapper, out, "event", ":event-type", eventType, payload);
     }
 
+    /** Writes a normal event frame whose payload is JSON the caller has already serialized. */
+    public static void writeEvent(OutputStream out, String eventType, byte[] jsonPayload) {
+        writeFrame(out, "event", ":event-type", eventType, jsonPayload);
+    }
+
     /**
      * Writes a modeled-exception frame ({@code :message-type: exception}) - the wire shape real
      * Bedrock uses to report a stream failure after the HTTP 200 response has already been
@@ -38,12 +44,23 @@ public final class AwsEventStreamWriter {
 
     private static void writeFrame(ObjectMapper mapper, OutputStream out, String messageType, String typeHeaderName,
             String typeValue, ObjectNode payload) {
+        byte[] json;
+        try {
+            json = mapper.writeValueAsBytes(payload);
+        } catch (JacksonException e) {
+            throw new UncheckedIOException(JacksonExceptions.asIOException(e));
+        }
+        writeFrame(out, messageType, typeHeaderName, typeValue, json);
+    }
+
+    private static void writeFrame(OutputStream out, String messageType, String typeHeaderName, String typeValue,
+            byte[] json) {
         LinkedHashMap<String, String> headers = new LinkedHashMap<>();
         headers.put(":message-type", messageType);
         headers.put(typeHeaderName, typeValue);
         headers.put(":content-type", "application/json");
         try {
-            out.write(AwsEventStreamEncoder.encodeMessage(headers, mapper.writeValueAsBytes(payload)));
+            out.write(AwsEventStreamEncoder.encodeMessage(headers, json));
             out.flush();
         } catch (IOException e) {
             throw new UncheckedIOException(e);

@@ -1,11 +1,12 @@
 package io.floci.aws.testutil;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.restassured.specification.RequestSpecification;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 
 import static io.restassured.RestAssured.given;
 
@@ -17,7 +18,7 @@ import static io.restassured.RestAssured.given;
  */
 public final class SesMailbox {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private SesMailbox() {
     }
@@ -41,13 +42,13 @@ public final class SesMailbox {
         JsonNode messages;
         try {
             messages = MAPPER.readTree(body).path("messages");
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("GET /_aws/ses did not return JSON: " + body, e);
         }
         ArrayNode matching = MAPPER.createArrayNode();
         for (JsonNode message : messages) {
             for (JsonNode to : message.path("Destination").path("ToAddresses")) {
-                if (recipient.equals(to.asText())) {
+                if (recipient.equals(to.asString())) {
                     matching.add(message);
                     break;
                 }

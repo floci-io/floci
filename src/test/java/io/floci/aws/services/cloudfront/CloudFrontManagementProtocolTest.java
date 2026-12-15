@@ -1,8 +1,10 @@
 package io.floci.aws.services.cloudfront;
 
+import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.XmlParser;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -134,6 +136,286 @@ class CloudFrontManagementProtocolTest {
             .body(not(hasXPath("/*/*[local-name()='Quantity']")))
             .body(hasXPath("/*/*[local-name()='Marker']"))
             .body(hasXPath("/*/*[local-name()='IsTruncated']"));
+    }
+
+    @Test
+    void realtimeLogConfigFieldsAndEndPointsRoundTripThroughGet() {
+        String name = "rtlc-" + UUID.randomUUID();
+        given()
+            .contentType("application/xml")
+            .body("""
+                <CreateRealtimeLogConfigRequest xmlns="%s">
+                  <Name>%s</Name><SamplingRate>50</SamplingRate>
+                  <Fields><Field>timestamp</Field><Field>c-ip</Field><Field>sc-status</Field></Fields>
+                  <EndPoints><member><StreamType>Kinesis</StreamType><KinesisStreamConfig>
+                    <RoleARN>arn:aws:iam::000000000000:role/r</RoleARN>
+                    <StreamARN>arn:aws:kinesis:us-east-1:000000000000:stream/s</StreamARN>
+                  </KinesisStreamConfig></member></EndPoints>
+                </CreateRealtimeLogConfigRequest>""".formatted(AwsNamespaces.CLOUDFRONT, name))
+        .when()
+            .post(API + "realtime-log-config")
+        .then()
+            .statusCode(201);
+
+        given()
+            .contentType("application/xml")
+            .body("<GetRealtimeLogConfigRequest xmlns=\"" + AwsNamespaces.CLOUDFRONT + "\"><Name>"
+                    + name + "</Name></GetRealtimeLogConfigRequest>")
+        .when()
+            .post(API + "get-realtime-log-config")
+        .then()
+            .statusCode(200)
+            .body(hasXPath("count(//*[local-name()='Fields']/*)", equalTo("3")))
+            .body(hasXPath("//*[local-name()='Fields']/*[local-name()='Field'][2]/text()", equalTo("c-ip")))
+            .body(hasXPath("//*[local-name()='EndPoints']/*[local-name()='member']"
+                    + "/*[local-name()='KinesisStreamConfig']/*[local-name()='StreamARN']/text()",
+                    equalTo("arn:aws:kinesis:us-east-1:000000000000:stream/s")));
+
+        // update addressed by ARN only, then read back through Get
+        given()
+            .contentType("application/xml")
+            .body("""
+                <UpdateRealtimeLogConfigRequest xmlns="%s">
+                  <ARN>arn:aws:cloudfront::000000000000:realtime-log-config/%s</ARN>
+                  <SamplingRate>75</SamplingRate>
+                </UpdateRealtimeLogConfigRequest>""".formatted(AwsNamespaces.CLOUDFRONT, name))
+        .when()
+            .put(API + "realtime-log-config")
+        .then()
+            .statusCode(200);
+        given()
+            .contentType("application/xml")
+            .body("<GetRealtimeLogConfigRequest xmlns=\"" + AwsNamespaces.CLOUDFRONT + "\"><Name>"
+                    + name + "</Name></GetRealtimeLogConfigRequest>")
+        .when()
+            .post(API + "get-realtime-log-config")
+        .then()
+            .body(hasXPath("//*[local-name()='SamplingRate']/text()", equalTo("75")))
+            // omitted Fields and EndPoints keep their saved values
+            .body(hasXPath("count(//*[local-name()='Fields']/*)", equalTo("3")))
+            .body(hasXPath("//*[local-name()='EndPoints']/*[local-name()='member']"
+                    + "/*[local-name()='KinesisStreamConfig']/*[local-name()='StreamARN']/text()",
+                    equalTo("arn:aws:kinesis:us-east-1:000000000000:stream/s")));
+    }
+
+    private static String rtlcCreate(String name) {
+        return """
+            <CreateRealtimeLogConfigRequest xmlns="%s">
+              <Name>%s</Name><SamplingRate>50</SamplingRate>
+              <Fields><Field>timestamp</Field></Fields>
+              <EndPoints><member><StreamType>Kinesis</StreamType><KinesisStreamConfig>
+                <RoleARN>arn:aws:iam::000000000000:role/r</RoleARN>
+                <StreamARN>arn:aws:kinesis:us-east-1:000000000000:stream/s</StreamARN>
+              </KinesisStreamConfig></member></EndPoints>
+            </CreateRealtimeLogConfigRequest>""".formatted(AwsNamespaces.CLOUDFRONT, name);
+    }
+
+    private static String rtlcGet(String name) {
+        return "<GetRealtimeLogConfigRequest xmlns=\"" + AwsNamespaces.CLOUDFRONT + "\"><Name>"
+                + name + "</Name></GetRealtimeLogConfigRequest>";
+    }
+
+    @Test
+    void realtimeLogConfigDuplicateNameIsRejectedAndOriginalKept() {
+        String name = "rtlc-" + UUID.randomUUID();
+        given().contentType("application/xml").body(rtlcCreate(name))
+            .when().post(API + "realtime-log-config").then().statusCode(201);
+        given().contentType("application/xml").body(rtlcCreate(name).replace(">50<", ">100<"))
+            .when().post(API + "realtime-log-config").then()
+            .statusCode(409)
+            .body(hasXPath("//*[local-name()='Code']/text()", equalTo("RealtimeLogConfigAlreadyExists")))
+            .body(hasXPath("//*[local-name()='Message']/text()",
+                    equalTo("A real-time log configuration with this name already exists.")));
+        given().contentType("application/xml").body(rtlcGet(name))
+            .when().post(API + "get-realtime-log-config").then()
+            .body(hasXPath("//*[local-name()='SamplingRate']/text()", equalTo("50")));
+    }
+
+    @Test
+    void realtimeLogConfigCreateRefusesEmptyOrMissingName() {
+        String ns = " xmlns=\"" + AwsNamespaces.CLOUDFRONT + "\"";
+        String arn = "<ARN>arn:aws:cloudfront::000000000000:realtime-log-config/x</ARN>";
+        for (String inner : new String[] {"<Name></Name>", "<Name></Name>" + arn, arn, ""}) {
+            given().contentType("application/xml")
+                .body("<CreateRealtimeLogConfigRequest" + ns + ">" + inner + "</CreateRealtimeLogConfigRequest>")
+                .when().post(API + "realtime-log-config").then()
+                .statusCode(400)
+                .body(hasXPath("//*[local-name()='Code']/text()", equalTo("InvalidArgument")))
+                .body(hasXPath("//*[local-name()='Message']/text()", equalTo(
+                        "An argument is invalid: a real-time log configuration is identified by its Name, so the Name must not be empty")));
+        }
+    }
+
+    @Test
+    void realtimeLogConfigUpdateWithoutSamplingRateKeepsSavedRate() {
+        String name = "rtlc-" + UUID.randomUUID();
+        given().contentType("application/xml").body(rtlcCreate(name))
+            .when().post(API + "realtime-log-config").then().statusCode(201);
+        given().contentType("application/xml")
+            .body("<UpdateRealtimeLogConfigRequest xmlns=\"" + AwsNamespaces.CLOUDFRONT + "\"><Name>"
+                    + name + "</Name></UpdateRealtimeLogConfigRequest>")
+            .when().put(API + "realtime-log-config").then().statusCode(200);
+        given().contentType("application/xml").body(rtlcGet(name))
+            .when().post(API + "get-realtime-log-config").then()
+            .body(hasXPath("//*[local-name()='SamplingRate']/text()", equalTo("50")));
+    }
+
+    @Test
+    void realtimeLogConfigUpdateByForeignArnWithSameNameChangesNothing() {
+        String name = "rtlc-" + UUID.randomUUID();
+        given().contentType("application/xml").body(rtlcCreate(name))
+            .when().post(API + "realtime-log-config").then().statusCode(201);
+        given().contentType("application/xml")
+            .body("<UpdateRealtimeLogConfigRequest xmlns=\"" + AwsNamespaces.CLOUDFRONT
+                    + "\"><ARN>arn:aws:cloudfront::999999999999:realtime-log-config/" + name
+                    + "</ARN><SamplingRate>7</SamplingRate></UpdateRealtimeLogConfigRequest>")
+            .when().put(API + "realtime-log-config").then()
+            .statusCode(404)
+            .body(hasXPath("//*[local-name()='Code']/text()", equalTo("NoSuchRealtimeLogConfig")));
+        given().contentType("application/xml")
+            .body("<GetRealtimeLogConfigRequest xmlns=\"" + AwsNamespaces.CLOUDFRONT
+                    + "\"><ARN>arn:aws:cloudfront::999999999999:realtime-log-config/" + name
+                    + "</ARN></GetRealtimeLogConfigRequest>")
+            .when().post(API + "get-realtime-log-config").then().statusCode(404);
+        given().contentType("application/xml").body(rtlcGet(name))
+            .when().post(API + "get-realtime-log-config").then()
+            .body(hasXPath("//*[local-name()='SamplingRate']/text()", equalTo("50")));
+    }
+
+    @Test
+    void realtimeLogConfigNameAndArnNamingDifferentConfigsChangesNothing() {
+        String a = "rtlc-" + UUID.randomUUID();
+        String b = "rtlc-" + UUID.randomUUID();
+        for (String n : new String[] {a, b}) {
+            given().contentType("application/xml").body(rtlcCreate(n))
+                .when().post(API + "realtime-log-config").then().statusCode(201);
+        }
+        String arnB = "arn:aws:cloudfront::000000000000:realtime-log-config/" + b;
+        String arnA = "arn:aws:cloudfront::000000000000:realtime-log-config/" + a;
+        String ns = " xmlns=\"" + AwsNamespaces.CLOUDFRONT + "\"";
+
+        given().contentType("application/xml")
+            .body("<UpdateRealtimeLogConfigRequest" + ns + "><Name>" + a + "</Name><ARN>" + arnB
+                    + "</ARN><SamplingRate>7</SamplingRate></UpdateRealtimeLogConfigRequest>")
+            .when().put(API + "realtime-log-config").then()
+            .statusCode(400)
+            .body(hasXPath("//*[local-name()='Code']/text()", equalTo("InvalidArgument")))
+            .body(hasXPath("//*[local-name()='Message']/text()", equalTo("Invalid parameter received. Name/ARN")));
+        given().contentType("application/xml")
+            .body("<DeleteRealtimeLogConfigRequest" + ns + "><Name>" + a + "</Name><ARN>" + arnB
+                    + "</ARN></DeleteRealtimeLogConfigRequest>")
+            .when().post(API + "delete-realtime-log-config").then()
+            .statusCode(400)
+            .body(hasXPath("//*[local-name()='Message']/text()",
+                    equalTo("The parameter Name/ARN must refer to the same realtime log config.")));
+        for (String n : new String[] {a, b}) {
+            given().contentType("application/xml").body(rtlcGet(n))
+                .when().post(API + "get-realtime-log-config").then()
+                .statusCode(200)
+                .body(hasXPath("//*[local-name()='SamplingRate']/text()", equalTo("50")));
+        }
+
+        given().contentType("application/xml")
+            .body("<UpdateRealtimeLogConfigRequest" + ns + "><Name>" + a + "</Name><ARN>" + arnA
+                    + "</ARN><SamplingRate>7</SamplingRate></UpdateRealtimeLogConfigRequest>")
+            .when().put(API + "realtime-log-config").then().statusCode(200);
+        given().contentType("application/xml")
+            .body("<DeleteRealtimeLogConfigRequest" + ns + "><Name>" + a + "</Name><ARN>" + arnA
+                    + "</ARN></DeleteRealtimeLogConfigRequest>")
+            .when().post(API + "delete-realtime-log-config").then().statusCode(204);
+    }
+
+    @Test
+    void realtimeLogConfigEndpointsKeepMembersAligned() {
+        String name = "rtlc-" + UUID.randomUUID();
+        given().contentType("application/xml")
+            .body("""
+                <CreateRealtimeLogConfigRequest xmlns="%s">
+                  <Name>%s</Name><SamplingRate>50</SamplingRate>
+                  <Fields><Field>timestamp</Field></Fields>
+                  <EndPoints>
+                    <member><StreamType>Kinesis</StreamType><KinesisStreamConfig>
+                      <RoleARN>arn:aws:iam::000000000000:role/first</RoleARN>
+                      <StreamARN>arn:aws:kinesis:us-east-1:000000000000:stream/first</StreamARN>
+                    </KinesisStreamConfig></member>
+                    <member><StreamType>Kinesis</StreamType><KinesisStreamConfig>
+                      <RoleARN>arn:aws:iam::000000000000:role/r</RoleARN>
+                      <StreamARN>arn:aws:kinesis:us-east-1:000000000000:stream/s</StreamARN>
+                    </KinesisStreamConfig></member>
+                  </EndPoints>
+                </CreateRealtimeLogConfigRequest>""".formatted(AwsNamespaces.CLOUDFRONT, name))
+            .when().post(API + "realtime-log-config").then().statusCode(201);
+        given().contentType("application/xml").body(rtlcGet(name))
+            .when().post(API + "get-realtime-log-config").then()
+            .body(hasXPath("//*[local-name()='EndPoints']/*[local-name()='member'][1]"
+                    + "/*[local-name()='KinesisStreamConfig']/*[local-name()='RoleARN']/text()",
+                    equalTo("arn:aws:iam::000000000000:role/first")))
+            .body(hasXPath("//*[local-name()='EndPoints']/*[local-name()='member'][2]"
+                    + "/*[local-name()='KinesisStreamConfig']/*[local-name()='RoleARN']/text()",
+                    equalTo("arn:aws:iam::000000000000:role/r")));
+    }
+
+    @Test
+    void realtimeLogConfigRejectsInvalidSamplingRateAndEndpoints() {
+        String ep = "<EndPoints><member>%s</member></EndPoints>";
+        String kin = "<StreamType>Kinesis</StreamType><KinesisStreamConfig><RoleARN>r</RoleARN>"
+                + "<StreamARN>s</StreamARN></KinesisStreamConfig>";
+        String[][] cases = {
+            {"<SamplingRate>abc</SamplingRate>" + ep.formatted(kin),
+                "The parameter SamplingRate must be an integer greater than 0 and less than or equal to 100."},
+            {"<SamplingRate>0</SamplingRate>" + ep.formatted(kin),
+                "The parameter SamplingRate must be an integer greater than 0 and less than or equal to 100."},
+            {"<SamplingRate>101</SamplingRate>" + ep.formatted(kin),
+                "The parameter SamplingRate must be an integer greater than 0 and less than or equal to 100."},
+            {ep.formatted("<StreamType>Other</StreamType>"),
+                "An argument is invalid: the only valid EndPoint StreamType is Kinesis but the request "
+                        + "submits Other"},
+            {ep.formatted("<StreamType>Kinesis</StreamType>"),
+                "An argument is invalid: an EndPoint of StreamType Kinesis names the Kinesis data stream to "
+                        + "send to, but the request submits one with no KinesisStreamConfig"},
+            {ep.formatted("<StreamType>Kinesis</StreamType><KinesisStreamConfig/>"),
+                "An argument is invalid: a KinesisStreamConfig needs both RoleARN and StreamARN, but the "
+                        + "request submits one with no RoleARN"},
+            {ep.formatted("<StreamType>Kinesis</StreamType><KinesisStreamConfig><RoleARN>r</RoleARN>"
+                    + "</KinesisStreamConfig>"),
+                "An argument is invalid: a KinesisStreamConfig needs both RoleARN and StreamARN, but the "
+                        + "request submits one with no StreamARN"},
+        };
+        for (String[] c : cases) {
+            given().contentType("application/xml")
+                .body("<CreateRealtimeLogConfigRequest xmlns=\"" + AwsNamespaces.CLOUDFRONT + "\"><Name>rtlc-"
+                        + UUID.randomUUID() + "</Name><Fields><Field>timestamp</Field></Fields>" + c[0]
+                        + "</CreateRealtimeLogConfigRequest>")
+                .when().post(API + "realtime-log-config").then()
+                .statusCode(400)
+                .body(hasXPath("//*[local-name()='Code']/text()", equalTo("InvalidArgument")))
+                .body(hasXPath("//*[local-name()='Message']/text()", equalTo(c[1])));
+        }
+    }
+
+    @Test
+    void realtimeLogConfigMissingIdentifierAndMissingConfigMessages() {
+        String ns = " xmlns=\"" + AwsNamespaces.CLOUDFRONT + "\"";
+        String[][] calls = {
+            {"post", "get-realtime-log-config", "<GetRealtimeLogConfigRequest" + ns + "/>",
+                "The parameter Name/ARN must be provided."},
+            {"post", "delete-realtime-log-config", "<DeleteRealtimeLogConfigRequest" + ns + "/>",
+                "The parameter Name/ARN must be provided."},
+            {"put", "realtime-log-config", "<UpdateRealtimeLogConfigRequest" + ns + "/>",
+                "Invalid parameter received. Name/ARN"},
+        };
+        for (String[] c : calls) {
+            RequestSpecification req = given().contentType("application/xml").body(c[2]);
+            (c[0].equals("put") ? req.when().put(API + c[1]) : req.when().post(API + c[1])).then()
+                .statusCode(400)
+                .body(hasXPath("//*[local-name()='Code']/text()", equalTo("InvalidArgument")))
+                .body(hasXPath("//*[local-name()='Message']/text()", equalTo(c[3])));
+        }
+        given().contentType("application/xml").body(rtlcGet("nope-" + UUID.randomUUID()))
+            .when().post(API + "get-realtime-log-config").then()
+            .statusCode(404)
+            .body(hasXPath("//*[local-name()='Message']/text()",
+                    equalTo("The specified real-time log configuration does not exist.")));
     }
 
     @Test

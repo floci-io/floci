@@ -1,10 +1,10 @@
 package io.floci.aws.services.appsync.graphql.datasource;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.services.appsync.model.DataSource;
 import org.apache.hc.core5.http.ContentType;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.nio.charset.Charset;

@@ -1,16 +1,17 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iot.IotDomainConfigurationService;
 import io.floci.aws.services.iot.model.IotDomainConfiguration;
 import io.floci.aws.services.iot.model.IotDomainConfiguration.ServerCertificateSummary;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -181,7 +182,7 @@ public class IotDomainConfigurationCfnProvisioner implements CfnResourceProvisio
         ObjectNode request = JsonNodeFactory.instance.objectNode();
         JsonNode resolved = props == null ? null : ctx.engine().resolveNode(props);
         if (resolved != null && resolved.isObject()) {
-            resolved.fields().forEachRemaining(field -> {
+            resolved.properties().iterator().forEachRemaining(field -> {
                 if (!OUTSIDE_THE_REQUEST.contains(field.getKey()) && !field.getValue().isNull()) {
                     request.set(CfnApiShapeConverter.lowerFirst(field.getKey()),
                             CfnApiShapeConverter.convert(field.getValue(), CfnApiShapeConverter.OMIT_NULL_PROPERTIES));
@@ -193,12 +194,12 @@ public class IotDomainConfigurationCfnProvisioner implements CfnResourceProvisio
 
     private static boolean sameCreateOnlyProperties(IotDomainConfiguration existing, JsonNode request) {
         List<String> desiredCertificates = new ArrayList<>();
-        request.path("serverCertificateArns").forEach(arn -> desiredCertificates.add(arn.asText()));
+        request.path("serverCertificateArns").forEach(arn -> desiredCertificates.add(JsonNodes.asText(arn)));
         List<String> storedCertificates = existing.getServerCertificates().stream()
                 .map(ServerCertificateSummary::serverCertificateArn)
                 .toList();
         return Objects.equals(existing.getDomainName(), text(request, "domainName"))
-                && Objects.equals(existing.getServiceType(), request.path("serviceType").asText("DATA"))
+                && Objects.equals(existing.getServiceType(), JsonNodes.asText(request.path("serviceType"), "DATA"))
                 && Objects.equals(existing.getValidationCertificateArn(), text(request, "validationCertificateArn"))
                 && desiredCertificates.equals(storedCertificates);
     }
@@ -209,7 +210,7 @@ public class IotDomainConfigurationCfnProvisioner implements CfnResourceProvisio
      */
     private static ObjectNode updateBody(ObjectNode request, String status, IotDomainConfiguration existing) {
         ObjectNode body = JsonNodeFactory.instance.objectNode();
-        request.fields().forEachRemaining(field -> {
+        request.properties().iterator().forEachRemaining(field -> {
             if (!CREATE_ONLY.contains(field.getKey())) {
                 body.set(field.getKey(), field.getValue());
             }
@@ -257,6 +258,6 @@ public class IotDomainConfigurationCfnProvisioner implements CfnResourceProvisio
     }
 
     private static String text(JsonNode node, String field) {
-        return node.hasNonNull(field) ? node.get(field).asText() : null;
+        return node.hasNonNull(field) ? JsonNodes.asText(node.get(field)) : null;
     }
 }

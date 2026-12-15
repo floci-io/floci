@@ -1,8 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -16,6 +14,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -27,6 +28,7 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import static io.floci.aws.testing.QueryRequests.postUnsignedQuery;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -48,7 +50,7 @@ class CloudFormationDeleteDuringCreateIntegrationTest {
 
     private static final String SERVICE_TOKEN =
             "arn:aws:lambda:us-east-1:000000000000:function:delete-during-create";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final List<String> requests = new CopyOnWriteArrayList<>();
     private final CountDownLatch createReceived = new CountDownLatch(1);
@@ -71,7 +73,7 @@ class CloudFormationDeleteDuringCreateIntegrationTest {
         when(lambdaService.invoke(any(), eq(SERVICE_TOKEN), any(), eq(InvocationType.RequestResponse)))
                 .thenAnswer(invocation -> {
                     JsonNode event = MAPPER.readTree((byte[]) invocation.getArgument(2));
-                    String requestType = event.get("RequestType").asText();
+                    String requestType = event.get("RequestType").asString();
                     requests.add(requestType);
                     if ("Create".equals(requestType)) {
                         createReceived.countDown();
@@ -95,13 +97,13 @@ class CloudFormationDeleteDuringCreateIntegrationTest {
         String stackName = "delete-during-create-" + suffix;
         String topicName = "after-probe-" + suffix;
         String exportName = "delete-during-create-export-" + suffix;
-        cfn(Map.of("Action", "CreateChangeSet", "StackName", stackName, "ChangeSetName", "create",
+        postUnsignedQuery(Map.of("Action", "CreateChangeSet", "StackName", stackName, "ChangeSetName", "create",
                 "ChangeSetType", "CREATE", "TemplateBody", template(topicName, exportName)));
         String stackId = stackId(stackName);
-        cfn(Map.of("Action", "ExecuteChangeSet", "StackName", stackName, "ChangeSetName", "create"));
+        postUnsignedQuery(Map.of("Action", "ExecuteChangeSet", "StackName", stackName, "ChangeSetName", "create"));
         assertTrue(createReceived.await(10, TimeUnit.SECONDS), "the custom resource was never created");
 
-        cfn(Map.of("Action", "DeleteStack", "StackName", stackName));
+        postUnsignedQuery(Map.of("Action", "DeleteStack", "StackName", stackName));
         releaseCreate.countDown();
 
         assertTrue(deleteReceived.await(10, TimeUnit.SECONDS),
@@ -109,17 +111,18 @@ class CloudFormationDeleteDuringCreateIntegrationTest {
         CfnStackWaits.awaitStatus(stackId, "DELETE_COMPLETE");
         assertEquals(List.of("Create", "Delete"), requests);
         assertFalse(topicExists(topicName), "the resource after the custom resource was created");
-        assertFalse(cfn(Map.of("Action", "ListExports")).contains(exportName), "the export was registered");
+        String exports = postUnsignedQuery(Map.of("Action", "ListExports"));
+        assertFalse(exports.contains(exportName), "the export was registered");
 
         String otherStack = "delete-during-create-other-" + suffix;
-        cfn(Map.of("Action", "CreateStack", "StackName", otherStack,
+        postUnsignedQuery(Map.of("Action", "CreateStack", "StackName", otherStack,
                 "TemplateBody", exportingTemplate(exportName)));
         try {
             CfnStackWaits.awaitStatus(stackId(otherStack), "CREATE_COMPLETE");
         } finally {
-            cfn(Map.of("Action", "DeleteStack", "StackName", otherStack));
+            postUnsignedQuery(Map.of("Action", "DeleteStack", "StackName", otherStack));
         }
-        assertTrue(cfn(Map.of("Action", "DescribeStacks", "StackName", stackId))
+        assertTrue(postUnsignedQuery(Map.of("Action", "DescribeStacks", "StackName", stackId))
                 .contains("<StackStatus>DELETE_COMPLETE</StackStatus>"));
     }
 
@@ -128,10 +131,10 @@ class CloudFormationDeleteDuringCreateIntegrationTest {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stackName = "delete-during-create-failing-" + suffix;
         String bucketName = "delete-during-create-" + suffix;
-        cfn(Map.of("Action", "CreateChangeSet", "StackName", stackName, "ChangeSetName", "create",
+        postUnsignedQuery(Map.of("Action", "CreateChangeSet", "StackName", stackName, "ChangeSetName", "create",
                 "ChangeSetType", "CREATE", "TemplateBody", bucketTemplate(bucketName)));
         String stackId = stackId(stackName);
-        cfn(Map.of("Action", "ExecuteChangeSet", "StackName", stackName, "ChangeSetName", "create"));
+        postUnsignedQuery(Map.of("Action", "ExecuteChangeSet", "StackName", stackName, "ChangeSetName", "create"));
         assertTrue(createReceived.await(10, TimeUnit.SECONDS), "the custom resource was never created");
         given().body("keeps the bucket").when().put("/" + bucketName + "/object.txt").then().statusCode(200);
 
@@ -143,7 +146,7 @@ class CloudFormationDeleteDuringCreateIntegrationTest {
             CfnStackWaits.awaitStatus(stackId, "DELETE_FAILED");
         } finally {
             given().when().delete("/" + bucketName + "/object.txt");
-            cfn(Map.of("Action", "DeleteStack", "StackName", stackName));
+            postUnsignedQuery(Map.of("Action", "DeleteStack", "StackName", stackName));
         }
     }
 
@@ -200,30 +203,20 @@ class CloudFormationDeleteDuringCreateIntegrationTest {
     private static void respond(JsonNode event) {
         ObjectNode response = MAPPER.createObjectNode()
                 .put("Status", "SUCCESS")
-                .put("RequestId", event.get("RequestId").asText())
-                .put("StackId", event.get("StackId").asText())
-                .put("LogicalResourceId", event.get("LogicalResourceId").asText())
+                .put("RequestId", event.get("RequestId").asString())
+                .put("StackId", event.get("StackId").asString())
+                .put("LogicalResourceId", event.get("LogicalResourceId").asString())
                 .put("PhysicalResourceId", "delete-during-create-probe");
-        given().body(response.toString()).when().put(URI.create(event.get("ResponseURL").asText()).getPath())
+        given().body(response.toString()).when().put(URI.create(event.get("ResponseURL").asString()).getPath())
                 .then().statusCode(200);
     }
 
     private static boolean topicExists(String topicName) {
-        return cfn(Map.of("Action", "ListTopics")).contains(":" + topicName + "</TopicArn>");
+        return postUnsignedQuery(Map.of("Action", "ListTopics")).contains(":" + topicName + "</TopicArn>");
     }
 
     private static String stackId(String stackName) {
-        return XmlParser.extractFirst(cfn(Map.of("Action", "DescribeStacks", "StackName", stackName)), "StackId", null);
-    }
-
-    private static String cfn(Map<String, String> params) {
-        return given()
-                .contentType("application/x-www-form-urlencoded")
-                .formParams(params)
-        .when()
-                .post("/")
-        .then()
-                .statusCode(200)
-                .extract().asString();
+        String xml = postUnsignedQuery(Map.of("Action", "DescribeStacks", "StackName", stackName));
+        return XmlParser.extractFirst(xml, "StackId", null);
     }
 }

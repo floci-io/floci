@@ -1,18 +1,19 @@
 package io.floci.aws.services.dsql.dataplane;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.dsql.model.DsqlCluster;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 import java.io.IOException;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.Properties;
 
 /**
  * The database behind each cluster. Which one it is, a PostgreSQL container per cluster or a
@@ -123,6 +124,11 @@ public class DsqlDatabases {
     /** A superuser connection to the cluster's database, for what the endpoint checks itself. */
     public static Connection superuser(Backend backend) throws SQLException {
         String password = backend.superuserPassword() == null ? "" : backend.superuserPassword();
-        return DriverManager.getConnection(backend.jdbcUrl(), backend.superuser(), password);
+        return JdbcConnections.open(backend.jdbcUrl(), backend.superuser(), password);
+    }
+
+    /** A connection to {@code url} through PgJDBC. */
+    public static Connection connect(String url, Properties properties) throws SQLException {
+        return JdbcConnections.open(url, properties);
     }
 }

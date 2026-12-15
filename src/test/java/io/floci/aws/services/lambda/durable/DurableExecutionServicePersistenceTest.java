@@ -1,12 +1,9 @@
 package io.floci.aws.services.lambda.durable;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.PersistentStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.WriteProfile;
 import io.floci.aws.services.lambda.durable.DurableExecutionService.StartRequest;
@@ -17,10 +14,15 @@ import io.floci.aws.services.lambda.durable.model.DurableOperationAction;
 import io.floci.aws.services.lambda.durable.model.DurableOperationType;
 import io.floci.aws.services.lambda.durable.model.DurableOperationUpdate;
 import io.floci.aws.testing.MutableClock;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -43,7 +45,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class DurableExecutionServicePersistenceTest {
 
     private static final String ACCOUNT = "000000000000";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @TempDir
     Path directory;
@@ -70,13 +72,13 @@ class DurableExecutionServicePersistenceTest {
         ScriptedInvoker after = new ScriptedInvoker();
         DurableExecutionService restarted = newService(new PersistentStorageFactory(directory), after);
         after.script((service, event) -> {
-            assertEquals("SUCCEEDED", operation(event, "s1").get("Status").asText());
-            assertEquals("\"saved\"", operation(event, "s1").at("/StepDetails/Result").asText());
-            assertEquals("STARTED", operation(event, "w1").get("Status").asText());
+            assertEquals("SUCCEEDED", operation(event, "s1").get("Status").asString());
+            assertEquals("\"saved\"", operation(event, "s1").at("/StepDetails/Result").asString());
+            assertEquals("STARTED", operation(event, "w1").get("Status").asString());
             return "{\"Status\":\"PENDING\"}";
         });
         after.script((service, event) -> {
-            assertEquals("SUCCEEDED", operation(event, "w1").get("Status").asText());
+            assertEquals("SUCCEEDED", operation(event, "w1").get("Status").asString());
             return "{\"Status\":\"SUCCEEDED\",\"Result\":\"\\\"done\\\"\"}";
         });
         restarted.recoverAfterRestart();
@@ -113,12 +115,12 @@ class DurableExecutionServicePersistenceTest {
         DurableExecutionService restarted = newService(new PersistentStorageFactory(directory), after);
         after.script((service, event) -> "{\"Status\":\"PENDING\"}");
         after.script((service, event) -> {
-            assertEquals("SUCCEEDED", operation(event, "approve").get("Status").asText());
-            assertEquals("STARTED", operation(event, "expire").get("Status").asText());
+            assertEquals("SUCCEEDED", operation(event, "approve").get("Status").asString());
+            assertEquals("STARTED", operation(event, "expire").get("Status").asString());
             return "{\"Status\":\"PENDING\"}";
         });
         after.script((service, event) -> {
-            assertEquals("Callback.Timeout", operation(event, "expire").at("/CallbackDetails/Error/ErrorType").asText());
+            assertEquals("Callback.Timeout", operation(event, "expire").at("/CallbackDetails/Error/ErrorType").asString());
             return "{\"Status\":\"SUCCEEDED\",\"Result\":\"\\\"done\\\"\"}";
         });
         restarted.recoverAfterRestart();
@@ -157,7 +159,7 @@ class DurableExecutionServicePersistenceTest {
         after.plainOutput = "{\"ran\":true}";
         DurableExecutionService restarted = newService(new PersistentStorageFactory(directory), after);
         after.script((service, event) -> {
-            assertEquals("{\"ran\":true}", operation(event, "i1").at("/ChainedInvokeDetails/Result").asText());
+            assertEquals("{\"ran\":true}", operation(event, "i1").at("/ChainedInvokeDetails/Result").asString());
             return "{\"Status\":\"SUCCEEDED\",\"Result\":\"\\\"done\\\"\"}";
         });
         restarted.recoverAfterRestart();
@@ -203,10 +205,10 @@ class DurableExecutionServicePersistenceTest {
         DurableExecutionService restarted = newService(new PersistentStorageFactory(directory), after);
         Script parent = (service, event) -> {
             JsonNode invoke = operation(event, "i1");
-            if ("STARTED".equals(invoke.get("Status").asText())) {
+            if ("STARTED".equals(invoke.get("Status").asString())) {
                 return "{\"Status\":\"PENDING\"}";
             }
-            assertEquals("\"child done\"", invoke.at("/ChainedInvokeDetails/Result").asText());
+            assertEquals("\"child done\"", invoke.at("/ChainedInvokeDetails/Result").asString());
             return "{\"Status\":\"SUCCEEDED\",\"Result\":\"\\\"done\\\"\"}";
         };
         after.script(parent);
@@ -238,10 +240,10 @@ class DurableExecutionServicePersistenceTest {
         Script dispatch = (service, event) -> {
             if (arn(event).equals(childArn)) {
                 assertEquals("{\"n\":1}", event.at("/InitialExecutionState/Operations/0/ExecutionDetails/InputPayload")
-                        .asText());
+                        .asString());
                 return "{\"Status\":\"SUCCEEDED\",\"Result\":\"\\\"child\\\"\"}";
             }
-            if ("SUCCEEDED".equals(operation(event, "i1").get("Status").asText())) {
+            if ("SUCCEEDED".equals(operation(event, "i1").get("Status").asString())) {
                 return "{\"Status\":\"SUCCEEDED\",\"Result\":\"\\\"parent\\\"\"}";
             }
             return "{\"Status\":\"PENDING\"}";
@@ -323,16 +325,16 @@ class DurableExecutionServicePersistenceTest {
     }
 
     private static String arn(JsonNode event) {
-        return event.get("DurableExecutionArn").asText();
+        return event.get("DurableExecutionArn").asString();
     }
 
     private static String token(JsonNode event) {
-        return event.get("CheckpointToken").asText();
+        return event.get("CheckpointToken").asString();
     }
 
     private static JsonNode operation(JsonNode event, String id) {
         for (JsonNode operation : event.at("/InitialExecutionState/Operations")) {
-            if (id.equals(operation.get("Id").asText())) {
+            if (id.equals(operation.get("Id").asString())) {
                 return operation;
             }
         }
@@ -382,8 +384,8 @@ class DurableExecutionServicePersistenceTest {
             JsonNode event;
             try {
                 event = MAPPER.readTree(payload);
-            } catch (IOException e) {
-                throw new UncheckedIOException(e);
+            } catch (JacksonException e) {
+                throw new UncheckedIOException(JacksonExceptions.asIOException(e));
             }
             events.add(event);
             Script script = scripts.poll();

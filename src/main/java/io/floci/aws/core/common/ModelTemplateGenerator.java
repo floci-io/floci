@@ -1,10 +1,10 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.TextNode;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.StringNode;
 
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -13,8 +13,9 @@ import java.util.Set;
 
 /** Bounded JSON Schema traversal for API Gateway's sample mapping templates. */
 public final class ModelTemplateGenerator {
-    private static final ObjectMapper JSON = new ObjectMapper()
-            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapperBuilder()
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .build();
     private static final int MAX_SCHEMA_CHARACTERS = 1_048_576;
     private static final int MAX_NODES = 4_096;
     private static final int MAX_DEPTH = 32;
@@ -36,7 +37,7 @@ public final class ModelTemplateGenerator {
         JsonNode document;
         try {
             document = JSON.readTree(schema);
-        } catch (JsonProcessingException error) {
+        } catch (JacksonException error) {
             throw new AwsException("BadRequestException", "The model schema is not valid JSON.", 400);
         }
         Compiler compiler = new Compiler(document);
@@ -63,7 +64,7 @@ public final class ModelTemplateGenerator {
                         output.append(",");
                     }
                     first = false;
-                    output.append("\n" + childIndent + TextNode.valueOf(property.getKey()) + " : ");
+                    output.append("\n" + childIndent + StringNode.valueOf(property.getKey()) + " : ");
                     render(property.getValue(), depth + 1, output);
                 }
                 if (!first) {
@@ -116,7 +117,7 @@ public final class ModelTemplateGenerator {
                 }
             }
             if (schema.has("$ref")) {
-                String reference = schema.path("$ref").asText();
+                String reference = JsonNodes.asText(schema.path("$ref"));
                 if (!reference.startsWith("#/")) {
                     throw unsupported("Only finite local JSON Pointer references are supported.");
                 }
@@ -136,10 +137,10 @@ public final class ModelTemplateGenerator {
                 }
             }
             JsonNode declaredType = schema.get("type");
-            if (declaredType != null && !declaredType.isTextual()) {
+            if (declaredType != null && !declaredType.isString()) {
                 throw unsupported("Model templates require a single supported JSON type at each value.");
             }
-            String type = declaredType == null ? "" : declaredType.textValue();
+            String type = declaredType == null ? "" : declaredType.stringValue(null);
             if (declaredType == null && schema.has("properties")) {
                 type = "object";
             } else if (declaredType == null && schema.has("items")) {

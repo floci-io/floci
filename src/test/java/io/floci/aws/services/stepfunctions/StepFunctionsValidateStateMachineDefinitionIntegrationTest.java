@@ -1,7 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -11,6 +10,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Locale;
@@ -39,7 +40,7 @@ class StepFunctionsValidateStateMachineDefinitionIntegrationTest {
     private static final String LIST_TARGET = "AWSStepFunctions.ListStateMachines";
     private static final String CREATE_TARGET = "AWSStepFunctions.CreateStateMachine";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/service-role/sfn";
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
 
     // ASL with the inner double-quotes already JSON-escaped, so it embeds cleanly
     // inside the outer JSON request body as the value of "definition".

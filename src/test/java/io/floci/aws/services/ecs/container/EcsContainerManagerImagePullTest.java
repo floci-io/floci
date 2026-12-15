@@ -2,21 +2,21 @@ package io.floci.aws.services.ecs.container;
 
 import com.github.dockerjava.api.exception.NotFoundException;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.config.EmulatorConfig.EcsServiceConfig.ImagePullBehavior;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
-import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
+import io.floci.aws.core.common.docker.ImagePullPolicy;
+import io.floci.aws.core.common.docker.LaunchImage;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecs.model.Container;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.RuntimePlatform;
 import io.floci.aws.services.ecs.model.TaskDefinition;
-import io.floci.aws.services.lambda.launcher.ImageCacheService.LaunchImage;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.ssm.SsmService;
@@ -70,7 +70,7 @@ class EcsContainerManagerImagePullTest {
         when(lifecycleManager.createAndStartEphemeral(any(), any())).thenReturn(new ContainerInfo("docker-id", Map.of()));
 
         EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
-        when(config.services().ecs().imagePullBehavior()).thenReturn(ImagePullBehavior.ALWAYS);
+        when(config.services().ecs().imagePullBehavior()).thenReturn(ImagePullPolicy.ALWAYS);
         LaunchedContainerAwsEnv awsEnv = mock(LaunchedContainerAwsEnv.class);
         when(awsEnv.sdkBaselineEnv(any(), any())).thenReturn(List.of());
         EcrRegistryManager ecrRegistryManager = mock(EcrRegistryManager.class);
@@ -84,17 +84,17 @@ class EcsContainerManagerImagePullTest {
 
     @Test
     void everyImageIsPulledWithTheConfiguredBehaviourBeforeAnyContainerIsCreated() {
-        when(lifecycleManager.resolveImageForLaunch(APP_IMAGE, ImagePullBehavior.ALWAYS, null))
+        when(lifecycleManager.resolveImageForLaunch(APP_IMAGE, ImagePullPolicy.ALWAYS, null))
                 .thenReturn(new LaunchImage(APP_IMAGE_ID, "sha256:new-manifest"));
-        when(lifecycleManager.resolveImageForLaunch(SIDECAR_IMAGE, ImagePullBehavior.ALWAYS, null))
+        when(lifecycleManager.resolveImageForLaunch(SIDECAR_IMAGE, ImagePullPolicy.ALWAYS, null))
                 .thenReturn(new LaunchImage(SIDECAR_IMAGE_ID, null));
         EcsTask task = task();
 
         manager.startTask(task, taskDefinition(), List.of(), "us-east-1");
 
         InOrder order = inOrder(lifecycleManager);
-        order.verify(lifecycleManager).resolveImageForLaunch(APP_IMAGE, ImagePullBehavior.ALWAYS, null);
-        order.verify(lifecycleManager).resolveImageForLaunch(SIDECAR_IMAGE, ImagePullBehavior.ALWAYS, null);
+        order.verify(lifecycleManager).resolveImageForLaunch(APP_IMAGE, ImagePullPolicy.ALWAYS, null);
+        order.verify(lifecycleManager).resolveImageForLaunch(SIDECAR_IMAGE, ImagePullPolicy.ALWAYS, null);
         order.verify(lifecycleManager).createAndStartEphemeral(any(), any());
         List<Container> containers = task.getContainers();
         assertEquals("sha256:new-manifest", containers.get(0).getImageDigest());
@@ -104,9 +104,9 @@ class EcsContainerManagerImagePullTest {
 
     @Test
     void everyContainerIsCreatedFromTheImageIdItsPullResolvedTo() {
-        when(lifecycleManager.resolveImageForLaunch(APP_IMAGE, ImagePullBehavior.ALWAYS, null))
+        when(lifecycleManager.resolveImageForLaunch(APP_IMAGE, ImagePullPolicy.ALWAYS, null))
                 .thenReturn(new LaunchImage(APP_IMAGE_ID, "sha256:new-manifest"));
-        when(lifecycleManager.resolveImageForLaunch(SIDECAR_IMAGE, ImagePullBehavior.ALWAYS, null))
+        when(lifecycleManager.resolveImageForLaunch(SIDECAR_IMAGE, ImagePullPolicy.ALWAYS, null))
                 .thenReturn(new LaunchImage(SIDECAR_IMAGE_ID, null));
 
         manager.startTask(task(), taskDefinition(), List.of(), "us-east-1");
@@ -126,15 +126,15 @@ class EcsContainerManagerImagePullTest {
 
         manager.startTask(task(), taskDefinition(), List.of(), "us-east-1");
 
-        verify(lifecycleManager).resolveImageForLaunch("mirror.example/" + APP_IMAGE, ImagePullBehavior.ALWAYS, null);
-        verify(lifecycleManager).resolveImageForLaunch("mirror.example/" + SIDECAR_IMAGE, ImagePullBehavior.ALWAYS, null);
+        verify(lifecycleManager).resolveImageForLaunch("mirror.example/" + APP_IMAGE, ImagePullPolicy.ALWAYS, null);
+        verify(lifecycleManager).resolveImageForLaunch("mirror.example/" + SIDECAR_IMAGE, ImagePullPolicy.ALWAYS, null);
     }
 
     @Test
     void aFailedPullLeavesNoContainerCreated() {
-        when(lifecycleManager.resolveImageForLaunch(APP_IMAGE, ImagePullBehavior.ALWAYS, null))
+        when(lifecycleManager.resolveImageForLaunch(APP_IMAGE, ImagePullPolicy.ALWAYS, null))
                 .thenReturn(new LaunchImage(APP_IMAGE_ID, "sha256:new-manifest"));
-        when(lifecycleManager.resolveImageForLaunch(SIDECAR_IMAGE, ImagePullBehavior.ALWAYS, null))
+        when(lifecycleManager.resolveImageForLaunch(SIDECAR_IMAGE, ImagePullPolicy.ALWAYS, null))
                 .thenThrow(new NotFoundException("pull access denied for sidecar"));
 
         assertThrows(NotFoundException.class,
@@ -145,9 +145,9 @@ class EcsContainerManagerImagePullTest {
 
     @Test
     void aTaskWhoseRuntimePlatformNamesAnArchitecturePullsAndRunsEveryImageForIt() {
-        when(lifecycleManager.resolveImageForLaunch(APP_IMAGE, ImagePullBehavior.ALWAYS, "linux/amd64"))
+        when(lifecycleManager.resolveImageForLaunch(APP_IMAGE, ImagePullPolicy.ALWAYS, "linux/amd64"))
                 .thenReturn(new LaunchImage(APP_IMAGE_ID, null));
-        when(lifecycleManager.resolveImageForLaunch(SIDECAR_IMAGE, ImagePullBehavior.ALWAYS, "linux/amd64"))
+        when(lifecycleManager.resolveImageForLaunch(SIDECAR_IMAGE, ImagePullPolicy.ALWAYS, "linux/amd64"))
                 .thenReturn(new LaunchImage(SIDECAR_IMAGE_ID, null));
         when(lifecycleManager.createAndStartEphemeral(any(), eq("linux/amd64")))
                 .thenReturn(new ContainerInfo("docker-id", Map.of()));
@@ -156,8 +156,8 @@ class EcsContainerManagerImagePullTest {
 
         manager.startTask(task(), taskDef, List.of(), "us-east-1");
 
-        verify(lifecycleManager).resolveImageForLaunch(APP_IMAGE, ImagePullBehavior.ALWAYS, "linux/amd64");
-        verify(lifecycleManager).resolveImageForLaunch(SIDECAR_IMAGE, ImagePullBehavior.ALWAYS, "linux/amd64");
+        verify(lifecycleManager).resolveImageForLaunch(APP_IMAGE, ImagePullPolicy.ALWAYS, "linux/amd64");
+        verify(lifecycleManager).resolveImageForLaunch(SIDECAR_IMAGE, ImagePullPolicy.ALWAYS, "linux/amd64");
         verify(lifecycleManager, times(2)).createAndStartEphemeral(any(), eq("linux/amd64"));
     }
 

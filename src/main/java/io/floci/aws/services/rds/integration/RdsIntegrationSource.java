@@ -1,10 +1,8 @@
 package io.floci.aws.services.rds.integration;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.container.RdsContainerManager;
@@ -16,6 +14,9 @@ import io.floci.aws.services.rds.model.Integration;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
@@ -147,18 +148,18 @@ public class RdsIntegrationSource {
                 continue;
             }
             JsonNode row = parse(line);
-            String schema = row.path("schema").asText();
-            String name = row.path("table").asText();
+            String schema = JsonNodes.asText(row.path("schema"));
+            String name = JsonNodes.asText(row.path("table"));
             String tableKey = schema + "\u0000" + name;
             SourceTable table = tables.computeIfAbsent(tableKey,
                     ignored -> new SourceTable(schema, name, new ArrayList<>(), new ArrayList<>()));
-            String column = row.path("column").asText();
-            table.columns().add(new SourceColumn(column, row.path("type").asText(), row.path("typtype").asText(),
-                    row.path("category").asText(), row.path("builtin").asBoolean(),
-                    row.path("element").isNull() ? null : row.path("element").asText(null),
-                    row.path("elementtype").asText(null), row.path("elementbuiltin").asBoolean(),
-                    row.path("formatted").asText()));
-            int keyPosition = row.path("key").asInt();
+            String column = JsonNodes.asText(row.path("column"));
+            table.columns().add(new SourceColumn(column, JsonNodes.asText(row.path("type")), JsonNodes.asText(row.path("typtype")),
+                    JsonNodes.asText(row.path("category")), JsonNodes.asBoolean(row.path("builtin"), false),
+                    row.path("element").isNull() ? null : JsonNodes.asText(row.path("element"), null),
+                    JsonNodes.asText(row.path("elementtype"), null), JsonNodes.asBoolean(row.path("elementbuiltin"), false),
+                    JsonNodes.asText(row.path("formatted"))));
+            int keyPosition = JsonNodes.asInt(row.path("key"), 0);
             if (keyPosition > 0) {
                 keys.computeIfAbsent(tableKey, ignored -> new TreeMap<>()).put(keyPosition, column);
             }
@@ -272,7 +273,7 @@ public class RdsIntegrationSource {
         Map<String, String> values = new LinkedHashMap<>();
         for (int i = 0; i < columns.size(); i++) {
             JsonNode value = row.path(i);
-            values.put(columns.get(i), value.isNull() ? null : value.asText());
+            values.put(columns.get(i), value.isNull() ? null : JsonNodes.asText(value));
         }
         return Optional.of(values);
     }
@@ -596,7 +597,7 @@ public class RdsIntegrationSource {
     private JsonNode parse(String line) {
         try {
             return objectMapper.readTree(line);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not read the source: " + e.getOriginalMessage(), e);
         }
     }

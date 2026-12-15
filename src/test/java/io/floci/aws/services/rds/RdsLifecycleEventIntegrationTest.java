@@ -1,7 +1,6 @@
 package io.floci.aws.services.rds;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EventRuleQueue;
 import io.floci.aws.testing.RdsMockProfile;
@@ -13,6 +12,8 @@ import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.rds.RdsClient;
 import software.amazon.awssdk.services.rds.model.RdsException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.List;
@@ -27,7 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestProfile(RdsMockProfile.class)
 class RdsLifecycleEventIntegrationTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -127,28 +128,28 @@ class RdsLifecycleEventIntegrationTest {
     }
 
     private JsonNode find(List<JsonNode> events, String eventId) {
-        return events.stream().filter(e -> eventId.equals(e.path("detail").path("EventID").asText()))
+        return events.stream().filter(e -> eventId.equals(e.path("detail").path("EventID").asString()))
                 .findFirst().orElseThrow();
     }
 
     private void assertEvent(JsonNode event, String account, Region region, String arn, String id,
                              boolean cluster, boolean started) {
-        assertEquals("aws.rds", event.path("source").asText());
+        assertEquals("aws.rds", event.path("source").asString());
         assertEquals(cluster ? "RDS DB Cluster Event" : "RDS DB Instance Event",
-                event.path("detail-type").asText());
-        assertEquals(account, event.path("account").asText());
-        assertEquals(region.id(), event.path("region").asText());
+                event.path("detail-type").asString());
+        assertEquals(account, event.path("account").asString());
+        assertEquals(region.id(), event.path("region").asString());
         assertEquals(mapper.valueToTree(List.of(arn)), event.path("resources"));
         JsonNode detail = event.path("detail");
         assertEquals(mapper.valueToTree(List.of("notification")), detail.path("EventCategories"));
-        assertEquals(cluster ? "CLUSTER" : "DB_INSTANCE", detail.path("SourceType").asText());
-        assertEquals(arn, detail.path("SourceArn").asText());
-        assertEquals(id, detail.path("SourceIdentifier").asText());
+        assertEquals(cluster ? "CLUSTER" : "DB_INSTANCE", detail.path("SourceType").asString());
+        assertEquals(arn, detail.path("SourceArn").asString());
+        assertEquals(id, detail.path("SourceIdentifier").asString());
         assertEquals("DB " + (cluster ? "cluster" : "instance") + (started ? " started." : " stopped."),
-                detail.path("Message").asText());
+                detail.path("Message").asString());
         assertEquals(cluster ? (started ? "RDS-EVENT-0151" : "RDS-EVENT-0150")
-                : (started ? "RDS-EVENT-0088" : "RDS-EVENT-0087"), detail.path("EventID").asText());
-        assertFalse(Instant.parse(detail.path("Date").asText()).isAfter(Instant.now()));
+                : (started ? "RDS-EVENT-0088" : "RDS-EVENT-0087"), detail.path("EventID").asString());
+        assertFalse(Instant.parse(detail.path("Date").asString()).isAfter(Instant.now()));
     }
 
 }

@@ -1,7 +1,6 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -11,6 +10,7 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 
@@ -103,10 +103,10 @@ class CodeArtifactNpmExternalConnectionDockerIntegrationTest {
                 .get("/codeartifact/npm/" + DOMAIN + "/" + REPO + "/" + PACKAGE_NAME)
                 .then().statusCode(200)
                 .extract().asString();
-        JsonNode packument = new ObjectMapper().readTree(body);
+        JsonNode packument = JacksonConfig.jsonMapper().readTree(body);
         JsonNode versionDoc = packument.path("versions").path(VERSION);
-        assertEquals(VERSION, versionDoc.path("version").asText());
-        String tarballUrl = versionDoc.path("dist").path("tarball").asText();
+        assertEquals(VERSION, versionDoc.path("version").asString());
+        String tarballUrl = versionDoc.path("dist").path("tarball").asString();
         assertThat(tarballUrl, startsWith("http"));
         assertThat(tarballUrl, containsString("/codeartifact/npm/" + DOMAIN + "/" + REPO + "/"));
 
@@ -206,7 +206,7 @@ class CodeArtifactNpmExternalConnectionDockerIntegrationTest {
                 .get("/codeartifact/npm/" + DOMAIN + "/" + REPO + "/" + PACKAGE_NAME)
                 .then().statusCode(200)
                 .extract().asString();
-        JsonNode versionDoc = new ObjectMapper().readTree(body).path("versions").path(VERSION);
+        JsonNode versionDoc = JacksonConfig.jsonMapper().readTree(body).path("versions").path(VERSION);
         assertThat(versionDoc.path("dependencies").has("is-odd"), equalTo(true));
         assertThat(versionDoc.path("engines").has("node"), equalTo(true));
 
@@ -245,7 +245,7 @@ class CodeArtifactNpmExternalConnectionDockerIntegrationTest {
                 .get("/codeartifact/npm/" + DOMAIN + "/" + REPO + "/" + PACKAGE_NAME)
                 .then().statusCode(200)
                 .extract().asString();
-        JsonNode packument = new ObjectMapper().readTree(body);
+        JsonNode packument = JacksonConfig.jsonMapper().readTree(body);
         assertThat(packument.path("versions").has(disposedVersion), equalTo(false));
         assertThat(packument.path("versions").has(VERSION), equalTo(true));
     }

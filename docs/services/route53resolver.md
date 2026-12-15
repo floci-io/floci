@@ -9,10 +9,11 @@
 | `GetFirewallDomainList` | Returns a single DNS Firewall domain list by id, whether AWS-managed or custom. |
 | `CreateFirewallDomainList` | Creates a custom DNS Firewall domain list with a random-suffix `rslvr-fdl-` id. |
 | `DeleteFirewallDomainList` | Deletes a custom DNS Firewall domain list; AWS-managed lists cannot be deleted. |
+| `GetFirewallConfig` | Returns the VPC's DNS Firewall configuration, derived rather than stored: `Id` comes from region plus VPC and `FirewallFailOpen` is AWS's default `DISABLED`. A missing `ResourceId` is `ValidationException` and a VPC EC2 does not know is `ResourceNotFoundException`, not the `AccessDeniedException` the DNSSEC reads answer there. |
 | `CreateResolverEndpoint` | Creates an inbound (`rslvr-in-`) or outbound (`rslvr-out-`) resolver endpoint, returned immediately as `OPERATIONAL`. `HostVPCId` is the VPC of its subnets. Each address in a subnet EC2 knows gets its own EC2 network interface, with the requested `Ip` or one EC2 picks and the endpoint's security groups, held `in-use` for the endpoint; an `Ip` already in use is refused with `InvalidRequestException`. |
 | `DeleteResolverEndpoint` | Deletes a resolver endpoint and its network interfaces, and returns its final description. |
 | `GetResolverEndpoint` | Returns a resolver endpoint by id. |
-| `ListResolverEndpoints` | Lists all resolver endpoints. |
+| `ListResolverEndpoints` | Lists the region's resolver endpoints, filtered by `Filters` (`CreatorRequestId`, `Direction`, `HostVPCId`, `IpAddressCount`, `Name`, `SecurityGroupIds`, `Status`) and paginated by `MaxResults` (default and maximum 100) and `NextToken`. A `SecurityGroupIds` value matches an endpoint that has that group. |
 | `ListResolverEndpointIpAddresses` | Lists a resolver endpoint's IP addresses, each `ATTACHED`, with the address of the network interface behind it; an address in a subnet EC2 does not know keeps the requested `Ip`, or none. Not paginated. |
 | `UpdateResolverEndpoint` | Updates a resolver endpoint's `Name` and `ResolverEndpointType`; `IpAddresses` changes are not modelled. |
 | `CreateResolverRule` | Creates a resolver rule, returned immediately as `COMPLETE`; `ResolverEndpointId` is not validated against an existing endpoint. |
@@ -23,7 +24,7 @@
 | `AssociateResolverRule` | Associates a resolver rule with a VPC, returned immediately as `COMPLETE`. |
 | `DisassociateResolverRule` | Removes the association between a resolver rule and a VPC. |
 | `GetResolverRuleAssociation` | Returns a resolver rule association by id. |
-| `ListResolverRuleAssociations` | Lists all resolver rule associations. |
+| `ListResolverRuleAssociations` | Lists the region's resolver rule associations, filtered by `Filters` (`Name`, `ResolverRuleId`, `Status`, `VPCId`) and paginated by `MaxResults` (default and maximum 100) and `NextToken`. |
 | `UpdateResolverDnssecConfig` | Creates or updates a VPC's DNSSEC validation configuration and returns its terminal validation status. |
 | `GetResolverDnssecConfig` | Returns a stable DNSSEC validation configuration for an existing VPC, defaulting to `DISABLED` before its first update. |
 | `ListResolverDnssecConfigs` | Lists the region's DNSSEC validation configurations, leaving out disabled ones, filtered by `Filters` and paginated by `MaxResults` (default and maximum 100) and `NextToken`. |
@@ -181,6 +182,10 @@ resource and are checked on `*`.
   it through RAM; Floci reports every rule as `NOT_SHARED` and models no rule policy, so a rule and
   its associations always live in one account and resolution only ever consults that account's own.
 - **DNS Firewall rule groups, query logging and DNSSEC validation do not affect resolution.**
+- **The DNS Firewall failure mode cannot be changed.** `UpdateFirewallConfig` and
+  `ListFirewallConfigs` are not modelled, so `GetFirewallConfig` reports the default
+  `DISABLED` for every VPC. Nothing sits behind that configuration, which is why its id is
+  derived from region plus VPC instead of allocated.
 
 Tags passed to `CreateResolverEndpoint`, `CreateResolverRule` and `CreateFirewallDomainList`
 are stored and read back through `ListTagsForResource`; they never appear on the resource

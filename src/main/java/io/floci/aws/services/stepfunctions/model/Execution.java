@@ -17,6 +17,7 @@ public class Execution {
     private String stateMachineArn;
     private String stateMachineVersionArn;
     private String stateMachineAliasArn;
+    private StateMachine startedConfiguration;
     private String name;
     private String status = "RUNNING"; // RUNNING, SUCCEEDED, FAILED, TIMED_OUT, ABORTED
     private String input;
@@ -47,6 +48,12 @@ public class Execution {
     public String getStateMachineAliasArn() { return stateMachineAliasArn; }
     public void setStateMachineAliasArn(String stateMachineAliasArn) {
         this.stateMachineAliasArn = stateMachineAliasArn;
+    }
+
+    /** The state machine's definition, role and settings as they were when this execution started. */
+    public StateMachine getStartedConfiguration() { return startedConfiguration; }
+    public void setStartedConfiguration(StateMachine startedConfiguration) {
+        this.startedConfiguration = startedConfiguration;
     }
 
     public String getName() { return name; }

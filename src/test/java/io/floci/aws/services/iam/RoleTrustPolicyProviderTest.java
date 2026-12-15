@@ -1,11 +1,12 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.ResourcePolicyProvider.ResourcePolicy;
 import io.floci.aws.services.iam.model.IamRole;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Optional;
@@ -25,7 +26,7 @@ class RoleTrustPolicyProviderTest {
             {"Version":"2012-10-17","Statement":[
               {"Effect":"Allow","Principal":{"AWS":"%s"},"Action":"sts:AssumeRole"}]}""".formatted(USER_ARN);
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final IamPolicyEvaluator evaluator = new IamPolicyEvaluator(mapper);
     private IamService iamService;
     private RoleTrustPolicyProvider provider;
@@ -46,8 +47,8 @@ class RoleTrustPolicyProviderTest {
         assertEquals(1, policies.size());
         assertEquals(OWNER, policies.getFirst().ownerAccountId());
         JsonNode statement = mapper.readTree(policies.getFirst().policyDocument()).path("Statement").get(0);
-        assertEquals(USER_ARN, statement.path("Principal").path("AWS").asText());
-        assertEquals("sts:AssumeRole", statement.path("Action").asText());
+        assertEquals(USER_ARN, statement.path("Principal").path("AWS").asString());
+        assertEquals("sts:AssumeRole", statement.path("Action").asString());
     }
 
     @Test

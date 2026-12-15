@@ -21,9 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Wire-level coverage of the AWS-faithful BufferingHints flush triggers:
- * volume ({@code SizeInMBs}) and time ({@code IntervalInSeconds}), delivered
- * by the background flusher without any explicit flush call.
+ * Wire-level coverage of the size and interval buffering hints and delivery from a Kinesis
+ * source to S3. The interval test waits for the background flusher.
  *
  * The emulator-only record-count trigger is covered by
  * {@link FirehoseFlushRecordCountIntegrationTest}: it needs a different
@@ -151,17 +150,16 @@ class FirehoseFlushIntegrationTest {
         // interval trigger below would never fire.
         firehoseService.tickSafely();
 
-        // The frozen test-scope Clock only elapses when advanced; the real 1s tick then
-        // finds the buffer due, same as intervalTriggerDeliversAfterIntervalInSecondsElapses.
+        // Make the buffered record due and run the tick that delivers it to S3.
         clock.advance(Duration.ofSeconds(61));
+        firehoseService.tickSafely();
 
-        await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
-            given()
-                .when()
-                .get("/" + bucket + "/" + firstDeliveredKey(bucket))
-                .then()
-                .statusCode(200)
-                .body(equalTo("new\n")));
+        given()
+            .when()
+            .get("/" + bucket + "/" + firstDeliveredKey(bucket))
+            .then()
+            .statusCode(200)
+            .body(equalTo("new\n"));
     }
 
     private void createKinesisStream(String streamName) {

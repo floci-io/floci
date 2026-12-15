@@ -1,18 +1,20 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.stepfunctions.model.Activity;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.stream.Stream;
@@ -40,7 +42,7 @@ import static org.mockito.Mockito.when;
  */
 class StepFunctionsIntrinsicFieldValidationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     static Stream<String> acceptedValues() {
         return Stream.of("$.a", "$$", "States.Format('it''s {}', $.a)", "States.Array($.a)",
@@ -242,7 +244,8 @@ class StepFunctionsIntrinsicFieldValidationTest {
         when(region.buildArn(eq("states"), any(), anyString()))
                 .thenAnswer(i -> "arn:aws:states:us-east-1:000000000000:" + i.getArgument(2));
 
-        return new StepFunctionsService(factory, region, mock(AslExecutor.class), new ObjectMapper(),
-                mock(SfnMockLoader.class), mock(StepFunctionsEventPublisher.class));
+        return new StepFunctionsService(factory, region, mock(AslExecutor.class), JacksonConfig.jsonMapper(),
+                mock(SfnMockLoader.class), mock(StepFunctionsEventPublisher.class), mock(KmsService.class),
+                mock(StepFunctionsKeyAuthorizer.class));
     }
 }

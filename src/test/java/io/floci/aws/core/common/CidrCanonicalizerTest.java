@@ -197,4 +197,30 @@ class CidrCanonicalizerTest {
         assertTrue(CidrCanonicalizer.sameBlock("not-a-cidr", "not-a-cidr"));
         assertFalse(CidrCanonicalizer.sameBlock("not-a-cidr", "10.0.0.0/16"));
     }
+
+    @Test
+    void sameAddress_spellingsOfOneAddressMatch() {
+        assertTrue(CidrCanonicalizer.sameAddress("2001:db8::42", "2001:0db8:0:0:0:0:0:0042"));
+        assertTrue(CidrCanonicalizer.sameAddress("2001:DB8::42", "2001:db8::42"));
+        assertTrue(CidrCanonicalizer.sameAddress("203.0.113.42", "203.0.113.42"));
+    }
+
+    @Test
+    void sameAddress_differentAddressesOrFamiliesDoNotMatch() {
+        assertFalse(CidrCanonicalizer.sameAddress("2001:db8::42", "2001:db8::43"));
+        assertFalse(CidrCanonicalizer.sameAddress("203.0.113.42", "2001:db8::42"));
+        assertFalse(CidrCanonicalizer.sameAddress("::ffff:203.0.113.42", "203.0.113.42"));
+        assertFalse(CidrCanonicalizer.sameAddress("203.0.113.42", "::ffff:203.0.113.42"));
+    }
+
+    @Test
+    void sameAddress_malformedOrMissingNeverMatches() {
+        assertFalse(CidrCanonicalizer.sameAddress("example.com", "example.com"));
+        assertFalse(CidrCanonicalizer.sameAddress("203.0.113.42/32", "203.0.113.42"));
+        assertFalse(CidrCanonicalizer.sameAddress(null, null));
+        assertFalse(CidrCanonicalizer.sameAddress("", "203.0.113.42"));
+        assertFalse(CidrCanonicalizer.sameAddress("fe80::1%1", "fe80::1"));
+        assertFalse(CidrCanonicalizer.sameAddress("fe80::1%1", "fe80::1%2"));
+        assertFalse(CidrCanonicalizer.sameAddress("fe80::1%1", "fe80::1%1"));
+    }
 }

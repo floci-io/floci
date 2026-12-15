@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerReconciler;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.core.docker.LabelAliases;
 import org.jboss.logging.Logger;
 
 import java.util.Map;
@@ -14,7 +15,7 @@ final class LambdaContainerReconciler {
 
     static final String RUN_LABEL = "io.floci.lambda.run";
     private static final Logger LOG = Logger.getLogger(LambdaContainerReconciler.class);
-    private static final ContainerStorageHelper.LabelAliases ALIASES = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
+    private static final LabelAliases ALIASES = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
 
     private final EmulatorConfig config;
     private final ContainerReconciler containers;

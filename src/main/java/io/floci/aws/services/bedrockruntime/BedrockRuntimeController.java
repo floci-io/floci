@@ -1,9 +1,7 @@
 package io.floci.aws.services.bedrockruntime;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.MediaTypes;
 import io.smallrye.common.annotation.Blocking;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -16,6 +14,9 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.OutputStream;
 import java.util.function.Consumer;
@@ -31,7 +32,7 @@ import java.util.function.Consumer;
  * Returns dummy responses only: no real model inference.
  */
 @Path("/model")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class BedrockRuntimeController {
 
@@ -74,13 +75,22 @@ public class BedrockRuntimeController {
         return Response.ok(response, MediaType.APPLICATION_JSON).build();
     }
 
+    /**
+     * Only the {@code cli} backend streams an answer; the others reject the request with 501 (see
+     * {@link io.floci.aws.services.bedrockruntime.backend.BedrockBackend#invokeModelWithResponseStream}).
+     */
     @POST
+    @Blocking
     @Path("/{modelId:.+}/invoke-with-response-stream")
     @Consumes(MediaType.WILDCARD)
-    public Response invokeModelWithResponseStream(@PathParam("modelId") String modelId) {
-        throw new AwsException("UnsupportedOperationException",
-                "InvokeModelWithResponseStream is not supported by Floci yet. "
-                        + "Use InvokeModel or Converse instead.", 501);
+    public Response invokeModelWithResponseStream(@PathParam("modelId") String modelId, byte[] body) {
+        Consumer<OutputStream> stream = service.buildInvokeModelWithResponseStreamResponse(modelId, body);
+        LOG.debugv("Bedrock InvokeModelWithResponseStream: modelId={0}, bodyBytes={1}",
+                modelId, body == null ? 0 : body.length);
+        return Response.ok(streaming(stream))
+                .header("Content-Type", "application/vnd.amazon.eventstream")
+                .header("X-Amzn-Bedrock-Content-Type", MediaType.APPLICATION_JSON)
+                .build();
     }
 
     @POST
@@ -99,11 +109,22 @@ public class BedrockRuntimeController {
                 .build();
     }
 
+    @POST
+    @Blocking
+    @Path("/{modelId:.+}/count-tokens")
+    public Response countTokens(@PathParam("modelId") String modelId, String body) {
+        ObjectNode request = readRequest(modelId, body);
+        int inputTokens = service.countTokens(modelId, request, objectMapper);
+        ObjectNode response = objectMapper.createObjectNode().put("inputTokens", inputTokens);
+        LOG.debugv("Bedrock CountTokens: modelId={0}, inputTokens={1}", modelId, inputTokens);
+        return Response.ok(response).build();
+    }
+
     private static GenericEntity<StreamingOutput> streaming(Consumer<OutputStream> stream) {
         return new GenericEntity<>(stream::accept, StreamingOutput.class);
     }
 
-    private static JsonNode validateMessages(ObjectNode request) {
+    static JsonNode validateMessages(JsonNode request) {
         JsonNode messages = request.path("messages");
         if (!messages.isArray() || messages.isEmpty()) {
             throw new AwsException("ValidationException",

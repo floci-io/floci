@@ -1,13 +1,15 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.codeartifact.model.ExternalConnection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -150,7 +152,7 @@ public class CodeArtifactNpmExternalConnectionImporter {
         JsonNode external;
         try {
             external = mapper.readTree(fetched.get().content());
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             LOG.warnv(e, "Could not parse {0}/{1}''s packument fetched from {2}; leaving it unresolved.", namespace,
                     packageName, externalConnectionName);
             return Optional.empty();
@@ -235,11 +237,11 @@ public class CodeArtifactNpmExternalConnectionImporter {
             addedAnything = true;
         }
         for (Map.Entry<String, JsonNode> tag : external.path("dist-tags").properties()) {
-            String tagVersion = tag.getValue().asText(null);
+            String tagVersion = JsonNodes.asText(tag.getValue(), null);
             if (tagVersion == null || !versions.has(tagVersion)) {
                 continue;
             }
-            String currentLocalVersion = distTags.path(tag.getKey()).asText(null);
+            String currentLocalVersion = JsonNodes.asText(distTags.path(tag.getKey()), null);
             boolean currentlyUnset = currentLocalVersion == null;
             boolean currentlyPointsAtARetainedVersion = currentLocalVersion != null
                     && service.retainedVersionOriginConnection(region, domain, owner, repository, "npm", namespace,
@@ -396,14 +398,14 @@ public class CodeArtifactNpmExternalConnectionImporter {
                 return new ExternalPackumentDetails(null, "");
             }
             full = mapper.readTree(fetched.get().content());
-        } catch (RuntimeException | IOException e) {
+        } catch (RuntimeException  e) {
             LOG.warnv(e, "Could not fetch {0}/{1}''s full packument from {2} while retaining {3}; its dependencies "
                     + "and readme will be unavailable.", namespace, packageName, externalConnectionName, version);
             return new ExternalPackumentDetails(null, "");
         }
         JsonNode versionDoc = full.path("versions").path(version);
         return new ExternalPackumentDetails(versionDoc.isMissingNode() || versionDoc.isNull() ? null : versionDoc,
-                full.path("readme").asText(""));
+                JsonNodes.asText(full.path("readme"), ""));
     }
 
     private static String packagePath(String namespace, String packageName) {

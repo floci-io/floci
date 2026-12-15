@@ -2,6 +2,7 @@ package io.floci.aws.services.glue;
 
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -14,6 +15,10 @@ import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertAll;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 /**
  * The Data Catalog connection lifecycle over the JSON 1.1 protocol, in the order Terraform's
@@ -225,6 +230,79 @@ class GlueConnectionIntegrationTest {
                 .statusCode(200)
                 .body("Succeeded[0]", equalTo(name))
                 .body("Errors.'%s-absent'.ErrorCode".formatted(name), equalTo("EntityNotFoundException"));
+    }
+
+    @Test
+    void deletingAConnectionFromAnotherCatalogDoesNotDeleteTheDefaultConnection() {
+        String name = unique("catalog");
+        createJdbcConnection(name, "");
+        try {
+            Response deletion = given().contentType(CONTENT_TYPE)
+                    .header("X-Amz-Target", "AWSGlue.DeleteConnection")
+                    .body("{\"CatalogId\":\"missing-catalog\",\"ConnectionName\":\"%s\"}".formatted(name))
+                    .post("/");
+            Response defaultConnection = given().contentType(CONTENT_TYPE)
+                    .header("X-Amz-Target", "AWSGlue.GetConnection")
+                    .body("{\"Name\":\"%s\"}".formatted(name))
+                    .post("/");
+            assertAll(
+                    () -> assertEquals(400, deletion.statusCode()),
+                    () -> assertEquals("EntityNotFoundException", deletion.jsonPath().getString("__type")),
+                    () -> assertEquals(200, defaultConnection.statusCode(), "default connection must survive"));
+        } finally {
+            given().contentType(CONTENT_TYPE)
+                    .header("X-Amz-Target", "AWSGlue.DeleteConnection")
+                    .body("{\"ConnectionName\":\"%s\"}".formatted(name))
+                    .post("/");
+        }
+    }
+
+    @Test
+    void readingAConnectionFromAnotherCatalogDoesNotReturnDefaultCredentials() {
+        String name = unique("read-catalog");
+        createJdbcConnection(name, "");
+        try {
+            Response otherCatalog = given().contentType(CONTENT_TYPE)
+                    .header("X-Amz-Target", "AWSGlue.GetConnection")
+                    .body("{\"CatalogId\":\"missing-catalog\",\"Name\":\"%s\"}".formatted(name))
+                    .post("/");
+            assertAll(
+                    () -> assertEquals(400, otherCatalog.statusCode()),
+                    () -> assertNull(otherCatalog.jsonPath().get("Connection")),
+                    () -> assertFalse(otherCatalog.asString().contains("s3cret")));
+        } finally {
+            given().contentType(CONTENT_TYPE)
+                    .header("X-Amz-Target", "AWSGlue.DeleteConnection")
+                    .body("{\"ConnectionName\":\"%s\"}".formatted(name))
+                    .post("/");
+        }
+    }
+
+    @Test
+    void batchDeletingConnectionsFromAnotherCatalogDoesNotDeleteDefaultConnections() {
+        String name = unique("batch-catalog");
+        createJdbcConnection(name, "");
+        try {
+            Response deletion = given().contentType(CONTENT_TYPE)
+                    .header("X-Amz-Target", "AWSGlue.BatchDeleteConnection")
+                    .body("{\"CatalogId\":\"missing-catalog\",\"ConnectionNameList\":[\"%s\"]}".formatted(name))
+                    .post("/");
+            Response defaultConnection = given().contentType(CONTENT_TYPE)
+                    .header("X-Amz-Target", "AWSGlue.GetConnection")
+                    .body("{\"Name\":\"%s\"}".formatted(name))
+                    .post("/");
+            assertAll(
+                    () -> assertEquals(200, deletion.statusCode()),
+                    () -> assertEquals(0, deletion.jsonPath().getList("Succeeded").size()),
+                    () -> assertEquals("EntityNotFoundException",
+                            deletion.jsonPath().getString("Errors.'%s'.ErrorCode".formatted(name))),
+                    () -> assertEquals(200, defaultConnection.statusCode(), "default connection must survive"));
+        } finally {
+            given().contentType(CONTENT_TYPE)
+                    .header("X-Amz-Target", "AWSGlue.DeleteConnection")
+                    .body("{\"ConnectionName\":\"%s\"}".formatted(name))
+                    .post("/");
+        }
     }
 
     @Test

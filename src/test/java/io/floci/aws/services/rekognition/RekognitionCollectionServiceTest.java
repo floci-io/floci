@@ -1,10 +1,9 @@
 package io.floci.aws.services.rekognition;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AiMockConfigLoader;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.StorageFactory;
@@ -13,6 +12,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -32,7 +33,7 @@ import static org.mockito.Mockito.*;
 class RekognitionCollectionServiceTest {
     private static final String ACCOUNT = "123456789012";
     private static final String REGION = "us-east-1";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final AiMockConfigLoader mocks = mock(AiMockConfigLoader.class);
     private final RegionResolver resolver = new RegionResolver(REGION, ACCOUNT);
     private RekognitionCollectionService service;
@@ -50,10 +51,34 @@ class RekognitionCollectionServiceTest {
                 mapper, resolver, mocks);
     }
 
+    /**
+     * The tags a collection was created with are what IAM reads by its ARN, as a copy; an ARN of another account,
+     * Region or kind, or of a collection no longer held, has none.
+     */
+    @Test
+    void storedTagsReadTheCollectionTheArnNames() {
+        ObjectNode tagged = request();
+        tagged.putObject("Tags").put("team", "blue");
+        String arn = service.createCollection(tagged, REGION).path("CollectionArn").asString();
+
+        Map<String, String> tags = service.storedTags(arn);
+        assertEquals(Map.of("team", "blue"), tags);
+        tags.put("team", "red");
+        assertEquals(Map.of("team", "blue"), service.storedTags(arn));
+        assertEquals(Map.of(), service.storedTags(arn.replace(ACCOUNT, "210987654321")));
+        assertEquals(Map.of(), service.storedTags(arn.replace(REGION, "eu-west-1")));
+        assertEquals(Map.of(), service.storedTags(arn.replace("arn:aws:", "arn:aws-cn:")));
+        assertEquals(Map.of(), service.storedTags(arn.replace(":collection/", ":streamprocessor/")));
+        assertEquals(Map.of(), service.storedTags("arn:aws:rekognition:us-east-1:" + ACCOUNT + ":collection/"));
+        assertEquals(Map.of(), service.storedTags("tenant"));
+        service.deleteCollection(request(), REGION);
+        assertEquals(Map.of(), service.storedTags(arn));
+    }
+
     @Test
     void collectionLifecycleAndRegionIsolation() {
         ObjectNode created = service.createCollection(request(), REGION);
-        assertEquals("arn:aws:rekognition:us-east-1:" + ACCOUNT + ":collection/tenant", created.path("CollectionArn").asText());
+        assertEquals("arn:aws:rekognition:us-east-1:" + ACCOUNT + ":collection/tenant", created.path("CollectionArn").asString());
         assertEquals(200, created.path("StatusCode").asInt());
         assertError("ResourceAlreadyExistsException", () -> service.createCollection(request(), REGION));
         ObjectNode described = service.describeCollection(request(), REGION);
@@ -74,23 +99,23 @@ class RekognitionCollectionServiceTest {
         ObjectNode indexed = service.indexFaces(imageRequest().put("ExternalImageId", "first"), REGION, "photos/face.jpg");
         assertEquals(2, indexed.path("FaceRecords").size());
         assertEquals(0.4, indexed.at("/FaceRecords/0/Face/BoundingBox/Width").asDouble());
-        String faceId = indexed.at("/FaceRecords/0/Face/FaceId").asText();
+        String faceId = indexed.at("/FaceRecords/0/Face/FaceId").asString();
         ObjectNode repeated = service.indexFaces(imageRequest().put("ExternalImageId", "first"), REGION, "photos/face.jpg");
         assertEquals(indexed, repeated);
         service.indexFaces(imageRequest().put("ExternalImageId", "second"), REGION, "photos/face.jpg");
         assertEquals(4, service.describeCollection(request(), REGION).path("FaceCount").asInt());
         ObjectNode found = service.searchFaces(request().put("FaceId", faceId), REGION);
         assertEquals(1, found.path("FaceMatches").size());
-        assertEquals("second", found.at("/FaceMatches/0/Face/ExternalImageId").asText());
+        assertEquals("second", found.at("/FaceMatches/0/Face/ExternalImageId").asString());
         assertEquals(100.0, found.at("/FaceMatches/0/Similarity").asDouble());
         assertEquals(2, service.searchFacesByImage(imageRequest(), REGION, "photos/face.jpg").path("FaceMatches").size());
         ObjectNode deletes = request();
         String unknown = "00000000-0000-0000-0000-000000000000";
         deletes.putArray("FaceIds").add(faceId).add(unknown);
         ObjectNode deleted = service.deleteFaces(deletes, REGION);
-        assertEquals(faceId, deleted.at("/DeletedFaces/0").asText());
-        assertEquals(unknown, deleted.at("/UnsuccessfulFaceDeletions/0/FaceId").asText());
-        assertEquals("FACE_NOT_FOUND", deleted.at("/UnsuccessfulFaceDeletions/0/Reasons/0").asText());
+        assertEquals(faceId, deleted.at("/DeletedFaces/0").asString());
+        assertEquals(unknown, deleted.at("/UnsuccessfulFaceDeletions/0/FaceId").asString());
+        assertEquals("FACE_NOT_FOUND", deleted.at("/UnsuccessfulFaceDeletions/0/Reasons/0").asString());
         assertError("InvalidParameterException", () -> service.searchFaces(request().put("FaceId", faceId), REGION));
         service.deleteCollection(request(), REGION);
         service.createCollection(request(), REGION);
@@ -102,7 +127,7 @@ class RekognitionCollectionServiceTest {
         service.createCollection(request(), REGION);
         ObjectNode result = service.indexFaces(imageRequest().put("MaxFaces", 1), REGION, "photos/face.jpg");
         assertEquals(1, result.path("FaceRecords").size());
-        assertEquals("EXCEEDS_MAX_FACES", result.at("/UnindexedFaces/0/Reasons/0").asText());
+        assertEquals("EXCEEDS_MAX_FACES", result.at("/UnindexedFaces/0/Reasons/0").asString());
         ObjectNode empty = service.indexFaces(imageRequest(), REGION, null);
         assertEquals(0, empty.path("FaceRecords").size());
         assertError("InvalidParameterException", () -> service.searchFacesByImage(imageRequest(), REGION, null));
@@ -122,8 +147,8 @@ class RekognitionCollectionServiceTest {
             }
             ObjectNode result = service.listCollections(pageRequest, REGION);
             assertEquals(result.path("CollectionIds").size(), result.path("FaceModelVersions").size());
-            result.path("CollectionIds").forEach(id -> assertTrue(ids.add(id.asText())));
-            token = result.path("NextToken").asText(null);
+            result.path("CollectionIds").forEach(id -> assertTrue(ids.add(id.asString())));
+            token = result.path("NextToken").asString(null);
             if (token != null) {
                 assertTrue(token.length() <= 255);
                 String cursor = token;
@@ -135,14 +160,14 @@ class RekognitionCollectionServiceTest {
         service.createCollection(request(), REGION);
         service.indexFaces(imageRequest(), REGION, "photos/face.jpg");
         ObjectNode first = service.listFaces(request().put("MaxResults", 1), REGION);
-        ObjectNode second = service.listFaces(request().put("NextToken", first.path("NextToken").asText()), REGION);
+        ObjectNode second = service.listFaces(request().put("NextToken", first.path("NextToken").asString()), REGION);
         assertEquals(1, second.path("Faces").size());
         assertNotEquals(first.at("/Faces/0/FaceId"), second.at("/Faces/0/FaceId"));
         ObjectNode filtered = request();
-        filtered.putArray("FaceIds").add(first.at("/Faces/0/FaceId").asText());
+        filtered.putArray("FaceIds").add(first.at("/Faces/0/FaceId").asString());
         assertEquals(1, service.listFaces(filtered, REGION).path("Faces").size());
         assertError("InvalidPaginationTokenException", () -> service.listFaces(
-                filtered.put("NextToken", first.path("NextToken").asText()), REGION));
+                filtered.put("NextToken", first.path("NextToken").asString()), REGION));
     }
 
     @Test
@@ -162,12 +187,12 @@ class RekognitionCollectionServiceTest {
         assertTrue(empty.path("CollectionIds").isEmpty());
         assertTrue(empty.hasNonNull("NextToken"));
         assertEquals(service.listCollections(request(), REGION).path("CollectionIds"),
-                service.listCollections(request().put("NextToken", empty.path("NextToken").asText()), REGION)
+                service.listCollections(request().put("NextToken", empty.path("NextToken").asString()), REGION)
                         .path("CollectionIds"));
-        String token = service.listCollections(request().put("MaxResults", 1), REGION).path("NextToken").asText();
+        String token = service.listCollections(request().put("MaxResults", 1), REGION).path("NextToken").asString();
         ObjectNode paused = service.listCollections(request().put("MaxResults", 0).put("NextToken", token), REGION);
-        assertEquals(token, paused.path("NextToken").asText());
-        assertEquals(1, service.listCollections(request().put("NextToken", paused.path("NextToken").asText()), REGION)
+        assertEquals(token, paused.path("NextToken").asString());
+        assertEquals(1, service.listCollections(request().put("NextToken", paused.path("NextToken").asString()), REGION)
                 .path("CollectionIds").size());
         assertError("InvalidPaginationTokenException", () -> service.listCollections(
                 request().put("MaxResults", 0).put("NextToken", "garbage"), REGION));
@@ -180,10 +205,10 @@ class RekognitionCollectionServiceTest {
         assertTrue(emptyFaces.path("Faces").isEmpty());
         assertTrue(emptyFaces.hasNonNull("NextToken"));
         assertEquals(service.listFaces(request(), REGION).path("Faces"), service.listFaces(
-                request().put("NextToken", emptyFaces.path("NextToken").asText()), REGION).path("Faces"));
-        String faceToken = service.listFaces(request().put("MaxResults", 1), REGION).path("NextToken").asText();
+                request().put("NextToken", emptyFaces.path("NextToken").asString()), REGION).path("Faces"));
+        String faceToken = service.listFaces(request().put("MaxResults", 1), REGION).path("NextToken").asString();
         assertEquals(faceToken, service.listFaces(request().put("MaxResults", 0).put("NextToken", faceToken), REGION)
-                .path("NextToken").asText());
+                .path("NextToken").asString());
         assertEquals(1, service.listFaces(request().put("NextToken", faceToken), REGION).path("Faces").size());
         assertError("InvalidPaginationTokenException", () -> service.listFaces(
                 request().put("MaxResults", 0).put("NextToken", "garbage"), REGION));
@@ -198,13 +223,13 @@ class RekognitionCollectionServiceTest {
             service.createCollection(request().put("CollectionId", id), REGION);
         }
         List<String> actual = new ArrayList<>();
-        service.listCollections(request(), REGION).path("CollectionIds").forEach(id -> actual.add(id.asText()));
+        service.listCollections(request(), REGION).path("CollectionIds").forEach(id -> actual.add(id.asString()));
         assertEquals(expected, actual);
         ObjectNode first = service.listCollections(request().put("MaxResults", 1), REGION);
         service.deleteCollection(request().put("CollectionId", "alpha"), REGION);
         service.createCollection(request().put("CollectionId", "aardvark"), REGION);
         assertEquals("bravo", service.listCollections(request().put("MaxResults", 1)
-                .put("NextToken", first.path("NextToken").asText()), REGION).at("/CollectionIds/0").asText());
+                .put("NextToken", first.path("NextToken").asString()), REGION).at("/CollectionIds/0").asString());
 
         service.createCollection(request(), REGION);
         for (int i = 0; i < 8; i++) {
@@ -218,8 +243,8 @@ class RekognitionCollectionServiceTest {
                 pageRequest.put("NextToken", token);
             }
             ObjectNode page = service.listFaces(pageRequest, REGION);
-            faceIds.add(page.at("/Faces/0/FaceId").asText());
-            token = page.path("NextToken").asText(null);
+            faceIds.add(page.at("/Faces/0/FaceId").asString());
+            token = page.path("NextToken").asString(null);
             ObjectNode deletion = request();
             deletion.putArray("FaceIds").add(faceIds.getLast());
             service.deleteFaces(deletion, REGION);
@@ -249,7 +274,7 @@ class RekognitionCollectionServiceTest {
                 assertEquals(file.getValue(), Files.getLastModifiedTime(file.getKey()), file.getKey().toString());
             }
             ObjectNode deletion = request();
-            deletion.putArray("FaceIds").add(indexed.at("/FaceRecords/0/Face/FaceId").asText());
+            deletion.putArray("FaceIds").add(indexed.at("/FaceRecords/0/Face/FaceId").asString());
             writer.deleteFaces(deletion, REGION);
             for (Map.Entry<Path, FileTime> file : untouched.entrySet()) {
                 assertEquals(file.getValue(), Files.getLastModifiedTime(file.getKey()), file.getKey().toString());
@@ -289,8 +314,8 @@ class RekognitionCollectionServiceTest {
         try {
             RekognitionCollectionService reader = new RekognitionCollectionService(restored, mapper, resolver, mocks);
             assertEquals(2, reader.describeCollection(request(), REGION).path("FaceCount").asInt());
-            String faceId = indexed.at("/FaceRecords/0/Face/FaceId").asText();
-            assertEquals(faceId, reader.searchFaces(request().put("FaceId", faceId), REGION).path("SearchedFaceId").asText());
+            String faceId = indexed.at("/FaceRecords/0/Face/FaceId").asString();
+            assertEquals(faceId, reader.searchFaces(request().put("FaceId", faceId), REGION).path("SearchedFaceId").asString());
             assertEquals(1, reader.searchFacesByImage(imageRequest(), REGION, "photos/face.jpg").path("FaceMatches").size());
         } finally {
             restored.shutdownAll();

@@ -1,7 +1,5 @@
 package io.floci.aws.services.servicecatalog;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -11,6 +9,8 @@ import jakarta.inject.Inject;
 import org.hamcrest.Matchers;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Map;
 
@@ -162,7 +162,7 @@ class ServiceCatalogRecordAndResourceQueryConsumerTest {
         AccountAwareStorageBackend<ObjectNode> records = storageFactory.create("servicecatalog",
                 "servicecatalog-associations.json", new TypeReference<Map<String, ObjectNode>>() {});
         assertEquals(1, records.deleteAllAccountsMatching(
-                record -> importedRecordId.equals(record.path("RecordId").asText())));
+                record -> importedRecordId.equals(record.path("RecordId").asString())));
 
         String updatedRecordId = call("UpdateProvisionedProduct", "{\"ProvisionedProductId\":\""
                 + provisionedId + "\",\"UpdateToken\":\"tok-ab-legacy-history-update\"}")

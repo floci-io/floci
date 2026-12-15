@@ -1,6 +1,5 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
@@ -12,6 +11,7 @@ import org.junit.jupiter.api.TestMethodOrder;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import static io.floci.aws.testing.DynamoDbRequests.ddb;
 import static org.hamcrest.Matchers.contains;

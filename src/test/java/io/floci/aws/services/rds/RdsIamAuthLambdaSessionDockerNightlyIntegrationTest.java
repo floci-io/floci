@@ -1,7 +1,8 @@
 package io.floci.aws.services.rds;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testutil.SigV4TokenTestHelper;
 import io.quarkus.test.junit.QuarkusTest;
@@ -16,7 +17,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -319,9 +319,9 @@ class RdsIamAuthLambdaSessionDockerNightlyIntegrationTest {
             String value = given().header("Authorization", "AWS4-HMAC-SHA256 Credential=" + ACCOUNT_ID
                             + "/20260215/us-east-1/secretsmanager/aws4_request, SignedHeaders=host, Signature=abc")
                     .header("X-Amz-Target", "secretsmanager.GetSecretValue").contentType("application/x-amz-json-1.1")
-                    .body(new ObjectMapper().writeValueAsBytes(Map.of("SecretId", secretArn)))
+                    .body(JacksonConfig.jsonMapper().writeValueAsBytes(Map.of("SecretId", secretArn)))
                     .post("/").then().statusCode(200).extract().path("SecretString");
-            String password = new ObjectMapper().readTree(value).get("password").asText();
+            String password = JacksonConfig.jsonMapper().readTree(value).get("password").asString();
             Response member = rds("CreateDBInstance").formParam("DBInstanceIdentifier", memberId)
                     .formParam("DBClusterIdentifier", clusterId).formParam("DBInstanceClass", "db.serverless")
                     .formParam("Engine", "aurora-postgresql").formParam("DBName", DATABASE)
@@ -396,6 +396,6 @@ class RdsIamAuthLambdaSessionDockerNightlyIntegrationTest {
         properties.setProperty("password", password);
         properties.setProperty("sslmode", "disable");
         properties.setProperty("connectTimeout", "5");
-        return DriverManager.getConnection("jdbc:postgresql://127.0.0.1:" + port + "/" + DATABASE, properties);
+        return JdbcConnections.open("jdbc:postgresql://127.0.0.1:" + port + "/" + DATABASE, properties);
     }
 }

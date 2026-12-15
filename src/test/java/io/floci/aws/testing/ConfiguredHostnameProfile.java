@@ -15,7 +15,7 @@ import java.util.Map;
  *   <li>{@code floci.hostname=}{@value #HOSTNAME} is the host Floci advertises and answers on.
  *   {@code IotEndpointHostnameIntegrationTest} checks that DescribeEndpoint reports it,
  *   {@code ApiGatewayExecuteApiHostIntegrationTest} that a regional execute-api host under it
- *   reaches the API, and {@code S3ConfiguredEndpointIntegrationTest} that it lists the buckets
+ *   reaches the API and is the {@code ApiEndpoint} an HTTP API reports, and {@code S3ConfiguredEndpointIntegrationTest} that it lists the buckets
  *   while a subdomain of it still addresses a bucket. The name sits under
  *   {@code localhost.floci.io} without being one of Floci's built-in suffixes, so a host under it
  *   routes only through the configured hostname.</li>

@@ -3,8 +3,8 @@ package io.floci.aws.config;
 import io.floci.aws.core.common.CertificateMaterialException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.Pem;
-import io.floci.aws.services.acm.CertificateGenerator;
-import io.floci.aws.services.acm.model.KeyAlgorithm;
+import io.floci.aws.core.common.tls.TlsCertificateGenerator;
+import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.pkcs.PKCSObjectIdentifiers;
 import org.bouncycastle.asn1.pkcs.RSAPublicKey;
@@ -69,10 +69,10 @@ public final class FlociCertificateAuthority {
     private final X509Certificate certificate;
     private final PrivateKey key;
     private final String caPem;
-    private final CertificateGenerator generator;
+    private final TlsCertificateGenerator generator;
 
     private FlociCertificateAuthority(Path certificatePath, X509Certificate certificate, PrivateKey key,
-                                      String caPem, CertificateGenerator generator) {
+                                      String caPem, TlsCertificateGenerator generator) {
         this.certificatePath = certificatePath;
         this.certificate = certificate;
         this.key = key;
@@ -86,7 +86,7 @@ public final class FlociCertificateAuthority {
      * stops validating, which is the correct outcome for a trust anchor nobody can use.
      */
     public static FlociCertificateAuthority loadOrCreate(Path tlsDir) {
-        CertificateGenerator generator = new CertificateGenerator();
+        TlsCertificateGenerator generator = new TlsCertificateGenerator();
         Path certFile = tlsDir.resolve(CA_CERT_NAME);
         Path keyFile = tlsDir.resolve(CA_KEY_NAME);
         try {
@@ -120,7 +120,7 @@ public final class FlociCertificateAuthority {
             }
             Files.createDirectories(tlsDir);
             restrictToOwnerOnly(tlsDir, "rwx------");
-            CertificateGenerator.GeneratedCertificate generated = generator.generateCaCertificate(COMMON_NAME, caNotAfter(Instant.now()));
+            TlsCertificateGenerator.GeneratedCertificate generated = generator.generateCaCertificate(COMMON_NAME, caNotAfter(Instant.now()));
             Files.writeString(certFile, generated.certificatePem());
             writePrivateKey(keyFile, generated.privateKeyPem());
             FlociCertificateAuthority ca = new FlociCertificateAuthority(certFile,
@@ -165,8 +165,8 @@ public final class FlociCertificateAuthority {
         }
     }
 
-    public CertificateGenerator.Issuer issuer() {
-        return new CertificateGenerator.Issuer(certificate, key);
+    public TlsCertificateGenerator.Issuer issuer() {
+        return new TlsCertificateGenerator.Issuer(certificate, key);
     }
 
     private static FlociCertificateAuthority upgradeLegacyCa(FlociCertificateAuthority existing) {
@@ -211,10 +211,10 @@ public final class FlociCertificateAuthority {
      * mints a new key of {@code keyAlgorithm}; passing the current pair keeps the public key
      * across a SAN change, and it must be of {@code keyAlgorithm}.
      */
-    public CertificateGenerator.GeneratedCertificate issueServerCertificate(String commonName, List<String> sans,
-                                                                            KeyAlgorithm keyAlgorithm, KeyPair keyPair) {
+    public TlsCertificateGenerator.GeneratedCertificate issueServerCertificate(String commonName, List<String> sans,
+                                                                               TlsKeyAlgorithm keyAlgorithm, KeyPair keyPair) {
         return generator.generateIssuedCertificate(commonName, sans, keyAlgorithm, keyPair, issuer(),
-                CertificateGenerator.LeafUsage.SERVER);
+                TlsCertificateGenerator.LeafUsage.SERVER);
     }
 
     /**
@@ -238,9 +238,9 @@ public final class FlociCertificateAuthority {
      * A {@code clientAuth} leaf for an IoT device: a fresh RSA 2048 key pair and, as on AWS, validity
      * until the end of 2049, never past the CA's own expiry.
      */
-    public CertificateGenerator.GeneratedCertificate issueClientCertificate(String commonName) {
-        return generator.generateIssuedCertificate(commonName, List.of(), KeyAlgorithm.RSA_2048, null, issuer(),
-                CertificateGenerator.LeafUsage.CLIENT, deviceCertificateNotAfter());
+    public TlsCertificateGenerator.GeneratedCertificate issueClientCertificate(String commonName) {
+        return generator.generateIssuedCertificate(commonName, List.of(), TlsKeyAlgorithm.RSA_2048, null, issuer(),
+                TlsCertificateGenerator.LeafUsage.CLIENT, deviceCertificateNotAfter());
     }
 
     /**
@@ -286,7 +286,7 @@ public final class FlociCertificateAuthority {
             }
             X500Name issuerDn = X500Name.getInstance(certificate.getSubjectX500Principal().getEncoded());
             return generator.signCertificate(csr.getSubject(), subjectKey, issuerDn, key, List.of(), false,
-                    CertificateGenerator.LeafUsage.CLIENT, Instant.now(), deviceCertificateNotAfter(),
+                    TlsCertificateGenerator.LeafUsage.CLIENT, Instant.now(), deviceCertificateNotAfter(),
                     certificate.getPublicKey());
         } catch (IllegalArgumentException e) {
             throw e;

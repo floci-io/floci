@@ -1,6 +1,7 @@
 package io.floci.aws.services.redshift;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.model.Database;
 import io.floci.aws.services.glue.model.Table;
@@ -29,7 +30,6 @@ import org.postgresql.PGStatement;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -284,7 +284,7 @@ class RedshiftSpectrumDockerNightlyIntegrationTest {
             statement.execute("CREATE USER spectrum_reader PASSWORD 'Password123'");
             statement.execute("GRANT USAGE ON SCHEMA lake TO spectrum_reader");
             statement.execute("GRANT SELECT ON lake.events TO spectrum_reader");
-            try (Connection reader = DriverManager.getConnection("jdbc:postgresql://127.0.0.1:"
+            try (Connection reader = JdbcConnections.open("jdbc:postgresql://127.0.0.1:"
                     + cluster.getEndpoint().getPort() + "/dev?socketTimeout=20", "spectrum_reader", "Password123");
                  Statement readerQuery = reader.createStatement();
                  ResultSet rows = readerQuery.executeQuery("SELECT SUM(amount) FROM lake.events")) {
@@ -461,7 +461,7 @@ class RedshiftSpectrumDockerNightlyIntegrationTest {
         String create = "CREATE EXTERNAL TABLE lake.events (id INTEGER, amount INTEGER) PARTITIONED BY (dt VARCHAR) "
                 + "ROW FORMAT DELIMITED FIELDS TERMINATED BY ',' STORED AS TEXTFILE LOCATION 's3://" + bucket + "/root/'";
         String firstPartition = "ALTER TABLE lake.events ADD PARTITION (dt='first') LOCATION 's3://" + bucket + "/events/'";
-        try (Connection connection = DriverManager.getConnection(url, "admin", "Secret123");
+        try (Connection connection = JdbcConnections.open(url, "admin", "Secret123");
              Statement statement = connection.createStatement()) {
             statement.execute("CREATE EXTERNAL SCHEMA lake FROM DATA CATALOG DATABASE '" + glueDatabase
                     + "' IAM_ROLE '" + ROLE_ARN + "'");
@@ -469,7 +469,7 @@ class RedshiftSpectrumDockerNightlyIntegrationTest {
             statement.execute(create.replace("lake.events", "lake.cold_events"));
             statement.execute("CREATE USER lifecycle_reader PASSWORD 'Password123'");
             statement.execute("GRANT USAGE ON SCHEMA lake TO lifecycle_reader");
-            try (Connection reader = DriverManager.getConnection(url, "lifecycle_reader", "Password123");
+            try (Connection reader = JdbcConnections.open(url, "lifecycle_reader", "Password123");
                  Statement readOnly = reader.createStatement()) {
                 for (String deniedSql : List.of(firstPartition.replace("lake.events", "lake.cold_events"),
                         "DROP TABLE lake.cold_events", "DROP SCHEMA lake RESTRICT")) {
@@ -493,7 +493,7 @@ class RedshiftSpectrumDockerNightlyIntegrationTest {
             lifecycleDataStatement("ALTER TABLE lake.events ADD PARTITION (dt='second') LOCATION 's3://"
                     + bucket + "/invalid/'");
             assertTotal(statement, 37);
-            try (Connection reader = DriverManager.getConnection(url, "lifecycle_reader", "Password123");
+            try (Connection reader = JdbcConnections.open(url, "lifecycle_reader", "Password123");
                  Statement readOnly = reader.createStatement();
                  ResultSet rows = readOnly.executeQuery("SELECT COUNT(*) FROM lake.events")) {
                 assertTrue(rows.next());
@@ -709,7 +709,7 @@ class RedshiftSpectrumDockerNightlyIntegrationTest {
 
             if (!bindParameters) {
                 // The literal case also covers loading the cold cache in a Simple Query transaction.
-                try (Connection simple = DriverManager.getConnection(baseUrl + "&preferQueryMode=simple",
+                try (Connection simple = JdbcConnections.open(baseUrl + "&preferQueryMode=simple",
                         "admin", "Secret123");
                      Statement query = simple.createStatement()) {
                     simple.setAutoCommit(false);
@@ -724,7 +724,7 @@ class RedshiftSpectrumDockerNightlyIntegrationTest {
             }
             String select = bindParameters ? "SELECT SUM(amount) FROM " + schemaName + ".events WHERE day = ?" : selectDayOne;
             String extendedUrl = baseUrl + "&preferQueryMode=extended" + (binaryTransfer ? "" : "&binaryTransfer=false");
-            try (Connection extended = DriverManager.getConnection(extendedUrl,
+            try (Connection extended = JdbcConnections.open(extendedUrl,
                     "admin", "Secret123");
                  PreparedStatement query = extended.prepareStatement(select)) {
                 query.unwrap(PGStatement.class).setPrepareThreshold(1);

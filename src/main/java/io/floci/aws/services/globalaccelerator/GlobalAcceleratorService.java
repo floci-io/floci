@@ -1,15 +1,13 @@
 package io.floci.aws.services.globalaccelerator;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.globalaccelerator.model.Accelerator;
 import io.floci.aws.services.globalaccelerator.model.AcceleratorAttributes;
@@ -19,9 +17,12 @@ import io.floci.aws.services.globalaccelerator.model.IpSet;
 import io.floci.aws.services.globalaccelerator.model.Listener;
 import io.floci.aws.services.globalaccelerator.model.PortOverride;
 import io.floci.aws.services.globalaccelerator.model.PortRange;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -195,16 +196,10 @@ public class GlobalAcceleratorService implements StoredResourceArns {
     }
 
     public PaginatedResult<Accelerator> listAccelerators(Integer maxResults, String nextToken) {
-        int limit = maxResults != null ? maxResults : 10;
-        if (limit < 1 || limit > 100) {
-            throw new AwsException("InvalidArgumentException", "MaxResults must be between 1 and 100", 400);
-        }
-        if (nextToken != null && nextToken.length() > 255) {
-            throw new AwsException("InvalidNextTokenException", "Invalid NextToken", 400);
-        }
+        checkPageRequest(maxResults, nextToken);
         String namespace = "ListAccelerators:" + regionResolver.getPartition() + ":" + regionResolver.getAccountId();
-        return Pagination.paginate(listAccelerators(), Accelerator::getAcceleratorArn, limit, nextToken, namespace,
-                token -> new AwsException("InvalidNextTokenException", "Invalid NextToken", 400));
+        return Pagination.paginate(listAccelerators(), Accelerator::getAcceleratorArn, pageSize(maxResults),
+                nextToken, namespace, GlobalAcceleratorService::invalidNextToken);
     }
 
     public AcceleratorAttributes describeAcceleratorAttributes(String acceleratorArn) {
@@ -292,6 +287,14 @@ public class GlobalAcceleratorService implements StoredResourceArns {
     public List<Listener> listListeners(String acceleratorArn) {
         describeAccelerator(acceleratorArn);
         return listenersOf(acceleratorArn);
+    }
+
+    public PaginatedResult<Listener> listListeners(String acceleratorArn, Integer maxResults, String nextToken) {
+        checkPageRequest(maxResults, nextToken);
+        describeAccelerator(acceleratorArn);
+        return Pagination.paginate(listenersOf(acceleratorArn), listener -> idOf(listener.getListenerArn()),
+                pageSize(maxResults), nextToken, "ListListeners:" + idOf(acceleratorArn),
+                GlobalAcceleratorService::invalidNextToken);
     }
 
     public EndpointGroup createEndpointGroup(String listenerArn, String endpointGroupRegion,
@@ -384,6 +387,15 @@ public class GlobalAcceleratorService implements StoredResourceArns {
     public List<EndpointGroup> listEndpointGroups(String listenerArn) {
         describeListener(listenerArn);
         return endpointGroupsOf(listenerArn);
+    }
+
+    public PaginatedResult<EndpointGroup> listEndpointGroups(String listenerArn, Integer maxResults,
+                                                             String nextToken) {
+        checkPageRequest(maxResults, nextToken);
+        describeListener(listenerArn);
+        return Pagination.paginate(endpointGroupsOf(listenerArn), group -> idOf(group.getEndpointGroupArn()),
+                pageSize(maxResults), nextToken, "ListEndpointGroups:" + idOf(listenerArn),
+                GlobalAcceleratorService::invalidNextToken);
     }
 
     public EndpointGroup addEndpoints(String endpointGroupArn, JsonNode endpointConfigurations) {
@@ -486,6 +498,38 @@ public class GlobalAcceleratorService implements StoredResourceArns {
         return endpointGroups.scan(key -> key.startsWith(listenerArn + ENDPOINT_GROUP_SEGMENT));
     }
 
+    /**
+     * A listing cursor carries ids, not ARNs. Two full ARNs inside one token run past the 255 characters
+     * the API allows for {@code NextToken}, so the longest listing would refuse the token it just issued.
+     * Every ARN of one parent shares that parent's prefix, so ordering the children by their own id orders
+     * them the same way their ARNs would.
+     */
+    private static String idOf(String arn) {
+        return arn.substring(arn.lastIndexOf('/') + 1);
+    }
+
+    /**
+     * Bounds the three list operations share: the API model declares {@code MaxResults} from 1 to 100
+     * and an opaque {@code NextToken} of at most 255 characters, and both violations surface as the
+     * operation's own exception rather than a generic malformed-request error.
+     */
+    private static void checkPageRequest(Integer maxResults, String nextToken) {
+        if (maxResults != null && (maxResults < 1 || maxResults > 100)) {
+            throw new AwsException("InvalidArgumentException", "MaxResults must be between 1 and 100", 400);
+        }
+        if (nextToken != null && nextToken.length() > 255) {
+            throw new AwsException("InvalidNextTokenException", "Invalid NextToken", 400);
+        }
+    }
+
+    private static int pageSize(Integer maxResults) {
+        return maxResults != null ? maxResults : 10;
+    }
+
+    private static AwsException invalidNextToken(String token) {
+        return new AwsException("InvalidNextTokenException", "Invalid NextToken", 400);
+    }
+
     private void requireResourceExists(String resourceArn) {
         requireArgument(resourceArn, "ResourceArn");
         if (resourceArn.contains(ENDPOINT_GROUP_SEGMENT)) {
@@ -514,17 +558,17 @@ public class GlobalAcceleratorService implements StoredResourceArns {
         requireAtMost(endpointConfigurations.size(), MAX_ENDPOINT_CONFIGURATIONS, "EndpointConfigurations");
         for (JsonNode configuration : endpointConfigurations) {
             EndpointDescription description = new EndpointDescription();
-            String endpointId = configuration.path("EndpointId").asText(null);
+            String endpointId = JsonNodes.asText(configuration.path("EndpointId"), null);
             if (endpointId == null || endpointId.isBlank()) {
                 throw new AwsException("InvalidArgumentException",
                         "EndpointId is required on every endpoint configuration.", 400);
             }
             description.setEndpointId(endpointId);
             description.setWeight(configuration.has("Weight")
-                    ? requireWeight(configuration.get("Weight").asInt())
+                    ? requireWeight(JsonNodes.asInt(configuration.get("Weight"), 0))
                     : 128);
             description.setClientIpPreservationEnabled(configuration.has("ClientIPPreservationEnabled")
-                    ? configuration.get("ClientIPPreservationEnabled").asBoolean()
+                    ? JsonNodes.asBoolean(configuration.get("ClientIPPreservationEnabled"), false)
                     : endpointId.contains(":loadbalancer/app/"));
             description.setHealthState(HEALTH_STATE_HEALTHY);
             descriptions.add(description);

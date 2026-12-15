@@ -8,10 +8,12 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 import java.util.Optional;
+import java.util.OptionalInt;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -122,6 +124,21 @@ class PortAllocatorDockerAwareTest {
 
         assertEquals(19901, port);
         allocator.release(port);
+    }
+
+    @Test
+    void anInProcessListenerFindsThePortItKeptAgainInAContainerThatPublishesIt() {
+        // Floci's container publishes 19900-19901 and another container 19902: a listener that kept 19900 across a
+        // restart gets it back, where allocateIfFree reads it as taken and would move the listener elsewhere.
+        DockerClient dockerClient = dockerListing(container(FLOCI_ID, "floci", 19900, 19901),
+                container("fedcba987654" + "d".repeat(52), "other", 19902));
+        PortAllocator allocator = new PortAllocator(dockerClient, flociIn("0123456789ab"));
+
+        assertTrue(allocator.allocateIfFree(19900).isEmpty());
+        assertEquals(OptionalInt.of(19900), allocator.allocateIfFreeForInProcessListener(19900));
+        assertTrue(allocator.allocateIfFreeForInProcessListener(19900).isEmpty(), "held now");
+        assertTrue(allocator.allocateIfFreeForInProcessListener(19902).isEmpty(), "routed to the other container");
+        allocator.release(19900);
     }
 
     @Test

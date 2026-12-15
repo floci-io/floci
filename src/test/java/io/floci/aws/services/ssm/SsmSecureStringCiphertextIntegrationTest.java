@@ -145,6 +145,22 @@ class SsmSecureStringCiphertextIntegrationTest {
     }
 
     @Test
+    void anOverwriteWithoutATypeKeepsTheParameterASecureString() {
+        String name = "/ciphertext/" + UUID.randomUUID();
+        putSecure(name, "first", null);
+        ssm.putParameter(r -> r.name(name).value("second").overwrite(true));
+
+        Parameter parameter = ssm.getParameter(r -> r.name(name)).parameter();
+
+        assertEquals(ParameterType.SECURE_STRING, parameter.type());
+        assertEquals(2L, parameter.version());
+        assertNotEquals("second", parameter.value());
+        JsonPath decrypted = decrypt(parameter.value(), parameter.arn());
+        assertEquals("second", plaintextOf(decrypted));
+        assertEquals(keyArnOf("alias/aws/ssm"), decrypted.getString("KeyId"));
+    }
+
+    @Test
     void aStringParameterIsReturnedAsStoredWithoutDecryption() {
         String name = "/ciphertext/" + UUID.randomUUID();
         ssm.putParameter(r -> r.name(name).value("plain").type(ParameterType.STRING));

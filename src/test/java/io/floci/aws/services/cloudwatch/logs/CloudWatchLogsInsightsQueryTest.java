@@ -2,7 +2,7 @@ package io.floci.aws.services.cloudwatch.logs;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -484,6 +484,154 @@ class CloudWatchLogsInsightsQueryTest {
     }
 
     @Test
+    void queryFiltersOnPresentNestedFields() {
+        String group = "insights/present";
+        createGroupStream(service, group, "s-1");
+        putRaw(service, group, "s-1", BASE_MS + 1000,
+                "{\"labels\":{\"invocation_result\":\"failure\"},\"id\":\"present\"}");
+        putRaw(service, group, "s-1", BASE_MS + 2000, "{\"id\":\"absent\"}");
+
+        CloudWatchLogsService.QueryState state = startQueryFor(group,
+                "fields id | filter ispresent(labels.invocation_result) | limit 50");
+        assertEquals("Complete", state.status());
+        assertEquals(List.of("present"), state.rows().stream().map(row -> row.get("id")).toList());
+    }
+
+    @Test
+    void queryFiltersOnLikeRegexAndSubstring() {
+        String group = "insights/like";
+        createGroupStream(service, group, "s-1");
+        putRaw(service, group, "s-1", BASE_MS + 1000, "{\"id\":\"match\",\"text\":\"demo failure\"}");
+        putRaw(service, group, "s-1", BASE_MS + 2000, "{\"id\":\"other\",\"text\":\"success\"}");
+
+        for (String expression : List.of("text like /demo/", "text like 'demo'")) {
+            CloudWatchLogsService.QueryState state = startQueryFor(group,
+                    "fields id | filter " + expression + " | limit 50");
+            assertEquals("Complete", state.status(), expression);
+            assertEquals(List.of("match"), state.rows().stream().map(row -> row.get("id")).toList());
+        }
+        assertEquals(List.of("other"), rowsFor(group, "fields id | filter text not like /demo/")
+                .stream().map(row -> row.get("id")).toList());
+        assertEquals(2, rowsFor(group, "fields id | filter text like /demo|success/").size());
+        assertEquals(List.of("match"), rowsFor(group, "fields id | filter @message like /demo/")
+                .stream().map(row -> row.get("id")).toList());
+        assertEquals(List.of("match"), rowsFor(group, "fields id | filter text like /demo\\sfailure/")
+                .stream().map(row -> row.get("id")).toList());
+    }
+
+    @Test
+    void unsupportedJoinedRegexFiltersFailInsteadOfReturningWrongRows() {
+        String group = "insights/joined-regex";
+        createGroupStream(service, group, "s-1");
+        putRaw(service, group, "s-1", BASE_MS + 1000, "{\"id\":\"match\",\"text\":\"demo failure\"}");
+        putRaw(service, group, "s-1", BASE_MS + 2000, "{\"id\":\"other\",\"text\":\"success\"}");
+
+        for (String expression : List.of(
+                "text like /demo/ and text like /success/",
+                "text not like /demo/ and text not like /success/")) {
+            CloudWatchLogsService.QueryState state = startQueryFor(group, "fields id | filter " + expression);
+            assertEquals("Failed", state.status(), expression);
+            assertTrue(state.rows().isEmpty(), expression);
+            assertNotNull(state.failureReason(), expression);
+        }
+        assertEquals(2, rowsFor(group, "fields id | filter text like /demo/ or text like /success/").size());
+    }
+
+    @Test
+    void regexWithAnEvenNumberOfBackslashesKeepsTheFollowingStage() {
+        String group = "insights/regex-backslash";
+        createGroupStream(service, group, "s-1");
+        putRaw(service, group, "s-1", BASE_MS + 1000, "a\\");
+
+        CloudWatchLogsService.QueryState state = startQueryFor(group,
+                "fields @message | filter @message like /a\\\\/ | limit 50");
+        assertEquals("Complete", state.status());
+        assertEquals(List.of("a\\"), state.rows().stream().map(row -> row.get("@message")).toList());
+    }
+
+    @Test
+    void escapedSlashInRegexStaysInsideTheLiteral() {
+        String group = "insights/regex-slash";
+        createGroupStream(service, group, "s-1");
+        putRaw(service, group, "s-1", BASE_MS + 1000, "a/b");
+
+        assertEquals(List.of("a/b"), rowsFor(group, "fields @message | filter @message like /a\\/b/")
+                .stream().map(row -> row.get("@message")).toList());
+    }
+
+    @Test
+    void escapedSlashInRegexKeepsDisjunctionAndFollowingStage() {
+        String group = "insights/regex-slash-stages";
+        createGroupStream(service, group, "s-1");
+        putRaw(service, group, "s-1", BASE_MS + 1000, "a/b");
+        putRaw(service, group, "s-1", BASE_MS + 2000, "c");
+
+        assertEquals(List.of("a/b", "c"), rowsFor(group,
+                "fields @message | filter @message like /a\\/b/ or @message like /c/ | sort @message asc")
+                .stream().map(row -> row.get("@message")).toList());
+    }
+
+    @Test
+    void queryAggregatesCountsAndLatestValuesByHour() {
+        String group = "insights/stats";
+        createGroupStream(service, group, "s-1");
+        putRaw(service, group, "s-1", BASE_MS + 1000, "{\"event\":{\"reason\":\"timeout\"}}");
+        putRaw(service, group, "s-1", BASE_MS + 2000, "{\"event\":{\"reason\":\"failure\"}}");
+        putRaw(service, group, "s-1", BASE_MS + 3601000, "{\"event\":{\"reason\":\"timeout\"}}");
+
+        CloudWatchLogsService.QueryState state = startQueryFor(group, """
+                fields @timestamp, event.reason
+                | stats count(*) as total, count_distinct(event.reason) as reasons,
+                        latest(event.reason) as last by bin(1h)
+                | sort bin(1h) asc
+                | limit 50
+                """);
+        assertEquals("Complete", state.status());
+        assertEquals(3, state.recordsMatched(), "aggregation must count matched events, not output groups");
+        assertEquals(2, state.rows().size());
+        assertEquals("2", state.rows().get(0).get("total"));
+        assertEquals("2", state.rows().get(0).get("reasons"));
+        assertEquals("failure", state.rows().get(0).get("last"));
+        assertEquals("1", state.rows().get(1).get("total"));
+        assertEquals("timeout", state.rows().get(1).get("last"));
+        assertEquals(List.of("failure", "timeout"), rowsFor(group,
+                "stats count(*) as total by event.reason | sort event.reason asc")
+                .stream().map(row -> row.get("event.reason")).toList());
+        assertEquals(2, rowsFor(group, "stats count(*) as total\nby bin(1h)").size());
+        assertEquals(2, rowsFor(group, "stats count(*) as total\tby bin(1h)").size());
+    }
+
+    @Test
+    void querySortsAggregateCountsNumerically() {
+        String group = "insights/stats-count-sort";
+        createGroupStream(service, group, "s-1");
+        for (int i = 0; i < 12; i++) {
+            putRaw(service, group, "s-1", BASE_MS + i * 1000, "{\"kind\":\"many\"}");
+        }
+        for (int i = 0; i < 2; i++) {
+            putRaw(service, group, "s-1", BASE_MS + (i + 12) * 1000, "{\"kind\":\"few\"}");
+        }
+        assertEquals(List.of("few", "many"), rowsFor(group,
+                "stats count(*) as total by kind | sort total asc")
+                .stream().map(row -> row.get("kind")).toList());
+    }
+
+    @Test
+    void unsupportedStatsStageOrderFailsRatherThanReturningWrongRows() {
+        String group = "insights/stats-stage-order";
+        createGroupStream(service, group, "s-1");
+        putRaw(service, group, "s-1", BASE_MS + 1000, "{\"kind\":\"demo\"}");
+        for (String query : List.of(
+                "stats count(*) as total | filter total = 1",
+                "stats count(*) as total | fields total",
+                "stats count(*) as total | dedup total",
+                "stats count(*) as kind by kind | sort kind",
+                "dedup kind | stats count(*) as total")) {
+            assertEquals("Failed", startQueryFor(group, query).status(), query);
+        }
+    }
+
+    @Test
     void unsupportedCommandsFailTheQueryInsteadOfBeingIgnored() {
         String group = "data-sources/connectors";
         String stream = "s-1";
@@ -491,7 +639,7 @@ class CloudWatchLogsInsightsQueryTest {
         put(group, stream, BASE_MS + 1000, "INFO", "JOB-1", "kept");
         put(group, stream, BASE_MS + 2000, "TRACE", "JOB-1", "dropped");
 
-        // 'parse' / 'stats' are unsupported: the query must fail rather than silently apply only the
+        // 'parse' is unsupported: the query must fail rather than silently apply only the
         // stages it understands and return a result set that does not correspond to the query asked.
         String query = """
                 fields @message
@@ -524,7 +672,7 @@ class CloudWatchLogsInsightsQueryTest {
         // The same holds for '||', 'and', 'not' and leftover text after a value: each fails rather
         // than degrading silently into a different comparison.
         for (String expr : List.of("level >= 'INFO'", "level <= 'INFO'", "level =~ /INFO/", ">= 'INFO'",
-                "level > 'INFO'", "level < 'INFO'", "level like /INFO/", "level not like /INFO/",
+                "level > 'INFO'", "level < 'INFO'",
                 "level in ['INFO']",
                 "level = 'INFO' || level = 'ERROR'",
                 "level = 'INFO' || level = 'ERROR' | sort @timestamp desc",
@@ -534,8 +682,6 @@ class CloudWatchLogsInsightsQueryTest {
                 "level = 'INFO' or",
                 "level = 'INFO' and level = 'ERROR'",
                 "not level = 'INFO'",
-                "level = 'INFO' or level like /E/",
-                "level like /a=b/",
                 "level != INFO=oops",
                 "level = INFO=oops",
                 "level = 'INFO\\' or level = 'ERROR'",
@@ -568,7 +714,7 @@ class CloudWatchLogsInsightsQueryTest {
 
         long startSec = BASE_MS / 1000 - 10;
         String queryId = service.startQuery(
-                List.of(group), startSec, startSec + 86400, "filter @message like /ERROR/", null, REGION);
+                List.of(group), startSec, startSec + 86400, "filter level >= 'ERROR'", null, REGION);
         assertNotNull(queryId);
 
         CloudWatchLogsService.QueryState state = service.getQueryResults(queryId);

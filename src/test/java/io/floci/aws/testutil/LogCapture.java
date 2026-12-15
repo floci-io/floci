@@ -37,6 +37,32 @@ public final class LogCapture {
     }
 
     /**
+     * Like {@link #capture}, keeping only what the calling thread logged: plain test classes run side
+     * by side, and another one using {@code source} would otherwise land its own lines in the capture.
+     */
+    public static List<LogRecord> captureFromThisThread(Class<?> source, Runnable action) {
+        List<LogRecord> records = new ArrayList<>();
+        listenFromThisThread(source, records::add, action);
+        return records;
+    }
+
+    /**
+     * Like {@link #captureFromThisThread}, handing each record to {@code listener} as it is logged rather than
+     * collecting them, so a test can interleave the log lines with the other events it records.
+     */
+    public static void listenFromThisThread(Class<?> source, Consumer<LogRecord> listener, Runnable action) {
+        Thread caller = Thread.currentThread();
+        withHandler(source, record -> {
+            if (Thread.currentThread() == caller) {
+                listener.accept(record);
+            }
+        }, () -> {
+            action.run();
+            return null;
+        });
+    }
+
+    /**
      * The record's text as a reader sees it, formatted the way its logging backend formats it: a JBoss
      * LogManager record, which the tests' {@code java.util.logging.manager} hands out, in its own
      * format style ({@code printf} for {@code infof}, {@code MessageFormat} for {@code infov}), and any
@@ -46,6 +72,17 @@ public final class LogCapture {
     public static String formatted(LogRecord record) {
         String text = record instanceof ExtLogRecord ext ? ext.getFormattedMessage() : JUL.formatMessage(record);
         return String.valueOf(text);
+    }
+
+    /**
+     * The text of each record at {@code WARN} or above, in order, as {@link #formatted} reads it. Compared by severity,
+     * not identity: JBoss LogManager has its own Level constants, so its WARN is not java.util.logging's WARNING.
+     */
+    public static List<String> warnings(List<LogRecord> records) {
+        return records.stream()
+                .filter(record -> record.getLevel().intValue() >= Level.WARNING.intValue())
+                .map(LogCapture::formatted)
+                .toList();
     }
 
     /** Runs the action with capture installed, then waits for a matching asynchronous record. */

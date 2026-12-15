@@ -31,6 +31,7 @@ import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -316,6 +317,56 @@ class Ec2PortForwardManagerTest {
                 .collect(Collectors.toSet()));
         assertEquals(Map.of(80, PublishedPortFamily.IPV4, 443, PublishedPortFamily.IPV6),
                 instance.getPublishedPortFamilies());
+    }
+
+    // Catches: a single-family forward that names the family's wildcard address explicitly, which bypasses the
+    // published-port default and opens the instance port to the LAN while Floci itself stays on loopback.
+    @Test
+    void familyForwardsStayOnLoopbackForALoopbackFloci() {
+        Forwarding forwarding = forwarding(protectedNamespace("172.18.0.5", "fd00:d0c::5"));
+        when(forwarding.lifecycle().defaultPublishedHostIp()).thenReturn("127.0.0.1");
+
+        forwarding.manager().reconcileNow(running(), new Ec2PortForwardManager.DesiredPorts(Map.of(
+                80, PublishedPortFamily.IPV4, 443, PublishedPortFamily.IPV6, 8080, PublishedPortFamily.ANY)));
+
+        Map<Integer, ContainerSpec> specs = forwarding.created().stream()
+                .collect(Collectors.toMap(spec -> spec.portBindings().keySet().iterator().next(), spec -> spec));
+        assertEquals(Map.of(80, "127.0.0.1"), specs.get(80).portBindingHostIps());
+        assertEquals(Map.of(443, "::1"), specs.get(443).portBindingHostIps());
+        assertEquals(Map.of(), specs.get(8080).portBindingHostIps(), "the default itself applies to every family");
+    }
+
+    // Catches: a single-family forward replacing a configured LAN address with that family's wildcard, which opens
+    // the instance port on every interface the operator left out.
+    @Test
+    void familyForwardsKeepAConfiguredAddressOfTheirFamily() {
+        Forwarding forwarding = forwarding(protectedNamespace("172.18.0.5", "fd00:d0c::5"));
+        when(forwarding.lifecycle().defaultPublishedHostIp()).thenReturn("192.168.1.20");
+        Instance instance = running();
+
+        forwarding.manager().reconcileNow(instance, new Ec2PortForwardManager.DesiredPorts(Map.of(
+                80, PublishedPortFamily.IPV4, 443, PublishedPortFamily.IPV6)));
+
+        assertEquals(1, forwarding.created().size(), "an IPv6-only forward has no place on an IPv4 address");
+        assertEquals(Map.of(80, "192.168.1.20"), forwarding.created().getFirst().portBindingHostIps());
+        assertEquals(Set.of(80), instance.getPublishedPorts().keySet());
+    }
+
+    @Test
+    void aFamilyForwardTakesItsFamilysFormOfTheDefault() {
+        assertNull(Ec2PortForwardManager.hostAddress(PublishedPortFamily.ANY, "192.168.1.20"));
+        assertEquals("0.0.0.0", Ec2PortForwardManager.hostAddress(PublishedPortFamily.IPV4, null));
+        assertEquals("::", Ec2PortForwardManager.hostAddress(PublishedPortFamily.IPV6, null));
+        assertEquals("127.0.0.1", Ec2PortForwardManager.hostAddress(PublishedPortFamily.IPV4, "::1"));
+        assertEquals("::1", Ec2PortForwardManager.hostAddress(PublishedPortFamily.IPV6, "127.0.0.1"));
+        assertEquals("192.168.1.20", Ec2PortForwardManager.hostAddress(PublishedPortFamily.IPV4, "192.168.1.20"));
+        assertEquals("fd00::20", Ec2PortForwardManager.hostAddress(PublishedPortFamily.IPV6, "fd00::20"));
+
+        assertTrue(Ec2PortForwardManager.carries(PublishedPortFamily.IPV6, null));
+        assertTrue(Ec2PortForwardManager.carries(PublishedPortFamily.IPV6, "127.0.0.1"));
+        assertTrue(Ec2PortForwardManager.carries(PublishedPortFamily.ANY, "fd00::20"));
+        assertFalse(Ec2PortForwardManager.carries(PublishedPortFamily.IPV6, "192.168.1.20"));
+        assertFalse(Ec2PortForwardManager.carries(PublishedPortFamily.IPV4, "fd00::20"));
     }
 
     // Catches: a port whose opening rules moved family keeping a sidecar that binds or dials the old one, which

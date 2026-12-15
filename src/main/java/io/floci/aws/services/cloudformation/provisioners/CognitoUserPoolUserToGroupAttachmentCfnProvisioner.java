@@ -1,20 +1,24 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.cognito.CognitoService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 /**
  * CloudFormation provisioning for {@code AWS::Cognito::UserPoolUserToGroupAttachment}. {@code Ref}
@@ -36,7 +40,7 @@ public class CognitoUserPoolUserToGroupAttachmentCfnProvisioner implements CfnRe
     private static final String TYPE = "AWS::Cognito::UserPoolUserToGroupAttachment";
     /** Physical id to its [UserPoolId, GroupName, Username], because names may contain {@code |}. */
     private static final String MEMBERSHIPS_ATTR = "__FlociCognitoMemberships";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final CognitoService cognitoService;
 
@@ -57,14 +61,12 @@ public class CognitoUserPoolUserToGroupAttachmentCfnProvisioner implements CfnRe
         String username = require(props, "Username", ctx);
 
         Map<String, String> attributesBefore = new HashMap<>(r.getAttributes());
-        String physicalId = userPoolId + "|" + groupName + "|" + username;
+        String explicitName = userPoolId + "|" + groupName + "|" + username;
+        NamedChange change = ctx.changes(TYPE, props, explicitName, r.getLogicalId(), 0, false,
+                UnaryOperator.identity());
+        boolean inPlace = ctx.isUpdate() && !change.replaces();
         ArrayNode membership = MAPPER.createArrayNode().add(userPoolId).add(groupName).add(username);
-        if (ctx.reusesPriorEntity(physicalId)) {
-            JsonNode prior = memberships(attributesBefore).get(physicalId);
-            if (prior != null && !prior.equals(membership)) {
-                throw CfnExceptions.customNamedReplacement(physicalId);
-            }
-        } else {
+        if (!inPlace) {
             String member = cognitoService.adminGetUser(userPoolId, username).getUsername();
             if (cognitoService.getGroup(userPoolId, groupName).getUserNames().contains(member)) {
                 throw new AwsException("AlreadyExists",
@@ -72,8 +74,8 @@ public class CognitoUserPoolUserToGroupAttachmentCfnProvisioner implements CfnRe
             }
             cognitoService.adminAddUserToGroup(userPoolId, groupName, username);
         }
-        r.setPhysicalId(physicalId);
-        ReplacementCleanup.record(r, ctx, attributesBefore);
+        r.setPhysicalId(change.name());
+        ReplacementCleanup.record(r, ctx, attributesBefore, change.replaces());
         recordMembership(r, attributesBefore, membership);
     }
 
@@ -141,7 +143,7 @@ public class CognitoUserPoolUserToGroupAttachmentCfnProvisioner implements CfnRe
     private static String[] membershipParts(Map<String, String> attributes, String physicalId) {
         JsonNode recorded = memberships(attributes).get(physicalId);
         if (recorded != null && recorded.isArray() && recorded.size() == 3) {
-            return new String[] {recorded.get(0).asText(), recorded.get(1).asText(), recorded.get(2).asText()};
+            return new String[] {JsonNodes.asText(recorded.get(0)), JsonNodes.asText(recorded.get(1)), JsonNodes.asText(recorded.get(2))};
         }
         String[] parts = physicalId.split("\\|", -1);
         if (parts.length < 3) {
@@ -180,7 +182,7 @@ public class CognitoUserPoolUserToGroupAttachmentCfnProvisioner implements CfnRe
                 if (MAPPER.readTree(recorded) instanceof ObjectNode memberships) {
                     return memberships;
                 }
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 LOG.warnv("Unreadable Cognito group membership record, ignoring it: {0}", e.getMessage());
             }
         }

@@ -1,15 +1,16 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.PersistentStorage;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iot.model.IotV2LoggingOptions;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.PersistentStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.file.Path;
 import java.util.Map;
@@ -23,7 +24,7 @@ class IotLoggingServiceTest {
     private static final String ROLE_ARN = "arn:aws:iam::123456789012:role/iot-logging";
     private static final String OTHER_ROLE_ARN = "arn:aws:iam::123456789012:role/iot-logging-2";
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final IotLoggingService service = new IotLoggingService(new InMemoryStorage<>());
 
     private void set(String body, String region) throws Exception {

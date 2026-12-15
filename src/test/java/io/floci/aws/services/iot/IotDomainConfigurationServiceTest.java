@@ -1,23 +1,26 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.TlsCertificateManager;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.iot.model.IotDomainConfiguration;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.TestTime;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -44,12 +47,13 @@ class IotDomainConfigurationServiceTest {
     private static final String OTHER_CERTIFICATE_ARN =
             "arn:aws:acm:us-east-1:000000000000:certificate/22222222-2222-2222-2222-222222222222";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     /** What DescribeEndpoint answers; tests change it to model a restart with another address. */
     private final AtomicReference<String> endpointAddress = new AtomicReference<>("localhost:4566");
+    private final TestTime time = TestTime.create();
     private final IotDomainConfigurationService service = new IotDomainConfigurationService(
             new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"), endpointConfig(endpointAddress),
-            mock(TlsCertificateManager.class));
+            mock(TlsCertificateManager.class), time.clock());
 
     private static EmulatorConfig endpointConfig(AtomicReference<String> endpointAddress) {
         EmulatorConfig config = mock(EmulatorConfig.class);
@@ -128,6 +132,23 @@ class IotDomainConfigurationServiceTest {
         assertEquals(Map.of("env", "test"), created.getTags());
     }
 
+    /**
+     * IAM finds a configuration a request names by its name alone, the id IoT minted into its ARN included, and reads
+     * its tags by that whole ARN: an ARN with another id names nothing.
+     */
+    @Test
+    void iamFindsAConfigurationByItsNameAndReadsItsTagsByItsWholeArn() {
+        ObjectNode request = mapper.createObjectNode();
+        request.putArray("tags").addObject().put("Key", "team").put("Value", "data");
+        String arn = service.createDomainConfiguration("iam-domain", request, REGION).getDomainConfigurationArn();
+
+        assertEquals(Optional.of(arn), service.findArn("iam-domain", REGION));
+        assertEquals(Optional.empty(), service.findArn("absent", REGION));
+        assertEquals(Map.of("team", "data"), service.storedTags(arn));
+        assertEquals(Map.of(), service.storedTags(arn.substring(0, arn.lastIndexOf('/')) + "/other"));
+        assertEquals(Map.of(), service.storedTags("arn:aws:iot:us-east-1:000000000000:policy/iam-domain"));
+    }
+
     @Test
     void createWithoutADomainNameIsAnEndpointConfiguration() {
         IotDomainConfiguration created = service.createDomainConfiguration("default-endpoint", mapper.createObjectNode(), REGION);
@@ -193,6 +214,7 @@ class IotDomainConfigurationServiceTest {
                 dataAts.getDomainConfigurationArn());
         assertEquals("localhost:4566", dataAts.getDomainName());
         assertEquals("DATA", dataAts.getServiceType());
+        assertEquals(time.now(), dataAts.getLastStatusChangeDate());
         assertEquals("AWS_MANAGED", dataAts.getDomainType());
         assertEquals("ENABLED", dataAts.getDomainConfigurationStatus());
         assertTrue(dataAts.getServerCertificates().isEmpty());
@@ -232,6 +254,7 @@ class IotDomainConfigurationServiceTest {
         service.tagResource(seededArn, Map.of("team", "devices"));
         service.createDomainConfiguration("iot-domain", customDomainRequest(), REGION);
 
+        time.advance(Duration.ofHours(1));
         endpointAddress.set("iot.example.localhost.floci.io");
 
         IotDomainConfiguration refreshed = service.describeDomainConfiguration("iot:Data-ATS", REGION);
@@ -282,7 +305,7 @@ class IotDomainConfigurationServiceTest {
 
         // The same mapper setup PersistentStorage uses: defaults plus java.time, so an unmapped
         // property or an unreadable record would fail the reload of a persisted store.
-        ObjectMapper persistence = new ObjectMapper().registerModule(new JavaTimeModule());
+        ObjectMapper persistence = JacksonConfig.jsonMapper();
         String json = persistence.writeValueAsString(created);
         IotDomainConfiguration reloaded = persistence.readValue(json, IotDomainConfiguration.class);
 
@@ -466,24 +489,25 @@ class IotDomainConfigurationServiceTest {
     }
 
     @Test
-    void updateFlipsTheStatusAndRecordsWhenItChanged() throws InterruptedException {
+    void updateFlipsTheStatusAndRecordsWhenItChanged() {
         Instant createdAt = service.createDomainConfiguration("iot-domain", customDomainRequest(), REGION)
                 .getLastStatusChangeDate();
-        Thread.sleep(10);
+        assertEquals(time.now(), createdAt);
+        time.advance(Duration.ofHours(1));
 
         IotDomainConfiguration updated = service.updateDomainConfiguration("iot-domain",
                 mapper.createObjectNode().put("domainConfigurationStatus", "DISABLED"), REGION);
 
         assertEquals("DISABLED", updated.getDomainConfigurationStatus());
-        assertTrue(updated.getLastStatusChangeDate().isAfter(createdAt));
+        assertEquals(time.now(), updated.getLastStatusChangeDate());
         assertEquals("DISABLED", service.describeDomainConfiguration("iot-domain", REGION).getDomainConfigurationStatus());
     }
 
     @Test
-    void updateWithTheSameStatusKeepsLastStatusChangeDate() throws InterruptedException {
+    void updateWithTheSameStatusKeepsLastStatusChangeDate() {
         Instant createdAt = service.createDomainConfiguration("iot-domain", customDomainRequest(), REGION)
                 .getLastStatusChangeDate();
-        Thread.sleep(10);
+        time.advance(Duration.ofHours(1));
 
         IotDomainConfiguration updated = service.updateDomainConfiguration("iot-domain",
                 mapper.createObjectNode().put("domainConfigurationStatus", "ENABLED"), REGION);

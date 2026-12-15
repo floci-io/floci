@@ -5,6 +5,8 @@ import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import static io.floci.aws.services.ses.SesV2Requests.ENTRY;
 import static io.floci.aws.services.ses.SesV2Requests.TO;
@@ -12,6 +14,7 @@ import static io.floci.aws.services.ses.SesV2Requests.post;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.everyItem;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.nullValue;
 
@@ -19,9 +22,12 @@ import static org.hamcrest.Matchers.nullValue;
  * Without a tenant, the v2 sends look a stored template up last: an unknown configuration set is
  * reported first, then an unverified sender or feedback forwarding address, and only then an
  * unknown template (probe-confirmed). A SendBulkEmail in which no entry names a recipient answers
- * every entry before any of them. The v1 SendTemplatedEmail and SendBulkTemplatedEmail follow the
- * same order with Source and ReturnPath, and the bulk send counts its destinations first
- * (probe-confirmed).
+ * every entry before any of them, an unknown configuration set included, and a template send
+ * without its template data is refused ahead of all of these (probe-confirmed; on SendEmail only
+ * against the sender check, the rest follows SendBulkEmail). Bulk template data that is not a JSON
+ * object waits for the answer to a request with no recipient and for the sender check. The v1 SendTemplatedEmail and
+ * SendBulkTemplatedEmail follow the same order with Source and ReturnPath, and the bulk send
+ * counts its destinations first (probe-confirmed).
  */
 @QuarkusTest
 class SesSendTemplateLookupOrderIntegrationTest {
@@ -36,6 +42,9 @@ class SesSendTemplateLookupOrderIntegrationTest {
     private static final String NOT_VERIFIED_MESSAGE =
             "Email address is not verified. The following identities failed the check in region US-EAST-1: ";
     private static final String V1_GHOST_TEMPLATE = "template-order-v1-ghost";
+    private static final String GHOST_CONFIG_SET_MEMBER = "\"ConfigurationSetName\": \"" + GHOST_CONFIG_SET + "\", ";
+    private static final String NO_RECIPIENT_ENTRIES =
+            "{\"Destination\": {}}, {\"Destination\": {\"ToAddresses\": []}}";
 
     // Not @BeforeAll: the Quarkus test port is only bound once the first test starts.
     @BeforeEach
@@ -114,6 +123,24 @@ class SesSendTemplateLookupOrderIntegrationTest {
             .body("message", equalTo("Configuration set <" + GHOST_CONFIG_SET + "> does not exist."));
     }
 
+    private static void assertBadRequest(ValidatableResponse response, String message) {
+        response
+            .statusCode(400)
+            .body("__type", equalTo("BadRequestException"))
+            .body("message", equalTo(message));
+    }
+
+    private static void assertEveryEntryEmpty(ValidatableResponse response) {
+        response
+            .statusCode(200)
+            .body("BulkEmailEntryResults", hasSize(2))
+            .body("BulkEmailEntryResults[0].Status", equalTo("INVALID_PARAMETER"))
+            .body("BulkEmailEntryResults[0].Error", equalTo("Destination cannot be empty"))
+            .body("BulkEmailEntryResults[0].MessageId", nullValue())
+            .body("BulkEmailEntryResults[1].Status", equalTo("INVALID_PARAMETER"))
+            .body("BulkEmailEntryResults[1].Error", equalTo("Destination cannot be empty"));
+    }
+
     private static void assertTemplateNotFound(ValidatableResponse response) {
         response
             .statusCode(404)
@@ -166,14 +193,112 @@ class SesSendTemplateLookupOrderIntegrationTest {
     @Test
     void sendBulkEmail_noEntryWithARecipient_answersEveryEntryBeforeSenderAndTemplate() {
         for (String sender : new String[] {UNVERIFIED, VERIFIED}) {
-            bulk(sender, GHOST_TEMPLATE, "", "{\"Destination\": {}}, {\"Destination\": {\"ToAddresses\": []}}")
-                .statusCode(200)
-                .body("BulkEmailEntryResults", hasSize(2))
-                .body("BulkEmailEntryResults[0].Status", equalTo("INVALID_PARAMETER"))
-                .body("BulkEmailEntryResults[0].Error", equalTo("Destination cannot be empty"))
-                .body("BulkEmailEntryResults[0].MessageId", nullValue())
-                .body("BulkEmailEntryResults[1].Status", equalTo("INVALID_PARAMETER"))
-                .body("BulkEmailEntryResults[1].Error", equalTo("Destination cannot be empty"));
+            assertEveryEntryEmpty(bulk(sender, GHOST_TEMPLATE, "", NO_RECIPIENT_ENTRIES));
+        }
+    }
+
+    @Test
+    void sendBulkEmail_noEntryWithARecipient_answersEveryEntryBeforeUnknownConfigurationSet() {
+        assertEveryEntryEmpty(bulk(UNVERIFIED, GHOST_TEMPLATE, GHOST_CONFIG_SET_MEMBER, NO_RECIPIENT_ENTRIES));
+        assertEveryEntryEmpty(bulk(UNVERIFIED, INLINE_TEMPLATE, GHOST_CONFIG_SET_MEMBER, NO_RECIPIENT_ENTRIES));
+    }
+
+    @Test
+    void sendBulkEmail_oneEntryWithARecipient_stillReportsUnknownConfigurationSet() {
+        assertConfigSetNotFound(bulk(UNVERIFIED, GHOST_TEMPLATE, GHOST_CONFIG_SET_MEMBER,
+                "{\"Destination\": {}}, " + ENTRY));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "\"TemplateName\": \"template-order-ghost\"",
+        "\"TemplateName\": \"template-order-ghost\", \"TemplateData\": \"\"",
+        "\"TemplateName\": \"template-order-ghost\", \"TemplateData\": null",
+        "\"TemplateContent\": {\"Subject\": \"s\", \"Text\": \"b\"}",
+        "\"TemplateContent\": {\"Subject\": \"s\", \"Text\": \"b\"}, \"TemplateData\": \"\""
+    })
+    void sendBulkEmail_missingDefaultTemplateDataPrecedesEveryLookup(String template) {
+        String content = "{\"Template\": {" + template + "}}";
+
+        assertBadRequest(bulk(UNVERIFIED, content, "", ENTRY), "The default template data does not exist");
+        assertBadRequest(bulk(UNVERIFIED, content, GHOST_CONFIG_SET_MEMBER, ENTRY),
+                "The default template data does not exist");
+        assertBadRequest(bulk(UNVERIFIED, content, GHOST_CONFIG_SET_MEMBER, NO_RECIPIENT_ENTRIES),
+                "The default template data does not exist");
+    }
+
+    private static String inlineTemplate(String templateData) {
+        return "{\"Template\": {\"TemplateContent\": {\"Subject\": \"s\", \"Text\": \"b\"}, \"TemplateData\": \""
+                + templateData + "\"}}";
+    }
+
+    private static String entry(String destination, String replacementTemplateData) {
+        return "{\"Destination\": " + destination + ", \"ReplacementEmailContent\": {\"ReplacementTemplate\": "
+                + "{\"ReplacementTemplateData\": \"" + replacementTemplateData + "\"}}}";
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"not json", "[1]"})
+    void sendBulkEmail_noEntryWithARecipient_answersEveryEntryBeforeInvalidTemplateData(String data) {
+        assertEveryEntryEmpty(bulk(UNVERIFIED, INLINE_TEMPLATE, "",
+                entry("{}", data) + ", {\"Destination\": {}}"));
+        assertEveryEntryEmpty(bulk(UNVERIFIED, inlineTemplate(data), "", NO_RECIPIENT_ENTRIES));
+    }
+
+    @Test
+    void sendBulkEmail_unverifiedSenderPrecedesInvalidTemplateData() {
+        assertNotVerified(bulk(UNVERIFIED, inlineTemplate("not json"), "", ENTRY), UNVERIFIED);
+        assertNotVerified(bulk(UNVERIFIED, INLINE_TEMPLATE, "",
+                ENTRY + ", " + entry("{}", "not json")), UNVERIFIED);
+    }
+
+    // What AWS answers a verified sender here is unprobed: the entry fails as on SendBulkTemplatedEmail.
+    @Test
+    void sendBulkEmail_verifiedSender_invalidReplacementTemplateDataFailsItsEntry() {
+        bulk(VERIFIED, INLINE_TEMPLATE, "",
+                entry("{\"ToAddresses\": [\"" + TO + "\"]}", "not json") + ", " + ENTRY)
+            .statusCode(200)
+            .body("BulkEmailEntryResults", hasSize(2))
+            .body("BulkEmailEntryResults[0].Status", equalTo("INVALID_PARAMETER"))
+            .body("BulkEmailEntryResults[0].Error", equalTo("The template data is invalid"))
+            .body("BulkEmailEntryResults[1].Status", equalTo("SUCCESS"));
+    }
+
+    @Test
+    void sendBulkEmail_verifiedSender_invalidDefaultTemplateDataFailsEveryEntry() {
+        bulk(VERIFIED, inlineTemplate("not json"), "", ENTRY + ", " + ENTRY)
+            .statusCode(200)
+            .body("BulkEmailEntryResults.Status", everyItem(equalTo("INVALID_PARAMETER")))
+            .body("BulkEmailEntryResults.Error", everyItem(equalTo("The template data is invalid")));
+    }
+
+    @Test
+    void sendEmail_unparseableTemplateDataPrecedesUnverifiedSender() {
+        assertBadRequest(post("/v2/email/outbound-emails", "{\"FromEmailAddress\": \"" + UNVERIFIED + "\", "
+                + "\"Destination\": {\"ToAddresses\": [\"" + TO + "\"]}, \"Content\": " + inlineTemplate("not json")
+                + "}"), "Unable to parse template data (invalid JSON).");
+    }
+
+    @Test
+    void sendBulkEmail_replacementTemplateDataStaysOptional() {
+        assertTemplateNotFound(bulk(VERIFIED, GHOST_TEMPLATE, "",
+                "{\"Destination\": {\"ToAddresses\": [\"" + TO + "\"]}, \"ReplacementEmailContent\": "
+                        + "{\"ReplacementTemplate\": {}}}"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+        "\"TemplateName\": \"template-order-ghost\"",
+        "\"TemplateName\": \"template-order-ghost\", \"TemplateData\": \"\"",
+        "\"TemplateName\": \"template-order-ghost\", \"TemplateData\": null",
+        "\"TemplateContent\": {\"Subject\": \"s\", \"Text\": \"b\"}",
+        "\"TemplateContent\": {\"Subject\": \"s\", \"Text\": \"b\"}, \"TemplateData\": \"\""
+    })
+    void sendEmail_missingTemplateDataPrecedesEveryLookup(String template) {
+        for (String members : new String[] {"", GHOST_CONFIG_SET_MEMBER}) {
+            assertBadRequest(post("/v2/email/outbound-emails", "{\"FromEmailAddress\": \"" + UNVERIFIED + "\", "
+                    + members + "\"Destination\": {\"ToAddresses\": [\"" + TO + "\"]}, \"Content\": {\"Template\": {"
+                    + template + "}}}"), "Template data cannot be empty");
         }
     }
 
@@ -236,6 +361,59 @@ class SesSendTemplateLookupOrderIntegrationTest {
     void sendBulkTemplatedEmail_unknownConfigurationSetPrecedesUnverifiedSource() {
         assertV1Error(bulkTemplated(UNVERIFIED, 1, "ConfigurationSetName", GHOST_CONFIG_SET),
                 "ConfigurationSetDoesNotExist", "Configuration set &lt;" + GHOST_CONFIG_SET + "&gt; does not exist.");
+    }
+
+    @Test
+    void templateArnChecksPrecedeMissingTemplateData() {
+        String content = "{\"Template\": {\"TemplateArn\": \"not-an-arn\"}}";
+
+        assertBadRequest(bulk(UNVERIFIED, content, "", ENTRY), "ARNs must start with 'arn:': not-an-arn");
+        assertBadRequest(post("/v2/email/outbound-emails", "{\"FromEmailAddress\": \"" + UNVERIFIED + "\", "
+                + "\"Destination\": {\"ToAddresses\": [\"" + TO + "\"]}, \"Content\": " + content + "}"),
+                "ARNs must start with 'arn:': not-an-arn");
+    }
+
+    @Test
+    void sendBulkTemplatedEmail_noEntryWithARecipient_answersTheEntryBeforeUnknownConfigurationSet() {
+        assertV1EntryEmpty(bulkTemplated(UNVERIFIED, 0, "ConfigurationSetName", GHOST_CONFIG_SET,
+                "Destinations.member.1.Destination.ToAddresses", ""));
+    }
+
+    @Test
+    void sendBulkTemplatedEmail_noEntryWithARecipient_answersTheEntryBeforePausedConfigurationSet() {
+        String pausedSet = "template-order-paused-config-set";
+        v1(v1Spec().formParam("Action", "CreateConfigurationSet")
+                .formParam("ConfigurationSet.Name", pausedSet)).statusCode(200);
+        v1(v1Spec().formParam("Action", "UpdateConfigurationSetSendingEnabled")
+                .formParam("ConfigurationSetName", pausedSet)
+                .formParam("Enabled", "false")).statusCode(200);
+
+        assertV1EntryEmpty(bulkTemplated(UNVERIFIED, 0, "ConfigurationSetName", pausedSet,
+                "Destinations.member.1.Destination.ToAddresses", ""));
+    }
+
+    @Test
+    void sendBulkTemplatedEmail_noEntryWithARecipient_answersTheEntryBeforeInvalidTemplateData() {
+        assertV1EntryEmpty(bulkTemplated(UNVERIFIED, 0, "Destinations.member.1.Destination.ToAddresses", "",
+                "Destinations.member.1.ReplacementTemplateData", "not json"));
+        assertV1EntryEmpty(v1(v1Spec().formParam("Action", "SendBulkTemplatedEmail")
+                .formParam("Source", UNVERIFIED)
+                .formParam("Template", V1_GHOST_TEMPLATE)
+                .formParam("DefaultTemplateData", "not json")
+                .formParam("Destinations.member.1.Destination.ToAddresses", "")));
+    }
+
+    private static RequestSpecification v1Spec() {
+        return given()
+            .contentType("application/x-www-form-urlencoded")
+            .header("Authorization", SesV1Requests.AUTH);
+    }
+
+    private static void assertV1EntryEmpty(ValidatableResponse response) {
+        response
+            .statusCode(200)
+            .body(containsString("<Status>InvalidParameterValue</Status>"))
+            .body(containsString("<Error>Destination cannot be empty</Error>"));
     }
 
     @Test

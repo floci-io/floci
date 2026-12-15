@@ -1,14 +1,16 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.stepfunctions.model.MockedResponseStep;
 import io.floci.aws.services.stepfunctions.model.MockedTestCase;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -72,21 +74,21 @@ public class SfnMockLoader {
         }
         JsonNode mockedResponses = root.path("MockedResponses");
         LinkedHashMap<String, List<MockedResponseStep>> stateResponses = new LinkedHashMap<>();
-        testCase.fields().forEachRemaining(entry -> {
+        testCase.properties().iterator().forEachRemaining(entry -> {
             String stateName = entry.getKey();
             JsonNode responseKey = entry.getValue();
-            if (!responseKey.isTextual()) {
+            if (!responseKey.isString()) {
                 throw new AwsException("ValidationException",
                         "Test case '" + testCaseName + "' state '" + stateName
                                 + "' must reference a MockedResponses entry by name", 400);
             }
-            JsonNode responseNode = mockedResponses.path(responseKey.asText());
+            JsonNode responseNode = mockedResponses.path(JsonNodes.asText(responseKey));
             if (!responseNode.isObject()) {
                 throw new AwsException("ValidationException",
-                        "Mocked response '" + responseKey.asText() + "' referenced by test case '"
+                        "Mocked response '" + JsonNodes.asText(responseKey) + "' referenced by test case '"
                                 + testCaseName + "' state '" + stateName + "' is not defined", 400);
             }
-            stateResponses.put(stateName, parseSteps(responseKey.asText(), responseNode));
+            stateResponses.put(stateName, parseSteps(JsonNodes.asText(responseKey), responseNode));
         });
         LOG.debugv("Resolved mock test case {0}#{1} covering states {2}",
                 stateMachineName, testCaseName, stateResponses.keySet());
@@ -109,7 +111,7 @@ public class SfnMockLoader {
         JsonNode root;
         try {
             root = objectMapper.readTree(Files.readAllBytes(file));
-        } catch (IOException e) {
+        } catch (JacksonException | IOException e) {
             throw new AwsException("ValidationException",
                     "Failed to read mock configuration file " + path + ": " + e.getMessage(), 400);
         }
@@ -128,7 +130,7 @@ public class SfnMockLoader {
      */
     private List<MockedResponseStep> parseSteps(String responseKey, JsonNode responseNode) {
         ArrayList<MockedResponseStep> steps = new ArrayList<>();
-        responseNode.fields().forEachRemaining(
+        responseNode.properties().iterator().forEachRemaining(
                 entry -> steps.add(parseStep(responseKey, entry.getKey(), entry.getValue())));
         steps.sort(Comparator.comparingInt(MockedResponseStep::fromAttempt));
         return List.copyOf(steps);
@@ -146,13 +148,13 @@ public class SfnMockLoader {
         if (returnNode != null) {
             return new MockedResponseStep(range[0], range[1], returnNode, null, null);
         }
-        String error = throwNode.path("Error").asText(null);
+        String error = JsonNodes.asText(throwNode.path("Error"), null);
         if (error == null || error.isBlank()) {
             throw new AwsException("ValidationException",
                     "Mocked response '" + responseKey + "' attempt '" + attemptRange
                             + "' Throw must contain a non-empty Error", 400);
         }
-        return new MockedResponseStep(range[0], range[1], null, error, throwNode.path("Cause").asText(""));
+        return new MockedResponseStep(range[0], range[1], null, error, JsonNodes.asText(throwNode.path("Cause"), ""));
     }
 
     private int[] parseAttemptRange(String responseKey, String attemptRange) {

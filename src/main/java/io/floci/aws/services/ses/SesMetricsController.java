@@ -1,11 +1,9 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.ses.model.SentEmail;
@@ -18,6 +16,10 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.DateTimeException;
 import java.time.Duration;
@@ -47,7 +49,7 @@ import static io.floci.aws.services.ses.SesV2Json.readOptionBody;
  * value, then the dates. Two orderings could not be observed and are noted in the service docs.
  */
 @Path("/v2/email")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class SesMetricsController {
 
@@ -181,7 +183,7 @@ public class SesMetricsController {
     private static void requireUniqueIds(List<JsonNode> queries) {
         Set<String> seen = new LinkedHashSet<>();
         for (JsonNode query : queries) {
-            String id = query.path("Id").textValue();
+            String id = query.path("Id").stringValue(null);
             if (id != null && !seen.add(id)) {
                 throw new AwsException("BadRequestException",
                         "All queries must have a unique identifier.", 400);
@@ -199,7 +201,7 @@ public class SesMetricsController {
             if (dimensions.isMissingNode() || dimensions.isNull()) {
                 continue;
             }
-            Iterator<String> names = dimensions.fieldNames();
+            Iterator<String> names = dimensions.propertyNames().iterator();
             while (names.hasNext()) {
                 if (!SesMetricData.DIMENSION_NAMES.contains(names.next())) {
                     throw new AwsException("BadRequestException",
@@ -219,17 +221,17 @@ public class SesMetricsController {
         for (int i = 0; i < queries.size(); i++) {
             JsonNode query = queries.get(i);
             int position = i + 1;
-            String metric = query.path("Metric").textValue();
+            String metric = query.path("Metric").stringValue(null);
             if (metric == null || !SesMetricData.METRICS.contains(metric)) {
                 violations.add(memberConstraint(position, "metric",
                         "Member must satisfy enum value set: " + METRIC_ENUM));
             }
-            String namespace = query.path("Namespace").textValue();
+            String namespace = query.path("Namespace").stringValue(null);
             if (namespace == null || !"VDM".equals(namespace)) {
                 violations.add(memberConstraint(position, "namespace",
                         "Member must satisfy enum value set: " + NAMESPACE_ENUM));
             }
-            String id = query.path("Id").textValue();
+            String id = query.path("Id").stringValue(null);
             if (id == null || id.isEmpty()) {
                 violations.add(memberConstraint(position, "id",
                         "Member must have length greater than or equal to 1"));
@@ -257,13 +259,13 @@ public class SesMetricsController {
         Map<String, String> dimensions = new LinkedHashMap<>();
         JsonNode node = query.path("Dimensions");
         if (node.isObject()) {
-            Iterator<Map.Entry<String, JsonNode>> fields = node.fields();
+            Iterator<Map.Entry<String, JsonNode>> fields = node.properties().iterator();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> field = fields.next();
-                if (!field.getValue().isTextual()) {
+                if (!field.getValue().isString()) {
                     throw new AwsException("SerializationException", null, 400);
                 }
-                dimensions.put(field.getKey(), field.getValue().textValue());
+                dimensions.put(field.getKey(), field.getValue().stringValue(null));
             }
         }
         return dimensions;
@@ -283,8 +285,8 @@ public class SesMetricsController {
                     "Invalid interval, can request at most 60 days. Please partition your "
                             + "requested interval.", 400);
         }
-        return new SesMetricData.Query(query.path("Id").textValue(),
-                query.path("Metric").textValue(), dimensions, startDate, endDate);
+        return new SesMetricData.Query(query.path("Id").stringValue(null),
+                query.path("Metric").stringValue(null), dimensions, startDate, endDate);
     }
 
     /**
@@ -341,15 +343,15 @@ public class SesMetricsController {
         }
         if (node.isNumber()) {
             try {
-                return Instant.ofEpochMilli(Math.round(node.doubleValue() * 1000.0));
+                return Instant.ofEpochMilli(Math.round(JsonNodes.doubleValue(node) * 1000.0));
             } catch (DateTimeException e) {
                 // A value outside Instant's range is the caller's, so it is a 400, not a 500.
                 throw new AwsException("SerializationException", e.getMessage(), 400);
             }
         }
-        if (node.isTextual()) {
+        if (node.isString()) {
             try {
-                return Instant.parse(node.asText());
+                return Instant.parse(JsonNodes.asText(node));
             } catch (DateTimeParseException e) {
                 throw new AwsException("SerializationException", e.getMessage(), 400);
             }

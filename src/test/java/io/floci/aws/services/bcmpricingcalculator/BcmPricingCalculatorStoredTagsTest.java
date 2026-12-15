@@ -1,10 +1,10 @@
 package io.floci.aws.services.bcmpricingcalculator;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.bcmpricingcalculator.model.WorkloadEstimate;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 
 import java.util.Map;
@@ -56,6 +56,6 @@ class BcmPricingCalculatorStoredTagsTest {
     }
 
     private BcmPricingCalculatorService service(InMemoryStorageFactory storage) {
-        return new BcmPricingCalculatorService(storage, new RegionResolver(REGION, ACCOUNT), null, new ObjectMapper());
+        return new BcmPricingCalculatorService(storage, new RegionResolver(REGION, ACCOUNT), null, JacksonConfig.jsonMapper());
     }
 }

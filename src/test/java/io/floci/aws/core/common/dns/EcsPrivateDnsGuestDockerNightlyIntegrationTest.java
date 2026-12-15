@@ -163,18 +163,12 @@ class EcsPrivateDnsGuestDockerNightlyIntegrationTest {
                 awaitFile(running, "/tmp/dns-ready");
             }
             byte[] allowed = query(tasks.getFirst(), name, address, socket.localAddress().port());
-            assertEquals(0, ByteBuffer.wrap(allowed).getShort(2) & 15);
-            assertEquals(1, ByteBuffer.wrap(allowed).getShort(6));
-            assertArrayEquals(new byte[]{10, 73, 1, 7},
-                    Arrays.copyOfRange(allowed, allowed.length - 4, allowed.length));
+            DnsTestQuery.assertAddress(allowed, "10.73.1.7", name);
             byte[] denied = query(tasks.getLast(), name, address, socket.localAddress().port());
             assertEquals(0, ByteBuffer.wrap(denied).getShort(6),
                     "A real guest from an unrelated VPC must not receive the private answer");
             byte[] discoveryAllowed = query(tasks.getFirst(), discoveryName, address, socket.localAddress().port());
-            assertEquals(0, ByteBuffer.wrap(discoveryAllowed).getShort(2) & 15);
-            assertEquals(1, ByteBuffer.wrap(discoveryAllowed).getShort(6));
-            assertArrayEquals(new byte[]{10, 73, 1, 7},
-                    Arrays.copyOfRange(discoveryAllowed, discoveryAllowed.length - 4, discoveryAllowed.length));
+            DnsTestQuery.assertAddress(discoveryAllowed, "10.73.1.7", discoveryName);
             byte[] discoveryDenied = query(tasks.getLast(), discoveryName, address, socket.localAddress().port());
             assertEquals(0, ByteBuffer.wrap(discoveryDenied).getShort(6),
                     "An unrelated guest must not receive a private CloudMap answer");

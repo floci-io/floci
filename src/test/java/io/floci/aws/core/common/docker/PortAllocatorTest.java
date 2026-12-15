@@ -97,6 +97,24 @@ class PortAllocatorTest {
         allocator.release(port);
     }
 
+    /**
+     * A port the caller holds is kept while nothing else holds it, and stays reserved meanwhile; one something binds
+     * is released, so it is free to allocate again once that goes.
+     */
+    @Test
+    void keepIfFreeKeepsAHeldPortReservedOnlyWhileNothingElseHoldsIt() throws Exception {
+        PortAllocator allocator = new PortAllocator();
+        int port = allocator.allocate(19900, 19999);
+
+        assertEquals(OptionalInt.of(port), allocator.keepIfFree(port));
+        assertEquals(OptionalInt.empty(), allocator.allocateIfFree(port));
+        try (ServerSocket bound = new ServerSocket(port)) {
+            assertEquals(OptionalInt.empty(), allocator.keepIfFree(port));
+        }
+        assertEquals(OptionalInt.of(port), allocator.allocateIfFree(port));
+        allocator.release(port);
+    }
+
     @Test
     void throwsWhenRangeExhausted() {
         PortAllocator allocator = new PortAllocator();

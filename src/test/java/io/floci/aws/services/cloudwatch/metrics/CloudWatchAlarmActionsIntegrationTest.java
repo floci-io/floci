@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -204,7 +203,7 @@ class CloudWatchAlarmActionsIntegrationTest {
                 : result.xmlPath().getString("DescribeAlarmsResponse.DescribeAlarmsResult." + type + ".member." + name);
     }
 
-    private Response call(boolean json, String action, Map<String, ?> body) throws JsonProcessingException {
+    private Response call(boolean json, String action, Map<String, ?> body) {
         Response response = CloudWatchTestRequests.call(endpoint, SCOPE, json, action, body);
         if (!json && response.statusCode() == 200) {
             assertTrue(response.asString().contains(action + "Response"));

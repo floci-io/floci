@@ -22,7 +22,7 @@ import java.util.UUID;
 /**
  * Starts and stops one Verdaccio container per CodeArtifact npm repository, unlike Reposilite's one
  * shared instance. The HTTP protocol lives in {@link VerdaccioSidecarClient}. Implements
- * {@link ContainerTeardown} so reset, nuke, and shutdown stop every container this manager started.
+ * {@link ContainerTeardown} so reset and shutdown stop every container this manager started.
  */
 @ApplicationScoped
 public class VerdaccioSidecarManager implements ContainerTeardown {

@@ -40,8 +40,9 @@ background dispatcher fires schedule targets on time. Supported expressions:
 `ValidationException`, including when a Step Functions task calls Scheduler.
 
 `State=DISABLED` schedules and schedules outside their `StartDate`/`EndDate`
-window are skipped. The dispatcher ticks every
-`floci.services.scheduler.tick-interval-seconds` (default `10`).
+window are skipped. The dispatcher waits `floci.services.scheduler.tick-interval-seconds`
+(default `10`) before its first scan and after each completed scan. Reset pauses scans
+and clears pending retries before dispatch resumes.
 
 Rate schedules use the same dispatcher whether created or updated directly or
 through Step Functions. A changed future `StartDate` takes effect before the
@@ -68,11 +69,12 @@ on every invocation, for templated and universal (`aws-sdk`) targets alike:
 `<aws.scheduler.schedule-arn>` with the schedule ARN,
 `<aws.scheduler.scheduled-time>` with the occurrence's scheduled time in UTC
 to the second (for example `2026-04-21T09:17:54Z`), `<aws.scheduler.execution-id>`
-with a 16-character hex id, and `<aws.scheduler.attempt-number>` with the
+with a UUID, and `<aws.scheduler.attempt-number>` with the
 1-based attempt number. Each attempted invocation, retries included, gets its
 own execution id and increments the attempt number; a dead-letter message
 reports the last attempt's id as `EXECUTION_ID`. The dead-letter body carries
-the last attempt's request, with matching context attributes.
+the last attempt's request, with matching context attributes. A Step Functions
+execution is named with the execution id.
 
 `CreateSchedule` and `UpdateSchedule` reject a non-JSON `Input` for Lambda,
 Step Functions, and EventBridge targets with a `ValidationException`, as AWS
@@ -83,21 +85,26 @@ schedule is invoked.
 
 Universal targets (`arn:aws:scheduler:::aws-sdk:<service>:<action>`) deliver `sns:publish`,
 `sqs:sendMessage`, `redshiftdata:executeStatement` and `redshiftdata:batchExecuteStatement`; any
-other action fails when the schedule fires. The Redshift Data targets take the Data API request
+other action fails when the schedule fires. `sqs:sendMessage` sends `Input` to SQS as a `SendMessage`
+request, so SQS checks it as it checks any `SendMessage` request. A refused request is a failed delivery that
+carries the SQS error code and message. The Redshift Data targets take the Data API request
 as `Input` (PascalCase) and run the SQL against a provisioned cluster (`ClusterIdentifier`) or a
-Serverless workgroup (`WorkgroupName`). The SQL runs on the shared bounded Data API worker pool, so a slow statement does not
+Serverless workgroup (`WorkgroupName`), as the target's role: without `SecretArn`, on a workgroup or on a
+cluster without `DbUser`, the database user is `IAMR:<role name>`. The SQL runs on the shared bounded Data API worker pool, so a slow statement does not
 delay other schedules. Pool saturation rejects admission and follows Scheduler retries.
 `WithEvent=true` emits a terminal EventBridge event in the schedule account and region,
 with the target role ARN as `principal`. Delivery succeeds once the Data API accepts the request;
-a SQL error is recorded on the statement and does not trigger Scheduler retries, while a request
-the Data API rejects (an unknown cluster, a malformed request) is retried like any failed
-delivery. When `redshift` or `redshift-data` is disabled the target fails with
+a SQL error is recorded on the statement and does not trigger Scheduler retries, and a request
+the Data API rejects (an unknown cluster, a malformed request) is not retried. When `redshift` or `redshift-data` is disabled the target fails with
 `ServiceNotAvailableException`.
 
 ### Retries and dead-letter queues
 
 A failed invocation is retried after a deterministic capped exponential delay
-until the target's `RetryPolicy` is exhausted. The delay starts at 60 seconds
+until the target's `RetryPolicy` is exhausted. A request the target refuses is
+not retried: an error with a 4xx status, other than throttling, goes to the
+dead-letter queue at once. Throttling, 5xx errors and failures inside Floci are
+retried. The delay starts at 60 seconds
 and is capped at 86400 seconds. Missing fields use the AWS defaults:
 `MaximumEventAgeInSeconds=86400` and `MaximumRetryAttempts=185`. Retries run
 when due, without undocumented AWS jitter. Each occurrence retries
@@ -110,17 +117,21 @@ asynchronously, so function errors are not retried by the scheduler.
 When an occurrence is exhausted and `DeadLetterConfig.Arn` names a standard SQS
 queue, Floci sends the fully materialized target request as a JSON body to that
 queue with the message attributes
-`ERROR_CODE`, `ERROR_MESSAGE`, `EXECUTION_ID`, `EXHAUSTED_RETRY_CONDITION`,
-`IS_PAYLOAD_TRUNCATED`, `RETRY_ATTEMPTS`, `SCHEDULED_TIME`, `SCHEDULE_ARN`, and
-`TARGET_ARN`. FIFO queues and non-SQS ARNs are logged and skipped. An `at`
+`CONTAINS_INVALID_PAYLOAD` (`false`), `ERROR_CODE`, `ERROR_MESSAGE`,
+`EXECUTION_ID`, `EXHAUSTED_RETRY_CONDITION`, `IS_PAYLOAD_TRUNCATED`,
+`RETRY_ATTEMPTS`, `SCHEDULED_TIME`, `SCHEDULE_ARN`, and `TARGET_ARN`. `EXHAUSTED_RETRY_CONDITION` is left out for a refused request unless
+`MaximumRetryAttempts` is 0, as
+[AWS documents](https://docs.aws.amazon.com/scheduler/latest/UserGuide/configuring-schedule-dlq.html#configuring-schedule-dlq-dead-letter-event)
+for permanent errors. FIFO queues and non-SQS ARNs are logged and skipped. An `at`
 schedule with `ActionAfterCompletion=DELETE` is deleted once its occurrence is
-delivered or exhausted. The body uses the request fields of the target
-service's API: SQS `MessageBody` and `QueueUrl` (plus `MessageGroupId` for FIFO
-queues), Lambda `FunctionName`, `InvocationType`, and `Payload`, SNS `TopicArn`
-and `Message`, Step Functions `stateMachineArn` and `input`, EventBridge
-`Entries`, and ECS `cluster`, `taskDefinition`, and `count` with the configured
-launch type, group, and network configuration. Non-JSON input of a universal
-target is encoded as a JSON string field.
+delivered or exhausted. The body holds the members of the target service's SDK
+request in alphabetical order, as AWS writes it: SQS `MessageBody`,
+`MessageGroupId` for FIFO queues and `QueueUrl`, Lambda `FunctionName`,
+`InvocationType` and `Payload`, SNS `Message` and `TopicArn`, Step Functions
+`Input`, `Name` and `StateMachineArn`, EventBridge `Entries` with the event bus
+ARN as `EventBusName`, and ECS `Cluster`, `Count` and `TaskDefinition` with the
+configured `Group`, `LaunchType` and `NetworkConfiguration`. Non-JSON input of
+a universal target is encoded as a JSON string field.
 
 ## CloudFormation
 

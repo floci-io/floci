@@ -1,6 +1,6 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;
@@ -20,7 +20,7 @@ class WebIdentityTrustPolicyEvaluatorTest {
     private static final String SESSION_NAME = "build-42";
 
     private final WebIdentityTrustPolicyEvaluator evaluator =
-            new WebIdentityTrustPolicyEvaluator(new ObjectMapper(), new IamPolicyEvaluator(new ObjectMapper()));
+            new WebIdentityTrustPolicyEvaluator(JacksonConfig.jsonMapper(), new IamPolicyEvaluator(JacksonConfig.jsonMapper()));
 
     /** The canonical IRSA trust policy shape. */
     private String irsaTrustPolicy(String subject) {

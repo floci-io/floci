@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RdsMockProfile;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -11,6 +10,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -67,7 +68,7 @@ class CloudFormationRdsDynamicReferenceIntegrationTest {
             properties.put("Engine", "aurora-postgresql");
             properties.put("DBInstanceClass", "db.serverless");
             properties.put(credential, "MasterUsername".equals(credential) ? "clusteradmin" : "ClusterPassword!");
-            ObjectMapper mapper = new ObjectMapper();
+            ObjectMapper mapper = JacksonConfig.jsonMapper();
             createStack(rejectedStack, mapper.writeValueAsString(Map.of("Resources", Map.of("Member",
                     Map.of("Type", "AWS::RDS::DBInstance", "Properties", properties)))));
             rejectedCreated = true;
@@ -122,7 +123,7 @@ class CloudFormationRdsDynamicReferenceIntegrationTest {
         boolean stackCreated = false;
 
         try {
-            ObjectMapper mapper = new ObjectMapper();
+            ObjectMapper mapper = JacksonConfig.jsonMapper();
             String reference = "{{resolve:ssm-secure:" + parameterName + "}}";
             Object password = switch (form) {
                 case "if" -> Map.of("Fn::If", List.of("Chosen", reference, "unused"));

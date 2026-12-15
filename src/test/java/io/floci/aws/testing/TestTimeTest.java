@@ -610,6 +610,48 @@ class TestTimeTest {
     }
 
     @Test
+    void advanceUntilStopsAfterATaskReachesTheDeadline() {
+        AtomicInteger runs = new AtomicInteger();
+        time.scheduler().scheduleAtFixedRate(() -> {
+            runs.incrementAndGet();
+            time.sleepAdvancing(Duration.ofSeconds(2));
+        }, 1, 1, TimeUnit.SECONDS);
+
+        assertFalse(time.advanceUntil(() -> false, Duration.ofSeconds(3)));
+
+        assertEquals(1, runs.get());
+        assertEquals(START.plusSeconds(3), time.now());
+    }
+
+    @Test
+    void advanceUntilDoesNotRunMoreOverdueTasksAfterAnOvershoot() {
+        AtomicInteger runs = new AtomicInteger();
+        time.scheduler().scheduleAtFixedRate(() -> {
+            runs.incrementAndGet();
+            time.sleepAdvancing(Duration.ofSeconds(5));
+        }, 1, 1, TimeUnit.SECONDS);
+
+        assertFalse(time.advanceUntil(() -> false, Duration.ofSeconds(3)));
+
+        assertEquals(1, runs.get());
+        assertEquals(START.plusSeconds(6), time.now());
+    }
+
+    @Test
+    void advanceUntilReportsAConditionSatisfiedByTheLastTask() {
+        AtomicInteger runs = new AtomicInteger();
+        time.scheduler().scheduleAtFixedRate(() -> {
+            runs.incrementAndGet();
+            time.sleepAdvancing(Duration.ofSeconds(2));
+        }, 1, 1, TimeUnit.SECONDS);
+
+        assertTrue(time.advanceUntil(() -> runs.get() == 1, Duration.ofSeconds(3)));
+
+        assertEquals(1, runs.get());
+        assertEquals(START.plusSeconds(3), time.now());
+    }
+
+    @Test
     void advanceUntilStopsAtTheInstantTheConditionFirstHolds() throws Exception {
         AtomicInteger polls = new AtomicInteger();
         Thread poller = Thread.ofVirtual().name("poller").start(() -> {

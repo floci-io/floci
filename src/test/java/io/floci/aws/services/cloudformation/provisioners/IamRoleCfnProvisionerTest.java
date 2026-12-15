@@ -1,8 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.iam.IamService;
@@ -14,6 +14,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
 import java.util.List;
@@ -54,7 +56,7 @@ class IamRoleCfnProvisionerTest {
 
     private final IamService iam = mock(IamService.class);
     private final IamRoleCfnProvisioner provisioner = new IamRoleCfnProvisioner(iam);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @BeforeEach
     void configureManagedPolicyLookup() {
@@ -66,7 +68,7 @@ class IamRoleCfnProvisionerTest {
 
         when(engine.resolve(any())).thenAnswer(inv -> {
                 JsonNode node = inv.getArgument(0);
-                return node == null ? null : node.asText();
+                return node == null ? null : JsonNodes.asText(node);
         });
 
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
@@ -85,7 +87,7 @@ class IamRoleCfnProvisionerTest {
         if (node == null) {
             return null;
         }
-        return node.isTextual() ? node.asText() : node.toString();
+        return node.isString() ? node.asString() : node.toString();
     }
 
     private StackResource resource() {
@@ -186,7 +188,9 @@ class IamRoleCfnProvisionerTest {
         Map<String, String> originalAttributes = new HashMap<>(r.getAttributes());
         owner.provision(r, props("{\"RoleName\":\"app-role\",\"MaxSessionDuration\":14400}"), ctx());
         assertEquals(14400, realIam.getRole("app-role").getMaxSessionDuration());
-        ObjectMapper storageMapper = new ObjectMapper().findAndRegisterModules();
+        ObjectMapper storageMapper = JacksonConfig.jsonMapperBuilder()
+                .findAndAddModules()
+                .build();
         StackResource restored = storageMapper.readValue(storageMapper.writeValueAsString(r), StackResource.class);
         assertTrue(owner.rollbackUpdate(restored));
         assertEquals(7200, realIam.getRole("app-role").getMaxSessionDuration());
@@ -690,7 +694,9 @@ class IamRoleCfnProvisionerTest {
                 + "{\"Key\":\"env\",\"Value\":\"prod\"}]}"), ctx());
         assertEquals(Map.of("team", "new", "env", "prod"), realIam.listRoleTags("app-role"));
 
-        ObjectMapper storageMapper = new ObjectMapper().findAndRegisterModules();
+        ObjectMapper storageMapper = JacksonConfig.jsonMapperBuilder()
+                .findAndAddModules()
+                .build();
         StackResource restored = storageMapper.readValue(storageMapper.writeValueAsString(r), StackResource.class);
         assertTrue(owner.rollbackUpdate(restored));
         assertEquals(Map.of("team", "prior"), realIam.listRoleTags("app-role"));
@@ -879,7 +885,7 @@ void assumeRolePolicyIntrinsicsAreResolved() {
 
     when(engine.resolve(any())).thenAnswer(inv -> {
         JsonNode node = inv.getArgument(0);
-        return node == null ? null : node.asText();
+        return node == null ? null : JsonNodes.asText(node);
     });
 
     JsonNode assumeRolePolicy = props("""

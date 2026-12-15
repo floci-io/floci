@@ -13,6 +13,7 @@ public class PrefixList {
     private String prefixListId;
     private String prefixListName;
     private List<String> cidrs = new ArrayList<>();
+    private Integer weight;
 
     public PrefixList() {}
 
@@ -30,4 +31,8 @@ public class PrefixList {
 
     public List<String> getCidrs() { return cidrs; }
     public void setCidrs(List<String> cidrs) { this.cidrs = cidrs; }
+
+    /** Published AWS rule quota weight, which is independent of the number of CIDRs. */
+    public Integer getWeight() { return weight; }
+    public void setWeight(Integer weight) { this.weight = weight; }
 }

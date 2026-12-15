@@ -1,5 +1,6 @@
 package io.floci.aws.services.s3tables.model;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 
 import java.util.LinkedHashMap;
@@ -9,12 +10,14 @@ import java.util.Map;
 public class TableBucket {
     private String name;
     private String arn;
+    private String tableBucketId;
     private String createdAt;
     private String ownerAccountId;
     private Object encryptionConfiguration;
     private Object storageClassConfiguration;
     private Map<String, String> tags = new LinkedHashMap<>();
     private String resourcePolicy;
+    private boolean metricsConfigurationEnabled;
     private Map<String, Object> maintenanceConfigurations = new LinkedHashMap<>();
     private Map<String, Namespace> namespaces = new LinkedHashMap<>();
 
@@ -38,6 +41,8 @@ public class TableBucket {
     public void setName(String name) { this.name = name; }
     public String getArn() { return arn; }
     public void setArn(String arn) { this.arn = arn; }
+    public String getTableBucketId() { return tableBucketId; }
+    public void setTableBucketId(String tableBucketId) { this.tableBucketId = tableBucketId; }
     public String getCreatedAt() { return createdAt; }
     public void setCreatedAt(String createdAt) { this.createdAt = createdAt; }
     public String getOwnerAccountId() { return ownerAccountId; }
@@ -50,8 +55,22 @@ public class TableBucket {
     public void setTags(Map<String, String> tags) { this.tags = tags == null ? new LinkedHashMap<>() : new LinkedHashMap<>(tags); }
     public String getResourcePolicy() { return resourcePolicy; }
     public void setResourcePolicy(String resourcePolicy) { this.resourcePolicy = resourcePolicy; }
+    @JsonInclude(JsonInclude.Include.NON_DEFAULT)
+    public boolean isMetricsConfigurationEnabled() { return metricsConfigurationEnabled; }
+    public void setMetricsConfigurationEnabled(boolean enabled) { this.metricsConfigurationEnabled = enabled; }
     public Map<String, Object> getMaintenanceConfigurations() { return maintenanceConfigurations; }
     public void setMaintenanceConfigurations(Map<String, Object> maintenanceConfigurations) { this.maintenanceConfigurations = maintenanceConfigurations == null ? new LinkedHashMap<>() : new LinkedHashMap<>(maintenanceConfigurations); }
     public Map<String, Namespace> getNamespaces() { return namespaces; }
     public void setNamespaces(Map<String, Namespace> namespaces) { this.namespaces = namespaces == null ? new LinkedHashMap<>() : new LinkedHashMap<>(namespaces); }
+
+    public TableBucket withMetricsConfigurationEnabled(boolean enabled) {
+        TableBucket copy = new TableBucket(name, arn, createdAt, ownerAccountId, encryptionConfiguration,
+                storageClassConfiguration, tags);
+        copy.setTableBucketId(tableBucketId);
+        copy.setResourcePolicy(resourcePolicy);
+        copy.setMaintenanceConfigurations(maintenanceConfigurations);
+        copy.setNamespaces(namespaces);
+        copy.setMetricsConfigurationEnabled(enabled);
+        return copy;
+    }
 }

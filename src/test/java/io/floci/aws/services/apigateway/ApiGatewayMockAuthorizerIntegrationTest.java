@@ -1,23 +1,29 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
+import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Map;
+import java.util.function.Supplier;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
@@ -28,8 +34,9 @@ import static org.mockito.Mockito.when;
 class ApiGatewayMockAuthorizerIntegrationTest {
 
     private static final String FUNCTION = "mock-vtl-authorizer";
+    private static final String FUNCTION_ARN = "arn:aws:lambda:us-east-1:000000000000:function:" + FUNCTION;
     private static final String AUTHORIZER_URI = "arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/"
-            + "arn:aws:lambda:us-east-1:000000000000:function:" + FUNCTION + "/invocations";
+            + FUNCTION_ARN + "/invocations";
     private static final String RESPONSE_TEMPLATE = """
             {"principalId":"$context.authorizer.principalId",
              "role":"$context.authorizer.role",
@@ -37,10 +44,13 @@ class ApiGatewayMockAuthorizerIntegrationTest {
              "booleanIsString":$context.authorizer.booleanKey.equals('true')}
             """;
 
+    private static final Supplier<RequestSpecification> JSON = () -> given().contentType(ContentType.JSON);
+
     @InjectMock
     LambdaService lambdaService;
 
     private String apiId;
+    private String rootId;
     private String methodPath;
 
     @BeforeEach
@@ -48,13 +58,9 @@ class ApiGatewayMockAuthorizerIntegrationTest {
         apiId = given().contentType(ContentType.JSON)
                 .body(Map.of("name", "mock-authorizer-vtl"))
                 .post("/restapis").then().statusCode(201).extract().path("id");
-        String rootId = given().get("/restapis/" + apiId + "/resources")
+        rootId = given().get("/restapis/" + apiId + "/resources")
                 .then().statusCode(200).extract().path("item[0].id");
-        String resourceId = given().contentType(ContentType.JSON)
-                .body(Map.of("pathPart", "claims"))
-                .post("/restapis/" + apiId + "/resources/" + rootId)
-                .then().statusCode(201).extract().path("id");
-        methodPath = "/restapis/" + apiId + "/resources/" + resourceId + "/methods/GET";
+        methodPath = methodPathOf(createResource(rootId, "claims"));
     }
 
     @AfterEach
@@ -116,6 +122,41 @@ class ApiGatewayMockAuthorizerIntegrationTest {
                 eq(InvocationType.RequestResponse));
     }
 
+    @ParameterizedTest
+    @CsvSource({
+            "{proxy+}, /orders/a/b, {\"proxy\":\"orders/a/b\"}",
+            "files/{key+}, /files/x/y.txt, {\"key\":\"x/y.txt\"}"
+    })
+    void requestAuthorizerEventCarriesAGreedyResourcesVariable(String resourcePath, String requestPath,
+                                                               String expectedPathParameters) throws Exception {
+        String resourceId = rootId;
+        for (String pathPart : resourcePath.split("/")) {
+            resourceId = createResource(resourceId, pathPart);
+        }
+        methodPath = methodPathOf(resourceId);
+        configureAuthorizer("REQUEST", "Allow");
+        configureMock("{\"statusCode\":201}", "{}");
+
+        given().header("Authorization", "Bearer allowed")
+                .get("/execute-api/" + apiId + "/test" + requestPath)
+                .then().statusCode(201);
+
+        // AWS sends the greedy variable, as the proxy event does, measured on both resources.
+        ArgumentCaptor<byte[]> event = ArgumentCaptor.forClass(byte[].class);
+        verify(lambdaService).invokeTarget(eq("us-east-1"), eq(FUNCTION_ARN), event.capture(),
+                eq(InvocationType.RequestResponse));
+        JsonNode pathParameters = JacksonConfig.jsonMapper().readTree(event.getValue()).path("pathParameters");
+        assertEquals(expectedPathParameters, pathParameters.toString());
+    }
+
+    private String createResource(String parentId, String pathPart) {
+        return ApiGatewayMockMethodFixtures.createResource(JSON, apiId, parentId, pathPart);
+    }
+
+    private String methodPathOf(String resourceId) {
+        return "/restapis/" + apiId + "/resources/" + resourceId + "/methods/GET";
+    }
+
     private void configureAuthorizer(String type, String effect) throws Exception {
         String authorizerId = given().contentType(ContentType.JSON)
                 .body(Map.of("name", "claims", "type", type, "authorizerUri", AUTHORIZER_URI,
@@ -126,7 +167,7 @@ class ApiGatewayMockAuthorizerIntegrationTest {
                 .body(Map.of("authorizationType", "CUSTOM", "authorizerId", authorizerId))
                 .put(methodPath).then().statusCode(201);
 
-        byte[] payload = new ObjectMapper().writeValueAsBytes(Map.of(
+        byte[] payload = JacksonConfig.jsonMapper().writeValueAsBytes(Map.of(
                 "principalId", "test-user",
                 "policyDocument", Map.of("Version", "2012-10-17", "Statement", List.of(Map.of(
                         "Action", "execute-api:Invoke", "Effect", effect, "Resource", "*"))),

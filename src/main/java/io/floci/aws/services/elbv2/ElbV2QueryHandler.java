@@ -3,6 +3,8 @@ package io.floci.aws.services.elbv2;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.AwsQueryResponse;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.elbv2.model.*;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -15,10 +17,12 @@ import org.jboss.logging.Logger;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.function.Function;
 
 @ApplicationScoped
 public class ElbV2QueryHandler {
 
+    private static final int MAX_PAGE_SIZE = 400;
     private static final Logger LOG = Logger.getLogger(ElbV2QueryHandler.class);
     private static final DateTimeFormatter ISO_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'")
             .withZone(ZoneOffset.UTC);
@@ -128,7 +132,7 @@ public class ElbV2QueryHandler {
         List<String> securityGroups = memberList(p, "SecurityGroups");
         Map<String, String> tags = parseTags(p);
 
-        LoadBalancer lb = service.createLoadBalancer(region, name, scheme, type, ipAddressType,
+        LoadBalancer lb = service.createLoadBalancerRequest(region, name, scheme, type, ipAddressType,
                 subnets, securityGroups, tags);
 
         // return provisioning state in create response only
@@ -152,16 +156,18 @@ public class ElbV2QueryHandler {
         List<String> arns = memberList(p, "LoadBalancerArns");
         List<String> names = memberList(p, "Names");
 
-        List<LoadBalancer> lbs = service.describeLoadBalancers(region, arns, names, null, null);
+        PaginatedResult<LoadBalancer> page = page(p, service.describeLoadBalancers(region, arns, names, null, null),
+                LoadBalancer::getLoadBalancerArn);
 
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeLoadBalancersResponse", AwsNamespaces.ELB_V2)
                 .start("DescribeLoadBalancersResult")
                   .start("LoadBalancers");
-        for (LoadBalancer lb : lbs) {
+        for (LoadBalancer lb : page.items()) {
             xml.start("member").raw(loadBalancerXml(lb)).end("member");
         }
         xml.end("LoadBalancers")
+           .elem("NextMarker", page.nextToken())
            .end("DescribeLoadBalancersResult")
            .raw(AwsQueryResponse.responseMetadata())
            .end("DescribeLoadBalancersResponse");
@@ -301,7 +307,7 @@ public class ElbV2QueryHandler {
 
         TargetGroup tg = service.createTargetGroup(region, name, protocol, protocolVersion, port, vpcId,
                 targetType, hcProtocol, hcPort, hcEnabled, hcPath, hcInterval, hcTimeout,
-                healthyThreshold, unhealthyThreshold, matcher, ipAddressType, tags);
+                healthyThreshold, unhealthyThreshold, matcher, p.getFirst("Matcher.GrpcCode"), ipAddressType, tags);
 
         String xml = new XmlBuilder()
                 .start("CreateTargetGroupResponse", AwsNamespaces.ELB_V2)
@@ -321,16 +327,18 @@ public class ElbV2QueryHandler {
         List<String> tgArns = memberList(p, "TargetGroupArns");
         List<String> names = memberList(p, "Names");
 
-        List<TargetGroup> tgs = service.describeTargetGroups(region, lbArn, tgArns, names);
+        PaginatedResult<TargetGroup> page = page(p, service.describeTargetGroups(region, lbArn, tgArns, names),
+                TargetGroup::getTargetGroupArn);
 
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeTargetGroupsResponse", AwsNamespaces.ELB_V2)
                 .start("DescribeTargetGroupsResult")
                   .start("TargetGroups");
-        for (TargetGroup tg : tgs) {
+        for (TargetGroup tg : page.items()) {
             xml.start("member").raw(targetGroupXml(tg)).end("member");
         }
         xml.end("TargetGroups")
+           .elem("NextMarker", page.nextToken())
            .end("DescribeTargetGroupsResult")
            .raw(AwsQueryResponse.responseMetadata())
            .end("DescribeTargetGroupsResponse");
@@ -357,7 +365,7 @@ public class ElbV2QueryHandler {
         String matcher = p.getFirst("Matcher.HttpCode");
 
         service.modifyTargetGroup(region, arn, hcProtocol, hcPort, hcEnabled, hcPath,
-                hcInterval, hcTimeout, healthyThreshold, unhealthyThreshold, matcher);
+                hcInterval, hcTimeout, healthyThreshold, unhealthyThreshold, matcher, p.getFirst("Matcher.GrpcCode"));
 
         TargetGroup tg = service.describeTargetGroups(region, null, List.of(arn), null).get(0);
         String xml = new XmlBuilder()
@@ -442,16 +450,18 @@ public class ElbV2QueryHandler {
         String lbArn = p.getFirst("LoadBalancerArn");
         List<String> listenerArns = memberList(p, "ListenerArns");
 
-        List<Listener> result = service.describeListeners(region, lbArn, listenerArns);
+        PaginatedResult<Listener> page = page(p, service.describeListeners(region, lbArn, listenerArns),
+                Listener::getListenerArn);
 
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeListenersResponse", AwsNamespaces.ELB_V2)
                 .start("DescribeListenersResult")
                   .start("Listeners");
-        for (Listener l : result) {
+        for (Listener l : page.items()) {
             xml.start("member").raw(listenerXml(l)).end("member");
         }
         xml.end("Listeners")
+           .elem("NextMarker", page.nextToken())
            .end("DescribeListenersResult")
            .raw(AwsQueryResponse.responseMetadata())
            .end("DescribeListenersResponse");
@@ -563,16 +573,17 @@ public class ElbV2QueryHandler {
         String listenerArn = p.getFirst("ListenerArn");
         List<String> ruleArns = memberList(p, "RuleArns");
 
-        List<Rule> result = service.describeRules(region, listenerArn, ruleArns);
+        PaginatedResult<Rule> page = page(p, service.describeRules(region, listenerArn, ruleArns), ElbV2Service::ruleOrderKey);
 
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeRulesResponse", AwsNamespaces.ELB_V2)
                 .start("DescribeRulesResult")
                   .start("Rules");
-        for (Rule r : result) {
+        for (Rule r : page.items()) {
             xml.start("member").raw(ruleXml(r, region)).end("member");
         }
         xml.end("Rules")
+           .elem("NextMarker", page.nextToken())
            .end("DescribeRulesResult")
            .raw(AwsQueryResponse.responseMetadata())
            .end("DescribeRulesResponse");
@@ -874,7 +885,13 @@ public class ElbV2QueryHandler {
         if (tg.getUnhealthyThresholdCount() != null) xml.elem("UnhealthyThresholdCount", String.valueOf(tg.getUnhealthyThresholdCount()));
         if (ElbV2Service.isHttpProtocol(tg.getHealthCheckProtocol())) {
             xml.elem("HealthCheckPath", safe(tg.getHealthCheckPath()));
-            xml.start("Matcher").elem("HttpCode", safe(tg.getMatcher())).end("Matcher");
+            xml.start("Matcher");
+            if (ElbV2Service.usesGrpcMatcher(tg)) {
+                xml.elem("GrpcCode", ElbV2Service.effectiveGrpcMatcher(tg));
+            } else {
+                xml.elem("HttpCode", safe(tg.getMatcher()));
+            }
+            xml.end("Matcher");
         }
         xml.start("LoadBalancerArns");
         for (String lbArn : tg.getLoadBalancerArns()) {
@@ -1100,6 +1117,22 @@ public class ElbV2QueryHandler {
     }
 
     // ── Parsing helpers ───────────────────────────────────────────────────────
+
+    private static <T> PaginatedResult<T> page(MultivaluedMap<String, String> p, List<T> all,
+                                           Function<T, String> keyOf) {
+        String raw = p.getFirst("PageSize");
+        Integer pageSize = null;
+        if (raw != null) {
+            try {
+                pageSize = Integer.valueOf(raw);
+            } catch (NumberFormatException e) {
+                throw new AwsException("ValidationError", "PageSize must be an integer.", 400);
+            }
+            ElbV2Service.validateMemberRange(pageSize, "pageSize", 1, MAX_PAGE_SIZE);
+        }
+        return Pagination.paginate(all, keyOf, pageSize, p.getFirst("Marker"), Integer.MAX_VALUE, MAX_PAGE_SIZE,
+                "ValidationError", "Marker");
+    }
 
     private List<String> memberList(MultivaluedMap<String, String> p, String prefix) {
         return memberList(p, prefix, "");

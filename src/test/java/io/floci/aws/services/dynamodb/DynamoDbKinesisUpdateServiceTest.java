@@ -1,10 +1,7 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.CreateTableRequest;
 import io.floci.aws.services.dynamodb.NativeDynamoDbTableService.TableSettings;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
@@ -13,10 +10,13 @@ import io.floci.aws.services.dynamodb.model.KinesisStreamingDestination;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.testing.StorageTestBackends;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
 
 import java.lang.management.ManagementFactory;
 import java.lang.management.ThreadInfo;
@@ -53,7 +53,7 @@ class DynamoDbKinesisUpdateServiceTest {
     void updatedPrecisionAndOmittedUpdateSurviveTheStorageLifecycle(Mode mode, @TempDir Path directory) {
         StorageBackend<String, TableDefinition> storage = storage(mode, directory);
         try {
-            DynamoDbStreamService streams = new DynamoDbStreamService(new ObjectMapper(), storage);
+            DynamoDbStreamService streams = new DynamoDbStreamService(JacksonConfig.jsonMapper(), storage);
             DynamoDbService dynamoDb = new DynamoDbService(storage, null,
                     new RegionResolver(REGION, "000000000000"), streams, mock(KinesisStreamingForwarder.class));
             NativeDynamoDbTableService tables = new NativeDynamoDbTableService(
@@ -88,7 +88,7 @@ class DynamoDbKinesisUpdateServiceTest {
     @ValueSource(strings = {"enable", "update", "disable"})
     void deletingDuringDestinationMutationCannotResurrectTheTable(String operation) throws Exception {
         PausingStorage storage = new PausingStorage();
-        DynamoDbStreamService streams = new DynamoDbStreamService(new ObjectMapper(), storage);
+        DynamoDbStreamService streams = new DynamoDbStreamService(JacksonConfig.jsonMapper(), storage);
         DynamoDbService dynamoDb = new DynamoDbService(storage, null,
                 new RegionResolver(REGION, "000000000000"), streams, mock(KinesisStreamingForwarder.class));
         NativeDynamoDbTableService tables = new NativeDynamoDbTableService(

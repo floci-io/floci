@@ -1,10 +1,11 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.s3.S3Service;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Iterator;
@@ -87,7 +88,7 @@ class AwsIncludeProcessor {
                              String region, String accountId, String stackName, String stackId,
                              Function<String, String> importValueResolver) {
         JsonNode transform = obj.get(FN_TRANSFORM);
-        if (transform != null && AWS_INCLUDE.equals(transform.path("Name").asText(""))) {
+        if (transform != null && AWS_INCLUDE.equals(JsonNodes.asText(transform.path("Name"), ""))) {
             spliceInclude(obj, transform, root, parameters, region, accountId, stackName, stackId,
                     importValueResolver);
         }
@@ -95,7 +96,7 @@ class AwsIncludeProcessor {
         // spliceInclude already rejects a snippet carrying its own AWS::Include, so revisiting
         // them here cannot re-trigger a merge - it only reaches unrelated Fn::Transform nodes
         // elsewhere in the template.
-        Iterator<Map.Entry<String, JsonNode>> fields = obj.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = obj.properties().iterator();
         while (fields.hasNext()) {
             merge(fields.next().getValue(), root, parameters, region, accountId, stackName, stackId,
                     importValueResolver);
@@ -146,8 +147,8 @@ class AwsIncludeProcessor {
             return transform.toString();
         }
         JsonNode locationNode = parameters.path("Location");
-        if (locationNode.isTextual() && !locationNode.asText().isBlank()) {
-            return locationNode.asText();
+        if (locationNode.isString() && !JsonNodes.asText(locationNode).isBlank()) {
+            return JsonNodes.asText(locationNode);
         }
         if (isResolvableLocation(locationNode)) {
             String resolved = engine.resolve(locationNode);
@@ -165,14 +166,14 @@ class AwsIncludeProcessor {
         }
         if (locationNode.has("Ref")) {
             JsonNode ref = locationNode.get("Ref");
-            return ref.isTextual() && !ref.asText().isBlank();
+            return ref.isString() && !JsonNodes.asText(ref).isBlank();
         }
         if (!locationNode.has("Fn::Sub")) {
             return false;
         }
         JsonNode sub = locationNode.get("Fn::Sub");
-        return sub.isTextual()
-                || (sub.isArray() && sub.size() == 2 && sub.get(0).isTextual() && sub.get(1).isObject());
+        return sub.isString()
+                || (sub.isArray() && sub.size() == 2 && sub.get(0).isString() && sub.get(1).isObject());
     }
 
     /**
@@ -186,11 +187,11 @@ class AwsIncludeProcessor {
     boolean containsAwsInclude(JsonNode node) {
         if (node.isObject()) {
             JsonNode transform = node.get(FN_TRANSFORM);
-            if (transform != null && AWS_INCLUDE.equals(transform.path("Name").asText(""))) {
+            if (transform != null && AWS_INCLUDE.equals(JsonNodes.asText(transform.path("Name"), ""))) {
                 return true;
             }
         }
-        if (node.isContainerNode()) {
+        if (node.isContainer()) {
             for (JsonNode child : node) {
                 if (containsAwsInclude(child)) {
                     return true;

@@ -24,6 +24,7 @@ import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
@@ -65,7 +66,7 @@ class CodeArtifactMavenControllerTest {
         externalConnectionImporter = mock(CodeArtifactMavenExternalConnectionImporter.class);
         upstreamRepositoryImporter = mock(CodeArtifactMavenUpstreamRepositoryImporter.class);
         controller = new CodeArtifactMavenController(service, reposilite, externalConnectionImporter,
-                upstreamRepositoryImporter);
+                upstreamRepositoryImporter, mock(CodeArtifactPackageAuthorizer.class));
         headers = mock(HttpHeaders.class);
         when(headers.getHeaderString(HttpHeaders.AUTHORIZATION)).thenReturn("Bearer some-token");
         when(service.resolveAuthorizationToken("some-token", DOMAIN))
@@ -207,6 +208,13 @@ class CodeArtifactMavenControllerTest {
 
         assertArrayEquals(new String[] {"com.example", "widget", "1.0-SNAPSHOT"}, snapshot);
         assertArrayEquals(new String[] {"com.example", "widget", null}, bare);
+    }
+
+    /** A path of separators alone names no package, rather than failing the request before its token is read. */
+    @Test
+    void parseNamespaceAndPackageNameNamesNoPackageForAPathOfSeparatorsAlone() {
+        assertTrue(CodeArtifactMavenController.parseNamespaceAndPackageName("//").isEmpty());
+        assertTrue(CodeArtifactMavenController.publishCheckedPackages("//").isEmpty());
     }
 
     /**

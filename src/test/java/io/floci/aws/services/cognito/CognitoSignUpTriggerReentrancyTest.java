@@ -1,12 +1,9 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cognito.model.CognitoUser;
 import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.services.cognito.model.UserPoolClient;
@@ -20,6 +17,7 @@ import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import io.smallrye.config.SmallRyeConfigBuilder;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -29,6 +27,8 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -62,7 +62,7 @@ import static org.mockito.Mockito.when;
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 @ResourceLock(ParallelLocks.CONFIG_MAPPING)
 class CognitoSignUpTriggerReentrancyTest {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String FUNCTION = "signup-trigger";
     private static final String PHONE = "+12025550123";
 
@@ -115,8 +115,8 @@ class CognitoSignUpTriggerReentrancyTest {
         when(lambdaService.invoke(anyString(), eq(FUNCTION), any(byte[].class),
                 eq(InvocationType.RequestResponse))).thenAnswer(invocation -> {
                     JsonNode event = MAPPER.readTree((byte[]) invocation.getArgument(2));
-                    assertEquals("PostConfirmation_ConfirmSignUp", event.path("triggerSource").asText());
-                    assertEquals("confirm", event.path("request").path("clientMetadata").path("source").asText());
+                    assertEquals("PostConfirmation_ConfirmSignUp", event.path("triggerSource").asString());
+                    assertEquals("confirm", event.path("request").path("clientMetadata").path("source").asString());
                     callback(() -> service.adminUpdateUserAttributes(pool.getId(), user.getUsername(),
                             Map.of("name", "updated by confirmation trigger")), callbackFailure);
                     return response(Map.of());
@@ -179,11 +179,11 @@ class CognitoSignUpTriggerReentrancyTest {
 
         assertTrue(poolDeleted.get());
         assertNotNull(event.get(), "persisted confirmation must still invoke its captured PostConfirmation trigger");
-        assertEquals("PostConfirmation_ConfirmSignUp", event.get().path("triggerSource").asText());
-        assertEquals(pool.getId(), event.get().path("userPoolId").asText());
-        assertEquals("alice", event.get().path("userName").asText());
-        assertEquals("true", event.get().path("request").path("userAttributes").path("phone_number_verified").asText());
-        assertEquals("confirm", event.get().path("request").path("clientMetadata").path("source").asText());
+        assertEquals("PostConfirmation_ConfirmSignUp", event.get().path("triggerSource").asString());
+        assertEquals(pool.getId(), event.get().path("userPoolId").asString());
+        assertEquals("alice", event.get().path("userName").asString());
+        assertEquals("true", event.get().path("request").path("userAttributes").path("phone_number_verified").asString());
+        assertEquals("confirm", event.get().path("request").path("clientMetadata").path("source").asString());
     }
 
     @Test
@@ -196,8 +196,8 @@ class CognitoSignUpTriggerReentrancyTest {
         when(lambdaService.invoke(anyString(), eq(FUNCTION), any(byte[].class),
                 eq(InvocationType.RequestResponse))).thenAnswer(invocation -> {
                     JsonNode event = MAPPER.readTree((byte[]) invocation.getArgument(2));
-                    assertEquals("PostConfirmation_ConfirmSignUp", event.path("triggerSource").asText());
-                    callback(() -> service.adminUpdateUserAttributes(pool.getId(), event.path("userName").asText(),
+                    assertEquals("PostConfirmation_ConfirmSignUp", event.path("triggerSource").asString());
+                    callback(() -> service.adminUpdateUserAttributes(pool.getId(), event.path("userName").asString(),
                             Map.of("name", "updated by auto-confirm trigger")), callbackFailure);
                     return response(Map.of());
                 });
@@ -221,8 +221,8 @@ class CognitoSignUpTriggerReentrancyTest {
         when(lambdaService.invoke(anyString(), eq(FUNCTION), any(byte[].class),
                 eq(InvocationType.RequestResponse))).thenAnswer(invocation -> {
                     JsonNode event = MAPPER.readTree((byte[]) invocation.getArgument(2));
-                    assertEquals("CustomMessage_SignUp", event.path("triggerSource").asText());
-                    callback(() -> service.adminUpdateUserAttributes(pool.getId(), event.path("userName").asText(),
+                    assertEquals("CustomMessage_SignUp", event.path("triggerSource").asString());
+                    callback(() -> service.adminUpdateUserAttributes(pool.getId(), event.path("userName").asString(),
                             Map.of("name", "updated by message trigger")), callbackFailure);
                     return response(Map.of("smsMessage", "Use code {####}"));
                 });
@@ -416,7 +416,7 @@ class CognitoSignUpTriggerReentrancyTest {
         when(lambdaService.invoke(anyString(), eq(FUNCTION), any(byte[].class),
                 eq(InvocationType.RequestResponse))).thenAnswer(invocation -> {
                     JsonNode event = MAPPER.readTree((byte[]) invocation.getArgument(2));
-                    if ("PreSignUp_SignUp".equals(event.path("triggerSource").asText())) {
+                    if ("PreSignUp_SignUp".equals(event.path("triggerSource").asString())) {
                         callback(() -> {
                             AwsException duplicate = assertThrows(AwsException.class,
                                     () -> service.adminCreateUser(pool.getId(), overlappingUsername,
@@ -467,8 +467,8 @@ class CognitoSignUpTriggerReentrancyTest {
         when(lambdaService.invoke(anyString(), eq(FUNCTION), any(byte[].class),
                 eq(InvocationType.RequestResponse))).thenAnswer(invocation -> {
                     JsonNode event = MAPPER.readTree((byte[]) invocation.getArgument(2));
-                    if (!"CustomMessage_SignUp".equals(event.path("triggerSource").asText())) {
-                        assertEquals("CustomMessage_UpdateUserAttribute", event.path("triggerSource").asText());
+                    if (!"CustomMessage_SignUp".equals(event.path("triggerSource").asString())) {
+                        assertEquals("CustomMessage_UpdateUserAttribute", event.path("triggerSource").asString());
                         return response(Map.of());
                     }
                     callback(() -> {
@@ -600,7 +600,7 @@ class CognitoSignUpTriggerReentrancyTest {
         service.confirmSignUp(client.getClientId(), "alice", code);
         mutation.get().get(5, TimeUnit.SECONDS);
 
-        assertEquals("at confirmation", event.get().path("request").path("userAttributes").path("name").asText());
+        assertEquals("at confirmation", event.get().path("request").path("userAttributes").path("name").asString());
         assertEquals("after confirmation", service.adminGetUser(pool.getId(), "alice").getAttributes().get("name"));
     }
 
@@ -636,7 +636,7 @@ class CognitoSignUpTriggerReentrancyTest {
         }
     }
 
-    private static InvokeResult response(Map<String, Object> response) throws JsonProcessingException {
+    private static InvokeResult response(Map<String, Object> response) {
         return new InvokeResult(200, null, MAPPER.writeValueAsBytes(Map.of("response", response)), null, "request");
     }
 }

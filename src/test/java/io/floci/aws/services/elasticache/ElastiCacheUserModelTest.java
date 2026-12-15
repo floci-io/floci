@@ -1,7 +1,6 @@
 package io.floci.aws.services.elasticache;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.elasticache.model.ElastiCacheUser;
 import org.junit.jupiter.api.Test;
 
@@ -19,7 +18,7 @@ class ElastiCacheUserModelTest {
 
     @Test
     void legacyJsonWithoutEngineDeserializesAsRedis() throws Exception {
-        ElastiCacheUser user = new ObjectMapper().registerModule(new JavaTimeModule()).readValue(
+        ElastiCacheUser user = JacksonConfig.jsonMapper().readValue(
                 """
                 {"userId":"legacy","userName":"legacy","authMode":"PASSWORD",\
                 "passwords":["legacy-password-1"],"accessString":"on ~* +@all",\

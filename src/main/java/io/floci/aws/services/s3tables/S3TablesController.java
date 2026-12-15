@@ -1,5 +1,6 @@
 package io.floci.aws.services.s3tables;
 
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.s3tables.model.Namespace;
 import io.floci.aws.services.s3tables.model.S3Table;
@@ -28,7 +29,7 @@ import java.util.List;
 import java.util.Map;
 
 @Path(S3TablesRouteFilter.INTERNAL_PREFIX)
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class S3TablesController {
     private final S3TablesService service;
@@ -70,6 +71,24 @@ public class S3TablesController {
                 service.getTableBucketEncryption(decode(tableBucketArn), region(headers)))).build();
     }
 
+    @PUT
+    @Path("/buckets/{tableBucketARN}/encryption")
+    public Response putTableBucketEncryption(@Context HttpHeaders headers,
+                                             @Encoded @PathParam("tableBucketARN") String tableBucketArn,
+                                             Map<String, Object> request) {
+        service.putTableBucketEncryption(decode(tableBucketArn),
+                request == null ? null : request.get("encryptionConfiguration"), region(headers));
+        return Response.ok().build();
+    }
+
+    @DELETE
+    @Path("/buckets/{tableBucketARN}/encryption")
+    public Response deleteTableBucketEncryption(@Context HttpHeaders headers,
+                                                @Encoded @PathParam("tableBucketARN") String tableBucketArn) {
+        service.deleteTableBucketEncryption(decode(tableBucketArn), region(headers));
+        return Response.noContent().build();
+    }
+
     @DELETE
     @Path("/buckets/{tableBucketARN}")
     public Response deleteTableBucket(@Context HttpHeaders headers, @Encoded @PathParam("tableBucketARN") String tableBucketArn) {
@@ -83,6 +102,29 @@ public class S3TablesController {
                                                @Encoded @PathParam("tableBucketARN") String tableBucketArn) {
         return Response.ok(Map.of("storageClassConfiguration",
                 service.getTableBucketStorageClass(decode(tableBucketArn), region(headers)))).build();
+    }
+
+    @PUT
+    @Path("/buckets/{tableBucketARN}/metrics")
+    public Response putTableBucketMetricsConfiguration(@Context HttpHeaders headers,
+            @Encoded @PathParam("tableBucketARN") String tableBucketArn) {
+        service.putTableBucketMetricsConfiguration(decode(tableBucketArn), region(headers));
+        return Response.noContent().build();
+    }
+
+    @GET
+    @Path("/buckets/{tableBucketARN}/metrics")
+    public Response getTableBucketMetricsConfiguration(@Context HttpHeaders headers,
+            @Encoded @PathParam("tableBucketARN") String tableBucketArn) {
+        return Response.ok(service.getTableBucketMetricsConfiguration(decode(tableBucketArn), region(headers))).build();
+    }
+
+    @DELETE
+    @Path("/buckets/{tableBucketARN}/metrics")
+    public Response deleteTableBucketMetricsConfiguration(@Context HttpHeaders headers,
+            @Encoded @PathParam("tableBucketARN") String tableBucketArn) {
+        service.deleteTableBucketMetricsConfiguration(decode(tableBucketArn), region(headers));
+        return Response.noContent().build();
     }
 
     @PUT
@@ -139,7 +181,7 @@ public class S3TablesController {
                                    @QueryParam("prefix") String prefix) {
         String arn = decode(tableBucketArn);
         List<Map<String, Object>> namespaces = service.listNamespaces(arn, prefix, region(headers)).stream()
-                .map(namespace -> namespaceRepresentation(arn, namespace)).toList();
+                .map(namespace -> namespaceSummary(arn, namespace)).toList();
         return Response.ok(Map.of("namespaces", namespaces)).build();
     }
 
@@ -148,7 +190,7 @@ public class S3TablesController {
     public Response getNamespace(@Context HttpHeaders headers, @Encoded @PathParam("tableBucketARN") String tableBucketArn,
                                  @PathParam("namespace") String namespace) {
         String arn = decode(tableBucketArn);
-        return Response.ok(namespaceRepresentation(arn, service.getNamespace(arn, namespace, region(headers)))).build();
+        return Response.ok(namespaceSummary(arn, service.getNamespace(arn, namespace, region(headers)))).build();
     }
 
     @DELETE
@@ -233,6 +275,14 @@ public class S3TablesController {
         return Response.ok(response).build();
     }
 
+    @GET
+    @Path("/tables/{tableBucketARN}/{namespace}/{name}/encryption")
+    public Response getTableEncryption(@Context HttpHeaders headers, @Encoded @PathParam("tableBucketARN") String tableBucketArn,
+                                       @PathParam("namespace") String namespace, @PathParam("name") String name) {
+        return Response.ok(Map.of("encryptionConfiguration",
+                service.getTableEncryption(decode(tableBucketArn), namespace, name, region(headers)))).build();
+    }
+
     @PUT
     @Path("/tables/{tableBucketARN}/{namespace}/{name}/policy")
     public Response putTablePolicy(@Context HttpHeaders headers, @Encoded @PathParam("tableBucketARN") String tableBucketArn,
@@ -306,6 +356,7 @@ public class S3TablesController {
         response.put("name", bucket.getName());
         response.put("createdAt", bucket.getCreatedAt());
         response.put("ownerAccountId", bucket.getOwnerAccountId());
+        response.put("tableBucketId", bucket.getTableBucketId());
         putIfNotNull(response, "encryptionConfiguration", bucket.getEncryptionConfiguration());
         putIfNotNull(response, "storageClassConfiguration", bucket.getStorageClassConfiguration());
         return response;
@@ -316,6 +367,15 @@ public class S3TablesController {
         response.put("namespace", List.of(namespace.getName()));
         response.put("tableBucketARN", tableBucketArn);
         response.put("createdAt", namespace.getCreatedAt());
+        return response;
+    }
+
+    private Map<String, Object> namespaceSummary(String tableBucketArn, Namespace namespace) {
+        Map<String, Object> response = namespaceRepresentation(tableBucketArn, namespace);
+        response.put("createdBy", namespace.getOwnerAccountId());
+        response.put("ownerAccountId", namespace.getOwnerAccountId());
+        response.put("namespaceId", namespace.getNamespaceId());
+        response.put("tableBucketId", namespace.getTableBucketId());
         return response;
     }
 
@@ -334,6 +394,8 @@ public class S3TablesController {
         response.put("modifiedBy", table.getOwnerAccountId());
         response.put("ownerAccountId", table.getOwnerAccountId());
         response.put("format", table.getFormat());
+        response.put("namespaceId", table.getNamespaceId());
+        response.put("tableBucketId", table.getTableBucketId());
         return response;
     }
 

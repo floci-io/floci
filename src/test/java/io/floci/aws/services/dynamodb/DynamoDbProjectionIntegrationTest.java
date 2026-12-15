@@ -1,7 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
@@ -11,6 +10,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Map;
 
@@ -328,7 +329,7 @@ class DynamoDbProjectionIntegrationTest {
     @Test
     @Order(10)
     void projectPlainObjectBranchMergesMultipleSiblingPaths() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         // Simulate an item where a nested value is a plain ObjectNode (not DynamoDB-typed).
         // In normal DynamoDB this would use {"M":{...}}, but the isObject() branch
         // handles non-typed internal objects as a defensive fallback.
@@ -347,8 +348,8 @@ class DynamoDbProjectionIntegrationTest {
         // Both sibling fields must be present — overwrite bug would leave only "beta".
         assertNotNull(result.at("/plain/alpha"), "plain.alpha must be projected");
         assertNotNull(result.at("/plain/beta"),  "plain.beta must be projected");
-        assertFalse(result.at("/plain/gamma").isTextual(), "plain.gamma must not be projected");
-        assertEquals("A", result.at("/plain/alpha").asText());
-        assertEquals("B", result.at("/plain/beta").asText());
+        assertFalse(result.at("/plain/gamma").isString(), "plain.gamma must not be projected");
+        assertEquals("A", result.at("/plain/alpha").asString());
+        assertEquals("B", result.at("/plain/beta").asString());
     }
 }

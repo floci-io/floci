@@ -1,7 +1,7 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigateway.AwsServiceRouter;
 import io.floci.aws.services.apigateway.VtlTemplateEngine;
 import io.floci.aws.services.apigatewayv2.model.Integration;
@@ -44,7 +44,7 @@ class WebSocketIntegrationInvokerHttpTargetTest {
         invoker = new WebSocketIntegrationInvoker(
                 mock(LambdaService.class),
                 mock(AwsServiceRouter.class),
-                new ObjectMapper(),
+                JacksonConfig.jsonMapper(),
                 mock(VtlTemplateEngine.class));
         backend = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         backend.createContext("/", exchange -> {
@@ -66,7 +66,7 @@ class WebSocketIntegrationInvokerHttpTargetTest {
         Integration integration = new Integration();
         integration.setIntegrationType(type);
         integration.setIntegrationUri(uri);
-        return invoker.invoke("us-east-1", integration, "{}", Map.of(), Map.of(), Map.of());
+        return invoker.invoke("us-east-1", integration, "$default", "{}", Map.of(), Map.of(), Map.of());
     }
 
     @Test
@@ -112,7 +112,7 @@ class WebSocketIntegrationInvokerHttpTargetTest {
         WebSocketIntegrationInvoker pinnedInvoker = new WebSocketIntegrationInvoker(
                 mock(LambdaService.class),
                 mock(AwsServiceRouter.class),
-                new ObjectMapper(),
+                JacksonConfig.jsonMapper(),
                 mock(VtlTemplateEngine.class),
                 host -> {
                     if (lookups.incrementAndGet() == 1) {
@@ -125,7 +125,7 @@ class WebSocketIntegrationInvokerHttpTargetTest {
         integration.setIntegrationType(integrationType);
         integration.setIntegrationUri(uri);
 
-        IntegrationResult result = pinnedInvoker.invoke("us-east-1", integration, "{}", Map.of(), Map.of(), Map.of());
+        IntegrationResult result = pinnedInvoker.invoke("us-east-1", integration, "$default", "{}", Map.of(), Map.of(), Map.of());
 
         assertEquals(200, result.statusCode());
         assertEquals("ok", result.body());

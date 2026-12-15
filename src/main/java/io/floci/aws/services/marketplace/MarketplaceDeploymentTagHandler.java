@@ -1,11 +1,12 @@
 package io.floci.aws.services.marketplace;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.TagHandler;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -38,7 +39,7 @@ public class MarketplaceDeploymentTagHandler implements TagHandler {
     public Map<String, String> listTags(String region, String arn) {
         JsonNode tags = service.listTagsForResource(arn, region).path("tags");
         Map<String, String> result = new LinkedHashMap<>();
-        tags.fields().forEachRemaining(entry -> result.put(entry.getKey(), entry.getValue().asText()));
+        tags.properties().iterator().forEachRemaining(entry -> result.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
         return result;
     }
 

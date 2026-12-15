@@ -1,7 +1,9 @@
 package io.floci.aws.services.macie2;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.macie2.model.MacieMember;
 import io.floci.aws.services.macie2.model.MacieState;
 import org.junit.jupiter.api.BeforeEach;
@@ -16,6 +18,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
+import static org.mockito.Mockito.when;
 
 class MacieServiceTest {
     private static final String REGION = "us-east-1";
@@ -28,7 +34,41 @@ class MacieServiceTest {
     void setUp() {
         service = new MacieService(
                 AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
-                AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT));
+                AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT), mock(IamService.class));
+    }
+
+    @Test
+    void enablingMacieCreatesItsServiceLinkedRole() {
+        IamService iamService = mock(IamService.class);
+        MacieService macie = new MacieService(AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
+                AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT), iamService);
+        macie.enableMacie(REGION);
+        verify(iamService).ensureServiceLinkedRole("macie.amazonaws.com", null, null);
+
+        assertThrows(AwsException.class, () -> macie.enableMacie(REGION));
+        verifyNoMoreInteractions(iamService);
+    }
+
+    @Test
+    void designatingAnAdministratorMakesTheRoleOfTheMacieItEnables() {
+        IamService iamService = mock(IamService.class);
+        MacieService macie = new MacieService(AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
+                AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT), iamService);
+        macie.enableOrganizationAdminAccount(REGION, ADMIN_ACCOUNT);
+        verify(iamService).ensureServiceLinkedRole("macie.amazonaws.com", null, null);
+    }
+
+    @Test
+    void aDesignationThatCannotMakeTheRoleSavesNothing() {
+        IamService iamService = mock(IamService.class);
+        when(iamService.ensureServiceLinkedRole("macie.amazonaws.com", null, null))
+                .thenThrow(new AwsException("InvalidInput", "refused", 400));
+        MacieService macie = new MacieService(AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT),
+                AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT), iamService);
+
+        assertThrows(AwsException.class, () -> macie.enableOrganizationAdminAccount(REGION, ADMIN_ACCOUNT));
+
+        assertNull(macie.state(REGION).getAdminAccountId());
     }
 
     @Test
@@ -84,6 +124,26 @@ class MacieServiceTest {
         assertEquals("333333333333", members.getFirst().accountId());
     }
 
+    /**
+     * The tags a member was created with are what IAM reads by its ARN, for the administrator account that holds it;
+     * an ARN of another account, Region or kind, or of an account it holds no member for, has none.
+     */
+    @Test
+    void storedTagsReadTheMemberTheArnNames() {
+        service.enableOrganizationAdminAccount(REGION, ADMIN_ACCOUNT);
+        String arn = service.createMember(REGION, ADMIN_ACCOUNT, "333333333333", "member@example.com",
+                Map.of("team", "blue")).arn();
+        MacieStoredResourceArns stored = new MacieStoredResourceArns(service, new RegionResolver(REGION, ADMIN_ACCOUNT));
+
+        assertEquals(Map.of("team", "blue"), stored.storedTags(arn));
+        assertEquals(Map.of(), service.storedTags(arn, MANAGEMENT_ACCOUNT));
+        assertEquals(Map.of(), stored.storedTags(arn.replace(REGION, "eu-west-1")));
+        assertEquals(Map.of(), stored.storedTags(arn.replace("arn:aws:", "arn:aws-cn:")));
+        assertEquals(Map.of(), stored.storedTags(arn.replace("333333333333", "444444444444")));
+        assertEquals(Map.of(), stored.storedTags(arn.replace(":member/", ":allow-list/")));
+        assertEquals(Map.of(), stored.storedTags("333333333333"));
+    }
+
     @Test
     void standaloneAdministratorCreatesAssociationExcludedFromDefaultMemberList() {
         service.enableMacie(REGION);
@@ -114,7 +174,7 @@ class MacieServiceTest {
     void memberCannotBeAssociatedWithDifferentAdministrator() {
         AccountAwareStorageBackend<MacieState> states = AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT);
         AccountAwareStorageBackend<MacieMember> members = AccountAwareStorageBackend.inMemory(MANAGEMENT_ACCOUNT);
-        MacieService localService = new MacieService(states, members);
+        MacieService localService = new MacieService(states, members, mock(IamService.class));
 
         localService.enableMacie(REGION);
         localService.createMember(

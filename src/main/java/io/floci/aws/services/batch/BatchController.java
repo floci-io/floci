@@ -1,10 +1,8 @@
 package io.floci.aws.services.batch;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.Consumes;
@@ -16,9 +14,14 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.UUID;
 
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.WILDCARD)
 public class BatchController {
 
@@ -137,38 +140,61 @@ public class BatchController {
     @Path("/v1/describejobs")
     public Response describeJobs(@Context HttpHeaders headers, String body) {
         return handle(headers, body, (request, region) ->
-                Response.ok(service.describeJobs(request)).build());
+                Response.ok(service.describeJobs(request)).build(), true);
     }
 
     @POST
     @Path("/v1/listjobs")
     public Response listJobs(@Context HttpHeaders headers, String body) {
         return handle(headers, body, (request, region) ->
-                Response.ok(service.listJobs(request)).build());
+                Response.ok(service.listJobs(request)).build(), true);
     }
 
     private Response handle(HttpHeaders headers, String body, Handler handler) {
+        return handle(headers, body, handler, false);
+    }
+
+    private Response handle(HttpHeaders headers, String body, Handler handler, boolean batchErrorEnvelope) {
         try {
             JsonNode request = body == null || body.isBlank()
                     ? objectMapper.createObjectNode()
                     : objectMapper.readTree(body);
             return handler.handle(request, regionResolver.resolveRegion(headers));
         } catch (AwsException e) {
-            return error(e.getHttpStatus(), e.getErrorCode(), e.getMessage());
-        } catch (JsonProcessingException e) {
-            return error(400, "ClientException", "Malformed JSON request body.");
+            return renderError(e.getHttpStatus(), e.getErrorCode(), e.getMessage(), batchErrorEnvelope);
+        } catch (JacksonException e) {
+            return renderError(400, "ClientException", "Malformed JSON request body.", batchErrorEnvelope);
         } catch (Exception e) {
             LOG.error("Error processing AWS Batch request", e);
             return error(500, "ServerException", e.getMessage());
         }
     }
 
+    private static Response renderError(int status, String code, String message, boolean batchErrorEnvelope) {
+        return batchErrorEnvelope && "ClientException".equals(code)
+                ? batchClientError(status, code, message)
+                : error(status, code, message);
+    }
+
     private static Response error(int status, String code, String message) {
-        return Response.status(status)
+        return error(status, code, message, null);
+    }
+
+    private static Response error(int status, String code, String message, String requestId) {
+        Response.ResponseBuilder response = Response.status(status)
                 .type(MediaType.APPLICATION_JSON)
                 .header("X-Amzn-Errortype", code)
-                .entity(new AwsErrorResponse(code, message))
-                .build();
+                .entity(new AwsErrorResponse(code, message));
+        if (requestId != null) {
+            response.header("x-amzn-RequestId", requestId);
+        }
+        return response.build();
+    }
+
+    private static Response batchClientError(int status, String code, String reason) {
+        String requestId = UUID.randomUUID().toString();
+        return error(status, code,
+                "Error executing request, Exception : %s, RequestId: %s".formatted(reason, requestId), requestId);
     }
 
     @FunctionalInterface

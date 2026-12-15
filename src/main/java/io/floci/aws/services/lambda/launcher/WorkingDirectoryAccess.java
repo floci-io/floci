@@ -1,12 +1,14 @@
 package io.floci.aws.services.lambda.launcher;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.transport.DockerHttpClient;
 import com.google.common.net.UrlEscapers;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayDeque;
 import java.util.Arrays;
@@ -38,7 +40,7 @@ final class WorkingDirectoryAccess {
     /** Go's FileMode type bit for a symlink, as the archive stat header reports the mode. */
     private static final int GO_MODE_SYMLINK = 1 << 27;
 
-    private static final ObjectMapper STAT_JSON = new ObjectMapper();
+    private static final ObjectMapper STAT_JSON = JacksonConfig.jsonMapper();
 
     private WorkingDirectoryAccess() {
     }
@@ -155,12 +157,12 @@ final class WorkingDirectoryAccess {
         JsonNode stat;
         try {
             stat = STAT_JSON.readTree(Base64.getDecoder().decode(encodedStat));
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Malformed archive stat header: " + e.getMessage(), e);
         }
-        int mode = stat.path("mode").asInt(0);
+        int mode = JsonNodes.asInt(stat.path("mode"), 0);
         if ((mode & GO_MODE_SYMLINK) != 0) {
-            return PathEntry.symlink(stat.path("linkTarget").asText(""));
+            return PathEntry.symlink(JsonNodes.asText(stat.path("linkTarget"), ""));
         }
         if ((mode & GO_MODE_DIR) == 0) {
             return null;

@@ -1,7 +1,6 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -15,6 +14,7 @@ import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.DynamoDbException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.Map;
@@ -77,7 +77,7 @@ class DynamoDbListTablesAuthorizationIntegrationTest {
     void ignoredTableSelectorsCannotRedirectCollectionAuthorization(String protocol, boolean explicitDeny)
             throws Exception {
         boolean cbor = "cbor".equals(protocol);
-        ObjectMapper mapper = cbor ? new ObjectMapper(new CBORFactory()) : new ObjectMapper();
+        ObjectMapper mapper = cbor ? JacksonConfig.cborMapper() : JacksonConfig.jsonMapper();
         URI uri = cbor ? endpoint.resolve("/service/DynamoDB_20120810/operation/ListTables") : endpoint;
         String contentType = cbor ? "application/cbor" : "application/x-amz-json-1.0";
         Map<String, String> headers = cbor ? Map.of("content-type", contentType, "accept", contentType)
@@ -89,7 +89,7 @@ class DynamoDbListTablesAuthorizationIntegrationTest {
             Response response = given().filter(user.signer("dynamodb")).headers(headers).body(body).post(uri);
             assertEquals(explicitDeny ? 200 : (cbor ? 403 : 400), response.statusCode(), response.asString());
             if (!explicitDeny) {
-                assertTrue(mapper.readTree(response.asByteArray()).path("__type").asText()
+                assertTrue(mapper.readTree(response.asByteArray()).path("__type").asString()
                         .contains("AccessDeniedException"));
             }
         }

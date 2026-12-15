@@ -1,13 +1,9 @@
 package io.floci.aws.services.codepipeline;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.codebuild.CodeBuildService;
 import io.floci.aws.services.codebuild.model.Build;
@@ -22,12 +18,17 @@ import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.ThreadStates;
+import io.floci.core.storage.InMemoryStorage;
 import io.smallrye.config.SmallRyeConfigBuilder;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.dataformat.yaml.YAMLMapper;
 
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Method;
@@ -70,10 +71,12 @@ import static org.mockito.Mockito.when;
 @ResourceLock(ParallelLocks.CONFIG_MAPPING)
 class CodePipelineServiceTest {
 
+    private static final String MINIMUM_BATCH_SIZE_MESSAGE = "1 validation error detected: "
+            + "Value at 'maxBatchSize' failed to satisfy constraint: Member must have value greater than or equal to 1";
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final CapturingStorageFactory storage = new CapturingStorageFactory();
     private final LambdaService lambdaService = mock(LambdaService.class);
     private final CodePipelineService service = new CodePipelineService(
@@ -83,6 +86,42 @@ class CodePipelineServiceTest {
             mock(CodeDeployService.class),
             lambdaService,
             mock(S3Service.class), configWithPollInterval(500L));
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1})
+    void pollForJobsRejectsNonPositiveMaxBatchSize(int maxBatchSize) throws Exception {
+        AwsException error = assertInvalidPollMaximum("PollForJobs", "Custom", Integer.toString(maxBatchSize));
+        assertEquals(MINIMUM_BATCH_SIZE_MESSAGE, error.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1})
+    void pollForThirdPartyJobsRejectsNonPositiveMaxBatchSize(int maxBatchSize) throws Exception {
+        AwsException error = assertInvalidPollMaximum("PollForThirdPartyJobs", "ThirdParty", Integer.toString(maxBatchSize));
+        assertEquals(MINIMUM_BATCH_SIZE_MESSAGE, error.getMessage());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"1\"", "1.5", "true", "4294967297"})
+    void pollForJobsRequiresInt32MaxBatchSize(String value) throws Exception {
+        assertInvalidPollMaximum("PollForJobs", "Custom", value);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"\"1\"", "1.5", "true", "4294967297"})
+    void pollForThirdPartyJobsRequiresInt32MaxBatchSize(String value) throws Exception {
+        assertInvalidPollMaximum("PollForThirdPartyJobs", "ThirdParty", value);
+    }
+
+    private AwsException assertInvalidPollMaximum(String operation, String owner, String maxBatchSize) throws Exception {
+        AwsException error = assertThrows(AwsException.class, () -> handle(operation, """
+                {"actionTypeId":{"category":"Build","owner":"%s","provider":"Test","version":"1"},
+                 "maxBatchSize":%s}
+                """.formatted(owner, maxBatchSize)));
+        assertEquals("ValidationException", error.getErrorCode());
+        assertEquals(400, error.getHttpStatus());
+        return error;
+    }
 
     @Test
     void pollingConfigDefaultsKeepWorkerAndSourceIntervalsIndependent() {
@@ -121,14 +160,14 @@ class CodePipelineServiceTest {
 
     @Test
     void applicationYamlDeclaresIndependentProductionAndTestPollingIntervals() throws Exception {
-        YAMLMapper yaml = new YAMLMapper();
+        YAMLMapper yaml = JacksonConfig.yamlMapper();
         JsonNode production = yaml.readTree(Path.of("src/main/resources/application.yml").toFile())
                 .path("floci").path("services").path("codepipeline");
         JsonNode test = yaml.readTree(Path.of("src/test/resources/application.yml").toFile())
                 .path("floci").path("services").path("codepipeline");
 
         assertEquals("${FLOCI_SERVICES_CODEPIPELINE_WORKER_POLL_INTERVAL_MS:100}",
-                production.path("worker-poll-interval-ms").asText());
+                production.path("worker-poll-interval-ms").asString());
         assertEquals(1L, test.path("worker-poll-interval-ms").asLong());
         assertEquals(500L, production.path("source-poll-interval-ms").asLong());
         assertEquals(100L, test.path("source-poll-interval-ms").asLong());
@@ -324,7 +363,7 @@ class CodePipelineServiceTest {
             await().pollInterval(Duration.ofMillis(10)).atMost(Duration.ofSeconds(3))
                     .until(() -> !pipelineService.activeRuns.contains(ACCOUNT + ":" + execution));
             assertEquals("Succeeded", pipelineState(pipelineService, pipeline).path("stageStates").path(0)
-                    .path("actionStates").path(0).path("latestExecution").path("status").asText());
+                    .path("actionStates").path(0).path("latestExecution").path("status").asString());
             verify(codeBuild, never()).stopBuild(anyString(), anyString(), anyString());
         } finally {
             pipelineService.shutdown();
@@ -534,9 +573,9 @@ class CodePipelineServiceTest {
             waitForExecutionStatus(pipelineService, pipelineName, executionId, "Stopped");
             JsonNode state = pipelineState(pipelineService, pipelineName);
             assertEquals("Stopped", state.path("stageStates").path(0)
-                    .path("latestExecution").path("status").asText());
+                    .path("latestExecution").path("status").asString());
             assertEquals("Succeeded", state.path("stageStates").path(0).path("actionStates").path(0)
-                    .path("latestExecution").path("status").asText());
+                    .path("latestExecution").path("status").asString());
             verify(codeBuildService, never()).stopBuild(anyString(), anyString(), anyString());
         } finally {
             pipelineService.shutdown();
@@ -584,9 +623,9 @@ class CodePipelineServiceTest {
             waitForExecutionStatus(pipelineService, pipelineName, executionId, "Stopped");
             JsonNode state = pipelineState(pipelineService, pipelineName);
             assertEquals("Failed", state.path("stageStates").path(0)
-                    .path("latestExecution").path("status").asText());
+                    .path("latestExecution").path("status").asString());
             assertEquals("Failed", state.path("stageStates").path(0).path("actionStates").path(0)
-                    .path("latestExecution").path("status").asText());
+                    .path("latestExecution").path("status").asString());
             verify(codeDeployService, never()).stopDeployment(anyString(), anyString());
         } finally {
             pipelineService.shutdown();
@@ -649,9 +688,9 @@ class CodePipelineServiceTest {
             waitForExecutionStatus(pipelineService, pipelineName, executionId, "Stopped");
             JsonNode state = pipelineState(pipelineService, pipelineName);
             assertEquals("Abandoned", state.path("stageStates").path(0).path("actionStates").path(0)
-                    .path("latestExecution").path("status").asText());
+                    .path("latestExecution").path("status").asString());
             assertEquals("Abandoned", state.path("stageStates").path(0).path("actionStates").path(1)
-                    .path("latestExecution").path("status").asText());
+                    .path("latestExecution").path("status").asString());
             verify(codeBuildService, never()).stopBuild(anyString(), anyString(), anyString());
             verify(codeDeployService, never()).stopDeployment(anyString(), anyString());
         } finally {
@@ -703,7 +742,7 @@ class CodePipelineServiceTest {
         JsonNode summaries = handle("ListPipelineExecutions", "{\"pipelineName\": \"pipeline\"}")
                 .path("pipelineExecutionSummaries");
         assertEquals(1, summaries.size());
-        assertEquals("Failed", summaries.get(0).path("status").asText());
+        assertEquals("Failed", summaries.get(0).path("status").asString());
     }
 
     @Test
@@ -754,7 +793,7 @@ class CodePipelineServiceTest {
 
         JsonNode tags = handle("ListTagsForResource", "{\"resourceArn\": \"" + arn + "\"}").path("tags");
         assertEquals(50, tags.size());
-        assertEquals("changed", tags.get(0).path("value").asText());
+        assertEquals("changed", tags.get(0).path("value").asString());
     }
 
     @Test
@@ -927,7 +966,7 @@ class CodePipelineServiceTest {
                             """.formatted(pipeline, second)).path("actionExecutionDetails").isEmpty()));
             assertEquals("Superseded", handle("GetPipelineExecution", """
                     {"pipelineName":"%s","pipelineExecutionId":"%s"}
-                    """.formatted(pipeline, first)).path("pipelineExecution").path("status").asText());
+                    """.formatted(pipeline, first)).path("pipelineExecution").path("status").asString());
             assertTrue(handle("ListActionExecutions", """
                     {"pipelineName":"%s","filter":{"pipelineExecutionId":"%s"}}
                     """.formatted(pipeline, first)).path("actionExecutionDetails").isEmpty());
@@ -1194,7 +1233,7 @@ class CodePipelineServiceTest {
 
         private String start() throws Exception {
             return handle("StartPipelineExecution", "{\"name\":\"" + PIPELINE + "\"}")
-                    .path("pipelineExecutionId").asText();
+                    .path("pipelineExecutionId").asString();
         }
 
         private void transition(String action) throws Exception {
@@ -1221,7 +1260,7 @@ class CodePipelineServiceTest {
                         """.formatted(stage, stage));
                 for (JsonNode job : response.path("jobs")) {
                     if (execution.equals(job.path("data").path("pipelineContext")
-                            .path("pipelineExecutionId").asText())) {
+                            .path("pipelineExecutionId").asString())) {
                         found.set(job);
                         return true;
                     }
@@ -1232,17 +1271,17 @@ class CodePipelineServiceTest {
         }
 
         private void complete(JsonNode job, boolean success) throws Exception {
-            handle("AcknowledgeJob", mapper.createObjectNode().put("jobId", job.path("id").asText())
-                    .put("nonce", job.path("nonce").asText()).toString());
+            handle("AcknowledgeJob", mapper.createObjectNode().put("jobId", job.path("id").asString())
+                    .put("nonce", job.path("nonce").asString()).toString());
             handle(success ? "PutJobSuccessResult" : "PutJobFailureResult", """
                     {"jobId":"%s","failureDetails":{"type":"JobFailed","message":"Build failed"}}
-                    """.formatted(job.path("id").asText()));
+                    """.formatted(job.path("id").asString()));
         }
 
         private String status(String execution) throws Exception {
             return handle("GetPipelineExecution", """
                     {"pipelineName":"review-catch-up","pipelineExecutionId":"%s"}
-                    """.formatted(execution)).path("pipelineExecution").path("status").asText();
+                    """.formatted(execution)).path("pipelineExecution").path("status").asString();
         }
 
         private void awaitStatus(String execution, String expected) {
@@ -1264,9 +1303,9 @@ class CodePipelineServiceTest {
         private void assertAction(String execution, String stage, String expected) throws Exception {
             int count = 0;
             for (JsonNode action : actions(execution)) {
-                if (stage.equals(action.path("stageName").asText())) {
+                if (stage.equals(action.path("stageName").asString())) {
                     count++;
-                    assertEquals(expected, action.path("status").asText());
+                    assertEquals(expected, action.path("status").asString());
                 }
             }
             assertEquals(1, count, "Expected exactly one " + stage + " action for " + execution);
@@ -1274,7 +1313,7 @@ class CodePipelineServiceTest {
 
         private void assertNoDeploy(String execution) throws Exception {
             for (JsonNode action : actions(execution)) {
-                assertFalse("Deploy".equals(action.path("stageName").asText()),
+                assertFalse("Deploy".equals(action.path("stageName").asString()),
                         "Disabled/superseded execution must not run Deploy: " + execution);
             }
         }
@@ -1326,7 +1365,7 @@ class CodePipelineServiceTest {
             String second = startExecution(service, pipeline);
             assertEquals("InProgress", handle("GetPipelineExecution", """
                     {"pipelineName":"%s","pipelineExecutionId":"%s"}
-                    """.formatted(pipeline, first)).path("pipelineExecution").path("status").asText());
+                    """.formatted(pipeline, first)).path("pipelineExecution").path("status").asString());
             stopExecution(service, pipeline, first, true);
             stopExecution(service, pipeline, second, true);
             waitForExecutionStatus(service, pipeline, first, "Stopped");
@@ -1420,7 +1459,7 @@ class CodePipelineServiceTest {
                 // The worker registers actions under this monitor before the stop can traverse them.
                 execution.getActionExecutions().add(registering);
             }
-            assertEquals(executionId, stopped.get(5, TimeUnit.SECONDS).path("pipelineExecutionId").asText());
+            assertEquals(executionId, stopped.get(5, TimeUnit.SECONDS).path("pipelineExecutionId").asString());
             assertEquals("Abandoned", registering.getStatus());
             assertEquals("Succeeded", completed.getStatus());
             assertEquals("Stopping", execution.getStatus());
@@ -1649,8 +1688,8 @@ class CodePipelineServiceTest {
 
             JsonNode actions = response.path("actionExecutionDetails");
             assertEquals(1, actions.size());
-            assertEquals(registering.getActionExecutionId(), actions.get(0).path("actionExecutionId").asText());
-            assertEquals(execution.getPipelineExecutionId(), actions.get(0).path("pipelineExecutionId").asText());
+            assertEquals(registering.getActionExecutionId(), actions.get(0).path("actionExecutionId").asString());
+            assertEquals(execution.getPipelineExecutionId(), actions.get(0).path("pipelineExecutionId").asString());
         } finally {
             service.shutdown();
         }
@@ -1691,10 +1730,10 @@ class CodePipelineServiceTest {
                     """.formatted(pipeline), execution, approvalAction());
 
             JsonNode stage = response.path("stageStates").get(0);
-            assertEquals("External", stage.path("stageName").asText());
+            assertEquals("External", stage.path("stageName").asString());
             assertEquals(execution.getPipelineExecutionId(),
-                    stage.path("latestExecution").path("pipelineExecutionId").asText());
-            assertEquals("InProgress", stage.path("latestExecution").path("status").asText());
+                    stage.path("latestExecution").path("pipelineExecutionId").asString());
+            assertEquals("InProgress", stage.path("latestExecution").path("status").asString());
         } finally {
             service.shutdown();
         }
@@ -1815,7 +1854,7 @@ class CodePipelineServiceTest {
     private String startExecution(CodePipelineService pipelineService, String pipelineName) throws Exception {
         return handle(pipelineService, "StartPipelineExecution", """
                 {"name": "%s"}
-                """.formatted(pipelineName)).path("pipelineExecutionId").asText();
+                """.formatted(pipelineName)).path("pipelineExecutionId").asString();
     }
 
     private void stopExecution(CodePipelineService pipelineService, String pipelineName,
@@ -1837,13 +1876,13 @@ class CodePipelineServiceTest {
             execution = handle(pipelineService, "GetPipelineExecution", """
                     {"pipelineName": "%s", "pipelineExecutionId": "%s"}
                     """.formatted(pipelineName, executionId)).path("pipelineExecution");
-            if (expectedStatus.equals(execution.path("status").asText())) {
+            if (expectedStatus.equals(execution.path("status").asString())) {
                 return execution;
             }
             Thread.sleep(25);
         } while (System.nanoTime() < deadline);
         throw new AssertionError("Pipeline did not reach " + expectedStatus
-                + "; last status was " + execution.path("status").asText());
+                + "; last status was " + execution.path("status").asString());
     }
 
     private JsonNode pipelineState(CodePipelineService pipelineService, String pipelineName) throws Exception {

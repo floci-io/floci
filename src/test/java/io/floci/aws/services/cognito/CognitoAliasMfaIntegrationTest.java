@@ -1,11 +1,11 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Clock;
 import java.util.UUID;
@@ -46,17 +46,17 @@ class CognitoAliasMfaIntegrationTest {
 
         String loginRequest = login(clientId, email);
         JsonNode challenge = cognitoJson("InitiateAuth", loginRequest);
-        assertEquals("MFA_SETUP", challenge.path("ChallengeName").asText());
+        assertEquals("MFA_SETUP", challenge.path("ChallengeName").asString());
 
         JsonNode associated = cognitoJson("AssociateSoftwareToken", """
                 {"Session":"%s"}
-                """.formatted(challenge.path("Session").asText()));
-        String secret = associated.path("SecretCode").asText();
+                """.formatted(challenge.path("Session").asString()));
+        String secret = associated.path("SecretCode").asString();
         String code = CognitoTotp.code(secret, clock.instant());
         JsonNode verified = cognitoJson("VerifySoftwareToken", """
                 {"Session":"%s","UserCode":"%s"}
-                """.formatted(associated.path("Session").asText(), code));
-        String setupSession = verified.path("Session").asText();
+                """.formatted(associated.path("Session").asString(), code));
+        String setupSession = verified.path("Session").asString();
 
         // the email of another user does not name the user of this session
         cognitoAction("RespondToAuthChallenge", respond(clientId, "MFA_SETUP", setupSession, otherEmail, ""))
@@ -66,12 +66,12 @@ class CognitoAliasMfaIntegrationTest {
 
         JsonNode completed = cognitoJson("RespondToAuthChallenge",
                 respond(clientId, "MFA_SETUP", setupSession, email, ""));
-        assertFalse(completed.path("AuthenticationResult").path("AccessToken").asText().isEmpty());
+        assertFalse(completed.path("AuthenticationResult").path("AccessToken").asString().isEmpty());
 
         JsonNode later = cognitoJson("InitiateAuth", loginRequest);
-        assertEquals("SOFTWARE_TOKEN_MFA", later.path("ChallengeName").asText());
+        assertEquals("SOFTWARE_TOKEN_MFA", later.path("ChallengeName").asString());
         String nextCode = CognitoTotp.code(secret, clock.instant().plusSeconds(30));
-        String laterSession = later.path("Session").asText();
+        String laterSession = later.path("Session").asString();
         cognitoAction("RespondToAuthChallenge", respond(clientId, "SOFTWARE_TOKEN_MFA", laterSession, otherEmail,
                 ",\"SOFTWARE_TOKEN_MFA_CODE\":\"" + nextCode + "\""))
                 .then().statusCode(400)
@@ -79,7 +79,7 @@ class CognitoAliasMfaIntegrationTest {
                 .body("message", equalTo("Session does not match user"));
         JsonNode signedIn = cognitoJson("RespondToAuthChallenge", respond(clientId, "SOFTWARE_TOKEN_MFA",
                 laterSession, email, ",\"SOFTWARE_TOKEN_MFA_CODE\":\"" + nextCode + "\""));
-        assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asText().isEmpty());
+        assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asString().isEmpty());
     }
 
     @Test
@@ -92,10 +92,10 @@ class CognitoAliasMfaIntegrationTest {
         String otherEmail = createUser(poolId, null);
 
         JsonNode challenge = cognitoJson("InitiateAuth", login(clientId, email));
-        assertEquals("SMS_MFA", challenge.path("ChallengeName").asText());
+        assertEquals("SMS_MFA", challenge.path("ChallengeName").asString());
         String code = CognitoCodes.sixDigitCode(latestSms(phone));
         String codeResponse = ",\"SMS_MFA_CODE\":\"" + code + "\"";
-        String session = challenge.path("Session").asText();
+        String session = challenge.path("Session").asString();
 
         cognitoAction("RespondToAuthChallenge", respond(clientId, "SMS_MFA", session, otherEmail, codeResponse))
                 .then().statusCode(400)
@@ -103,7 +103,7 @@ class CognitoAliasMfaIntegrationTest {
                 .body("message", equalTo("Session does not match user"));
         JsonNode result = cognitoJson("RespondToAuthChallenge",
                 respond(clientId, "SMS_MFA", session, email, codeResponse));
-        assertFalse(result.path("AuthenticationResult").path("AccessToken").asText().isEmpty());
+        assertFalse(result.path("AuthenticationResult").path("AccessToken").asString().isEmpty());
     }
 
     @Test
@@ -115,8 +115,8 @@ class CognitoAliasMfaIntegrationTest {
         String otherEmail = createUserWithTemporaryPassword(poolId);
 
         JsonNode challenge = cognitoJson("InitiateAuth", login(clientId, email, TEMPORARY_PASSWORD));
-        assertEquals("NEW_PASSWORD_REQUIRED", challenge.path("ChallengeName").asText());
-        String session = challenge.path("Session").asText();
+        assertEquals("NEW_PASSWORD_REQUIRED", challenge.path("ChallengeName").asString());
+        String session = challenge.path("Session").asString();
         String newPassword = ",\"NEW_PASSWORD\":\"" + PASSWORD + "\"";
 
         cognitoAction("RespondToAuthChallenge",
@@ -126,7 +126,7 @@ class CognitoAliasMfaIntegrationTest {
                 .body("message", equalTo("Invalid session for the user."));
         JsonNode result = cognitoJson("RespondToAuthChallenge",
                 respond(clientId, "NEW_PASSWORD_REQUIRED", session, email, newPassword));
-        assertFalse(result.path("AuthenticationResult").path("AccessToken").asText().isEmpty());
+        assertFalse(result.path("AuthenticationResult").path("AccessToken").asString().isEmpty());
     }
 
     @Test
@@ -138,21 +138,21 @@ class CognitoAliasMfaIntegrationTest {
         String newEmail = "alias-mfa-new-" + UUID.randomUUID() + "@example.com";
 
         JsonNode challenge = cognitoJson("InitiateAuth", login(clientId, email, TEMPORARY_PASSWORD));
-        assertEquals("NEW_PASSWORD_REQUIRED", challenge.path("ChallengeName").asText());
+        assertEquals("NEW_PASSWORD_REQUIRED", challenge.path("ChallengeName").asString());
         String responses = ",\"NEW_PASSWORD\":\"" + PASSWORD + "\",\"userAttributes.email\":\"" + newEmail + "\"";
 
         JsonNode result = cognitoJson("RespondToAuthChallenge", respond(clientId, "NEW_PASSWORD_REQUIRED",
-                challenge.path("Session").asText(), email, responses));
-        assertFalse(result.path("AuthenticationResult").path("AccessToken").asText().isEmpty());
+                challenge.path("Session").asString(), email, responses));
+        assertFalse(result.path("AuthenticationResult").path("AccessToken").asString().isEmpty());
 
         JsonNode signedIn = cognitoJson("InitiateAuth", login(clientId, newEmail));
-        assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asText().isEmpty());
+        assertFalse(signedIn.path("AuthenticationResult").path("AccessToken").asString().isEmpty());
     }
 
     private static String createAliasPool(String mfaConfiguration) throws Exception {
         String poolId = cognitoJson("CreateUserPool", """
                 {"PoolName":"AliasMfaPool","UsernameAttributes":["email"]}
-                """).path("UserPool").path("Id").asText();
+                """).path("UserPool").path("Id").asString();
         String configuration = mfaConfiguration.substring(1, mfaConfiguration.length() - 1);
         cognitoJson("SetUserPoolMfaConfig", """
                 {"UserPoolId":"%s",%s}
@@ -164,7 +164,7 @@ class CognitoAliasMfaIntegrationTest {
         return cognitoJson("CreateUserPoolClient", """
                 {"UserPoolId":"%s","ClientName":"alias-mfa-client",
                  "ExplicitAuthFlows":["ALLOW_USER_PASSWORD_AUTH","ALLOW_REFRESH_TOKEN_AUTH"]}
-                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asText();
+                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
     }
 
     /** Creates a user that signs in with the returned email; {@code phone} is optional. */

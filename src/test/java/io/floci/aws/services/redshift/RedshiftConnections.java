@@ -1,11 +1,11 @@
 package io.floci.aws.services.redshift;
 
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.redshift.model.Cluster;
 import org.awaitility.Awaitility;
 import org.awaitility.core.ConditionTimeoutException;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.Objects;
@@ -37,9 +37,9 @@ public final class RedshiftConnections {
                     .pollDelay(Duration.ZERO)
                     .pollInterval(Duration.ofMillis(500))
                     .ignoreExceptions()
-                    .until(() -> DriverManager.getConnection(jdbcUrl, username, password), Objects::nonNull);
+                    .until(() -> JdbcConnections.open(jdbcUrl, username, password), Objects::nonNull);
         } catch (ConditionTimeoutException e) {
-            return DriverManager.getConnection(jdbcUrl, username, password);
+            return JdbcConnections.open(jdbcUrl, username, password);
         }
     }
 }

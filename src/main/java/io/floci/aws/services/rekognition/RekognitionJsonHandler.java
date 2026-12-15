@@ -1,11 +1,12 @@
 package io.floci.aws.services.rekognition;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.util.function.Predicate;
 import java.util.function.Supplier;
@@ -93,7 +94,7 @@ public class RekognitionJsonHandler {
             throw new AwsException("SerializationException",
                     "Unable to unmarshal request; the value for '" + field + "' is not a structure.", 400);
         }
-        requireCorrectTypeIfPresent(image, "Bytes", JsonNode::isTextual, field);
+        requireCorrectTypeIfPresent(image, "Bytes", JsonNode::isString, field);
         requireCorrectTypeIfPresent(image, "S3Object", JsonNode::isObject, field);
         if (!image.hasNonNull("Bytes") && !image.hasNonNull("S3Object")) {
             throw new AwsException("InvalidParameterException",
@@ -107,10 +108,10 @@ public class RekognitionJsonHandler {
         }
         JsonNode bucket = s3Object.get("Bucket");
         JsonNode name = s3Object.get("Name");
-        if (bucket == null || !bucket.isTextual() || name == null || !name.isTextual()) {
+        if (bucket == null || !bucket.isString() || name == null || !name.isString()) {
             return null;
         }
-        return bucket.asText() + "/" + name.asText();
+        return JsonNodes.asText(bucket) + "/" + JsonNodes.asText(name);
     }
     /**
      * Bytes (a blob shape, base64-encoded string on the wire) and S3Object (a structure)

@@ -871,9 +871,8 @@ class MskControllerIntegrationTest {
 
         // tags set at create time are visible to ListTagsForResource
         given()
-            .urlEncodingEnabled(false)
         .when()
-            .get("/v1/tags/" + clusterArn)
+            .get("/v1/tags/{arn}", clusterArn)
         .then()
             .statusCode(200)
             .body("tags.Environment", equalTo("example"));
@@ -883,16 +882,14 @@ class MskControllerIntegrationTest {
             .body("""
                 {"tags": {"Team": "data", "Environment": "prod"}}
                 """)
-            .urlEncodingEnabled(false)
         .when()
-            .post("/v1/tags/" + clusterArn)
+            .post("/v1/tags/{arn}", clusterArn)
         .then()
             .statusCode(204);
 
         given()
-            .urlEncodingEnabled(false)
         .when()
-            .get("/v1/tags/" + clusterArn)
+            .get("/v1/tags/{arn}", clusterArn)
         .then()
             .statusCode(200)
             .body("tags.Team", equalTo("data"))
@@ -909,24 +906,23 @@ class MskControllerIntegrationTest {
 
         given()
             .queryParam("tagKeys", "Team")
-            .urlEncodingEnabled(false)
         .when()
-            .delete("/v1/tags/" + clusterArn)
+            .delete("/v1/tags/{arn}", clusterArn)
         .then()
             .statusCode(204);
 
         given()
-            .urlEncodingEnabled(false)
         .when()
-            .get("/v1/tags/" + clusterArn)
+            .get("/v1/tags/{arn}", clusterArn)
         .then()
             .statusCode(200)
             .body("tags", not(hasKey("Team")))
             .body("tags.Environment", equalTo("prod"));
     }
 
+    // AWS tags no MSK configuration: its tag operations refuse a configuration's ARN.
     @Test
-    void configurationTagsRoundTripThroughTheTagEndpoints() {
+    void configurationTagsAreRefusedAsAwsRefusesThem() {
         String properties = Base64.getEncoder()
                 .encodeToString("auto.create.topics.enable=true".getBytes(StandardCharsets.UTF_8));
         String arn = given()
@@ -945,21 +941,31 @@ class MskControllerIntegrationTest {
             .body("""
                 {"tags": {"Owner": "platform"}}
                 """)
-            .urlEncodingEnabled(false)
         .when()
-            .post("/v1/tags/" + arn)
+            .post("/v1/tags/{arn}", arn)
         .then()
-            .statusCode(204);
+            .statusCode(400)
+            .body("__type", equalTo("BadRequestException"))
+            .body("message", equalTo("Invalid input resource arn"));
 
         given()
-            .urlEncodingEnabled(false)
         .when()
-            .get("/v1/tags/" + arn)
+            .get("/v1/tags/{arn}", arn)
         .then()
-            .statusCode(200)
-            .body("tags.Owner", equalTo("platform"));
+            .statusCode(400)
+            .body("__type", equalTo("BadRequestException"))
+            .body("message", equalTo("Invalid input resource arn"));
 
-        // AWS's DescribeConfiguration shape has no tags member, so they stay out of that view
+        given()
+            .queryParam("tagKeys", "Owner")
+        .when()
+            .delete("/v1/tags/{arn}", arn)
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("BadRequestException"))
+            .body("message", equalTo("Invalid input resource arn"));
+
+        // AWS's DescribeConfiguration shape has no tags member, so none appear in that view
         given()
         .when()
             .get("/v1/configurations/{arn}", arn)
@@ -973,9 +979,8 @@ class MskControllerIntegrationTest {
         String missing = "arn:aws:kafka:us-east-1:000000000000:cluster/nope/00000000-0000-0000-0000-000000000000";
 
         given()
-            .urlEncodingEnabled(false)
         .when()
-            .get("/v1/tags/" + missing)
+            .get("/v1/tags/{arn}", missing)
         .then()
             .statusCode(404);
     }

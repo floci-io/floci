@@ -1,9 +1,8 @@
 package io.floci.aws.services.eventbridge;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceRegistry;
@@ -23,6 +22,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.MockMakers;
 import org.mockito.MockedStatic;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.function.Supplier;
@@ -59,7 +60,7 @@ class EventBridgeRedshiftDataTargetTest {
         EmulatorConfig config = mock(EmulatorConfig.class);
         when(config.baseUrl()).thenReturn("http://localhost:4566");
         invoker = new EventBridgeInvoker(mock(LambdaService.class), mock(SqsService.class), mock(SnsService.class),
-                redshiftDataService, serviceRegistry, new ObjectMapper(), config);
+                redshiftDataService, serviceRegistry, JacksonConfig.jsonMapper(), config);
     }
 
     @Test
@@ -100,11 +101,11 @@ class EventBridgeRedshiftDataTargetTest {
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(redshiftDataService).executeStatement(request.capture(), eq("us-east-1"), eq(ROLE_ARN));
-        assertEquals("dev", request.getValue().path("Database").asText());
-        assertEquals("admin", request.getValue().path("DbUser").asText());
-        assertEquals("secret-arn", request.getValue().path("SecretArn").asText());
-        assertEquals("event-statement", request.getValue().path("StatementName").asText());
-        assertEquals("select 42", request.getValue().path("Sql").asText());
+        assertEquals("dev", request.getValue().path("Database").asString());
+        assertEquals("admin", request.getValue().path("DbUser").asString());
+        assertEquals("secret-arn", request.getValue().path("SecretArn").asString());
+        assertEquals("event-statement", request.getValue().path("StatementName").asString());
+        assertEquals("select 42", request.getValue().path("Sql").asString());
         assertEquals("$.detail.database", parameters.getDatabase());
     }
 
@@ -125,10 +126,10 @@ class EventBridgeRedshiftDataTargetTest {
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         if (batch) {
             verify(redshiftDataService).batchExecuteStatement(request.capture(), eq("us-east-1"), eq(ROLE_ARN));
-            assertEquals("select 1", request.getValue().path("Sqls").get(0).asText());
+            assertEquals("select 1", request.getValue().path("Sqls").get(0).asString());
         } else {
             verify(redshiftDataService).executeStatement(request.capture(), eq("us-east-1"), eq(ROLE_ARN));
-            assertEquals("select 1", request.getValue().path("Sql").asText());
+            assertEquals("select 1", request.getValue().path("Sql").asString());
         }
     }
 
@@ -143,9 +144,9 @@ class EventBridgeRedshiftDataTargetTest {
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(redshiftDataService).batchExecuteStatement(request.capture(), eq("us-west-2"), eq(ROLE_ARN));
-        assertEquals("select 42", request.getValue().path("Sqls").get(0).asText());
-        assertEquals("select 43", request.getValue().path("Sqls").get(1).asText());
-        assertEquals("select '$.detail.literal'", request.getValue().path("Sqls").get(2).asText());
+        assertEquals("select 42", request.getValue().path("Sqls").get(0).asString());
+        assertEquals("select 43", request.getValue().path("Sqls").get(1).asString());
+        assertEquals("select '$.detail.literal'", request.getValue().path("Sqls").get(2).asString());
     }
 
     @Test
@@ -161,11 +162,11 @@ class EventBridgeRedshiftDataTargetTest {
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(redshiftDataService).executeStatement(request.capture(), eq("us-east-1"), eq(ROLE_ARN));
-        assertEquals("warehouse", request.getValue().path("ClusterIdentifier").asText());
-        assertEquals("dev", request.getValue().path("Database").asText());
-        assertEquals("event_user", request.getValue().path("DbUser").asText());
-        assertEquals("select 1", request.getValue().path("Sql").asText());
-        assertEquals("event-rule", request.getValue().path("StatementName").asText());
+        assertEquals("warehouse", request.getValue().path("ClusterIdentifier").asString());
+        assertEquals("dev", request.getValue().path("Database").asString());
+        assertEquals("event_user", request.getValue().path("DbUser").asString());
+        assertEquals("select 1", request.getValue().path("Sql").asString());
+        assertEquals("event-rule", request.getValue().path("StatementName").asString());
         assertEquals(true, request.getValue().path("WithEvent").asBoolean());
     }
 
@@ -181,15 +182,15 @@ class EventBridgeRedshiftDataTargetTest {
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(redshiftDataService).batchExecuteStatement(request.capture(), eq("us-west-2"), eq(ROLE_ARN));
-        assertEquals(WORKGROUP_ARN, request.getValue().path("WorkgroupName").asText());
-        assertEquals("dev", request.getValue().path("Database").asText());
-        assertEquals(parameters.getSecretManagerArn(), request.getValue().path("SecretArn").asText());
+        assertEquals(WORKGROUP_ARN, request.getValue().path("WorkgroupName").asString());
+        assertEquals("dev", request.getValue().path("Database").asString());
+        assertEquals(parameters.getSecretManagerArn(), request.getValue().path("SecretArn").asString());
         assertEquals(2, request.getValue().path("Sqls").size());
     }
 
     @Test
     void readsRedshiftDataParametersUsingAwsMemberNames() throws Exception {
-        ObjectMapper objectMapper = new ObjectMapper();
+        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         RedshiftDataParameters parameters = objectMapper.convertValue(
                 objectMapper.readTree("{\"Database\":\"dev\",\"SecretManagerArn\":\"secret\",\"Sql\":\"select 1\"}"),
                 RedshiftDataParameters.class);
@@ -198,8 +199,8 @@ class EventBridgeRedshiftDataTargetTest {
         assertEquals("secret", parameters.getSecretManagerArn());
         assertEquals("select 1", parameters.getSql());
         JsonNode response = objectMapper.valueToTree(parameters);
-        assertEquals("dev", response.path("Database").asText());
-        assertEquals("secret", response.path("SecretManagerArn").asText());
+        assertEquals("dev", response.path("Database").asString());
+        assertEquals("secret", response.path("SecretManagerArn").asString());
     }
 
     @Test
@@ -207,7 +208,7 @@ class EventBridgeRedshiftDataTargetTest {
         EmulatorConfig config = mock(EmulatorConfig.class);
         when(config.baseUrl()).thenReturn("http://localhost:4566");
         EventBridgeInvoker bareInvoker = new EventBridgeInvoker(mock(LambdaService.class), mock(SqsService.class),
-                mock(SnsService.class), redshiftDataService, null, new ObjectMapper(), config);
+                mock(SnsService.class), redshiftDataService, null, JacksonConfig.jsonMapper(), config);
         Target target = target(CLUSTER_ARN);
         RedshiftDataParameters parameters = parameters("dev");
         parameters.setSql("select 1");
@@ -226,7 +227,7 @@ class EventBridgeRedshiftDataTargetTest {
         EventBridgeInvoker scopedInvoker = new EventBridgeInvoker(
                 mock(LambdaService.class), mock(SqsService.class), mock(SnsService.class),
                 null, null, null, null, null, null,
-                redshiftDataService, null, serviceRegistry, resolver, new ObjectMapper(), config);
+                redshiftDataService, null, serviceRegistry, resolver, JacksonConfig.jsonMapper(), config);
 
         Target target = target(CLUSTER_ARN);
         RedshiftDataParameters parameters = parameters("dev");
@@ -235,12 +236,12 @@ class EventBridgeRedshiftDataTargetTest {
 
         try (MockedStatic<RequestScopes> scopes =
                      mockStatic(RequestScopes.class, withSettings().mockMaker(MockMakers.INLINE))) {
-            scopes.when(() -> RequestScopes.callAs(eq("999999999999"), eq("us-east-1"), any(Supplier.class)))
+            scopes.when(() -> RequestScopes.callAsService(eq("999999999999"), eq("us-east-1"), any(Supplier.class)))
                     .thenAnswer(invocation -> invocation.<Supplier<?>>getArgument(2).get());
 
             scopedInvoker.invokeTarget(target, EVENT, "us-east-1");
 
-            scopes.verify(() -> RequestScopes.callAs(eq("999999999999"), eq("us-east-1"), any(Supplier.class)));
+            scopes.verify(() -> RequestScopes.callAsService(eq("999999999999"), eq("us-east-1"), any(Supplier.class)));
         }
     }
 

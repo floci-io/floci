@@ -1,12 +1,12 @@
 package io.floci.aws.services.redshiftdata;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Optional;
@@ -38,7 +38,7 @@ class RedshiftDataTargetSubmitterServiceTest {
     @BeforeEach
     void setUp() {
         dataService = mock(RedshiftDataService.class);
-        submitter = new RedshiftDataTargetSubmitter(dataService, new ObjectMapper());
+        submitter = new RedshiftDataTargetSubmitter(dataService, JacksonConfig.jsonMapper());
     }
 
     @Test
@@ -50,11 +50,11 @@ class RedshiftDataTargetSubmitterServiceTest {
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.captor();
         verify(dataService).executeStatement(request.capture(), eq(REGION), eq(ROLE));
-        assertEquals("analytics", request.getValue().path("ClusterIdentifier").asText());
-        assertEquals("dev", request.getValue().path("Database").asText());
-        assertEquals("admin", request.getValue().path("DbUser").asText());
-        assertEquals("INSERT INTO t VALUES (1)", request.getValue().path("Sql").asText());
-        assertEquals("load", request.getValue().path("StatementName").asText());
+        assertEquals("analytics", request.getValue().path("ClusterIdentifier").asString());
+        assertEquals("dev", request.getValue().path("Database").asString());
+        assertEquals("admin", request.getValue().path("DbUser").asString());
+        assertEquals("INSERT INTO t VALUES (1)", request.getValue().path("Sql").asString());
+        assertEquals("load", request.getValue().path("StatementName").asString());
         assertTrue(request.getValue().path("WithEvent").asBoolean());
     }
 
@@ -67,7 +67,7 @@ class RedshiftDataTargetSubmitterServiceTest {
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.captor();
         verify(dataService).batchExecuteStatement(request.capture(), eq(REGION), eq(ROLE));
-        assertEquals(WORKGROUP, request.getValue().path("WorkgroupName").asText());
+        assertEquals(WORKGROUP, request.getValue().path("WorkgroupName").asString());
         assertEquals(2, request.getValue().path("Sqls").size());
         verify(dataService, never()).executeStatement(any(), any(), any());
     }

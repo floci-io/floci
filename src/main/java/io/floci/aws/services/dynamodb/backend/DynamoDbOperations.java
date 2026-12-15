@@ -1,8 +1,9 @@
 package io.floci.aws.services.dynamodb.backend;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.MissingNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.MissingNode;
 
 import java.util.List;
 import java.util.Map;
@@ -60,7 +61,7 @@ public interface DynamoDbOperations {
 
         private static String text(JsonNode node, String field) {
             JsonNode value = node.get(field);
-            return value == null || value.isNull() ? null : value.asText();
+            return value == null || value.isNull() ? null : JsonNodes.asText(value);
         }
     }
 

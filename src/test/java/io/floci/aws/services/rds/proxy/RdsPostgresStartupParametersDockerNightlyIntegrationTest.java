@@ -2,6 +2,7 @@ package io.floci.aws.services.rds.proxy;
 
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.core.common.docker.ContainerExec;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.testutil.SigV4TokenTestHelper;
 import io.quarkus.test.junit.QuarkusTest;
@@ -12,7 +13,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -29,8 +29,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 /**
  * The parameters a client puts in its PostgreSQL StartupMessage reach the instance through the
  * proxy, as they reach an RDS for PostgreSQL endpoint: {@code options} and
- * {@code application_name} here, for a password login and for an IAM login whose session the
- * proxy hands over to the token's role.
+ * {@code application_name} here, for a password login and for an IAM login, which logs in as the
+ * token's role.
  */
 @QuarkusTest
 @Tag("docker")
@@ -51,15 +51,6 @@ class RdsPostgresStartupParametersDockerNightlyIntegrationTest {
         assumeDocker();
     }
 
-    /**
-     * DriverManager only hands out a driver the caller's class loader can see. After a Quarkus
-     * restart the first connection would find none, so PgJDBC is loaded through this test's loader first.
-     */
-    @BeforeEach
-    void registerPostgresDriver() throws ClassNotFoundException {
-        Class.forName("org.postgresql.Driver");
-    }
-
     @Test
     void clientStartupParametersApplyToTheSession() throws Exception {
         String dbId = "startup-params-" + Long.toString(System.nanoTime(), 36);
@@ -72,7 +63,7 @@ class RdsPostgresStartupParametersDockerNightlyIntegrationTest {
             properties.setProperty("options", "-c search_path=floci_opts -c work_mem=64MB");
             properties.setProperty("ApplicationName", "floci-startup-params");
 
-            try (Connection connection = DriverManager.getConnection(
+            try (Connection connection = JdbcConnections.open(
                     "jdbc:postgresql://127.0.0.1:" + port + "/appdb", properties)) {
                 assertThat(show(connection, "search_path"), equalTo("floci_opts"));
                 assertThat(show(connection, "work_mem"), equalTo("64MB"));
@@ -100,7 +91,7 @@ class RdsPostgresStartupParametersDockerNightlyIntegrationTest {
             iam.setProperty("options", "-c search_path=floci_opts -c work_mem=64MB");
             iam.setProperty("ApplicationName", "floci's startup params");
 
-            try (Connection connection = DriverManager.getConnection(jdbcUrl(port), iam)) {
+            try (Connection connection = JdbcConnections.open(jdbcUrl(port), iam)) {
                 assertThat(show(connection, "search_path"), equalTo("floci_opts"));
                 assertThat(show(connection, "work_mem"), equalTo("64MB"));
                 assertThat(show(connection, "application_name"), equalTo("floci's startup params"));
@@ -119,14 +110,24 @@ class RdsPostgresStartupParametersDockerNightlyIntegrationTest {
             asMaster(port, "CREATE ROLE app_user LOGIN", "GRANT rds_iam TO app_user");
 
             for (String options : new String[] {
-                    "-c session_authorization=" + MASTER_USER,
                     "-c session_replication_role=replica --Session-Authorization=" + MASTER_USER,
                     "-c role=" + MASTER_USER}) {
                 Properties iam = iamLogin(port, "app_user");
                 iam.setProperty("options", options);
                 SQLException refused = assertThrows(SQLException.class,
-                        () -> DriverManager.getConnection(jdbcUrl(port), iam).close(), options);
+                        () -> JdbcConnections.open(jdbcUrl(port), iam).close(), options);
                 assertThat(options, refused.getSQLState(), equalTo("42501"));
+            }
+
+            // The login's own user outranks a session_authorization the client asks for: PostgreSQL 16 ignores
+            // the request and 17 refuses it, and either way the session is the role's.
+            Properties iam = iamLogin(port, "app_user");
+            iam.setProperty("options", "-c session_authorization=" + MASTER_USER);
+            try (Connection connection = JdbcConnections.open(jdbcUrl(port), iam)) {
+                assertThat(show(connection, "session_authorization"), equalTo("app_user"));
+                assertThat(show(connection, "is_superuser"), equalTo("off"));
+            } catch (SQLException refused) {
+                assertThat(refused.getSQLState(), equalTo("42501"));
             }
         } finally {
             deleteInstance(dbId);
@@ -158,7 +159,7 @@ class RdsPostgresStartupParametersDockerNightlyIntegrationTest {
             Properties iam = iamLogin(port, "app_user");
             iam.setProperty("options", "-c statement_timeout=9s");
 
-            try (Connection connection = DriverManager.getConnection(jdbcUrl(port), iam)) {
+            try (Connection connection = JdbcConnections.open(jdbcUrl(port), iam)) {
                 assertThat(show(connection, "work_mem"), equalTo("48MB"));
                 assertThat(show(connection, "statement_timeout"), equalTo("9s"));
                 assertThat(show(connection, "log_min_duration_statement"), equalTo("1s"));
@@ -166,14 +167,14 @@ class RdsPostgresStartupParametersDockerNightlyIntegrationTest {
                 assertThat(show(connection, "session_authorization"), equalTo("app_user"));
                 assertThat(show(connection, "floci.note"), equalTo("café"));
 
-                // As at login, the role's defaults are what RESET returns to, so the role cannot
-                // shed a superuser-only one its administrator set.
+                // As at any login, RESET returns to the role's defaults, so the role cannot shed a
+                // superuser-only one its administrator set, and to the client's own startup parameters.
                 try (Statement statement = connection.createStatement()) {
                     statement.execute("RESET ALL");
                 }
                 assertThat(show(connection, "work_mem"), equalTo("48MB"));
                 assertThat(show(connection, "log_min_duration_statement"), equalTo("1s"));
-                assertThat(show(connection, "statement_timeout"), equalTo("7s"));
+                assertThat(show(connection, "statement_timeout"), equalTo("9s"));
             }
         } finally {
             deleteInstance(dbId);
@@ -186,7 +187,7 @@ class RdsPostgresStartupParametersDockerNightlyIntegrationTest {
         master.setProperty("user", MASTER_USER);
         master.setProperty("password", MASTER_PASSWORD);
         master.setProperty("sslmode", "disable");
-        try (Connection connection = DriverManager.getConnection(jdbcUrl(port), master);
+        try (Connection connection = JdbcConnections.open(jdbcUrl(port), master);
              Statement statement = connection.createStatement()) {
             for (String sql : statements) {
                 statement.execute(sql);

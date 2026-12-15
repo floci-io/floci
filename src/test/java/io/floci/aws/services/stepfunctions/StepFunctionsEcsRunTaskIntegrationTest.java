@@ -1,7 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -10,6 +9,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.*;
@@ -39,7 +40,7 @@ class StepFunctionsEcsRunTaskIntegrationTest {
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/test-role";
     private static final String CLUSTER = "sfn-ecs-cluster";
     private static final String TASK_FAMILY = "sfn-ecs-task";
-    private static final ObjectMapper mapper = new ObjectMapper();
+    private static final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -77,9 +78,9 @@ class StepFunctionsEcsRunTaskIntegrationTest {
         assertTrue(result.has("Failures"), "expected PascalCase Failures: " + output);
         assertEquals(1, result.path("Tasks").size());
         JsonNode task = result.path("Tasks").get(0);
-        assertFalse(task.path("TaskArn").asText().isBlank(), "TaskArn should be populated");
-        assertFalse(task.path("LastStatus").asText().isBlank(), "LastStatus should be populated");
-        assertTrue(task.path("TaskDefinitionArn").asText().contains(TASK_FAMILY));
+        assertFalse(task.path("TaskArn").asString().isBlank(), "TaskArn should be populated");
+        assertFalse(task.path("LastStatus").asString().isBlank(), "LastStatus should be populated");
+        assertTrue(task.path("TaskDefinitionArn").asString().contains(TASK_FAMILY));
         // Casing bridge must not leak lowerCamelCase keys into the state output.
         assertTrue(task.path("taskArn").isMissingNode(), "lowerCamelCase keys must not leak");
     }

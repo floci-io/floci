@@ -1,11 +1,12 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.eventbridgev2.model.SubscriberV2;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
@@ -22,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class WebhookEventsTest {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     // ──────────────────────────── Body ────────────────────────────
 
@@ -165,9 +166,9 @@ class WebhookEventsTest {
     @Test
     void theIngestionTimeAlwaysHasThreeFractionDigits() throws Exception {
         assertEquals("2026-11-25T05:59:02.000Z", event("1", Map.of(), "g", Instant.parse("2026-11-25T05:59:02Z"), "1")
-                .systemMetadata().get("aws:IngestionTime").asText());
+                .systemMetadata().get("aws:IngestionTime").asString());
         assertEquals("2026-11-25T05:59:02.500Z", event("1", Map.of(), "g", Instant.parse("2026-11-25T05:59:02.5Z"),
-                "1").systemMetadata().get("aws:IngestionTime").asText());
+                "1").systemMetadata().get("aws:IngestionTime").asString());
     }
 
     @Test

@@ -37,6 +37,8 @@ class Ec2ImageCatalogTest {
                 "ami-ubuntu2204",
                 "ami-ubuntu2404-arm64",
                 "ami-ubuntu2404-amd64",
+                "ami-ubuntu2604-arm64",
+                "ami-ubuntu2604-amd64",
                 "ami-ubuntu2404-cloud-arm64",
                 "ami-debian12",
                 "ami-alpine",

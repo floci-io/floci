@@ -1,15 +1,11 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisRecord;
@@ -25,6 +21,11 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -45,6 +46,7 @@ public class KinesisEventSourcePoller implements Resettable {
 
     private static final Logger LOG = Logger.getLogger(KinesisEventSourcePoller.class);
     private static final String BATCH_INFO_NAME = "KinesisBatchInfo";
+    private static final String STREAM = "stream";
 
     private final Vertx vertx;
     private final KinesisService kinesisService;
@@ -108,7 +110,7 @@ public class KinesisEventSourcePoller implements Resettable {
     public void startPersistedPollers() {
         List<EventSourceMapping> esms = esmStore.listAll();
         for (EventSourceMapping esm : esms) {
-            if (esm.isEnabled() && esm.getEventSourceArn().contains(":kinesis:")) {
+            if (esm.isEnabled() && AwsArnUtils.isArnFor(esm.getEventSourceArn(), "kinesis")) {
                 startPolling(esm);
             }
         }
@@ -462,7 +464,7 @@ public class KinesisEventSourcePoller implements Resettable {
             } else {
                 node.set("data", parsed);
             }
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             node.put("data", decoded);
         }
         return node;
@@ -505,11 +507,11 @@ public class KinesisEventSourcePoller implements Resettable {
             int lowestFailedIndex = fetched.size();
             for (JsonNode item : failures) {
                 JsonNode identifier = item.get("itemIdentifier");
-                if (identifier == null || identifier.isNull() || identifier.asText().isEmpty()) {
+                if (identifier == null || identifier.isNull() || JsonNodes.asText(identifier).isEmpty()) {
                     return retryWholeBatch(esm, previousCheckpoint,
                             "entry has a missing, null or empty itemIdentifier");
                 }
-                String sequenceNumber = identifier.asText();
+                String sequenceNumber = JsonNodes.asText(identifier);
                 Integer index = fetchedIndexes.get(sequenceNumber);
                 if (index == null || !deliveredSequences.contains(sequenceNumber)) {
                     return retryWholeBatch(esm, previousCheckpoint,
@@ -556,11 +558,11 @@ public class KinesisEventSourcePoller implements Resettable {
      * malformed ARN names no stream rather than a real one.
      */
     static String streamNameFromArn(String arn) {
-        int streamIdx = arn.indexOf(":stream/");
-        if (streamIdx < 0) {
-            return arn.substring(arn.lastIndexOf("/") + 1);
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        if (!STREAM.equals(parsed.resourceType())) {
+            return parsed.resource().indexOf('/') < 0 ? arn : parsed.resourceId();
         }
-        String after = arn.substring(streamIdx + ":stream/".length());
+        String after = parsed.resource().substring(STREAM.length() + 1);
         int consumer = after.indexOf("/consumer/");
         return consumer >= 0 ? after.substring(0, consumer) : after;
     }

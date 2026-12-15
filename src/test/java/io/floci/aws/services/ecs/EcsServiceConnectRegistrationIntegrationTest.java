@@ -32,6 +32,7 @@ import java.util.Map;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -161,7 +162,7 @@ class EcsServiceConnectRegistrationIntegrationTest {
         Map<String, ServiceSummary> inNamespace = cloudMapServices();
         assertEquals(1, inNamespace.size());
         String name = inNamespace.keySet().iterator().next();
-        assertTrue(name.matches("aws-ecs-sc\\.client\\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+        assertTrue(name.matches("aws-ecs-sc\\.client\\." + UUID_PATTERN
                 + "\\.client-svc"), name);
         assertEquals(List.of(resource(name, inNamespace.get(name).arn())),
                 created.deployments().getFirst().serviceConnectResources());

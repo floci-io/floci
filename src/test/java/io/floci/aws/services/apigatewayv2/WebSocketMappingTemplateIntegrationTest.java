@@ -1,14 +1,15 @@
 package io.floci.aws.services.apigatewayv2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.InetAddress;
@@ -36,7 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 @QuarkusTest
 class WebSocketMappingTemplateIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String MESSAGE = "{\"action\":\"x\",\"hello\":\"world\"}";
 
     @TestHTTPResource("/")
@@ -123,14 +124,14 @@ class WebSocketMappingTemplateIntegrationTest {
         send(MESSAGE);
 
         JsonNode context = MAPPER.readTree(nextRequest());
-        assertEquals("x", context.path("routeKey").asText());
-        assertEquals("MESSAGE", context.path("eventType").asText());
-        assertEquals(apiId, context.path("apiId").asText());
-        assertEquals("dev", context.path("stage").asText());
-        assertEquals("127.0.0.1", context.path("sourceIp").asText());
+        assertEquals("x", context.path("routeKey").asString());
+        assertEquals("MESSAGE", context.path("eventType").asString());
+        assertEquals(apiId, context.path("apiId").asString());
+        assertEquals("dev", context.path("stage").asString());
+        assertEquals("127.0.0.1", context.path("sourceIp").asString());
         context.properties().forEach(member -> {
-            assertFalse(member.getValue().asText().isEmpty(), member.getKey() + " is empty");
-            assertFalse(member.getValue().asText().startsWith("$"), member.getKey() + " was left unresolved");
+            assertFalse(member.getValue().asString().isEmpty(), member.getKey() + " is empty");
+            assertFalse(member.getValue().asString().startsWith("$"), member.getKey() + " was left unresolved");
         });
     }
 
@@ -141,9 +142,9 @@ class WebSocketMappingTemplateIntegrationTest {
 
         JsonNode reply = MAPPER.readTree(sendAndAwaitReply(MESSAGE));
 
-        assertEquals("backend", reply.path("reply").path("from").asText());
-        assertEquals("dev", reply.path("stage").asText());
-        assertEquals(nextRequest(), reply.path("connectionId").asText());
+        assertEquals("backend", reply.path("reply").path("from").asString());
+        assertEquals("dev", reply.path("stage").asString());
+        assertEquals(nextRequest(), reply.path("connectionId").asString());
     }
 
     @Test

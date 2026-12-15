@@ -1,13 +1,14 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
@@ -29,7 +30,7 @@ class ApiGatewayAuthorizerContextIntegrationTest {
     private static final String AUTHORIZER_FUNCTION = "apigw-authorizer-context-auth";
     private static final String PROXY_FUNCTION = "apigw-authorizer-context-proxy";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/lambda-role";
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
 
     private static String apiId;
     private static String rootId;
@@ -291,13 +292,13 @@ class ApiGatewayAuthorizerContextIntegrationTest {
         JsonNode authorizer = payload.path("authorizer");
 
         assertTrue(payload.path("hasAuthorizer").asBoolean());
-        assertEquals("test-user", authorizer.path("principalId").asText());
-        assertEquals("ORG001", authorizer.path("org_id").asText());
-        assertEquals("test-user", authorizer.path("sub").asText());
-        assertEquals("my-client", authorizer.path("client_id").asText());
+        assertEquals("test-user", authorizer.path("principalId").asString());
+        assertEquals("ORG001", authorizer.path("org_id").asString());
+        assertEquals("test-user", authorizer.path("sub").asString());
+        assertEquals("my-client", authorizer.path("client_id").asString());
         assertEquals(
                 "arn:aws:execute-api:us-east-1:000000000000:" + apiId + "/test/PUT/secured",
-                authorizer.path("methodArn").asText());
+                authorizer.path("methodArn").asString());
     }
 
     @Test
@@ -313,14 +314,14 @@ class ApiGatewayAuthorizerContextIntegrationTest {
                 .extract().asString();
 
         JsonNode payload = OBJECT_MAPPER.readTree(response);
-        assertEquals("test-user", payload.path("principalId").asText());
+        assertEquals("test-user", payload.path("principalId").asString());
         assertTrue(payload.path("numberIsString").asBoolean());
         assertTrue(payload.path("booleanIsString").asBoolean());
-        assertEquals("test-user", payload.path("request").path("principalId").asText());
+        assertEquals("test-user", payload.path("request").path("principalId").asString());
         assertTrue(payload.path("request").path("numberIsString").asBoolean());
         assertTrue(payload.path("request").path("booleanIsString").asBoolean());
-        assertEquals("KEY-123", payload.path("request").path("keyId").asText());
-        assertEquals("t-9", payload.path("request").path("tenant").asText());
+        assertEquals("KEY-123", payload.path("request").path("keyId").asString());
+        assertEquals("t-9", payload.path("request").path("tenant").asString());
     }
 
     @Test

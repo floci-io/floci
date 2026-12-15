@@ -1,0 +1,20 @@
+defaultDockerImage: example/base:1
+images:
+  - imageId: ami-eks-worker-x86-64
+    publicParameterNames:
+      - /aws/service/eks/optimized-ami/{k8s-version}/amazon-linux-2023/x86_64/standard/recommended/image_id
+    dockerImage: example/eks-worker:1
+    name: eks-worker-x86-64
+    description: EKS optimized Amazon Linux 2023 whose kubelet registers its node
+    architecture: x86_64
+    creationDate: '2026-01-01T00:00:00.000Z'
+    guestRuntime: systemd
+    kubeletRegistersNode: true
+  - imageId: ami-eks-simulated-arm64
+    publicParameterNames:
+      - /aws/service/eks/optimized-ami/{k8s-version}/amazon-linux-2023/arm64/standard/recommended/image_id
+    dockerImage: example/base:1
+    name: eks-simulated-arm64
+    description: EKS optimized Amazon Linux 2023 whose node Floci registers
+    architecture: arm64
+    creationDate: '2026-01-01T00:00:00.000Z'

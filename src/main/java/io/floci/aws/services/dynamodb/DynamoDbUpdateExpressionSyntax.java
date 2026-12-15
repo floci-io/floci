@@ -1,11 +1,15 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.dynamodb.ExpressionEvaluator.Token;
 import io.floci.aws.services.dynamodb.ExpressionEvaluator.TokenType;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -58,6 +62,95 @@ final class DynamoDbUpdateExpressionSyntax {
         DynamoDbUpdateExpressionSyntax syntax = new DynamoDbUpdateExpressionSyntax(expression, names, values);
         syntax.readSections();
         syntax.checkActions();
+    }
+
+    static ArrayNode resolvedActions(String expression, JsonNode names, JsonNode values) {
+        DynamoDbUpdateExpressionSyntax syntax = new DynamoDbUpdateExpressionSyntax(expression, names, values);
+        syntax.readSections();
+        List<ArrayNode> resolved = new ArrayList<>();
+        for (Action action : syntax.actions) {
+            resolved.add(DynamoDbTransactionFingerprint.array(action.section(), syntax.resolved(action.target()),
+                    action.value() == null ? JsonNodeFactory.instance.nullNode() : syntax.resolved(action.value())));
+        }
+        resolved.sort(Comparator.comparing(ArrayNode::toString));
+        ArrayNode result = JsonNodeFactory.instance.arrayNode();
+        resolved.forEach(result::add);
+        return result;
+    }
+
+    record KnownAssignment(String attribute, String type, String reportedType, JsonNode value) {}
+
+    static List<KnownAssignment> knownAssignments(String expression, JsonNode names, JsonNode values) {
+        List<KnownAssignment> known = new ArrayList<>();
+        try {
+            DynamoDbUpdateExpressionSyntax syntax = new DynamoDbUpdateExpressionSyntax(expression, names, values);
+            syntax.readSections();
+            for (Action action : syntax.actions) {
+                KnownAssignment assignment = syntax.knownAssignment(action);
+                if (assignment != null) {
+                    known.add(assignment);
+                }
+            }
+        } catch (AwsException ignored) {
+            // The update itself reports an invalid expression or value.
+            return List.of();
+        }
+        return known;
+    }
+
+    private KnownAssignment knownAssignment(Action action) {
+        if (action.value() == null || action.target().elements().size() != 1
+                || !"SET".equals(action.section()) && !"ADD".equals(action.section())) {
+            return null;
+        }
+        Token name = action.target().names().getFirst();
+        String attribute = ExpressionEvaluator.resolveAttributeName(name.value(), names);
+        Operand operand = action.value();
+        while (operand instanceof Group group) {
+            operand = group.inner();
+        }
+        return switch (operand) {
+            case ValueOperand value when values != null && values.has(value.placeholder().value()) -> {
+                JsonNode node = values.get(value.placeholder().value());
+                String type = DynamoDbAttributeValueValidator.typeOf(node);
+                yield new KnownAssignment(attribute, type, type, node);
+            }
+            case Call call when "list_append".equals(call.function().value()) ->
+                    new KnownAssignment(attribute, "L", "L", null);
+            case Sum ignored -> new KnownAssignment(attribute, "N", "{N,HD,DOUBLE,FLOAT}", null);
+            default -> null;
+        };
+    }
+
+    private ArrayNode resolved(Operand operand) {
+        return switch (operand) {
+            case PathOperand path -> resolvedPath(path);
+            case ValueOperand value -> DynamoDbTransactionFingerprint.array("value",
+                    DynamoDbTransactionFingerprint.placeholderValue(value.placeholder().value(), values));
+            case Call call -> {
+                ArrayNode arguments = JsonNodeFactory.instance.arrayNode();
+                for (Operand argument : call.arguments()) {
+                    arguments.add(resolved(argument));
+                }
+                yield DynamoDbTransactionFingerprint.array("call",
+                        JsonNodeFactory.instance.textNode(call.function().value()), arguments);
+            }
+            case Sum sum -> DynamoDbTransactionFingerprint.array("sum",
+                    JsonNodeFactory.instance.textNode(sum.sign().value()), resolved(sum.left()), resolved(sum.right()));
+            case Group group -> resolved(group.inner());
+        };
+    }
+
+    private ArrayNode resolvedPath(PathOperand path) {
+        ArrayNode node = DynamoDbTransactionFingerprint.array("path");
+        for (Token element : path.elements()) {
+            switch (element.type()) {
+                case NUMBER -> node.add(new BigInteger(element.value()));
+                case NAME_REF -> node.add(ExpressionEvaluator.resolveAttributeName(element.value(), names));
+                default -> node.add(element.value());
+            }
+        }
+        return node;
     }
 
     static void checkPaths(String expression, JsonNode names) {

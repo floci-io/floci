@@ -1,7 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -13,6 +13,7 @@ import io.floci.aws.services.ec2.model.SecurityGroupRule;
 import io.floci.aws.services.ec2.model.UserIdGroupPair;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Map;
@@ -109,10 +110,10 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
         String protocol = resolve(rule, "IpProtocol", engine);
         perm.setIpProtocol(protocol != null ? protocol : "-1");
         if (rule != null && rule.hasNonNull("FromPort")) {
-            perm.setFromPort(rule.get("FromPort").asInt());
+            perm.setFromPort(JsonNodes.asInt(rule.get("FromPort"), 0));
         }
         if (rule != null && rule.hasNonNull("ToPort")) {
-            perm.setToPort(rule.get("ToPort").asInt());
+            perm.setToPort(JsonNodes.asInt(rule.get("ToPort"), 0));
         }
         // One Description property covers whichever peer the rule names, matching CloudFormation.
         String description = resolve(rule, "Description", engine);

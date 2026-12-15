@@ -1,14 +1,10 @@
 package io.floci.aws.services.eventbridge;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.common.RequestContext;
-import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.aws.services.eventbridge.EventBridgeTargetLookupFixtures.RawStores;
 import io.floci.aws.services.eventbridge.model.ApiDestination;
 import io.floci.aws.services.eventbridge.model.Connection;
-import jakarta.enterprise.inject.Instance;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 
 import java.util.HashSet;
@@ -20,9 +16,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.spy;
-import static org.mockito.Mockito.when;
 
 /**
  * A connection or API destination saved before stores kept accounts apart sits under a bare key of the default
@@ -112,18 +105,9 @@ class EventBridgeLegacyByNameOwnerTest {
 
     /** A service whose stores and resolver read {@code account} from the request, as they do in a running Floci. */
     private EventBridgeService service(String account) {
-        RequestContext request = new RequestContext();
-        request.setAccountId(account);
-        @SuppressWarnings("unchecked")
-        Instance<RequestContext> context = mock(Instance.class);
-        when(context.get()).thenReturn(request);
-        RegionResolver regions = spy(new RegionResolver(REGION, ACCOUNT));
-        when(regions.getAccountId()).thenReturn(account);
-        return new EventBridgeService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
-                new AccountAwareStorageBackend<>(connections, context, ACCOUNT),
-                new AccountAwareStorageBackend<>(destinations, context, ACCOUNT),
-                regions, new ObjectMapper(), null, null, null, null, null, null);
+        return EventBridgeTargetLookupFixtures.calledBy(account, ACCOUNT, REGION, new RawStores(new InMemoryStorage<>(),
+                new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), connections, destinations));
     }
 
     private static Connection connection() {

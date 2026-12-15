@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -8,6 +7,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoAction;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoJson;
@@ -23,7 +23,6 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * Provisions an {@code AWS::Cognito::UserPoolDomain} through a CloudFormation stack, laid out the
@@ -178,9 +177,9 @@ class CognitoCfnIntegrationTest {
         assertCertificateConsumers(certificateArn, 1);
 
         JsonNode description = describeDomain(DOMAIN);
-        assertEquals(poolId, description.path("UserPoolId").asText());
-        assertEquals(aliasTarget, description.path("CloudFrontDistribution").asText());
-        assertEquals(certificateArn, description.path("CustomDomainConfig").path("CertificateArn").asText());
+        assertEquals(poolId, description.path("UserPoolId").asString());
+        assertEquals(aliasTarget, description.path("CloudFrontDistribution").asString());
+        assertEquals(certificateArn, description.path("CustomDomainConfig").path("CertificateArn").asString());
         assertEquals(2, description.path("ManagedLoginVersion").asInt());
 
         // Rotation: a new certificate resource takes over and the old one leaves the template. The
@@ -192,8 +191,8 @@ class CognitoCfnIntegrationTest {
         String renewedCertificateArn = outputValue(stacks, "CertArn");
         assertNotEquals(certificateArn, renewedCertificateArn);
         description = describeDomain(DOMAIN);
-        assertEquals(renewedCertificateArn, description.path("CustomDomainConfig").path("CertificateArn").asText());
-        assertEquals(aliasTarget, description.path("CloudFrontDistribution").asText(),
+        assertEquals(renewedCertificateArn, description.path("CustomDomainConfig").path("CertificateArn").asString());
+        assertEquals(aliasTarget, description.path("CloudFrontDistribution").asString(),
                 "a certificate change must keep the CloudFront distribution the alias record points at");
         assertCertificateIsGone(certificateArn);
         assertCertificateConsumers(renewedCertificateArn, 1);
@@ -208,9 +207,9 @@ class CognitoCfnIntegrationTest {
         assertNotEquals(aliasTarget, replacementTarget, "the replacement is a new domain with its own distribution");
         assertDomainIsGone(DOMAIN);
         description = describeDomain(REPLACEMENT_DOMAIN);
-        assertEquals(poolId, description.path("UserPoolId").asText());
-        assertEquals(replacementTarget, description.path("CloudFrontDistribution").asText());
-        assertEquals(renewedCertificateArn, description.path("CustomDomainConfig").path("CertificateArn").asText());
+        assertEquals(poolId, description.path("UserPoolId").asString());
+        assertEquals(replacementTarget, description.path("CloudFrontDistribution").asString());
+        assertEquals(renewedCertificateArn, description.path("CustomDomainConfig").path("CertificateArn").asString());
 
         cloudFormation(CUSTOM_STACK, "DeleteStack", null);
         CfnStackWaits.awaitStackDeleted(CUSTOM_STACK);
@@ -232,7 +231,7 @@ class CognitoCfnIntegrationTest {
                 "a prefix domain has no distribution of its own, and must not resolve to the literal attribute name");
 
         JsonNode description = describeDomain(PREFIX_DOMAIN);
-        assertEquals(outputValue(stacks, "PoolId"), description.path("UserPoolId").asText());
+        assertEquals(outputValue(stacks, "PoolId"), description.path("UserPoolId").asString());
         assertFalse(description.has("CloudFrontDistribution"));
         assertFalse(description.has("CustomDomainConfig"));
 
@@ -269,13 +268,13 @@ class CognitoCfnIntegrationTest {
         // orphan-web lingers under its id; a stack in a live pool must still be able to claim it.
         String deletedPool = cognitoJson("CreateUserPool", """
             {"PoolName": "cognito-cfn-orphan-a", "UserPoolTags": {"floci:override-cognito-client-id": "use-name"}}
-            """).path("UserPool").path("Id").asText();
+            """).path("UserPool").path("Id").asString();
         cognitoAction("CreateUserPoolClient", "{\"UserPoolId\": \"" + deletedPool + "\", \"ClientName\": \"orphan-web\"}")
             .then().statusCode(200);
         cognitoAction("DeleteUserPool", "{\"UserPoolId\": \"" + deletedPool + "\"}").then().statusCode(200);
         String livePool = cognitoJson("CreateUserPool", """
             {"PoolName": "cognito-cfn-orphan-b", "UserPoolTags": {"floci:override-cognito-client-id": "use-name"}}
-            """).path("UserPool").path("Id").asText();
+            """).path("UserPool").path("Id").asString();
         String stack = "cognito-cfn-orphan-it";
 
         cloudFormation(stack, "CreateStack", overrideClientTemplate(livePool, false).replace("override-web", "orphan-web"));
@@ -293,7 +292,7 @@ class CognitoCfnIntegrationTest {
     void aReplacementThatWouldReuseADeterministicClientIdRollsTheUpdateBackWithThePriorClientIntact() throws Exception {
         String poolId = cognitoJson("CreateUserPool", """
             {"PoolName": "cognito-cfn-override-it", "UserPoolTags": {"floci:override-cognito-client-id": "use-name"}}
-            """).path("UserPool").path("Id").asText();
+            """).path("UserPool").path("Id").asString();
         cloudFormation(OVERRIDE_STACK, "CreateStack", overrideClientTemplate(poolId, false));
 
         String stacks = describeStacks(OVERRIDE_STACK, "CREATE_COMPLETE");
@@ -408,12 +407,12 @@ class CognitoCfnIntegrationTest {
     /**
      * A pool with deletion protection refuses its own delete, and the stack has to say so: on AWS
      * the resource and the stack report DELETE_FAILED with Cognito's reason, the pool stays, and
-     * the stack can only go once an update has switched the protection off.
+     * retrying stack deletion succeeds after the caller disables protection on the pool.
      */
     @Test
     void deletingAStackWhosePoolHasDeletionProtectionFailsAndLeavesThePoolUntilItIsDeactivated() throws Exception {
         String stack = "cognito-cfn-deletion-protection-it";
-        cloudFormation(stack, "CreateStack", deletionProtectionTemplate("ACTIVE"));
+        cloudFormation(stack, "CreateStack", protectedPoolTemplate());
         String stacks = describeStacks(stack, "CREATE_COMPLETE");
         String poolId = outputValue(stacks, "PoolId");
         cognitoAction("DescribeUserPool", "{\"UserPoolId\": \"" + poolId + "\"}")
@@ -429,8 +428,9 @@ class CognitoCfnIntegrationTest {
             .then().statusCode(200)
             .body("UserPool.Id", equalTo(poolId));
 
-        cloudFormation(stack, "UpdateStack", deletionProtectionTemplate("INACTIVE"));
-        describeStacks(stack, "UPDATE_COMPLETE");
+        cognitoAction("UpdateUserPool", """
+            {"UserPoolId": "%s", "DeletionProtection": "INACTIVE"}
+            """.formatted(poolId)).then().statusCode(200);
         cognitoAction("DescribeUserPool", "{\"UserPoolId\": \"" + poolId + "\"}")
             .then().statusCode(200)
             .body("UserPool.DeletionProtection", equalTo("INACTIVE"));
@@ -657,36 +657,23 @@ class CognitoCfnIntegrationTest {
             """.formatted(poolName, mfaProperties, extraResources);
     }
 
-    private static String deletionProtectionTemplate(String deletionProtection) {
+    private static String protectedPoolTemplate() {
         return """
             {
               "AWSTemplateFormatVersion": "2010-09-09",
               "Resources": {
                 "Pool": {
                   "Type": "AWS::Cognito::UserPool",
-                  "Properties": {"UserPoolName": "cognito-cfn-protected-pool", "DeletionProtection": "%s"}
+                  "Properties": {"UserPoolName": "cognito-cfn-protected-pool", "DeletionProtection": "ACTIVE"}
                 }
               },
               "Outputs": {"PoolId": {"Value": {"Ref": "Pool"}}}
             }
-            """.formatted(deletionProtection);
+            """;
     }
 
-    private static void awaitStackStatus(String stack, String expectedStatus) throws InterruptedException {
-        String body = null;
-        for (int i = 0; i < 100; i++) {
-            body = given()
-                .contentType("application/x-www-form-urlencoded")
-                .header("Authorization", CFN_AUTH)
-                .formParam("Action", "DescribeStacks")
-                .formParam("StackName", stack)
-            .when().post("/").then().extract().asString();
-            if (body.contains("<StackStatus>" + expectedStatus + "</StackStatus>")) {
-                return;
-            }
-            Thread.sleep(50);
-        }
-        fail("stack " + stack + " did not reach " + expectedStatus + " within the timeout: " + body);
+    private static void awaitStackStatus(String stack, String expectedStatus) {
+        CfnStackWaits.awaitStatus(stack, expectedStatus, CFN_AUTH);
     }
 
     private static void cloudFormation(String stack, String action, String templateBody) {

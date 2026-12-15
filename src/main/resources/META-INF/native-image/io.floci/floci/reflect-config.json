@@ -21,5 +21,17 @@
       { "name": "size", "parameterTypes": [] },
       { "name": "iterator", "parameterTypes": [] }
     ]
+  },
+  {
+    "name": "java.util.LinkedHashMap",
+    "allPublicMethods": true
+  },
+  {
+    "name": "java.util.HashMap",
+    "allPublicMethods": true
+  },
+  {
+    "name": "java.util.ArrayList",
+    "allPublicMethods": true
   }
 ]

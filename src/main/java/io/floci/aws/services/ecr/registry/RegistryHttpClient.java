@@ -1,8 +1,11 @@
 package io.floci.aws.services.ecr.registry;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.URI;
@@ -24,7 +27,7 @@ import java.util.List;
 public class RegistryHttpClient {
 
     private static final Logger LOG = Logger.getLogger(RegistryHttpClient.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final String baseUrl;
     private final HttpClient http;
@@ -44,7 +47,7 @@ public class RegistryHttpClient {
     public List<String> catalog() throws IOException, InterruptedException {
         try {
             return catalogStrict();
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             LOG.warnv("Registry catalog returned error: {0}", e.getMessage());
             return List.of();
         }
@@ -70,7 +73,7 @@ public class RegistryHttpClient {
             JsonNode root = MAPPER.readTree(resp.body());
             JsonNode repos = root.get("repositories");
             if (repos != null && repos.isArray()) {
-                repos.forEach(n -> out.add(n.asText()));
+                repos.forEach(n -> out.add(JsonNodes.asText(n)));
             }
             url = nextCatalogPage(resp.headers().firstValue("Link").orElse(null));
         }
@@ -95,7 +98,7 @@ public class RegistryHttpClient {
     public List<String> listTags(String name) throws IOException, InterruptedException {
         try {
             return listTagsStrict(name);
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             LOG.warnv("Registry tags/list returned error: {0}", e.getMessage());
             return Collections.emptyList();
         }
@@ -128,7 +131,7 @@ public class RegistryHttpClient {
             throw new IOException("Registry tags/list returned non-array tags: " + resp.body());
         }
         List<String> out = new ArrayList<>();
-        tags.forEach(n -> out.add(n.asText()));
+        tags.forEach(n -> out.add(JsonNodes.asText(n)));
         return out;
     }
 
@@ -362,7 +365,7 @@ public class RegistryHttpClient {
         try {
             JsonNode errors = MAPPER.readTree(resp.body()).path("errors");
             if (errors.isArray() && !errors.isEmpty()) {
-                code = errors.get(0).path("code").asText(null);
+                code = JsonNodes.asText(errors.get(0).path("code"), null);
             }
         } catch (Exception ignored) {
             // A body that is not the registry's error JSON leaves the code unknown.
@@ -381,11 +384,11 @@ public class RegistryHttpClient {
         }
         try {
             JsonNode root = MAPPER.readTree(manifestBody);
-            long total = root.path("config").path("size").asLong(0L);
+            long total = JsonNodes.asLong(root.path("config").path("size"), 0L);
             JsonNode layers = root.get("layers");
             if (layers != null && layers.isArray()) {
                 for (JsonNode layer : layers) {
-                    total += layer.path("size").asLong(0L);
+                    total += JsonNodes.asLong(layer.path("size"), 0L);
                 }
             }
             return total;
@@ -401,7 +404,7 @@ public class RegistryHttpClient {
         }
         try {
             JsonNode root = MAPPER.readTree(manifestBody);
-            String mt = root.path("config").path("mediaType").asText(null);
+            String mt = JsonNodes.asText(root.path("config").path("mediaType"), null);
             return (mt == null || mt.isEmpty()) ? null : mt;
         } catch (Exception e) {
             return null;

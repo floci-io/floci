@@ -1,18 +1,19 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
 import io.floci.aws.services.cloudwatch.metricstreams.CloudWatchMetricStreamsService;
 import io.floci.aws.services.cloudwatch.metricstreams.model.MetricStream;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.MultivaluedMap;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 
@@ -28,7 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CloudWatchMetricStreamsHandlerTest {
 
     private static final String REGION = "us-east-1";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private CloudWatchMetricStreamsService streamsService;
     private CloudWatchMetricsQueryHandler queryHandler;
@@ -42,8 +43,8 @@ class CloudWatchMetricStreamsHandlerTest {
         CloudWatchDashboardsService dashboardsService =
                 new CloudWatchDashboardsService(new InMemoryStorage<>(), resolver);
         streamsService = new CloudWatchMetricStreamsService(new InMemoryStorage<>(), resolver);
-        queryHandler = new CloudWatchMetricsQueryHandler(metricsService, dashboardsService, streamsService);
-        jsonHandler = new CloudWatchMetricsJsonHandler(metricsService, dashboardsService, streamsService, MAPPER);
+        queryHandler = new CloudWatchMetricsQueryHandler(metricsService, dashboardsService, streamsService, null, null);
+        jsonHandler = new CloudWatchMetricsJsonHandler(metricsService, dashboardsService, streamsService, MAPPER, null, null);
     }
 
     private static MultivaluedMap<String, String> putParams(String name) {
@@ -149,7 +150,7 @@ class CloudWatchMetricStreamsHandlerTest {
         JsonNode second = MAPPER.valueToTree(jsonHandler.handle("ListMetricStreams",
                 MAPPER.readTree("{\"MaxResults\": 2, \"NextToken\": \"" + token + "\"}"), REGION).getEntity());
         assertEquals(1, second.path("Entries").size());
-        assertEquals("page-c", second.path("Entries").get(0).path("Name").asText());
+        assertEquals("page-c", second.path("Entries").get(0).path("Name").asString());
         assertFalse(second.has("NextToken"));
 
         // The Query controller renders AwsException as the XML error envelope.
@@ -209,30 +210,30 @@ class CloudWatchMetricStreamsHandlerTest {
                 }
                 """);
         JsonNode put = MAPPER.valueToTree(jsonHandler.handle("PutMetricStream", request, REGION).getEntity());
-        assertEquals("arn:aws:cloudwatch:us-east-1:000000000000:metric-stream/json-stream", put.path("Arn").asText());
+        assertEquals("arn:aws:cloudwatch:us-east-1:000000000000:metric-stream/json-stream", put.path("Arn").asString());
 
         JsonNode get = MAPPER.valueToTree(jsonHandler.handle("GetMetricStream",
                 MAPPER.readTree("{\"Name\": \"json-stream\"}"), REGION).getEntity());
-        assertEquals("json-stream", get.path("Name").asText());
-        assertEquals("running", get.path("State").asText());
-        assertEquals("opentelemetry1.0", get.path("OutputFormat").asText());
+        assertEquals("json-stream", get.path("Name").asString());
+        assertEquals("running", get.path("State").asString());
+        assertEquals("opentelemetry1.0", get.path("OutputFormat").asString());
         assertTrue(get.path("IncludeLinkedAccountsMetrics").asBoolean());
         assertTrue(get.path("CreationDate").isNumber());
-        assertEquals("AWS/Lambda", get.path("IncludeFilters").get(0).path("Namespace").asText());
-        assertEquals("Errors", get.path("IncludeFilters").get(0).path("MetricNames").get(0).asText());
+        assertEquals("AWS/Lambda", get.path("IncludeFilters").get(0).path("Namespace").asString());
+        assertEquals("Errors", get.path("IncludeFilters").get(0).path("MetricNames").get(0).asString());
         assertFalse(get.has("ExcludeFilters"));
         assertEquals("p99",
-                get.path("StatisticsConfigurations").get(0).path("AdditionalStatistics").get(0).asText());
+                get.path("StatisticsConfigurations").get(0).path("AdditionalStatistics").get(0).asString());
 
         JsonNode tags = MAPPER.valueToTree(jsonHandler.handle("ListTagsForResource",
-                MAPPER.readTree("{\"ResourceARN\": \"" + put.path("Arn").asText() + "\"}"), REGION).getEntity());
-        assertEquals("team", tags.path("Tags").get(0).path("Key").asText());
+                MAPPER.readTree("{\"ResourceARN\": \"" + put.path("Arn").asString() + "\"}"), REGION).getEntity());
+        assertEquals("team", tags.path("Tags").get(0).path("Key").asString());
 
         jsonHandler.handle("StopMetricStreams", MAPPER.readTree("{\"Names\": [\"json-stream\"]}"), REGION);
         JsonNode list = MAPPER.valueToTree(jsonHandler.handle("ListMetricStreams",
                 MAPPER.createObjectNode(), REGION).getEntity());
         assertEquals(1, list.path("Entries").size());
-        assertEquals("stopped", list.path("Entries").get(0).path("State").asText());
+        assertEquals("stopped", list.path("Entries").get(0).path("State").asString());
 
         jsonHandler.handle("DeleteMetricStream", MAPPER.readTree("{\"Name\": \"json-stream\"}"), REGION);
         assertTrue(streamsService.listMetricStreams(REGION).isEmpty());

@@ -1,8 +1,8 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class PaginationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final List<String> ITEMS = List.of("c", "a", "b");
     private static final AwsException INVALID = new AwsException("BadRequestException", "bad", 400);
     private static final Function<String, AwsException> INVALID_TOKEN = token -> INVALID;
@@ -164,6 +164,20 @@ class PaginationTest {
                 Function.identity(), 1, "!!!", 3, 3, "InvalidParameterValue", "Marker"));
         assertEquals("InvalidParameterValue", e.getErrorCode());
         assertEquals("Invalid Marker.", e.getMessage());
+    }
+
+    @Test
+    void validatePageSize_withoutSlicing_usesDefaultAndRefusesExplicitOutOfRangeValues() {
+        assertEquals(500, Pagination.validatePageSize(null, 500, 1000, "ValidationException"));
+        assertEquals(1, Pagination.validatePageSize(1, 500, 1000, "ValidationException"));
+        assertEquals(1000, Pagination.validatePageSize(1000, 500, 1000, "ValidationException"));
+        for (int size : new int[] {-1, 0, 1001}) {
+            AwsException error = assertThrows(AwsException.class,
+                    () -> Pagination.validatePageSize(size, 500, 1000, "ValidationException"));
+            assertEquals("ValidationException", error.getErrorCode());
+            assertEquals("maxResults must be between 1 and 1000", error.getMessage());
+            assertEquals(400, error.getHttpStatus());
+        }
     }
 
     @Test

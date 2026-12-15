@@ -2,8 +2,12 @@ package io.floci.aws.services.secretsmanager;
 
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.RestAssured;
+import io.restassured.config.EncoderConfig;
+import io.restassured.http.ContentType;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -16,6 +20,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -49,6 +55,17 @@ class SecretsManagerVersionStageIntegrationTest {
         } finally {
             client.close();
         }
+    }
+
+    @Test
+    void nonStringVersionStageIsAValidationError() {
+        // An object in VersionStages reads as an empty label, which the service refuses, not a server error.
+        given().config(RestAssured.config().encoderConfig(EncoderConfig.encoderConfig()
+                        .encodeContentTypeAs("application/x-amz-json-1.1", ContentType.TEXT)))
+                .header("X-Amz-Target", "secretsmanager.PutSecretValue").contentType("application/x-amz-json-1.1")
+                .body("{\"SecretId\":\"" + name + "\",\"SecretString\":\"object-stage\",\"VersionStages\":[{}]}")
+                .when().post("/")
+                .then().statusCode(400).body(containsString("\"__type\":\"ValidationException\""));
     }
 
     @ParameterizedTest

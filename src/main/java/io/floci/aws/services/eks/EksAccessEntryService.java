@@ -1,27 +1,30 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
+import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.eks.model.AccessEntry;
+import io.floci.aws.services.eks.model.AccessPolicy;
 import io.floci.aws.services.eks.model.AccessScope;
 import io.floci.aws.services.eks.model.AssociateAccessPolicyRequest;
 import io.floci.aws.services.eks.model.AssociatedAccessPolicy;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterStatus;
 import io.floci.aws.services.eks.model.CreateAccessEntryRequest;
+import io.floci.aws.services.eks.model.UpdateAccessEntryRequest;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.iam.model.IamUser;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Clock;
 import java.util.ArrayList;
@@ -43,6 +46,8 @@ public class EksAccessEntryService {
     static final String AUTO_MODE_NODE_POLICY = "AmazonEKSAutoNodePolicy";
 
     private final StorageBackend<String, StoredEntry> entries;
+    /** Signs ListAccessPolicies tokens, so only a position this instance handed out is read back. */
+    private final SignedMarkers accessPolicyMarkers = new SignedMarkers();
     private final IamService iam;
     private final Clock clock;
 
@@ -74,6 +79,24 @@ public class EksAccessEntryService {
 
     @RegisterForReflection
     public record PolicyPage(List<AssociatedAccessPolicy> associatedAccessPolicies, String nextToken) {}
+
+    @RegisterForReflection
+    public record AvailablePolicyPage(List<AccessPolicy> accessPolicies, String nextToken) {}
+
+    /**
+     * The access policies EKS offers, each ARN in {@code partition}. The list belongs to no cluster or
+     * account, so a token is tied only to the partition. Tokens are signed, so one this instance did not
+     * issue, or issued for another partition, is refused rather than read as a position in the list.
+     */
+    public AvailablePolicyPage listAvailableAccessPolicies(String partition, Integer maxResults, String nextToken) {
+        List<AccessPolicy> policies = EksAccessPolicyCatalog.names().stream()
+                .map(name -> new AccessPolicy(name, accessPolicyArn(partition, name)))
+                .toList();
+        PaginatedResult<AccessPolicy> page = Pagination.paginate(policies, AccessPolicy::name, pageSize(maxResults),
+                nextToken, accessPolicyMarkers, "access-policies:" + partition + "\n",
+                token -> invalid("Invalid nextToken"));
+        return new AvailablePolicyPage(page.items(), page.nextToken());
+    }
 
     public synchronized AssociatedAccessPolicy associate(Cluster cluster, String principal,
                                                          AssociateAccessPolicyRequest request) {
@@ -194,27 +217,15 @@ public class EksAccessEntryService {
                         .map(IamUser::getUserId).orElseThrow(() -> invalid("IAM user does not exist"));
         String username = node ? "system:node:{{EC2PrivateDNSName}}"
                 : autoModeNode ? AUTO_MODE_NODE_USERNAME : request.username();
-        if (username != null && !node && !autoModeNode && (username.isBlank()
-                || username.matches("^(system|eks|aws|amazon|iam):.*"))) {
-            throw invalid("Invalid username");
-        }
         if (username != null && !node && !autoModeNode) {
-            for (String placeholder : List.of("{{SessionName}}", "{{SessionNameRaw}}")) {
-                int position = username.indexOf(placeholder);
-                if (position >= 0 && !username.substring(0, position).contains(":")) {
-                    throw invalid("A session-name placeholder must be preceded by a colon");
-                }
-            }
+            requireCustomUsername(username);
         }
         if (username == null) {
-            username = role ? AwsArnUtils.Arn.global(arn.partition(), "sts", arn.accountId(),
-                    "assumed-role/" + name + "/{{SessionName}}").toString() : principal;
+            username = defaultUsername(principal);
         }
         List<String> groups = node || autoModeNode ? List.of("system:nodes")
                 : request.kubernetesGroups() == null ? List.of() : request.kubernetesGroups();
-        if (groups.stream().anyMatch(group -> group == null || group.isBlank())) {
-            throw invalid("kubernetesGroups must contain nonempty strings");
-        }
+        requireGroupNames(groups);
         Map<String, String> tags = request.tags() == null ? Map.of() : request.tags();
         if (tags.size() > 50 || tags.entrySet().stream().anyMatch(tag -> tag.getKey() == null
                 || tag.getKey().isEmpty() || tag.getKey().length() > 128 || tag.getValue() == null
@@ -245,6 +256,78 @@ public class EksAccessEntryService {
                 type, username, List.copyOf(groups), Map.copyOf(tags), now, now);
         entries.put(key, new StoredEntry(entry, principalId, token, List.of()));
         return entry;
+    }
+
+    /**
+     * UpdateAccessEntry: sets the username and the Kubernetes groups of the entry {@code principal} has on
+     * {@code cluster}. EKS takes the two members as the entry's whole new identity, so one the request leaves out
+     * goes back to its default rather than keeping its value: the username to the one EKS generates for the
+     * principal, the groups to none. That is why Terraform sends both on every update
+     * (hashicorp/terraform-provider-aws#36480). The entry's ARN, type, tags, creation time and access policies are
+     * not part of the request and stay as they were.
+     *
+     * <p>Only a STANDARD entry has a username and groups of its own. Another type keeps the identity EKS generated
+     * for it, and refuses a member that would change it, as CreateAccessEntry refuses to set one. A username that
+     * repeats the entry's own is not checked again, so a client can resend what it read.
+     */
+    public synchronized AccessEntry update(Cluster cluster, String principal, UpdateAccessEntryRequest request) {
+        StoredEntry stored = storedEntry(cluster, principal);
+        AccessEntry current = stored.entry();
+        String username = request == null ? null : request.username();
+        List<String> groups = request == null ? null : request.kubernetesGroups();
+        if (!"STANDARD".equals(current.type())) {
+            if ((username != null && !username.equals(current.username()))
+                    || (groups != null && !groups.equals(current.kubernetesGroups()))) {
+                throw invalid(current.type() + " entries cannot specify username or kubernetesGroups");
+            }
+            username = current.username();
+            groups = current.kubernetesGroups();
+        }
+        if (username == null) {
+            username = defaultUsername(current.principalArn());
+        } else if (!username.equals(current.username())) {
+            requireCustomUsername(username);
+        }
+        groups = groups == null ? List.of() : groups;
+        requireGroupNames(groups);
+        AccessEntry updated = new AccessEntry(current.accessEntryArn(), current.clusterName(), current.principalArn(),
+                current.type(), username, List.copyOf(groups), current.tags(), current.createdAt(),
+                EpochSeconds.fromMillis(clock.millis()));
+        entries.put(prefix(cluster) + principal, new StoredEntry(updated, stored.principalId(),
+                stored.clientRequestToken(), stored.accessPolicies()));
+        return updated;
+    }
+
+    /**
+     * The username EKS gives a STANDARD entry that names none: the principal's own ARN for a user, and for a role
+     * the ARN of its sessions, without the role's IAM path and with the session name left as a placeholder.
+     */
+    private static String defaultUsername(String principal) {
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(principal);
+        if (!arn.resource().startsWith("role/")) {
+            return principal;
+        }
+        return AwsArnUtils.Arn.global(arn.partition(), "sts", arn.accountId(),
+                "assumed-role/" + principal.substring(principal.lastIndexOf('/') + 1) + "/{{SessionName}}").toString();
+    }
+
+    /** The username a caller may give a STANDARD entry: not blank, and outside the prefixes EKS reserves. */
+    private static void requireCustomUsername(String username) {
+        if (username.isBlank() || username.matches("(?s)^(system|eks|aws|amazon|iam):.*")) {
+            throw invalid("Invalid username");
+        }
+        for (String placeholder : List.of("{{SessionName}}", "{{SessionNameRaw}}")) {
+            int position = username.indexOf(placeholder);
+            if (position >= 0 && !username.substring(0, position).contains(":")) {
+                throw invalid("A session-name placeholder must be preceded by a colon");
+            }
+        }
+    }
+
+    private static void requireGroupNames(List<String> groups) {
+        if (groups.stream().anyMatch(group -> group == null || group.isBlank())) {
+            throw invalid("kubernetesGroups must contain nonempty strings");
+        }
     }
 
     private static String entryArn(Cluster cluster, AwsArnUtils.Arn principal, boolean role) {
@@ -283,9 +366,7 @@ public class EksAccessEntryService {
         double now = EpochSeconds.fromMillis(clock.millis());
         AccessEntry entry = new AccessEntry(entryArn(cluster, arn, true), cluster.getName(), nodeRoleArn,
                 AUTO_MODE_NODE_TYPE, AUTO_MODE_NODE_USERNAME, List.of("system:nodes"), Map.of(), now, now);
-        String policy = new AwsArnUtils.Arn(AwsArnUtils.parse(cluster.getArn()).partition(), "eks", "",
-                "aws", // partition-literal: the AWS-managed account, "aws" in every partition
-                "cluster-access-policy/" + AUTO_MODE_NODE_POLICY).toString();
+        String policy = accessPolicyArn(AwsArnUtils.parse(cluster.getArn()).partition(), AUTO_MODE_NODE_POLICY);
         entries.put(key, new StoredEntry(entry, roleId.get(), null,
                 List.of(new AssociatedAccessPolicy(policy, new AccessScope("cluster", List.of()), now, now))));
     }
@@ -369,16 +450,21 @@ public class EksAccessEntryService {
      * place.
      */
     Optional<Map<String, String>> tagsInAccount(String account, Cluster cluster, String accessEntryArn) {
+        return entryInAccount(account, cluster, accessEntryArn).map(AccessEntry::tags);
+    }
+
+    /** The access entry of {@code cluster} in {@code account} whose ARN is {@code accessEntryArn}, read in place. */
+    Optional<AccessEntry> entryInAccount(String account, Cluster cluster, String accessEntryArn) {
         String prefix = prefix(cluster);
         for (String key : entries.keys()) {
             if (!key.startsWith(prefix)) {
                 continue;
             }
-            Optional<Map<String, String>> tags = AccountAwareStorageBackend.readInAccount(entries, account, key)
-                    .filter(stored -> accessEntryArn.equals(stored.entry().accessEntryArn()))
-                    .map(stored -> stored.entry().tags());
-            if (tags.isPresent()) {
-                return tags;
+            Optional<AccessEntry> entry = AccountAwareStorageBackend.readInAccount(entries, account, key)
+                    .map(StoredEntry::entry)
+                    .filter(stored -> accessEntryArn.equals(stored.accessEntryArn()));
+            if (entry.isPresent()) {
+                return entry;
             }
         }
         return Optional.empty();
@@ -404,6 +490,13 @@ public class EksAccessEntryService {
             throw invalid("maxResults must be between 1 and 100");
         }
         return limit;
+    }
+
+    /** The ARN of the access policy {@code name} in {@code partition}. */
+    static String accessPolicyArn(String partition, String name) {
+        return new AwsArnUtils.Arn(partition, "eks", "",
+                "aws", // partition-literal: the AWS-managed account, "aws" in every partition
+                "cluster-access-policy/" + name).toString();
     }
 
     private static void requireAccessPolicyArn(Cluster cluster, String policyArn) {

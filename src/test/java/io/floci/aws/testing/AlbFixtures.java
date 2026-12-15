@@ -1,10 +1,12 @@
 package io.floci.aws.testing;
 
 import io.floci.aws.services.ec2.Ec2Service;
+import io.restassured.specification.RequestSpecification;
 import io.vertx.core.Handler;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.WebSocket;
 
+import java.net.ConnectException;
 import java.net.Socket;
 import java.time.Duration;
 import java.util.List;
@@ -35,10 +37,15 @@ public final class AlbFixtures {
     }
 
     public static String createLoadBalancer(String account, String name) {
+        return createLoadBalancer(account, name, "application");
+    }
+
+    /** A load balancer of {@code type} (application, network or gateway) in the default VPC's first two subnets. */
+    public static String createLoadBalancer(String account, String name, String type) {
         return given()
                 .formParam("Action", "CreateLoadBalancer")
                 .formParam("Name", name)
-                .formParam("Type", "application")
+                .formParam("Type", type)
                 .formParam("Subnets.member.1", Ec2Service.defaultSubnetId("us-east-1", "a", account))
                 .formParam("Subnets.member.2", Ec2Service.defaultSubnetId("us-east-1", "b", account))
                 .header("Authorization", auth(account))
@@ -52,7 +59,7 @@ public final class AlbFixtures {
 
     /** Waits until the listener's port accepts connections, without sending a request to its target. */
     public static void awaitListenerSocket(int port) {
-        await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> {
+        await().atMost(Duration.ofSeconds(5)).ignoreException(ConnectException.class).untilAsserted(() -> {
             try (Socket socket = new Socket("127.0.0.1", port)) {
                 assertTrue(socket.isConnected());
             }
@@ -78,14 +85,26 @@ public final class AlbFixtures {
     }
 
     public static String createTargetGroup(String account, String name, String targetType, int targetPort) {
-        return given()
+        return createTargetGroup(account, name, "HTTP", targetType, targetPort);
+    }
+
+    /**
+     * A target group of {@code protocol}. An HTTP or HTTPS group probes the dedicated health path; any other
+     * protocol keeps its default TCP health check.
+     */
+    public static String createTargetGroup(String account, String name, String protocol, String targetType,
+                                           int targetPort) {
+        RequestSpecification request = given()
                 .formParam("Action", "CreateTargetGroup")
                 .formParam("Name", name)
-                .formParam("Protocol", "HTTP")
+                .formParam("Protocol", protocol)
                 .formParam("Port", targetPort)
                 .formParam("TargetType", targetType)
-                .formParam("HealthCheckPath", HEALTH_CHECK_PATH)
-                .header("Authorization", auth(account))
+                .header("Authorization", auth(account));
+        if ("HTTP".equals(protocol) || "HTTPS".equals(protocol)) {
+            request.formParam("HealthCheckPath", HEALTH_CHECK_PATH);
+        }
+        return request
             .when()
                 .post("/")
             .then()

@@ -1,11 +1,12 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.model.EventSourceMapping;
 import io.floci.aws.services.pipes.PipesFilterMatcher;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -23,7 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class EsmFilterCriteriaMatcherIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final PipesFilterMatcher MATCHER = new PipesFilterMatcher(MAPPER);
 
     private static EventSourceMapping.FilterCriteria criteria(String... patterns) {
@@ -54,7 +55,7 @@ class EsmFilterCriteriaMatcherIntegrationTest {
         List<ObjectNode> matchedRecords = EsmFilterCriteriaUtils.selectMatched(records, filterNodes, matched);
         List<String> ids = new ArrayList<>();
         for (ObjectNode r : matchedRecords) {
-            ids.add(r.path("messageId").asText());
+            ids.add(r.path("messageId").asString());
         }
         return ids;
     }

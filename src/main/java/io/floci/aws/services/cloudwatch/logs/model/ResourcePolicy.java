@@ -10,6 +10,8 @@ public class ResourcePolicy {
     private String policyName;
     private String policyDocument;
     private long lastUpdatedTime;
+    private String resourceArn;
+    private String revisionId;
 
     public ResourcePolicy() {}
 
@@ -21,4 +23,10 @@ public class ResourcePolicy {
 
     public long getLastUpdatedTime() { return lastUpdatedTime; }
     public void setLastUpdatedTime(long lastUpdatedTime) { this.lastUpdatedTime = lastUpdatedTime; }
+
+    public String getResourceArn() { return resourceArn; }
+    public void setResourceArn(String resourceArn) { this.resourceArn = resourceArn; }
+
+    public String getRevisionId() { return revisionId; }
+    public void setRevisionId(String revisionId) { this.revisionId = revisionId; }
 }

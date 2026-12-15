@@ -1,13 +1,14 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.model.CapacityProvider;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -98,14 +99,10 @@ public class EcsCapacityCfnProvisioner implements CfnResourceProvisioner {
         Map<String, Object> asgProvider = asgProvider(props, ctx);
         Map<String, String> tags = tags(props, ctx);
 
-        // UpdateStack re-executes every resource with the physical id it got at create time, and
-        // createCapacityProvider rejects a name that already exists, so an unchanged provider used
-        // to fail the whole update. An empty result also covers a provider removed out of band,
-        // which is recreated rather than reported as a failure.
+        // Reuse the live provider on update, or recreate it if it was deleted out of band.
         CapacityProvider existing = existingName == null || existingName.isBlank()
                 ? null
-                : ecsService.describeCapacityProviders(List.of(existingName), ctx.region()).stream()
-                        .findFirst().orElse(null);
+                : ecsService.findActiveCapacityProvider(existingName, ctx.region());
 
         if (existing == null) {
             ecsService.createCapacityProvider(name, asgProvider, tags, ctx.region());
@@ -165,10 +162,10 @@ public class EcsCapacityCfnProvisioner implements CfnResourceProvisioner {
                     item.put("capacityProvider", provider);
                 }
                 if (entry.hasNonNull("Weight")) {
-                    item.put("weight", entry.get("Weight").asInt());
+                    item.put("weight", JsonNodes.asInt(entry.get("Weight"), 0));
                 }
                 if (entry.hasNonNull("Base")) {
-                    item.put("base", entry.get("Base").asInt());
+                    item.put("base", JsonNodes.asInt(entry.get("Base"), 0));
                 }
                 strategy.add(item);
             }
@@ -203,9 +200,9 @@ public class EcsCapacityCfnProvisioner implements CfnResourceProvisioner {
         }
         for (JsonNode entry : tagsNode) {
             JsonNode resolved = ctx.engine().resolveNode(entry);
-            String key = resolved.path("Key").asText(null);
+            String key = JsonNodes.asText(resolved.path("Key"), null);
             if (key != null) {
-                out.put(key, resolved.path("Value").asText(""));
+                out.put(key, JsonNodes.asText(resolved.path("Value"), ""));
             }
         }
         return out;
@@ -213,8 +210,8 @@ public class EcsCapacityCfnProvisioner implements CfnResourceProvisioner {
 
     private void deleteCapacityProvider(String physicalId, String region) {
         // Idempotent: a provider that never got created (rollback) or was already removed is
-        // delete-complete. describeCapacityProviders resolves both names and ARNs.
-        if (ecsService.describeCapacityProviders(List.of(physicalId), region).isEmpty()) {
+        // delete-complete.
+        if (ecsService.findActiveCapacityProvider(physicalId, region) == null) {
             LOG.debugv("ECS capacity provider {0} already gone, treating delete as complete", physicalId);
             return;
         }

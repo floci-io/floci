@@ -1,9 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
-import com.fasterxml.jackson.dataformat.cbor.CBORParser;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.EventStreamMessages;
 import io.quarkus.test.junit.QuarkusTest;
@@ -12,6 +8,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.core.SdkBytes;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.kinesis.KinesisClient;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.dataformat.cbor.CBORParser;
 
 import java.util.List;
 import java.util.Map;
@@ -25,7 +24,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class AwsJsonCborEventStreamIntegrationTest {
 
-    private static final ObjectMapper CBOR = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper CBOR = JacksonConfig.cborMapper();
 
     @ParameterizedTest
     @ValueSource(strings = {"application/vnd.amazon.eventstream", "application/cbor"})
@@ -61,10 +60,10 @@ class AwsJsonCborEventStreamIntegrationTest {
                 assertEquals("SubscribeToShardEvent", event.headers().get(":event-type"));
                 assertEquals("application/cbor", event.headers().get(":content-type"));
                 JsonNode record = CBOR.readTree(event.payload()).path("Records").get(0);
-                assertEquals("pk", record.path("PartitionKey").asText());
+                assertEquals("pk", record.path("PartitionKey").asString());
                 assertTrue(record.path("Data").isBinary());
                 assertArrayEquals(content, record.path("Data").binaryValue());
-                try (CBORParser parser = (CBORParser) CBOR.getFactory().createParser(event.payload())) {
+                try (CBORParser parser = (CBORParser) CBOR.createParser(event.payload())) {
                     boolean taggedDate = false;
                     while (parser.nextToken() != null) {
                         if (parser.currentToken().isNumeric()

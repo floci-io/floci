@@ -1,17 +1,18 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.bedrockagentcorecontrol.model.AgentRuntime;
 import io.floci.aws.services.bedrockagentcorecontrol.model.AgentRuntimeEndpoint;
 import io.floci.aws.services.bedrockagentcorecontrol.model.AgentRuntimeVersion;
 import io.floci.aws.testing.MutableClock;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.HashSet;
@@ -32,7 +33,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class BedrockAgentCoreControlServiceTest {
 
     private static final String REGION = "us-east-1";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final MutableClock clock = new MutableClock();
     private BedrockAgentCoreControlService service;
 
@@ -117,8 +118,8 @@ class BedrockAgentCoreControlServiceTest {
         assertNull(latest.getProtocolConfiguration());
         assertTrue(latest.getEnvironmentVariables().isEmpty());
         AgentRuntimeVersion first = service.resolveVersion(fresh, "1");
-        assertEquals("A", first.getAuthorizerConfiguration().path("customJWTAuthorizer").path("discoveryUrl").asText());
-        assertEquals("MCP", first.getProtocolConfiguration().path("serverProtocol").asText());
+        assertEquals("A", first.getAuthorizerConfiguration().path("customJWTAuthorizer").path("discoveryUrl").asString());
+        assertEquals("MCP", first.getProtocolConfiguration().path("serverProtocol").asString());
         assertEquals(Map.of("K", "v"), first.getEnvironmentVariables());
     }
 
@@ -150,7 +151,7 @@ class BedrockAgentCoreControlServiceTest {
         ObjectNode agui = mapper.createObjectNode().put("serverProtocol", "AGUI");
         AgentRuntime rt = service.createAgentRuntime("aguiAgent", artifact(), network(),
                 "arn:aws:iam::000000000000:role/agent", null, null, null, agui, null, REGION);
-        assertEquals("AGUI", service.resolveVersion(rt, "1").getProtocolConfiguration().path("serverProtocol").asText());
+        assertEquals("AGUI", service.resolveVersion(rt, "1").getProtocolConfiguration().path("serverProtocol").asString());
     }
 
     @Test
@@ -243,9 +244,9 @@ class BedrockAgentCoreControlServiceTest {
 
         AgentRuntime fresh = service.getAgentRuntime(id, REGION);
         assertEquals("A", service.resolveVersion(fresh, "1").getAuthorizerConfiguration()
-                .path("customJWTAuthorizer").path("discoveryUrl").asText());
+                .path("customJWTAuthorizer").path("discoveryUrl").asString());
         assertEquals("B", service.resolveVersion(fresh, "2").getAuthorizerConfiguration()
-                .path("customJWTAuthorizer").path("discoveryUrl").asText());
+                .path("customJWTAuthorizer").path("discoveryUrl").asString());
     }
 
     @Test

@@ -1,11 +1,12 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -53,7 +54,7 @@ final class CustomResourceProbe {
         }
     }
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final List<JsonNode> events = new CopyOnWriteArrayList<>();
     private volatile Function<JsonNode, String> physicalId;
@@ -114,7 +115,7 @@ final class CustomResourceProbe {
 
     /** The first request of {@code requestType}, such as Create. */
     JsonNode request(String requestType) {
-        return events.stream().filter(event -> requestType.equals(event.path("RequestType").asText()))
+        return events.stream().filter(event -> requestType.equals(event.path("RequestType").asString()))
                 .findFirst().orElseThrow(() -> new AssertionError("No " + requestType + " request in " + events));
     }
 
@@ -128,14 +129,14 @@ final class CustomResourceProbe {
         } else {
             response.put("Status", "SUCCESS");
         }
-        response.put("RequestId", event.get("RequestId").asText())
-                .put("StackId", event.get("StackId").asText())
-                .put("LogicalResourceId", event.get("LogicalResourceId").asText())
+        response.put("RequestId", event.get("RequestId").asString())
+                .put("StackId", event.get("StackId").asString())
+                .put("LogicalResourceId", event.get("LogicalResourceId").asString())
                 .put("PhysicalResourceId", physicalId.apply(event));
         if (data != null) {
             response.set("Data", MAPPER.valueToTree(data.apply(event)));
         }
-        given().body(response.toString()).when().put(URI.create(event.get("ResponseURL").asText()).getPath())
+        given().body(response.toString()).when().put(URI.create(event.get("ResponseURL").asString()).getPath())
                 .then().statusCode(200);
     }
 }

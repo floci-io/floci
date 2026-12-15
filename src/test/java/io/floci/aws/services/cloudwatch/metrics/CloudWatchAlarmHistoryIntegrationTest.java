@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -108,7 +107,7 @@ class CloudWatchAlarmHistoryIntegrationTest {
         return json ? response.jsonPath().getString("message") : response.xmlPath().getString("ErrorResponse.Error.Message");
     }
 
-    private Response call(boolean json, String operation, Map<String, ?> body) throws JsonProcessingException {
+    private Response call(boolean json, String operation, Map<String, ?> body) {
         if ("PutMetricAlarm".equals(operation)) {
             String name = body.get("AlarmName").toString();
             cleanup.register(() -> CloudWatchTestRequests.deleteAlarmJson(baseUri, SCOPE, name));

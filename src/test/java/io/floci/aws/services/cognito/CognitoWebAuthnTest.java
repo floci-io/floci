@@ -1,12 +1,9 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.cognito.model.CognitoUser;
 import io.floci.aws.services.cognito.model.UserPool;
@@ -14,11 +11,15 @@ import io.floci.aws.services.cognito.model.UserPoolClient;
 import io.floci.aws.services.cognito.model.WebAuthnConfiguration;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -36,7 +37,7 @@ import static org.mockito.Mockito.mock;
 
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class CognitoWebAuthnTest {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String USERNAME = "alice";
     private static final String PASSWORD = "Perm1234!";
     private static final String RP_ID = "localhost";
@@ -69,13 +70,13 @@ class CognitoWebAuthnTest {
     void registeredPasskeySignsInThroughUserAuth() throws Exception {
         String accessToken = accessToken();
         JsonNode options = creationOptions(accessToken);
-        assertEquals(RP_ID, options.path("rp").path("id").asText());
-        assertEquals("required", options.path("authenticatorSelection").path("residentKey").asText());
-        assertEquals("preferred", options.path("authenticatorSelection").path("userVerification").asText());
+        assertEquals(RP_ID, options.path("rp").path("id").asString());
+        assertEquals("required", options.path("authenticatorSelection").path("residentKey").asString());
+        assertEquals("preferred", options.path("authenticatorSelection").path("userVerification").asString());
         assertEquals(List.of(-7, -257), List.of(options.path("pubKeyCredParams").get(0).path("alg").asInt(),
                 options.path("pubKeyCredParams").get(1).path("alg").asInt()));
         String sub = service.adminGetUser(pool.getId(), USERNAME).getAttributes().get("sub");
-        assertEquals(Base64Url.encode(sub.getBytes()), options.path("user").path("id").asText());
+        assertEquals(Base64Url.encode(sub.getBytes()), options.path("user").path("id").asString());
 
         WebAuthnTestAuthenticator authenticator = WebAuthnTestAuthenticator.es256(ORIGIN);
         service.completeWebAuthnRegistration(accessToken, authenticator.register(options, "none"));
@@ -94,9 +95,9 @@ class CognitoWebAuthnTest {
         Map<String, Object> challenge = userAuth("WEB_AUTHN");
         assertEquals("WEB_AUTHN", challenge.get("ChallengeName"));
         JsonNode requestOptions = JSON.readTree(challengeParameters(challenge).get("CREDENTIAL_REQUEST_OPTIONS"));
-        assertEquals(RP_ID, requestOptions.path("rpId").asText());
-        assertEquals(authenticator.credentialId(), requestOptions.path("allowCredentials").get(0).path("id").asText());
-        assertEquals("preferred", requestOptions.path("userVerification").asText());
+        assertEquals(RP_ID, requestOptions.path("rpId").asString());
+        assertEquals(authenticator.credentialId(), requestOptions.path("allowCredentials").get(0).path("id").asString());
+        assertEquals("preferred", requestOptions.path("userVerification").asString());
 
         String session = (String) challenge.get("Session");
         Map<String, String> answer = Map.of("USERNAME", USERNAME,
@@ -220,7 +221,7 @@ class CognitoWebAuthnTest {
         ObjectNode tampered = (ObjectNode) JSON.readTree(
                 registered.authenticate(challengeParameters(challenge).get("CREDENTIAL_REQUEST_OPTIONS")));
         ObjectNode response = (ObjectNode) tampered.path("response");
-        byte[] signature = Base64.getUrlDecoder().decode(response.path("signature").asText());
+        byte[] signature = Base64.getUrlDecoder().decode(response.path("signature").asString());
         signature[signature.length - 1] ^= 0x01;
         response.put("signature", Base64Url.encode(signature));
         assertEquals("NotAuthorizedException", assertThrows(AwsException.class,
@@ -333,7 +334,7 @@ class CognitoWebAuthnTest {
         assertTrue(service.adminGetUser(pool.getId(), USERNAME).isWebAuthnMfaEnabled());
         Map<String, Object> unverified = userAuth("WEB_AUTHN");
         String requestOptions = challengeParameters(unverified).get("CREDENTIAL_REQUEST_OPTIONS");
-        assertEquals("required", JSON.readTree(requestOptions).path("userVerification").asText(),
+        assertEquals("required", JSON.readTree(requestOptions).path("userVerification").asString(),
                 "a passkey standing in for required MFA must verify the user");
         String withoutVerification = authenticator.userVerified(false).authenticate(requestOptions);
         assertEquals("NotAuthorizedException", assertThrows(AwsException.class,
@@ -384,7 +385,7 @@ class CognitoWebAuthnTest {
 
         Map<String, Object> challenge = userAuth("WEB_AUTHN");
         String requestOptions = challengeParameters(challenge).get("CREDENTIAL_REQUEST_OPTIONS");
-        assertEquals("preferred", JSON.readTree(requestOptions).path("userVerification").asText());
+        assertEquals("preferred", JSON.readTree(requestOptions).path("userVerification").asString());
         assertNotNull(service.respondToAuthChallenge(client.getClientId(), "WEB_AUTHN",
                 (String) challenge.get("Session"),
                 Map.of("USERNAME", USERNAME, "CREDENTIAL", authenticator.authenticate(requestOptions)))
@@ -393,7 +394,7 @@ class CognitoWebAuthnTest {
         service.setUserMFAPreference(accessToken, UNCHANGED, UNCHANGED, true);
         Map<String, Object> mfaChallenge = userAuth("WEB_AUTHN");
         String mfaOptions = challengeParameters(mfaChallenge).get("CREDENTIAL_REQUEST_OPTIONS");
-        assertEquals("required", JSON.readTree(mfaOptions).path("userVerification").asText());
+        assertEquals("required", JSON.readTree(mfaOptions).path("userVerification").asString());
         String withoutVerification = authenticator.authenticate(mfaOptions);
         assertEquals("NotAuthorizedException", assertThrows(AwsException.class,
                 () -> service.respondToAuthChallenge(client.getClientId(), "WEB_AUTHN",

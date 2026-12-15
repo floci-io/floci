@@ -1,7 +1,7 @@
 package io.floci.aws.services.account;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.testing.OrganizationsRequests;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -9,16 +9,22 @@ import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 
 import static io.floci.aws.services.account.AccountNameRequests.accountNameRequest;
 import static io.floci.aws.services.account.AccountRequests.account;
+import static io.floci.aws.services.account.AccountRequests.textedMessages;
 import static io.floci.aws.services.account.AlternateContactRequests.alternateContactRequest;
 import static io.floci.aws.services.account.ContactInformationRequests.contactInformationRequest;
+import static io.floci.aws.services.account.ContactInformationRequests.contactOf;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
+import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 
 /** Requests that name an {@code AccountId}, sent by the accounts of one organization. */
@@ -26,7 +32,7 @@ import static org.hamcrest.Matchers.not;
 class AccountOrganizationsContextIntegrationTest {
     /** The management account of an organization of this class's own, which no other test uses. */
     private static final String MANAGEMENT = "731000826800";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static String delegatedAdministrator;
     private static String member;
@@ -60,6 +66,27 @@ class AccountOrganizationsContextIntegrationTest {
     }
 
     @Test
+    void delegatedAdministratorVerifiesAMemberAccountsPhoneNumber() {
+        String phoneNumber = "+1206555" + member.substring(member.length() - 4);
+        ObjectNode contact = contactInformationRequest().put("AccountId", member);
+        contactOf(contact).put("PhoneNumber", phoneNumber);
+        account(delegatedAdministrator, "/putContactInformation", contact.toString()).statusCode(200);
+
+        account(delegatedAdministrator, "/sendPhoneNumberVerification", "{\"AccountId\":\"" + member + "\"}")
+                .statusCode(200).body("Status", equalTo("PENDING"));
+        // The SMS is kept for the member account whose contact it is, not for the account that asked for it.
+        textedMessages(delegatedAdministrator, phoneNumber).body("messages", hasSize(0));
+        String message = textedMessages(member, phoneNumber).body("messages", hasSize(1))
+                .extract().path("messages[0].Message");
+        account(delegatedAdministrator, "/verifyPhoneNumber", "{\"AccountId\":\"" + member + "\",\"Otp\":\""
+                + message.substring(message.length() - 6) + "\"}")
+                .statusCode(200).body("Status", equalTo("VERIFIED"));
+
+        account(member, "/getContactInformation", "{}").statusCode(200)
+                .body("VerificationStatus", equalTo("VERIFIED"));
+    }
+
+    @Test
     void delegatedAdministratorCannotNameTheManagementAccount() {
         String target = "{\"AccountId\":\"" + MANAGEMENT + "\",\"AlternateContactType\":\"SECURITY\"}";
 
@@ -88,7 +115,7 @@ class AccountOrganizationsContextIntegrationTest {
                 .body("AccountId", equalTo(member))
                 .body("AccountName", equalTo("account-member"))
                 .body("AccountCreatedDate",
-                        equalTo(Instant.ofEpochSecond(described.path("JoinedTimestamp").longValue()).toString()))
+                        equalTo(Instant.ofEpochSecond(JsonNodes.longValue(described.path("JoinedTimestamp"))).toString()))
                 .body("AccountState", equalTo("ACTIVE"));
     }
 
@@ -96,7 +123,7 @@ class AccountOrganizationsContextIntegrationTest {
     void managementAccountHasNoCreationDate() throws Exception {
         account(MANAGEMENT, "/getAccountInformation", "{}").statusCode(200)
                 .body("AccountId", equalTo(MANAGEMENT))
-                .body("AccountName", equalTo(describeAccount(MANAGEMENT).path("Name").textValue()))
+                .body("AccountName", equalTo(describeAccount(MANAGEMENT).path("Name").stringValue()))
                 .body("AccountState", equalTo("ACTIVE"))
                 .body("$", not(hasKey("AccountCreatedDate")));
     }

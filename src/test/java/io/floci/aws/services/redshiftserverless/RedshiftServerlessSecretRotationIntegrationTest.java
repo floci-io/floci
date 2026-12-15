@@ -1,7 +1,5 @@
 package io.floci.aws.services.redshiftserverless;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.redshift.model.Endpoint;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
@@ -18,6 +16,8 @@ import software.amazon.awssdk.services.redshiftserverless.RedshiftServerlessClie
 import software.amazon.awssdk.services.redshiftserverless.model.Namespace;
 import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import software.amazon.awssdk.services.secretsmanager.model.InvalidRequestException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.time.Duration;
@@ -86,7 +86,7 @@ class RedshiftServerlessSecretRotationIntegrationTest {
         verify(runtime).changeMasterPassword(anyString(), eq("us-east-1"), anyString(), eq("admin"),
                 eq("dev"), eq(INITIAL_PASSWORD), eq(ROTATED_PASSWORD));
         assertEquals(INITIAL_PASSWORD, mapper.readTree(secrets.getSecretValue(request -> request
-                .secretId(secretArn).versionStage("AWSPREVIOUS")).secretString()).path("password").asText());
+                .secretId(secretArn).versionStage("AWSPREVIOUS")).secretString()).path("password").asString());
         assertEquals(previousVersion, secrets.getSecretValue(request -> request
                 .secretId(secretArn).versionStage("AWSPREVIOUS")).versionId());
     }
@@ -143,7 +143,7 @@ class RedshiftServerlessSecretRotationIntegrationTest {
                 eq("admin"), eq("dev"), eq(INITIAL_PASSWORD), eq(ROTATED_PASSWORD));
         Awaitility.await().atMost(Duration.ofSeconds(10)).until(() -> ROTATED_PASSWORD.equals(
                 mapper.readTree(otherSecrets.getSecretValue(request -> request.secretId(secretArn)).secretString())
-                        .path("password").asText()));
+                        .path("password").asString()));
     }
 
     @Test
@@ -175,7 +175,7 @@ class RedshiftServerlessSecretRotationIntegrationTest {
 
     private String passwordOf(String secretArn) throws Exception {
         JsonNode value = mapper.readTree(secrets.getSecretValue(request -> request.secretId(secretArn)).secretString());
-        return value.path("password").asText();
+        return value.path("password").asString();
     }
 
     private static String name() {

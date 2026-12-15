@@ -1,18 +1,18 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.PersistentStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.iam.model.ServiceSpecificCredential;
 import io.floci.aws.testing.MutableClock;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
 import java.time.Clock;
@@ -32,7 +32,9 @@ import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -79,6 +81,23 @@ class ServiceSpecificCredentialStateTest {
                 credentials,
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new RegionResolver("us-east-1", defaultAccount), false, null, clock);
+    }
+
+    /**
+     * A long-term key stands for its user only where AWS reads it as a bearer token, Amazon Bedrock's: a CloudWatch
+     * Logs key's id is no caller, so it reaches no identity policy wherever an access key id is looked up.
+     */
+    @Test
+    void onlyAKeyAwsReadsAsABearerTokenStandsForItsUser() {
+        IamService service = newService(new InMemoryStorage<>(), ACCOUNT_A);
+        service.createUser("key-user", "/");
+        ServiceSpecificCredential bedrock = service.createServiceSpecificCredential("key-user", BEDROCK, null);
+        ServiceSpecificCredential logs = service.createServiceSpecificCredential("key-user", LOGS, null);
+
+        assertTrue(service.isApiKeyId(bedrock.getServiceSpecificCredentialId()));
+        assertNotNull(service.resolveCallerContext(bedrock.getServiceSpecificCredentialId()));
+        assertFalse(service.isApiKeyId(logs.getServiceSpecificCredentialId()));
+        assertNull(service.resolveCallerContext(logs.getServiceSpecificCredentialId()));
     }
 
     /**

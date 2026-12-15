@@ -1,14 +1,15 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.model.CompositeAlarm;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -39,7 +40,7 @@ class CloudWatchCompositeAlarmCfnProvisionerTest {
         resource.getAttributes().put("Arn", "prior-arn");
         AwsException collision = new AwsException("ValidationError", "A metric alarm now has this name", 400);
         doThrow(collision).when(service).putCompositeAlarm(any(), eq(REGION), eq(true));
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode previous = mapper.createObjectNode().put("AlarmName", previousName).put("AlarmRule", "FALSE");
         JsonNode props = mapper.createObjectNode().put("AlarmName", "kept").put("AlarmRule", "TRUE");
         ProvisionContext context = ctx("kept", previous);
@@ -67,7 +68,7 @@ class CloudWatchCompositeAlarmCfnProvisionerTest {
         CloudWatchCompositeAlarmCfnProvisioner provisioner = new CloudWatchCompositeAlarmCfnProvisioner(service);
         StackResource resource = resource(TYPE, "Alarm");
         resource.setPhysicalId("displaced");
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         JsonNode previous = mapper.createObjectNode().put("AlarmName", "displaced").put("AlarmRule", "TRUE");
         JsonNode renamed = mapper.createObjectNode().put("AlarmName", "current").put("AlarmRule", "TRUE");
         provisioner.provision(resource, renamed, ctx("displaced", previous));

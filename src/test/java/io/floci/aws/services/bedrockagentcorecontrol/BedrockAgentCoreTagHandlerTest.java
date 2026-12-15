@@ -1,7 +1,7 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.TagDispatcher;
 import jakarta.ws.rs.core.HttpHeaders;
@@ -9,6 +9,7 @@ import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -34,7 +35,9 @@ class BedrockAgentCoreTagHandlerTest {
 
     private static final String CUSTOM_REGION = "xx-custom-1";
     private static final String ACCOUNT = "000000000000";
-    private static final List<String> RESOURCE_PREFIXES = List.of("agent/", "agentEndpoint/", "gateway/", "memory/",
+    /** A runtime endpoint's resource, before the id {@link #resourceArn} appends as its name. */
+    private static final String ENDPOINT = "runtime/abc123/runtime-endpoint/";
+    private static final List<String> RESOURCE_PREFIXES = List.of("runtime/", ENDPOINT, "gateway/", "memory/",
             "harness/");
 
     private final BedrockAgentCoreControlService runtimeService = mock(BedrockAgentCoreControlService.class);
@@ -96,7 +99,7 @@ class BedrockAgentCoreTagHandlerTest {
     @ParameterizedTest
     @MethodSource("malformedTagRequests")
     void rejectsMalformedTagPayloadsBeforeAnyBackingServiceMutation(String prefix, String body) {
-        TagDispatcher dispatcher = new TagDispatcher(List.of(handler), resolver, new ObjectMapper());
+        TagDispatcher dispatcher = new TagDispatcher(List.of(handler), resolver, JacksonConfig.jsonMapper());
         AwsException failure = assertThrows(AwsException.class,
                 () -> dispatcher.tagResourcePost(mock(HttpHeaders.class), resourceArn(prefix), body,
                         Response.noContent().build()));
@@ -106,7 +109,7 @@ class BedrockAgentCoreTagHandlerTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"agent/", "agentEndpoint/", "gateway/", "memory/", "harness/"})
+    @ValueSource(strings = {"runtime/", ENDPOINT, "gateway/", "memory/", "harness/"})
     void acceptsTheRequestMapBoundariesAndAnEmptyMap(String prefix) {
         Map<String, String> tags = numberedTags(48);
         tags.put("k".repeat(128), "v".repeat(256));
@@ -118,8 +121,8 @@ class BedrockAgentCoreTagHandlerTest {
 
         for (Map<String, String> request : List.of(tags, Map.<String, String>of())) {
             switch (prefix) {
-                case "agent/" -> verify(runtimeService).tagByArn(CUSTOM_REGION, arn, request);
-                case "agentEndpoint/" -> verify(runtimeService).tagEndpointByArn(CUSTOM_REGION, arn, request);
+                case "runtime/" -> verify(runtimeService).tagByArn(CUSTOM_REGION, arn, request);
+                case ENDPOINT -> verify(runtimeService).tagEndpointByArn(CUSTOM_REGION, arn, request);
                 case "gateway/" -> verify(gatewayService).tagByArn(CUSTOM_REGION, arn, request);
                 case "memory/" -> verify(memoryService).tagByArn(CUSTOM_REGION, arn, request);
                 case "harness/" -> verify(harnessRegistry).tagByArn(CUSTOM_REGION, arn, request);
@@ -129,9 +132,9 @@ class BedrockAgentCoreTagHandlerTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"agent/", "agentEndpoint/", "gateway/", "memory/", "harness/"})
+    @ValueSource(strings = {"runtime/", ENDPOINT, "gateway/", "memory/", "harness/"})
     void keepsEmptyUntagRequestsUnchanged(String prefix) {
-        TagDispatcher dispatcher = new TagDispatcher(List.of(handler), resolver, new ObjectMapper());
+        TagDispatcher dispatcher = new TagDispatcher(List.of(handler), resolver, JacksonConfig.jsonMapper());
         UriInfo uri = mock(UriInfo.class);
         when(uri.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
         String arn = resourceArn(prefix);
@@ -139,12 +142,29 @@ class BedrockAgentCoreTagHandlerTest {
         dispatcher.untagResourceForArn(mock(HttpHeaders.class), uri, arn, Response.noContent().build());
 
         switch (prefix) {
-            case "agent/" -> verify(runtimeService).untagByArn(CUSTOM_REGION, arn, List.of());
-            case "agentEndpoint/" -> verify(runtimeService).untagEndpointByArn(CUSTOM_REGION, arn, List.of());
+            case "runtime/" -> verify(runtimeService).untagByArn(CUSTOM_REGION, arn, List.of());
+            case ENDPOINT -> verify(runtimeService).untagEndpointByArn(CUSTOM_REGION, arn, List.of());
             case "gateway/" -> verify(gatewayService).untagByArn(CUSTOM_REGION, arn, List.of());
             case "memory/" -> verify(memoryService).untagByArn(CUSTOM_REGION, arn, List.of());
             case "harness/" -> verify(harnessRegistry).untagByArn(CUSTOM_REGION, arn, List.of());
             default -> throw new IllegalArgumentException(prefix);
         }
+    }
+
+    /**
+     * The {@code agent/<uuid>} and {@code agentEndpoint/<uuid>} ARNs Floci minted before it wrote AgentCore's own forms
+     * name no AWS resource, so the tag routes refuse them before any service is reached.
+     */
+    @ParameterizedTest
+    @ValueSource(strings = {"agent/", "agentEndpoint/"})
+    void refusesTheFormsFlociMintedBeforeAgentCoresOwn(String prefix) {
+        String arn = resourceArn(prefix);
+
+        for (Executable call : List.<Executable>of(() -> handler.listTags(CUSTOM_REGION, arn),
+                () -> handler.tagResource(CUSTOM_REGION, arn, Map.of("env", "prod")),
+                () -> handler.untagResource(CUSTOM_REGION, arn, List.of("env")))) {
+            assertEquals("ValidationException", assertThrows(AwsException.class, call).getErrorCode());
+        }
+        verifyNoInteractions(runtimeService, gatewayService, memoryService, harnessRegistry);
     }
 }

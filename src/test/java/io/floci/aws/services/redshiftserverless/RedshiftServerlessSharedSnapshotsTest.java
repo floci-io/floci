@@ -1,6 +1,6 @@
 package io.floci.aws.services.redshiftserverless;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
@@ -10,6 +10,7 @@ import io.floci.aws.services.redshiftserverless.model.RedshiftServerlessSnapshot
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.List;
@@ -39,7 +40,7 @@ class RedshiftServerlessSharedSnapshotsTest {
         IamService iamService = mock(IamService.class);
         when(iamService.resolveCallerArns(any())).thenReturn(Optional.empty());
         Instance<RequestContext> requestContext = mock(Instance.class);
-        ObjectMapper objectMapper = new ObjectMapper();
+        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         RegionResolver regionResolver = new RegionResolver(REGION, CALLER);
         RedshiftServerlessResourcePolicyProvider resourcePolicyProvider = new RedshiftServerlessResourcePolicyProvider(
                 mock(RedshiftServerlessService.class), policies, objectMapper);

@@ -1,22 +1,24 @@
 package io.floci.aws.services.dms;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.dms.model.DmsResource;
 import io.floci.aws.services.dms.model.ReplicationSubnetGroup;
 import io.floci.aws.services.dms.model.ResourceTag;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Subnet;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -46,7 +48,7 @@ class DmsServiceTest {
     private static final String ACCOUNT_ID = "123456789012";
     private static final String VPC_ID = "vpc-0dms";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private DmsService service;
     private Ec2Service ec2Service;
     /** What an unfiltered DescribeSubnets returns; empty means the region has no default VPC. */
@@ -224,7 +226,7 @@ class DmsServiceTest {
         DmsResource instance = service.createReplicationInstance(instanceRequest("Default"), REGION);
 
         assertEquals("default", instance.getAttributes()
-                .path("ReplicationSubnetGroup").path("ReplicationSubnetGroupIdentifier").asText());
+                .path("ReplicationSubnetGroup").path("ReplicationSubnetGroupIdentifier").asString());
         List<ReplicationSubnetGroup> described =
                 service.describeReplicationSubnetGroups(filterRequest("default"), REGION).items();
         assertEquals(1, described.size());
@@ -732,7 +734,7 @@ class DmsServiceTest {
     void storedArnFindsAResourceByItsIdentifierOrItsArn() {
         ObjectNode endpoint = mapper.createObjectNode().put("EndpointIdentifier", "src-1")
                 .put("EndpointType", "source").put("EngineName", "mysql");
-        String arn = service.createEndpoint(endpoint, REGION).getAttributes().path("EndpointArn").asText();
+        String arn = service.createEndpoint(endpoint, REGION).getAttributes().path("EndpointArn").asString();
         service.createReplicationSubnetGroup(createRequest("Group-1", "group", "subnet-a", "subnet-b"), REGION);
 
         assertEquals(Optional.of(arn), service.storedArn("Endpoint", "src-1", REGION));
@@ -757,7 +759,7 @@ class DmsServiceTest {
         ObjectNode endpoint = mapper.createObjectNode().put("EndpointIdentifier", "tagged-endpoint")
                 .put("EndpointType", "source").put("EngineName", "mysql");
         endpoint.putArray("Tags").addObject().put("Key", "team").put("Value", "red");
-        String endpointArn = service.createEndpoint(endpoint, REGION).getAttributes().path("EndpointArn").asText();
+        String endpointArn = service.createEndpoint(endpoint, REGION).getAttributes().path("EndpointArn").asString();
         String arn = "arn:aws:dms:" + REGION + ":" + ACCOUNT_ID + ":subgrp:tagged";
 
         assertEquals(Map.of("team", "blue"), service.storedTags(arn));
@@ -769,6 +771,189 @@ class DmsServiceTest {
         assertEquals(Map.of(), service.storedTags(arn.replace(":subgrp:", ":cert:")));
         assertEquals(Map.of(), service.storedTags(arn + "-missing"));
         assertEquals(Map.of(), service.storedTags("not-an-arn"));
+    }
+
+    @Test
+    void importCertificateReportsWhatThePemHolds() {
+        ObjectNode request = certificateRequest("ca-bundle");
+        request.putArray("Tags").addObject().put("Key", "team").put("Value", "data");
+
+        ObjectNode imported = service.importCertificate(request, REGION).getAttributes();
+
+        assertEquals("ca-bundle", imported.path("CertificateIdentifier").asString());
+        assertTrue(imported.path("CertificateArn").asString()
+                .matches("arn:aws:dms:" + REGION + ":" + ACCOUNT_ID + ":cert:[A-Z2-7]{26}"));
+        assertEquals(ACCOUNT_ID, imported.path("CertificateOwner").asString());
+        assertEquals(DmsTestCertificate.PEM, imported.path("CertificatePem").asString());
+        assertEquals(DmsTestCertificate.NOT_BEFORE.getEpochSecond(), imported.path("ValidFromDate").asDouble());
+        assertEquals(DmsTestCertificate.NOT_AFTER.getEpochSecond(), imported.path("ValidToDate").asDouble());
+        assertEquals(DmsTestCertificate.SIGNING_ALGORITHM, imported.path("SigningAlgorithm").asString());
+        assertEquals(DmsTestCertificate.KEY_LENGTH, imported.path("KeyLength").asInt());
+        assertTrue(imported.path("CertificateCreationDate").isNumber());
+        assertEquals(Map.of("team", "data"), service.storedTags(imported.path("CertificateArn").asString()));
+    }
+
+    @Test
+    void importCertificateStoresAWalletAsSent() {
+        ObjectNode request = mapper.createObjectNode().put("CertificateIdentifier", "oracle-wallet")
+                .put("CertificateWallet", "AQIDBA==");
+
+        ObjectNode imported = service.importCertificate(request, REGION).getAttributes();
+
+        assertEquals("AQIDBA==", imported.path("CertificateWallet").asString());
+        assertTrue(imported.path("CertificatePem").isMissingNode());
+        assertTrue(imported.path("ValidFromDate").isMissingNode());
+    }
+
+    @Test
+    void importCertificateReportsNoKeyLengthForAnEcKey() {
+        ObjectNode imported = service.importCertificate(mapper.createObjectNode()
+                .put("CertificateIdentifier", "ec-cert").put("CertificatePem", DmsTestCertificate.EC_PEM), REGION)
+                .getAttributes();
+
+        assertEquals(DmsTestCertificate.EC_SIGNING_ALGORITHM, imported.path("SigningAlgorithm").asString());
+        assertTrue(imported.path("ValidToDate").isNumber());
+        assertTrue(imported.path("KeyLength").isMissingNode());
+    }
+
+    @Test
+    void importCertificateDescribesTheFirstCertificateOfABundle() {
+        ObjectNode imported = service.importCertificate(mapper.createObjectNode()
+                .put("CertificateIdentifier", "bundle")
+                .put("CertificatePem", DmsTestCertificate.EC_PEM + DmsTestCertificate.PEM), REGION).getAttributes();
+
+        assertEquals(DmsTestCertificate.EC_SIGNING_ALGORITHM, imported.path("SigningAlgorithm").asString());
+        assertEquals(DmsTestCertificate.EC_PEM + DmsTestCertificate.PEM, imported.path("CertificatePem").asString());
+    }
+
+    @Test
+    void importCertificateGivenAPemAndAWalletKeepsOnlyThePem() {
+        ObjectNode imported = service.importCertificate(certificateRequest("pem-and-wallet")
+                .put("CertificateWallet", "AQIDBA=="), REGION).getAttributes();
+
+        assertEquals(DmsTestCertificate.PEM, imported.path("CertificatePem").asString());
+        assertEquals(DmsTestCertificate.KEY_LENGTH, imported.path("KeyLength").asInt());
+        assertTrue(imported.path("CertificateWallet").isMissingNode());
+    }
+
+    @Test
+    void importCertificateRejectsInvalidRequests() {
+        assertFault("InvalidCertificateFault", () -> service.importCertificate(mapper.createObjectNode()
+                .put("CertificateIdentifier", "not-x509").put("CertificatePem", "not a certificate"), REGION));
+        assertFault("InvalidParameterValueException", () -> service.importCertificate(mapper.createObjectNode()
+                .put("CertificateIdentifier", "no-content"), REGION));
+        assertFault("InvalidCertificateFault", () -> service.importCertificate(mapper.createObjectNode()
+                .put("CertificateIdentifier", "blank-pem").put("CertificatePem", "   \n"), REGION));
+        assertFault("SerializationException", () -> service.importCertificate(mapper.createObjectNode()
+                .put("CertificateIdentifier", "bad-wallet").put("CertificateWallet", "not base64!"), REGION));
+        assertFault("InvalidParameterValueException",
+                () -> service.importCertificate(certificateRequest("ends-with-"), REGION));
+        assertFault("InvalidParameterValueException",
+                () -> service.importCertificate(certificateRequest("two--hyphens"), REGION));
+
+        service.importCertificate(certificateRequest("duplicate"), REGION);
+        assertFault("ResourceAlreadyExistsFault",
+                () -> service.importCertificate(certificateRequest("duplicate"), REGION));
+    }
+
+    @Test
+    void describeCertificatesFiltersByIdentifierAndArn() {
+        String first = certificateArn(service.importCertificate(certificateRequest("cert-a"), REGION));
+        service.importCertificate(certificateRequest("cert-b"), REGION);
+
+        assertEquals(List.of("cert-a", "cert-b"), certificateIds(mapper.createObjectNode()));
+        assertEquals(List.of("cert-b"), certificateIds(certificateFilter("certificate-id", "cert-b")));
+        assertEquals(List.of("cert-a"), certificateIds(certificateFilter("certificate-arn", first)));
+        assertEquals("No Certificates found matching provided filters", assertFault("ResourceNotFoundFault",
+                () -> service.describeCertificates(certificateFilter("certificate-id", "cert-c"), REGION))
+                .getMessage());
+        assertFault("InvalidParameterValueException",
+                () -> service.describeCertificates(certificateFilter("certificate-owner", ACCOUNT_ID), REGION));
+        assertEquals(List.of(), service.describeCertificates(mapper.createObjectNode(), "eu-west-1").items());
+    }
+
+    @Test
+    void deleteCertificateRefusesOneAnEndpointUses() {
+        String arn = certificateArn(service.importCertificate(certificateRequest("in-use"), REGION));
+        String endpoint = service.createEndpoint(mapper.createObjectNode().put("EndpointIdentifier", "docdb-target")
+                        .put("EndpointType", "target").put("EngineName", "docdb").put("CertificateArn", arn), REGION)
+                .getAttributes().path("EndpointArn").asString();
+        ObjectNode delete = mapper.createObjectNode().put("CertificateArn", arn);
+
+        assertFault("InvalidResourceStateFault", () -> service.deleteCertificate(delete, REGION));
+
+        service.deleteEndpoint(mapper.createObjectNode().put("EndpointArn", endpoint), REGION);
+        assertEquals("in-use", service.deleteCertificate(delete, REGION).getAttributes()
+                .path("CertificateIdentifier").asString());
+        assertEquals(List.of(), service.describeCertificates(mapper.createObjectNode(), REGION).items());
+        assertEquals(Map.of(), service.storedTags(arn));
+        assertEquals("Certificate for " + arn + " not found.",
+                assertFault("ResourceNotFoundFault", () -> service.deleteCertificate(delete, REGION)).getMessage());
+    }
+
+    @Test
+    void certificateNotFoundMessagesLeaveOtherKindsUnchanged() {
+        ObjectNode filter = mapper.createObjectNode();
+        filter.putArray("Filters").addObject().put("Name", "endpoint-id").putArray("Values").add("missing");
+
+        assertEquals("No Endpoint found matching provided filters.", assertFault("ResourceNotFoundFault",
+                () -> service.describeEndpoints(filter, REGION)).getMessage());
+        String missing = "arn:aws:dms:" + REGION + ":" + ACCOUNT_ID + ":endpoint:MISSING";
+        assertEquals("Resource " + missing + " not found.", assertFault("ResourceNotFoundFault",
+                () -> service.deleteEndpoint(mapper.createObjectNode().put("EndpointArn", missing), REGION))
+                .getMessage());
+    }
+
+    @Test
+    void deleteCertificateRejectsAnArnOfAnotherKind() {
+        String endpoint = service.createEndpoint(mapper.createObjectNode().put("EndpointIdentifier", "src")
+                        .put("EndpointType", "source").put("EngineName", "mysql"), REGION)
+                .getAttributes().path("EndpointArn").asString();
+
+        assertFault("InvalidParameterValueException", () -> service.deleteCertificate(
+                mapper.createObjectNode().put("CertificateArn", endpoint), REGION));
+        assertFault("InvalidParameterValueException", () -> service.deleteCertificate(
+                mapper.createObjectNode().put("CertificateArn", "not-an-arn"), REGION));
+        assertFault("InvalidParameterValueException",
+                () -> service.deleteCertificate(mapper.createObjectNode(), REGION));
+    }
+
+    @Test
+    void storedArnFindsACertificateByItsIdentifierOrItsArn() {
+        String arn = certificateArn(service.importCertificate(certificateRequest("iam-cert"), REGION));
+
+        assertEquals(Optional.of(arn), service.storedArn("Certificate", "iam-cert", REGION));
+        assertEquals(Optional.of(arn), service.storedArn("Certificate", arn, REGION));
+        assertEquals(Optional.empty(), service.storedArn("Certificate", "iam-cert", "eu-west-1"));
+        assertEquals(Optional.empty(), service.storedArn("Endpoint", "iam-cert", REGION));
+    }
+
+    private ObjectNode certificateRequest(String identifier) {
+        return mapper.createObjectNode().put("CertificateIdentifier", identifier)
+                .put("CertificatePem", DmsTestCertificate.PEM);
+    }
+
+    private ObjectNode certificateFilter(String name, String value) {
+        ObjectNode request = mapper.createObjectNode();
+        ObjectNode filter = request.putArray("Filters").addObject().put("Name", name);
+        filter.putArray("Values").add(value);
+        return request;
+    }
+
+    private List<String> certificateIds(ObjectNode request) {
+        return service.describeCertificates(request, REGION).items().stream()
+                .map(certificate -> certificate.getAttributes().path("CertificateIdentifier").asString())
+                .toList();
+    }
+
+    private static String certificateArn(DmsResource certificate) {
+        return certificate.getAttributes().path("CertificateArn").asString();
+    }
+
+    private static AwsException assertFault(String code, Executable call) {
+        AwsException fault = assertThrows(AwsException.class, call);
+        assertEquals(code, fault.getErrorCode());
+        return fault;
     }
 
     /**
@@ -793,7 +978,7 @@ class DmsServiceTest {
         DmsService withLegacy = new DmsService(legacyStorage, ec2Service, resolver);
         String arn = withLegacy.createEndpoint(mapper.createObjectNode().put("EndpointIdentifier", "legacy-1")
                 .put("EndpointType", "source").put("EngineName", "mysql"), REGION)
-                .getAttributes().path("EndpointArn").asText();
+                .getAttributes().path("EndpointArn").asString();
         String prefixed = raw.keys().iterator().next();
         raw.put(prefixed.substring(ACCOUNT_ID.length() + 1), raw.get(prefixed).orElseThrow());
         raw.delete(prefixed);

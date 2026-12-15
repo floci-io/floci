@@ -1,40 +1,52 @@
 package io.floci.aws.services.macie2;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.iam.IamService;
+import io.floci.aws.services.iam.model.IamRole;
 import io.floci.aws.services.macie2.model.MacieMember;
 import io.floci.aws.services.macie2.model.MacieState;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 @ApplicationScoped
 public class MacieService implements Resettable {
+    private static final String MEMBER_PREFIX = "member/";
+
     private final AccountAwareStorageBackend<MacieState> states;
     private final AccountAwareStorageBackend<MacieMember> members;
+    private final IamService iamService;
 
     @Inject
-    public MacieService(StorageFactory storageFactory) {
+    public MacieService(StorageFactory storageFactory, IamService iamService) {
         this(storageFactory.create("macie2", "macie2-state.json",
                         new TypeReference<Map<String, MacieState>>() {}),
                 storageFactory.create("macie2", "macie2-members.json",
-                        new TypeReference<Map<String, MacieMember>>() {}));
+                        new TypeReference<Map<String, MacieMember>>() {}),
+                iamService);
     }
 
     MacieService(AccountAwareStorageBackend<MacieState> states,
-                 AccountAwareStorageBackend<MacieMember> members) {
+                 AccountAwareStorageBackend<MacieMember> members,
+                 IamService iamService) {
         this.states = states;
         this.members = members;
+        this.iamService = iamService;
     }
 
     public MacieState state(String region) {
@@ -47,6 +59,9 @@ public class MacieService implements Resettable {
         if (state.getAdminAccountId() != null && !state.getAdminAccountId().equals(accountId)) {
             throw conflict("A different Macie administrator account is already configured.");
         }
+        // Designating the administrator enables Macie in its account, which makes the role there, and
+        // first, so a designation that cannot make it saves nothing.
+        RequestScopes.callAs(accountId, this::ensureServiceLinkedRole);
         state.setAdminAccountId(accountId);
         states.put(region, state);
 
@@ -61,8 +76,14 @@ public class MacieService implements Resettable {
         if (state.isEnabled()) {
             throw conflict("Macie is already enabled for this account.");
         }
+        ensureServiceLinkedRole();
         state.setEnabled(true);
         states.put(region, state);
+    }
+
+    /** "When you enable Macie for your AWS account, Macie automatically creates the service-linked role for you." */
+    private IamRole ensureServiceLinkedRole() {
+        return iamService.ensureServiceLinkedRole(ServicePrincipals.of("macie"), null, null);
     }
 
     public MacieState requireSession(String region) {
@@ -130,6 +151,32 @@ public class MacieService implements Resettable {
                 now);
         members.putForAccount(callerAccountId, key, member);
         return member;
+    }
+
+    /**
+     * The tags the member the ARN names was created with, held by the caller's administrator account in the ARN's
+     * Region; none for an ARN of another account, partition or kind, or naming no member this account holds, the
+     * member's own ARN being the one asked about. Read in place, no legacy entry moved.
+     */
+    public synchronized Map<String, String> storedTags(String arn, String callerAccountId) {
+        AwsArnUtils.Arn parsed;
+        try {
+            parsed = AwsArnUtils.parse(arn);
+        } catch (IllegalArgumentException expected) {
+            // Not an ARN: it names no Macie member.
+            return Map.of();
+        }
+        String resource = parsed.resource();
+        if (!"macie2".equals(parsed.service()) || !callerAccountId.equals(parsed.accountId())
+                || parsed.region().isBlank() || !resource.startsWith(MEMBER_PREFIX)
+                || resource.length() == MEMBER_PREFIX.length()) {
+            return Map.of();
+        }
+        return AccountAwareStorageBackend.readInAccount(members, callerAccountId,
+                        memberKey(parsed.region(), resource.substring(MEMBER_PREFIX.length())))
+                .filter(member -> arn.equals(member.arn()))
+                .map(MacieMember::tags).filter(Objects::nonNull).<Map<String, String>>map(LinkedHashMap::new)
+                .orElse(Map.of());
     }
 
     public Page<MacieMember> listMembers(

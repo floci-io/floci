@@ -2,11 +2,11 @@ package io.floci.aws.services.lambda;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.lambda.model.FunctionEventInvokeConfig;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -31,12 +31,7 @@ class LambdaEventInvokeConfigTest {
         RegionResolver regionResolver = new RegionResolver("us-east-1", "000000000000");
         service = new LambdaService(store, warmPool, codeStore, new ZipExtractor(), regionResolver);
 
-        service.createFunction(REGION, Map.of(
-                "FunctionName", "test-fn",
-                "PackageType", "Image",
-                "Role", "arn:aws:iam::000000000000:role/test-role",
-                "Code", Map.of("ImageUri", "public.ecr.aws/lambda/nodejs:20")
-        ));
+        createImageFunction("test-fn");
     }
 
     @Test
@@ -166,5 +161,31 @@ class LambdaEventInvokeConfigTest {
                 .orElseThrow().getDestinationConfig().getOnSuccess().getDestination());
         assertEquals(versionDestination, service.findEventInvokeConfig(executedVersion)
                 .orElseThrow().getDestinationConfig().getOnSuccess().getDestination());
+    }
+
+    @Test
+    void deletingTheFunctionRemovesItsEventInvokeConfigsForEveryQualifier() {
+        service.putEventInvokeConfig(REGION, "test-fn", null, Map.of("MaximumRetryAttempts", 0));
+        service.putEventInvokeConfig(REGION, "test-fn", "prod", Map.of("MaximumRetryAttempts", 1));
+        createImageFunction("test-fn-sibling");
+        service.putEventInvokeConfig(REGION, "test-fn-sibling", null, Map.of("MaximumRetryAttempts", 2));
+
+        service.deleteFunction(REGION, "test-fn");
+        createImageFunction("test-fn");
+
+        assertTrue(service.listEventInvokeConfigs(REGION, "test-fn").isEmpty());
+        AwsException ex = assertThrows(AwsException.class,
+                () -> service.getEventInvokeConfig(REGION, "test-fn", null));
+        assertEquals("ResourceNotFoundException", ex.getErrorCode());
+        assertEquals(2, service.getEventInvokeConfig(REGION, "test-fn-sibling", null).getMaximumRetryAttempts());
+    }
+
+    private void createImageFunction(String name) {
+        service.createFunction(REGION, Map.of(
+                "FunctionName", name,
+                "PackageType", "Image",
+                "Role", "arn:aws:iam::000000000000:role/test-role",
+                "Code", Map.of("ImageUri", "public.ecr.aws/lambda/nodejs:20")
+        ));
     }
 }

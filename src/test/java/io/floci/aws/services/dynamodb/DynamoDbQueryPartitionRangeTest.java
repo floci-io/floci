@@ -1,14 +1,15 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 
@@ -21,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 class DynamoDbQueryPartitionRangeTest {
 
     private static final String REGION = "us-east-1";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private DynamoDbService service;
 
     @BeforeEach
@@ -46,7 +47,7 @@ class DynamoDbQueryPartitionRangeTest {
         for (String pk : List.of("user", "user2", "user#", "user\\", "user\\#", "user#\\")) {
             DynamoDbService.QueryResult result = query(pk, "pk = :p", null, null, null);
             assertEquals(4, result.items().size());
-            assertThat(result.items().stream().map(i -> i.path("pk").path("S").asText()).toList(),
+            assertThat(result.items().stream().map(i -> i.path("pk").path("S").asString()).toList(),
                     contains(pk, pk, pk, pk));
             assertThat(sortKeys(result), contains("#b", "\\c", "a", "\ufffflast"));
         }
@@ -92,7 +93,7 @@ class DynamoDbQueryPartitionRangeTest {
                     """));
             DynamoDbService.QueryResult result = service.query("Orders", conditions, null, null, null, null, REGION);
             assertThat(sortKeys(result), contains("a1"));
-            assertEquals(pk, result.items().getFirst().path("pk").path("S").asText());
+            assertEquals(pk, result.items().getFirst().path("pk").path("S").asString());
         }
     }
 
@@ -169,6 +170,6 @@ class DynamoDbQueryPartitionRangeTest {
     }
 
     private List<String> sortKeys(DynamoDbService.QueryResult result) {
-        return result.items().stream().map(i -> i.path("sk").path("S").asText()).toList();
+        return result.items().stream().map(i -> i.path("sk").path("S").asString()).toList();
     }
 }

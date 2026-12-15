@@ -1,7 +1,7 @@
 package io.floci.aws.services.ecr;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.RequestConstraintCheck;
+import tools.jackson.databind.JsonNode;
 
 /**
  * Checks an ECR request against the constraints vendored in {@code aws/ecr-request-shapes.json} by

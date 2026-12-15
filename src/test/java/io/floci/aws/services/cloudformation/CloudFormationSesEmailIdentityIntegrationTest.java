@@ -1,9 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.ses.SesIdentityService;
 import io.floci.aws.services.ses.SesService;
@@ -22,6 +20,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.LinkedHashMap;
@@ -50,7 +51,7 @@ import static org.mockito.Mockito.verify;
 @QuarkusTest
 class CloudFormationSesEmailIdentityIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String CFN_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20261001/us-east-1/cloudformation/aws4_request";
     private static final String SES_AUTH =
@@ -81,9 +82,7 @@ class CloudFormationSesEmailIdentityIntegrationTest {
     void cleanUp() {
         try {
             if (stack != null) {
-                cfn("DeleteStack", null).then().statusCode(200);
-                await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
-                        assertEquals(400, cfn("DescribeStacks", null).statusCode()));
+                deleteStack();
             }
         } finally {
             clock.reset();
@@ -129,9 +128,8 @@ class CloudFormationSesEmailIdentityIntegrationTest {
         assertEquals(false, identity.jsonPath().getBoolean("DkimAttributes.SigningEnabled"));
         assertEquals("new", identity.jsonPath().getString("Tags.find { it.Key == 'purpose' }.Value"));
 
-        cfn("DeleteStack", null).then().statusCode(200);
-        await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
-                assertEquals(404, sesIdentity(first).statusCode()));
+        deleteStack();
+        assertMissingIdentity(sesIdentity(first));
         stack = null;
     }
 
@@ -200,9 +198,8 @@ class CloudFormationSesEmailIdentityIntegrationTest {
         assertEquals(List.of(), identity.jsonPath().getList("DkimAttributes.Tokens", String.class));
         assertEquals(null, identity.jsonPath().getString("DkimAttributes.SigningHostedZone"));
 
-        cfn("DeleteStack", null).then().statusCode(200);
-        await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
-                assertEquals(404, sesIdentity(address).statusCode()));
+        deleteStack();
+        assertMissingIdentity(sesIdentity(address));
         stack = null;
     }
 
@@ -342,7 +339,7 @@ class CloudFormationSesEmailIdentityIntegrationTest {
                 body -> List.of("CREATE_COMPLETE", "ROLLBACK_COMPLETE", "ROLLBACK_FAILED")
                         .contains(XmlParser.extractFirst(body, "StackStatus", null)));
         assertEquals("ROLLBACK_COMPLETE", XmlParser.extractFirst(failed, "StackStatus", null), failed);
-        sesIdentity(identityName).then().statusCode(404);
+        assertMissingIdentity(sesIdentity(identityName));
     }
 
     @ParameterizedTest
@@ -367,11 +364,9 @@ class CloudFormationSesEmailIdentityIntegrationTest {
                         .get("IdentityRef"));
                 sesIdentity(original).then().statusCode(200);
             }
-            cfn("DeleteStack", null).then().statusCode(200);
-            await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
-                    assertEquals(400, cfn("DescribeStacks", null).statusCode()));
+            deleteStack();
             stack = null;
-            sesIdentity(original).then().statusCode(404);
+            assertMissingIdentity(sesIdentity(original));
             Response retained = sesIdentity(existing);
             assertEquals(200, retained.statusCode(), retained.asString());
             assertEquals(tokens, retained.jsonPath().getList("DkimAttributes.Tokens", String.class));
@@ -473,9 +468,8 @@ class CloudFormationSesEmailIdentityIntegrationTest {
             assertEquals("new", sesIdentity(second).jsonPath()
                     .getString("Tags.find { it.Key == 'purpose' }.Value"));
 
-            cfn("DeleteStack", null).then().statusCode(200);
-            await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
-                    assertEquals(404, sesIdentity(second).statusCode()));
+            deleteStack();
+            assertMissingIdentity(sesIdentity(second));
             assertEquals(200, sesIdentity(first).statusCode(),
                     "UpdateReplacePolicy Retain must release the displaced identity from stack ownership");
             stack = null;
@@ -523,9 +517,8 @@ class CloudFormationSesEmailIdentityIntegrationTest {
 
             cfn("UpdateStack", template(identityName, true)).then().statusCode(200);
             awaitStatus("UPDATE_COMPLETE");
-            cfn("DeleteStack", null).then().statusCode(200);
-            await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
-                    assertEquals(404, sesIdentity(identityName, owner).statusCode()));
+            deleteStack();
+            assertMissingIdentity(sesIdentity(identityName, owner));
             assertEquals(200, sesIdentity(identityName, other).statusCode(),
                     "Deleting the owner stack must not delete another account's same-named identity");
             assertEquals("external", sesIdentity(identityName, other).jsonPath()
@@ -725,9 +718,8 @@ class CloudFormationSesEmailIdentityIntegrationTest {
             cfn("DeleteStack", null).then().statusCode(200);
             awaitStatus("DELETE_FAILED");
             assertEquals(200, sesIdentity(identityName).statusCode());
-            cfn("DeleteStack", null).then().statusCode(200);
-            await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
-                    assertEquals(404, sesIdentity(identityName).statusCode()));
+            deleteStack();
+            assertMissingIdentity(sesIdentity(identityName));
             assertEquals(otherTokens, sesIdentity(identityName, otherAccount).jsonPath()
                     .getList("DkimAttributes.Tokens", String.class));
             assertEquals("external", sesIdentity(identityName, otherAccount).jsonPath()
@@ -905,9 +897,8 @@ class CloudFormationSesEmailIdentityIntegrationTest {
                     .getString("Tags.find { it.Key == 'purpose' }.Value"));
             verify(sesService, times(2)).deleteIdentity(replacement, "us-east-1");
 
-            cfn("DeleteStack", null).then().statusCode(200);
-            await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
-                    assertEquals(404, sesIdentity(original).statusCode()));
+            deleteStack();
+            assertMissingIdentity(sesIdentity(original));
             stack = null;
         } finally {
             doCallRealMethod().when(identityService).setMailFromDomain(replacement, mailFromDomain,
@@ -937,11 +928,9 @@ class CloudFormationSesEmailIdentityIntegrationTest {
             assertEquals(200, sesIdentity(original).statusCode());
             assertEquals(200, sesIdentity(replacement).statusCode());
 
-            cfn("DeleteStack", null).then().statusCode(200);
-            await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> {
-                assertEquals(404, sesIdentity(original).statusCode());
-                assertEquals(404, sesIdentity(replacement).statusCode());
-            });
+            deleteStack();
+            assertMissingIdentity(sesIdentity(original));
+            assertMissingIdentity(sesIdentity(replacement));
             verify(sesService, times(2)).deleteIdentity(replacement, "us-east-1");
             stack = null;
         } finally {
@@ -978,9 +967,7 @@ class CloudFormationSesEmailIdentityIntegrationTest {
             assertEquals(200, sesIdentity(replacement).statusCode());
             verify(sesService, times(3)).deleteIdentity(replacement, "us-east-1");
 
-            cfn("DeleteStack", null).then().statusCode(200);
-            await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
-                    assertEquals(400, cfn("DescribeStacks", null).statusCode()));
+            deleteStack();
             assertEquals(200, sesIdentity(replacement).statusCode());
             verify(sesService, times(3)).deleteIdentity(replacement, "us-east-1");
             stack = null;
@@ -1018,7 +1005,7 @@ class CloudFormationSesEmailIdentityIntegrationTest {
             doCallRealMethod().when(sesService).deleteIdentity(replacement, "us-east-1");
             given().header("Authorization", SES_AUTH)
                     .delete("/v2/email/identities/{identity}", replacement).then().statusCode(200);
-            sesIdentity(replacement).then().statusCode(404);
+            assertMissingIdentity(sesIdentity(replacement));
 
             stack = adoptingStack;
             cfn("CreateStack", template(replacement, true)).then().statusCode(200);
@@ -1032,10 +1019,8 @@ class CloudFormationSesEmailIdentityIntegrationTest {
             clearInvocations(sesService);
 
             stack = originalStack;
-            cfn("DeleteStack", null).then().statusCode(200);
-            await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
-                    assertEquals(400, cfn("DescribeStacks", null).statusCode()));
-            assertEquals(404, sesIdentity(original).statusCode());
+            deleteStack();
+            assertMissingIdentity(sesIdentity(original));
             stack = adoptingStack;
             Response stillClaimed = cfn("DescribeStacks", null);
             stillClaimed.then().statusCode(200);
@@ -1050,16 +1035,20 @@ class CloudFormationSesEmailIdentityIntegrationTest {
             doCallRealMethod().when(sesService).deleteIdentity(replacement, "us-east-1");
             for (String ownedStack : List.of(adoptingStack, originalStack)) {
                 stack = ownedStack;
-                if (cfn("DescribeStacks", null).statusCode() == 200) {
-                    cfn("DeleteStack", null).then().statusCode(200);
-                    await().atMost(Duration.ofSeconds(15)).untilAsserted(() ->
-                            assertEquals(400, cfn("DescribeStacks", null).statusCode()));
-                }
+                deleteStack();
             }
-            sesIdentity(original).then().statusCode(404);
-            sesIdentity(replacement).then().statusCode(404);
+            assertMissingIdentity(sesIdentity(original));
+            assertMissingIdentity(sesIdentity(replacement));
             stack = null;
         }
+    }
+
+    private void deleteStack() {
+        CfnStackWaits.deleteStack(stack, stackAuth, Duration.ofSeconds(15));
+    }
+
+    private static void assertMissingIdentity(Response response) {
+        response.then().statusCode(404).body("__type", is("NotFoundException"));
     }
 
     private String awaitStatus(String expected) {
@@ -1140,7 +1129,7 @@ class CloudFormationSesEmailIdentityIntegrationTest {
             JsonNode value = properties.get(name);
             if (members) {
                 ObjectNode object = MAPPER.createObjectNode();
-                value.fields().forEachRemaining(field -> object.set(field.getKey(), optionalValue(field.getValue())));
+                value.properties().iterator().forEachRemaining(field -> object.set(field.getKey(), optionalValue(field.getValue())));
                 properties.set(name, object);
             } else {
                 properties.set(name, optionalValue(value));

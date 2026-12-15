@@ -1,7 +1,10 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -49,7 +52,7 @@ public final class IamActionResources {
 
     static final String RESOURCE_NAME = "aws/iam-action-resources.json";
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static final class Holder {
         static final Catalog CATALOG = load();
@@ -101,7 +104,7 @@ public final class IamActionResources {
                         + RESOURCE_NAME);
             }
             return parse(in);
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             throw new IllegalStateException("Failed to read the IAM action resource catalog "
                     + RESOURCE_NAME, e);
         }
@@ -127,11 +130,11 @@ public final class IamActionResources {
         }
         Set<String> readOnlyActions = new HashSet<>();
         for (JsonNode action : readOnly) {
-            if (!actions.containsKey(action.asText(""))) {
+            if (!actions.containsKey(JsonNodes.asText(action, ""))) {
                 throw new IllegalStateException(RESOURCE_NAME + " lists " + action
                         + " as read-only, which is not one of its actions");
             }
-            readOnlyActions.add(action.asText());
+            readOnlyActions.add(JsonNodes.asText(action));
         }
         return new Catalog(actions, formats, Set.copyOf(readOnlyActions));
     }
@@ -149,7 +152,7 @@ public final class IamActionResources {
             }
             List<String> read = new ArrayList<>(values.size());
             for (JsonNode value : values) {
-                String text = value.asText("");
+                String text = JsonNodes.asText(value, "");
                 if (text.isBlank()) {
                     throw new IllegalStateException(RESOURCE_NAME + " has a blank entry under "
                             + field + "." + entry.getKey());

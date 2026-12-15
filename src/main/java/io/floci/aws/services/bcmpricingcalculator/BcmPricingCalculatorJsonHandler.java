@@ -1,16 +1,17 @@
 package io.floci.aws.services.bcmpricingcalculator;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.bcmpricingcalculator.model.WorkloadEstimate;
 import io.floci.aws.services.bcmpricingcalculator.model.WorkloadEstimateUsage;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -58,7 +59,7 @@ public class BcmPricingCalculatorJsonHandler {
                 entries.add(new BcmPricingCalculatorService.UsageInput(
                         text(item, "serviceCode"), text(item, "usageType"), text(item, "operation"),
                         text(item, "key"), text(item, "usageAccountId"), text(item, "group"),
-                        item.path("amount").isNumber() ? item.path("amount").asDouble() : Double.NaN));
+                        item.path("amount").isNumber() ? JsonNodes.asDouble(item.path("amount"), 0.0) : Double.NaN));
             }
         }
         BcmPricingCalculatorService.UsageBatchResult result = service.batchCreateUsage(
@@ -124,13 +125,13 @@ public class BcmPricingCalculatorJsonHandler {
 
     private static String text(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
-        return value == null || value.isNull() ? null : value.asText();
+        return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 
     private static Map<String, String> stringMap(JsonNode node) {
         if (node == null || !node.isObject()) return null;
         Map<String, String> out = new LinkedHashMap<>();
-        node.fields().forEachRemaining(entry -> out.put(entry.getKey(), entry.getValue().asText()));
+        node.properties().iterator().forEachRemaining(entry -> out.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
         return out;
     }
 }

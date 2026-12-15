@@ -1,9 +1,7 @@
 package io.floci.aws.services.athena;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
@@ -21,6 +19,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -32,6 +33,7 @@ import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -53,7 +55,7 @@ class AthenaIcebergStatementsTest {
     private static final long NOW = 1_000_000_000L;
     private static final long DAY = Duration.ofDays(1).toMillis();
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private GlueIcebergCatalog catalog;
     private GlueService glue;
     private S3Service s3;
@@ -200,6 +202,70 @@ class AthenaIcebergStatementsTest {
         assertEquals("", attachment.searchPathSql());
     }
 
+    /**
+     * The engine lists a placeholder column for an Iceberg table no statement has bound, so a query reading
+     * {@code information_schema.columns} describes every table of each catalog it attaches first, leaving out what
+     * the catalog cannot list or load: the engine would stop at a statement that fails.
+     */
+    @Test
+    void aQueryReadingInformationSchemaColumnsDescribesEveryTableOfItsS3TablesCatalogs() {
+        when(tokens.mint(eq("111122223333"), eq("eu-west-1"), any())).thenReturn("tok");
+        when(catalog.listTables("s3tablescatalog:lake", "ops")).thenReturn(tables("ops"));
+        IcebergRestException missing = InlineMocks.inlineMock(IcebergRestException.class);
+        when(catalog.listNamespaces("s3tablescatalog:gone", null)).thenThrow(missing);
+        when(catalog.listNamespaces("s3tablescatalog:lake", null)).thenReturn(namespaces("dropped", "sales", "ops"));
+        when(catalog.listTables("s3tablescatalog:lake", "dropped")).thenThrow(missing);
+        when(catalog.listTables("s3tablescatalog:lake", "sales"))
+                .thenReturn(tables("sales", "orders", "unreadable", "a\"b"));
+        when(catalog.loadTable("s3tablescatalog:lake", "sales", "unreadable", null)).thenThrow(missing);
+
+        AthenaIcebergStatements.S3TablesAttachment attachment = statements.s3TablesAttachment(
+                "SELECT column_name FROM Information_Schema.Columns c JOIN \"s3tablescatalog/gone\".ns.t ON true",
+                "s3tablescatalog/lake", "sales");
+
+        assertTrue(attachment.attachSql().endsWith("ACCESS_DELEGATION_MODE 'none');\n"
+                + "DESCRIBE \"s3tablescatalog/lake\".\"sales\".\"orders\";\n"
+                + "DESCRIBE \"s3tablescatalog/lake\".\"sales\".\"a\"\"b\";\n"), attachment.attachSql());
+        assertEquals(2, attachment.attachSql().split("DESCRIBE ", -1).length - 1, attachment.attachSql());
+        for (String split : List.of("information_schema./* c */columns", "information_schema /* c */ .columns",
+                "information_schema -- c\n.columns")) {
+            assertTrue(statements.s3TablesAttachment("SELECT * FROM " + split, "s3tablescatalog/lake", "sales")
+                    .attachSql().contains("DESCRIBE "), split);
+        }
+    }
+
+    @Test
+    void aQueryThatDoesNotReadInformationSchemaColumnsDescribesNoTable() {
+        when(tokens.mint(eq("111122223333"), eq("eu-west-1"), any())).thenReturn("tok");
+        for (String query : List.of("SELECT * FROM orders", "SELECT table_name FROM information_schema.tables",
+                "SELECT 'information_schema.columns' FROM orders -- information_schema.columns",
+                "SELECT columns FROM orders", "SELECT information_schema, columns FROM orders",
+                "SELECT information_schema /* c */ columns FROM orders")) {
+            assertFalse(statements.s3TablesAttachment(query, "s3tablescatalog/lake", "sales").attachSql()
+                    .contains("DESCRIBE"), query);
+        }
+        verify(catalog, never()).listNamespaces(anyString(), any());
+    }
+
+    private ObjectNode namespaces(String... names) {
+        ObjectNode listed = mapper.createObjectNode();
+        for (String name : names) {
+            listed.withArray("namespaces").addArray().add(name);
+        }
+        return listed;
+    }
+
+    private ObjectNode tables(String namespace, String... names) {
+        ObjectNode listed = mapper.createObjectNode();
+        listed.putArray("identifiers");
+        for (String name : names) {
+            ObjectNode identifier = listed.withArray("identifiers").addObject();
+            identifier.putArray("namespace").add(namespace);
+            identifier.put("name", name);
+        }
+        return listed;
+    }
+
     // ─── CREATE TABLE ─────────────────────────────────────────────────────────────
 
     private static AthenaHiveDdl.CreateIcebergTable create(boolean ifNotExists, Map<String, String> properties) {
@@ -216,8 +282,8 @@ class AthenaIcebergStatementsTest {
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(catalog).createTable(eq(":"), eq("lake"), request.capture());
-        assertEquals("events", request.getValue().path("name").asText());
-        assertEquals("s3://lake/events/", request.getValue().path("location").asText());
+        assertEquals("events", request.getValue().path("name").asString());
+        assertEquals("s3://lake/events/", request.getValue().path("location").asString());
         assertEquals(Map.of("format", "parquet", "vacuum_max_snapshot_age_seconds", "60", "format-version", "2"),
                 mapper.convertValue(request.getValue().path("properties"), Map.class));
     }

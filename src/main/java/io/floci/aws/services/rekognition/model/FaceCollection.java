@@ -1,7 +1,7 @@
 package io.floci.aws.services.rekognition.model;
 
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Map;
 
