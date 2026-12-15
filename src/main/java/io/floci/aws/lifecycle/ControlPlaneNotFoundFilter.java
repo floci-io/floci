@@ -23,7 +23,7 @@ import java.util.Map;
  * it the request falls through to S3's path-style routes as an object in a bucket named
  * {@code _floci}, which no S3 bucket can be named, and a client probing a wrong path reads an S3 XML
  * error. A control-plane resource is one whose route is declared under the prefix: the lifecycle
- * endpoints, the console, and the ECR, EKS, AppSync and sign-in routes.
+ * endpoints, the console, and the ECR, EKS, AppSync, sign-in and CloudFormation wait condition routes.
  * <p>
  * Runs after route matching, so {@link ResourceInfo} names the route, and before the protocol claim
  * and every signature or IAM check, which would otherwise judge the request as an S3 call.

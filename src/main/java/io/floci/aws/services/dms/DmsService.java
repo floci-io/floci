@@ -1,5 +1,6 @@
 package io.floci.aws.services.dms;
 
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
@@ -209,7 +210,7 @@ public class DmsService implements Resettable {
         attributes.put("AllocatedStorage", 50);
         attributes.put("InstanceCreateTime", now());
         attributes.putArray("VpcSecurityGroups");
-        attributes.put("AvailabilityZone", region + "a");
+        attributes.put("AvailabilityZone", AvailabilityZones.first(region));
         attributes.put("PreferredMaintenanceWindow", "sun:06:00-sun:06:30");
         attributes.put("MultiAZ", false);
         attributes.put("EngineVersion", "3.5.4");
@@ -589,9 +590,8 @@ public class DmsService implements Resettable {
         String account = regionResolver.getAccountId();
         // Every resource of the kind in the Region the handlers can load, pre-multi-account ones of the default account
         // included, each read where it is.
-        return kind.store().keysIncludingLegacyForAccount(account, key -> key.startsWith(region + "::")).stream()
-                .map(key -> AccountAwareStorageBackend.readInAccount(kind.store(), account, key))
-                .flatMap(Optional::stream)
+        return AccountAwareStorageBackend.readAllInAccount(kind.store(), account, key -> key.startsWith(region + "::"))
+                .stream()
                 .filter(resource -> value.equals(JsonNodes.asText(resource.getAttributes().path(kind.arnMember()), null))
                         || identifier.equals(JsonNodes.asText(resource.getAttributes().path(kind.idMember()), null)))
                 .map(resource -> JsonNodes.asText(resource.getAttributes().path(kind.arnMember()), null))

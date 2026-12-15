@@ -16,6 +16,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.ObjectReader;
 import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.MissingNode;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -156,9 +157,28 @@ public class IotCustomAuthorizer {
         if (!"ACTIVE".equals(authorizer.getStatus())) {
             return List.of();
         }
-        ObjectNode protocolData = objectMapper.createObjectNode();
-        if (upgrade != null && upgrade.serverName() != null) {
-            protocolData.putObject("tls").put("serverName", upgrade.serverName());
+        ObjectNode protocolData = protocolData(upgrade == null ? null : upgrade.serverName(), clientId, username, password,
+                upgrade);
+        ObjectNode answer = invoke(authorizer, event(protocolData, signedToken(authorizer, params(username, upgrade))));
+        if (!answer.path("isAuthenticated").booleanValue(false)) {
+            return List.of();
+        }
+        List<String> policies = new ArrayList<>();
+        answer.path("policyDocuments").forEach(policy -> policies.add(JsonNodes.asText(policy)));
+        return policies;
+    }
+
+    /**
+     * The {@code protocolData} of the event a connection invokes an authorizer with, as the developer guide gives its
+     * fields: the server name the client sent over TLS, null when none; the MQTT username, password and client id;
+     * and the WebSocket upgrade's headers and query string, null for a client that did not upgrade. The connection's
+     * policy variables read their fields from it too ({@link IotPolicyVariables}).
+     */
+    static ObjectNode protocolData(String serverName, String clientId, String username, String password,
+                                   WebSocketUpgrade upgrade) {
+        ObjectNode protocolData = JsonNodeFactory.instance.objectNode();
+        if (serverName != null) {
+            protocolData.putObject("tls").put("serverName", serverName);
         }
         ObjectNode mqtt = protocolData.putObject("mqtt");
         if (username != null) {
@@ -171,16 +191,11 @@ public class IotCustomAuthorizer {
         mqtt.put("clientId", clientId);
         if (upgrade != null) {
             ObjectNode http = protocolData.putObject("http");
-            http.set("headers", objectMapper.valueToTree(upgrade.headers()));
+            ObjectNode headers = http.putObject("headers");
+            upgrade.headers().forEach(headers::put);
             http.put("queryString", upgrade.queryString());
         }
-        ObjectNode answer = invoke(authorizer, event(protocolData, signedToken(authorizer, params(username, upgrade))));
-        if (!answer.path("isAuthenticated").booleanValue(false)) {
-            return List.of();
-        }
-        List<String> policies = new ArrayList<>();
-        answer.path("policyDocuments").forEach(policy -> policies.add(JsonNodes.asText(policy)));
-        return policies;
+        return protocolData;
     }
 
     private ObjectNode event(ObjectNode protocolData, String token) {

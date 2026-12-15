@@ -1,10 +1,10 @@
 package io.floci.aws.services.elasticache;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.elasticache.container.ElastiCacheContainerHandle;
 import io.floci.aws.services.elasticache.container.ElastiCacheMemcachedContainerManager;
@@ -13,6 +13,7 @@ import io.floci.aws.services.elasticache.model.CacheClusterStatus;
 import io.floci.aws.services.elasticache.model.CacheSubnetGroup;
 import io.floci.aws.services.elasticache.model.Endpoint;
 import io.floci.aws.services.elasticache.model.ReplicationGroup;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -162,7 +163,7 @@ public class ElastiCacheMemcachedService {
                     ? new ArrayList<>(request.securityGroupIds()) : null);
             cluster.setPreferredAvailabilityZone(request.preferredAvailabilityZone() != null
                     && !request.preferredAvailabilityZone().isBlank()
-                    ? request.preferredAvailabilityZone() : regionResolver.getRegion() + "a");
+                    ? request.preferredAvailabilityZone() : AvailabilityZones.first(regionResolver.getRegion()));
             cluster.setArn(regionResolver.buildArn("elasticache", request.region(), "cluster:" + clusterId));
             cluster.setTags(request.tags());
             if (handle != null) {

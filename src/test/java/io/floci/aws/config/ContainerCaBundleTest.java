@@ -369,6 +369,35 @@ class ContainerCaBundleTest {
     }
 
     @Test
+    void anEnvironmentNamesItsOwnTrustStoreThroughABundleVariableOrTheJvmsOption() {
+        assertTrue(ContainerCaBundle.namesOwnTrustStore(List.of("FOO=bar", "REQUESTS_CA_BUNDLE=/var/task/ca.pem"),
+                List.of()));
+        assertTrue(ContainerCaBundle.namesOwnTrustStore(List.of("NODE_EXTRA_CA_CERTS"), List.of()));
+        for (String variable : List.of("JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS")) {
+            assertTrue(ContainerCaBundle.namesOwnTrustStore(
+                    List.of(variable + "=-Xss2m -Djavax.net.ssl.trustStore=/var/task/own.p12"), List.of()), variable);
+        }
+        assertFalse(ContainerCaBundle.namesOwnTrustStore(List.of("FOO=bar", "JAVA_TOOL_OPTIONS=-Xss2m",
+                "SSL_CERT_FILE_BACKUP=/x", "OTHER=-Djavax.net.ssl.trustStore=/x"), List.of()));
+        assertFalse(ContainerCaBundle.namesOwnTrustStore(null, null));
+    }
+
+    @Test
+    void theImagesJvmOptionsNameItsTrustStoreUnlessTheContainerSetsTheVariable() {
+        List<String> image = List.of("JAVA_TOOL_OPTIONS=-Djavax.net.ssl.trustStore=/opt/own.p12");
+
+        assertTrue(ContainerCaBundle.namesOwnTrustStore(List.of("FOO=bar"), image));
+        assertTrue(ContainerCaBundle.namesOwnTrustStore(List.of(),
+                List.of("_JAVA_OPTIONS=-Djavax.net.ssl.trustStore=/opt/own.p12")));
+        assertFalse(ContainerCaBundle.namesOwnTrustStore(List.of("JAVA_TOOL_OPTIONS=-Xss2m"), image));
+        assertFalse(ContainerCaBundle.namesOwnTrustStore(List.of(),
+                List.of("JAVA_TOOL_OPTIONS=-Djavax.net.ssl.trustStore=/opt/own.p12", "JAVA_TOOL_OPTIONS=-Xss2m")),
+                "the image's last entry is the one its containers get");
+        assertFalse(ContainerCaBundle.namesOwnTrustStore(List.of(), List.of("SSL_CERT_FILE=/opt/own.pem")),
+                "the bundle's variables the container gets are Floci's, which replace the image's");
+    }
+
+    @Test
     void appendEnvOfNothingIsTheTrustEnv() {
         assertEquals(ContainerCaBundle.env(), ContainerCaBundle.appendEnv(null));
         assertEquals(ContainerCaBundle.env(), ContainerCaBundle.appendEnv(List.of()));

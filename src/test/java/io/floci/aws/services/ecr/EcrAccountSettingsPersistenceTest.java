@@ -3,9 +3,9 @@ package io.floci.aws.services.ecr;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.ecr.model.RegistrySettings;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.ObjectMapper;
 

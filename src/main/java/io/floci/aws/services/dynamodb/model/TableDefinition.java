@@ -42,6 +42,7 @@ public class TableDefinition {
     private int pointInTimeRecoveryRecoveryPeriodInDays;
     private Instant pointInTimeRecoveryStartDateTime;
     private boolean deletionProtectionEnabled;
+    private boolean iopsUpdating;
     private boolean streamEnabled;
     private String streamArn;
     private String streamViewType;
@@ -242,6 +243,9 @@ public class TableDefinition {
     public void setPointInTimeRecoveryStartDateTime(Instant pointInTimeRecoveryStartDateTime) {
         this.pointInTimeRecoveryStartDateTime = pointInTimeRecoveryStartDateTime;
     }
+
+    public boolean isIopsUpdating() { return iopsUpdating; }
+    public void setIopsUpdating(boolean iopsUpdating) { this.iopsUpdating = iopsUpdating; }
 
     public boolean isDeletionProtectionEnabled() { return deletionProtectionEnabled; }
     public void setDeletionProtectionEnabled(boolean deletionProtectionEnabled) { this.deletionProtectionEnabled = deletionProtectionEnabled; }

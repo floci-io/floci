@@ -5,7 +5,7 @@
 
 Cognito Identity is the federated identity pool API, distinct from the Cognito user pool
 API (`cognito-idp`, documented in [Cognito](cognito.md)). Floci emulates the identity pool
-management plane and developer-authenticated OpenID token issuance
+management plane, identity ids (`GetId`) and developer-authenticated OpenID token issuance
 (`GetOpenIdTokenForDeveloperIdentity`).
 
 ## Supported Actions
@@ -25,6 +25,7 @@ management plane and developer-authenticated OpenID token issuance
 | `ListTagsForResource` | List a pool's tags |
 | `SetPrincipalTagAttributeMap` | Map principal tags to user attributes for one provider |
 | `GetPrincipalTagAttributeMap` | Read a provider's principal tag attribute map |
+| `GetId` | Resolve or mint the identity id for a set of logins, or a new unauthenticated identity, linking the logins presented together |
 | `GetOpenIdTokenForDeveloperIdentity` | Mint or reuse an identity id and return an RS512-signed OIDC JWT for a developer identity |
 <!-- floci:actions:end -->
 
@@ -52,19 +53,51 @@ the `(DeveloperProviderName, developerUserIdentifier)` pair (or reuses an explic
 parties can fetch the AWS-shaped OIDC discovery document and public signing keys from
 `/.well-known/openid-configuration` and `/.well-known/jwks_uri`.
 
+`GetId` returns the identity the logins resolve to, linking any login presented with it
+that no identity holds yet, or mints a `{region}:{uuid}` identity holding them all. With no
+login it mints a new unauthenticated identity on every call, and only in a pool with
+`AllowUnauthenticatedIdentities`; Floci keeps no record of those, as it serves no read of
+identities. It refuses, with AWS's codes and messages, and before linking anything:
+
+- an empty or oversized provider name or login token (`ValidationException`);
+- a login of the pool's developer provider (`InvalidParameterException`): its users sign in
+  through `GetOpenIdTokenForDeveloperIdentity`, which takes the developer's credentials;
+- a login of a user pool, or of one of the pool's OpenID Connect providers, that is not a
+  signed OpenID Connect identity token, whose `iss` names another provider, or that has
+  expired (`NotAuthorizedException`);
+- a user pool login that the user pool did not sign, or with no `aud`, as an access token has
+  none (`NotAuthorizedException`);
+- a login of a provider the pool is not configured with, or a user pool login issued to an app
+  client the pool's provider entries do not name (`NotAuthorizedException`);
+- logins that resolve to two identities, or a second user of a provider the identity already
+  holds (`ResourceConflictException`).
+
+AWS makes those token checks whatever `ServerSideTokenCheck` says. A user pool provider entry
+with it set also asks the user pool about the token on every call, and a token whose user has
+been signed out globally since it was issued, or disabled, or deleted, is refused with
+`NotAuthorizedException` (`Token is inactive`). The keys of an OpenID Connect provider are on
+that provider's servers, which Floci does not ask, so its tokens' signatures go unchecked.
+
+A user pool's login may be keyed by the provider name AWS documents,
+`cognito-idp.<region>.amazonaws.com/<user pool id>`, or by the `iss` of a Floci token without
+its scheme; both name the same login, and logins of two users under the two names are refused
+as two users of one provider. A login whose token carries no `sub`, such as a Facebook, Amazon
+or Twitter access token or a SAML assertion, stands for its user by the token itself, as Floci
+does not ask the provider whom it belongs to: the same token resolves to the same identity, and
+a new token to a new one.
+
 ## Not implemented
 
 The remaining identity and credential-vending operations are absent and return
 `UnknownOperationException`:
 
-`GetId`, `GetCredentialsForIdentity`, `GetOpenIdToken`,
+`GetCredentialsForIdentity`, `GetOpenIdToken`,
 `DescribeIdentity`, `ListIdentities`, `DeleteIdentities`, `UnlinkIdentity`,
 `UnlinkDeveloperIdentity`, `LookupDeveloperIdentity`, `MergeDeveloperIdentities`.
 
-These mint real STS session credentials and signed OIDC tokens against a pool's configured
-providers. An identity id handed out by `GetId` is only usable as input to
-`GetCredentialsForIdentity` or `GetOpenIdToken`, so serving it alone would move the failure
-one call later instead of removing it.
+`GetCredentialsForIdentity` and `GetOpenIdToken` mint real STS session credentials and signed
+OIDC tokens against a pool's configured providers, so an identity id from `GetId` cannot be
+exchanged for either yet.
 
 ## Configuration
 

@@ -2,7 +2,6 @@ package io.floci.aws.services.apigatewayv2;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ModelTemplateGenerator;
 import io.floci.aws.core.common.PaginatedResult;
@@ -10,13 +9,13 @@ import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.StorageOperations;
 import io.floci.aws.services.apigatewayv2.model.*;
 import io.floci.aws.services.apigatewayv2.proxy.AwsServiceIntegrationMapper;
 import io.floci.aws.services.apigatewayv2.proxy.PinnedHttpClient;
 import io.floci.aws.services.apigatewayv2.proxy.ResponseParameterMapper;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -51,6 +50,7 @@ public class ApiGatewayV2Service {
     private final StorageBackend<String, Model> modelStore;
     private final StorageBackend<String, VpcLink> vpcLinkStore;
     private final RegionResolver regionResolver;
+    private final ApiEndpointFormatter apiEndpointFormatter;
 
     public record ApiOwner(String accountId, String region) {}
 
@@ -77,6 +77,7 @@ public class ApiGatewayV2Service {
         this.vpcLinkStore = storageFactory.create("apigatewayv2", "apigatewayv2-vpclinks.json",
                 new TypeReference<>() {});
         this.regionResolver = regionResolver;
+        this.apiEndpointFormatter = ApiEndpointFormatter.from(config);
     }
 
     // ──────────────────────────── API CRUD ────────────────────────────
@@ -121,11 +122,7 @@ public class ApiGatewayV2Service {
         api.setVersion((String) request.get("version"));
         api.setDisableExecuteApiEndpoint(booleanValue(request.get("disableExecuteApiEndpoint")));
 
-        if ("WEBSOCKET".equals(protocolType)) {
-            api.setApiEndpoint("wss://" + AwsEndpoints.executeApiHost(api.getApiId(), region));
-        } else {
-            api.setApiEndpoint("https://" + AwsEndpoints.executeApiHost(api.getApiId(), region));
-        }
+        api.setApiEndpoint(apiEndpointFormatter.format(api.getApiId(), region, "WEBSOCKET".equals(protocolType)));
 
         if (tags != null) {
             api.setTags(ReservedTags.stripApiGatewayReservedTags(tags));

@@ -4,6 +4,7 @@ import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -11,26 +12,33 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ReservedTags;
 import io.floci.aws.core.common.TagHandler;
+import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
 import io.floci.aws.core.common.docker.UserDataPipeline;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.autoscaling.AutoScalingService;
 import io.floci.aws.services.ec2.Ec2InstanceLaunchListener;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.Ipv4Cidrs;
 import io.floci.aws.services.ec2.SecurityGroupPolicy;
+import io.floci.aws.services.ec2.VpcRouters;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.IpPermission;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
+import io.floci.aws.services.ec2.model.Route;
+import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.ec2.model.SecurityGroup;
+import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ec2.model.Tag;
 import io.floci.aws.services.ec2.model.UserIdGroupPair;
 import io.floci.aws.services.ec2.model.Vpc;
+import io.floci.aws.services.ec2.net.Cidr4;
+import io.floci.aws.services.ec2.net.VpcRoutes;
 import io.floci.aws.services.eks.model.AccessConfig;
+import io.floci.aws.services.eks.model.AccessEntry;
 import io.floci.aws.services.eks.model.CertificateAuthority;
 import io.floci.aws.services.eks.model.Cluster;
 import io.floci.aws.services.eks.model.ClusterIdentity;
@@ -57,6 +65,7 @@ import io.floci.aws.services.eks.model.Update;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
 import io.floci.aws.services.eks.model.UpdateParam;
 import io.floci.aws.services.eks.model.UpgradePolicy;
+import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -93,6 +102,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.UnaryOperator;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -1351,8 +1361,10 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         List<Update> updates = new ArrayList<>();
         String accountId = regionResolver.getAccountId();
         boolean[] saved = {false};
+        Cluster[] savedCluster = {null};
         saveClusterIfNotDeleting(accountId, clusterKey(cluster), current -> {
             saved[0] = true;
+            savedCluster[0] = current;
             ResourcesVpcConfig currentVpc = current.getResourcesVpcConfig();
             if (vpcChanged && currentVpc != null) {
                 List<UpdateParam> params = new ArrayList<>();
@@ -1423,6 +1435,11 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             throw new AwsException("InvalidParameterException", "UpdateClusterConfig supports resourcesVpcConfig, "
                     + "deletionProtection, logging, accessConfig.authenticationMode, upgradePolicy.supportType and the EKS Auto Mode "
                     + "configuration only", 400);
+        }
+        if (endpointRequested && !finalPrivateAccess.equals(storedPrivate) && !config.services().eks().mock()
+                && clusterManager != null) {
+            // Its node answers the private endpoint, or stops, and its name resolves, or no longer.
+            clusterManager.endpointAccessChanged(savedCluster[0]);
         }
         if (nextAutoMode != null && StorageConfig.blockStorageOn(nextAutoMode.storage()) != blockStorageWasOn
                 && !config.services().eks().mock() && clusterManager != null && cluster.getContainerId() != null) {
@@ -1648,8 +1665,13 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
     public synchronized void restoreClusterConfig(String name, ResourcesVpcConfig endpoint, Logging logging,
                                                   String authenticationMode, UpgradePolicy upgradePolicy) {
         Cluster cluster = requireClusterInRequestRegion(name);
+        Cluster[] privateAccessChanged = {null};
         saveClusterIfNotDeleting(regionResolver.getAccountId(), clusterKey(cluster), current -> {
             if (endpoint != null && current.getResourcesVpcConfig() != null) {
+                if (Boolean.TRUE.equals(current.getResourcesVpcConfig().getEndpointPrivateAccess())
+                        != Boolean.TRUE.equals(endpoint.getEndpointPrivateAccess())) {
+                    privateAccessChanged[0] = current;
+                }
                 current.getResourcesVpcConfig().setEndpointPublicAccess(endpoint.getEndpointPublicAccess());
                 current.getResourcesVpcConfig().setEndpointPrivateAccess(endpoint.getEndpointPrivateAccess());
                 current.getResourcesVpcConfig().setPublicAccessCidrs(endpoint.getPublicAccessCidrs());
@@ -1671,6 +1693,9 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 current.setUpgradePolicy(upgradePolicy);
             }
         });
+        if (privateAccessChanged[0] != null && !config.services().eks().mock() && clusterManager != null) {
+            clusterManager.endpointAccessChanged(privateAccessChanged[0]);
+        }
     }
 
     /**
@@ -1810,6 +1835,218 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
         return shown;
     }
 
+    /**
+     * The host name of the cluster's private endpoint, {@code <id>.gr7.<region>.eks.<dnsSuffix>}, with the 32 hex
+     * characters of its OIDC issuer's id, as EKS names an endpoint after the id its issuer carries. Floci's DNS
+     * resolves it to the cluster's address in its VPC (see {@link EksClusterManager#resolveAuthoritative}). Empty for a
+     * cluster without an issuer.
+     */
+    public static Optional<String> privateEndpointHost(Cluster cluster) {
+        String issuer = cluster.getIdentity() == null || cluster.getIdentity().getOidc() == null
+                ? null : cluster.getIdentity().getOidc().getIssuer();
+        if (issuer == null || cluster.getArn() == null) {
+            return Optional.empty();
+        }
+        String id = issuer.substring(issuer.lastIndexOf('/') + 1);
+        String region = AwsArnUtils.regionOrDefault(cluster.getArn(), null);
+        if (id.isEmpty() || region == null) {
+            return Optional.empty();
+        }
+        return Optional.of(id + ".gr7." + region + ".eks." + AwsRegions.dnsSuffixFor(region));
+    }
+
+    /**
+     * The cluster's private endpoint, {@code https://<privateEndpointHost>}, while private access is on and its node
+     * has an address in its VPC; empty for a cluster not started yet, or a node outside its VPC, which answers none.
+     */
+    public static Optional<String> privateEndpoint(Cluster cluster) {
+        ResourcesVpcConfig vpc = cluster.getResourcesVpcConfig();
+        String nodeAddress = cluster.getNodePrivateIp();
+        if (cluster.getEndpoint() == null || vpc == null || !Boolean.TRUE.equals(vpc.getEndpointPrivateAccess())
+                || nodeAddress == null || nodeAddress.isBlank()) {
+            return Optional.empty();
+        }
+        return privateEndpointHost(cluster).map(host -> "https://" + host);
+    }
+
+    /**
+     * The endpoint {@code caller} is given: the private endpoint ({@link #privateEndpoint}) when it is in the
+     * cluster's VPC, whose clients reach the node's address; else the endpoint Floci publishes on the Docker host,
+     * which every other client reaches, public access on or off. A caller no VPC source claims, the Docker host among
+     * them, gets the published one, and so does a caller in another VPC.
+     */
+    public static String reportedEndpoint(Cluster cluster, Optional<ClientVpc> caller) {
+        return reportedEndpoint(cluster, caller.orElse(null), other -> false);
+    }
+
+    /**
+     * As above; a caller in another VPC gets the private endpoint too when {@code reachesNode} holds for it, as for
+     * one whose traffic reaches the node through a VPC peering connection or a transit gateway
+     * ({@link #reachesNodeThroughRouter}).
+     * {@code caller} is null for one no VPC source claims.
+     */
+    public static String reportedEndpoint(Cluster cluster, ClientVpc caller, Predicate<ClientVpc> reachesNode) {
+        Optional<String> privateEndpoint = privateEndpoint(cluster);
+        if (privateEndpoint.isPresent() && caller != null && cluster.getArn() != null) {
+            AwsArnUtils.Arn arn = AwsArnUtils.parse(cluster.getArn());
+            ClientVpc from = caller;
+            if (arn.accountId().equals(from.accountId()) && arn.region().equals(from.region())
+                    && from.vpcId().equals(cluster.getResourcesVpcConfig().getVpcId())) {
+                return privateEndpoint.get();
+            }
+            if (reachesNode.test(from)) {
+                return privateEndpoint.get();
+            }
+        }
+        return cluster.getEndpoint();
+    }
+
+    /**
+     * Whether the traffic of {@code caller}, a client at {@code callerAddress} in another VPC of the cluster's Region,
+     * reaches the cluster's node through a VPC peering connection or a transit gateway, both ways, by the routes Floci
+     * programs; or, from any Region, through two peered transit gateways. The caller is a running EC2 instance there
+     * whose most specific route to the node's address, among those its namespace holds from Floci's last programming
+     * that succeeded ({@link Ec2Service#programmedRoutesOf}), goes to a router's tunnel on its VPC's network. The most
+     * specific route back to the instance's private address, among the routes the node holds from Floci's last
+     * programming that succeeded ({@link EksClusterManager#programmedVpcRoutes}, from the tables of every subnet of the
+     * cluster), goes to the same router's tunnel on the cluster's VPC's network. That router is an active peering
+     * connection's, or a transit gateway's whose route tables, as its router runs them, carry the instance's traffic to
+     * the node and the node's back ({@link Ec2Service#transitGatewayCarriesBothWays}); either is one a route of the
+     * cluster's VPC goes to. From a VPC of any Region, the two routers may also be those of two transit gateways peered
+     * with each other, one a route of the caller's VPC goes to, the other one a route of the cluster's VPC goes to,
+     * whose route tables carry the traffic over their peering attachment both ways
+     * ({@link Ec2Service#transitGatewayCarriesBothWaysOverPeering}). A caller that isn't an EC2 instance (an ECS task,
+     * in which Floci programs no routes, or a node of another cluster, whose routes aren't looked up here), a node not
+     * programmed yet, a blackhole, or a route to anything else leaves the caller with the published endpoint.
+     */
+    public boolean reachesNodeThroughRouter(Cluster cluster, ClientVpc caller, String callerAddress) {
+        ResourcesVpcConfig vpc = cluster.getResourcesVpcConfig();
+        String nodeAddress = cluster.getNodePrivateIp();
+        if (ec2Service == null || caller == null || callerAddress == null || vpc == null || vpc.getVpcId() == null
+                || nodeAddress == null || cluster.getArn() == null) {
+            return false;
+        }
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(cluster.getArn());
+        boolean sameRegion = arn.region().equals(caller.region());
+        if ((sameRegion && caller.vpcId().equals(vpc.getVpcId())) || clusterManager == null) {
+            return false;
+        }
+        // The routes the node holds, as last programmed: without them there is no way back over the tunnel.
+        Optional<List<EksVpcRouteProgramming.VpcRouteEntry>> nodeRoutes = clusterManager.programmedVpcRoutes(cluster);
+        if (nodeRoutes.isEmpty()) {
+            return false;
+        }
+        Optional<Long> to = addressValue(nodeAddress);
+        if (to.isEmpty()) {
+            return false;
+        }
+        try {
+            Optional<Instance> instance = ec2Service.instanceAt(caller.accountId(), caller.region(), caller.vpcId(),
+                    callerAddress.trim());
+            // Over the tunnel the node sees the instance's address in its VPC, whichever address it called Floci from.
+            Optional<Long> from = instance.flatMap(found -> addressValue(found.getPrivateIpAddress()));
+            if (from.isEmpty()) {
+                return false;
+            }
+            Optional<String> out = ec2Service.programmedRoutesOf(instance.get())
+                    .flatMap(routes -> tunnelRouterFor(routes.stream()
+                            .map(entry -> new EksVpcRouteProgramming.VpcRouteEntry(entry.destinationCidrBlock(),
+                                    entry.gatewayIp(), entry.tunnel()))
+                            .toList(), to.get()));
+            if (out.isEmpty()) {
+                return false;
+            }
+            Optional<String> back = tunnelRouterFor(nodeRoutes.get(), from.get());
+            if (back.isEmpty()) {
+                return false;
+            }
+            List<RouteTable> clusterTables = ec2Service.describeRouteTables(arn.accountId(), arn.region(), List.of(),
+                    Map.of("vpc-id", List.of(vpc.getVpcId())));
+            List<Route> clusterRoutes = clusterTables.stream()
+                    .flatMap(table -> table.getRoutes() == null ? Stream.<Route>empty() : table.getRoutes().stream())
+                    .toList();
+            VpcRouters.Side callerSide = new VpcRouters.Side(caller.accountId(), caller.region(), caller.vpcId());
+            VpcRouters.Side clusterSide = new VpcRouters.Side(arn.accountId(), arn.region(), vpc.getVpcId());
+            // The active connection whose router has those two addresses: routes of the cluster's VPC go to it. A
+            // deleted one keeps its router until its removal runs, and its tunnel goes with it.
+            boolean throughPeering = sameRegion && routerTargets(clusterRoutes, Route::getVpcPeeringConnectionId)
+                    .anyMatch(id -> ec2Service.isVpcPeeringConnectionActive(id)
+                            && routerHas(side -> ec2Service.vpcPeeringRouterAddress(id, side.accountId(),
+                                    side.region(), side.vpcId()), callerSide, out.get(), clusterSide, back.get()));
+            if (throughPeering) {
+                return true;
+            }
+            // The transit gateway whose router has those two addresses, and whose route tables send the instance's
+            // traffic into the cluster's VPC's attachment and the node's back into the caller's.
+            boolean throughGateway = sameRegion && routerTargets(clusterRoutes, Route::getTransitGatewayId)
+                    .anyMatch(id -> routerHas(side -> ec2Service.transitGatewayRouterAddress(id, side.accountId(),
+                                    side.region(), side.vpcId()), callerSide, out.get(), clusterSide, back.get())
+                            && ec2Service.transitGatewayCarriesBothWays(id, callerSide, from.get(), clusterSide,
+                                    to.get()));
+            if (throughGateway) {
+                return true;
+            }
+            // Two peered transit gateways, in any Regions: the instance's route goes to the router of a gateway a
+            // route of its VPC goes to, the node's back to that of one a route of the cluster's VPC goes to, and both
+            // gateways' route tables carry it over their peering attachment, both ways.
+            List<Route> callerRoutes = ec2Service.describeRouteTables(caller.accountId(), caller.region(), List.of(),
+                            Map.of("vpc-id", List.of(caller.vpcId()))).stream()
+                    .flatMap(table -> table.getRoutes() == null ? Stream.<Route>empty() : table.getRoutes().stream())
+                    .toList();
+            List<String> clusterGateways = routerTargets(clusterRoutes, Route::getTransitGatewayId)
+                    .filter(id -> ec2Service.transitGatewayRouterAddress(id, clusterSide.accountId(),
+                            clusterSide.region(), clusterSide.vpcId()).filter(back.get()::equals).isPresent())
+                    .toList();
+            return routerTargets(callerRoutes, Route::getTransitGatewayId)
+                    .filter(id -> ec2Service.transitGatewayRouterAddress(id, callerSide.accountId(),
+                            callerSide.region(), callerSide.vpcId()).filter(out.get()::equals).isPresent())
+                    .anyMatch(id -> clusterGateways.stream().anyMatch(peer -> ec2Service
+                            .availableTransitGatewayPeerings(caller.region(), id, arn.region(), peer).stream()
+                            .anyMatch(attachmentId -> ec2Service.transitGatewayCarriesBothWaysOverPeering(id,
+                                    callerSide, from.get(), attachmentId, peer, clusterSide, to.get()))));
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Could not tell whether {0} reaches EKS cluster {1} through a peering connection or a"
+                    + " transit gateway;"
+                    + " it is given the published endpoint", callerAddress, cluster.getName());
+            return false;
+        }
+    }
+
+    /**
+     * The distinct ids {@code target} reads off {@code routes}: the peering connections, or the transit gateways, whose
+     * routers they go to.
+     */
+    private static Stream<String> routerTargets(List<Route> routes, Function<Route, String> target) {
+        return routes.stream().map(target).filter(id -> id != null && !id.isBlank()).distinct();
+    }
+
+    /**
+     * Whether the router whose address on a VPC's network {@code addressOn} gives is at {@code out} on the network of
+     * {@code callerSide} and at {@code back} on that of {@code clusterSide}.
+     */
+    private static boolean routerHas(Function<VpcRouters.Side, Optional<String>> addressOn,
+                                     VpcRouters.Side callerSide, String out, VpcRouters.Side clusterSide,
+                                     String back) {
+        return addressOn.apply(callerSide).filter(out::equals).isPresent()
+                && addressOn.apply(clusterSide).filter(back::equals).isPresent();
+    }
+
+    private static Optional<Long> addressValue(String address) {
+        return VpcRoutes.isValidIpv4Address(address)
+                ? Cidr4.parse(address.trim() + "/32").map(Cidr4::network) : Optional.empty();
+    }
+
+    /**
+     * The router a route of {@code routes} takes {@code address} to: the address of the most specific route that holds
+     * it, when that route goes over a peering connection's or a transit gateway's tunnel; empty for any other route,
+     * or none.
+     */
+    private static Optional<String> tunnelRouterFor(List<EksVpcRouteProgramming.VpcRouteEntry> routes, long address) {
+        return Cidr4.mostSpecific(routes, EksVpcRouteProgramming.VpcRouteEntry::destinationCidrBlock, address)
+                .filter(EksVpcRouteProgramming.VpcRouteEntry::tunnel)
+                .map(EksVpcRouteProgramming.VpcRouteEntry::gatewayIp);
+    }
+
     /** The cluster {@code name} in the request's Region. */
     public Cluster describeCluster(String name) {
         Cluster cluster = storage.get(requestClusterKey(name))
@@ -1886,11 +2123,37 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
                 .collect(Collectors.toList());
     }
 
-    public PaginatedResult<String> listClusters(Integer maxResults, String nextToken) {
+    /**
+     * Pages the node group names of {@code clusterName}, as {@code ListNodegroups} does. The page
+     * size follows the action's 1-100 range, and the internal lookups (such as the one behind
+     * {@code ListUpdates}) keep using the unpaged {@link #listNodeGroups(String)}.
+     */
+    public PaginatedResult<String> listNodeGroups(String clusterName, Integer maxResults, String nextToken) {
+        int limit = EksAccessEntryService.pageSize(maxResults);
+        List<String> names = listNodeGroups(clusterName);
+        return Pagination.paginate(names, name -> name, limit, nextToken,
+                "nodegroups:" + regionResolver.getAccountId() + ":" + regionResolver.getRegion() + ":" + clusterName,
+                token -> new AwsException("InvalidParameterException", "Invalid nextToken", 400));
+    }
+
+    public PaginatedResult<String> listClusters(Integer maxResults, String nextToken, List<String> include) {
+        validateListClustersInclude(include);
         int limit = EksAccessEntryService.pageSize(maxResults);
         List<String> names = listClusters().stream().sorted().toList();
         return Pagination.paginate(names, name -> name, limit, nextToken, "clusters:" + regionResolver.getAccountId() + ":" + regionResolver.getRegion(),
                 token -> new AwsException("InvalidParameterException", "Invalid nextToken", 400));
+    }
+
+    private static void validateListClustersInclude(List<String> include) {
+        if (include == null || include.isEmpty()) {
+            return;
+        }
+        for (String value : include) {
+            if (value != null && !value.isEmpty() && !"all".equals(value)) {
+                throw new AwsException("InvalidParameterException",
+                        "Invalid include parameter value: '" + value + "'. Valid value is 'all'.", 400);
+            }
+        }
     }
 
     /**
@@ -1901,6 +2164,11 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
      */
     public Cluster requireClusterInRequestRegion(String name) {
         return requireInRequestRegion(describeCluster(name), name);
+    }
+
+    /** The partition of the request's Region, for an ARN that names no Region, such as an access policy's. */
+    public String requestPartition() {
+        return regionResolver.partitionForRegion(regionResolver.getRegion());
     }
 
     private Cluster requireInRequestRegion(Cluster cluster, String name) {
@@ -2603,6 +2871,20 @@ public class EksService implements TagHandler, ResourceProvider, Ec2InstanceLaun
             default -> Optional.empty();
         };
         return tags.orElse(Map.of());
+    }
+
+    /**
+     * The access entry whose ARN is {@code arn} in {@code account}, read in place in the cluster the ARN names and
+     * matched on the whole ARN it records, as {@link #tagsInAccount} reads its tags; none when there is no such entry.
+     */
+    Optional<AccessEntry> accessEntryInAccount(String account, String arn) {
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String[] parts = parsed.resource().split("/", -1);
+        if (accessEntries == null || parts.length < 2 || !"access-entry".equals(parts[0]) || parts[1].isEmpty()) {
+            return Optional.empty();
+        }
+        return AccountAwareStorageBackend.readInAccount(storage, account, clusterKey(parsed.region(), parts[1]))
+                .flatMap(cluster -> accessEntries.entryInAccount(account, cluster, arn));
     }
 
     /** How a cluster, node group or Fargate profile is read by its key: in the request's account, or in a given one. */

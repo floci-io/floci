@@ -24,6 +24,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -65,7 +66,10 @@ class CfnSchemaCoverageTest {
     private static final Path GAPS =
             Path.of("src/test/resources/cloudformation/getatt-attribute-gaps.tsv");
     private static final Path PROPERTY_GAPS =
-            Path.of("src/test/resources/cloudformation/writable-property-gaps.tsv");
+            Path.of("src/main/resources/cloudformation/writable-property-gaps.tsv");
+    private static final Path ROLLBACK_POLICY =
+            Path.of("src/main/resources/cloudformation/rollback-policy.tsv");
+    private static final int UNCHECKED_ROLLBACK_POLICIES = 44;
     private static final Path CHANGE_EXEMPT =
             Path.of("src/test/resources/cloudformation/change-exempt.tsv");
     private static final Path SCHEMA_SURFACE =
@@ -180,6 +184,34 @@ class CfnSchemaCoverageTest {
                     + ". Run 'make cfn-schema-surface-sync' and commit the result; a type with no registry "
                     + "schema is declared in TYPES_WITHOUT_SCHEMA.");
         }
+    }
+
+    @Test
+    void rollbackPolicyCoversExactlyTheInventory() {
+        Map<String, String> policies = readTypeRows(ROLLBACK_POLICY);
+        Map<String, String> types = inventory();
+        assertSameLines(render(policies), render(types),
+                ROLLBACK_POLICY + " does not match " + INVENTORY + ".",
+                "(missing types): add a row for each missing type. Use 'replay' when an update "
+                        + "writes every property and clears omitted ones, 'own' when the provisioner's rollbackUpdate "
+                        + "restores it, or 'none:<reason>' otherwise. Update " + ROLLBACK_POLICY,
+                "(extra types): remove their rows from " + ROLLBACK_POLICY);
+
+        Map<String, ProvisionerScan> scans = scanProvisioners();
+        List<String> missingRollbackUpdate = policies.entrySet().stream()
+                .filter(row -> "own".equals(row.getValue()))
+                .map(Map.Entry::getKey)
+                .filter(type -> {
+                    ProvisionerScan scan = scans.get(types.get(type));
+                    return scan == null || !methodBodies(scan.classCode()).containsKey("rollbackUpdate");
+                })
+                .toList();
+        assertTrue(missingRollbackUpdate.isEmpty(),
+                "Types with policy 'own' whose provisioner does not declare rollbackUpdate: " + missingRollbackUpdate);
+
+        long unchecked = policies.values().stream().filter(policy -> policy.startsWith("unchecked:")).count();
+        assertEquals(UNCHECKED_ROLLBACK_POLICIES, unchecked, "The unchecked rows of " + ROLLBACK_POLICY
+                + " only shrink: lower the number when a row is decided, and decide a new type's policy.");
     }
 
     @Test
@@ -394,7 +426,7 @@ class CfnSchemaCoverageTest {
      */
     @Test
     void changeExemptRowsMatchTheTypesThatDoNotReadTheEnginesChanges() {
-        assertSameLines(render(recordedChangeExempt()), render(actualChangeExempt()),
+        assertSameLines(render(readTypeRows(CHANGE_EXEMPT)), render(actualChangeExempt()),
                 "The set of types that do not read the engine's property changes changed.",
                 "(a type whose arm does not call ctx.changes): add a row with a reason to "
                         + CHANGE_EXEMPT,
@@ -404,7 +436,7 @@ class CfnSchemaCoverageTest {
 
     @Test
     void everyChangeExemptRowExplainsItself() {
-        List<String> unexplained = recordedChangeExempt().entrySet().stream()
+        List<String> unexplained = readTypeRows(CHANGE_EXEMPT).entrySet().stream()
                 .filter(e -> e.getValue().isBlank() || e.getValue().startsWith("TODO"))
                 .map(Map.Entry::getKey)
                 .sorted()
@@ -416,24 +448,24 @@ class CfnSchemaCoverageTest {
         }
     }
 
-    /** "AWS::SQS::QueuePolicy" -> reason. */
-    private static Map<String, String> recordedChangeExempt() {
+    /** A two-column table: "AWS::SQS::QueuePolicy" -> the reason or policy of its row. */
+    private static Map<String, String> readTypeRows(Path path) {
         Map<String, String> rows = new TreeMap<>();
         try {
-            for (String line : Files.readAllLines(CHANGE_EXEMPT, StandardCharsets.UTF_8)) {
+            for (String line : Files.readAllLines(path, StandardCharsets.UTF_8)) {
                 if (line.isBlank()) {
                     continue;
                 }
                 String[] parts = line.split("\t", 2);
                 if (parts.length < 2) {
-                    throw new AssertionError("Expected 'type<TAB>reason' but found: " + line);
+                    throw new AssertionError("Expected 'type<TAB>value' in " + path + " but found: " + line);
                 }
                 if (rows.put(parts[0], parts[1]) != null) {
-                    throw new AssertionError("Duplicate row for " + parts[0] + " in " + CHANGE_EXEMPT);
+                    throw new AssertionError("Duplicate row for " + parts[0] + " in " + path);
                 }
             }
         } catch (IOException e) {
-            throw new UncheckedIOException("Cannot read " + CHANGE_EXEMPT, e);
+            throw new UncheckedIOException("Cannot read " + path, e);
         }
         return rows;
     }

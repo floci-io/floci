@@ -268,10 +268,10 @@ class SqsJsonProtocolTest {
                 + "\"Entries\":["
                 + "{\"Id\":\"a\",\"MessageBody\":\"first\","
                 + "\"MessageSystemAttributes\":{"
-                + "\"AWSTraceHeader\":{\"DataType\":\"String\",\"StringValue\":\"Root=1-aaa\"}}},"
+                + "\"AWSTraceHeader\":{\"DataType\":\"String\",\"StringValue\":\"Root=1-5759e988-bd862e3fe1be46a994272793\"}}},"
                 + "{\"Id\":\"b\",\"MessageBody\":\"second\","
                 + "\"MessageSystemAttributes\":{"
-                + "\"AWSTraceHeader\":{\"DataType\":\"String\",\"StringValue\":\"Root=1-bbb\"}}}"
+                + "\"AWSTraceHeader\":{\"DataType\":\"String\",\"StringValue\":\"Root=1-5759e988-bd862e3fe1be46a994272794;Sampled=1\"}}}"
                 + "]}";
 
         given()
@@ -291,7 +291,7 @@ class SqsJsonProtocolTest {
             .body(receiveBody)
         .when().post("/").then().statusCode(200)
             .body("Messages", hasSize(2))
-            .body("Messages.Attributes.AWSTraceHeader", hasItems("Root=1-aaa", "Root=1-bbb"));
+            .body("Messages.Attributes.AWSTraceHeader", hasItems("Root=1-5759e988-bd862e3fe1be46a994272793", "Root=1-5759e988-bd862e3fe1be46a994272794;Sampled=1"));
     }
 
     @Test

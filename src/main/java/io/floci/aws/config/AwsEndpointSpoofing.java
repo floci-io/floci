@@ -1,5 +1,6 @@
 package io.floci.aws.config;
 
+import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
@@ -39,6 +40,12 @@ public class AwsEndpointSpoofing implements TlsHostnameContributor {
      * Floci itself recognizes as S3.
      */
     private static final List<String> HYPHEN_JOINED_REGIONAL_S3_PREFIXES = List.of("s3", "s3-website");
+
+    /**
+     * Regional endpoints AWS names with two labels before the region and no resource id: the EKS IRSA issuer
+     * {@code oidc.eks.<region>.<suffix>} that {@code EksOidcService} gives every cluster.
+     */
+    private static final List<String> TWO_LABEL_REGIONAL_HOSTS = List.of("oidc.eks");
 
     /** Regionless S3 transfer-acceleration endpoints, with and without dualstack. */
     private static final List<String> REGIONLESS_S3_INFIXES = List.of("s3-accelerate", "s3-accelerate.dualstack");
@@ -103,7 +110,8 @@ public class AwsEndpointSpoofing implements TlsHostnameContributor {
      * {@code <account>.dkr.ecr.<region>.amazonaws.com},
      * {@code <account>.s3-control.<region>.amazonaws.com}, and
      * {@code <bucket>.s3.dualstack.<region>.amazonaws.com}. Each needs its own
-     * {@code *.<infix>.<region>.amazonaws.com} SAN.
+     * {@code *.<infix>.<region>.amazonaws.com} SAN. A two-label name with no resource id, the EKS issuer host
+     * {@code oidc.eks.<region>.amazonaws.com}, is named exactly instead.
      *
      * <p>S3 publishes several more forms: some join the region with a hyphen
      * ({@code <bucket>.s3-<region>.amazonaws.com}, {@code <bucket>.s3-website-<region>.amazonaws.com}),
@@ -143,6 +151,9 @@ public class AwsEndpointSpoofing implements TlsHostnameContributor {
             }
             for (String prefix : HYPHEN_JOINED_REGIONAL_S3_PREFIXES) {
                 sans.add("*." + prefix + "-" + region + "." + suffix);
+            }
+            for (String host : TWO_LABEL_REGIONAL_HOSTS) {
+                sans.add(AwsEndpoints.host(host, region));
             }
         }
         return sans;

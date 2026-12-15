@@ -341,6 +341,32 @@ class GlueS3TablesCatalogIntegrationTest {
         }
     }
 
+    /**
+     * What follows an account's id and its colon is a catalog's path, as IAM reads it into the ARNs it checks, so an
+     * account's id there names no default catalog, and neither does a blank id: neither reads nor deletes the default
+     * catalog's table, which the account's id alone, or with nothing after its colon, still names.
+     */
+    @Test
+    void anAccountsIdAfterItsColonOrABlankIdNamesNoDefaultCatalog() {
+        glue("CreateDatabase", "{\"DatabaseInput\":{\"Name\":\"sales\"}}").statusCode(200);
+        glue("CreateTable", "{\"DatabaseName\":\"sales\",\"TableInput\":{\"Name\":\"orders\"}}")
+                .statusCode(200);
+        try {
+            for (String catalogId : List.of(ACCOUNT + ":" + ACCOUNT, " ")) {
+                String table = "{\"CatalogId\":\"" + catalogId + "\",\"DatabaseName\":\"sales\",\"Name\":\"orders\"}";
+                glue("GetTable", table).statusCode(400).body("__type", equalTo("EntityNotFoundException"));
+                glue("DeleteTable", table).statusCode(400).body("__type", equalTo("EntityNotFoundException"));
+            }
+            for (String catalogId : List.of(ACCOUNT, ACCOUNT + ":")) {
+                glue("GetTable", "{\"CatalogId\":\"" + catalogId + "\",\"DatabaseName\":\"sales\","
+                        + "\"Name\":\"orders\"}").statusCode(200).body("Table.Name", equalTo("orders"));
+            }
+        } finally {
+            glue("DeleteTable", "{\"DatabaseName\":\"sales\",\"Name\":\"orders\"}");
+            glue("DeleteDatabase", "{\"Name\":\"sales\"}");
+        }
+    }
+
     @Test
     void aTableWithoutMetadataYetKeepsItsWarehouseLocation() {
         integrate();

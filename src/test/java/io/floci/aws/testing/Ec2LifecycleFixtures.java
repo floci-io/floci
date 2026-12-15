@@ -19,6 +19,7 @@ import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
+import io.floci.aws.services.ec2.model.Volume;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
 import tools.jackson.core.type.TypeReference;
@@ -99,6 +100,20 @@ public final class Ec2LifecycleFixtures {
                     "ec2", "ec2-instances.json", new TypeReference<Map<String, Instance>>() { });
             for (Instance instance : instances) {
                 store.putForAccount(account, REGION + "::" + instance.getInstanceId(), instance);
+            }
+        } finally {
+            factory.shutdownAll();
+        }
+    }
+
+    /** Writes {@code volumes} to the EC2 volume store of {@code account}, then closes the store. */
+    public static void seedVolumes(EmulatorConfig config, String account, Volume... volumes) {
+        StorageFactory factory = StorageFactories.open(config, "persistent");
+        try {
+            AccountAwareStorageBackend<Volume> store = factory.create(
+                    "ec2", "ec2-volumes.json", new TypeReference<Map<String, Volume>>() { });
+            for (Volume volume : volumes) {
+                store.putForAccount(account, REGION + "::" + volume.getVolumeId(), volume);
             }
         } finally {
             factory.shutdownAll();

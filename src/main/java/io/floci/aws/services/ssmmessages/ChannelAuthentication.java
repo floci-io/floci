@@ -23,7 +23,6 @@ import java.time.Clock;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.Set;
 import java.util.stream.Collectors;
 
 import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_ACCESS_KEY_ID;
@@ -39,8 +38,6 @@ public class ChannelAuthentication {
     private static final String AUTHORIZATION = "Authorization";
     private static final String DATE = "X-Amz-Date";
     private static final String TOKEN = "X-Amz-Security-Token";
-    private static final Set<String> PRESIGN_PARAMETERS = Set.of("X-Amz-Algorithm", "X-Amz-Credential",
-            DATE, "X-Amz-Expires", "X-Amz-SignedHeaders", "X-Amz-Signature", TOKEN);
     private static final byte[] EMPTY_BODY = new byte[0];
 
     private final IamService iamService;
@@ -132,7 +129,7 @@ public class ChannelAuthentication {
         MultiMap headers = request.headers();
         String authorization = single(headers.getAll(AUTHORIZATION));
         Map<String, List<String>> params = queryParameters(request.query());
-        boolean presigned = PRESIGN_PARAMETERS.stream().anyMatch(params::containsKey);
+        boolean presigned = SigV4SignedRequest.PRESIGN_PARAMETERS.stream().anyMatch(params::containsKey);
         if (presigned && authorization != null) {
             throw denied();
         }

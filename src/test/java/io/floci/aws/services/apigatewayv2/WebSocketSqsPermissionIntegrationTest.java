@@ -1,7 +1,6 @@
 package io.floci.aws.services.apigatewayv2;
 
 import io.floci.aws.core.common.JacksonConfig;
-import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
 import io.quarkus.test.common.http.TestHTTPResource;
@@ -24,7 +23,6 @@ import java.util.UUID;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 
-import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -205,6 +203,29 @@ class WebSocketSqsPermissionIntegrationTest {
         assertNull(receiveBody());
     }
 
+    /**
+     * {@code arn:aws:iam::*:user/*} is the caller's identity, and no AWS principal signs a WebSocket frame, so a
+     * route naming it sends to no queue that has not been opened to API Gateway.
+     */
+    @Test
+    void callerPassThroughWithoutAQueuePolicyRefusesTheSend() throws Exception {
+        route("$default", SEND, "arn:aws:iam::*:user/*");
+
+        assertInternalServerError();
+        assertNull(receiveBody());
+    }
+
+    /** The same route sends once the queue grants API Gateway, as one with no credentials ARN does. */
+    @Test
+    void callerPassThroughIsDecidedByTheQueuePolicy() throws Exception {
+        route("$default", SEND, "arn:aws:iam::*:user/*");
+        allow("sqs:SendMessage", sourceArn(apiId, "dev/$default"));
+
+        send();
+
+        assertEquals("MESSAGE", awaitBody());
+    }
+
     @Test
     void explicitDenyInTheQueuePolicyRefusesAnAllowedRole() throws Exception {
         String role = createRole("apigateway.amazonaws.com", rolePolicy("sqs:SendMessage", queueArn()));
@@ -275,8 +296,7 @@ class WebSocketSqsPermissionIntegrationTest {
     }
 
     private void send() throws Exception {
-        connect();
-        socket.sendText("{\"action\":\"x\"}", true).join();
+        socket = WebSocketTestSupport.connectAndSend(baseUri, apiId, "dev", capture, "{\"action\":\"x\"}");
     }
 
     private void connect() throws Exception {
@@ -324,15 +344,11 @@ class WebSocketSqsPermissionIntegrationTest {
 
     /** Creates a role {@code service} may assume, with {@code policy} inline, deleted after the test. */
     private String createRole(String service, String policy) {
-        return EnforcementFixtures.createRole(cleanup, baseUri.getPort(), ACCOUNT, "/",
-                "integration-" + UUID.randomUUID().toString().substring(0, 8), """
-                        {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
-                          "Principal":{"Service":"%s"},"Action":"sts:AssumeRole"}]}""".formatted(service), policy);
+        return WebSocketTestSupport.createRole(cleanup, baseUri.getPort(), ACCOUNT, service, policy);
     }
 
     private static String rolePolicy(String action, String resource) {
-        return "{\"Version\":\"2012-10-17\",\"Statement\":["
-                + EnforcementFixtures.statement("Allow", action, resource) + "]}";
+        return WebSocketTestSupport.rolePolicy(action, resource);
     }
 
     /** A policy allowing {@code action} on {@code resource} under {@code condition}, a policy Condition as JSON. */
@@ -346,7 +362,7 @@ class WebSocketSqsPermissionIntegrationTest {
     }
 
     private static String sourceArn(String apiId, String path) {
-        return "arn:aws:execute-api:" + REGION + ":" + ACCOUNT + ":" + apiId + "/" + path;
+        return WebSocketTestSupport.executeApiArn(REGION, ACCOUNT, apiId, path);
     }
 
     private static String queueUrl(String name) {
@@ -377,14 +393,10 @@ class WebSocketSqsPermissionIntegrationTest {
     }
 
     private static String create(String path, Map<String, Object> body, String idMember) {
-        return signed("apigateway").contentType(ContentType.JSON).body(body)
-                .when().post(path)
-                .then().statusCode(201)
-                .extract().path(idMember);
+        return WebSocketTestSupport.create(ACCOUNT, REGION, path, body, idMember);
     }
 
     private static RequestSpecification signed(String service) {
-        return given().header("Authorization", "AWS4-HMAC-SHA256 Credential=" + ACCOUNT + "/20260101/" + REGION
-                + "/" + service + "/aws4_request, SignedHeaders=host, Signature=test");
+        return WebSocketTestSupport.signed(ACCOUNT, REGION, service);
     }
 }

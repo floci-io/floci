@@ -48,7 +48,9 @@ import static org.mockito.Mockito.verify;
  * grant names one. That ARN carries the concrete request path and the function's Region. A refused
  * call is answered with the gateway's 500 "Internal server error" and never reaches the function.
  * An integration that names {@code credentials} invokes as that role, which has to trust API Gateway
- * and be allowed to invoke the function.
+ * and be allowed to invoke the function. The caller-passthrough value, {@code arn:...:iam::*:user/*},
+ * names the caller instead, and a request carries a caller only once one was authenticated, so on a
+ * method that authenticates none the value decides nothing and the function policy decides alone.
  */
 @QuarkusTest
 @TestProfile(IamEnforcementProfile.class)
@@ -271,21 +273,37 @@ class ApiGatewayLambdaPermissionIntegrationTest {
     }
 
     @Test
-    void callerCredentialsAreNotChecked() {
+    void callerCredentialsOnAMethodThatAuthenticatesNobodyAreDecidedByTheFunctionPolicy() {
         String functionArn = createFunction("role-" + suffix());
         String apiId = createApi("AWS_PROXY", functionArn, "arn:aws:iam::*:user/*");
 
-        execute(apiId).statusCode(200);
+        execute(apiId)
+                .statusCode(500)
+                .body("message", equalTo("Internal server error"));
 
-        verify(lambdaService).invokeTarget(any(), eq(functionArn), any(), eq(InvocationType.RequestResponse));
+        verify(lambdaService, never()).invokeTarget(any(), any(), any(), any());
     }
 
     @Test
-    void callerCredentialsOfAnotherPartitionAreNotChecked() {
+    void callerCredentialsOfAnotherPartitionOnAMethodThatAuthenticatesNobodyAreDecidedByTheFunctionPolicy() {
         String functionArn = createFunction("role-" + suffix());
         String apiId = createApi("AWS_PROXY", functionArn, "arn:aws-cn:iam::*:user/*");
 
-        execute(apiId).statusCode(200);
+        execute(apiId)
+                .statusCode(500)
+                .body("message", equalTo("Internal server error"));
+
+        verify(lambdaService, never()).invokeTarget(any(), any(), any(), any());
+    }
+
+    @Test
+    void aFunctionPolicyThatGrantsApiGatewayCoversACallerPassthroughIntegration() {
+        String functionArn = createFunction("role-" + suffix());
+        String apiId = createApi("AWS_PROXY", functionArn, "arn:aws:iam::*:user/*");
+
+        addPermission(functionArn, "arn:aws:execute-api:" + REGION + ":" + ACCOUNT + ":" + apiId + "/*/GET/items");
+
+        execute(apiId).statusCode(200).body(equalTo("invoked"));
 
         verify(lambdaService).invokeTarget(any(), eq(functionArn), any(), eq(InvocationType.RequestResponse));
     }

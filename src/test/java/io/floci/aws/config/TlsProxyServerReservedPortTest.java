@@ -54,7 +54,7 @@ class TlsProxyServerReservedPortTest {
         when(vertx.createNetClient()).thenReturn(mock(NetClient.class));
         when(vertx.createNetServer(any(NetServerOptions.class))).thenReturn(server);
 
-        return new TlsProxyServer(vertx, config, "127.0.0.1", 4510, 4511);
+        return new TlsProxyServer(vertx, config, "127.0.0.1", 4510, 4511, new ProxyPeerAddresses());
     }
 
     /**
@@ -88,7 +88,7 @@ class TlsProxyServerReservedPortTest {
         when(vertx.createNetClient()).thenReturn(mock(NetClient.class));
         when(vertx.createNetServer(any(NetServerOptions.class))).thenReturn(server);
 
-        TlsProxyServer proxy = new TlsProxyServer(vertx, config, "127.0.0.1", 4510, 4511);
+        TlsProxyServer proxy = new TlsProxyServer(vertx, config, "127.0.0.1", 4510, 4511, new ProxyPeerAddresses());
         beforeStart.accept(proxy);
         return proxy;
     }

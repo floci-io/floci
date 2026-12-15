@@ -3,11 +3,11 @@ package io.floci.aws.services.paymentcryptography;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.paymentcryptography.crypto.DukptCrypto;
 import io.floci.aws.services.paymentcryptography.crypto.PinBlockFormat;
 import io.floci.aws.services.paymentcryptography.crypto.PinCrypto;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyKey;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import tools.jackson.databind.JsonNode;
@@ -131,38 +131,38 @@ class PaymentCryptographyPinOperationsTest {
     }
 
     @Test
-    void theAccountFieldAndTheBlocksAreTheOnesTheStandardGives() {
+    void theBlocksFollowTheStandardAndTheFormat4PanFieldFollowsTheReference() {
         assertEquals("147008263956", PinCrypto.account12(PAN));
         assertEquals("0412208FF7D9C6A9", PinCrypto.iso0PinBlock(PIN, PAN));
         assertEquals("441234AAAAAAAAAA0102030405060708",
                 HexFormat.of().withUpperCase().formatHex(PinCrypto.iso4PinField(PIN,
                         new byte[] {1, 2, 3, 4, 5, 6, 7, 8})));
-        assertEquals("45081470082639564000000000000000",
+        // The reference builds the format 4 block with the legacy PAN length, the twelve
+        // right-most digits without the check digit, so the PAN field is the account field.
+        assertEquals("01470082639560000000000000000000",
                 HexFormat.of().withUpperCase().formatHex(PinCrypto.iso4PanField(PAN)));
+        assertEquals("01470082639560000000000000000000",
+                HexFormat.of().withUpperCase().formatHex(PinCrypto.iso4PanField(ACCOUNT_FIELD)));
     }
 
     @Test
     void aTwelveDigitAccountNumberIsTheAccountField() {
         // The account field is the twelve right-most digits of the account number, and the
-        // account number is the PAN without its check digit. The formats 0 and 3 bind the
-        // PIN to the field, so a twelve-digit account number carries no check digit and
-        // is the field itself.
+        // account number is the PAN without its check digit. Every format binds the PIN to
+        // the field, so a twelve-digit account number carries no check digit and is the
+        // field itself.
         assertEquals("147008263956", PinCrypto.account12(ACCOUNT_FIELD));
         // A longer PAN gives the twelve right-most digits without its check digit.
         assertEquals("147008263956", PinCrypto.account12(PAN));
         // The verification value follows the account number, so the two forms of it give
         // the same value: one party may hold the PAN and another the field.
-        assertEquals(PinCrypto.computePvv(PinBlockFormat.ISO_FORMAT_0, PAN, 1, PIN, PVK),
-                PinCrypto.computePvv(PinBlockFormat.ISO_FORMAT_0, ACCOUNT_FIELD, 1, PIN, PVK));
-        // The format 4 binds the PIN to the whole PAN, so there a twelve-digit account
-        // number is a PAN, and the digit the value leaves out is its check digit.
-        assertEquals("4747", PinCrypto.computePvv(PinBlockFormat.ISO_FORMAT_4, ACCOUNT_FIELD, 1,
-                PIN, PVK));
+        assertEquals(PinCrypto.computePvv(PAN, 1, PIN, PVK),
+                PinCrypto.computePvv(ACCOUNT_FIELD, 1, PIN, PVK));
     }
 
     @Test
     void theVerificationValueIsTheOneTheStandardGives() {
-        assertEquals("0463", PinCrypto.computePvv(PinBlockFormat.ISO_FORMAT_0, PAN, 1, PIN, PVK));
+        assertEquals("0463", PinCrypto.computePvv(PAN, 1, PIN, PVK));
     }
 
     private static JsonNode visaPinVerificationValue(String block) {
@@ -267,7 +267,7 @@ class PaymentCryptographyPinOperationsTest {
         String block = PinCrypto.encipherPinBlock(PinBlockFormat.ISO_FORMAT_0, "12345", PAN, key,
                 new SecureRandom());
         // The verification value is over the four-digit PIN the issuer holds.
-        String pvv = PinCrypto.computePvv(PinBlockFormat.ISO_FORMAT_0, PAN, 1, PIN,
+        String pvv = PinCrypto.computePvv(PAN, 1, PIN,
                 pvk.getKeyMaterialHex());
         AwsException refused = assertThrows(AwsException.class, () -> pin.verifyPinData(request(Map.of(
                 "EncryptionKeyIdentifier", pek.getArn(),
@@ -733,7 +733,7 @@ class PaymentCryptographyPinOperationsTest {
                 "EncryptedPinBlock", block,
                 "DukptAttributes", attributes,
                 "VerificationAttributes", visaPin(1,
-                        PinCrypto.computePvv(PinBlockFormat.ISO_FORMAT_0, PAN, 1, PIN,
+                        PinCrypto.computePvv(PAN, 1, PIN,
                                 pvk.getKeyMaterialHex())))),
                 "us-east-1");
         assertEquals(bdk.getArn(), verified.get("EncryptionKeyArn"));

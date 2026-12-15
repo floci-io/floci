@@ -3,6 +3,7 @@ package io.floci.aws.services.athena;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -26,12 +27,14 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static io.floci.aws.services.athena.AthenaResultSets.values;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -183,7 +186,7 @@ class AthenaServiceTest {
             release.await(10, TimeUnit.SECONDS);
             finished.countDown();
             return null;
-        }).when(duckClient).execute(anyString(), any(), any(), any());
+        }).when(duckClient).execute(anyString(), any(), any(), any(), any());
 
         String id = service.startQueryExecution("SELECT 1", "primary", null, null);
         assertTrue(started.await(10, TimeUnit.SECONDS), "the worker never started");
@@ -207,7 +210,7 @@ class AthenaServiceTest {
             release.await(10, TimeUnit.SECONDS);
             finished.countDown();
             throw new IllegalStateException("duck failed");
-        }).when(duckClient).execute(anyString(), any(), any(), any());
+        }).when(duckClient).execute(anyString(), any(), any(), any(), any());
 
         String id = service.startQueryExecution("SELECT 1", "primary", null, null);
         assertTrue(started.await(10, TimeUnit.SECONDS), "the worker never started");
@@ -234,7 +237,7 @@ class AthenaServiceTest {
     void stopAfterFailureLeavesTheExecutionFailed() throws Exception {
         doAnswer(invocation -> {
             throw new IllegalStateException("duck failed");
-        }).when(duckClient).execute(anyString(), any(), any(), any());
+        }).when(duckClient).execute(anyString(), any(), any(), any(), any());
 
         String id = service.startQueryExecution("SELECT 1", "primary", null, null);
 
@@ -258,7 +261,7 @@ class AthenaServiceTest {
             started.countDown();
             release.await(10, TimeUnit.SECONDS);
             return null;
-        }).when(duckClient).execute(anyString(), any(), any(), any());
+        }).when(duckClient).execute(anyString(), any(), any(), any(), any());
         String id = service.startQueryExecution("SELECT 1", "primary", null, null);
         assertTrue(started.await(10, TimeUnit.SECONDS), "the worker never started");
 
@@ -350,10 +353,28 @@ class AthenaServiceTest {
                 List.of("ts", "ts_ms", "ts_us", "ts_tz", "s"),
                 List.of("2026-03-14 09:30:00.000", "2026-11-12 20:22:54.300", "2026-11-12 20:22:54.385678",
                         "2026-03-14 09:30:00.000 UTC", "2026-03-14 09:30:00"),
-                List.of("", "infinity", "", "", "")),
-                results.getRows().stream()
-                        .map(row -> row.getData().stream().map(ResultSet.Datum::getVarCharValue).toList())
-                        .toList());
+                Arrays.asList(null, "infinity", null, null, null)),
+                values(results));
+    }
+
+    /** floci-duck quotes a value holding a line break, and Athena returns it whole, in one row. */
+    @Test
+    void getQueryResultsKeepsAValueHoldingALineBreakInOneRow() throws Exception {
+        assertEquals(List.of(List.of("t", "i"), List.of("a\nb", "1")),
+                values(results("SELECT 'a' || chr(10) || 'b' AS t, 1 AS i", "t,i\n\"a\nb\",1\n")));
+    }
+
+    /**
+     * DuckDB writes a NULL as an empty field and an empty string as {@code ""}. Athena returns a NULL as a datum
+     * without a value, so a client can tell it from an empty string.
+     */
+    @Test
+    void getQueryResultsReturnsANullAsADatumWithoutAValue() throws Exception {
+        ResultSet results = results("SELECT CAST(NULL AS VARCHAR) AS n, '' AS e", "n,e\n,\"\"\n");
+
+        assertEquals(Arrays.asList(null, ""), values(results).get(1));
+        assertEquals("[{},{\"VarCharValue\":\"\"}]",
+                JacksonConfig.jsonMapperBuilder().build().writeValueAsString(results.getRows().get(1).getData()));
     }
 
     @Test
@@ -402,7 +423,7 @@ class AthenaServiceTest {
         awaitState(id, QueryExecutionState.SUCCEEDED);
 
         assertEquals("SELECT 1 AS a -- done", service.getQueryExecution(REGION, id).getQuery());
-        verify(duckClient).execute(eq("SELECT 1 AS a -- done\n"), any(), any(), any());
+        verify(duckClient).execute(eq("SELECT 1 AS a -- done\n"), any(), any(), any(), eq(List.of()));
     }
 
     @Test
@@ -412,7 +433,7 @@ class AthenaServiceTest {
         awaitState(id, QueryExecutionState.SUCCEEDED);
 
         assertEquals("SELECT ? AS region, ? AS n", service.getQueryExecution(REGION, id).getQuery());
-        verify(duckClient).execute(eq("SELECT 'eu' AS region, 10 AS n\n"), any(), any(), any());
+        verify(duckClient).execute(eq("SELECT 'eu' AS region, 10 AS n\n"), any(), any(), any(), any());
     }
 
     @Test
@@ -454,7 +475,7 @@ class AthenaServiceTest {
         String filtered = service.startQueryExecution(query, "primary", context("analytics"),
                 new ResultConfiguration("s3://athena-results/"), List.of("'tenant'"));
         awaitState(filtered, QueryExecutionState.SUCCEEDED);
-        verify(duckClient).execute(eq("SELECT id FROM audit_events WHERE tenant = 'tenant'\n"), any(), any(), any());
+        verify(duckClient).execute(eq("SELECT id FROM audit_events WHERE tenant = 'tenant'\n"), any(), any(), any(), any());
     }
 
     /** A value bound as an expression can name a table the query doesn't, and its view is set up all the same. */
@@ -467,7 +488,7 @@ class AthenaServiceTest {
         String bound = "SELECT ((SELECT count(*) FROM events)) AS n";
         verify(ddlBuilder).build("analytics", bound);
         verify(icebergStatements).s3TablesAttachment(eq(bound), any(), eq("analytics"));
-        verify(duckClient).execute(eq(bound + "\n"), any(), any(), any());
+        verify(duckClient).execute(eq(bound + "\n"), any(), any(), any(), any());
     }
 
     private static QueryExecutionContext context(String database) {
@@ -516,5 +537,33 @@ class AthenaServiceTest {
         synchronized (execution) {
             return execution.getStatus().getState();
         }
+    }
+
+    @Test
+    void engineStatementTypesNameTheStatementsThatReturnNoRows() {
+        assertEquals(List.of("INSERT"), AthenaService.engineStatementTypes("INSERT INTO t VALUES (1)"));
+        assertEquals(List.of("UPDATE"), AthenaService.engineStatementTypes("-- note\n update t SET a = 1"));
+        assertEquals(List.of("DELETE"), AthenaService.engineStatementTypes("/* x */ DELETE FROM t WHERE a = 1"));
+        assertEquals(List.of("MERGE_INTO"),
+                AthenaService.engineStatementTypes("MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN DELETE"));
+        assertEquals(List.of("CREATE"), AthenaService.engineStatementTypes("CREATE TABLE t AS SELECT 1 AS a"));
+        assertEquals(List.of("CREATE"), AthenaService.engineStatementTypes(
+                "CREATE TABLE t WITH (format = 'PARQUET') AS SELECT 1 AS a"));
+        assertEquals(List.of(), AthenaService.engineStatementTypes("(SELECT 1)"));
+        assertEquals(List.of(), AthenaService.engineStatementTypes("DROP TABLE t"));
+    }
+
+    @Test
+    void engineStatementTypesAdmitNoCreateButACreateTableAs() {
+        assertEquals(List.of(), AthenaService.engineStatementTypes("CREATE SCHEMA s"));
+        assertEquals(List.of(), AthenaService.engineStatementTypes("CREATE MACRO m(a) AS a + 1"));
+        assertEquals(List.of(), AthenaService.engineStatementTypes("CREATE TABLE t (a INT)"));
+        assertEquals(List.of(), AthenaService.engineStatementTypes("CREATE SECRET s (TYPE s3)"));
+    }
+
+    @Test
+    void engineStatementTypesEndALeadingLineCommentAtACarriageReturn() {
+        assertEquals(List.of("INSERT"), AthenaService.engineStatementTypes("-- c\rINSERT INTO t VALUES (1)"));
+        assertEquals(List.of("CREATE"), AthenaService.engineStatementTypes("-- c\rCREATE TABLE t AS SELECT 1 AS a"));
     }
 }

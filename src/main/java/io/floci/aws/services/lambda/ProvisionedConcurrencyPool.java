@@ -9,13 +9,13 @@ import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.lambda.launcher.ContainerHandle;
 import io.floci.aws.services.lambda.launcher.LambdaRuntimeLauncher;
 import io.floci.aws.services.lambda.model.ContainerState;
 import io.floci.aws.services.lambda.model.LambdaAlias;
 import io.floci.aws.services.lambda.model.LambdaFunction;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -194,8 +194,7 @@ public class ProvisionedConcurrencyPool implements Resettable {
                 throw new AwsException("ResourceConflictException", "Lambda executor is stopping", 409);
             }
             if (hasPendingTeardown(target)) {
-                throw new AwsException("ResourceConflictException",
-                        "The previous provisioned allocation is still being removed", 409);
+                throw new ProvisionedAllocationRetiringException();
             }
             Allocation previous = allocations.get(target.key());
             long otherFunction = 0;

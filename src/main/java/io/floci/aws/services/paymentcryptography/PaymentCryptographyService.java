@@ -8,8 +8,6 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.StoredResourceArns;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.paymentcryptography.crypto.Certificates;
@@ -17,6 +15,8 @@ import io.floci.aws.services.paymentcryptography.crypto.DukptCrypto;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyAlias;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyKey;
 import io.floci.aws.services.paymentcryptography.model.PaymentCryptographyMpaTeamAssociation;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.core.type.TypeReference;
@@ -593,8 +593,7 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
         liveKey(key);
         PaymentCryptographyAlias existing = findAlias(key.getRegion(), aliasName);
         if (existing == null) {
-            throw new AwsException("ResourceNotFoundException",
-                    "Alias " + aliasName + " is not found", 400);
+            throw PaymentCryptographyKeyRules.aliasNotFound(aliasName);
         }
         existing.setKeyArn(key.getArn());
         existing.setKeyId(key.getKeyId());
@@ -611,8 +610,7 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
     public synchronized PaymentCryptographyAlias detachAlias(String region, String aliasName) {
         PaymentCryptographyAlias existing = findAlias(region, aliasName);
         if (existing == null) {
-            throw new AwsException("ResourceNotFoundException",
-                    "Alias " + aliasName + " is not found", 400);
+            throw PaymentCryptographyKeyRules.aliasNotFound(aliasName);
         }
         existing.setKeyArn(null);
         existing.setKeyId(null);
@@ -623,8 +621,7 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
     /** Removes a name from a region. */
     public synchronized void deleteAlias(String region, String aliasName) {
         if (findAlias(region, aliasName) == null) {
-            throw new AwsException("ResourceNotFoundException",
-                    "Alias " + aliasName + " is not found", 400);
+            throw PaymentCryptographyKeyRules.aliasNotFound(aliasName);
         }
         aliasStore.delete(aliasKey(aliasName, region));
     }
@@ -687,8 +684,8 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
         PaymentCryptographyKey current =
                 findKeyRecord(keyStore, key.getRegion(), key.getKeyId());
         if (current == null) {
-            throw new AwsException("ResourceNotFoundException",
-                    "Key " + key.getArn() + " is not found", 400);
+            throw PaymentCryptographyKeyRules.notFound("Key " + key.getArn() + " is not found",
+                    key.getArn(), 400);
         }
         return current;
     }
@@ -895,8 +892,8 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
     private PaymentCryptographyKey keyWithPolicy(PaymentCryptographyKey key) {
         PaymentCryptographyKey current = liveKey(key);
         if (current.getResourcePolicy() == null) {
-            throw new AwsException("ResourceNotFoundException",
-                    "Resource policy for key " + key.getArn() + " is not found", 400);
+            throw PaymentCryptographyKeyRules.notFound(
+                    "Resource policy for key " + key.getArn() + " is not found", key.getArn(), 400);
         }
         return current;
     }
@@ -934,8 +931,8 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
         PaymentCryptographyMpaTeamAssociation association =
                 mpaTeamStore.get(storageKey(region, action)).orElse(null);
         if (association == null) {
-            throw new AwsException("ResourceNotFoundException",
-                    "No MPA team is associated with " + action, 400);
+            throw PaymentCryptographyKeyRules.notFound("No MPA team is associated with " + action,
+                    action, 400);
         }
         return copyOf(association);
     }
@@ -994,7 +991,7 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
                                           String checkValueAlgorithm) {
         PaymentCryptographyKey key = findKey(region, keyIdentifier);
         if (key == null) {
-            throw new AwsException("ResourceNotFoundException", "Key not found: " + keyIdentifier, 400);
+            throw PaymentCryptographyKeyRules.keyNotFound(keyIdentifier, 400);
         }
         PaymentCryptographyKeyRules.requireEnabled(key);
         // An initial key leaves instead of the key itself: the service derives it and does
@@ -1386,9 +1383,9 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
         return modeCode(key.getKeyModesOfUse(), isKeyEncryptionKey(key.getKeyUsage()));
     }
 
-    /** Whether a mode of use is on. A key with no modes at all has every one of them. */
+    /** Whether a mode of use is on. A key with no modes at all has none of them. */
     private static boolean enabled(Map<String, Boolean> modes, String mode) {
-        return modes == null || Boolean.TRUE.equals(modes.get(mode));
+        return Boolean.TRUE.equals(modes.get(mode));
     }
 
     /** Whether a usage is a key encryption key's, whose modes wrap and unwrap. */
@@ -1400,14 +1397,14 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
     /** Whether a key may wrap another key. */
     static boolean mayWrap(PaymentCryptographyKey key) {
         Map<String, Boolean> modes = key.getKeyModesOfUse();
-        return modes == null || Boolean.TRUE.equals(modes.get("Wrap"))
+        return Boolean.TRUE.equals(modes.get("Wrap"))
                 || Boolean.TRUE.equals(modes.get("Encrypt"));
     }
 
     /** Whether a key may unwrap another key. */
     static boolean mayUnwrap(PaymentCryptographyKey key) {
         Map<String, Boolean> modes = key.getKeyModesOfUse();
-        return modes == null || Boolean.TRUE.equals(modes.get("Unwrap"))
+        return Boolean.TRUE.equals(modes.get("Unwrap"))
                 || Boolean.TRUE.equals(modes.get("Decrypt"));
     }
 
@@ -1864,7 +1861,7 @@ public class PaymentCryptographyService implements Resettable, StoredResourceArn
     private PaymentCryptographyKey primaryOf(String region, String keyIdentifier) {
         PaymentCryptographyKey key = findKey(region, keyIdentifier);
         if (key == null) {
-            throw new AwsException("ResourceNotFoundException", "Key not found: " + keyIdentifier, 400);
+            throw PaymentCryptographyKeyRules.keyNotFound(keyIdentifier, 400);
         }
         requireNotReplica(key, "only the primary may be replicated");
         return key;

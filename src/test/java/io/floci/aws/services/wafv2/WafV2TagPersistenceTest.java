@@ -3,10 +3,10 @@ package io.floci.aws.services.wafv2;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.wafv2.model.RegexPatternSet;
 import io.floci.aws.services.wafv2.model.RuleGroup;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 
 import java.util.List;

@@ -1,10 +1,10 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.AvailabilityZoneIds;
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Gzip;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.model.FlowLog;
 import io.floci.aws.services.ec2.model.Instance;
@@ -13,6 +13,7 @@ import io.floci.aws.services.ec2.model.NetworkInterface;
 import io.floci.aws.services.ec2.model.Reservation;
 import io.floci.aws.services.ec2.model.VpcEndpoint;
 import io.floci.aws.services.s3.S3Service;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.runtime.ShutdownEvent;
 import io.quarkus.runtime.StartupEvent;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -532,7 +533,8 @@ public class FlowLogService {
                 if (!match) {
                     continue;
                 }
-                String az = inst.getPlacement() != null ? inst.getPlacement().getAvailabilityZone() : region + "a";
+                String az = inst.getPlacement() != null ? inst.getPlacement().getAvailabilityZone()
+                        : AvailabilityZones.first(region);
                 List<InstanceNetworkInterface> nis = inst.getNetworkInterfaces();
                 if (nis != null && !nis.isEmpty()) {
                     for (InstanceNetworkInterface ni : nis) {

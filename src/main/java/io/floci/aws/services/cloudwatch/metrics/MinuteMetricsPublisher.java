@@ -79,7 +79,8 @@ public abstract class MinuteMetricsPublisher<T> {
 
     /**
      * Nothing may escape: the scheduler stops for good after a tick throws. One target's failed write
-     * drops only that target's samples for the minute.
+     * drops only that target's samples for the minute. A minute {@link #due} says no samples are due for
+     * collects none, and the namespace's datapoints are trimmed all the same.
      */
     public synchronized void publish(Instant now) {
         long minute = endedMinute(now);
@@ -88,6 +89,13 @@ public abstract class MinuteMetricsPublisher<T> {
         }
         // Collection can drain counters, and a failed write may already have stored some samples.
         lastAttemptedMinute = minute;
+        if (due(minute)) {
+            publishTargets(now, minute);
+        }
+        trim(minute);
+    }
+
+    private void publishTargets(Instant now, long minute) {
         List<T> targets;
         try {
             targets = collectTargets(now);
@@ -107,6 +115,11 @@ public abstract class MinuteMetricsPublisher<T> {
                         namespace, targetName(target), accountId(target), region(target));
             }
         }
+    }
+
+    // Drops, once an hour, the namespace's datapoints older than RETENTION, and every minute the oldest over the
+    // ceiling.
+    private void trim(long minute) {
         if (minute % 3600 == 0) {
             try {
                 metricsService.deleteMetricDataBefore(namespace, Instant.ofEpochSecond(minute).minus(RETENTION));
@@ -128,6 +141,14 @@ public abstract class MinuteMetricsPublisher<T> {
     /** Reading half a minute back absorbs drift of the fixed-rate schedule away from the boundary. */
     private static long endedMinute(Instant tick) {
         return tick.minusSeconds(30).truncatedTo(ChronoUnit.MINUTES).getEpochSecond();
+    }
+
+    /**
+     * Whether samples are due for the minute starting at {@code minuteSeconds}, in seconds since the epoch: every
+     * minute's, unless a service that publishes less often says otherwise for the minutes between.
+     */
+    protected boolean due(long minuteSeconds) {
+        return true;
     }
 
     protected abstract List<T> collectTargets(Instant now);

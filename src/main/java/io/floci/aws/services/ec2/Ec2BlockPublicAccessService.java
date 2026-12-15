@@ -1,8 +1,8 @@
 package io.floci.aws.services.ec2;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;

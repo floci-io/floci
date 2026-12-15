@@ -151,15 +151,18 @@ public class ContainerLogStreamer {
             String accountId, String containerId, String logGroup, String logStream,
             String region, String logPrefix, Instant since) {
         ensureLogGroupAndStreamForAccount(accountId, logGroup, logStream, region);
+        return follow(containerId, since, lineEmitter(accountId, logGroup, logStream, region, logPrefix));
+    }
 
-        // Fan each reassembled line that is not blank out to the console logger and CloudWatch Logs.
-        Consumer<String> emitter = line -> {
+    /** Fans each reassembled line that is not blank out to the console logger and CloudWatch Logs. */
+    private Consumer<String> lineEmitter(String accountId, String logGroup, String logStream, String region,
+                                         String logPrefix) {
+        return line -> {
             String logged = logToConsole(logPrefix, line);
             if (logged != null) {
                 forwardToCloudWatchLogs(accountId, logGroup, logStream, region, logged);
             }
         };
-        return follow(containerId, since, emitter);
     }
 
     /**
@@ -385,6 +388,18 @@ public class ContainerLogStreamer {
     public ResultCallback.Adapter<Frame> execLogCallbackForAccount(
             String accountId, String logGroup, String logStream, String region, String logPrefix) {
         return execLogCallbackForAccount(accountId, logGroup, logStream, region, logPrefix, true);
+    }
+
+    /**
+     * Like {@link #execLogCallback}, but reassembles the exec's stdout and stderr into lines as {@link #attach}
+     * does, so each line reaches the console and CloudWatch Logs as one event however Docker splits the output
+     * into frames. A last line without a newline goes out when the callback completes, which the caller owning the
+     * exec signals with {@code onComplete}. The log group and stream must already exist in {@code accountId}, as
+     * {@link #attachForAccount} leaves them.
+     */
+    public ResultCallback.Adapter<Frame> execLineCallbackForAccount(String accountId, String logGroup, String logStream,
+                                                                   String region, String logPrefix) {
+        return new LogReassemblyCallback(lineEmitter(accountId, logGroup, logStream, region, logPrefix));
     }
 
     /**

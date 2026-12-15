@@ -2,6 +2,7 @@ package io.floci.aws.services.marketplace;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -10,6 +11,7 @@ import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -25,6 +27,23 @@ class MarketplaceDeploymentServiceTest {
         parameters = AccountAwareStorageBackend.inMemory("000000000000");
         service = new MarketplaceDeploymentService(
                 mapper, parameters, AccountAwareStorageBackend.inMemory("000000000000"));
+    }
+
+    /**
+     * IAM reads the tags of the deployment parameter an ARN names, in place in the ARN's account; nothing for another
+     * account, another parameter or another service.
+     */
+    @Test
+    void iamReadsTheTagsOfTheDeploymentParameterAnArnNames() throws Exception {
+        JsonNode put = service.putDeploymentParameter("AWSMarketplace", "prod-1", mapper.readTree(
+                "{\"agreementId\":\"agr-1\",\"deploymentParameter\":{\"name\":\"ApiKey\",\"secretString\":\"one\"},"
+                        + "\"tags\":{\"team\":\"data\"}}"), "us-east-1", "000000000000");
+        String arn = JsonNodes.asText(put.path("resourceArn"));
+
+        assertEquals(Map.of("team", "data"), service.storedTags(arn));
+        assertEquals(Map.of(), service.storedTags(arn.replace("000000000000", "111111111111")));
+        assertEquals(Map.of(), service.storedTags(arn.substring(0, arn.lastIndexOf('/') + 1) + "dp-absent"));
+        assertEquals(Map.of(), service.storedTags(arn.replace(":aws-marketplace:", ":sqs:")));
     }
 
     @Test

@@ -11,6 +11,7 @@ import com.github.dockerjava.api.model.ContainerNetwork;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLiveness;
+import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceState;
 import io.floci.aws.services.ec2.portforward.Ec2PortForwardManager;
@@ -132,7 +133,9 @@ class Ec2LifecycleRecoveryTest {
         assertTrue(removing.await(WAIT_SECONDS, TimeUnit.SECONDS), "the teardown must be under way");
         awaitPersisted("i-killed", "shutting-down");
 
-        // The first process never gets to finish: a second one starts on the same files.
+        // The first process never gets to finish: it is killed, which drops its lock on the data directory, and a
+        // second one starts on the same files.
+        first.storage.releaseDataDirectory();
         Node second = startNode();
         try {
             awaitPersisted("i-killed", "terminated");
@@ -451,6 +454,7 @@ class Ec2LifecycleRecoveryTest {
         final DockerClient docker = mock(DockerClient.class);
         final Ec2PortForwardManager portForwards = mock(Ec2PortForwardManager.class);
         final Ec2ContainerManager manager;
+        final StorageFactory storage;
         final Ec2Service service;
 
         Node(Options options) {
@@ -490,9 +494,9 @@ class Ec2LifecycleRecoveryTest {
             if (options.beforeStartup != null) {
                 options.beforeStartup.accept(manager);
             }
+            storage = StorageFactories.open(config, "persistent");
             service = new Ec2Service(config, manager, portForwards, mock(AmiImageResolver.class),
-                    mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(),
-                    StorageFactories.open(config, "persistent"));
+                    mock(Ec2ImageCatalog.class), new Ec2InstanceTypeCatalog(), storage);
             service.restoreMetadataRegistrations();
         }
     }

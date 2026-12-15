@@ -4,15 +4,16 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartition;
 import io.floci.aws.core.common.AwsPartitions;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.wafv2.model.IpSet;
 import io.floci.aws.services.wafv2.model.RegexPatternSet;
 import io.floci.aws.services.wafv2.model.RuleGroup;
 import io.floci.aws.services.wafv2.model.WafV2Resource;
 import io.floci.aws.services.wafv2.model.WebAcl;
+import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -151,6 +152,12 @@ public class WafV2Service {
                             + "associated with one or more web requests sources.", 400);
         }
         webAclStore.delete(keyOf(existing));
+    }
+
+    /** What a list marker is bound to, so one issued for another account, Region or scope is refused. */
+    public String pageScope(String scope) {
+        validateScope(scope);
+        return regionResolver.getAccountId() + ":" + homeRegion(scope, regionResolver.getRegion()) + ":" + scope;
     }
 
     public List<WebAcl> listWebAcls(String scope) {
@@ -319,6 +326,15 @@ public class WafV2Service {
         return scanArn(webAclStore, webAclArn);
     }
 
+    /**
+     * Whether {@code webAclArn} names a {@code CLOUDFRONT}-scope web ACL of the request's account that the request
+     * reaches, the only kind a CloudFront distribution tenant can use.
+     */
+    public boolean cloudFrontWebAclExists(String webAclArn) {
+        WebAcl acl = webAclArn == null ? null : scanArn(webAclStore, webAclArn);
+        return acl != null && "CLOUDFRONT".equals(acl.getScope());
+    }
+
     public List<String> listResourcesForWebAcl(String webAclArn) {
         List<String> resources = new ArrayList<>();
         if (!reachable(webAclArn)) {
@@ -415,6 +431,73 @@ public class WafV2Service {
         WafV2Resource resource = taggable(resourceArn);
         keys.forEach(resource.getTags()::remove);
         persistTagged(resource);
+    }
+
+    // ──────────────────────────── What IAM reads ────────────────────────────
+
+    /**
+     * The tags WAF v2 keeps on the web ACL, IP set, regex pattern set or rule group {@code arn} names, read in the
+     * account, Region and scope the ARN names without moving it and matched on the whole ARN, as ListTagsForResource
+     * lists them; none for an ARN naming nothing it keeps. IAM reads them for an {@code aws:ResourceTag} condition.
+     */
+    public Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "wafv2")) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String[] path = parsed.resource().split("/", -1);
+        if (path.length != 4 || !"regional".equals(path[0]) && !"global".equals(path[0])) {
+            return Map.of();
+        }
+        StorageBackend<String, ? extends WafV2Resource> store = switch (path[1]) {
+            case "webacl" -> webAclStore;
+            case "ipset" -> ipSetStore;
+            case "regexpatternset" -> regexStore;
+            case "rulegroup" -> ruleGroupStore;
+            default -> null;
+        };
+        if (store == null) {
+            return Map.of();
+        }
+        String key;
+        try {
+            key = key("global".equals(path[0]) ? "CLOUDFRONT" : "REGIONAL", path[3], parsed.region());
+        } catch (AwsException e) {
+            return Map.of();
+        }
+        return AccountAwareStorageBackend.readInAccount(store, parsed.accountId(), key)
+                .filter(resource -> arn.equals(resource.getArn()) && resource.getTags() != null)
+                .<Map<String, String>>map(resource -> new LinkedHashMap<>(resource.getTags()))
+                .orElse(Map.of());
+    }
+
+    /**
+     * The ARN of the caller's web ACL, IP set, regex pattern set or rule group whose current lock token is
+     * {@code lockToken}, of either scope a request in {@code region} reaches: the resource an update naming that token
+     * acts on, as its handler checks the token against it. Empty for none, a token another change has replaced
+     * among them.
+     */
+    public Optional<String> lockHolder(String lockToken, String region) {
+        List<StorageBackend<String, ? extends WafV2Resource>> stores =
+                List.of(webAclStore, ipSetStore, regexStore, ruleGroupStore);
+        for (String scope : List.of("REGIONAL", "CLOUDFRONT")) {
+            String prefix;
+            try {
+                prefix = homeRegion(scope, region) + KEY_SEPARATOR + scope + ":";
+            } catch (AwsException e) {
+                continue;
+            }
+            for (StorageBackend<String, ? extends WafV2Resource> store : stores) {
+                Optional<String> holder = store.scan(key -> key.startsWith(prefix)).stream()
+                        .filter(resource -> lockToken.equals(resource.getLockToken()))
+                        .map(WafV2Resource::getArn)
+                        .findFirst();
+                if (holder.isPresent()) {
+                    return holder;
+                }
+            }
+        }
+        return Optional.empty();
     }
 
     // ──────────────────────────── Helpers ────────────────────────────
@@ -699,7 +782,8 @@ public class WafV2Service {
 
     /** A CLOUDFRONT-scoped resource lives in the partition's implicit global region (us-east-1, cn-northwest-1). */
     private String cloudFrontScopeRegion(String region) {
-        return cloudFrontPartition(region).implicitGlobalRegion();
+        requireCloudFrontScope(region);
+        return AwsRegions.globalRegionFor(region);
     }
 
     /**

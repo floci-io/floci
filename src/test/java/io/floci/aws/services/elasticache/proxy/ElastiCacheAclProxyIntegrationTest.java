@@ -2,6 +2,7 @@ package io.floci.aws.services.elasticache.proxy;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.config.FlociCertificateAuthority;
+import io.floci.aws.core.common.auth.IamAuthTokenAuthorizer;
 import io.floci.aws.services.acm.CertificateGenerator;
 import io.floci.aws.services.elasticache.model.AuthMode;
 import io.floci.aws.services.elasticache.model.TransitEncryption;
@@ -41,8 +42,10 @@ import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertAll;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
@@ -116,8 +119,11 @@ class ElastiCacheAclProxyIntegrationTest {
         ElastiCacheTlsCertificates certificates = new ElastiCacheTlsCertificates(authority, config,
                 new CertificateGenerator());
         trust = TlsTrust.trusting(authority.certificate());
+        // IAM enforcement off: a token whose signature holds signs in.
+        IamAuthTokenAuthorizer unenforced = mock(IamAuthTokenAuthorizer.class);
+        when(unenforced.allows(any(), any(), any())).thenReturn(true);
         SigV4Validator sigV4 = new SigV4Validator(
-                IamServiceTestHelper.iamServiceWithAccessKey("AKIDCACHE", "secret-cache"));
+                IamServiceTestHelper.iamServiceWithAccessKey("AKIDCACHE", "secret-cache"), unenforced);
         proxy = new ElastiCacheAuthProxy("acl-test", AuthMode.PASSWORD, "127.0.0.1", backendPort,
                 new ElastiCacheAuthProxy.PasswordValidator() {
                     @Override

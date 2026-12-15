@@ -1,6 +1,7 @@
 package io.floci.aws.core.common.docker;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.core.docker.LabelAliases;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -277,7 +278,7 @@ class ContainerStorageHelperTest {
 
     @Test
     void labelValuePrefersTheNewKeyAndFallsBackToTheLegacyOne() {
-        ContainerStorageHelper.LabelAliases aliases = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
+        LabelAliases aliases = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
 
         assertEquals("4566", aliases.labelValue(Map.of("io.floci.owner", "4566"), "io.floci.owner"));
         assertEquals("4566", aliases.labelValue(Map.of("floci_owner_port", "4566"), "io.floci.owner"));
@@ -292,7 +293,7 @@ class ContainerStorageHelperTest {
 
     @Test
     void labelValueReadsTheCompositeBackIntoEachOfItsNewKeys() {
-        ContainerStorageHelper.LabelAliases aliases = ContainerStorageHelper.NETWORK_LABEL_ALIASES;
+        LabelAliases aliases = ContainerStorageHelper.NETWORK_LABEL_ALIASES;
         Map<String, String> legacy = Map.of("floci_component", "ec2-vpc", "floci_vpc_id", "vpc-1");
 
         assertEquals("ec2", aliases.labelValue(legacy, "io.floci.service"));
@@ -302,7 +303,7 @@ class ContainerStorageHelperTest {
 
     @Test
     void matchesRequiresEveryOwnerKeyPresentToAgree() {
-        ContainerStorageHelper.LabelAliases aliases = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
+        LabelAliases aliases = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
 
         assertTrue(aliases.matches(Map.of("io.floci.owner", "4566"), "io.floci.owner", "4566"));
         assertTrue(aliases.matches(Map.of("floci_owner_port", "4566"), "io.floci.owner", "4566"));
@@ -317,8 +318,8 @@ class ContainerStorageHelperTest {
 
     @Test
     void consistentRejectsAnObjectWhoseNewAndLegacyLabelsDisagree() {
-        ContainerStorageHelper.LabelAliases containers = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
-        ContainerStorageHelper.LabelAliases networks = ContainerStorageHelper.NETWORK_LABEL_ALIASES;
+        LabelAliases containers = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
+        LabelAliases networks = ContainerStorageHelper.NETWORK_LABEL_ALIASES;
 
         assertTrue(containers.consistent("c", Map.of("io.floci.owner", "4566")));
         assertTrue(containers.consistent("c", Map.of("floci_owner_port", "4566")));

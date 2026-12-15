@@ -167,7 +167,7 @@ class CloudTrailSelectorMatchingTest {
         assertTrue(CloudTrailService.isReadOnlyEvent("HeadBucket"));
         assertTrue(CloudTrailService.isReadOnlyEvent("ListObjectVersions"));
         assertTrue(CloudTrailService.isReadOnlyEvent("ListParts"));
-        assertTrue(CloudTrailService.isReadOnlyEvent("GetObjectLegalHold"));
+        assertTrue(CloudTrailService.isReadOnlyEvent("GetObjectLockLegalHold"));
     }
 
     @Test

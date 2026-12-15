@@ -1328,4 +1328,20 @@ class BedrockProxyIntegrationTest {
             .statusCode(400)
             .body("__type", equalTo("ValidationException"));
     }
+
+    @Test
+    void invokeModelWithResponseStream_notSupportedByProxyBackend_returns501() {
+        given()
+            .contentType("application/json")
+            .header("Authorization", AUTH_HEADER)
+            .body("""
+                {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 64,
+                 "messages": [{"role": "user", "content": "hi"}]}
+                """)
+        .when()
+            .post("/model/" + BEDROCK_PROXY_MAPPED_MODEL_ID + "/invoke-with-response-stream")
+        .then()
+            .statusCode(501)
+            .body("__type", equalTo("UnsupportedOperationException"));
+    }
 }

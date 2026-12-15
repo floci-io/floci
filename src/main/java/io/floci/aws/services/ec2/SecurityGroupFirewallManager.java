@@ -19,9 +19,11 @@ import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.LocallyBuiltHelperImage;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.ec2.model.SecurityGroup;
+import io.floci.core.docker.LabelAliases;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -80,7 +82,7 @@ public class SecurityGroupFirewallManager {
         }
         try {
             String owner = ContainerStorageHelper.ownerIdentity(config);
-            ContainerStorageHelper.LabelAliases aliases = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
+            LabelAliases aliases = ContainerStorageHelper.CONTAINER_LABEL_ALIASES;
             aliases.listByLabels(Map.of(ContainerStorageHelper.SECURITY_GROUP_HELPER_LABEL, "true"),
                             filter -> dockerClient.listContainersCmd().withShowAll(true)
                                     .withLabelFilter(filter).exec(),
@@ -276,10 +278,14 @@ public class SecurityGroupFirewallManager {
      */
     public ContainerExec.Result runInNamespace(String containerId, String script, int timeoutSeconds) {
         ensureHelperImage();
+        // The image registry base and a pull when it is missing apply here as they do to the long-lived helpers.
+        String image = lifecycleManager.resolveImageForLaunch(
+                containerBuilder.resolveImage(config.network().securityGroupEnforcement().helperImage()),
+                ImagePullPolicy.PREFER_CACHED, null).imageId();
         HostConfig hostConfig = HostConfig.newHostConfig()
                 .withNetworkMode("container:" + containerId)
                 .withCapAdd(Capability.NET_ADMIN);
-        String runnerId = dockerClient.createContainerCmd(config.network().securityGroupEnforcement().helperImage())
+        String runnerId = dockerClient.createContainerCmd(image)
                 .withHostConfig(hostConfig)
                 .withLabels(runnerLabels())
                 .withEntrypoint("sh", "-c")
@@ -347,6 +353,15 @@ public class SecurityGroupFirewallManager {
         LocallyBuiltHelperImage.ensureBuilt(dockerClient, containerBuilder,
                 config.network().securityGroupEnforcement().helperImage(), "floci/network-helper:local",
                 "/docker/network-helper.Dockerfile");
+    }
+
+    /**
+     * The network helper image ({@code iproute2}, {@code nftables}), built first when it is Floci's local one, for
+     * another container that works on network namespaces, as a VPC peering router does.
+     */
+    public String networkHelperImage() {
+        ensureHelperImage();
+        return config.network().securityGroupEnforcement().helperImage();
     }
 
     /** Registers only after the default-deny table exists, before workload startup. */

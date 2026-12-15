@@ -1,6 +1,7 @@
 package io.floci.aws.services.kinesis;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsEventStreamEncoder;
 import io.floci.aws.core.common.AwsException;
@@ -15,6 +16,7 @@ import io.floci.aws.services.kinesis.model.KinesisStream;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
@@ -35,7 +37,10 @@ import java.util.function.Supplier;
 @ApplicationScoped
 public class KinesisJsonHandler {
 
+    private static final String STREAM = "stream";
     private static final int LIST_SHARDS_MAX_PAGE_SIZE = 1000;
+    private static final int DESCRIBE_STREAM_MAX_PAGE_SIZE = 100;
+    private static final int LIST_TAGS_MAX_PAGE_SIZE = 50;
     private static final String EXPLICIT_HASH_KEY_FIELD = "ExplicitHashKey";
     private static final String EXPLICIT_HASH_KEY_NOT_STRING_MESSAGE =
             "ExplicitHashKey must be a string.";
@@ -83,6 +88,9 @@ public class KinesisJsonHandler {
             case "TagResource" -> () -> handleTagResource(request, region);
             case "UntagResource" -> () -> handleUntagResource(request, region);
             case "ListTagsForResource" -> () -> handleListTagsForResource(request, region);
+            case "PutResourcePolicy" -> () -> handlePutResourcePolicy(request, region);
+            case "GetResourcePolicy" -> () -> handleGetResourcePolicy(request, region);
+            case "DeleteResourcePolicy" -> () -> handleDeleteResourcePolicy(request, region);
             case "StartStreamEncryption" -> () -> handleStartStreamEncryption(request, region);
             case "StopStreamEncryption" -> () -> handleStopStreamEncryption(request, region);
             case "SplitShard" -> () -> handleSplitShard(request, region);
@@ -131,11 +139,14 @@ public class KinesisJsonHandler {
     }
 
     private String parseStreamNameFromArn(String streamArn) {
-        int streamIdx = streamArn.indexOf(":stream/");
-        if (streamIdx < 0) {
+        if (!AwsArnUtils.isArnFor(streamArn, "kinesis", STREAM)) {
             return null;
         }
-        String after = streamArn.substring(streamIdx + 8);
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(streamArn);
+        if (!service.inRegionPartition(arn)) {
+            return null;
+        }
+        String after = arn.resourceAfterType();
         int slash = after.indexOf('/');
         String name = slash >= 0 ? after.substring(0, slash) : after;
         return name.isBlank() ? null : name;
@@ -283,13 +294,22 @@ public class KinesisJsonHandler {
     private Response handleDescribeStream(JsonNode request, String region) {
         String streamName = resolveStreamName(request);
         KinesisStream stream = service.describeStream(streamName, region);
+        String exclusiveStartShardId = JsonNodes.asText(request.path("ExclusiveStartShardId"), null);
+        int limit = request.hasNonNull("Limit")
+                ? Math.min(JsonNodes.intValue(request.get("Limit")), DESCRIBE_STREAM_MAX_PAGE_SIZE)
+                : DESCRIBE_STREAM_MAX_PAGE_SIZE;
+        List<KinesisShard> afterStart = stream.getShards().stream()
+                .filter(shard -> exclusiveStartShardId == null
+                        || shard.getShardId().compareTo(exclusiveStartShardId) > 0)
+                .toList();
+        List<KinesisShard> page = afterStart.stream().limit(limit).toList();
 
         ObjectNode response = objectMapper.createObjectNode();
         ObjectNode desc = response.putObject("StreamDescription");
         desc.put("StreamName", stream.getStreamName());
         desc.put("StreamARN", stream.getStreamArn());
         desc.put("StreamStatus", service.streamStatus(stream));
-        desc.put("HasMoreShards", false);
+        desc.put("HasMoreShards", afterStart.size() > page.size());
         desc.put("RetentionPeriodHours", stream.getRetentionPeriodHours());
         desc.put("StreamCreationTimestamp", epochSeconds(stream.getStreamCreationTimestamp()));
         desc.put("EncryptionType", stream.getEncryptionType());
@@ -301,7 +321,7 @@ public class KinesisJsonHandler {
         addEnhancedMonitoringNode(desc, stream);
 
         ArrayNode shards = desc.putArray("Shards");
-        for (KinesisShard shard : stream.getShards()) {
+        for (KinesisShard shard : page) {
             ObjectNode sNode = shards.addObject();
             sNode.put("ShardId", shard.getShardId());
             if (shard.getParentShardId() != null) {
@@ -502,9 +522,22 @@ public class KinesisJsonHandler {
     private Response handleListTagsForStream(JsonNode request, String region) {
         String streamName = resolveStreamName(request);
         Map<String, String> tags = service.listTagsForStream(streamName, region);
+        int limit = LIST_TAGS_MAX_PAGE_SIZE;
+        if (request.hasNonNull("Limit")) {
+            limit = Math.min(JsonNodes.intValue(request.get("Limit")), LIST_TAGS_MAX_PAGE_SIZE);
+        }
+        String startKey = JsonNodes.asText(request.path("ExclusiveStartTagKey"), null);
+        List<Map.Entry<String, String>> remaining = tags.entrySet().stream()
+                .sorted(Map.Entry.<String, String>comparingByKey())
+                .filter(entry -> startKey == null || entry.getKey().compareTo(startKey) > 0)
+                .toList();
+        Map<String, String> page = new LinkedHashMap<>();
+        for (Map.Entry<String, String> entry : remaining.stream().limit(limit).toList()) {
+            page.put(entry.getKey(), entry.getValue());
+        }
         ObjectNode response = objectMapper.createObjectNode();
-        response.set("Tags", tagsToArray(tags));
-        response.put("HasMoreTags", false);
+        response.set("Tags", tagsToArray(page));
+        response.put("HasMoreTags", remaining.size() > limit);
         return Response.ok(response).build();
     }
 
@@ -525,6 +558,36 @@ public class KinesisJsonHandler {
         ObjectNode response = objectMapper.createObjectNode();
         response.set("Tags", tagsToArray(tags));
         return Response.ok(response).build();
+    }
+
+    private Response handlePutResourcePolicy(JsonNode request, String region) {
+        String policy = JsonNodes.asText(request.path("Policy"), null);
+        requirePolicyDocument(policy);
+        service.putResourcePolicy(JsonNodes.asText(request.path("ResourceARN"), null), policy, region);
+        return Response.ok().build();
+    }
+
+    private void requirePolicyDocument(String policy) {
+        boolean document;
+        try {
+            document = objectMapper.readTree(policy).isObject();
+        } catch (JacksonException e) {
+            document = false;
+        }
+        if (!document) {
+            throw new AwsException("InvalidArgumentException", "Policy must be a JSON policy document.", 400);
+        }
+    }
+
+    private Response handleGetResourcePolicy(JsonNode request, String region) {
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("Policy", service.getResourcePolicy(JsonNodes.asText(request.path("ResourceARN"), null), region));
+        return Response.ok(response).build();
+    }
+
+    private Response handleDeleteResourcePolicy(JsonNode request, String region) {
+        service.deleteResourcePolicy(JsonNodes.asText(request.path("ResourceARN"), null), region);
+        return Response.ok().build();
     }
 
     private ArrayNode tagsToArray(Map<String, String> tags) {

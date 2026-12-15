@@ -1,10 +1,15 @@
 package io.floci.aws.core.storage;
 
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.core.storage.ScopeKeyCodec;
+import io.floci.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBatch;
 import tools.jackson.core.type.TypeReference;
 
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -24,6 +29,8 @@ import java.util.function.Predicate;
  * reads as that Region's.
  */
 public final class RegionScopedStorage<V> implements StorageBackend<String, V> {
+
+    private static final ScopeKeyCodec REGIONS = AwsRegionKeys.INSTANCE;
 
     private final StorageBackend<String, V> delegate;
     private final RegionResolver regions;
@@ -65,12 +72,59 @@ public final class RegionScopedStorage<V> implements StorageBackend<String, V> {
                         ? AccountAwareStorageBackend.readInAccount(delegate, accountId, key) : Optional.empty());
     }
 
+    /**
+     * Deletes the key in the request's Region. In the default Region it also deletes the key's regionless copy and,
+     * over an {@link AccountAwareStorageBackend}, the default account's entry stored before accounts under its raw
+     * key (found by reading in place), which would otherwise be found and migrated back by the next {@link #get}.
+     */
     @Override
     public void delete(String key) {
         if (regionlessHere(key)) {
             delegate.delete(key);
+            if (delegate instanceof AccountAwareStorageBackend<V> accounts && storedBeforeAccounts(key)) {
+                accounts.deleteRaw(key);
+            }
         }
         delegate.delete(prefix() + key);
+    }
+
+    /**
+     * Applies the batch in the request's Region as one delegate batch, each key prefixed with the Region as
+     * {@link #put} and {@link #delete} store it. In the default Region they also drop a key's regionless copy,
+     * and so does this: a deleted key's always, a put key's when one is stored. A batch that drops one is a
+     * delegate batch of puts and deletes together, which a WAL delegate rejects. Over an
+     * {@link AccountAwareStorageBackend}, a regionless copy can also be an entry of the default account stored before
+     * accounts, under its raw key: it is found by reading in place and deleted under that raw key in the same
+     * delegate batch, so it cannot come back after the key is deleted, and a batch the delegate refuses moves nothing.
+     */
+    @Override
+    public void apply(StorageBatch<String, V> batch) {
+        String prefix = prefix();
+        Map<String, V> puts = new LinkedHashMap<>();
+        Set<String> deletes = new LinkedHashSet<>();
+        Set<String> legacy = new LinkedHashSet<>();
+        for (String key : batch.deletes()) {
+            deletes.add(prefix + key);
+            if (regionlessHere(key)) {
+                deletes.add(key);
+                collectLegacy(key, legacy);
+            }
+        }
+        batch.puts().forEach((key, value) -> {
+            puts.put(prefix + key, value);
+            if (regionlessHere(key)) {
+                if (storedInAccount(key)) {
+                    deletes.add(key);
+                }
+                collectLegacy(key, legacy);
+            }
+        });
+        StorageBatch<String, V> regional = StorageBatch.of(puts, deletes);
+        if (!legacy.isEmpty() && delegate instanceof AccountAwareStorageBackend<V> accounts) {
+            accounts.applyRemovingLegacy(regional, legacy);
+        } else {
+            delegate.apply(regional);
+        }
     }
 
     @Override
@@ -162,11 +216,36 @@ public final class RegionScopedStorage<V> implements StorageBackend<String, V> {
     }
 
     private static String prefix(String region) {
-        return region + "/";
+        return REGIONS.prefix(region);
     }
 
     private boolean defaultRegion() {
         return regions.getRegion().equals(regions.getDefaultRegion());
+    }
+
+    /** Whether {@code key} is stored regionless under the request's account, read in place (see {@link #apply}). */
+    private boolean storedInAccount(String key) {
+        if (delegate instanceof AccountAwareStorageBackend<V> accounts) {
+            return accounts.getForAccount(accounts.accountId(), key).isPresent();
+        }
+        return delegate.get(key).isPresent();
+    }
+
+    /** Adds {@code key} when it is a pre-account entry of the request's (default) account, read in place. */
+    private void collectLegacy(String key, Set<String> legacy) {
+        if (storedBeforeAccounts(key)) {
+            legacy.add(key);
+        }
+    }
+
+    /**
+     * Whether {@code key} is stored before accounts for the request's account: over an
+     * {@link AccountAwareStorageBackend}, an entry of the default account under its raw key, read in place. The one
+     * check {@link #delete} and {@link #apply} both use, so the two paths cannot drift apart.
+     */
+    private boolean storedBeforeAccounts(String key) {
+        return delegate instanceof AccountAwareStorageBackend<V> accounts
+                && accounts.getLegacyForAccount(accounts.accountId(), key).isPresent();
     }
 
     private boolean regionlessHere(String key) {
@@ -184,7 +263,6 @@ public final class RegionScopedStorage<V> implements StorageBackend<String, V> {
 
     /** Whether {@code key} starts with a Region and a slash, as every key this view stores does. */
     private static boolean regionPrefixed(String key) {
-        int slash = key.indexOf('/');
-        return slash > 0 && RegionResolver.isKnownRegion(key.substring(0, slash));
+        return REGIONS.scopeOf(key).isPresent();
     }
 }

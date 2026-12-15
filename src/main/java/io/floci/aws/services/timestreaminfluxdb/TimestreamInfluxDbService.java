@@ -1,6 +1,7 @@
 package io.floci.aws.services.timestreaminfluxdb;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
@@ -200,9 +201,9 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
         instance.setDbBackupConfigurations(backupConfigurations);
         instance.setKmsKeyId(kmsKeyId);
         instance.setEngineType(ENGINE_V2);
-        instance.setAvailabilityZone(region + "a");
+        instance.setAvailabilityZone(AvailabilityZones.first(region));
         if ("WITH_MULTIAZ_STANDBY".equals(deploymentType)) {
-            instance.setSecondaryAvailabilityZone(region + "b");
+            instance.setSecondaryAvailabilityZone(AvailabilityZones.name(region, 2));
         }
         instance.setCreatedAt(Instant.now());
 
@@ -272,7 +273,7 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
         setIfPresent(backupConfigurations, instance::setDbBackupConfigurations);
         if (deploymentType != null) {
             instance.setDeploymentType(deploymentType);
-            instance.setSecondaryAvailabilityZone("WITH_MULTIAZ_STANDBY".equals(deploymentType) ? region + "b" : null);
+            instance.setSecondaryAvailabilityZone("WITH_MULTIAZ_STANDBY".equals(deploymentType) ? AvailabilityZones.name(region, 2) : null);
         }
 
         if (parameterGroupChanged && hasDataPlane(instance.getContainerId())) {
@@ -744,9 +745,9 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
         instance.setDbBackupConfigurations(backupConfigurations != null
                 ? backupConfigurations : backup.getDbBackupConfigurations());
         instance.setKmsKeyId(orDefault(kmsKeyId, backup.getKmsKeyId()));
-        instance.setAvailabilityZone(region + "a");
+        instance.setAvailabilityZone(AvailabilityZones.first(region));
         if ("WITH_MULTIAZ_STANDBY".equals(effectiveDeployment)) {
-            instance.setSecondaryAvailabilityZone(region + "b");
+            instance.setSecondaryAvailabilityZone(AvailabilityZones.name(region, 2));
         }
         instance.setTags(tags);
         instance.setCreatedAt(Instant.now());
@@ -1133,7 +1134,7 @@ public class TimestreamInfluxDbService implements Resettable, StoredResourceArns
             member.setVpcSecurityGroupIds(cluster.getVpcSecurityGroupIds());
             member.setPubliclyAccessible(cluster.getPubliclyAccessible());
             member.setDbParameterGroupIdentifier(group == null ? null : group.getId());
-            member.setAvailabilityZone(cluster.getRegion() + (char) ('a' + (i % 3)));
+            member.setAvailabilityZone(AvailabilityZones.name(cluster.getRegion(), i % 3 + 1));
             member.setLogDeliveryConfiguration(cluster.getLogDeliveryConfiguration());
             member.setMaintenanceSchedule(cluster.getMaintenanceSchedule());
             member.setInfluxAuthParametersSecretArn(cluster.getInfluxAuthParametersSecretArn());

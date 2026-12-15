@@ -74,6 +74,17 @@ public final class LogCapture {
         return String.valueOf(text);
     }
 
+    /**
+     * The text of each record at {@code WARN} or above, in order, as {@link #formatted} reads it. Compared by severity,
+     * not identity: JBoss LogManager has its own Level constants, so its WARN is not java.util.logging's WARNING.
+     */
+    public static List<String> warnings(List<LogRecord> records) {
+        return records.stream()
+                .filter(record -> record.getLevel().intValue() >= Level.WARNING.intValue())
+                .map(LogCapture::formatted)
+                .toList();
+    }
+
     /** Runs the action with capture installed, then waits for a matching asynchronous record. */
     public static <T> T awaitRecord(Class<?> source, Duration timeout, Predicate<LogRecord> matches,
                                     Supplier<T> action) {

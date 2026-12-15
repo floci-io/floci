@@ -1,9 +1,13 @@
 package io.floci.aws.config;
 
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.tls.TlsHostnameContributor;
+import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.eks.EksOidcService;
 import io.floci.aws.services.iot.IotTlsHostnameContributor;
 import org.junit.jupiter.api.Test;
 
+import java.net.URI;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -70,6 +74,25 @@ class AwsEndpointSpoofingTest {
                 "*.s3-accelerate.dualstack.amazonaws.com"), sans.subList(0, 4));
         assertEquals(List.of(), spoofing.endpointHosts(lookup(Map.of("floci.dns.spoof-aws-endpoints", "true"))),
                 "wildcards are certificate names, not endpoint hosts");
+    }
+
+    @Test
+    void certificateSansNameTheEksIssuerHostUnderEachRegionsOwnSuffix() {
+        List<String> sans = AwsEndpointSpoofing.certificateSans();
+        assertTrue(sans.contains("oidc.eks.eu-west-1.amazonaws.com"));
+        assertTrue(sans.contains("oidc.eks.us-gov-west-1.amazonaws.com"));
+        assertTrue(sans.contains("oidc.eks.cn-north-1.amazonaws.com.cn"));
+        assertFalse(sans.contains("oidc.eks.cn-north-1.amazonaws.com"));
+    }
+
+    @Test
+    void certificateSansNameEveryIssuerHostAnEksClusterIsGiven() {
+        EksOidcService oidc = new EksOidcService(mock(StorageFactory.class), null);
+        List<String> sans = AwsEndpointSpoofing.certificateSans();
+        for (String region : AwsRegions.KNOWN_IDS) {
+            String issuerHost = URI.create(oidc.newIssuerUrl(region)).getHost();
+            assertTrue(sans.contains(issuerHost), issuerHost);
+        }
     }
 
     @Test

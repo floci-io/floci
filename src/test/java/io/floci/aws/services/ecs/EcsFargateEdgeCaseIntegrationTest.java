@@ -314,6 +314,40 @@ class EcsFargateEdgeCaseIntegrationTest {
     }
 
     /**
+     * The deserializer reads every member of a container definition as it reads its
+     * linuxParameters: a {@code privileged} of 1 is refused as {@code initProcessEnabled}'s is,
+     * not read as true, and a boolean as text is read in any case, a mount point's and a volume's
+     * {@code readOnly} too.
+     */
+    @Test
+    void aContainerDefinitionMemberOfTheWrongJsonTypeIsRefusedFirst() {
+        String body = "{\"family\":\"edge-container-types-%s\",\"requiresCompatibilities\":[\"EC2\"],"
+                + "\"networkMode\":\"bridge\",\"memory\":\"512\",\"containerDefinitions\":"
+                + "[{\"name\":\"app\",\"image\":\"nginx:latest\",%s}]}";
+        String[][] refused = {
+                {"privnum", "\"privileged\":1", "NUMBER_VALUE cannot be converted to Boolean"},
+                {"privtext", "\"privileged\":\"abc\"", "Unexpected token received from parser"},
+                {"essentialnum", "\"essential\":0", "NUMBER_VALUE cannot be converted to Boolean"},
+                {"cpustring", "\"cpu\":\"256\"", "STRING_VALUE cannot be converted to Integer"},
+        };
+        for (String[] c : refused) {
+            call("RegisterTaskDefinition", body.formatted(c[0], c[1]), 400).then()
+                    .body("__type", containsString("InvalidParameterException"))
+                    .body("message", equalTo(c[2]));
+        }
+        call("RegisterTaskDefinition", body.formatted("privcase", "\"privileged\":\"TRUE\""), 200).then()
+                .body("taskDefinition.containerDefinitions[0].privileged", equalTo(true));
+        String mounts = "{\"family\":\"edge-container-types-mounts\",\"requiresCompatibilities\":[\"EC2\"],"
+                + "\"networkMode\":\"bridge\",\"memory\":\"512\",\"volumes\":[{\"name\":\"data\"}],"
+                + "\"containerDefinitions\":[{\"name\":\"store\",\"image\":\"nginx:latest\"},{\"name\":\"app\","
+                + "\"image\":\"nginx:latest\",\"mountPoints\":[{\"sourceVolume\":\"data\",\"containerPath\":\"/d\","
+                + "\"readOnly\":\"TRUE\"}],\"volumesFrom\":[{\"sourceContainer\":\"store\",\"readOnly\":\"True\"}]}]}";
+        call("RegisterTaskDefinition", mounts, 200).then()
+                .body("taskDefinition.containerDefinitions[1].mountPoints[0].readOnly", equalTo(true))
+                .body("taskDefinition.containerDefinitions[1].volumesFrom[0].readOnly", equalTo(true));
+    }
+
+    /**
      * Measured: numbers are stored as the integers AWS reads (the fraction dropped, the range
      * capped), a boolean as text is read in any case, and a null member or list entry is absent.
      */
@@ -1655,8 +1689,7 @@ class EcsFargateEdgeCaseIntegrationTest {
                 + "\"capacityProviders\":[],\"defaultCapacityProviderStrategy\":[]}", 200);
         call("DeleteCapacityProvider", "{\"capacityProvider\":\"" + name + "\"}", 200)
                 .then().body("capacityProvider.updateStatus", equalTo("DELETE_IN_PROGRESS"))
-                // DELETE_IN_PROGRESS is an updateStatus, never one of the four status values.
-                .body("capacityProvider.status", equalTo("ACTIVE"));
+                .body("capacityProvider.status", equalTo("DEPROVISIONING"));
     }
 
     @Test

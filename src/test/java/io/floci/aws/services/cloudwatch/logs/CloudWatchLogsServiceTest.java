@@ -3,13 +3,13 @@ package io.floci.aws.services.cloudwatch.logs;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.logs.model.LogEvent;
 import io.floci.aws.services.cloudwatch.logs.model.LogGroup;
 import io.floci.aws.services.cloudwatch.logs.model.LogStream;
 import io.floci.aws.services.cloudwatch.logs.model.ResourcePolicy;
 import io.floci.aws.services.cloudwatch.logs.model.SubscriptionFilter;
 import io.floci.aws.testing.ThreadStates;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
@@ -335,6 +335,21 @@ class CloudWatchLogsServiceTest {
 
         List<LogGroup> result = service.describeLogGroups("/app", REGION);
         assertEquals(2, result.size());
+    }
+
+    @Test
+    void pagedDescribeLogGroupsRetainsTheServiceLimitGuard() {
+        AwsException below = assertThrows(AwsException.class,
+                () -> service.describeLogGroups(null, REGION, 0, null));
+        assertEquals("InvalidParameterException", below.getErrorCode());
+        assertEquals("1 validation error detected: Value '0' at 'limit' failed to satisfy constraint: "
+                + "Member must have value greater than or equal to 1", below.getMessage());
+
+        AwsException above = assertThrows(AwsException.class,
+                () -> service.describeLogGroups(null, REGION, 51, null));
+        assertEquals("InvalidParameterException", above.getErrorCode());
+        assertEquals("1 validation error detected: Value '51' at 'limit' failed to satisfy constraint: "
+                + "Member must have value less than or equal to 50", above.getMessage());
     }
 
     @Test

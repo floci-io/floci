@@ -349,17 +349,10 @@ public class EcrJsonHandler {
     private Response handleListImages(JsonNode request, String region) {
         String repo = JsonNodes.asText(request.path("repositoryName"), null);
         String registryId = JsonNodes.asText(request.path("registryId"), null);
-        JsonNode limit = request.get("maxResults");
-        if (limit != null && !limit.isNull() && (!limit.isIntegralNumber() || !JsonNodes.canConvertToInt(limit))) {
-            throw new AwsException("InvalidParameterException", "maxResults must be between 1 and 1000", 400);
-        }
-        JsonNode token = request.get("nextToken");
-        if (token != null && !token.isNull() && !token.isString()) {
-            throw new AwsException("InvalidParameterException", "Invalid nextToken", 400);
-        }
-        Integer maxResults = request.hasNonNull("maxResults") ? JsonNodes.asInt(limit, 0) : null;
+        Integer maxResults = parseImageMaxResults(request);
+        String nextToken = parseImageNextToken(request);
         PaginatedResult<ImageIdentifier> page = service.listImages(repo, registryId, region,
-                maxResults, JsonNodes.asText(request.path("nextToken"), null), tagStatus(request));
+                maxResults, nextToken, tagStatus(request), imageStatus(request));
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode arr = objectMapper.createArrayNode();
@@ -373,17 +366,31 @@ public class EcrJsonHandler {
         return Response.ok(response).build();
     }
 
+    private static Integer parseImageMaxResults(JsonNode request) {
+        return request.hasNonNull("maxResults") ? JsonNodes.asInt(request.get("maxResults"), 0) : null;
+    }
+
+    private static String parseImageNextToken(JsonNode request) {
+        return JsonNodes.asText(request.path("nextToken"), null);
+    }
+
     private static String tagStatus(JsonNode request) {
         return JsonNodes.asText(request.path("filter").path("tagStatus"), null);
+    }
+
+    private static String imageStatus(JsonNode request) {
+        return JsonNodes.asText(request.path("filter").path("imageStatus"), null);
     }
 
     private Response handleDescribeImages(JsonNode request, String region) {
         String repo = JsonNodes.asText(request.path("repositoryName"), null);
         String registryId = JsonNodes.asText(request.path("registryId"), null);
         List<ImageIdentifier> requested = parseImageIds(request.path("imageIds"));
+        Integer maxResults = parseImageMaxResults(request);
+        String nextToken = parseImageNextToken(request);
 
         EcrService.DescribeImagesResult result = service.describeImages(repo, requested, registryId, region,
-                tagStatus(request));
+                tagStatus(request), imageStatus(request), maxResults, nextToken);
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode details = objectMapper.createArrayNode();
@@ -396,6 +403,9 @@ public class EcrJsonHandler {
             failures.add(buildImageFailure(f));
         }
         response.set("failures", failures);
+        if (result.nextToken() != null) {
+            response.put("nextToken", result.nextToken());
+        }
         return Response.ok(response).build();
     }
 
@@ -572,7 +582,7 @@ public class EcrJsonHandler {
 
     private Response handleTagResource(JsonNode request, String region) {
         String resourceArn = JsonNodes.asText(request.path("resourceArn"), null);
-        String repoName = repoNameFromArn(resourceArn);
+        String repoName = service.repositoryNameForArn(resourceArn, region);
         Map<String, String> tags = parseTags(request.path("tags"));
         service.tagResource(repoName, accountFromArn(resourceArn), tags, region);
         return Response.ok(objectMapper.createObjectNode()).build();
@@ -580,7 +590,7 @@ public class EcrJsonHandler {
 
     private Response handleUntagResource(JsonNode request, String region) {
         String resourceArn = JsonNodes.asText(request.path("resourceArn"), null);
-        String repoName = repoNameFromArn(resourceArn);
+        String repoName = service.repositoryNameForArn(resourceArn, region);
         List<String> keys = parseStringList(request.path("tagKeys"));
         service.untagResource(repoName, accountFromArn(resourceArn), keys, region);
         return Response.ok(objectMapper.createObjectNode()).build();
@@ -588,7 +598,7 @@ public class EcrJsonHandler {
 
     private Response handleListTagsForResource(JsonNode request, String region) {
         String resourceArn = JsonNodes.asText(request.path("resourceArn"), null);
-        String repoName = repoNameFromArn(resourceArn);
+        String repoName = service.repositoryNameForArn(resourceArn, region);
         Map<String, String> tags = service.listTagsForResource(repoName, accountFromArn(resourceArn), region);
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -862,6 +872,9 @@ public class EcrJsonHandler {
         for (String t : d.getImageTags()) tags.add(t);
         n.set("imageTags", tags);
         n.put("imageSizeInBytes", d.getImageSizeInBytes());
+        // An image here always sits in standard storage: no lifecycle path archives one, so the status the
+        // model reports for every described image is the one AWS reserves for images that can be pulled.
+        n.put("imageStatus", "ACTIVE");
         if (d.getImagePushedAt() != null) {
             n.put("imagePushedAt", d.getImagePushedAt().getEpochSecond());
         }
@@ -891,12 +904,6 @@ public class EcrJsonHandler {
                 JsonNodes.asText(e.path("imageTag"), null),
                 JsonNodes.asText(e.path("imageDigest"), null))));
         return out;
-    }
-
-    private static String repoNameFromArn(String arn) {
-        if (arn == null) return null;
-        int idx = arn.indexOf(":repository/");
-        return idx < 0 ? null : arn.substring(idx + ":repository/".length());
     }
 
     private static String accountFromArn(String arn) {

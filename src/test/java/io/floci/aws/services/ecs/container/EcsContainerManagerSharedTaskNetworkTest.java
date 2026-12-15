@@ -23,6 +23,7 @@ import io.floci.aws.services.ec2.model.NetworkInterfaceListResult;
 import io.floci.aws.services.ec2.model.Subnet;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
+import io.floci.aws.services.ecs.model.ContainerDependency;
 import io.floci.aws.services.ecs.model.FirelensConfiguration;
 import io.floci.aws.services.ecs.model.LogConfiguration;
 import io.floci.aws.services.ecs.model.NetworkMode;
@@ -250,6 +251,34 @@ class EcsContainerManagerSharedTaskNetworkTest {
         verify(builder, times(2)).withEnv(env.capture());
         assertTrue(env.getAllValues().stream().anyMatch(containerEnv -> containerEnv.contains("FLUENT_HOST=127.0.0.1")),
                 env.getAllValues().toString());
+    }
+
+    @Test
+    void anAppStartedAheadOfItsRouterStillGetsTheLoopbackFluentHost() {
+        when(lifecycleManager.create(any(), any())).thenReturn("router-id");
+        when(lifecycleManager.startCreated(anyString(), any())).thenReturn(new ContainerInfo("router-id", Map.of()));
+        InspectVolumeCmd inspectVolumeCmd = mock(InspectVolumeCmd.class);
+        InspectVolumeResponse volume = mock(InspectVolumeResponse.class);
+        when(dockerClient.inspectVolumeCmd(anyString())).thenReturn(inspectVolumeCmd);
+        when(inspectVolumeCmd.exec()).thenReturn(volume);
+        when(volume.getMountpoint()).thenReturn("/var/lib/docker/volumes/floci-ecs-firelens-abc123/_data");
+        CopyArchiveToContainerCmd copyCmd = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
+        when(dockerClient.copyArchiveToContainerCmd("router-id")).thenReturn(copyCmd);
+        ContainerDefinition router = container("log_router", 0);
+        router.setFirelensConfiguration(new FirelensConfiguration("fluentbit", Map.of()));
+        router.setDependsOn(List.of(new ContainerDependency("app", ContainerDependency.START)));
+        ContainerDefinition app = container("app", 0);
+        app.setLogConfiguration(new LogConfiguration("awsfirelens", Map.of("Name", "cloudwatch"), null));
+
+        manager.startTask(awsvpcTask(), taskDef(null, router, app), List.of(), "us-east-1");
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<String>> env = ArgumentCaptor.forClass(List.class);
+        verify(builder, times(2)).withEnv(env.capture());
+        List<String> appEnv = env.getAllValues().getFirst();
+        assertTrue(appEnv.contains("FLUENT_HOST=127.0.0.1") && appEnv.contains("FLUENT_PORT=24224"),
+                appEnv.toString());
+        assertFalse(env.getAllValues().get(1).contains("FLUENT_HOST=127.0.0.1"), env.getAllValues().toString());
     }
 
     @Test

@@ -8,6 +8,7 @@ import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.apigateway.model.Deployment;
 import io.floci.aws.services.apigateway.model.Model;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -31,6 +32,16 @@ class ApiGatewayDeploymentModelTest {
     private static final String ORIGINAL = "{\"type\":\"string\",\"enum\":[\"READY\"]}";
     private static final String UPDATED = "{\"type\":\"string\",\"enum\":[\"DONE\"]}";
     private static final String SNAPSHOTS = "apigateway-deployment-models.json";
+
+    /** The factory the last {@link #service} opened: a restart stops it first, as the emulator does. */
+    private StorageFactory running;
+
+    @AfterEach
+    void stopTheRunningFactory() {
+        if (running != null) {
+            running.shutdownAll();
+        }
+    }
 
     @Test
     void deploymentValidationUsesTheSchemaCapturedForExport(@TempDir Path directory) throws Exception {
@@ -78,6 +89,8 @@ class ApiGatewayDeploymentModelTest {
         service.createModel(REGION, apiId, Map.of("name", "Status", "schema", ORIGINAL));
         assertTrue(service.getDeploymentModelSchemas(REGION, apiId, deploymentId).isEmpty());
 
+        // Stop the first instance before removing the file: its shutdown flush would write the file back.
+        stopTheRunningFactory();
         Files.delete(directory.resolve(SNAPSHOTS));
         ApiGatewayService legacy = service(directory);
         assertEquals(deploymentId, legacy.getDeployment(REGION, apiId, deploymentId).id());
@@ -105,7 +118,11 @@ class ApiGatewayDeploymentModelTest {
         when(config.defaultAccountId()).thenReturn("000000000000");
         ServiceConfigAccess access = mock(ServiceConfigAccess.class);
         when(access.storageMode(anyString())).thenReturn("persistent");
-        return new ApiGatewayService(new StorageFactory(config, access), config,
+        if (running != null) {
+            running.shutdownAll();
+        }
+        running = new StorageFactory(config, access);
+        return new ApiGatewayService(running, config,
                 mock(TlsCertificateManager.class), new RegionResolver(REGION, "000000000000"));
     }
 }

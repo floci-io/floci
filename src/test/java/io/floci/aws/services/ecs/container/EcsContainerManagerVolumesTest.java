@@ -39,6 +39,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
+import java.util.Set;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -227,6 +228,26 @@ class EcsContainerManagerVolumesTest {
         definition.setVolumes(List.of(new Volume("shared", null,
                 new EfsVolumeConfiguration("fs-test", null, null, null, null, null))));
         assertTrue(manager.taskVolumeNames(task, definition).isEmpty());
+    }
+
+    @Test
+    void readOnlyContainersRetainTheirPrivateTrustVolumesForTeardownAndRecovery() {
+        EcsTask task = task("000000000000", "us-east-1");
+        TaskDefinition definition = ephemeralDefinition(new Volume("shared", "/host/path"));
+        definition.setVolumes(List.of());
+        definition.getContainerDefinitions().forEach(container -> {
+            container.setReadonlyRootFilesystem(true);
+            container.setMountPoints(List.of());
+        });
+        EcsTaskHandle handle = manager.startTask(task, definition, List.of(), "us-east-1");
+        Set<String> volumes = manager.taskVolumeNames(task, definition);
+        assertEquals(2, volumes.size());
+        assertEquals(volumes, handle.getTaskVolumeNames());
+        manager.cleanupStoppedTask(handle);
+        for (String volume : volumes) {
+            verify(lifecycleManager).removeVolume(volume);
+        }
+        assertFalse(handle.hasTaskVolumes());
     }
 
     private static TaskDefinition ephemeralDefinition(Volume volume) {

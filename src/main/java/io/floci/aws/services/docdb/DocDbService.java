@@ -8,7 +8,6 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.docdb.container.DocDbContainerHandle;
 import io.floci.aws.services.docdb.container.DocDbContainerManager;
@@ -24,6 +23,7 @@ import io.floci.aws.services.rds.RdsSecurityGroups;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.model.DbClusterParameterGroup;
 import io.floci.aws.services.rds.model.DbSubnetGroup;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -1549,7 +1549,7 @@ public class DocDbService {
             return Optional.empty();
         }
         AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
-        if (!regionResolver.partitionForRegion(arn.region()).equals(arn.partition())
+        if (!regionResolver.inRegionPartition(arn)
                 || arn.resource().indexOf(':') < 0) {
             return Optional.empty();
         }
@@ -1628,7 +1628,7 @@ public class DocDbService {
             throw new AwsException("InvalidParameterValue", "Invalid resource name:  " + resourceName, 400);
         }
         if (!"rds".equals(arn.service())
-                || !regionResolver.partitionForRegion(arn.region()).equals(arn.partition())
+                || !regionResolver.inRegionPartition(arn)
                 || !storedOnly && (!regionResolver.getRegion().equals(arn.region())
                     || !Objects.equals(regionResolver.getAccountId(), arn.accountId()))) {
             // One message for both, which is what a live account answers.
