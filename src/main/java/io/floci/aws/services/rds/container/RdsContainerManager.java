@@ -99,7 +99,7 @@ public class RdsContainerManager implements RdsBackendGate, RdsBackendEndpointRe
     static final String POSTGRES_ADMIN_ROLE = "rdsadmin";
 
     /** The extensions RDS supports that PostgreSQL does not mark trusted, which the master user may create. */
-    static final List<String> UNTRUSTED_EXTENSIONS = List.of("dblink", "pg_stat_statements", "vector");
+    static final List<String> UNTRUSTED_EXTENSIONS = List.of("dblink", "pg_cron", "pg_stat_statements", "vector");
 
     /** The bootstrap superuser of a PostgreSQL cluster, whatever initdb named it. */
     private static final String POSTGRES_SUPERUSER_SQL = "SELECT rolname FROM pg_catalog.pg_roles WHERE oid = 10";
