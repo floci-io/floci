@@ -580,9 +580,26 @@ service is already used by" the namespace's ARN); or one a Cloud Map service cre
 holds, refused with Cloud Map's "Service already exists.", which ECS passes on. The Cloud Map
 services are created when `CreateService` or `UpdateService` sets the configuration, in the
 namespace it joins then, so a configuration whose namespace Cloud Map does not hold at that point
-gets none. Floci registers
-no task in them and does not route the `clientAliases`: a task reaches another service's tasks
-through `serviceRegistries` and DNS, not through Service Connect's names.
+gets none.
+
+In Docker mode each running task of the service is an instance of the Cloud Map service of each of
+its endpoints, registered when the task starts and deregistered when it stops, as ECS registers its
+tasks. The instance has the task's id and ECS's attributes (as measured on AWS):
+`AWS_INSTANCE_IPV4`, `AWS_INSTANCE_PORT`, `AvailabilityZone`, `AvailabilityZoneId`, and
+`DeploymentId`, the ARN of the task set of the deployment that started the task
+(`task-set/<cluster>/<service>/<deployment id>`). The port is the `containerPort` of the port mapping
+the endpoint's `portName` names, where on AWS the task's Service Connect proxy listens; Floci runs
+no proxy on the serving side, so the application answers there itself. The address is chosen as for
+`serviceRegistries`: an awsvpc task's container address, and for a bridge-mode task its host and the
+host port the `containerPort` is published on. `DiscoverInstances` finds them. A client
+configuration's Cloud Map service gets no instances, as on AWS. An `UpdateService` or a rollback
+that changes the endpoints or the service registries registers the running tasks again, in the
+ones then in place. Deleting an endpoint's Cloud Map service, by `UpdateService`, a rollback or
+`DeleteService`, first deregisters the instances ECS registered for its tasks, since AWS deletes it
+while the tasks still run.
+
+Floci does not route the `clientAliases` yet: a task reaches another service's tasks through
+`serviceRegistries` and DNS, or through `DiscoverInstances`, not through Service Connect's names.
 
 With persistent storage, services survive a restart but their tasks do not: task state is
 held in memory. The service scheduler starts at boot, so within a few seconds of startup every

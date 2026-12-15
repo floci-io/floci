@@ -43,6 +43,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -304,6 +305,7 @@ class EcsServiceDeploymentCircuitBreakerTest {
     @ParameterizedTest
     @ValueSource(strings = {"LATEST", "1.3.0"})
     void rollbackRestoresTheMostRecentSuccessfulRevision(String requestedVersion) {
+        discoveryRegistrar = mock(EcsServiceDiscoveryRegistrar.class);
         EcsEventPublisher publisher = mock(EcsEventPublisher.class);
         EcsService service = newService(new InMemoryStorageFactory(EcsServiceFixtures.ACCOUNT), null, publisher);
         healthy = true;
@@ -351,6 +353,8 @@ class EcsServiceDeploymentCircuitBreakerTest {
         assertEquals("COMPLETED", liveDeployment(service, "cb-rollback").getRolloutState());
         verify(publisher, times(2)).emitDeploymentStateChange(any(), eq("SERVICE_DEPLOYMENT_COMPLETED"),
                 argThat(reason -> reason.contains(successfulDeploymentId)), eq(REGION));
+        // Neither revision has registries or endpoints: the rollback leaves the running task's registrations alone.
+        verify(discoveryRegistrar, never()).deregisterTask(any(), any());
     }
 
     /**
@@ -397,6 +401,7 @@ class EcsServiceDeploymentCircuitBreakerTest {
         String serviceArn = service.createService(request, REGION).getServiceArn();
         service.reconcileServices();
         service.reconcileServices();
+        String restoredTask = service.listTasks("cb-connect-cluster", null, null, null, REGION).getFirst();
 
         healthy = false;
         TaskDefinition broken = registerTaskDef(service, "cb-connect-fam", "app:broken");
@@ -421,6 +426,10 @@ class EcsServiceDeploymentCircuitBreakerTest {
             verify(discoveryRegistrar).syncServiceConnectServices(admin, List.of(), null, REGION, serviceArn,
                     "InvalidParameterException");
         }
+        // The restored revision's task kept running: it registered again when UpdateService replaced its endpoints,
+        // and once more in the endpoints the rollback restored.
+        verify(discoveryRegistrar, times(2)).registerTask(argThat(task -> restoredTask.equals(task.getTaskArn())),
+                argThat(svc -> serviceArn.equals(svc.getServiceArn())), any(), eq(REGION));
     }
 
     private static String cloudMapNamespaceArn(String name) {

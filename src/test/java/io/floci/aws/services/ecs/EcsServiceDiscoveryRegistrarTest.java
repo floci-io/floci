@@ -5,15 +5,21 @@ import io.floci.aws.services.cloudmap.model.Instance;
 import io.floci.aws.services.cloudmap.model.Operation;
 import io.floci.aws.services.cloudmap.model.Service;
 import io.floci.aws.services.ecs.model.Container;
+import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.EcsServiceModel;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.EcsTaskAddress;
 import io.floci.aws.services.ecs.model.NetworkBinding;
+import io.floci.aws.services.ecs.model.PortMapping;
+import io.floci.aws.services.ecs.model.ServiceConnectServiceResource;
+import io.floci.aws.services.ecs.model.TaskDefinition;
+import io.floci.aws.testing.ThreadStates;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -240,6 +246,96 @@ class EcsServiceDiscoveryRegistrarTest {
                 "an instance at the task's ENI address in its own VPC should be evicted");
     }
 
+    @Test
+    void registerTaskRegistersAServiceConnectEndpointWithTheAttributesEcsGives() {
+        Service endpoint = createHttpService(uniqueName("scns"), "http");
+        EcsTask task = task("172.31.25.159", "web", 80, 80);
+        task.setAvailabilityZone("us-east-1b");
+        task.setClusterArn("arn:aws:ecs:" + REGION + ":000000000000:cluster/payments");
+        task.setDeploymentId("ecs-svc/7f3a");
+        EcsServiceModel svc = serviceConnectService("web-svc", "http", null, endpoint);
+
+        registrar.registerTask(task, svc, taskDefinition("web", "http", 80), REGION);
+
+        Instance instance = cloudMapService.listInstances(endpoint.getId()).getFirst();
+        assertEquals(task.getTaskArn().substring(task.getTaskArn().lastIndexOf('/') + 1), instance.getInstanceId());
+        assertEquals(Map.of(
+                "AWS_INSTANCE_IPV4", "172.31.25.159",
+                "AWS_INSTANCE_PORT", "80",
+                "AvailabilityZone", "us-east-1b",
+                "AvailabilityZoneId", "use1-az2",
+                "DeploymentId", "arn:aws:ecs:" + REGION + ":000000000000:task-set/payments/web-svc/ecs-svc/7f3a"),
+                instance.getAttributes());
+        assertEquals(List.of(endpoint.getId()), task.getServiceDiscoveryServiceIds());
+
+        registrar.deregisterTask(task, REGION);
+        assertTrue(cloudMapService.listInstances(endpoint.getId()).isEmpty());
+    }
+
+    @Test
+    void aServiceConnectEndpointNamedByItsDiscoveryNameAdvertisesThePublishedHostPortInBridgeMode() {
+        Service endpoint = createHttpService(uniqueName("scns"), "orders");
+        EcsTask task = task(null, "api", 8080, 32771);
+        EcsServiceModel svc = serviceConnectService("api-svc", "api-port", "orders", endpoint);
+
+        registrar.registerTask(task, svc, taskDefinition("api", "api-port", 8080), REGION);
+
+        assertEquals("32771", cloudMapService.listInstances(endpoint.getId()).getFirst()
+                .getAttributes().get("AWS_INSTANCE_PORT"));
+    }
+
+    @Test
+    void aServiceConnectEntryWhosePortNameNamesNoPortMappingRegistersNothing() {
+        Service endpoint = createHttpService(uniqueName("scns"), "http");
+        EcsTask task = task("172.31.0.40", "web", 80, 80);
+        EcsServiceModel svc = serviceConnectService("web-svc", "http", null, endpoint);
+
+        assertTrue(!registrar.registersTasks(svc, taskDefinition("web", "other", 80)));
+        registrar.registerTask(task, svc, taskDefinition("web", "other", 80), REGION);
+        registrar.registerTask(task, svc, null, REGION);
+
+        assertTrue(cloudMapService.listInstances(endpoint.getId()).isEmpty());
+        assertTrue(task.getServiceDiscoveryServiceIds().isEmpty());
+    }
+
+    @Test
+    void deletingAServiceConnectEndpointDeregistersTheTasksInstancesFirst() {
+        Service endpoint = createHttpService(uniqueName("scns"), "http");
+        EcsServiceModel svc = serviceConnectService("web-svc", "http", null, endpoint);
+        EcsTask task = task("172.31.0.41", "web", 80, 80);
+        registrar.registerTask(task, svc, taskDefinition("web", "http", 80), REGION);
+
+        registrar.deleteServiceConnectServices(svc.getServiceConnectResources());
+
+        assertTrue(cloudMapService.listServices(REGION, endpoint.getNamespaceId()).isEmpty(),
+                "the Cloud Map service should be deleted while the task still runs, as ECS deletes it");
+        registrar.deregisterTask(task, REGION);
+        registrar.releaseRecordedInstances();
+    }
+
+    @Test
+    void aTaskRegisteringWhileItsEndpointIsDeletedLeavesNothingThatKeepsTheServiceFromBeingDeleted() throws Exception {
+        Service endpoint = createHttpService(uniqueName("scns"), "http");
+        EcsServiceModel svc = serviceConnectService("web-svc", "http", null, endpoint);
+        EcsTask task = task("172.31.0.42", "web", 80, 80);
+        Thread[] registering = new Thread[1];
+        // A task starts after the endpoint's instances were released and before the endpoint is deleted.
+        doAnswer(invocation -> {
+            registering[0] = new Thread(() -> registrar.registerTask(task, svc, taskDefinition("web", "http", 80),
+                    REGION));
+            registering[0].start();
+            ThreadStates.awaitBlockedOrDone(registering[0]);
+            return invocation.callRealMethod();
+        }).when(cloudMapService).deleteService(endpoint.getId());
+
+        registrar.deleteServiceConnectServices(svc.getServiceConnectResources());
+        registering[0].join(10_000);
+
+        assertTrue(cloudMapService.listServices(REGION, endpoint.getNamespaceId()).isEmpty(),
+                "the endpoint should be deleted, not kept by the starting task's instance");
+        assertTrue(task.getServiceDiscoveryServiceIds().isEmpty());
+    }
+
     /** Stands in for the process dying between the registration and anything after it. */
     private static final class ProcessKilled extends Error {
     }
@@ -250,6 +346,39 @@ class EcsServiceDiscoveryRegistrarTest {
         String namespaceId = operation.getTargets().get("NAMESPACE");
         return cloudMapService.createService(serviceName, namespaceId, null, null,
                 null, null, null, null, Map.of(), REGION);
+    }
+
+    private Service createHttpService(String namespaceName, String serviceName) {
+        Operation operation = cloudMapService.createHttpNamespace(namespaceName, null, null, Map.of(), REGION);
+        String namespaceId = operation.getTargets().get("NAMESPACE");
+        return cloudMapService.createService(serviceName, namespaceId, null, null,
+                null, null, null, null, Map.of(EcsServiceDiscoveryRegistrar.ECS_MANAGED_TAG, "true"), REGION);
+    }
+
+    /** A client-server service whose one Service Connect entry offers {@code portName} through {@code endpoint}. */
+    private static EcsServiceModel serviceConnectService(String serviceName, String portName, String discoveryName,
+                                                         Service endpoint) {
+        EcsServiceModel svc = new EcsServiceModel();
+        svc.setServiceName(serviceName);
+        Map<String, Object> entry = new LinkedHashMap<>();
+        entry.put("portName", portName);
+        if (discoveryName != null) {
+            entry.put("discoveryName", discoveryName);
+        }
+        entry.put("clientAliases", List.of(Map.of("port", 8080)));
+        svc.setServiceConnectConfiguration(Map.of("enabled", true, "services", List.of(entry)));
+        svc.setServiceConnectResources(List.of(new ServiceConnectServiceResource(
+                discoveryName != null ? discoveryName : portName, endpoint.getArn())));
+        return svc;
+    }
+
+    private static TaskDefinition taskDefinition(String containerName, String portName, int containerPort) {
+        ContainerDefinition container = new ContainerDefinition();
+        container.setName(containerName);
+        container.setPortMappings(List.of(new PortMapping(containerPort, 0, "tcp", portName, "http", null)));
+        TaskDefinition taskDefinition = new TaskDefinition();
+        taskDefinition.setContainerDefinitions(List.of(container));
+        return taskDefinition;
     }
 
     private EcsServiceModel serviceWithRegistry(String registryArn, String containerName, int containerPort) {
