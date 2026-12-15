@@ -805,6 +805,11 @@ public class AwsConfigService {
 
     // --- Retention Configuration ---
 
+    private static AwsException noSuchRetentionConfiguration(String name) {
+        return new AwsException("NoSuchRetentionConfigurationException",
+                "Cannot find retention configuration with specified name '" + name + "'.", 400);
+    }
+
     public RetentionConfiguration putRetentionConfiguration(String region, Integer retentionPeriodInDays) {
         RetentionConfiguration configuration = new RetentionConfiguration("default", retentionPeriodInDays);
         retentionConfigurations.put(region, configuration);
@@ -816,8 +821,7 @@ public class AwsConfigService {
         if (names != null && !names.isEmpty()) {
             for (String name : names) {
                 if (configuration == null || !configuration.name().equals(name)) {
-                    throw new AwsException("NoSuchRetentionConfigurationException",
-                            "Cannot find retention configuration with specified name '" + name + "'.", 400);
+                    throw noSuchRetentionConfiguration(name);
                 }
             }
         }
@@ -827,8 +831,7 @@ public class AwsConfigService {
     public void deleteRetentionConfiguration(String region, String name) {
         RetentionConfiguration configuration = retentionConfigurations.get(region);
         if (configuration == null || !configuration.name().equals(name)) {
-            throw new AwsException("NoSuchRetentionConfigurationException",
-                    "Cannot find retention configuration with specified name '" + name + "'.", 400);
+            throw noSuchRetentionConfiguration(name);
         }
         retentionConfigurations.remove(region);
     }

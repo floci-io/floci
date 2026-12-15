@@ -3,8 +3,6 @@ package io.floci.aws.services.configservice;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.configservice.model.ConfigEvaluation;
-import io.floci.aws.services.configservice.model.ConfigRule;
-import io.floci.aws.services.configservice.model.ConfigRuleSource;
 import io.floci.aws.services.configservice.model.ConfigurationRecorder;
 import io.floci.aws.services.configservice.model.DeliveryChannel;
 import org.junit.jupiter.api.Test;
@@ -19,6 +17,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class AwsConfigServiceErrorMessagesTest {
 
     private static final String REGION = "us-east-1";
+    private static final String NO_RECORDER = "The name of the configuration recorder you entered cannot be found. "
+            + "Verify the configuration recorder name, and try again.";
 
     private final AwsConfigService service =
             new AwsConfigService(new RegionResolver(REGION, "000000000000"), null);
@@ -34,8 +34,7 @@ class AwsConfigServiceErrorMessagesTest {
     }
 
     private void putRule(String name, String owner, String identifier) {
-        service.putConfigRule(REGION, new ConfigRule(name, null, null, null, null,
-                new ConfigRuleSource(owner, identifier, null, null), null, null, null, null, null));
+        service.putConfigRule(REGION, ConfigFixtures.rule(name, owner, identifier));
     }
 
     @Test
@@ -53,8 +52,7 @@ class AwsConfigServiceErrorMessagesTest {
 
     @Test
     void putEvaluationsWithATokenNamingNoRuleIsAnInvalidToken() {
-        ConfigEvaluation evaluation = new ConfigEvaluation("AWS::S3::Bucket", "b", "COMPLIANT", null,
-                1700000000.0, null, null);
+        ConfigEvaluation evaluation = ConfigFixtures.evaluation("AWS::S3::Bucket", "b", "COMPLIANT");
         assertError("InvalidResultTokenException", "Result Token provided is invalid",
                 () -> service.putEvaluations(REGION, "bogus-token", List.of(evaluation), false));
     }
@@ -62,8 +60,7 @@ class AwsConfigServiceErrorMessagesTest {
     @Test
     void putExternalEvaluationRequiresAProcessCheckRule() {
         putRule("managed", "S3_BUCKET_VERSIONING_ENABLED");
-        ConfigEvaluation evaluation = new ConfigEvaluation("AWS::S3::Bucket", "b", "COMPLIANT", null,
-                1700000000.0, null, null);
+        ConfigEvaluation evaluation = ConfigFixtures.evaluation("AWS::S3::Bucket", "b", "COMPLIANT");
         assertError("InvalidParameterValueException",
                 "This API can only be applied to rules with sourceIdentifier as AWS_CONFIG_PROCESS_CHECK.",
                 () -> service.putExternalEvaluation(REGION, "managed", evaluation));
@@ -85,11 +82,9 @@ class AwsConfigServiceErrorMessagesTest {
 
     @Test
     void recorderByNameAndRunningChannelDeleteWording() {
-        String notFound = "The name of the configuration recorder you entered cannot be found. "
-                + "Verify the configuration recorder name, and try again.";
-        assertError("NoSuchConfigurationRecorderException", notFound,
+        assertError("NoSuchConfigurationRecorderException", NO_RECORDER,
                 () -> service.startConfigurationRecorder(REGION, "ghost"));
-        assertError("NoSuchConfigurationRecorderException", notFound,
+        assertError("NoSuchConfigurationRecorderException", NO_RECORDER,
                 () -> service.describeConfigurationRecorders(REGION, List.of("ghost"), null));
 
         service.putConfigurationRecorder(REGION, new ConfigurationRecorder(null, "rec", "arn:aws:iam::000000000000:role/r",
@@ -117,17 +112,15 @@ class AwsConfigServiceErrorMessagesTest {
 
     @Test
     void recorderSiblingsUseTheByNameWording() {
-        String notFound = "The name of the configuration recorder you entered cannot be found. "
-                + "Verify the configuration recorder name, and try again.";
-        assertError("NoSuchConfigurationRecorderException", notFound,
+        assertError("NoSuchConfigurationRecorderException", NO_RECORDER,
                 () -> service.stopConfigurationRecorder(REGION, "ghost"));
-        assertError("NoSuchConfigurationRecorderException", notFound,
+        assertError("NoSuchConfigurationRecorderException", NO_RECORDER,
                 () -> service.deleteConfigurationRecorder(REGION, "ghost"));
-        assertError("NoSuchConfigurationRecorderException", notFound,
+        assertError("NoSuchConfigurationRecorderException", NO_RECORDER,
                 () -> service.describeConfigurationRecorderStatus(REGION, List.of("ghost"), null));
         service.putConfigurationRecorder(REGION, new ConfigurationRecorder(null, "rec",
                 "arn:aws:iam::000000000000:role/r", null, null), null);
-        assertError("NoSuchConfigurationRecorderException", notFound,
+        assertError("NoSuchConfigurationRecorderException", NO_RECORDER,
                 () -> service.describeConfigurationRecorderStatus(REGION, List.of("ghost"), null));
     }
 
@@ -141,8 +134,7 @@ class AwsConfigServiceErrorMessagesTest {
     @Test
     void putExternalEvaluationRequiresOwnerAwsToo() {
         putRule("custom", "CUSTOM_LAMBDA", "AWS_CONFIG_PROCESS_CHECK");
-        ConfigEvaluation evaluation = new ConfigEvaluation("AWS::S3::Bucket", "b", "COMPLIANT", null,
-                1700000000.0, null, null);
+        ConfigEvaluation evaluation = ConfigFixtures.evaluation("AWS::S3::Bucket", "b", "COMPLIANT");
         assertError("InvalidParameterValueException",
                 "This API can only be applied to rules with sourceIdentifier as AWS_CONFIG_PROCESS_CHECK.",
                 () -> service.putExternalEvaluation(REGION, "custom", evaluation));

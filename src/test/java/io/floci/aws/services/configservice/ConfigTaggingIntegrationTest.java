@@ -146,7 +146,8 @@ class ConfigTaggingIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("ResourceNotFoundException"))
-            .body("message", containsString("Resource arn:aws:config:us-east-1:123456789012:config-rule/nonexistent does not exist for account "));
+            .body("message", equalTo("Resource arn:aws:config:us-east-1:123456789012:config-rule/nonexistent "
+                    + "does not exist for account 000000000000"));
     }
 
     /** ResourceArn is an AmazonResourceName, 1-1000 characters, on all three tag operations. */
