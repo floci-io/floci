@@ -44,6 +44,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 
+import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -654,7 +655,7 @@ class KinesisEventSourcePollerTest {
         verify(s3Service, times(1)).putObject(eq("k-failures"), key.capture(), body.capture(),
                 eq("application/json"), eq(Map.of()));
         assertTrue(key.getValue().matches("aws/lambda/k-esm/shardId-000000000000/\\d{4}/\\d{2}/\\d{2}/"
-                        + "\\d{4}-\\d{2}-\\d{2}T\\d{2}\\.\\d{2}\\.\\d{2}-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"),
+                        + "\\d{4}-\\d{2}-\\d{2}T\\d{2}\\.\\d{2}\\.\\d{2}-" + UUID_PATTERN),
                 "unexpected S3 key " + key.getValue());
         JsonNode record = MAPPER.readTree(body.getValue());
         assertEquals(List.of("requestContext", "responseContext", "version", "payload", "timestamp", "KinesisBatchInfo"),
