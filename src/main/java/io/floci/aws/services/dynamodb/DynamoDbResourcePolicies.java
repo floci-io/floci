@@ -68,11 +68,11 @@ final class DynamoDbResourcePolicies {
 
     static Target target(String arn, String region, String callerAccount) {
         requireArnFormat(arn);
-        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        AwsArnUtils.Arn parsed = AwsArnUtils.parseOrThrow(arn, () -> invalidResourceArn(arn));
         String account = parsed.accountId();
         if (!"dynamodb".equals(parsed.service()) || !parsed.partition().equals(AwsRegions.partitionFor(region))
                 || !parsed.region().equals(region) || account.isEmpty()) {
-            throw DynamoDbService.invalidParameter("Invalid resource Arn: " + arn);
+            throw invalidResourceArn(arn);
         }
         if (!account.equals(callerAccount)) {
             throw DynamoDbTableNames.notResourceOwner();
@@ -98,6 +98,10 @@ final class DynamoDbResourcePolicies {
             throw invalid("Invalid TableArn: Invalid TableName provided: " + name);
         }
         return new Target(name, streamLabel);
+    }
+
+    private static AwsException invalidResourceArn(String arn) {
+        return DynamoDbService.invalidParameter("Invalid resource Arn: " + arn);
     }
 
     /** DynamoDB's own ARN reader names the first separator or segment it misses. */
