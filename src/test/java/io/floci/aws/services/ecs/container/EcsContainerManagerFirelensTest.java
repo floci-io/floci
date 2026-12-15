@@ -108,6 +108,8 @@ class EcsContainerManagerFirelensTest {
         when(lifecycleManager.removeVolume(anyString())).thenReturn(true);
         when(lifecycleManager.createAndStartEphemeral(any(), any())).thenReturn(new ContainerInfo("app-id", Map.of()));
         when(lifecycleManager.create(any(), any())).thenReturn("router-id");
+        when(lifecycleManager.stopAndConfirmRemoved(eq("router-id"), eq(null), eq(5), eq(true), any()))
+                .thenReturn(true);
         when(lifecycleManager.startCreated(anyString(), any())).thenReturn(new ContainerInfo("router-id", Map.of()));
 
         dockerClient = mock(DockerClient.class, RETURNS_DEEP_STUBS);
@@ -639,7 +641,7 @@ class EcsContainerManagerFirelensTest {
         order.verify(uploads.commands.get(1)).exec();
         order.verify(lifecycleManager).startCreated(eq("router-id"), any());
         order.verify(lifecycleManager).createAndStartEphemeral(any(), any());
-        verify(lifecycleManager, never()).removeIfExists(anyString());
+        verify(lifecycleManager, never()).removeIfExistsStrict(anyString(), eq(true));
         if (external) {
             verify(s3Service).getObject("firelens-configs", "extra.conf");
         }
@@ -686,7 +688,23 @@ class EcsContainerManagerFirelensTest {
         assertEquals(1, uploads.completed.size());
         verify(lifecycleManager).startCreated(eq("router-id"), any());
         verify(lifecycleManager, never()).createAndStartEphemeral(any(), any());
-        verify(lifecycleManager).removeIfExists("router-id");
+        verify(lifecycleManager).stopAndConfirmRemoved(eq("router-id"), eq(null), eq(5), eq(true), any());
+        verifyFirelensVolumeRemoved();
+    }
+
+    @Test
+    void failedRouterCleanupRetainsTheRouterForAnotherAttempt() {
+        RuntimeException startFailure = new RuntimeException("router failed to start");
+        when(lifecycleManager.startCreated(anyString(), any())).thenThrow(startFailure);
+        when(lifecycleManager.stopAndConfirmRemoved(eq("router-id"), eq(null), eq(5), eq(true), any()))
+                .thenReturn(false, true);
+
+        EcsTaskLaunchException failure = assertThrows(EcsTaskLaunchException.class, () -> manager.startTask(
+                task(), retryTaskDefinition("fluentbit", false, ""), null, "us-east-1"));
+        assertSame(startFailure, failure.getCause());
+        assertFalse(failure.getHandle().allContainersRemoved());
+        manager.cleanupStoppedTask(failure.getHandle());
+        assertTrue(failure.getHandle().allContainersRemoved());
         verifyFirelensVolumeRemoved();
     }
 
@@ -784,7 +802,7 @@ class EcsContainerManagerFirelensTest {
         verify(lifecycleManager).create(any(), any());
         verify(lifecycleManager, never()).startCreated(anyString(), any());
         verify(lifecycleManager, never()).createAndStartEphemeral(any(), any());
-        verify(lifecycleManager).removeIfExists("router-id");
+        verify(lifecycleManager).stopAndConfirmRemoved(eq("router-id"), eq(null), eq(5), eq(true), any());
         verifyFirelensVolumeRemoved();
     }
 

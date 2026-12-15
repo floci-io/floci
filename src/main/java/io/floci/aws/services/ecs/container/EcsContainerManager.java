@@ -460,7 +460,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
             }
             for (ContainerDefinition def : launchOrder) {
                 awaitDependencies(def, containerIds);
-                String containerName = ContainerStorageHelper.dockerName(config, "ecs-" + taskId + "-" + def.getName());
+                String containerName = taskContainerName(taskId, def.getName());
 
                 // RunTask containerOverrides matched by container name: command replaces
                 // the task-def command; environment is merged over the task-def environment.
@@ -547,6 +547,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 specBuilder.withHealthCheck(EcsHealthCheck.toDocker(def.getHealthCheck()));
                 if (Boolean.TRUE.equals(def.getReadonlyRootFilesystem())) {
                     specBuilder.withReadonlyRootfs();
+                    taskVolumeNames.add(ContainerLifecycleManager.trustVolumeName(containerName));
                 }
                 if (Boolean.TRUE.equals(def.getPrivileged())) {
                     specBuilder.withPrivileged(true);
@@ -651,23 +652,18 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 String dockerId;
                 if (def == firelensRouter) {
                     dockerId = lifecycleManager.create(spec, platform);
-                    try {
-                        copyFirelensConfig(dockerId, firelensConfig, isFluentdRouter(firelensRouter),
-                                firelensExternalConfig, firelensBackoffMillis);
-                        lifecycleManager.startCreated(dockerId, spec);
-                    } catch (RuntimeException e) {
-                        lifecycleManager.removeIfExists(dockerId);
-                        throw e;
-                    }
+                    containerIds.put(def.getName(), dockerId);
+                    copyFirelensConfig(dockerId, firelensConfig, isFluentdRouter(firelensRouter),
+                            firelensExternalConfig, firelensBackoffMillis);
+                    lifecycleManager.startCreated(dockerId, spec);
                     // The ECS agent's FLUENT_HOST for awsvpc, where every container shares the task's
                     // namespace; a router joined to a helper has no address of its own to inspect.
                     fluentHost = namespace != null ? FLUENT_AWSVPC_HOST : inspectContainerIp(dockerId);
                 } else {
                     ContainerInfo info = lifecycleManager.createAndStartEphemeral(spec, platform);
                     dockerId = info.containerId();
+                    containerIds.put(def.getName(), dockerId);
                 }
-
-                containerIds.put(def.getName(), dockerId);
                 if (namespace == null && dnsVpc != null) {
                     registerContainerDnsAddresses(task.getTaskArn(), dnsVpc, dockerId);
                 }
@@ -759,6 +755,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 firelensVolumeName, namespaceEniId, region, stopTimeouts, taskVolumeNames);
     }
 
+    private String taskContainerName(String taskId, String name) {
+        return ContainerStorageHelper.dockerName(config, "ecs-" + taskId + "-" + name);
+    }
+
     private String taskVolumeName(EcsTask task, Volume volume) {
         return ContainerStorageHelper.dockerName(config,
                 "ecs-task-volume-" + Digests.sha256Hex(task.getTaskArn() + "|" + volume.name()));
@@ -767,12 +767,16 @@ public class EcsContainerManager implements DnsClientVpcSource {
     /** Reconstructs only task-owned volumes referenced by a container, without creating them. */
     public Set<String> taskVolumeNames(EcsTask task, TaskDefinition definition) {
         Set<String> referenced = new HashSet<>();
+        Set<String> names = new LinkedHashSet<>();
         for (ContainerDefinition container : definition.getContainerDefinitions()) {
+            if (Boolean.TRUE.equals(container.getReadonlyRootFilesystem())) {
+                names.add(ContainerLifecycleManager.trustVolumeName(taskContainerName(extractTaskId(task.getTaskArn()),
+                        container.getName())));
+            }
             if (container.getMountPoints() != null) {
                 container.getMountPoints().forEach(mount -> referenced.add(mount.sourceVolume()));
             }
         }
-        Set<String> names = new LinkedHashSet<>();
         if (definition.getVolumes() != null) {
             for (Volume volume : definition.getVolumes()) {
                 if (referenced.contains(volume.name()) && isEphemeralVolume(volume)) {
@@ -1326,6 +1330,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
                         ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config)),
                 container -> !currentRunId.equals(ContainerStorageHelper.CONTAINER_LABEL_ALIASES
                         .labelValue(container.getLabels(), RUN_LABEL)));
+    }
+
+    public void retryTrustSeedCleanup() {
+        lifecycleManager.retryTrustSeedCleanup();
     }
 
     /** Removes previous-run task volumes independently of the container launch gate. */
