@@ -2,6 +2,8 @@ package io.floci.aws.services.dms.migration;
 
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -48,5 +50,14 @@ class TaskSettingsTest {
                 "{\"FullLoadSettings\":{\"CommitRate\":0}}"));
         assertThrows(IllegalArgumentException.class, () -> TaskSettings.parse(
                 "{\"TargetMetadata\":{\"TargetSchema\":1}}"));
+    }
+
+    @Test
+    void sectionsThatAreNotObjectsAreRejectedRatherThanDefaulted() {
+        for (String document : List.of("[]", "{\"FullLoadSettings\":[{\"TargetTablePrepMode\":\"DO_NOTHING\"}]}",
+                "{\"FullLoadSettings\":\"DO_NOTHING\"}", "{\"TargetMetadata\":[{\"TargetSchema\":\"dw\"}]}")) {
+            assertThrows(IllegalArgumentException.class, () -> TaskSettings.parse(document), document);
+        }
+        assertEquals(TaskSettings.defaults(), TaskSettings.parse("{\"FullLoadSettings\":null}"));
     }
 }

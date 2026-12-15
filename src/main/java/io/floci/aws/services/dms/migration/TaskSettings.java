@@ -48,46 +48,31 @@ public record TaskSettings(String targetTablePrepMode, String targetSchema, int 
         } catch (JacksonException e) {
             throw new IllegalArgumentException("Replication task settings are not valid JSON.", e);
         }
-        JsonNode fullLoad = root.path("FullLoadSettings");
-        JsonNode targetMetadata = root.path("TargetMetadata");
+        if (root == null || !root.isObject()) {
+            throw new IllegalArgumentException("Replication task settings must be a JSON object.");
+        }
+        JsonNode fullLoad = JsonMembers.optionalObject(root, "FullLoadSettings", "ReplicationTaskSettings");
+        JsonNode targetMetadata = JsonMembers.optionalObject(root, "TargetMetadata", "ReplicationTaskSettings");
 
-        String prepMode = text(fullLoad, "TargetTablePrepMode", "FullLoadSettings");
+        String prepMode = fullLoad == null ? null
+                : JsonMembers.optionalText(fullLoad, "TargetTablePrepMode", "FullLoadSettings");
         if (prepMode == null) {
             prepMode = DROP_AND_CREATE;
         } else if (!PREP_MODES.contains(prepMode)) {
             throw new IllegalArgumentException("FullLoadSettings.TargetTablePrepMode \"" + prepMode
                     + "\" must be DROP_AND_CREATE, TRUNCATE_BEFORE_LOAD or DO_NOTHING.");
         }
-        String targetSchema = text(targetMetadata, "TargetSchema", "TargetMetadata");
+        String targetSchema = targetMetadata == null ? null
+                : JsonMembers.optionalText(targetMetadata, "TargetSchema", "TargetMetadata");
         if (targetSchema != null && targetSchema.isEmpty()) {
             targetSchema = null;
         }
-        int subTasks = integer(fullLoad, "MaxFullLoadSubTasks", DEFAULT_MAX_FULL_LOAD_SUB_TASKS,
-                MAX_FULL_LOAD_SUB_TASKS);
-        int commitRate = integer(fullLoad, "CommitRate", DEFAULT_COMMIT_RATE, MAX_COMMIT_RATE);
+        int subTasks = fullLoad == null ? DEFAULT_MAX_FULL_LOAD_SUB_TASKS
+                : JsonMembers.boundedInt(fullLoad, "MaxFullLoadSubTasks", DEFAULT_MAX_FULL_LOAD_SUB_TASKS, 1,
+                        MAX_FULL_LOAD_SUB_TASKS, "FullLoadSettings");
+        int commitRate = fullLoad == null ? DEFAULT_COMMIT_RATE
+                : JsonMembers.boundedInt(fullLoad, "CommitRate", DEFAULT_COMMIT_RATE, 1, MAX_COMMIT_RATE,
+                        "FullLoadSettings");
         return new TaskSettings(prepMode, targetSchema, subTasks, commitRate);
-    }
-
-    private static String text(JsonNode section, String member, String sectionName) {
-        JsonNode value = section.get(member);
-        if (value == null || value.isNull()) {
-            return null;
-        }
-        if (!value.isString()) {
-            throw new IllegalArgumentException(sectionName + "." + member + " must be a string.");
-        }
-        return value.stringValue(null);
-    }
-
-    private static int integer(JsonNode section, String member, int defaultValue, int max) {
-        JsonNode value = section.get(member);
-        if (value == null || value.isNull()) {
-            return defaultValue;
-        }
-        if (!value.isIntegralNumber() || value.longValue() < 1 || value.longValue() > max) {
-            throw new IllegalArgumentException("FullLoadSettings." + member + " must be a whole number from 1 to "
-                    + max + ".");
-        }
-        return value.intValue();
     }
 }

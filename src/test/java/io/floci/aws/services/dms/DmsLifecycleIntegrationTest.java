@@ -503,6 +503,27 @@ class DmsLifecycleIntegrationTest {
     }
 
     @Test
+    void replicationTaskWithoutASelectionRuleIsRejected() {
+        String source = createEndpoint("lc-nosel-src", "source", "");
+        String target = createEndpoint("lc-nosel-tgt", "target", "");
+        String instance = createInstance("lc-nosel-rep");
+        dms("CreateReplicationTask")
+                .body("{\"ReplicationTaskIdentifier\":\"lc-task-no-selection\","
+                        + "\"SourceEndpointArn\":\"" + source + "\","
+                        + "\"TargetEndpointArn\":\"" + target + "\","
+                        + "\"ReplicationInstanceArn\":\"" + instance + "\","
+                        + "\"MigrationType\":\"full-load\",\"TableMappings\":" + jsonString("{\"rules\":[]}") + "}")
+        .when().post("/")
+        .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidParameterValueException"))
+                .body("message", containsString("selection rule"));
+        delete("DeleteReplicationInstance", "ReplicationInstanceArn", instance);
+        delete("DeleteEndpoint", "EndpointArn", source);
+        delete("DeleteEndpoint", "EndpointArn", target);
+    }
+
+    @Test
     void replicationTaskWithSourceEndpointAsTargetIsRejected() {
         String source = createEndpoint("lc-src-as-tgt", "source", "");
         String instance = createInstance("lc-src-as-tgt-rep");

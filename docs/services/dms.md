@@ -111,7 +111,9 @@ those subnets actually have. No data is migrated: the resources are control-plan
   every change at once whatever `ApplyImmediately` says.
 - **Replication tasks** need existing source and target endpoints and an existing instance
   (otherwise `ResourceNotFoundFault`). `TableMappings` and `ReplicationTaskSettings` must be
-  JSON objects and are returned exactly as sent. A task is `ready` from creation;
+  JSON objects and are returned exactly as sent. Create and modify check both as described in
+  [Running replication tasks](#running-replication-tasks), so mappings with no selection rule
+  or a setting out of range return `InvalidParameterValueException`. A task is `ready` from creation;
   `StartReplicationTask` makes it `running` and `StopReplicationTask` makes it `stopped`
   with `StopReason` `Stop Reason NORMAL`. See [Running replication tasks](#running-replication-tasks).
   Stopping a task that is not running returns `InvalidResourceStateFault` with "is
@@ -196,21 +198,24 @@ second describes the lifecycle a task will follow once its engines have one.
     `Stop Reason FULL_LOAD_ONLY_FINISHED`, even when some tables failed to load. A
     `full-load-and-cdc` task stays `running` after its full load, and a `cdc` task loads
     nothing. Changes are not replicated yet.
-  - A failure the task cannot get past, such as table mappings with no selection rule or an
-    unreachable source, makes it `failed` with `Stop Reason FATAL_ERROR` and the cause in
-    `LastFailureMessage`.
+  - A failure the task cannot get past, such as an unreachable source, makes it `failed` with
+    `Stop Reason FATAL_ERROR` and the cause in `LastFailureMessage`.
   - `StopReplicationTask` makes it `stopping` until the table being loaded is abandoned, and
-    then `stopped` with `Stop Reason NORMAL`. That table reports `Table cancelled`.
+    then `stopped` with `Stop Reason NORMAL`. That table reports `Table cancelled`. A stop
+    that is accepted ends the task this way even when its load finishes or fails meanwhile.
   - `ReplicationTaskStats` reports `FullLoadProgressPercent`, `TablesQueued`, `TablesLoading`,
     `TablesLoaded`, `TablesErrored`, `ElapsedTimeMillis`, `FreshStartDate`, `StartDate`,
     `StopDate`, `FullLoadStartDate` and `FullLoadFinishDate`.
   - `start-replication` and `reload-target` load every table again. `resume-processing` keeps
     the tables an earlier run completed and loads the rest, and starts a task that never ran
-    afresh.
+    afresh. Tables the mappings no longer select are dropped from the statistics. A task whose
+    `TargetMetadata.TargetSchema` changed since its last run cannot resume, as its tables are
+    in the old schema: it returns `InvalidResourceStateFault` and needs `reload-target`.
   - A task that a restart of Floci leaves `starting` or `running` runs again as
-    `resume-processing` would run it, and one left `stopping` is `stopped`.
+    `resume-processing` would run it, and one left `stopping` is `stopped`, with the table it
+    was loading reported as `Table cancelled`.
 
-Table mappings are read when the task starts, not when it is created or modified.
+Table mappings are checked when the task is created or modified, and read when it starts.
 - A table is selected when an `include` or `explicit` selection rule names it and no `exclude`
   rule does.
 - Names compare case-sensitively, and `table-type` (`table`, `view` or `all`) decides whether

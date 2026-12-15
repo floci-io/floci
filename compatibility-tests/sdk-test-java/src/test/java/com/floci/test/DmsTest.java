@@ -19,7 +19,9 @@ import software.amazon.awssdk.services.ec2.model.Subnet;
 import software.amazon.awssdk.services.sts.StsClient;
 
 import java.time.Instant;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -254,30 +256,39 @@ class DmsTest {
      */
     @Test
     void replicationTaskStopsNormallyAndDescribesItsTableStatistics() {
+        String suffix = "-" + System.nanoTime();
+        Deque<Runnable> cleanup = new ArrayDeque<>();
         try (DatabaseMigrationClient dms = TestFixtures.databaseMigrationClient()) {
-            String source = dms.createEndpoint(request -> request.endpointIdentifier(TASK_SOURCE_ID)
-                    .endpointType(ReplicationEndpointTypeValue.SOURCE).engineName("mysql")
-                    .serverName("db.example").port(3306).username("admin").password("secret"))
-                    .endpoint().endpointArn();
-            String target = dms.createEndpoint(request -> request.endpointIdentifier(TASK_TARGET_ID)
-                    .endpointType(ReplicationEndpointTypeValue.TARGET).engineName("s3"))
-                    .endpoint().endpointArn();
-            String instance = dms.createReplicationInstance(request -> request
-                    .replicationInstanceIdentifier(TASK_INSTANCE_ID).replicationInstanceClass("dms.t3.micro"))
-                    .replicationInstance().replicationInstanceArn();
-            String task = null;
             try {
-                task = dms.createReplicationTask(request -> request.replicationTaskIdentifier(TASK_ID)
+                String source = dms.createEndpoint(request -> request.endpointIdentifier(TASK_SOURCE_ID + suffix)
+                        .endpointType(ReplicationEndpointTypeValue.SOURCE).engineName("mysql")
+                        .serverName("db.example").port(3306).username("admin").password("secret"))
+                        .endpoint().endpointArn();
+                cleanup.push(() -> dms.deleteEndpoint(request -> request.endpointArn(source)));
+                String target = dms.createEndpoint(request -> request.endpointIdentifier(TASK_TARGET_ID + suffix)
+                        .endpointType(ReplicationEndpointTypeValue.TARGET).engineName("s3"))
+                        .endpoint().endpointArn();
+                cleanup.push(() -> dms.deleteEndpoint(request -> request.endpointArn(target)));
+                String instance = dms.createReplicationInstance(request -> request
+                        .replicationInstanceIdentifier(TASK_INSTANCE_ID + suffix)
+                        .replicationInstanceClass("dms.t3.micro"))
+                        .replicationInstance().replicationInstanceArn();
+                cleanup.push(() -> dms.deleteReplicationInstance(request -> request.replicationInstanceArn(instance)));
+                String taskArn = dms.createReplicationTask(request -> request.replicationTaskIdentifier(TASK_ID + suffix)
                         .sourceEndpointArn(source).targetEndpointArn(target).replicationInstanceArn(instance)
                         .migrationType(MigrationTypeValue.FULL_LOAD)
                         .tableMappings("{\"rules\":[{\"rule-type\":\"selection\",\"rule-id\":\"1\","
                                 + "\"rule-name\":\"1\",\"object-locator\":{\"schema-name\":\"app\","
                                 + "\"table-name\":\"%\"},\"rule-action\":\"include\"}]}"))
                         .replicationTask().replicationTaskArn();
-                String taskArn = task;
+                cleanup.push(() -> dms.deleteReplicationTask(request -> request.replicationTaskArn(taskArn)));
 
                 dms.startReplicationTask(request -> request.replicationTaskArn(taskArn)
                         .startReplicationTaskType(StartReplicationTaskTypeValue.START_REPLICATION));
+                ReplicationTask running = dms.describeReplicationTasks(request -> request
+                                .filters(filter -> filter.name("replication-task-arn").values(taskArn)))
+                        .replicationTasks().getFirst();
+                assertEquals("running", running.status());
                 DescribeTableStatisticsResponse statistics =
                         dms.describeTableStatistics(request -> request.replicationTaskArn(taskArn));
                 assertEquals(taskArn, statistics.replicationTaskArn());
@@ -293,13 +304,9 @@ class DmsTest {
                                 .maxRecords(501)));
                 assertEquals("InvalidParameterValueException", tooMany.awsErrorDetails().errorCode());
             } finally {
-                if (task != null) {
-                    String taskArn = task;
-                    dms.deleteReplicationTask(request -> request.replicationTaskArn(taskArn));
+                while (!cleanup.isEmpty()) {
+                    cleanup.pop().run();
                 }
-                dms.deleteReplicationInstance(request -> request.replicationInstanceArn(instance));
-                dms.deleteEndpoint(request -> request.endpointArn(source));
-                dms.deleteEndpoint(request -> request.endpointArn(target));
             }
         }
     }

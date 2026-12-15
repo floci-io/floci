@@ -3,7 +3,6 @@ package io.floci.aws.services.dms;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.common.Resettable;
 import io.floci.aws.services.dms.migration.DmsMigrationRun;
 import io.floci.aws.services.dms.migration.DmsMigrationWorker;
 import io.floci.aws.services.dms.migration.TableMappings;
@@ -17,7 +16,6 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -27,6 +25,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -36,7 +35,7 @@ import java.util.function.Supplier;
  * its own beyond the runs in progress, so a task's status and statistics always come from storage.
  */
 @ApplicationScoped
-public class DmsTaskRunner implements Resettable {
+public class DmsTaskRunner {
 
     private static final Logger LOG = Logger.getLogger(DmsTaskRunner.class);
 
@@ -58,21 +57,25 @@ public class DmsTaskRunner implements Resettable {
         FAILED
     }
 
-    /** Where a run records its progress, under the account and Region of its task. */
+    /**
+     * Where a run records its progress, under the account and Region of its task. Each call checks {@code current}
+     * under the lock its write takes and records nothing once it is {@code false}, so a run a reset cancelled cannot
+     * write to the task, or to a task created after the reset under the same identifier.
+     */
     interface Journal {
 
         /** The run has begun: the task goes from {@code starting} to {@code running}. */
-        void running(String region, String key);
+        void running(Submission run, BooleanSupplier current);
 
-        /** The statistics of every table the run has selected so far. */
-        void tables(String region, String key, List<ObjectNode> tables);
+        /** The statistics of one table, which the run has just selected or moved to another state. */
+        void table(Submission run, BooleanSupplier current, ObjectNode table);
 
         /**
          * The run is over; {@code failure} is the reason for {@link Outcome#FAILED}, else {@code null}. The journal
          * calls {@code release} while it records the outcome, under the lock {@code StopReplicationTask} takes, so a
          * stop either reaches the run before its outcome is recorded or finds no run in progress.
          */
-        void finished(String region, String key, Outcome outcome, String failure, Runnable release);
+        void finished(Submission run, BooleanSupplier current, Outcome outcome, String failure, Runnable release);
     }
 
     /**
@@ -133,8 +136,11 @@ public class DmsTaskRunner implements Resettable {
         return active.containsKey(taskArn);
     }
 
-    @Override
-    public void clear() {
+    /**
+     * Cancels every run in progress: each is asked to stop, and records nothing more. {@link DmsService} calls this
+     * under its lock when the emulator resets, before storage is wiped and again after.
+     */
+    void cancelAll() {
         generation.incrementAndGet();
         active.values().forEach(run -> run.stopRequested = true);
         active.clear();
@@ -169,6 +175,7 @@ public class DmsTaskRunner implements Resettable {
         private final Journal journal;
         private final long startedIn;
         private final Map<TableName, ObjectNode> tables = new LinkedHashMap<>();
+        private final BooleanSupplier current = this::current;
         private final Set<TableName> completedBefore = new LinkedHashSet<>();
         private volatile boolean stopRequested;
         private TableMappings mappings;
@@ -192,11 +199,12 @@ public class DmsTaskRunner implements Resettable {
         private void execute() {
             Outcome outcome;
             String failure = null;
+            VirtualMachineError fatal = null;
             try {
                 if (!current()) {
                     return;
                 }
-                journal.running(submission.region(), submission.key());
+                journal.running(submission, current);
                 mappings = TableMappings.parse(submission.tableMappings());
                 settings = TaskSettings.parse(submission.taskSettings());
                 if (!"cdc".equals(submission.migrationType())) {
@@ -208,23 +216,32 @@ public class DmsTaskRunner implements Resettable {
                     outcome = "full-load".equals(submission.migrationType())
                             ? Outcome.FULL_LOAD_FINISHED : Outcome.CHANGES_PENDING;
                 }
-            } catch (Exception e) {
+            } catch (Throwable e) {
+                String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
                 if (stopRequested) {
                     outcome = Outcome.STOPPED;
+                    LOG.warnv("Replication task {0} failed while it was stopping, so it stops: {1}",
+                            submission.taskArn(), message);
                 } else {
                     outcome = Outcome.FAILED;
-                    failure = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-                    LOG.warnv("Replication task {0} failed: {1}", submission.taskArn(), failure);
-                    LOG.debugv(e, "Replication task {0} failed", submission.taskArn());
+                    failure = message;
+                    LOG.warnv("Replication task {0} failed: {1}", submission.taskArn(), message);
+                }
+                LOG.debugv(e, "Replication task {0} failed", submission.taskArn());
+                if (e instanceof VirtualMachineError error) {
+                    fatal = error;
                 }
             }
             Runnable release = () -> active.remove(submission.taskArn(), this);
             try {
                 if (current()) {
-                    journal.finished(submission.region(), submission.key(), outcome, failure, release);
+                    journal.finished(submission, current, outcome, failure, release);
                 }
             } finally {
                 release.run();
+            }
+            if (fatal != null) {
+                throw fatal;
             }
         }
 
@@ -321,12 +338,9 @@ public class DmsTaskRunner implements Resettable {
             node.put("TableState", state);
             change.accept(node);
             node.put("LastUpdateTime", now());
-            if (!current()) {
-                return;
+            if (current()) {
+                journal.table(submission, current, node.deepCopy());
             }
-            List<ObjectNode> snapshot = new ArrayList<>();
-            tables.values().forEach(value -> snapshot.add(value.deepCopy()));
-            journal.tables(submission.region(), submission.key(), snapshot);
         }
     }
 }

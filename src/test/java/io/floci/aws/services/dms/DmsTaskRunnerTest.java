@@ -24,6 +24,7 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -104,7 +105,11 @@ class DmsTaskRunnerTest {
             }
         };
         restart();
+        createFixture();
+    }
 
+    /** The endpoints and replication instance every task here runs between and on. */
+    private void createFixture() {
         sourceArn = endpoint("src", "source", "postgres");
         targetArn = endpoint("tgt", "target", "redshift");
         ObjectNode group = mapper.createObjectNode().put("ReplicationSubnetGroupIdentifier", "group")
@@ -207,15 +212,77 @@ class DmsTaskRunnerTest {
     }
 
     @Test
-    void invalidTableMappingsFailTheTaskWhenItStarts() {
-        String task = createTask("bad-mappings", "full-load", sourceArn,
-                "{\"rules\":[{\"rule-type\":\"transformation\",\"rule-id\":\"1\",\"rule-name\":\"1\"}]}");
+    void invalidTableMappingsAndSettingsAreRejectedWhenTheTaskIsCreatedOrModified() {
+        AwsException mappings = assertThrows(AwsException.class, () -> createTask("bad-mappings", "full-load",
+                sourceArn, "{\"rules\":[{\"rule-type\":\"transformation\",\"rule-id\":\"1\",\"rule-name\":\"1\"}]}"));
+        assertEquals("InvalidParameterValueException", mappings.getErrorCode());
+        assertThat(mappings.getMessage(), containsString("selection rule"));
+
+        String task = createTask("bad-settings", "full-load", sourceArn);
+        AwsException settings = assertThrows(AwsException.class, () -> service.modifyReplicationTask(
+                arnRequest(task).put("ReplicationTaskSettings", "{\"FullLoadSettings\":{\"MaxFullLoadSubTasks\":50}}"),
+                REGION));
+        assertEquals("InvalidParameterValueException", settings.getErrorCode());
+        assertThat(settings.getMessage(), containsString("MaxFullLoadSubTasks"));
+    }
+
+    @Test
+    void workerErrorFailsTheTaskAndReleasesIt() {
+        String task = createTask("error", "full-load", sourceArn);
+        script = run -> {
+            throw new NoClassDefFoundError("org/postgresql/Driver");
+        };
 
         start(task, "start-replication");
         runQueued();
 
         assertEquals("failed", status(task));
-        assertThat(task(task).path("LastFailureMessage").asString(), containsString("selection rule"));
+        assertEquals("org/postgresql/Driver", task(task).path("LastFailureMessage").asString());
+        assertFalse(runner.isActive(task));
+    }
+
+    @Test
+    void workerFailingAfterAStopEndsTheTaskAsAStop() {
+        String task = createTask("stop-then-fail", "full-load", sourceArn);
+        script = run -> {
+            service.stopReplicationTask(arnRequest(task), REGION);
+            throw new IllegalStateException("connection closed");
+        };
+
+        start(task, "start-replication");
+        runQueued();
+
+        ObjectNode described = task(task);
+        assertEquals("stopped", described.path("Status").asString());
+        assertEquals("Stop Reason NORMAL", described.path("StopReason").asString());
+        assertFalse(described.has("LastFailureMessage"));
+    }
+
+    @Test
+    void stopAcceptedBeforeTheOutcomeIsRecordedWinsOverAnyOutcome() {
+        for (DmsTaskRunner.Outcome outcome : List.of(DmsTaskRunner.Outcome.FULL_LOAD_FINISHED,
+                DmsTaskRunner.Outcome.FAILED)) {
+            String identifier = "race-" + outcome.name().toLowerCase(Locale.ROOT).replace('_', '-');
+            String task = createTask(identifier, "full-load", sourceArn);
+            start(task, "start-replication");
+            DmsTaskRunner.Submission run = new DmsTaskRunner.Submission(ACCOUNT_ID, REGION,
+                    REGION + "::" + task.substring(task.lastIndexOf(':') + 1),
+                    task, "full-load", mapper.createObjectNode(), mapper.createObjectNode(), null, null, List.of());
+            // The run has chosen its outcome, and a stop arrives before it is recorded.
+            service.journal().running(run, () -> true);
+            assertEquals("stopping", service.stopReplicationTask(arnRequest(task), REGION).getAttributes()
+                    .path("Status").asString());
+            service.journal().finished(run, () -> true, outcome, "source went away", () -> { });
+
+            ObjectNode described = task(task);
+            assertEquals("stopped", described.path("Status").asString(), outcome.name());
+            assertEquals("Stop Reason NORMAL", described.path("StopReason").asString(), outcome.name());
+            assertFalse(described.has("LastFailureMessage"), outcome.name());
+            assertEquals(outcome == DmsTaskRunner.Outcome.FULL_LOAD_FINISHED,
+                    described.path("ReplicationTaskStats").has("FullLoadFinishDate"), outcome.name());
+            queued.clear();
+            runner.cancelAll();
+        }
     }
 
     @Test
@@ -266,6 +333,54 @@ class DmsTaskRunnerTest {
         assertEquals(2, stats(task).path("TablesLoaded").asInt());
         assertEquals(10L, tableStatistics(task, filter("table-name", "orders")).getFirst().path("FullLoadRows")
                 .asLong());
+    }
+
+    @Test
+    void resumeProcessingDropsTablesTheMappingsNoLongerSelect() {
+        String task = createTask("narrowed", "full-load", sourceArn);
+        script = run -> {
+            run.tableLoading(ORDERS);
+            run.tableCompleted(ORDERS, 10);
+            run.tableLoading(CUSTOMERS);
+            run.tableCompleted(CUSTOMERS, 4);
+            throw new IllegalStateException("source went away");
+        };
+        start(task, "start-replication");
+        runQueued();
+
+        service.modifyReplicationTask(arnRequest(task).put("TableMappings", mappings("orders")), REGION);
+        script = run -> { };
+        start(task, "resume-processing");
+        runQueued();
+
+        assertEquals(Set.of(ORDERS), completedSeen.get(1));
+        assertEquals(List.of("orders"), tableStatistics(task, null).stream()
+                .map(table -> table.path("TableName").asString()).toList());
+        assertEquals(1, stats(task).path("TablesLoaded").asInt());
+    }
+
+    @Test
+    void resumeProcessingIntoAnotherTargetSchemaIsRefused() {
+        String task = createTask("moved", "full-load", sourceArn);
+        script = run -> {
+            run.tableLoading(ORDERS);
+            run.tableCompleted(ORDERS, 10);
+            throw new IllegalStateException("source went away");
+        };
+        start(task, "start-replication");
+        runQueued();
+
+        service.modifyReplicationTask(arnRequest(task).put("ReplicationTaskSettings",
+                "{\"TargetMetadata\":{\"TargetSchema\":\"dw\"}}"), REGION);
+        AwsException error = assertThrows(AwsException.class, () -> start(task, "resume-processing"));
+        assertEquals("InvalidResourceStateFault", error.getErrorCode());
+        assertThat(error.getMessage(), containsString("reload-target"));
+        assertEquals("failed", status(task));
+
+        script = run -> { };
+        assertEquals("starting", start(task, "reload-target").getAttributes().path("Status").asString());
+        runQueued();
+        assertEquals(Set.of(), completedSeen.get(1));
     }
 
     @Test
@@ -392,6 +507,48 @@ class DmsTaskRunnerTest {
     }
 
     @Test
+    void tableStatisticsPagesKeepDottedNamesApart() {
+        String task = createTask("dotted", "full-load", sourceArn, "{\"rules\":[{\"rule-type\":\"selection\","
+                + "\"rule-id\":\"1\",\"rule-name\":\"1\",\"object-locator\":{\"schema-name\":\"%\","
+                + "\"table-name\":\"%\"},\"rule-action\":\"include\"}]}");
+        script = run -> {
+            for (int i = 0; i < 19; i++) {
+                run.tableQueued(new TableName("a", String.format("a%02d", i)));
+            }
+            // Joined with a period, both of these would read a.b.c.
+            run.tableQueued(new TableName("a", "b.c"));
+            run.tableQueued(new TableName("a.b", "c"));
+        };
+        start(task, "start-replication");
+        runQueued();
+
+        PaginatedResult<ObjectNode> first = service.describeTableStatistics(
+                arnRequest(task).put("MaxRecords", 20), REGION);
+        assertEquals("b.c", first.items().getLast().path("TableName").asString());
+        PaginatedResult<ObjectNode> second = service.describeTableStatistics(
+                arnRequest(task).put("MaxRecords", 20).put("Marker", first.nextToken()), REGION);
+        assertEquals(List.of("a.b.c"), second.items().stream()
+                .map(table -> table.path("SchemaName").asString() + "." + table.path("TableName").asString())
+                .toList());
+    }
+
+    @Test
+    void tableStatisticsFilterWithoutANameIsRejected() {
+        String task = createTask("unnamed-filter", "full-load", sourceArn);
+        ObjectNode omitted = arnRequest(task);
+        omitted.putArray("Filters").addObject().putArray("Values").add("app");
+        ObjectNode explicitNull = arnRequest(task);
+        ObjectNode filter = explicitNull.putArray("Filters").addObject().putNull("Name");
+        filter.putArray("Values").add("app");
+
+        for (ObjectNode request : List.of(omitted, explicitNull)) {
+            AwsException error = assertThrows(AwsException.class,
+                    () -> service.describeTableStatistics(request, REGION));
+            assertEquals("InvalidParameterValueException", error.getErrorCode());
+        }
+    }
+
+    @Test
     void deletingTheTaskDeletesItsTableStatistics() {
         String task = createTask("deleted", "full-load", sourceArn);
         script = run -> {
@@ -413,11 +570,34 @@ class DmsTaskRunnerTest {
         String task = createTask("reset", "full-load", sourceArn);
         start(task, "start-replication");
 
-        runner.clear();
+        service.beforeReset();
         service.clear();
         runQueued();
 
         assertFalse(runner.isActive(task));
+    }
+
+    @Test
+    void runCancelledByAResetCannotWriteToATaskCreatedAfterIt() {
+        String task = createTask("reset-twin", "full-load", sourceArn);
+        List<String> recreated = new ArrayList<>();
+        script = run -> {
+            run.tableLoading(ORDERS);
+            service.beforeReset();
+            service.clear();
+            createFixture();
+            recreated.add(createTask("reset-twin", "full-load", sourceArn));
+            run.tableCompleted(ORDERS, 5);
+        };
+
+        start(task, "start-replication");
+        runQueued();
+
+        String twin = recreated.getFirst();
+        ObjectNode described = task(twin);
+        assertEquals("ready", described.path("Status").asString());
+        assertFalse(described.has("ReplicationTaskStats"));
+        assertTrue(tableStatistics(twin, null).isEmpty());
     }
 
     @Test
@@ -427,13 +607,14 @@ class DmsTaskRunnerTest {
         // Each run is cut off by Floci going down: the reset makes it record nothing more, as a crash would.
         script = run -> {
             run.tableLoading(ORDERS);
-            runner.clear();
+            runner.cancelAll();
         };
         start(loading, "start-replication");
         runQueued();
         script = run -> {
+            run.tableLoading(ORDERS);
             service.stopReplicationTask(arnRequest(stopping), REGION);
-            runner.clear();
+            runner.cancelAll();
         };
         start(stopping, "start-replication");
         runQueued();
@@ -451,6 +632,9 @@ class DmsTaskRunnerTest {
         assertEquals("starting", status(loading));
         assertEquals("stopped", status(stopping));
         assertEquals("Stop Reason NORMAL", task(stopping).path("StopReason").asString());
+        assertEquals("Table cancelled", tableStatistics(stopping, null).getFirst().path("TableState").asString());
+        assertEquals(0, stats(stopping).path("TablesLoading").asInt());
+        assertEquals(1, stats(stopping).path("TablesQueued").asInt());
         runQueued();
         assertEquals("stopped", status(loading));
         assertEquals("Stop Reason FULL_LOAD_ONLY_FINISHED", task(loading).path("StopReason").asString());
@@ -489,10 +673,13 @@ class DmsTaskRunnerTest {
     }
 
     private String createTask(String identifier, String migrationType, String source) {
-        return createTask(identifier, migrationType, source,
-                "{\"rules\":[{\"rule-type\":\"selection\",\"rule-id\":\"1\",\"rule-name\":\"1\","
-                        + "\"object-locator\":{\"schema-name\":\"app\",\"table-name\":\"%\"},"
-                        + "\"rule-action\":\"include\"}]}");
+        return createTask(identifier, migrationType, source, mappings("%"));
+    }
+
+    private static String mappings(String tableName) {
+        return "{\"rules\":[{\"rule-type\":\"selection\",\"rule-id\":\"1\",\"rule-name\":\"1\","
+                + "\"object-locator\":{\"schema-name\":\"app\",\"table-name\":\"" + tableName + "\"},"
+                + "\"rule-action\":\"include\"}]}";
     }
 
     private String createTask(String identifier, String migrationType, String source, String mappings) {

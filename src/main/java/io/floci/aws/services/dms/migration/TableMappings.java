@@ -11,7 +11,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.OptionalInt;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 /**
  * The selection rules of a replication task's {@code TableMappings}, as the DMS User Guide defines them: a table is
@@ -30,14 +29,7 @@ public final class TableMappings {
 
     /** One selection rule. {@code loadOrder} is 0 when the rule gives none. */
     public record SelectionRule(String ruleName, String action, String schemaName, String tableName,
-                                String tableType, int loadOrder, JsonNode filters, Pattern schemaPattern,
-                                Pattern tablePattern) {
-
-        SelectionRule(String ruleName, String action, String schemaName, String tableName, String tableType,
-                      int loadOrder, JsonNode filters) {
-            this(ruleName, action, schemaName, tableName, tableType, loadOrder, filters,
-                    wildcard(schemaName), wildcard(tableName));
-        }
+                                String tableType, int loadOrder, JsonNode filters) {
 
         boolean matches(String schema, String table, boolean view) {
             boolean typeMatches = switch (tableType) {
@@ -51,7 +43,7 @@ public final class TableMappings {
             if ("explicit".equals(action)) {
                 return schemaName.equals(schema) && tableName.equals(table);
             }
-            return schemaPattern.matcher(schema).matches() && tablePattern.matcher(table).matches();
+            return wildcardMatches(schemaName, schema) && wildcardMatches(tableName, table);
         }
     }
 
@@ -161,23 +153,7 @@ public final class TableMappings {
     }
 
     private static int loadOrder(JsonNode rule, String label) {
-        JsonNode node = rule.get("load-order");
-        if (node == null || node.isNull()) {
-            return 0;
-        }
-        long value;
-        if (node.isIntegralNumber()) {
-            value = node.longValue();
-        } else if (node.isString() && node.stringValue("").matches("\\d{1,10}")) {
-            value = Long.parseLong(node.stringValue(""));
-        } else {
-            throw new IllegalArgumentException("Selection rule " + label + " has a load-order that is not a number.");
-        }
-        if (value < 0 || value > Integer.MAX_VALUE) {
-            throw new IllegalArgumentException("Selection rule " + label
-                    + " has a load-order outside 0 to " + Integer.MAX_VALUE + ".");
-        }
-        return (int) value;
+        return JsonMembers.boundedInt(rule, "load-order", 0, 0, Integer.MAX_VALUE, "Selection rule " + label);
     }
 
     private static String ruleLabel(JsonNode rule) {
@@ -198,14 +174,7 @@ public final class TableMappings {
     }
 
     private static String optionalText(JsonNode node, String member, String label) {
-        JsonNode value = node.get(member);
-        if (value == null || value.isNull()) {
-            return null;
-        }
-        if (!value.isString()) {
-            throw new IllegalArgumentException("Rule " + label + " has a " + member + " that is not a string.");
-        }
-        return value.stringValue(null);
+        return JsonMembers.optionalText(node, member, "Rule " + label);
     }
 
     /**
@@ -216,23 +185,34 @@ public final class TableMappings {
         return name.indexOf('%') >= 0;
     }
 
-    private static Pattern wildcard(String pattern) {
-        StringBuilder regex = new StringBuilder();
-        StringBuilder literal = new StringBuilder();
-        for (char c : pattern.toCharArray()) {
-            if (c == '%' || c == '_') {
-                if (!literal.isEmpty()) {
-                    regex.append(Pattern.quote(literal.toString()));
-                    literal.setLength(0);
-                }
-                regex.append(c == '%' ? ".*" : ".");
+    /**
+     * Whether {@code name} matches {@code pattern}, where {@code %} matches any run of characters and {@code _} any
+     * one character. The match backtracks only to the latest {@code %}, so it takes at most
+     * {@code pattern.length() * name.length()} steps whatever the pattern.
+     */
+    static boolean wildcardMatches(String pattern, String name) {
+        int p = 0;
+        int n = 0;
+        int star = -1;
+        int resume = 0;
+        while (n < name.length()) {
+            if (p < pattern.length() && (pattern.charAt(p) == '_' || pattern.charAt(p) == name.charAt(n))
+                    && pattern.charAt(p) != '%') {
+                p++;
+                n++;
+            } else if (p < pattern.length() && pattern.charAt(p) == '%') {
+                star = p++;
+                resume = n;
+            } else if (star >= 0) {
+                p = star + 1;
+                n = ++resume;
             } else {
-                literal.append(c);
+                return false;
             }
         }
-        if (!literal.isEmpty()) {
-            regex.append(Pattern.quote(literal.toString()));
+        while (p < pattern.length() && pattern.charAt(p) == '%') {
+            p++;
         }
-        return Pattern.compile(regex.toString(), Pattern.DOTALL);
+        return p == pattern.length();
     }
 }
