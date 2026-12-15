@@ -1,0 +1,52 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/AmazonRDS/latest/AuroraUserGuide/databaseclustergroups-iam.html#databaseclustergroups-iam-actions"
+    ],
+    "fetcher": "tools/aws/fetch_rds_cluster_group_permissions.py",
+    "retrieved": "2026-12-04",
+    "note": "Each row of the Aurora User Guide's table of what each database cluster group action is authorized against, copied as it stands, a row authorized against * alone marked so."
+  },
+  "authorizedAgainst": [
+    {
+      "actions": [
+        "rds:CreateDBClusterGroup"
+      ],
+      "authorizedAgainst": "* (the group doesn't exist yet). Restrict creates with condition keys such as aws:RequestTag, rds:DeletionProtection, and rds:BackupRetentionPeriod.",
+      "on": "*"
+    },
+    {
+      "actions": [
+        "rds:DeleteDBClusterGroup",
+        "rds:ModifyDBClusterGroup"
+      ],
+      "authorizedAgainst": "The group (cluster-group)"
+    },
+    {
+      "actions": [
+        "rds:RemoveDBClusterFromDBClusterGroup"
+      ],
+      "authorizedAgainst": "The group and the DB cluster (cluster). Your policy must allow both resources."
+    },
+    {
+      "actions": [
+        "rds:AddDBClusterToDBClusterGroup"
+      ],
+      "authorizedAgainst": "The group and the DB cluster (cluster). Your policy must allow both resources."
+    },
+    {
+      "actions": [
+        "rds:DescribeDBClusterGroups"
+      ],
+      "authorizedAgainst": "The group, or * to list groups"
+    },
+    {
+      "actions": [
+        "rds:AddTagsToResource",
+        "rds:RemoveTagsFromResource",
+        "rds:ListTagsForResource"
+      ],
+      "authorizedAgainst": "The group, named by its group ARN"
+    }
+  ]
+}

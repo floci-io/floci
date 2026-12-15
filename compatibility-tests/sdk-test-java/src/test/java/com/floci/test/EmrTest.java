@@ -45,6 +45,7 @@ class EmrTest {
         RunJobFlowResponse resp = emr.runJobFlow(r -> r
                 .name("floci-emr-sdk")
                 .releaseLabel("emr-7.5.0")
+                .autoScalingRole("EMR_AutoScaling_DefaultRole")
                 .instances(JobFlowInstancesConfig.builder()
                         .keepJobFlowAliveWhenNoSteps(true)
                         .instanceGroups(
@@ -182,9 +183,11 @@ class EmrTest {
         assertThat(emr.getAutoTerminationPolicy(r -> r.clusterId(clusterId)).autoTerminationPolicy().idleTimeout())
                 .isEqualTo(3600L);
 
+        // AWS answers ValidationException, which the EMR model does not name, so the SDK gives an EmrException.
         assertThatThrownBy(() -> emr.putAutoTerminationPolicy(r -> r.clusterId(clusterId)
                 .autoTerminationPolicy(AutoTerminationPolicy.builder().idleTimeout(30L).build())))
-                .isInstanceOf(InvalidRequestException.class);
+                .isInstanceOfSatisfying(EmrException.class,
+                        e -> assertThat(e.awsErrorDetails().errorCode()).isEqualTo("ValidationException"));
 
         emr.removeAutoTerminationPolicy(r -> r.clusterId(clusterId));
         assertThat(emr.getAutoTerminationPolicy(r -> r.clusterId(clusterId)).autoTerminationPolicy()).isNull();
@@ -321,6 +324,31 @@ class EmrTest {
     @Order(21)
     void describeUnknownClusterThrowsInvalidRequest() {
         assertThatThrownBy(() -> emr.describeCluster(r -> r.clusterId("j-DOESNOTEXIST0")))
+                .isInstanceOf(InvalidRequestException.class);
+    }
+
+    @Test
+    @Order(22)
+    void releaseCatalogue() {
+        assertThat(emr.listReleaseLabels(r -> r.filters(f -> f.prefix("emr-7"))).releaseLabels())
+                .startsWith("emr-7.14.0", "emr-7.13.0")
+                .hasSize(15);
+        assertThat(emr.listReleaseLabels(r -> r.filters(f -> f.prefix("emr-spark"))).releaseLabels())
+                .containsExactly("emr-spark-8.0.0", "emr-spark-8.1.0", "emr-spark-8.2.0");
+        DescribeReleaseLabelResponse release = emr.describeReleaseLabel(r -> r.releaseLabel("emr-6.15.0"));
+        assertThat(release.applications())
+                .anySatisfy(a -> {
+                    assertThat(a.name()).isEqualTo("Spark");
+                    assertThat(a.version()).isEqualTo("3.4.1");
+                });
+        assertThat(release.availableOSReleases()).isNotEmpty();
+        assertThat(emr.listSupportedInstanceTypes(r -> r.releaseLabel("emr-7.5.0")).supportedInstanceTypes())
+                .anySatisfy(t -> {
+                    assertThat(t.type()).isEqualTo("r5.xlarge");
+                    assertThat(t.vcpu()).isEqualTo(4);
+                    assertThat(t.memoryGB()).isEqualTo(32f);
+                });
+        assertThatThrownBy(() -> emr.listSupportedInstanceTypes(r -> r.releaseLabel("emr-1.0.0")))
                 .isInstanceOf(InvalidRequestException.class);
     }
 }

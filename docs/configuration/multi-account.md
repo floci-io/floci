@@ -4,12 +4,14 @@ Floci supports full per-account resource isolation out of the box. Resources cre
 
 ## How It Works
 
-Every incoming request carries an AWS SigV4 `Authorization` header. Floci reads the **Access Key ID** (AKID) from that header and resolves the account in this order:
+Floci reads the **Access Key ID** (AKID) from a signed request's `Authorization` header and resolves the account in this order:
 
 1. An exactly 12-digit AKID is used directly as the account ID.
 2. An active long-term IAM access key resolves to the account that owns it.
 3. A live STS temporary credential resolves to its recorded account.
 4. Any other key falls back to `FLOCI_DEFAULT_ACCOUNT_ID`.
+
+Legacy S3 headers (`Authorization: AWS <access-key>:<signature>`) use the same account-routing rules when IAM enforcement is disabled. This supplies request metadata, not SigV2 authentication. S3 still rejects these headers when `FLOCI_AUTH_VALIDATE_SIGNATURES` or `FLOCI_SERVICES_S3_ENFORCE_AUTH` is enabled.
 
 ```
 Authorization: AWS4-HMAC-SHA256 Credential=111111111111/20260510/us-east-1/sqs/aws4_request, ...
@@ -167,22 +169,57 @@ bucket in one account and reads it from another (see [S3](../services/s3.md#glob
 
 ## Signature Validation
 
-Outside S3, Floci does not perform general SigV4 validation for `Authorization` headers. Only the access key ID matters for account resolution, so the secret access key can be any non-empty string.
+By default Floci does not verify SigV4 signatures. Only the access key ID matters for account resolution, so the secret access key can be any non-empty string.
 
-`FLOCI_AUTH_VALIDATE_SIGNATURES` applies only to S3. It verifies the SigV4 signature of every signed S3 request (`Authorization` header, presigned URL and presigned POST) without evaluating bucket policies, and leaves unsigned requests alone (see [S3 Signature Verification](../services/s3.md#signature-verification)). It does not authenticate other services or protect IAM and STS account routing. To verify S3 signatures:
+`FLOCI_AUTH_VALIDATE_SIGNATURES` verifies the SigV4 signature of every signed request, for every service, without evaluating any policy, and leaves unsigned requests alone:
+
+- **S3** verifies every placement (`Authorization` header, presigned URL and presigned POST); see [S3 Signature Verification](../services/s3.md#signature-verification).
+- **Every other service** verifies the `Authorization` header or a SigV4 presigned query string. A nonblank Authorization header takes precedence. The canonical request is rebuilt from the request as it arrived, with the path encoded the way AWS signers encode it outside S3 and the body's own SHA-256 as the payload hash. A refusal comes back in the protocol the request used, with the Query and REST-XML name first (Route 53, CloudFront and S3 Control answer in XML) and the JSON, CBOR and REST-JSON name second: `SignatureDoesNotMatch` or `InvalidSignatureException` for a signature that does not verify or is more than 15 minutes from server time, `InvalidClientTokenId` or `UnrecognizedClientException` for an access key Floci does not know, and `IncompleteSignature` or `IncompleteSignatureException` for an `Authorization` header missing a part. Presigned requests use their `X-Amz-Expires` lifetime (1–604800 seconds) and may be at most 15 minutes in the future; credential scope date or service mismatches are refused. A signed `x-amz-content-sha256` payload marker is honored; otherwise the actual body is hashed. SigV4a is not verified here. API Gateway `execute-api` requests and AppSync GraphQL keep their own verifiers; API Gateway documents its [IAM authorization](../services/api-gateway.md#iam-authorization). The presigned query of a viewer request a CloudFront distribution serves is not checked: CloudFront verifies no signature, and passes on what its cache behavior forwards to the origin, which verifies it (see [CloudFront](../services/cloudfront.md)). A viewer `Authorization` header to a distribution is still verified.
+
+An expired presigned query reports `Signature expired: <signed-date> is now earlier than <cutoff>`.
+The cutoff is the server time minus `X-Amz-Expires`, so the message describes the URL's lifetime.
+An expired header signature uses the same wording with a cutoff 15 minutes before server time.
+Query and header signatures more than 15 minutes ahead report
+`Signature not yet current: <signed-date> is still later than <cutoff>`, with a cutoff 15 minutes
+after server time.
+When the receiving service has one registered signing scope, a mismatch reports
+`Credential should be scoped to correct service: '<service>'`. Services with multiple accepted
+scopes retain the generic mismatch message because their aliases do not identify a canonical
+signing name.
+
+To verify signatures:
 
 ```bash
 FLOCI_AUTH_VALIDATE_SIGNATURES=true
 FLOCI_AUTH_PRESIGN_SECRET=your-secret   # for pre-signed URL verification
 ```
 
-With `FLOCI_AUTH_VALIDATE_SIGNATURES` or `FLOCI_SERVICES_S3_ENFORCE_AUTH` enabled, header-signed S3 requests using a synthetic 12-digit account key fail with `403 InvalidAccessKeyId`, while presigned POSTs using that key fail with `403 SignatureDoesNotMatch`. Sign S3 requests with `test`/`test` or credentials created through Floci IAM or STS (including the session token for STS credentials). For multi-account S3 access, use IAM or STS credentials for the target account; `test`/`test` routes to `FLOCI_DEFAULT_ACCOUNT_ID` (see [S3 Signature Verification](../services/s3.md#signature-verification)).
+Once it is on, every signed request must use credentials Floci can verify: `test`/`test`, or credentials created through Floci IAM or STS (including the session token for STS credentials). A synthetic 12-digit account key fails on every service, with `403 InvalidAccessKeyId` from S3 header-signed requests, `403 SignatureDoesNotMatch` from S3 presigned POSTs, and `403 InvalidClientTokenId` or `403 UnrecognizedClientException` elsewhere. For multi-account access, use IAM or STS credentials for the target account; `test`/`test` routes to `FLOCI_DEFAULT_ACCOUNT_ID`. The same applies to workloads Floci launches: a container started without a role, such as a Lambda function with no execution role, is given placeholder credentials that do not verify, so give it a role.
 
-When `validate-signatures` is `false` (the default), S3 signatures are verified only under `FLOCI_SERVICES_S3_ENFORCE_AUTH`. Account routing remains AKID-based regardless of this setting.
+When `validate-signatures` is `false` (the default), S3 signatures are verified only under `FLOCI_SERVICES_S3_ENFORCE_AUTH`, and no other service verifies them. Account routing remains AKID-based regardless of this setting.
 
 ## Persistence and Account Isolation
 
 Storage keys are namespaced per account at the persistence layer. When using `persistent`, `hybrid`, or `wal` storage modes, each account's data is stored under its own key prefix. Restarting Floci restores each account's resources independently.
+
+When a normal scoped read misses, the storage wrapper can migrate an older unprefixed
+record. A supplied key such as `222222222222/resource` already contains an account
+prefix, so it is only looked up inside the caller's namespace. It cannot be used as
+an alias that reads or moves the raw record belonging to account `222222222222`.
+The same prefix-shaped logical key still works when it was explicitly stored in
+the caller's namespace.
+
+This rule also applies to the single-key migration helper that checks a legacy
+value's owner. Genuine unprefixed legacy records remain eligible for migration,
+including to a nondefault account when its owner is established by the caller's
+predicate. The separate migration helper for known older key formats continues
+to handle intentional account-prefixed legacy keys.
+
+S3 handles older objects in twelve-digit bucket names explicitly. On a scoped
+miss, it verifies the stored bucket and object key before migrating metadata to
+the bucket owner's namespace. Unscoped data belongs to the configured default
+account, so another account's same-named bucket cannot claim it. This applies
+with either setting of the global bucket namespace; existing scoped data wins.
 
 ## Configuration Reference
 
@@ -190,4 +227,4 @@ Storage keys are namespaced per account at the persistence layer. When using `pe
 |---|---|---|
 | `FLOCI_DEFAULT_ACCOUNT_ID` | `000000000000` | Account ID used when the AKID does not resolve directly or through a stored credential |
 | `FLOCI_DEFAULT_REGION` | `us-east-1` | Region used when not derivable from the `Authorization` header |
-| `FLOCI_AUTH_VALIDATE_SIGNATURES` | `false` | Verify S3 SigV4 signatures without evaluating bucket policies |
+| `FLOCI_AUTH_VALIDATE_SIGNATURES` | `false` | Verify the SigV4 signature of every signed request, for every service, without evaluating policies |

@@ -1,0 +1,30 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html",
+      "https://docs.aws.amazon.com/IAM/latest/APIReference/API_PutAccountProperties.html"
+    ],
+    "fetcher": "tools/aws/fetch_iam_account_property_namespaces.py",
+    "retrieved": "2026-11-29",
+    "note": "The guide's sentence on iam:AccountPropertyNamespaces and the API reference's on the keys of PutAccountProperties' properties, copied as they stand, with what each names: the key and its operations, the parameter, its keys' format, the separator and the part that is the namespace."
+  },
+  "key": {
+    "key": "iam:AccountPropertyNamespaces",
+    "operations": [
+      "GetAccountProperties",
+      "PutAccountProperties"
+    ],
+    "sentence": "iam:AccountPropertyNamespaces Works with string operators. Specifies the account property namespaces being read or modified in the request. Account properties are organized into namespaces (for example, RoleManager). When you call PutAccountProperties or GetAccountProperties, use this condition key to restrict which property namespaces a principal can access."
+  },
+  "keys": [
+    {
+      "operation": "PutAccountProperties",
+      "member": "Properties",
+      "key": "iam:AccountPropertyNamespaces",
+      "format": "Namespace/PropertyName",
+      "separator": "/",
+      "part": "Namespace",
+      "row": "Each key uses the format Namespace/PropertyName. The key must contain exactly one / separating the namespace from the property name, and cannot start or end with /."
+    }
+  ]
+}

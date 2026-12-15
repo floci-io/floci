@@ -1,7 +1,7 @@
 # S3 Vectors
 
 **Protocol:** REST JSON
-**Endpoint:** `POST /{OperationName}` (e.g. `POST /CreateVectorBucket`)
+**Endpoint:** `POST /{OperationName}` (e.g. `POST /CreateVectorBucket`); tagging uses `GET`, `POST`, and `DELETE /tags/{resourceArn}`
 
 Floci emulates the S3 Vectors API: vector buckets, vector indexes, and vector
 storage with similarity queries. All operations use the AWS REST JSON wire
@@ -11,9 +11,10 @@ shape, so the AWS SDK and CLI `s3vectors` clients work without modification.
 
 | Category | Operations |
 |---|---|
-| **Vector buckets** | CreateVectorBucket, GetVectorBucket, ListVectorBuckets, DeleteVectorBucket |
+| **Vector buckets** | CreateVectorBucket, GetVectorBucket, ListVectorBuckets, DeleteVectorBucket, PutVectorBucketPolicy, GetVectorBucketPolicy, DeleteVectorBucketPolicy |
 | **Indexes** | CreateIndex, GetIndex, ListIndexes, DeleteIndex |
-| **Vectors** | PutVectors, GetVectors, DeleteVectors, QueryVectors |
+| **Vectors** | PutVectors, GetVectors, ListVectors, DeleteVectors, QueryVectors |
+| **Tags** | TagResource, UntagResource, ListTagsForResource |
 
 ## Example
 
@@ -51,3 +52,96 @@ aws s3vectors query-vectors --vector-bucket-name my-vectors --index-name embeddi
 
 Filters are evaluated before similarity ranking and `topK` truncation, so a
 nearer vector that does not match the filter cannot consume a result slot.
+
+## Resource configuration
+
+Vector buckets and indexes retain their creation times, encryption settings, and
+creation-time tags. Get and list responses include creation times. `GetIndex`
+returns encryption settings and includes metadata configuration only when
+non-filterable keys are configured. Indexes inherit their bucket's encryption
+settings unless overridden. These fields use the existing S3 Vectors storage backend.
+
+On first read, older stored resources with missing encryption settings receive the
+bucket default, or `AES256` when the bucket has no setting. Missing creation times
+are set to the migration time and saved through the configured storage backend;
+the original creation time is unavailable. Later reads and restarts retain that value.
+
+Bucket and index names follow the same rules, as S3 Vectors applies them: 3 to 63
+characters, labels of lowercase letters, numbers and hyphens that begin and end with a
+letter or number, joined by single dots, not an IPv4 address, and without the prefix
+`sthree-` or the suffixes `-s3alias` and `--x-s3`. `CreateVectorBucket` and
+`CreateIndex` refuse any other name with a `ValidationException`, CloudFormation with a
+`ValidationError`.
+
+Index dimensions must be between 1 and 4096. Metadata configuration accepts up to
+10 unique non-filterable keys, each a non-blank string of 1 to 63 characters.
+Queries reject filters on these keys, including filters nested in logical expressions.
+
+Writes to the same bucket are serialized across policies, tags, indexes, vectors, and
+bucket deletion so concurrent changes do not overwrite each other or restore deleted data.
+
+Bucket policies can be attached, retrieved, and deleted by either `vectorBucketName` or
+`vectorBucketArn`. `PutVectorBucketPolicy` validates that the policy is a JSON object and
+stores it with the bucket; `GetVectorBucketPolicy` returns `NotFoundException` when no
+policy is attached. Bucket policies are stored and returned, but Floci does not evaluate
+or enforce them on requests.
+
+A bucket ARN or an index ARN must be of the request's partition, Region and account, as S3
+Vectors requires: one of another partition or Region is refused with a `ValidationException`
+("Unexpected value for ARN partition component" or "Unexpected value for ARN region
+component"), and one of another account with an `AccessDeniedException`.
+
+Encryption settings are stored and returned; Floci does not perform KMS encryption.
+`CreateVectorBucket` and `CreateIndex` check `encryptionConfiguration` before anything else, against the
+constraints in `src/main/resources/aws/s3vectors-request-shapes.json` (generated from botocore's S3 Vectors model
+by `tools/aws/regen_s3vectors_shapes.py`): `sseType` is `AES256` or `aws:kms`, and `kmsKeyArn` is the ARN of a
+KMS key, so a key ID, an alias name or an alias ARN is refused. A violation is a `ValidationException` worded as
+S3 Vectors words a name of the wrong length, "1 validation error detected. Value at
+'/encryptionConfiguration/kmsKeyArn' failed to satisfy constraint: Member must satisfy regular expression
+pattern: ...", with a `fieldList` of the member's `path` and `message`. A `kmsKeyArn` then goes only with
+`sseType` `aws:kms`, which the API reference allows it "if and only if", and a vector bucket's `aws:kms` needs
+one, the CloudFormation reference requiring a bucket's key "if and only if SseType is set to aws:kms"; an index's
+`aws:kms` without a key is kept, as no reference requires one there. Those two are refused with a
+`ValidationException` whose wording is Floci's, the references giving none. The CloudFormation `AWS::S3Vectors`
+resources apply the same rules.
+`TagResource`, `UntagResource`, and `ListTagsForResource` work with vector bucket
+and index ARNs. Tagging merges keys and replaces the values of existing keys;
+untagging removes only the requested keys. Each resource can have up to 50 tags,
+including tags supplied during creation. Invalid tags or updates that exceed that limit
+leave its tags unchanged. A legacy resource above the limit can still be listed and
+untagged until it is within the limit. Tag operations apply the ARN scope checks above
+and reject malformed JSON, including trailing content, before changing tags.
+Tag changes use the configured storage backend and survive restarts in persistent storage modes.
+
+## CloudFormation
+
+`AWS::S3Vectors::VectorBucket` and `AWS::S3Vectors::Index` create real S3 Vectors
+resources. Both return their ARN from `Ref` and expose `CreationTime` through
+`Fn::GetAtt`. The ARN attributes are `VectorBucketArn` and `IndexArn`, respectively.
+An index accepts either `VectorBucketName` or `VectorBucketArn`.
+
+```yaml
+Resources:
+  Vectors:
+    Type: AWS::S3Vectors::VectorBucket
+    Properties:
+      EncryptionConfiguration:
+        SseType: AES256
+  Embeddings:
+    Type: AWS::S3Vectors::Index
+    Properties:
+      VectorBucketArn: !Ref Vectors
+      DataType: float32
+      Dimension: 3
+      DistanceMetric: cosine
+      MetadataConfiguration:
+        NonFilterableMetadataKeys: [text]
+```
+
+Omitted names are generated in lowercase. Tag changes preserve resource identity
+and vector data, including removing tags dropped from the template. Other property
+changes replace the resource; a custom-named resource needs a different name when
+replacement would otherwise reuse its existing identity. Replacement cleanup and
+rollback use the normal CloudFormation lifecycle and honor `UpdateReplacePolicy`.
+Stack deletion removes indexes before their bucket. A bucket containing indexes
+outside the stack causes deletion to fail.

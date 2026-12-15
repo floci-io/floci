@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_partitions.py",
-    "botocore": "botocore 1.43.98 (local/aws/botocore)",
+    "botocore": "botocore 1.44.22 (local/aws/botocore)",
     "partitionsJsonVersion": "1.1",
     "endpointsJsonVersion": 3,
     "regionFlags": "aws-cdk region-info/lib/aws-entities.ts rules"
@@ -11,6 +11,7 @@
       "api.tunneling.iot"
     ],
     "appconfig": [
+      "appconfigcloudextension",
       "appconfigdata"
     ],
     "appstream": [
@@ -51,6 +52,9 @@
     "cloudsearch": [
       "cloudsearchdomain"
     ],
+    "cloudwatch": [
+      "cloudwatch-omni"
+    ],
     "connect": [
       "contact-lens"
     ],
@@ -65,6 +69,12 @@
     ],
     "ecr-public": [
       "api.ecr-public"
+    ],
+    "elasticloadbalancing": [
+      "elb-proxy"
+    ],
+    "events": [
+      "eventsv2"
     ],
     "forecast": [
       "forecastquery"
@@ -112,6 +122,7 @@
       "pinpoint"
     ],
     "partnercentral": [
+      "partnercentral-analytics",
       "partnercentral-prm"
     ],
     "payment-cryptography": [
@@ -136,9 +147,12 @@
       "api.sagemaker",
       "edge.sagemaker",
       "featurestore-runtime.sagemaker",
+      "gateway-runtime.sagemaker",
+      "inferencerouter-runtime.sagemaker",
       "job-runtime.sagemaker",
       "metrics.sagemaker",
-      "runtime.sagemaker"
+      "runtime.sagemaker",
+      "training-session-runtime.sagemaker"
     ],
     "servicecatalog": [
       "servicecatalog-appregistry"
@@ -345,6 +359,12 @@
           "s3WebsiteDashForm": false
         },
         {
+          "id": "me-west-1",
+          "description": "Middle East (Saudi Arabia)",
+          "optIn": true,
+          "s3WebsiteDashForm": false
+        },
+        {
           "id": "mx-central-1",
           "description": "Mexico (Central)",
           "optIn": true,
@@ -355,6 +375,12 @@
           "description": "South America (Sao Paulo)",
           "optIn": false,
           "s3WebsiteDashForm": true
+        },
+        {
+          "id": "sa-west-1",
+          "description": "South America (Chile)",
+          "optIn": true,
+          "s3WebsiteDashForm": false
         },
         {
           "id": "us-east-1",
@@ -501,8 +527,7 @@
         "entitlement.marketplace",
         "es",
         "events",
-        "finspace",
-        "finspace-api",
+        "eventsv2",
         "firehose",
         "fms",
         "forecast",
@@ -657,6 +682,7 @@
         "ssm-quicksetup",
         "ssm-sap",
         "sso",
+        "startups",
         "states",
         "storagegateway",
         "streams.dynamodb",
@@ -669,7 +695,6 @@
         "tax",
         "textract",
         "thinclient",
-        "tnb",
         "transcribe",
         "transcribestreaming",
         "transfer",
@@ -833,7 +858,8 @@
         "us-east-2",
         "us-west-1",
         "us-west-2"
-      ]
+      ],
+      "signinHost": "{region}.signin.aws.amazon.com"
     },
     {
       "id": "aws-cn",
@@ -1071,7 +1097,8 @@
       "s3DualStackRegions": [
         "cn-north-1",
         "cn-northwest-1"
-      ]
+      ],
+      "signinHost": "{region}.signin.amazonaws.cn"
     },
     {
       "id": "aws-eusc",
@@ -1103,6 +1130,7 @@
         "appconfig",
         "appconfigdata",
         "application-autoscaling",
+        "aps",
         "arc-zonal-shift",
         "athena",
         "autoscaling",
@@ -1113,8 +1141,12 @@
         "ce",
         "cloudcontrolapi",
         "cloudformation",
+        "cloudfront",
         "cloudtrail",
+        "codebuild",
+        "codecommit",
         "codedeploy",
+        "codepipeline",
         "cognito-identity",
         "cognito-idp",
         "compute-optimizer",
@@ -1139,6 +1171,7 @@
         "elasticloadbalancing",
         "elasticmapreduce",
         "email",
+        "emr-containers",
         "emr-serverless",
         "entitlement.marketplace",
         "es",
@@ -1153,6 +1186,7 @@
         "identitystore",
         "internetmonitor",
         "kafka",
+        "kafkaconnect",
         "kendra-ranking",
         "kinesis",
         "kinesisanalytics",
@@ -1169,6 +1203,7 @@
         "notifications",
         "oam",
         "oidc",
+        "outposts",
         "pi",
         "polly",
         "portal.sso",
@@ -1178,6 +1213,7 @@
         "rds",
         "redshift",
         "redshift-serverless",
+        "resource-explorer-2",
         "resource-groups",
         "rolesanywhere",
         "route53",
@@ -1205,19 +1241,24 @@
         "swf",
         "synthetics",
         "tagging",
+        "transcribe",
+        "transcribestreaming",
         "transfer",
         "trustedadvisor",
+        "verifiedpermissions",
         "wafv2",
         "xray"
       ],
       "servicesFromRulesets": [
         "budgets",
         "ce",
+        "cloudfront",
         "iam",
         "route53"
       ],
       "globalServices": {},
-      "s3DualStackRegions": []
+      "s3DualStackRegions": [],
+      "signinHost": "{region}.signin.amazonaws-eusc.eu"
     },
     {
       "id": "aws-iso",
@@ -1255,6 +1296,7 @@
         "appconfigdata",
         "application-autoscaling",
         "appstream2",
+        "aps",
         "arc-zonal-shift",
         "athena",
         "autoscaling",
@@ -1297,6 +1339,8 @@
         "guardduty",
         "health",
         "iam",
+        "identitystore",
+        "kafka",
         "kinesis",
         "kinesisanalytics",
         "kinesisvideo",
@@ -1321,6 +1365,7 @@
         "redshift",
         "resource-groups",
         "route53",
+        "route53profiles",
         "route53resolver",
         "runtime.sagemaker",
         "s3",
@@ -1347,6 +1392,7 @@
         "transcribe",
         "transcribestreaming",
         "translate",
+        "verifiedpermissions",
         "wafv2",
         "workspaces",
         "xray"
@@ -1387,7 +1433,8 @@
       "s3DualStackRegions": [
         "us-iso-east-1",
         "us-iso-west-1"
-      ]
+      ],
+      "signinHost": "{region}.signin.c2shome.ic.gov"
     },
     {
       "id": "aws-iso-b",
@@ -1464,6 +1511,7 @@
         "guardduty",
         "health",
         "iam",
+        "identitystore",
         "kinesis",
         "kinesisanalytics",
         "kms",
@@ -1487,6 +1535,7 @@
         "redshift",
         "resource-groups",
         "route53",
+        "route53profiles",
         "route53resolver",
         "runtime.sagemaker",
         "s3",
@@ -1548,7 +1597,8 @@
       },
       "s3DualStackRegions": [
         "us-isob-east-1"
-      ]
+      ],
+      "signinHost": "{region}.signin.sc2shome.sgov.gov"
     },
     {
       "id": "aws-iso-e",
@@ -1611,6 +1661,7 @@
         "events",
         "firehose",
         "glue",
+        "guardduty",
         "health",
         "iam",
         "kinesis",
@@ -1636,11 +1687,13 @@
         "route53",
         "route53profiles",
         "route53resolver",
+        "runtime.sagemaker",
         "s3",
         "savingsplans",
         "scheduler",
         "schemas",
         "secretsmanager",
+        "securityhub",
         "servicecatalog",
         "servicediscovery",
         "servicequotas",
@@ -1682,7 +1735,8 @@
           "regionalized": false
         }
       },
-      "s3DualStackRegions": []
+      "s3DualStackRegions": [],
+      "signinHost": "{region}.signin.csphome.adc-e.uk"
     },
     {
       "id": "aws-iso-f",
@@ -1716,6 +1770,7 @@
         "api.ecr",
         "api.pricing",
         "api.sagemaker",
+        "apigateway",
         "appconfig",
         "appconfigdata",
         "application-autoscaling",
@@ -1842,7 +1897,8 @@
           "regionalized": false
         }
       },
-      "s3DualStackRegions": []
+      "s3DualStackRegions": [],
+      "signinHost": "{region}.signin.csphome.hci.ic.gov"
     },
     {
       "id": "aws-us-gov",
@@ -1918,6 +1974,7 @@
         "databrew",
         "datasync",
         "datazone",
+        "dax",
         "directconnect",
         "dlm",
         "dms",
@@ -2095,7 +2152,8 @@
       "s3DualStackRegions": [
         "us-gov-east-1",
         "us-gov-west-1"
-      ]
+      ],
+      "signinHost": "{region}.signin.amazonaws-us-gov.com"
     }
   ]
 }

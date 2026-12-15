@@ -8,7 +8,7 @@ Floci supports optional TLS, enabling `https://` for all REST/JSON/Query endpoin
 docker run -e FLOCI_TLS_ENABLED=true -p 4566:4566 floci/floci:latest
 ```
 
-Then point your SDK at `https://localhost:4566` and trust Floci's local CA in the processes that talk to it. Every certificate Floci issues (its HTTPS endpoint, every ACM certificate and every IoT device certificate) chains to that one CA:
+Then point your SDK at `https://localhost:4566` and trust Floci's local CA in the processes that talk to it. Every certificate Floci issues (its HTTPS endpoint, every ACM certificate and every IoT device certificate) chains to that one CA. With TLS on, `GET /_floci/tls-cert` serves the same PEM as `application/x-pem-file`, at the path every Floci emulator uses (see [Control-Plane Endpoints](endpoints.md)):
 
 ```bash
 curl -s http://localhost:4566/_floci/ca.pem -o floci-root-ca.pem
@@ -48,9 +48,35 @@ Disabling verification (`--no-verify-ssl`, `verify=False`, `NODE_TLS_REJECT_UNAU
 | `FLOCI_TLS_ENABLED` | `false` | Enable TLS/HTTPS on the server |
 | `FLOCI_TLS_CERT_PATH` | *(unset)* | Path to PEM certificate file |
 | `FLOCI_TLS_KEY_PATH` | *(unset)* | Path to PEM private key file |
+| `FLOCI_TLS_EXTRA_CA_PATH` | *(unset)* | PEM file of extra CA certificates Floci's own outbound HTTPS clients trust, with TLS on or off. See [Trusting Your Own CAs for Outbound Calls](#trusting-your-own-cas-for-outbound-calls) |
 | `FLOCI_TLS_SELF_SIGNED` | `true` | Auto-generate a server certificate signed by Floci's local CA when no cert/key paths provided |
 
+The HTTPS listener accepts TLS 1.3 and TLS 1.2 by default, matching
+[AWS's TLS 1.2 minimum](https://aws.amazon.com/blogs/security/tls-1-2-required-for-aws-endpoints/).
+TLS 1.0 and TLS 1.1 are not enabled by default. To require TLS 1.3 only, set
+`QUARKUS_TLS_PROTOCOLS=TLSv1.3`. An explicit [Quarkus TLS registry protocol setting](https://quarkus.io/guides/tls-registry-reference#tls-protocol-versions)
+(`quarkus.tls.protocols`) takes precedence; otherwise the listener inherits the legacy
+`quarkus.http.ssl.protocols` setting, including `QUARKUS_HTTP_SSL_PROTOCOLS`. The selected
+protocols are retained when the server certificate is reloaded.
+
 With TLS enabled, the proxy that accepts HTTP and HTTPS on Floci's ports listens on `QUARKUS_HTTP_HOST` (`127.0.0.1` by default). As without TLS, any address outside loopback also needs `FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE=true`; see [Network Exposure](./environment-variables.md#network-exposure).
+
+The proxy preserves the accepted client's socket address in an in-process connection registry
+before forwarding bytes to a loopback backend. Internal consumers can resolve it using the
+backend's exact remote and local address/port tuple. Unregistered connections retain their
+observed peer. On an ordinary close, entries remain until buffered traffic has drained through
+both pipes. Forwarding failures and proxy shutdown remove them immediately; delayed cleanup
+cannot remove a newer connection using the same tuple. Forwarding
+headers do not populate this registry. SNI pins hold only the selected route; the ELBv2
+data plane resolves the accepted client from this same registry for forwarding and access logs.
+A request's source address resolves through it too, so CloudTrail's `sourceIPAddress`, S3 server
+access logs, a Lambda function URL event's `requestContext.http.sourceIp`, the client address a Lambda Web Function's
+app gets in `X-Forwarded-For`, CloudFront's viewer address
+(`X-Forwarded-For`, `CloudFront-Viewer-Address`, a signed URL's or cookie's `AWS:SourceIp`), the address of an IoT MQTT client
+over WebSocket (`GetConnection`, the connected lifecycle event, a custom authorizer's `aws:SourceIp`) and the EKS private
+endpoint's caller lookup see the client the proxy accepted rather
+than loopback. IAM enforcement and S3 bucket policies read it as `aws:SourceIp`
+([IAM](../services/iam.md)).
 
 ## Local CA and Server Certificate
 
@@ -95,11 +121,23 @@ A wildcard SAN matches one label only, so `*.localhost.floci.io` covers `api.loc
 
 Only a name under a local suffix is accepted: `localhost`, `localhost.floci.io`, `localhost.localstack.cloud`, `FLOCI_HOSTNAME`, the `FLOCI_BASE_URL` host, and every `FLOCI_DNS_EXTRA_SUFFIXES` entry. Any other name is refused with a warning, so a Floci certificate can never cover a public name. This only applies to the generated certificate; a user-provided one is never changed.
 
-Names are added by the custom domain operations: API Gateway `CreateDomainName`, IoT Core `CreateDomainConfiguration` with a `domainName`, and Cognito `CreateUserPoolDomain` with a `CustomDomainConfig`. The AWS operation succeeds either way; a name outside the local suffixes, or a reissue that fails, is logged as a warning.
+Names are added by the custom domain operations: API Gateway `CreateDomainName`, IoT Core `CreateDomainConfiguration` with a `domainName`, and Cognito `CreateUserPoolDomain` with a `CustomDomainConfig`. EventBridge V2 `CreateEventSource` and `DescribeEventSource` add `*.c01.events-webhook.<region>.<host>`, which covers every webhook source of that Region. The AWS operation succeeds either way; a name outside the local suffixes, or a reissue that fails, is logged as a warning.
 
 ### Containers Floci Launches
 
-Every container Floci launches, from Lambda functions and ECS or Batch tasks to the Docker backends behind RDS, ElastiCache, MWAA and Flink, and the Kubernetes Lambda pods, receives `/etc/floci-ca-bundle.pem`: the public root CAs the Floci JVM trusts, followed by the Floci CA (or your certificate file when you provide one). `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS` and `AWS_CA_BUNDLE` point at it, so curl, Python, Node.js, Go, the AWS CLI and the AWS SDKs that read `AWS_CA_BUNDLE` reach both Floci and public HTTPS sites with no setup in the workload. A variable you set on the function or task definition wins over the injected one. The JVM ignores all of these variables, so a Java workload still needs its own trust store, as shown under SDK Configuration Examples. The bundle is written to `{persistent-path}/tls/floci-ca-bundle.pem` at startup; when it is missing, or when an image has no `/etc` to copy it into, the container starts without the variables and Floci logs a warning.
+Every container Floci launches, from Lambda functions and ECS or Batch tasks to the Docker backends behind RDS, ElastiCache, MWAA and Flink, and the Kubernetes Lambda pods, receives a CA bundle (normally `/etc/floci-ca-bundle.pem`): the public root CAs the Floci JVM trusts, followed by the Floci CA (or your certificate file when you provide one). `SSL_CERT_FILE`, `CURL_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `NODE_EXTRA_CA_CERTS` and `AWS_CA_BUNDLE` point at it, so curl, Python, Node.js, Go, the AWS CLI and the AWS SDKs that read `AWS_CA_BUNDLE` reach both Floci and public HTTPS sites with no setup in the workload. A variable you set on the function or task definition wins over the injected one. The JVM ignores all of these variables, so a Java workload still needs its own trust store, as shown under SDK Configuration Examples. Floci writes one beside the bundle, `{persistent-path}/tls/floci-ca-bundle.p12` (PKCS12, no password), with the same certificates. Lambda functions on a Java runtime or from a container image (in Docker), ECS tasks, Batch jobs, Flink applications, and EMR steps, bootstrap actions and EMR Serverless job runs in the `docker` runner mode receive this store. Every JVM in them uses the path in the injected `JAVA_TOOL_OPTIONS`, saying so on its standard error (`Picked up JAVA_TOOL_OPTIONS: ...`). Floci's option gives only the store's path (`-Djavax.net.ssl.trustStore`) and comes ahead of the options the function, task or image sets, so a trust store a workload names itself replaces it, with that store's own type and password. The bundle is written to `{persistent-path}/tls/floci-ca-bundle.pem` at startup; when it is missing, or when an image has no `/etc` to copy it into, the container starts without the variables and Floci logs a warning. Floci trusts the same bundle when it fetches a JWT issuer's keys for an HTTP API authorizer or an AppSync OIDC provider, so an issuer it serves itself, a Cognito user pool for one, verifies over HTTPS.
+
+For an ECS task with `readonlyRootFilesystem`, Floci puts the PEM bundle and, when needed, the Java trust store in a dedicated read-only Docker volume. Use the injected environment variables to locate them. ECS removes the named volume during task teardown.
+
+A Lambda function on a managed runtime (Python, Node.js, Java, Ruby, .NET), launched in Docker, is given Floci's endpoint over HTTPS: `AWS_ENDPOINT_URL` and `FLOCI_ENDPOINT` name `https://<host>:<port>`, so the SDK calls Floci as it calls AWS, and a URL it presigns is `https://`, which a page served over HTTPS can use. That holds only when the function trusts Floci's CA and the server certificate names the host the function reaches Floci by (`localhost.floci.io`, `FLOCI_HOSTNAME`, or the Docker host). The endpoint stays `http://` when:
+
+- the certificate does not name that host, such as an IP from `FLOCI_DOCKER_HOST_OVERRIDE`;
+- the bundle could not be copied into the container, or a Java runtime's trust store could not;
+- the function sets one of the variables above, or names its own trust store in `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS`, or a configured Java runtime image names one there;
+- the function uses a custom runtime (`provided.al2`, `provided.al2023`) or a container image, whose binary may read none of these variables;
+- the function runs on the process launcher or on Kubernetes.
+
+A function that sets `AWS_ENDPOINT_URL` itself keeps its own value, even when it names Floci over `http://`. Every other container Floci launches keeps the endpoint over `http://`.
 
 ## User-Provided Certificates
 
@@ -116,6 +154,30 @@ docker run \
 ```
 
 When custom certificate paths are provided, `FLOCI_TLS_SELF_SIGNED` is ignored and the HTTPS server uses your certificate; no server certificate is generated. `GET /_floci/ca.pem` then returns a PEM bundle: the certificates in your certificate file first (a private key kept in that file is never served), then Floci's local CA, which is created on first use and signs the certificates Floci itself issues (IoT device certificates). Put the CA or the full chain in your certificate file if clients fetch their trust anchor from Floci; a bare leaf only lets them pin that one certificate.
+
+## Trusting Your Own CAs for Outbound Calls
+
+Some calls go out from Floci itself: an EventBridge API destination delivering an event, SNS posting to an HTTPS subscription, an API Gateway HTTP or HTTP_PROXY integration calling its backend, or Floci fetching a JWT issuer's keys. When the endpoint's certificate is issued by a private or corporate CA, Floci refuses it by default, because Floci trusts only the root CAs built into its Java runtime. Floci does not read the operating system's trust store, so adding the CA there (`update-ca-trust`, `update-ca-certificates`) has no effect.
+
+Point `FLOCI_TLS_EXTRA_CA_PATH` (config key `floci.tls.extra-ca-path`) at a PEM file holding those CA certificates:
+
+```yaml
+services:
+  floci:
+    image: floci/floci:latest
+    ports: ["4566:4566"]
+    environment:
+      FLOCI_TLS_EXTRA_CA_PATH: /certs/corp-root-ca.pem
+    volumes:
+      - ./certs/corp-root-ca.pem:/certs/corp-root-ca.pem:ro
+```
+
+- It works whether or not `FLOCI_TLS_ENABLED` is set. Floci does not need to serve HTTPS itself.
+- The CAs are added to what Floci already trusts: the JVM's root CAs, and Floci's own CA when TLS is enabled. Public endpoints keep working.
+- Floci's own clients that use them: EventBridge API destination delivery, SNS HTTPS subscriptions (the subscription confirmation and notification delivery), API Gateway HTTP and HTTP_PROXY integrations (REST, HTTP and WebSocket APIs), and the JWT issuer fetch for HTTP API JWT authorizers and AppSync OIDC providers.
+- Containers Floci launches do not receive these CAs. Their injected `SSL_CERT_FILE` points to the container bundle described in [Containers Floci Launches](#containers-floci-launches); a workload that calls such an endpoint itself configures its own CAs.
+- The file may hold several certificates. A private key kept in it is ignored.
+- A file that is missing, unreadable, or holds no certificate stops Floci at startup with a message naming the path, however the setting is given.
 
 ## WebSocket (wss://)
 

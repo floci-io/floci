@@ -10,15 +10,20 @@ management console work against the published endpoints.
 Only the **RabbitMQ** engine and the `SINGLE_INSTANCE` deployment mode are supported;
 `CreateBroker` rejects `ACTIVEMQ` and the multi-AZ deployment modes.
 
+Brokers are Regional, as on AWS: a broker is listed, described, rebooted and deleted only in the
+Region it was created in. Its name is unique in the account, across its Regions, so `CreateBroker`
+refuses a name another Region of the account already uses with a `ConflictException`.
+
 ## Supported Actions
 
 | Action | Description |
 |---|---|
 | `CreateBroker` | Provisions a RabbitMQ container and seeds the admin user |
-| `DescribeBroker` | Get broker metadata, state, and connection endpoints |
+| `DescribeBroker` | Get broker metadata, state, and connection endpoints; echoes the `CreateBroker` settings (security groups, subnets, maintenance window, storage type, authentication strategy, encryption options, and the configuration as `Configurations.Current`), and logs as a `LogsSummary` with the general log group |
 | `ListBrokers` | List all emulated brokers |
 | `DeleteBroker` | Stops and removes the RabbitMQ container |
 | `RebootBroker` | Reboots the broker |
+| `DescribeSharedResources` | Returns an empty `sharedResources` list for an existing broker (always empty, since Floci has no `UpdateBroker` to associate a resource share with the broker) |
 
 ### User management
 
@@ -66,6 +71,21 @@ authentication, and other Docker settings see [Docker Configuration](../configur
   `FLOCI_STORAGE_PRUNE_VOLUMES_ON_DELETE=true`.
 - **Readiness**: The broker state transitions to `RUNNING` once the RabbitMQ management
   API answers on its port.
+- **Restarts**: Floci removes broker containers when it shuts down. With persistent storage,
+  each broker that was `RUNNING`, or still starting, goes back to `CREATION_IN_PROGRESS` when
+  Floci starts again, and its container starts in the background, so Floci reports itself
+  ready without waiting for it. A container that outlived Floci, as when Floci is killed
+  rather than shut down, is kept when it still answers. Otherwise the broker gets a new
+  container on its volume, published on the host ports it had when they are still free, and
+  turns `RUNNING` once the management API answers. Broker containers run as the fixed
+  RabbitMQ node name `rabbit@localhost`, which names the node's data directory, so the new
+  container keeps the broker's users, vhosts and messages. The admin password Floci never
+  stores isn't needed. A broker whose container can't be started is reported
+  `CREATION_FAILED` and tried again the next time Floci starts. A broker created before node
+  names were fixed kept its data under its old container's hostname, which no new container
+  can find, so with no surviving container it is reported `CREATION_FAILED`; delete and
+  create it again. A broker `CreateBroker` failed for stays as it is, and one a crash left
+  `DELETION_IN_PROGRESS` is deleted with its container and volume.
 
 ## Examples
 

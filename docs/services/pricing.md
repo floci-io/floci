@@ -21,6 +21,10 @@ snapshot with `FLOCI_SERVICES_PRICING_SNAPSHOT_PATH`.
 | `GetPriceListFileUrl` | Returns a stub HTTPS URL; useful for code paths that validate URL presence |
 
 Pagination is supported on all list operations via `NextToken` + `MaxResults`.
+A request is checked against the constraints in the operation's AWS model, such
+as `MaxResults` from 1 to 100, at most 50 `Filters`, and a filter's `Field` and
+`Value` of at most 1024 characters, and a request that breaks one is refused with
+`InvalidParameterException`, as AWS refuses it.
 
 ## Bundled Snapshot
 
@@ -41,6 +45,44 @@ filter logic — not a comprehensive price database.
 |---|---|---|
 | `FLOCI_SERVICES_PRICING_ENABLED` | `true` | Enable or disable the service |
 | `FLOCI_SERVICES_PRICING_SNAPSHOT_PATH` | *(unset)* | Filesystem directory overriding the bundled snapshot |
+| `FLOCI_SERVICES_PRICING_AWS_PRICE_LIST` | `false` | Answer `GetProducts` from AWS's public price list files instead of the snapshot |
+| `FLOCI_SERVICES_PRICING_AWS_PRICE_LIST_URL` | `https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/index.json` | The offer index of AWS's price list files |
+
+### Reading AWS's price list files
+
+With `FLOCI_SERVICES_PRICING_AWS_PRICE_LIST=true`, `GetProducts` answers from the
+files of the [AWS Price List Bulk API](https://docs.aws.amazon.com/awsaccountbilling/latest/aboutv2/using-the-aws-price-list-bulk-api.html),
+which need no credentials. Floci looks the service up in AWS's offer index, so
+every service AWS publishes prices for can be queried, then reads:
+
+- the current file for one Region, from the service's region index, when the
+  request has a `TERM_MATCH` or `EQUALS` filter on `regionCode`;
+- the current file for every Region, from the service's version index, otherwise.
+
+Each file is downloaded once into `<persistent-path>/pricing` and downloaded
+again when AWS publishes a new version, which replaces the old copy. The indexes
+are reused while AWS's response says they are fresh (its `Cache-Control`
+max-age), and are otherwise asked for again with their `ETag`, so an unchanged
+index is not downloaded again. Floci needs network access to AWS while the
+setting is on. A connection that takes more than 10 seconds to open, or stops
+sending for 10 seconds, fails the request. Files can be large: the EC2 file for
+`us-east-1` is about 485 MB, and the EC2 file for every Region about 9.2 GB, so
+add a `regionCode` filter to EC2 queries.
+
+The products come back as AWS lists them, in the order of the file, with their
+terms of each type. A page holds at most `MaxResults` products, or 100, the most
+`GetProducts` allows, when the request names none. A `NextToken` names the file
+version it was read from: once AWS publishes a new version, the token has expired
+(`ExpiredNextTokenException`) and the query starts again without it.
+
+Cost Explorer and the BCM Pricing Calculator read their rates through the
+Pricing service, so they read AWS's files too while the setting is on. Cost
+Explorer reads every product of a Region in one pass over the file, and keeps
+the rates until AWS publishes a new version of it. AWS lists one product per
+operating system under the same usage type, so a usage line is priced at the
+product for its operation, such as `RunInstances` for Linux.
+`DescribeServices`, `GetAttributeValues`, `ListPriceLists` and
+`GetPriceListFileUrl` keep answering from the snapshot.
 
 ### Snapshot directory layout
 
@@ -112,4 +154,5 @@ for item in resp["PriceList"]:
   stub URL; the file is not served).
 - Volume discounts, Savings Plans, or Reserved Instance pricing terms beyond
   what the bundled snapshot declares.
-- Automatic refresh of the snapshot from upstream AWS.
+- Automatic refresh of the snapshot from upstream AWS. To read current prices,
+  turn on `FLOCI_SERVICES_PRICING_AWS_PRICE_LIST`.

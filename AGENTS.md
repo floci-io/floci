@@ -15,7 +15,7 @@ Floci acts as an open-source alternative to LocalStack Community.
 - Port: 4566
 - Stack:
   - Java 25
-  - Quarkus 3.39.2
+  - Quarkus 3.40.1
   - JUnit 5
   - RestAssured
   - Jackson
@@ -61,7 +61,8 @@ Floci follows a layered design:
 
 - `EmulatorConfig`
 - `ServiceRegistry`
-- `StorageBackend` + `StorageFactory`
+- `StorageBackend` + `StorageFactory`: storage from floci-core (`io.floci.core.storage`); `io.floci.aws.core.storage.StorageFactory` is the facade services inject, with AWS account and Region scoping
+- Docker container labels: floci-core's `FlociLabels` (`io.floci.core.docker`)
 - `AwsJson11Controller`
 - `AwsQueryController`
 - `AwsException` + `AwsExceptionMapper`
@@ -71,11 +72,11 @@ Floci follows a layered design:
 
 ## Package Layout
 
-- `io.github.hectorvent.floci.config`
-- `io.github.hectorvent.floci.core.common`
-- `io.github.hectorvent.floci.core.storage`
-- `io.github.hectorvent.floci.lifecycle`
-- `io.github.hectorvent.floci.services.<service>`
+- `io.floci.aws.config`
+- `io.floci.aws.core.common`
+- `io.floci.aws.core.storage`: AWS account and Region scoping over floci-core's backends
+- `io.floci.aws.lifecycle`
+- `io.floci.aws.services.<service>`
 
 Typical service structure:
 
@@ -121,15 +122,38 @@ Floci must implement real AWS wire protocols.
 Floci serves every AWS partition, not only the commercial one, so a literal that bakes
 `aws` into a code path is a bug in a GovCloud, China, ISO or EUSC deployment even when it
 prints correctly in `us-east-1`. `make partition-check` (CI: Partition Literals) inventories
-`src/main/java` for `arn:aws:` prefixes, `amazonaws.com` hosts, Route 53 hosted-zone ids,
-hand-rolled `arn:aws[a-z-]*:` regexes, `Arn.of(...)` calls with a blank region and comparisons
-with the literal `"aws"` against `tools/partition/baseline.tsv`, per file. The baseline is empty, so any new one fails.
-A literal in a new file fails, growth in an existing file fails, and a drop fails until you
-run `make partition-baseline` and commit the smaller baseline.
+`src/main/java` for `arn:aws:` prefixes, a DNS suffix of any partition (`amazonaws.com`,
+`amazonaws.com.cn`, `c2s.ic.gov`, ...: `dns-suffix`), Route 53 hosted-zone ids, a hand-rolled
+regex for an ARN's partition segment (`arn:aws[a-z-]*:`, `arn:[^:]+:`, `arn:.*:`: `arn-regex`),
+`Arn.of(...)` calls with a blank region and comparisons
+with the literal `"aws"` against `tools/partition/baseline.tsv`, per file. It also inventories
+ARNs handled by hand: `"arn:" + ...` concatenation (`arn-concat`, except a pattern built from
+`PARTITION_REGEX`), `startsWith("arn:")` checks (`arn-probe`), `split(":")` on a value named
+`*arn*`/`*Arn*`/`*ARN*` and `split(":", 6)` on any value (`arn-split`), a substring probe for a
+segment such as `contains(":sns:")`, `indexOf(":role/")` or `endsWith(":root")` (`arn-contains`),
+`lastIndexOf('/')`, `lastIndexOf(':')` or `split("/")` on an ARN-named value (`arn-slice`), an
+`"arn:%s..."` format string, `append("arn:")`, `String.join(":", "arn", ...)` or a constant
+`"arn:"` (`arn-format`), and `buildArn` or `Arn.of("iam"|"sts"|"cloudfront"|"organizations"|"route53", region, ...)`
+or `new Arn(partition, service, "", ...)` (`global-arn-region`). The sites that predate a category
+are recorded per file in the baseline, and a count only shrinks: a site in a file with no row
+fails, growth in a file fails, and a drop fails until you
+run `make partition-baseline` and commit the smaller baseline. Remove a site when you touch its
+code; never regenerate the baseline to admit a new one.
 
 - Mint ARNs through `AwsArnUtils.Arn.of(...)` / `RegionResolver.buildArn(...)`, recognise
-  them with `AwsArnUtils.isArn` / `PARTITION_REGEX`, and derive hosts from the region's
-  DNS suffix (`AwsRegions.dnsSuffixFor`).
+  them with `AwsArnUtils.isArn` / `PARTITION_REGEX`, read their fields with
+  `AwsArnUtils.parse(...)`, and derive hosts from the region's
+  DNS suffix (`AwsRegions.dnsSuffixFor`). A parameter that takes a name or an ARN, where AWS
+  answers a malformed ARN with its own error, tells the two apart with
+  `AwsArnUtils.looksLikeArn` (any value starting `arn:`); `isArn` would treat that value as a name.
+- Each hand-rolled shape has a helper. An ARN of one service and resource type is
+  `AwsArnUtils.isArnFor(value, service, resourceType)`, not a regex or `contains(":sns:")`. The
+  resource's type and id are `Arn.resourceType()` and `Arn.resourceId()`, not `lastIndexOf('/')`
+  or `split("/")`. Request input that must be an ARN goes through `AwsArnUtils.parseOrThrow`, and
+  the Region of a value that may be a name or an ARN is `AwsArnUtils.regionIfArn`. A request
+  routed to another Region takes it through `RequestContext.applyRegion`, which sets that Region's
+  partition with it. IAM and STS principals go through `AwsArnShapes`:
+  `roleName`, `isIamUser`, `isAccountRoot`, `assumedRoleToRoleArn`.
 - A regionless ARN (IAM, STS, CloudFront, Organizations, an S3 bucket) never goes through
   `Arn.of(service, "", ...)`, which silently means `aws`: use `RegionResolver.buildGlobalArn`
   for the request's partition, or `Arn.global(partition, ...)` with the resource's own
@@ -145,7 +169,11 @@ run `make partition-baseline` and commit the smaller baseline.
   legacy per-partition forms a policy may still use before matching.
 - A literal that is genuinely partition-invariant (an XML namespace URI, an S3 canned-ACL
   grantee URI) goes in `tools/partition/allowlist.yaml` with a reason, or ends its line
-  with `// partition-literal: <reason>`. Both are printed by `make partition-audit`.
+  with `// partition-literal: <reason>`. Both are printed by `make partition-audit`. An allowlist
+  pattern is matched against the line without its comments. A line that trips several categories
+  can excuse one and leave the rest counted: `// partition-literal[arn-regex]: <reason>`. A
+  validation pattern quoted verbatim from the AWS model is excused that way, with the model
+  member as the reason.
 - Tests are not scanned; only assert a partition-dependent value when the test is about
   partitions.
 
@@ -247,6 +275,30 @@ Guidelines:
 
 - Unit tests: `*ServiceTest.java`
 - Integration tests: `*IntegrationTest.java`
+- Nightly checks: `*NightlyIntegrationTest.java`, for a check too heavy for every pull request's shards
+  (multi-gigabyte images, long runs). It skips unless the JVM has `-Dnightly.checks.enabled=true`, which
+  `.github/workflows/nightly-checks.yml` sets once a day and on a pull request that adds or changes one.
+  Its images go in `.github/ci/prefetch-images.sh` keyed on its own class name, which only that
+  workflow's list carries
+- Plain test classes (no `@QuarkusTest`) run four at a time in CI, in a Surefire pass before the
+  Quarkus classes. A plain class that opens a socket declares `@ResourceLock(ParallelLocks.PORTS)`:
+  the default mode when it releases a port and binds or dials it later (`FreePorts`, a port expected
+  to refuse), `mode = ResourceAccessMode.READ` otherwise. A READ class binds its listeners to the
+  loopback address (`new ServerSocket(0, 50, InetAddress.getLoopbackAddress())`): on macOS another
+  class can bind 127.0.0.1 on a wildcard listener's port and take its loopback connections. A plain
+  class that starts a child process declares it in READ mode too: until the child execs it holds a
+  copy of every socket the JVM has open, so a listener closed meanwhile keeps its port bound. A plain class that builds the
+  `EmulatorConfig` mapping with a `SmallRyeConfigBuilder` declares
+  `@ResourceLock(ParallelLocks.CONFIG_MAPPING)`. `ParallelLocksInventoryTest` enforces these. A class
+  that shares other process-wide state takes a lock named in `ParallelLocks` (`TLS_CONFIG` for
+  `TlsConfigSource`)
+- Docker end-to-end checks: `*DockerNightlyIntegrationTest.java`, for an integration test that starts
+  real containers (a k3s node, a database engine, a sidecar, a task) and takes more than a few seconds.
+  It runs in the nightly workflow, and also on a pull request whose change it can reach: its service's
+  `src/main` package, a service it imports, `core/common/docker`, an image pin, or a test helper it names.
+  `.github/ci/select-nightly-checks.sh` picks them and its header lists the rules; a check that exercises
+  another service without importing it goes in that script's `CONSUMERS`. Keep a fast container smoke test
+  of the same path in the shards when one exists
 - Prefer package-private constructors for testability
 - Integration tests may use ordered execution when stateful behavior requires it
 
@@ -309,11 +361,16 @@ When adding functionality:
    value, while strict SDKs (Go, Java) reject the whole response. `javap -c` on the SDK
    model class shows the traits on each `SdkField`
 9. Add `<Svc>ServiceTest` and `<Svc>IntegrationTest`
-10. Document it: `docs/services/<svc>.md`, a `mkdocs.yml` nav entry, a Service Matrix row in
+10. If the service mints ARNs or AWS hosts (`buildArn`, `Arn.of`, `new AwsArnUtils.Arn`, `dnsSuffixFor`, `AwsEndpoints`,
+   or a `"arn:" + ...` concatenation),
+   add a case to `PartitionCrossServiceSmokeIntegrationTest` and its `COVERED_PACKAGES`, or a row
+   with a reason to `src/test/resources/partition/smoke-exemptions.tsv`;
+   `PartitionSmokeInventoryTest` fails until one of the two exists
+11. Document it: `docs/services/<svc>.md`, a `mkdocs.yml` nav entry, a Service Matrix row in
    `docs/services/index.md`, and a row in the README category table
-11. Register the handler in `tools/docs/services.yaml`, then run `make docs-sync` and
+12. Register the handler in `tools/docs/services.yaml`, then run `make docs-sync` and
     `make docs-check`
-12. Add a `TestFixtures` client factory and a `<Svc>Test` in `compatibility-tests/sdk-test-java`
+13. Add a `TestFixtures` client factory and a `<Svc>Test` in `compatibility-tests/sdk-test-java`
 
 ---
 
@@ -364,6 +421,13 @@ the registry and stubs what nothing serves; never add type-specific code to it.
 10. A schema `readOnlyProperties` entry you cannot set goes in
     `src/test/resources/cloudformation/getatt-attribute-gaps.tsv` with a reason;
     `CfnSchemaCoverageTest` requires every unset attribute to be fixed or recorded.
+    A new type also needs its row in `schema-surface.tsv` (same directory): run
+    `make cfn-schema-surface-sync`. A provisioner arm that decides drops (reads `ctx.changes(...).dropped()`)
+    records, for each writable property it reads, what a drop does in `drop-policy.tsv` (same
+    directory). A writable property the provisioner never reads goes in
+    `src/main/resources/cloudformation/writable-property-gaps.tsv`, which Floci reads to name it in the
+    resource's stack event; start its reason with "rejected" only when the provisioner refuses it with
+    a ValidationError, which leaves it out of that.
 
 References: `SqsCfnProvisioner` (smallest), `Ec2LaunchTemplateCfnProvisioner`
 (update-in-place and replacement), `LogsCfnProvisioner` (reconcile-vs-replace update).
@@ -429,21 +493,19 @@ Floci-side rules:
   (`case Node(var left, var right) ->`), where naming the component types is pure
   noise.
 - **Import the classes you use. Do not write fully-qualified names inline.**
-  `new ArrayList<>()`, never `new java.util.ArrayList<>()`. The only reason to
-  qualify inline is a genuine name collision inside one file: import the type used
-  more often, qualify the other, and leave a short comment naming the clash.
-  Real examples in this repo are `apigateway` versus `apigatewayv2` model types,
-  CDI `jakarta.enterprise.inject.Instance` versus the EC2 model `Instance`,
-  `jakarta.inject.Provider` versus `jakarta.ws.rs.ext.Provider`, and a service's
-  own `Record` model versus `java.lang.Record`.
+  `new ArrayList<>()`, never `new java.util.ArrayList<>()`. Qualify inline only for
+  a genuine name clash inside one file: import the type used more often, qualify the
+  other, and leave a short comment naming the clash. Checkstyle (`NoFqcn`) enforces
+  this except in the files listed in `tools/checkstyle/suppressions.xml`.
 
 ### Imports
 
 - No wildcard imports in `src/main`. Static wildcards stay fine in tests, where
   `Assertions.*`, `Mockito.*` and `Matchers.*` are the established idiom.
-- Import order: non-`java`/`javax` imports alphabetically, then `java.*` and
-  `javax.*` last. This is the IntelliJ default layout and what most of the tree
-  already uses.
+- Import order: non-`java`/`javax` imports, then `javax.*`, then `java.*`, then
+  static imports. Alphabetize each group. Separate the non-JDK, JDK, and static
+  sections with a blank line; no blank line is needed between `javax` and `java`.
+  This follows IntelliJ's default layout and is enforced by Checkstyle.
 
 ### Conventions the codebase already follows
 
@@ -455,7 +517,7 @@ not a precedent.
 - JBoss Logging, in a field named `LOG`, using the parameterized `...v()` form.
   No string concatenation in log calls.
 - No `printStackTrace`, anywhere. No `System.out` or `System.err` in `src/main`; the
-  one exception is the CLI entry point `io.github.hectorvent.floci.tools.ami.AmiImageTool`,
+  one exception is the CLI entry point `io.floci.aws.tools.ami.AmiImageTool`,
   where stdout is the program's output. A few tests print a failure repro just before
   failing, which is the only good reason to print from a test: an assertion message
   usually says it better.

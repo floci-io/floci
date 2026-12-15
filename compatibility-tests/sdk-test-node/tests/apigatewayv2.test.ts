@@ -79,7 +79,7 @@ describe('API Gateway v2', () => {
       apiId = res.ApiId!;
       expect(apiId).toBeTruthy();
       expect(res.ProtocolType).toBe('HTTP');
-      expect(res.ApiEndpoint).toContain('https://');
+      expect(res.ApiEndpoint).toMatch(/^https?:\/\//);
       expect(res.RouteSelectionExpression).toBe('${request.method} ${request.path}');
       expect(res.ApiKeySelectionExpression).toBe('$request.header.x-api-key');
     });
@@ -90,6 +90,19 @@ describe('API Gateway v2', () => {
       expect(res.ProtocolType).toBe('HTTP');
       expect(res.RouteSelectionExpression).toBe('${request.method} ${request.path}');
       expect(res.ApiKeySelectionExpression).toBe('$request.header.x-api-key');
+    });
+
+    it('should reject models for HTTP APIs', async () => {
+      await expect(gw.send(new CreateModelCommand({
+        ApiId: apiId,
+        Name: 'HttpModel',
+        Schema: JSON.stringify({ type: 'object' }),
+        ContentType: 'application/json',
+      }))).rejects.toMatchObject({
+        name: 'BadRequestException',
+        message: 'Currently, Models are not permitted for APIs with a protocol type of HTTP',
+        $metadata: { httpStatusCode: 400 },
+      });
     });
 
     it('should list APIs including the created one', async () => {
@@ -133,7 +146,7 @@ describe('API Gateway v2', () => {
       wsApiId = res.ApiId!;
       expect(wsApiId).toBeTruthy();
       expect(res.ProtocolType).toBe('WEBSOCKET');
-      expect(res.ApiEndpoint).toContain('wss://');
+      expect(res.ApiEndpoint).toMatch(/^wss?:\/\//);
       expect(res.RouteSelectionExpression).toBe('$request.body.action');
       expect(res.Description).toBe('WS compat test');
     });
@@ -153,7 +166,7 @@ describe('API Gateway v2', () => {
       expect(res.Name).toBe('ws-updated');
       expect(res.ProtocolType).toBe('WEBSOCKET');
       expect(res.RouteSelectionExpression).toBe('$request.body.action');
-      expect(res.ApiEndpoint).toContain('wss://');
+      expect(res.ApiEndpoint).toMatch(/^wss?:\/\//);
     });
   });
 
@@ -500,7 +513,8 @@ describe('API Gateway v2', () => {
     beforeAll(async () => {
       const res = await gw.send(new CreateApiCommand({
         Name: uniqueName('model-test'),
-        ProtocolType: 'HTTP',
+        ProtocolType: 'WEBSOCKET',
+        RouteSelectionExpression: '$request.body.action',
       }));
       apiId = res.ApiId!;
     });

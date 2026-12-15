@@ -11,6 +11,8 @@ import software.amazon.awssdk.http.SdkHttpFullRequest;
 import software.amazon.awssdk.http.SdkHttpMethod;
 import software.amazon.awssdk.services.cloudwatch.model.Dimension;
 
+import javax.xml.XMLConstants;
+import javax.xml.parsers.DocumentBuilderFactory;
 import java.io.ByteArrayInputStream;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -23,8 +25,6 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
-import javax.xml.XMLConstants;
-import javax.xml.parsers.DocumentBuilderFactory;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -41,9 +41,14 @@ final class MetricFilterQueryAssertions {
         return STATISTICS.stream().filter(expected::has).toList();
     }
 
+    static List<String> recordedStatistics(JsonNode expected) {
+        return expected != null && expected.has("Sum") ? recorded(expected) : List.of();
+    }
+
     static void assertSeries(String namespace, String metric, Instant minute,
                              List<Dimension> dimensions, JsonNode expected) throws Exception {
-        boolean present = expected != null && expected.has("Sum");
+        List<String> recorded = recordedStatistics(expected);
+        boolean present = !recorded.isEmpty();
         Map<String, String> params = window(minute);
         params.put("Namespace", namespace);
         params.put("MetricName", metric);
@@ -57,13 +62,13 @@ final class MetricFilterQueryAssertions {
         assertThat(points.getLength()).isEqualTo(present ? 1 : 0);
         if (present) {
             assertThat(Instant.parse(points.item(0).getTextContent())).isEqualTo(minute);
-            for (String stat : recorded(expected)) {
+            for (String stat : recorded) {
                 assertThat(Double.parseDouble(text(stats.getDocumentElement(), stat))).as(stat)
                         .isEqualTo(expected.get(stat).asDouble());
             }
             assertThat(text(stats.getDocumentElement(), "Unit")).isEqualTo("Count");
         }
-        for (String stat : present ? recorded(expected) : STATISTICS) {
+        for (String stat : present ? recorded : STATISTICS) {
             params = window(minute);
             String prefix = "MetricDataQueries.member.1.";
             params.put(prefix + "Id", "probe");

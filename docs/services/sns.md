@@ -12,8 +12,18 @@
 | `ListTopics` | List all topics |
 | `GetTopicAttributes` | Get topic configuration |
 | `SetTopicAttributes` | Update topic configuration |
+| `AddPermission` | Add a labelled statement to a topic's access policy |
+| `RemovePermission` | Remove a labelled statement from a topic's access policy |
 | `GetSMSAttributes` | Read account SMS preferences in this region |
 | `SetSMSAttributes` | Set account SMS preferences in this region |
+| `GetSMSSandboxAccountStatus` | Report whether the account is in the SMS sandbox (always outside it) |
+| `CreateSMSSandboxPhoneNumber` | Add a sandbox destination number and text it a verification code |
+| `VerifySMSSandboxPhoneNumber` | Verify a sandbox number with the code it was sent |
+| `DeleteSMSSandboxPhoneNumber` | Remove a sandbox number |
+| `ListSMSSandboxPhoneNumbers` | List sandbox numbers and their verification status |
+| `CheckIfPhoneNumberIsOptedOut` | Check whether a number has opted out of SMS (never, in Floci) |
+| `ListPhoneNumbersOptedOut` | List numbers opted out of SMS (always empty) |
+| `OptInPhoneNumber` | Opt a number back in to SMS |
 | `Subscribe` | Subscribe an endpoint (SQS, HTTP, Lambda, email) |
 | `Unsubscribe` | Remove a subscription |
 | `ListSubscriptions` | List all subscriptions |
@@ -42,6 +52,49 @@ names; omitting the list returns all configured preferences. In Floci, setting a
 clears that preference. SMS delivery
 remains mocked, so these settings do not generate delivery
 reports or CloudWatch delivery logs.
+
+`AddPermission` and `RemovePermission` edit the topic's `Policy` attribute the way AWS does: the
+label becomes the statement's `Sid` and each account becomes its `root` principal. A topic with no
+policy set starts from the default one AWS gives a new topic, and `GetTopicAttributes` returns it.
+A policy may only grant SNS's own actions: `AddPermission`, and a `Policy` set through
+`SetTopicAttributes` or `CreateTopic`, answer `InvalidParameter` ("Policy statement action out of
+service scope!") for an `sns:` action SNS does not have, such as `sns:PublishBatch`, which AWS
+covers with `sns:Publish`. `Receive` is accepted, and action names in a policy are matched
+ignoring case. Wildcards, `NotAction` and other services' actions are not checked.
+Under IAM enforcement the topic policy decides what AWS services may publish to the topic, such as
+[SES's event destinations and notifications](ses.md#iam-enforcement), and takes part in an IAM
+caller's request the way any [resource-based policy](iam.md#resource-based-policies) does when the
+request names the topic in a JSON-protocol body. A Query-protocol request carries the topic in its
+form body, which enforcement does not read yet, so the topic policy plays no part in it. A
+Query-protocol request that IAM enforcement refuses answers `AuthorizationError` (HTTP 403), the
+error every SNS operation lists for a caller denied access, which SDKs raise as
+`AuthorizationErrorException`.
+
+## SMS sandbox and opt-out
+
+A new AWS account starts in the SMS sandbox, where it can only text verified numbers. Floci
+delivers SMS to any number, so `GetSMSSandboxAccountStatus` reports `IsInSandbox: false`, which
+is how it actually behaves. The sandbox number calls still work, per account and region, without
+the limits AWS lifts once an account leaves the sandbox (ten verified numbers, and no deleting a
+number until 24 hours after its last verification attempt). `CreateSMSSandboxPhoneNumber` texts a
+six-digit code the way every SMS is sent here, so a test reads it back from the inspection
+endpoint and passes it to `VerifySMSSandboxPhoneNumber`:
+
+```bash
+aws sns create-sms-sandbox-phone-number --phone-number +15555550100 --endpoint-url $AWS_ENDPOINT_URL
+curl -s "$AWS_ENDPOINT_URL/_aws/sns?phone=%2B15555550100"   # {"messages":[{"Message":"Your verification code is 123456", ...}]}
+aws sns verify-sms-sandbox-phone-number --phone-number +15555550100 --one-time-password 123456 \
+  --endpoint-url $AWS_ENDPOINT_URL
+```
+
+A wrong code fails with `VerificationException` and the number stays `Pending`. AWS requires the
+error's `Status` member but documents no values for it, so Floci picks one: the number's verification
+status, `Pending`. `Pending` and `Verified` are the only statuses SNS publishes for a sandbox number,
+and the developer guide reads a number left `Pending` as an unsuccessful verification.
+
+AWS opts a number out when its owner replies STOP. Nothing reaches Floci that way, so no number is
+ever opted out: `CheckIfPhoneNumberIsOptedOut` answers `false`, `ListPhoneNumbersOptedOut` is
+empty, and `OptInPhoneNumber` only checks that the number is in E.164 format.
 
 ## Configuration
 
@@ -100,12 +153,52 @@ Supported subscription protocols:
 
 For `FilterPolicyScope=MessageBody`, nested policy objects descend into JSON objects and arrays.
 An object inside an array matches when one array element satisfies the complete nested policy.
+As on AWS, a policy is matched on dot-joined paths, so a dot in a policy key names a nested path:
+`{"store.city": ["seattle"]}` is the same rule as `{"store": {"city": ["seattle"]}}`. Keys under one
+array still have to match within one element, however the policy spells them; a key inside an
+`$or` clause can match a different element than the keys outside it. Floci also reads a dot in a
+body key as a nested path, which follows the same dot-joined matching but was not measured against
+SNS: `{"store.city": "seattle"}` matches the rule above, a `store` object's own `city` wins over it,
+beside a `store` array it counts as one more element, and it never changes the value of `store`
+itself.
 
 For SQS subscriptions, Floci retries a failed delivery up to three times total, with two immediate
 retries. If all attempts fail and the subscription has a `RedrivePolicy` containing a valid
 `deadLetterTargetArn` for an SQS queue, Floci sends the original notification to that queue. SNS
 `Publish` still returns its message ID after downstream delivery fails. This is a bounded local
 policy; it does not reproduce AWS delivery retry timing or scale.
+
+## HTTP and HTTPS delivery retries
+
+Floci retries an `http`/`https` notification the way AWS does: a `5xx` or `429` answer, or an
+endpoint that cannot be reached (connection refused, timeout), is retried by the subscription's
+effective delivery policy, and any other answer, such as `400` or `404`, is a permanent failure
+that is not retried. Retries are scheduled, so a slow or failing endpoint never holds up `Publish`
+or other subscribers.
+
+The policy is the subscription's `DeliveryPolicy` `healthyRetryPolicy`, unless the topic's
+`DeliveryPolicy` sets `http.disableSubscriptionOverrides`, then the topic's
+`http.defaultHealthyRetryPolicy`, then the AWS default advertised in `EffectiveDeliveryPolicy`:
+3 retries, 20 seconds apart. Floci honors `numRetries`, the no-delay (`numNoDelayRetries`),
+pre-backoff (`numMinDelayRetries`), backoff and post-backoff (`numMaxDelayRetries`) phases,
+`minDelayTarget`, `maxDelayTarget` and `backoffFunction`. AWS publishes the shape of each backoff
+function but not its formula, so the backoff delays between the two targets are close to AWS's,
+not identical, and Floci adds no jitter. Throttle and request policies are not applied.
+
+When a notification fails permanently or runs out of retries and the subscription has a
+`RedrivePolicy` naming an SQS queue, Floci sends the notification body to that queue, as AWS does.
+Otherwise it is dropped with a warning in the log. The `SubscriptionConfirmation` is posted once.
+
+Pending retries are held in memory and, as on AWS, bounded only per message by the delivery policy.
+Deleting the subscription or its topic cancels its pending retries, and a state reset
+(`POST /_floci/state/reset`) or shutdown cancels them all.
+
+```bash
+aws sns set-subscription-attributes --subscription-arn "$SUB_ARN" \
+  --attribute-name DeliveryPolicy \
+  --attribute-value '{"healthyRetryPolicy":{"numRetries":5,"numNoDelayRetries":1,"minDelayTarget":1,"maxDelayTarget":10,"backoffFunction":"exponential"}}' \
+  --endpoint-url http://localhost:4566
+```
 
 ## HTTP and HTTPS endpoint addresses
 
@@ -196,6 +289,8 @@ unwrapped.
 A topic whose name ends in `.fifo` is a FIFO topic. `Publish` and `PublishBatch` require a
 `MessageGroupId`, and a message is deduplicated against its `MessageDeduplicationId` for five
 minutes. Set `ContentBasedDeduplication` on the topic to derive that id from the message body.
+`PublishBatch` refuses the whole request for a bad message attribute. For another error in an entry, such as a
+bad `Subject`, it refuses the whole request on a FIFO topic and only that entry on a standard topic.
 
 The `FifoThroughputScope` attribute decides how wide that deduplication reaches:
 

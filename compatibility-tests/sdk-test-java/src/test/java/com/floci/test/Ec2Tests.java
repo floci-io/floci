@@ -1,7 +1,6 @@
 package com.floci.test;
 
 import org.junit.jupiter.api.*;
-import software.amazon.awssdk.regions.RegionMetadata;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.*;
 import software.amazon.awssdk.services.ec2.model.Tag;
@@ -37,6 +36,32 @@ class Ec2Tests {
     static void setup() {
         ec2 = TestFixtures.ec2Client();
         keyName = "sdk-test-key";
+    }
+
+    @Test
+    @Order(-1)
+    void spotRequestsPreserveOriginalUserData() {
+        String encoded = "/w";
+        SpotInstanceRequest request = ec2.requestSpotInstances(RequestSpotInstancesRequest.builder()
+                .instanceCount(1)
+                .launchSpecification(RequestSpotLaunchSpecification.builder()
+                        .imageId("ami-0abcdef1234567890")
+                        .instanceType(InstanceType.T3_MICRO)
+                        .userData(encoded).build())
+                .build()).spotInstanceRequests().get(0);
+        try {
+            assertThat(request.launchSpecification().userData()).isEqualTo(encoded);
+            assertThat(ec2.describeSpotInstanceRequests(DescribeSpotInstanceRequestsRequest.builder()
+                    .spotInstanceRequestIds(request.spotInstanceRequestId()).build())
+                    .spotInstanceRequests().get(0).launchSpecification().userData()).isEqualTo(encoded);
+            assertThat(ec2.describeInstanceAttribute(DescribeInstanceAttributeRequest.builder()
+                    .instanceId(request.instanceId()).attribute(InstanceAttributeName.USER_DATA).build())
+                    .userData().value()).isEqualTo(encoded);
+        } finally {
+            ec2.terminateInstances(TerminateInstancesRequest.builder().instanceIds(request.instanceId()).build());
+            ec2.cancelSpotInstanceRequests(CancelSpotInstanceRequestsRequest.builder()
+                    .spotInstanceRequestIds(request.spotInstanceRequestId()).build());
+        }
     }
 
     @Test
@@ -203,6 +228,8 @@ class Ec2Tests {
     void describeAvailabilityZones() {
         DescribeAvailabilityZonesResponse resp = ec2.describeAvailabilityZones();
         assertThat(resp.availabilityZones()).hasSize(3);
+        assertThat(resp.availabilityZones()).allSatisfy(zone ->
+                assertThat(zone.networkBorderGroup()).isEqualTo(TestFixtures.region().id()));
     }
 
     @Test
@@ -450,7 +477,7 @@ class Ec2Tests {
         CreateSubnetResponse resp = ec2.createSubnet(CreateSubnetRequest.builder()
                 .vpcId(vpcId)
                 .cidrBlock("10.0.1.0/24")
-                .availabilityZone("us-east-1a")
+                .availabilityZone(TestFixtures.availabilityZone())
                 .tagSpecifications(
                         TagSpecification.builder()
                                 .resourceType(ResourceType.SUBNET)
@@ -830,8 +857,42 @@ class Ec2Tests {
     void createTags() {
         ec2.createTags(CreateTagsRequest.builder()
                 .resources(instanceId)
-                .tags(software.amazon.awssdk.services.ec2.model.Tag.builder().key("Name").value("sdk-test-instance").build())
+                .tags(Tag.builder().key("Name").value("sdk-test-instance").build())
                 .build());
+    }
+
+    @Test
+    @Order(52)
+    @DisplayName("DescribeTags - paginator pages with MaxResults and honours tag:<key>")
+    void describeTagsPaginatesAndFiltersByTagKey() {
+        String pagedVpcId = ec2.createVpc(CreateVpcRequest.builder().cidrBlock("10.98.0.0/16").build())
+                .vpc().vpcId();
+        try {
+            List<Tag> tags = new ArrayList<>();
+            for (int i = 1; i <= 12; i++) {
+                tags.add(Tag.builder().key(String.format("Page%02d", i)).value(i == 1 ? "TeamA" : "v").build());
+            }
+            ec2.createTags(CreateTagsRequest.builder().resources(pagedVpcId).tags(tags).build());
+            Filter byId = Filter.builder().name("resource-id").values(pagedVpcId).build();
+
+            List<DescribeTagsResponse> pages = ec2.describeTagsPaginator(DescribeTagsRequest.builder()
+                    .filters(byId).maxResults(5).build()).stream().toList();
+            assertThat(pages).extracting(page -> page.tags().size()).containsExactly(5, 5, 2);
+            assertThat(pages.get(2).nextToken()).isNull();
+            assertThat(pages.stream().flatMap(page -> page.tags().stream()).map(TagDescription::key).distinct())
+                    .hasSize(12);
+
+            assertThat(ec2.describeTags(DescribeTagsRequest.builder()
+                    .filters(byId, Filter.builder().name("tag:Page01").values("Team?").build())
+                    .build()).tags())
+                    .singleElement()
+                    .satisfies(tag -> {
+                        assertThat(tag.key()).isEqualTo("Page01");
+                        assertThat(tag.resourceType()).isEqualTo(ResourceType.VPC);
+                    });
+        } finally {
+            ec2.deleteVpc(DeleteVpcRequest.builder().vpcId(pagedVpcId).build());
+        }
     }
 
     @Test
@@ -974,9 +1035,7 @@ class Ec2Tests {
     }
 
     private static String reversedDnsSuffix() {
-        RegionMetadata metadata = TestFixtures.region().metadata();
-        List<String> labels = new ArrayList<>(List.of(
-                (metadata == null ? "amazonaws.com" : metadata.partition().dnsSuffix()).split("\\.")));
+        List<String> labels = new ArrayList<>(List.of(TestFixtures.dnsSuffix().split("\\.")));
         Collections.reverse(labels);
         return String.join(".", labels);
     }
@@ -1012,7 +1071,7 @@ class Ec2Tests {
         String endpointId = null;
         try {
             ownSubnetId = ec2.createSubnet(CreateSubnetRequest.builder()
-                    .vpcId(vpcId).cidrBlock("10.0.90.0/24").availabilityZone("us-east-1a")
+                    .vpcId(vpcId).cidrBlock("10.0.90.0/24").availabilityZone(TestFixtures.availabilityZone())
                     .build()).subnet().subnetId();
             ownGroupId = ec2.createSecurityGroup(CreateSecurityGroupRequest.builder()
                     .groupName("vpce-eni-sdk-test").description("endpoint interface ids")
@@ -1027,6 +1086,8 @@ class Ec2Tests {
                             .securityGroupIds(ownGroupId)
                             .build());
             endpointId = created.vpcEndpoint().vpcEndpointId();
+            assertThat(created.vpcEndpoint().ipAddressType()).isEqualTo(IpAddressType.IPV4);
+            assertThat(created.vpcEndpoint().stateAsString()).isEqualTo("available");
 
             // Asserted on the CREATE response and again on DESCRIBE, because Terraform
             // reads the ids from one and then re-reads them from the other between plan
@@ -1039,6 +1100,14 @@ class Ec2Tests {
             DescribeVpcEndpointsResponse described = ec2.describeVpcEndpoints(
                     DescribeVpcEndpointsRequest.builder().vpcEndpointIds(endpointId).build());
             VpcEndpoint ep = described.vpcEndpoints().get(0);
+            assertThat(ep.ipAddressType()).isEqualTo(IpAddressType.IPV4);
+            assertThat(ep.stateAsString()).isEqualTo("available");
+            ec2.modifyVpcEndpoint(ModifyVpcEndpointRequest.builder().vpcEndpointId(endpointId)
+                    .ipAddressType(IpAddressType.DUALSTACK).build());
+            assertThat(ec2.describeVpcEndpoints(DescribeVpcEndpointsRequest.builder()
+                    .vpcEndpointIds(endpointId).build()).vpcEndpoints().get(0).ipAddressType())
+                    .isEqualTo(IpAddressType.DUALSTACK);
+
 
             assertThat(ep.networkInterfaceIds())
                     .as("DescribeVpcEndpoints response")

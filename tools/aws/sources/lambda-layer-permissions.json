@@ -1,0 +1,18 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/lambda/latest/dg/adding-layers.html"
+    ],
+    "fetcher": "tools/aws/fetch_lambda_layer_permissions.py",
+    "retrieved": "2026-11-29",
+    "note": "Each sentence of the adding-layers page asking for permission to call an API, copied as it stands with its paragraph, with the action it names and the resource it names it on."
+  },
+  "apiPermissions": [
+    {
+      "paragraph": "Make sure that you have permission to call the GetLayerVersion API on the layer version. For Event Functions in your AWS account, you must have this permission in your user policy. To use a layer in another account, the owner of that account must grant your account permission in a resource-based policy. For examples, see Granting Lambda layer access to other accounts.",
+      "sentence": "Make sure that you have permission to call the GetLayerVersion API on the layer version.",
+      "action": "lambda:GetLayerVersion",
+      "on": "layer version"
+    }
+  ]
+}

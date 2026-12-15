@@ -28,13 +28,19 @@ from two sources and a rule:
   `endpoints.json` omits some of those, so each partition's `services` adds them, recorded again
   under `servicesFromRulesets`. Only a service `endpoints.json` lists in some partition is added:
   a service it lists nowhere stays unknown everywhere rather than present in a few partitions.
+- botocore's `signin` endpoint ruleset, for `signinHost`: the host AWS Sign-In's data plane is
+  served on in each partition (`{region}.signin.amazonaws.cn`), which no partition output can
+  build because the domain is not the DNS suffix. Only the plain branches count (no FIPS, no
+  dual-stack, not the control plane and not the OAuth endpoint); a partition the ruleset names in
+  none of them gets no `signinHost`.
 - The AWS CDK's `region-info/lib/aws-entities.ts` (Apache-2.0), whose ordered region list
   carries two rule markers: regions before `RULE_S3_WEBSITE_REGIONAL_SUBDOMAIN` use the
   legacy `s3-website-<region>` endpoint form, and commercial regions after
   `RULE_CLASSIC_PARTITION_BECOMES_OPT_IN` are opt-in (DescribeRegions omits them by default).
   botocore publishes neither fact. Read from `--cdk` or `local/aws/aws-cdk`; when the checkout
-  is absent (CI), the two flags are carried over from the existing output file, and a region
-  with nothing to carry is an error rather than a guess.
+  is absent (CI), or with `--carry-region-flags` (`make botocore-bump`, so a bump takes nothing
+  from aws-cdk), the two flags are carried over from the existing output file, and a region with
+  nothing to carry is an error rather than a guess.
 
 Run from anywhere in the repo:
     python3 tools/aws/regen_partitions.py            # rewrite the vendored file in place
@@ -105,6 +111,19 @@ def service_model(version_dir: Path) -> Path | None:
         if (version_dir / name).is_file():
             return version_dir / name
     return None
+
+
+def version_dirs(model_dir: Path) -> list[Path]:
+    """A botocore model's directory for each API version holding a service model, oldest first: the
+    last is what current SDKs send."""
+    return sorted(path for path in model_dir.iterdir() if path.is_dir() and service_model(path) is not None)
+
+
+def latest_version(model_dir: Path) -> Path | None:
+    """A botocore model's directory for its latest API version holding a service model, which is
+    what current SDKs send, or None when no version holds one."""
+    versions = version_dirs(model_dir)
+    return versions[-1] if versions else None
 
 
 def ruleset_file(version_dir: Path) -> Path | None:
@@ -247,11 +266,65 @@ def collect_ruleset_partitions(botocore_data: Path) -> dict[str, list[str]]:
     return {prefix: sorted(partitions) for prefix, partitions in sorted(by_prefix.items())}
 
 
+SIGNIN_SERVICE = "signin"
+SIGNIN_URL_RE = re.compile(r"https://\{Region\}\.([a-z0-9-]+(?:\.[a-z0-9-]+)+)")
+
+
+def boolean_condition(condition: dict) -> tuple[str, bool] | None:
+    """The `(parameter, value)` a `booleanEquals(<parameter>, <literal>)` condition tests."""
+    if condition.get("fn") != "booleanEquals":
+        return None
+    argv = condition.get("argv", [])
+    if len(argv) != 2:
+        return None
+    for parameter, value in ((argv[0], argv[1]), (argv[1], argv[0])):
+        if isinstance(parameter, dict) and isinstance(parameter.get("ref"), str) and isinstance(value, bool):
+            return parameter["ref"], value
+    return None
+
+
+def signin_hosts(rules: list[dict], inherited: tuple[dict, ...] = ()) -> dict[str, str]:
+    """Partition id -> `{region}.signin.<domain>`, from the ruleset branches a plain data-plane
+    call resolves through: one partition named, FIPS and dual-stack both tested false, and a URL
+    that is the region followed by a literal domain. The control-plane and OAuth branches test
+    neither flag false, so they never match."""
+    hosts: dict[str, str] = {}
+    for rule in rules:
+        conditions = inherited + tuple(rule.get("conditions", []))
+        if rule.get("type") == "tree":
+            found = signin_hosts(rule.get("rules", []), conditions)
+        elif rule.get("type") == "endpoint":
+            url = rule.get("endpoint", {}).get("url")
+            match = SIGNIN_URL_RE.fullmatch(url) if isinstance(url, str) else None
+            named = {partition_name_condition(c) for c in conditions} - {None}
+            flags = dict(filter(None, (boolean_condition(c) for c in conditions)))
+            plain = flags.get("UseFIPS") is False and flags.get("UseDualStack") is False
+            found = {named.pop(): "{region}." + match.group(1)} if match and plain and len(named) == 1 else {}
+        else:
+            found = {}
+        for partition_id, host in found.items():
+            if hosts.setdefault(partition_id, host) != host:
+                raise ValueError(f"signin ruleset: {partition_id} resolves to both {hosts[partition_id]} and {host}")
+    return hosts
+
+
+def collect_signin_hosts(botocore_data: Path) -> dict[str, str]:
+    """Partition id -> AWS Sign-In data-plane host template, or {} when botocore has no model."""
+    service_dir = botocore_data / SIGNIN_SERVICE
+    if not service_dir.is_dir():
+        return {}
+    versions = sorted(v for v in service_dir.iterdir() if ruleset_file(v) is not None)
+    if not versions:
+        return {}
+    return signin_hosts(load_model(ruleset_file(versions[-1])).get("rules", []))
+
+
 def build(partitions_doc: dict, endpoints_doc: dict, entities: list[str] | None,
           carried: dict | None, provenance: str,
           signing_names: dict[str, list[str]] | None = None,
           rulesets: dict[str, list[str]] | None = None,
-          self_signed: set[str] | None = None) -> dict:
+          self_signed: set[str] | None = None,
+          signin: dict[str, str] | None = None) -> dict:
     endpoint_partitions = {p["partition"]: p for p in endpoints_doc["partitions"]}
     listed_anywhere = {service for p in endpoints_doc["partitions"] for service in p.get("services", {})}
     if signing_names is not None and self_signed is not None:
@@ -283,8 +356,9 @@ def build(partitions_doc: dict, endpoints_doc: dict, entities: list[str] | None,
             elif region_id in carried_flags:
                 opt_in, dash = carried_flags[region_id]
             else:
-                raise ValueError(f"{region_id}: no aws-cdk checkout to derive optIn/s3WebsiteDashForm from and "
-                                 f"nothing to carry over from {OUTPUT.name}; run with local/aws/aws-cdk present")
+                raise ValueError(f"{region_id}: optIn/s3WebsiteDashForm come from the aws-cdk checkout and there is "
+                                 f"nothing to carry over from {OUTPUT.name}; run tools/aws/regen_partitions.py "
+                                 f"with local/aws/aws-cdk present")
             regions.append({
                 "id": region_id,
                 "description": descriptions[region_id],
@@ -335,6 +409,8 @@ def build(partitions_doc: dict, endpoints_doc: dict, entities: list[str] | None,
             "globalServices": global_services,
             "s3DualStackRegions": s3_dualstack_regions,
         })
+        if partition_id in (signin or {}):
+            result_partitions[-1]["signinHost"] = signin[partition_id]
     result_partitions.sort(key=lambda p: (p["id"] != COMMERCIAL, p["id"]))
     return {
         "_source": {
@@ -361,8 +437,12 @@ def generate(botocore_data: Path, provenance: str, cdk_root: Path | None, existi
     if cdk_root is not None and (cdk_root / CDK_ENTITIES).exists():
         entities = parse_cdk_entities((cdk_root / CDK_ENTITIES).read_text(encoding="utf-8"))
     carried = load_json(existing) if existing.exists() else None
-    return build(partitions_doc, endpoints_doc, entities, carried, provenance, collect_signing_names(botocore_data),
-                 collect_ruleset_partitions(botocore_data), collect_self_signed_prefixes(botocore_data))
+    document = build(partitions_doc, endpoints_doc, entities, carried, provenance, collect_signing_names(botocore_data),
+                     collect_ruleset_partitions(botocore_data), collect_self_signed_prefixes(botocore_data),
+                     collect_signin_hosts(botocore_data))
+    if cdk_root is None and carried is not None and "regionFlags" in carried.get("_source", {}):
+        document["_source"]["regionFlags"] = carried["_source"]["regionFlags"]
+    return document
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -370,11 +450,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--check", action="store_true", help="exit 1 when the vendored file differs from a fresh generation")
     parser.add_argument("--botocore-data", type=Path, help="botocore data directory (partitions.json, endpoints.json)")
     parser.add_argument("--cdk", type=Path, default=LOCAL_CDK, help="aws-cdk checkout root (default: local/aws/aws-cdk)")
+    parser.add_argument("--carry-region-flags", action="store_true",
+                        help="keep the existing optIn and s3WebsiteDashForm flags instead of reading the aws-cdk checkout")
     parser.add_argument("--output", type=Path, default=OUTPUT, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
 
     botocore_data, provenance = resolve_botocore_data(args.botocore_data)
-    document = generate(botocore_data, provenance, args.cdk, args.output)
+    document = generate(botocore_data, provenance, None if args.carry_region_flags else args.cdk, args.output)
     rendered = render(document)
     rel = args.output.relative_to(REPO_ROOT) if args.output.is_relative_to(REPO_ROOT) else args.output
 

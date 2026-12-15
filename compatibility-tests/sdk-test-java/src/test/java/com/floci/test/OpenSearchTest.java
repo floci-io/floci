@@ -92,6 +92,25 @@ class OpenSearchTest {
 
         assertThat(response.domainStatus().domainName()).isEqualTo(DOMAIN_NAME);
         domainEndpoint = response.domainStatus().endpoint();
+        assertThat(domainEndpoint).doesNotStartWith("http://").doesNotStartWith("https://");
+        DescribeDomainsResponse bulk = opensearch.describeDomains(DescribeDomainsRequest.builder()
+                .domainNames(DOMAIN_NAME).build());
+        assertThat(bulk.domainStatusList()).singleElement()
+                .satisfies(status -> assertThat(status.endpoint()).isEqualTo(domainEndpoint));
+    }
+
+    @Test
+    @Order(3)
+    void describeDomainReportsProcessingStatusActive() throws InterruptedException {
+        TestFixtures.await(() -> !opensearch.describeDomain(DescribeDomainRequest.builder()
+                        .domainName(DOMAIN_NAME)
+                        .build()).domainStatus().processing(),
+                DOMAIN_NAME, "processing to finish", 180_000_000_000L, TestFixtures.isRealAws() ? 5_000 : 250);
+
+        assertThat(opensearch.describeDomain(DescribeDomainRequest.builder()
+                .domainName(DOMAIN_NAME)
+                .build()).domainStatus().domainProcessingStatus())
+                .isEqualTo(DomainProcessingStatusType.ACTIVE);
     }
 
     @Test
@@ -143,31 +162,20 @@ class OpenSearchTest {
 
     @Test
     @Order(7)
-    void domainEndpointReachable() {
+    void domainEndpointReachable() throws InterruptedException {
         if (domainEndpoint == null || domainEndpoint.isBlank()) {
             // Mock mode: endpoint is empty — skip HTTP probe
             return;
         }
 
-        // Wait for domain to be ready (processing = false)
-        long start = System.currentTimeMillis();
-        boolean ready = false;
-        while (System.currentTimeMillis() - start < 180000) { // 3 minutes timeout
-            DescribeDomainResponse response = opensearch.describeDomain(DescribeDomainRequest.builder()
-                    .domainName(DOMAIN_NAME)
-                    .build());
-            if (!response.domainStatus().processing()) {
-                ready = true;
-                break;
-            }
-            try { Thread.sleep(5000); } catch (InterruptedException e) {}
-        }
-
-        assertThat(ready).as("Domain did not become ready in time").isTrue();
+        TestFixtures.await(() -> !opensearch.describeDomain(DescribeDomainRequest.builder()
+                        .domainName(DOMAIN_NAME)
+                        .build()).domainStatus().processing(),
+                DOMAIN_NAME, "processing to finish", 180_000_000_000L, TestFixtures.isRealAws() ? 5_000 : 250);
 
         try {
             HttpURLConnection conn = (HttpURLConnection)
-                    URI.create(domainEndpoint + "/_cluster/health").toURL().openConnection();
+                    URI.create("http://" + domainEndpoint + "/_cluster/health").toURL().openConnection();
             conn.setConnectTimeout(5000);
             conn.setReadTimeout(5000);
             int code = conn.getResponseCode();

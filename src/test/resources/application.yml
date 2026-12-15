@@ -7,11 +7,8 @@ quarkus:
     host: 0.0.0.0
     limits:
       max-body-size: ${floci.protocols.max-request-size}M
-  # Groovy (a REST Assured dependency) starts DFA-cache-cleaner threads that never stop.
-  # Loaded parent-first they live in the shared system classloader, so they cannot pin a
-  # per-profile application classloader across the many app restarts of a test run.
-  class-loading:
-    parent-first-artifacts: org.apache.groovy:groovy
+      max-header-size: 256K
+      max-initial-line-length: 262144
 
 floci:
   base-url: "http://localhost:4566"
@@ -32,6 +29,8 @@ floci:
     wal:
       compaction-interval-ms: 60000
     services:
+      rekognition:
+        flush-interval-ms: 60000
       ssm:
         flush-interval-ms: 60000
       dynamodb:
@@ -41,8 +40,11 @@ floci:
       lambda:
         flush-interval-ms: 60000
       cloudwatchlogs:
+        # Includes saved Logs Insights query definitions.
         flush-interval-ms: 60000
       cloudwatchmetrics:
+        flush-interval-ms: 60000
+      paymentcryptography:
         flush-interval-ms: 60000
       secretsmanager:
         flush-interval-ms: 60000
@@ -72,6 +74,9 @@ floci:
         flush-interval-ms: 60000
       codedeploy:
         flush-interval-ms: 60000
+      resource-groups:
+        mode: ${FLOCI_STORAGE_SERVICES_RESOURCE_GROUPS_MODE:}
+        flush-interval-ms: ${FLOCI_STORAGE_SERVICES_RESOURCE_GROUPS_FLUSH_INTERVAL_MS:5000}
       tagging:
         flush-interval-ms: 60000
       elasticbeanstalk:
@@ -89,6 +94,8 @@ floci:
       guardduty:
         flush-interval-ms: 60000
       emrserverless:
+        flush-interval-ms: 60000
+      emrcontainers:
         flush-interval-ms: 60000
       lakeformation:
         flush-interval-ms: 60000
@@ -108,6 +115,7 @@ floci:
     allow-private-jwt-targets: true
 
   init-hooks:
+    dir: /etc/floci/init
     shell-executable: /bin/sh
     timeout-seconds: 5
     shutdown-grace-period-seconds: 2
@@ -120,10 +128,16 @@ floci:
     strict-claiming: false
     reject-unknown-service-scope: true
 
+  dns:
+    # Tests run natively; with the bridge listener on, a runner allowed to bind port 53 would change
+    # how every container a test launches resolves names.
+    bridge-listener-enabled: false
+
   docker:
     log-max-size: "10m"
     log-max-file: "3"
     resource-namespace: ""
+    pool-gauge-interval-seconds: 0  # no pool gauge lines in test output
 
   services:
     ssm:
@@ -133,21 +147,37 @@ floci:
       enabled: true
       default-visibility-timeout: 30
       max-message-size: 1048576
+      endpoint-strategy: floci
+      cloudwatch-metrics-enabled: false   # tests publish themselves, so no tick stamps another test's queue behind its back
     s3:
       enabled: true
       enforce-auth: false
       default-presign-expiry-seconds: 3600
       global-bucket-namespace: false
+      region-redirect: true
+      restore-completion-delay-seconds: 0
+      lifecycle-sweep-enabled: false   # tests run the sweep themselves, so no bucket's rules apply behind another test's back
+      lifecycle-sweep-interval-seconds: 60
     dynamodb:
       enabled: true
       vector-index-allocation-seconds: 0
       vector-index-backfill-seconds: 0
+      table-creating-ms: 0
+      table-deleting-ms: 0
+      table-updating-ms: 0
+      gsi-allocation-ms: 0
+      gsi-backfill-ms: 0
+      latest-restorable-lag-seconds: 0
+      randomize-attribute-order: true
       backend: native
     sns:
       enabled: true
     lambda:
       enabled: true
+      reconcile-containers-on-startup: true
+      container-drain-timeout-seconds: 15
       docker-flags: ""
+      scale-cpu-with-memory: false
       honour-architectures: false
       zip-max-entries: 100000
       async-retry-delay-seconds: 1
@@ -156,6 +186,9 @@ floci:
       # aws-config-path:
       hot-reload:
         enabled: true
+      reactive-s3-sync:
+        enabled: true
+        async: false
     apigateway:
       enabled: true
       vtl-max-loops: 10000
@@ -167,10 +200,12 @@ floci:
       enabled: true
       enforcement-enabled: false
       seed-deployer-principal: false
+      seed-deployer-access-key-id: floci
     msk:
       enabled: true
       mock: true
-      default-image: "redpandadata/redpanda:latest"
+      scram-reconciliation-interval-ms: 5000
+      default-image: "redpandadata/redpanda:v26.3.1"
     amazonmq:
       enabled: true
       mock: true
@@ -187,6 +222,8 @@ floci:
       proxy-max-port: 6399
       default-image: "valkey/valkey:8"
       default-memcached-image: "memcached:1.6"
+      shell-less-backend: false
+      shell-less-backend-dbfilename: dump.rdb
     memorydb:
       enabled: true
       mock: false
@@ -195,6 +232,13 @@ floci:
       default-image: "valkey/valkey:8"
     redshift:
       enabled: true
+      automated-snapshots-enabled: false
+      cloudwatch-metrics-enabled: true
+      snapshot-sweep-interval-seconds: 60
+      snapshot-copy-enabled: false
+      snapshot-copy-sweep-interval-seconds: 60
+      scheduled-actions-enabled: false
+      scheduled-action-sweep-interval-seconds: 60
       default-port: 5439
       image-version: postgres:15-alpine
       poll-interval-ms: 1000
@@ -203,14 +247,15 @@ floci:
       default-credential-duration-seconds: 900
       proxy-handshake-timeout-millis: 10000
       proxy-backend-connect-timeout-millis: 5000
-      proxy-max-connections: 100
+      proxy-max-connections: 2000
       spectrum-max-rows: 1000000
+      spectrum-lake-formation-enforcement: false
     rds:
       enabled: true
       mock: false
       proxy-base-port: 7001
       proxy-max-port: 7099
-      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-latest"
+      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04"
       proxy-handshake-timeout-millis: 10000
       proxy-backend-connect-timeout-millis: 5000
       proxy-max-connections: 100
@@ -219,11 +264,26 @@ floci:
     rds-data:
       enabled: true
       transaction-ttl-seconds: 180
+      database-resuming-exception-enabled: false
+    dsql:
+      enabled: true
+      mock: true
+      port: 0
+      backend: docker
     redshift-data:
       enabled: true
       result-ttl-hours: 24
+      max-concurrent-statements: 10
+      queue-capacity: 100
+      shutdown-timeout-seconds: 10
     redshift-serverless:
       enabled: true
+      snapshot-expiration-enabled: false
+      snapshot-expiration-sweep-interval-seconds: 60
+      snapshot-copy-enabled: false
+      snapshot-copy-sweep-interval-seconds: 60
+      scheduled-actions-enabled: false
+      scheduled-action-sweep-interval-seconds: 60
     neptune:
       enabled: true
       proxy-base-port: 8182
@@ -231,10 +291,13 @@ floci:
       default-image: "tinkerpop/gremlin-server:3.7.3"
     eventbridge:
       enabled: true
+    eventbridgev2:
+      enabled: true
     cloudmap:
       enabled: true
     emr:
       enabled: true
+      managed-scaling-enabled: false   # tests scale themselves, so no tick resizes another test's cluster behind its back
     wafv2:
       enabled: true
     scheduler:
@@ -244,21 +307,27 @@ floci:
       max-events-per-query: 10000
     cloudwatchmetrics:
       enabled: true
+    paymentcryptography:
+      enabled: true
     secretsmanager:
       enabled: true
       default-recovery-window-days: 30
     kinesis:
       enabled: true
+      creating-delay-millis: 0
+      updating-delay-millis: 0
       list-shards-next-token-ttl-millis: 300000
     firehose:
       enabled: true
-      tick-interval-seconds: 10
+      tick-interval-seconds: 1
       flush-record-count: 0
       staging-bucket: floci-firehose-staging
     kms:
       enabled: true
     cognito:
       enabled: true
+      google-issuer: https://accounts.google.com
+      enforce-token-validity-limits: true
     stepfunctions:
       enabled: true
       allow-plaintext-http: true
@@ -295,8 +364,17 @@ floci:
       proxy-base-port: 9400
       proxy-max-port: 9499
     ec2:
+      # Opt-in Standard On-Demand vCPU admission. FLOCI_SERVICES_EC2_ENFORCE_VCPU_QUOTAS
+      enforce-vcpu-quotas: false
+      # Run instance containers privileged (when security groups are not enforced) and allow systemd and kubelet
+      # images. Privileged guest code controls the Docker host. FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES
+      allow-privileged-instances: false
+      enforce-security-group-rule-quota: true
       # Optional complete catalog override for locally built guest images.
       image-catalog-path: ${FLOCI_SERVICES_EC2_IMAGE_CATALOG_PATH:}
+      # Optional catalog merged over the one in effect, by image id.
+      image-catalog-overlay-path: ${FLOCI_SERVICES_EC2_IMAGE_CATALOG_OVERLAY_PATH:}
+      managed-prefix-list-catalog-path: ${FLOCI_SERVICES_EC2_MANAGED_PREFIX_LIST_CATALOG_PATH:}
       enabled: true
       imds-port: 9169
       ssh-port-range-start: 2200
@@ -305,11 +383,26 @@ floci:
       app-port-range-start: 30000
       app-port-range-end: 30999
       max-published-ports-per-instance: 20
-      socat-image: alpine/socat
+      socat-image: "alpine/socat:1.8.1.3"
       volume-block-devices: false
       volume-helper-image: alpine:3.21
       mock: true
+      mock-public-addresses: none
       instance-resource-limits: true
+      gpu:
+        # Off by default: an existing deployment keeps launching CPU-only
+        # containers. How many GPUs an EC2 type has is shipped in
+        # ec2/instance-type-gpus.yaml; this is only about which of this
+        # machine's devices Floci may hand out.
+        enabled: false
+        # cdi | device-ids | count. Podman resolves only cdi, and accepts
+        # count while attaching no device, so cdi fails loudly instead.
+        mode: cdi
+        # Required for cdi and device-ids modes; unset allows no device.
+        # Each device is given to one instance at a time. Name them all the
+        # same way (all by index or all by UUID): a mixed list is refused.
+        # devices:
+        #   - nvidia.com/gpu=GPU-<uuid>
       aws-faithful-private-ip: false
       # container-ips-routable: true  # see src/main/resources/application.yml
       # Off explicitly, not merely by implication of mock: true above. Tests must not create or
@@ -319,8 +412,10 @@ floci:
     ecs:
       enabled: true
       mock: true
+      dynamic-awsvpc-host-ports: false
       host-volume-roots: []
       allow-unsafe-host-volumes: false
+      allow-privileged-containers: false
       image-pull-behavior: prefer-cached
     appconfig:
       enabled: true
@@ -329,6 +424,7 @@ floci:
     ecr:
       enabled: true
       tls-uri: false
+      lifecycle-sweep-enabled: false   # tests run the sweep themselves, so no repository's policy applies behind another test's back
     ui:
       enabled: true
     bedrock:
@@ -354,11 +450,17 @@ floci:
       enabled: true
       mock: true
     elbv2:
+      max-health-check-interval-millis: 0
       enabled: true
       mock: true
+      backend-keep-alive: true
+      backend-keep-alive-timeout-seconds: 60
+
+      alb-zone-rule: aws
     codebuild:
       enabled: true
       # docker-network: floci-network
+      allow-privileged-containers: false
     sagemaker:
       enabled: true
       # docker-network: floci-network
@@ -382,10 +484,12 @@ floci:
     codepipeline:
       enabled: true
       source-poll-interval-ms: 100   # a shorter cycle so the "did not trigger" tests wait less
+      worker-poll-interval-ms: 1
     autoscaling:
       enabled: true
     applicationautoscaling:
       enabled: true
+      scheduled-action-interval-seconds: ${FLOCI_SERVICES_APPLICATIONAUTOSCALING_SCHEDULED_ACTION_INTERVAL_SECONDS:1}
     elasticbeanstalk:
       enabled: true
     transfer:
@@ -407,6 +511,7 @@ floci:
       enabled: true
     pricing:
       enabled: true
+      aws-price-list: false
     ce:
       enabled: true
     cur:
@@ -460,6 +565,8 @@ floci:
       enabled: true
     efs:
       enabled: true
+    ec2instanceconnect:
+      enabled: true
     organizations:
       enabled: true
     rum:
@@ -472,12 +579,22 @@ floci:
       enabled: true
     emrserverless:
       enabled: true
+      job-run-duration-seconds: 0   # 0 = BATCH job runs succeed as soon as they start
+      runner-mode: immediate
+    emrcontainers:
+      enabled: true
+      job-run-duration-seconds: 0   # 0 = a job run completes as soon as it is submitted
+      runner-mode: immediate
     ssoadmin:
       enabled: true
     ssooidc:
       enabled: true
       local-principal-id: ${FLOCI_SERVICES_SSOOIDC_LOCAL_PRINCIPAL_ID:}
     macie2:
+      enabled: true
+    kinesisvideo:
+      enabled: true
+    observabilityadmin:
       enabled: true
     account:
       enabled: true
@@ -507,6 +624,10 @@ floci:
       enabled: true
     dlm:
       enabled: true
+    signer:
+      enabled: true
+    xray:
+      enabled: true
     cognitoidentity:
       enabled: true
     globalaccelerator:
@@ -516,6 +637,8 @@ floci:
     aps:
       enabled: true
     lakeformation:
+      enabled: true
+    resource-groups:
       enabled: true
     tagging:
       enabled: true
@@ -533,6 +656,8 @@ floci:
       enabled: true
     servicequotas:
       enabled: true
+      standard-on-demand-vcpus: 5
+      rules-per-security-group: 60
     verifiedpermissions:
       enabled: true
     ram:
@@ -541,6 +666,9 @@ floci:
       enabled: true
     codeartifact:
       enabled: true
+    quicksight:
+      enabled: true
+      embed-base-url: ${floci.base-url}
     marketplace:
       enabled: true
     dms:

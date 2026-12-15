@@ -1,7 +1,9 @@
 package com.floci.test;
 
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import software.amazon.awssdk.services.iam.IamClient;
+import software.amazon.awssdk.services.iam.model.AccessDetail;
 import software.amazon.awssdk.services.iam.model.AddRoleToInstanceProfileRequest;
 import software.amazon.awssdk.services.iam.model.AddUserToGroupRequest;
 import software.amazon.awssdk.services.iam.model.AttachRolePolicyRequest;
@@ -33,6 +35,8 @@ import software.amazon.awssdk.services.iam.model.DeleteSamlProviderRequest;
 import software.amazon.awssdk.services.iam.model.DeleteUserRequest;
 import software.amazon.awssdk.services.iam.model.DetachRolePolicyRequest;
 import software.amazon.awssdk.services.iam.model.DetachUserPolicyRequest;
+import software.amazon.awssdk.services.iam.model.GenerateOrganizationsAccessReportRequest;
+import software.amazon.awssdk.services.iam.model.GenerateOrganizationsAccessReportResponse;
 import software.amazon.awssdk.services.iam.model.GenerateServiceLastAccessedDetailsRequest;
 import software.amazon.awssdk.services.iam.model.GenerateServiceLastAccessedDetailsResponse;
 import software.amazon.awssdk.services.iam.model.GetAccountSummaryResponse;
@@ -42,6 +46,8 @@ import software.amazon.awssdk.services.iam.model.GetInstanceProfileRequest;
 import software.amazon.awssdk.services.iam.model.GetInstanceProfileResponse;
 import software.amazon.awssdk.services.iam.model.GetLoginProfileRequest;
 import software.amazon.awssdk.services.iam.model.GetLoginProfileResponse;
+import software.amazon.awssdk.services.iam.model.GetOrganizationsAccessReportRequest;
+import software.amazon.awssdk.services.iam.model.GetOrganizationsAccessReportResponse;
 import software.amazon.awssdk.services.iam.model.GetPolicyRequest;
 import software.amazon.awssdk.services.iam.model.GetPolicyResponse;
 import software.amazon.awssdk.services.iam.model.GetPolicyVersionRequest;
@@ -58,6 +64,7 @@ import software.amazon.awssdk.services.iam.model.GetServiceLastAccessedDetailsWi
 import software.amazon.awssdk.services.iam.model.GetServiceLastAccessedDetailsWithEntitiesResponse;
 import software.amazon.awssdk.services.iam.model.GetUserRequest;
 import software.amazon.awssdk.services.iam.model.GetUserResponse;
+import software.amazon.awssdk.services.iam.model.JobStatusType;
 import software.amazon.awssdk.services.iam.model.ListAccessKeysRequest;
 import software.amazon.awssdk.services.iam.model.ListAccessKeysResponse;
 import software.amazon.awssdk.services.iam.model.ListAttachedRolePoliciesRequest;
@@ -73,6 +80,7 @@ import software.amazon.awssdk.services.iam.model.ListInstanceProfilesResponse;
 import software.amazon.awssdk.services.iam.model.ListPoliciesGrantingServiceAccessEntry;
 import software.amazon.awssdk.services.iam.model.ListPoliciesGrantingServiceAccessRequest;
 import software.amazon.awssdk.services.iam.model.ListPoliciesGrantingServiceAccessResponse;
+import software.amazon.awssdk.services.iam.model.ListPoliciesResponse;
 import software.amazon.awssdk.services.iam.model.ListRolePoliciesRequest;
 import software.amazon.awssdk.services.iam.model.ListRolePoliciesResponse;
 import software.amazon.awssdk.services.iam.model.ListRolesResponse;
@@ -83,10 +91,12 @@ import software.amazon.awssdk.services.iam.model.ListUserTagsRequest;
 import software.amazon.awssdk.services.iam.model.ListUserTagsResponse;
 import software.amazon.awssdk.services.iam.model.ListUsersResponse;
 import software.amazon.awssdk.services.iam.model.NoSuchEntityException;
+import software.amazon.awssdk.services.iam.model.Policy;
 import software.amazon.awssdk.services.iam.model.PolicyScopeType;
 import software.amazon.awssdk.services.iam.model.PutRolePolicyRequest;
 import software.amazon.awssdk.services.iam.model.RemoveRoleFromInstanceProfileRequest;
 import software.amazon.awssdk.services.iam.model.RemoveUserFromGroupRequest;
+import software.amazon.awssdk.services.iam.model.Role;
 import software.amazon.awssdk.services.iam.model.SimulatePrincipalPolicyRequest;
 import software.amazon.awssdk.services.iam.model.SimulatePrincipalPolicyResponse;
 import software.amazon.awssdk.services.iam.model.StatusType;
@@ -101,15 +111,22 @@ import software.amazon.awssdk.services.iam.model.UntagUserRequest;
 import software.amazon.awssdk.services.iam.model.UpdateAccessKeyRequest;
 import software.amazon.awssdk.services.iam.model.UpdateLoginProfileRequest;
 import software.amazon.awssdk.services.iam.model.UpdateSamlProviderRequest;
+import software.amazon.awssdk.services.organizations.OrganizationsClient;
+import software.amazon.awssdk.services.organizations.model.Organization;
+import software.amazon.awssdk.services.organizations.model.OrganizationFeatureSet;
+import software.amazon.awssdk.services.organizations.model.PolicyType;
+import software.amazon.awssdk.services.organizations.model.Root;
 
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.*;
 
 @DisplayName("IAM Identity and Access Management")
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
+@ResourceLock("organizations")
 class IamTest {
 
     private static IamClient iam;
@@ -129,17 +146,43 @@ class IamTest {
             + "\"Action\":\"s3:GetObject\",\"Resource\":\"*\"}]}";
     private static final String LOGIN_PROFILE_PASSWORD = "Sdk-Test-P4ssword!";
     private static final String SAML_PROVIDER_NAME = "sdk-test-saml-provider";
-    private static final String SAML_METADATA_DOCUMENT = "<md:EntityDescriptor "
+    /**
+     * The Organizations access report reads an organization, and only its management account can
+     * ask for one. This suite builds that organization under an account of its own so it never
+     * contends with the one the Organizations suite builds for the default account.
+     */
+    private static final String REPORT_MANAGEMENT_ACCOUNT = "555555555557";
+    /** The minimum AWS declares for {@code SAMLMetadataDocument}. */
+    private static final int SAML_METADATA_MINIMUM = 1000;
+    private static final String SAML_METADATA_BODY = "<md:EntityDescriptor "
             + "xmlns:md=\"urn:oasis:names:tc:SAML:2.0:metadata\" entityID=\"https://idp.example.test/sdk-test\">"
             + "<md:IDPSSODescriptor><md:KeyDescriptor use=\"signing\"><ds:KeyInfo "
             + "xmlns:ds=\"http://www.w3.org/2000/09/xmldsig#\"><ds:X509Data><ds:X509Certificate>"
             + "c2RrLXRlc3QtY2VydGlmaWNhdGU=</ds:X509Certificate></ds:X509Data></ds:KeyInfo></md:KeyDescriptor>"
-            + "</md:IDPSSODescriptor></md:EntityDescriptor>";
-    private static final String SAML_METADATA_DOCUMENT_UPDATED = SAML_METADATA_DOCUMENT
-            .replace("sdk-test", "sdk-test-updated").replace("c2RrLXRlc3QtY2VydGlmaWNhdGU=", "dXBkYXRlZC1jZXJ0");
+            + "</md:IDPSSODescriptor>";
+    private static final String SAML_METADATA_DOCUMENT = samlMetadata(SAML_METADATA_BODY);
+    /** The same document under another entity id and certificate, padded on its own: the
+     * replacements are shorter than what they replace, so padding the first document and editing
+     * it would leave the second under the minimum. */
+    private static final String SAML_METADATA_DOCUMENT_UPDATED = samlMetadata(SAML_METADATA_BODY
+            .replace("sdk-test", "sdk-test-updated").replace("c2RrLXRlc3QtY2VydGlmaWNhdGU=", "dXBkYXRlZC1jZXJ0"));
     private static String policyArn;
     private static String accessKeyId;
     private static String samlProviderArn;
+
+    /**
+     * The document closed off and padded to the minimum AWS declares for it. A document carrying
+     * nothing but an entity id and one signing key is about a third of that, and the service holds
+     * the member to its published bound, so the filler comment brings it up: it parses as nothing,
+     * the entity id and the certificate being what the provider is read from.
+     */
+    private static String samlMetadata(String body) {
+        String end = "</md:EntityDescriptor>";
+        String open = "<!-- ";
+        String close = " -->";
+        int filler = SAML_METADATA_MINIMUM - body.length() - end.length() - open.length() - close.length();
+        return body + open + "x".repeat(Math.max(1, filler)) + close + end;
+    }
 
     @BeforeAll
     static void setup() {
@@ -242,7 +285,7 @@ class IamTest {
     void tagUser() {
         iam.tagUser(TagUserRequest.builder()
                 .userName(USER_NAME)
-                .tags(software.amazon.awssdk.services.iam.model.Tag.builder().key("env").value("sdk-test").build())
+                .tags(Tag.builder().key("env").value("sdk-test").build())
                 .build());
     }
 
@@ -372,10 +415,69 @@ class IamTest {
     @Test
     @Order(17)
     void listRoles() {
-        ListRolesResponse response = iam.listRoles();
-
-        assertThat(response.roles())
+        assertThat(iam.listRolesPaginator().roles())
                 .anyMatch(r -> ROLE_NAME.equals(r.roleName()));
+    }
+
+    @Test
+    @Order(17)
+    void listRolesPagesThroughMaxItemsAndMarker() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String path = "/sdk-page-roles-" + suffix + "/";
+        List<String> names = List.of("sdk-page-" + suffix + "-a", "sdk-page-" + suffix + "-b",
+                "sdk-page-" + suffix + "-c");
+        names.forEach(name -> iam.createRole(CreateRoleRequest.builder()
+                .roleName(name).path(path).assumeRolePolicyDocument(TRUST_POLICY).build()));
+        try {
+            List<ListRolesResponse> pages = iam.listRolesPaginator(request -> request
+                    .pathPrefix(path).maxItems(2)).stream().toList();
+
+            assertThat(pages).hasSize(2);
+            assertThat(pages.get(0).isTruncated()).isTrue();
+            assertThat(pages.get(0).marker()).isNotBlank();
+            assertThat(pages.get(1).isTruncated()).isFalse();
+            assertThat(pages.get(1).marker()).isNull();
+            assertThat(pages.stream().flatMap(page -> page.roles().stream()).map(Role::roleName).toList())
+                    .containsExactlyElementsOf(names);
+        } finally {
+            names.forEach(name -> iam.deleteRole(DeleteRoleRequest.builder().roleName(name).build()));
+        }
+    }
+
+    @Test
+    @Order(17)
+    void listPoliciesPagesThroughMaxItemsAndMarker() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String path = "/sdk-page-policies-" + suffix + "/";
+        List<String> arns = new ArrayList<>();
+        for (String letter : List.of("a", "b", "c")) {
+            arns.add(iam.createPolicy(CreatePolicyRequest.builder().policyName("sdk-page-" + suffix + "-" + letter)
+                    .path(path).policyDocument(POLICY_DOCUMENT).build()).policy().arn());
+        }
+        try {
+            List<ListPoliciesResponse> pages = iam.listPoliciesPaginator(request -> request
+                    .scope(PolicyScopeType.LOCAL).pathPrefix(path).maxItems(2)).stream().toList();
+
+            assertThat(pages).hasSize(2);
+            assertThat(pages.get(0).isTruncated()).isTrue();
+            assertThat(pages.get(0).marker()).isNotBlank();
+            assertThat(pages.get(1).isTruncated()).isFalse();
+            assertThat(pages.get(1).marker()).isNull();
+            assertThat(pages.stream().flatMap(page -> page.policies().stream()).map(Policy::arn).toList())
+                    .containsExactlyElementsOf(arns);
+        } finally {
+            arns.forEach(arn -> iam.deletePolicy(DeletePolicyRequest.builder().policyArn(arn).build()));
+        }
+    }
+
+    @Test
+    @Order(17)
+    void listPoliciesReturnsOneHundredWhenMaxItemsIsOmitted() {
+        ListPoliciesResponse response = iam.listPolicies(request -> request.scope(PolicyScopeType.AWS));
+
+        assertThat(response.policies()).hasSize(100);
+        assertThat(response.isTruncated()).isTrue();
+        assertThat(response.marker()).isNotBlank();
     }
 
     // ── Managed Policies ───────────────────────────────────────────────
@@ -518,7 +620,7 @@ class IamTest {
         iam.putRolePolicy(PutRolePolicyRequest.builder()
                 .roleName(ROLE_NAME)
                 .policyName("inline-exec")
-                .policyDocument("{\"Version\":\"2012-10-17\"}")
+                .policyDocument(POLICY_DOCUMENT)
                 .build());
     }
 
@@ -884,5 +986,96 @@ class IamTest {
         assertThat(response.policiesGrantingServiceAccess())
                 .extracting(ListPoliciesGrantingServiceAccessEntry::serviceNamespace)
                 .containsExactly("s3", "dynamodb");
+    }
+
+    // ── Organizations Access Report ────────────────────────────────────
+
+    @Test
+    @Order(106)
+    void generateAndGetOrganizationsAccessReport() {
+        try (OrganizationsClient organizations =
+                     TestFixtures.organizationsClient(REPORT_MANAGEMENT_ACCOUNT);
+             IamClient managementIam = TestFixtures.iamClient(REPORT_MANAGEMENT_ACCOUNT)) {
+            Organization organization = organizations
+                    .createOrganization(r -> r.featureSet(OrganizationFeatureSet.ALL))
+                    .organization();
+
+            // Every assertion runs inside the try, so a failure still deletes the organization:
+            // one left behind fails the next run's CreateOrganization for this account.
+            try {
+                Root root = organizations.listRoots().roots().get(0);
+                // The report is SCP logic, which the root has to have service control policies
+                // enabled for before it can be asked about.
+                organizations.enablePolicyType(r -> r.rootId(root.id())
+                        .policyType(PolicyType.SERVICE_CONTROL_POLICY));
+
+                GenerateOrganizationsAccessReportResponse generated =
+                        managementIam.generateOrganizationsAccessReport(
+                                GenerateOrganizationsAccessReportRequest.builder()
+                                        .entityPath(organization.id() + "/" + root.id()).build());
+
+                assertThat(generated.jobId()).hasSize(36);
+
+                GetOrganizationsAccessReportResponse report =
+                        managementIam.getOrganizationsAccessReport(
+                                GetOrganizationsAccessReportRequest.builder()
+                                        .jobId(generated.jobId()).build());
+
+                assertThat(report.jobStatus()).isEqualTo(JobStatusType.COMPLETED);
+                assertThat(report.jobCreationDate()).isNotNull();
+                assertThat(report.jobCompletionDate()).isNotNull();
+                assertThat(report.errorDetails()).isNull();
+                // The management account is not limited by SCPs, so its report is the whole
+                // catalog, and nothing was ever reached, so the two counts are the same number.
+                assertThat(report.numberOfServicesAccessible()).isPositive();
+                assertThat(report.numberOfServicesNotAccessed())
+                        .isEqualTo(report.numberOfServicesAccessible());
+                // Those counts describe the whole report while AccessDetails carries one page of
+                // it. The catalog is larger than the default MaxItems, so this page is truncated
+                // and comes with the marker the next one starts at.
+                assertThat(report.accessDetails())
+                        .isNotEmpty()
+                        .hasSizeLessThanOrEqualTo(report.numberOfServicesAccessible())
+                        .allSatisfy(IamTest::assertServiceNobodyReached);
+                assertThat(report.isTruncated()).isTrue();
+                assertThat(report.marker()).isNotBlank();
+
+                GetOrganizationsAccessReportResponse nextPage =
+                        managementIam.getOrganizationsAccessReport(
+                                GetOrganizationsAccessReportRequest.builder()
+                                        .jobId(generated.jobId())
+                                        .marker(report.marker()).build());
+
+                // The page the marker points at is parsed the same way, down to the members:
+                // nothing says a later page carries the same shape, and the SDK can hand back a
+                // detail with its required members missing.
+                assertThat(nextPage.jobStatus()).isEqualTo(JobStatusType.COMPLETED);
+                assertThat(nextPage.numberOfServicesAccessible())
+                        .isEqualTo(report.numberOfServicesAccessible());
+                assertThat(nextPage.numberOfServicesNotAccessed())
+                        .isEqualTo(report.numberOfServicesNotAccessed());
+                assertThat(nextPage.accessDetails())
+                        .isNotEmpty()
+                        .doesNotContainAnyElementsOf(report.accessDetails())
+                        .allSatisfy(IamTest::assertServiceNobodyReached);
+            } finally {
+                organizations.deleteOrganization();
+            }
+        }
+    }
+
+    /**
+     * A service in the report that principals are allowed to reach and nobody ever did. Floci
+     * records no access, so every entry takes that shape: the two required members, a zero count
+     * and none of the three the API reference's own example omits for a service with no attempt
+     * behind it.
+     */
+    private static void assertServiceNobodyReached(AccessDetail detail) {
+        assertThat(detail.serviceName()).isNotBlank();
+        assertThat(detail.serviceNamespace()).isNotBlank();
+        assertThat(detail.totalAuthenticatedEntities()).isZero();
+        assertThat(detail.lastAuthenticatedTime()).isNull();
+        assertThat(detail.region()).isNull();
+        assertThat(detail.entityPath()).isNull();
     }
 }

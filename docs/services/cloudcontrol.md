@@ -24,8 +24,22 @@ Cloud Control.
 - **Asynchronous create/delete**: `CreateResource` returns an `IN_PROGRESS` `ProgressEvent`
   and a request token immediately; provisioning runs in the background. Poll
   `GetResourceRequestStatus` with the token until the status is `SUCCESS` or `FAILED`.
+  When the resource provisioner reports a failure, its reason is returned in
+  `ProgressEvent.StatusMessage`. If the provisioner identifies a resource left by
+  that attempt, the failed event includes its identifier. Use `DeleteResource` to
+  remove it and any recorded partial attachments.
   `DeleteResource` is synchronous (deletes are fast enough not to need polling) but
   still returns a `ProgressEvent` for API-shape consistency.
+- **Create backpressure**: creates run on 4 workers with room for 64 more queued, both
+  set in [Configuration](#configuration). This is a Floci limit, not an AWS quota. A
+  `CreateResource` beyond that fails with `ThrottlingException` (HTTP 400) and no
+  request token; the AWS SDKs retry it automatically. Outside `memory` storage mode,
+  creates still `IN_PROGRESS` when Floci stopped are replayed on the next start, even
+  past that limit. If shutdown interrupted a create after the provisioner marked a
+  resource as owned, replay first removes that attempt's partial resource using its
+  saved delete attributes. The retry keeps the original request token and can produce
+  a new resource identifier. If cleanup fails, the token reports the failure and the
+  original identifier so the caller can use `DeleteResource`.
 - **`ListResources` / `GetResource` type coverage**: the read side lists
   `AWS::S3::Bucket`, `AWS::EC2::VPC`, `AWS::EC2::Subnet`, `AWS::EC2::SecurityGroup`,
   `AWS::EC2::Instance`, `AWS::EC2::LaunchTemplate`, `AWS::IAM::Role`, `AWS::IAM::User`,
@@ -39,6 +53,11 @@ Cloud Control.
   `ResourceDescriptions`. This applies to any type Floci does not enumerate on the
   read side, whether or not the type is real in AWS, since Floci has no CloudFormation
   type registry to tell the two apart.
+- **Identifiers**: a resource is identified by its type's primary identifier, which for
+  most types is the physical id CloudFormation's `Ref` returns. A compound one joins its
+  parts with `|`, as Cloud Control does: an `AWS::ApiGatewayV2::ApiMapping` is
+  `<ApiMappingId>|<DomainName>` and an `AWS::VerifiedPermissions::Policy`
+  `<PolicyId>|<PolicyStoreId>`.
 - **Delete needs create-time state**: types whose delete depends on attributes
   captured at create time (currently `AWS::EKS::Nodegroup` and `AWS::IAM::Policy`, plus
   any `Custom::*` / `AWS::CloudFormation::CustomResource`) fail `DeleteResource` with a
@@ -46,3 +65,11 @@ Cloud Control.
   that's still there.
 - **No account context**: Cloud Control requests don't carry an account id; Floci uses
   its default test account (`000000000000`) for all resources.
+
+## Configuration
+
+| Variable | Default | Description |
+|---|---|---|
+| `FLOCI_SERVICES_CLOUDCONTROL_ENABLED` | `true` | Enable or disable the service |
+| `FLOCI_SERVICES_CLOUDCONTROL_CREATE_WORKER_THREADS` | `4` | Threads that run `CreateResource` provisioning |
+| `FLOCI_SERVICES_CLOUDCONTROL_CREATE_QUEUE_CAPACITY` | `64` | Creates that may wait for a free thread; past that a new `CreateResource` fails with `ThrottlingException` |

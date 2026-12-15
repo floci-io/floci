@@ -25,6 +25,11 @@ Stages execute in declaration order. Actions with the same `runOrder` execute in
 A `QUEUED` or `PARALLEL` pipeline holds at most 50 active executions, as on AWS;
 `StartPipelineExecution` beyond that returns `ConcurrentPipelineExecutionsLimitExceededException`.
 
+In `SUPERSEDED` mode, a newer execution supersedes an older execution waiting at the same stage
+transition only when it catches up to that transition, not when it starts. If the newer execution
+fails before reaching that transition, the older execution can continue when the transition is enabled.
+Enabling the transition lets the newer execution proceed. Already-running stages are not interrupted.
+
 S3 source actions poll for source changes by default, matching AWS when `PollForSourceChanges` is
 omitted or set to `true`. Floci establishes a baseline for the configured object and starts one new
 execution when its version ID or ETag changes, recording `PollForSourceChanges` as the execution
@@ -46,6 +51,13 @@ and version-ID overrides, rather than being copied directly into execution histo
 Resolved revisions appear in `ListPipelineExecutions` summaries, as on AWS. `RollbackStage` reruns
 with the object key and version ID the target execution consumed, so rolling back redeploys that
 version rather than the latest upload.
+
+`RollbackStage` starts a new execution with `executionType: ROLLBACK` and
+`rollbackMetadata.rollbackTargetPipelineExecutionId` pointing at the target execution. The stage must
+have succeeded in the target execution (judged by the stage status, so a stage whose `onSuccess` condition failed does not qualify), and the pipeline version must not have changed since that execution ran; otherwise the call fails with `UnableToRollbackStageException`. The execution's `trigger.triggerType` is `ManualRollback`. GitHub source actions are pinned to the commit the target execution resolved.
+Other rejections: `ValidationException` when the pipeline is `PARALLEL` (AWS does not support stage rollback in that execution mode), `UnableToRollbackStageException` for a source stage, a rollback execution as the target, or a stage that is currently running (including one being rolled back that is still fetching its sources), `StageNotFoundException` for an unknown stage, and `ConflictException` when the pipeline has no free execution slot. The running check and the new execution are registered under the pipeline start lock.
+The emulator has no per-execution artifact archive, so source-only stages re-run first to seed input
+artifacts, then only the rolled-back stage executes; intermediate stages are skipped.
 
 The following providers execute against local Floci services:
 
@@ -101,6 +113,9 @@ the approval token, `expires` as an ISO-8601 timestamp, `consoleLink`, `approval
 | `FLOCI_STORAGE_SERVICES_CODEPIPELINE_MODE` | global mode | Overrides CodePipeline storage mode |
 | `FLOCI_STORAGE_SERVICES_CODEPIPELINE_FLUSH_INTERVAL_MS` | `5000` | Hybrid storage flush interval |
 | `FLOCI_SERVICES_CODEPIPELINE_SOURCE_POLL_INTERVAL_MS` | `500` | How often (ms) S3 sources are polled for a new object revision |
+| `FLOCI_SERVICES_CODEPIPELINE_WORKER_POLL_INTERVAL_MS` | `100` | How often (ms) execution workers check for progress, independently of S3 source polling |
+
+A zero or negative worker polling interval logs a warning and falls back to 100 ms.
 
 ## Example
 

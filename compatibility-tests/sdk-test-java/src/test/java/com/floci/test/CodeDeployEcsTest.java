@@ -112,7 +112,8 @@ class CodeDeployEcsTest {
         CreateLoadBalancerResponse resp = elb.createLoadBalancer(r -> r
                 .name(LB_NAME)
                 .type(LoadBalancerTypeEnum.APPLICATION)
-                .ipAddressType(IpAddressType.IPV4));
+                .ipAddressType(IpAddressType.IPV4)
+                .subnets(TestFixtures.defaultVpcSubnets()));
 
         assertThat(resp.loadBalancers()).hasSize(1);
         lbArn = resp.loadBalancers().get(0).loadBalancerArn();
@@ -157,7 +158,7 @@ class CodeDeployEcsTest {
                 .loadBalancerArn(lbArn)
                 .protocol(ProtocolEnum.HTTP)
                 .port(18090)
-                .defaultActions(software.amazon.awssdk.services.elasticloadbalancingv2.model.Action.builder()
+                .defaultActions(Action.builder()
                         .type(ActionTypeEnum.FORWARD)
                         .targetGroupArn(blueTgArn)
                         .build()));

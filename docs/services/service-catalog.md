@@ -8,6 +8,30 @@ resource associations, provisioned products, and organization/account portfolio 
 Portfolio-share operations complete immediately while preserving the AWS status-token
 workflow.
 
+`ListPortfolios` supports `PageSize` from 0 to 100 and opaque `PageToken` /
+`NextPageToken` cursors. Floci uses 100 items when the size is omitted or zero;
+this is an emulator default, since AWS does not document those cases. Tokens
+are scoped to the action, account, and request region and may be resumed with a
+different page size. Final pages omit `NextPageToken`. Invalid sizes, malformed
+tokens, and tokens longer than 2024 characters return `InvalidParametersException`.
+The existing seeded Control Tower portfolio participates in pagination.
+
+`DescribePortfolioShares` pages the same way, with the same bounds and the same
+emulator default of 100. Its cursor is a share's `Type` and `PrincipalId`
+together, and its token is scoped to the account, region, portfolio and `Type`
+filter that minted it, so a share listed as an account and one listed as an
+organizational unit keep their own positions, and a token made under one filter
+cannot be resumed under another or under none.
+
+The portfolio-share operations validate `OrganizationNode.Value` against the
+modeled pattern before a share is stored or deleted: a 12-digit account id, an
+organization id (`o-...`), an organizational unit id (`ou-...-...`), or the ARN
+of an organization or organizational unit, in any partition. Anything else
+returns `InvalidParametersException`. The one exception is
+`DeletePortfolioShare` for a share already stored under such a value by an
+earlier version, which is still removed so that it cannot block
+`DeletePortfolio`.
+
 ## Supported Actions
 
 <!-- floci:actions:start -->
@@ -40,7 +64,7 @@ workflow.
 | `CreatePortfolioShare` | Share a portfolio with an account or organization node; completes immediately. |
 | `DescribePortfolioShareStatus` | Report the status of a share operation by its token; always terminal. |
 | `DescribeProduct` | Return a product's consumer view; omits `Budgets` and `LaunchPaths`, and a `Name` given instead of `Id` is still resolved as an id. |
-| `DescribePortfolioShares` | List a portfolio's shares; every share reports `Accepted: true` and no pagination token is emitted. |
+| `DescribePortfolioShares` | List a portfolio's shares with `PageSize` / `PageToken` pagination; every share reports `Accepted: true`. |
 | `ListPortfoliosForProduct` | List the portfolios a product is associated with. |
 | `CopyProduct` | Copy a product's metadata synchronously; the returned copy token is already terminal. |
 | `DescribeProvisioningArtifact` | Return a provisioning artifact's details; omits the template `Info` map. |
@@ -64,7 +88,7 @@ workflow.
 | `DescribeProvisionedProduct` | Return a provisioned product's details. |
 | `DescribeProvisionedProductPlan` | Return a provisioned product plan's identity fields; no `Status` or `ResourceChanges` is reported. |
 | `DescribeProvisioningParameters` | Return the provisioning parameters recorded on the product at creation; the response is empty if none were supplied. |
-| `DescribeRecord` | Look up a record by id; `ProvisionProduct` and `ExecuteProvisionedProductPlan` return a `RecordId` they never persist, so those are not found. |
+| `DescribeRecord` | Look up a persisted record by id, including `ProvisionProduct` records; `ExecuteProvisionedProductPlan` returns an ID that is not persisted. |
 | `DescribeServiceActionExecutionParameters` | Return a service action's execution parameters; always an empty list. |
 | `DisableAWSOrganizationsAccess` | Accept the disable request without persisting any state. |
 | `DisassociateBudgetFromResource` | Remove a budget-name association from a resource. |
@@ -85,7 +109,7 @@ workflow.
 | `ListPrincipalsForPortfolio` | List the principals associated with a portfolio. |
 | `ListProvisionedProductPlans` | List provisioned product plans with offset-based pagination; `PageSize` is capped at 20. |
 | `ListProvisioningArtifactsForServiceAction` | List provisioning artifacts for a service action; always an empty list. |
-| `ListRecordHistory` | Synthesise one `SUCCEEDED` record per stored provisioned product; the entries carry no `RecordId` and the real record store is not consulted. |
+| `ListRecordHistory` | List stored records, newest first, with their `RecordId`; older products without a stored creation record retain a synthetic history entry. Request filters and pagination are ignored. |
 | `ListResourcesForTagOption` | List the resources a TagOption is attached to. |
 | `ListServiceActions` | List every service action in the account, without context scoping. |
 | `ListServiceActionsForProvisioningArtifact` | List service actions for a provisioning artifact; always an empty list. |
@@ -108,7 +132,15 @@ Floci lazily creates the managed **AWS Control Tower Account Factory Portfolio**
 Account Factory product the first time `ListPortfolios`, `ListAcceptedPortfolioShares`,
 `SearchProducts` or `ProvisionProduct` is called. `SearchProductsAsAdmin` does not trigger
 this, so the Account Factory product is absent from the admin view until one of those
-operations has run.
+operations has run in a Region. Each Region of an account gets a catalog of its own, as
+Floci's Control Tower seeds a landing zone in each; provisioning the Account Factory product in
+a second Region reuses the Organizations account whose `AccountEmail` matches.
+
+Every other resource is Regional too: portfolios, products, TagOptions, service actions,
+constraints, plans and provisioned products are listed and reached only in the Region they
+were created in. `CopyProduct` copies a product of any Region of the request's partition into
+the Region the request is sent to.
+
 `ProvisionProduct` resolves the product named by `ProductId` or `ProductName` and rejects one the catalog does not hold with `ResourceNotFoundException`; a request naming neither is rejected with `InvalidParametersException`. A supplied `ProvisioningArtifactId` or `ProvisioningArtifactName` must belong to that product, and when neither is supplied the product's first artifact is used.
 
 When the resolved product is the Account Factory product, `ProvisionProduct` creates a real Organizations member account through the Organizations service — reusing an existing account when `AccountEmail` already matches one — moves it under the OU named by the `ManagedOrganizationalUnit` provisioning parameter, and persists an `AVAILABLE` provisioned product of type `CONTROL_TOWER_ACCOUNT`. Organizational-unit display labels such as `Infrastructure (ou-...)` are resolved to their underlying OU IDs. Any other product persists an `AVAILABLE` provisioned product of type `CFN_STACK` and never touches Organizations.
@@ -168,9 +200,13 @@ When the resolved product is the Account Factory product, `ProvisionProduct` cre
   (`ACCOUNT:<AccountId>` or `<OrganizationNode.Type>:<OrganizationNode.Value>`), the same key
   `CreatePortfolioShare`/`UpdatePortfolioShare` write. It does not accept `PortfolioShareToken` as
   an alternate lookup key, matching the request shape AWS documents for this operation.
-- **`DescribePortfolioShares` does not paginate.** All shares for a portfolio are returned in
-  one response and no `NextPageToken` is emitted, rather than advertising a token the emulator
-  would not honour.
+- **`DescribePortfolioShares` orders a portfolio's shares by their `Type` + `PrincipalId` cursor.**
+  AWS leaves the order of a share listing unspecified; sorting is what lets a token name a position,
+  so a resumed page reads the shares stored at resume time and a share deleted between pages simply
+  does not appear. A `Type` given on the first request is part of the token, so resuming without it,
+  or with a different one, is a foreign token rather than a wider page. `PageSize` is not part of it,
+  so a caller may change the page size between requests. An omitted or zero `PageSize` means the model
+  maximum of 100, which AWS does not document for this operation.
 - **`DescribeProduct` omits `Budgets` and `LaunchPaths`.** Neither budgets nor launch paths are
   modelled, so the fields are absent rather than returned empty.
 - **`DescribeProvisioningArtifact` omits `Info`.** The CloudFormation template URL map is not
@@ -193,16 +229,14 @@ When the resolved product is the Account Factory product, `ProvisionProduct` cre
   find anything from an executed plan.
 - **`GetProvisionedProductOutputs` always returns an empty `Outputs` list.** No CloudFormation
   stack outputs are modelled or persisted for any provisioned product.
-- **Two operations return a `RecordId` they never persist.** `ImportAsProvisionedProduct`,
-  `ExecuteProvisionedProductServiceAction`, `UpdateProvisionedProduct`,
+- **`ExecuteProvisionedProductPlan` returns a `RecordId` it never persists.** `ProvisionProduct`,
+  `ImportAsProvisionedProduct`, `ExecuteProvisionedProductServiceAction`, `UpdateProvisionedProduct`,
   `UpdateProvisionedProductProperties` and `TerminateProvisionedProduct` all store a record
-  that `DescribeRecord` can later find. `ProvisionProduct` and `ExecuteProvisionedProductPlan`
-  mint a `RecordId` for their response only, so looking either one up afterwards raises
-  `ResourceNotFoundException`.
-- **`ListRecordHistory` does not read the record store.** It synthesises one `SUCCEEDED`
-  entry per stored provisioned product, so the entries carry no `RecordId` and cannot be fed
-  back into `DescribeRecord`, and records from operations that persisted one never appear.
-  Request filters and pagination are ignored.
+  that `DescribeRecord` can later find. `ExecuteProvisionedProductPlan` mints an ID for its
+  response only, so looking it up afterwards raises `ResourceNotFoundException`.
+- **`ListRecordHistory` ignores request filters and pagination.** It returns stored records in
+  reverse chronological order. Products persisted before records were stored still appear as
+  synthetic entries without a `RecordId`; those entries cannot be used with `DescribeRecord`.
 - **`ListServiceActionsForProvisioningArtifact` always returns an empty list.** It validates
   that the product and provisioning artifact exist and then returns no summaries, even when
   associations for that artifact were stored (the inverse case,

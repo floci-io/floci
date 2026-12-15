@@ -3,14 +3,16 @@ set -e
 
 # Environment:
 #   FLOCI_START=0       skip starting Floci; use the container already running under compose
-#                       (for example one started by `make native-up`)
+#                       (for example one started by `make native-up`). For sdk-test-java it needs
+#                       hot reload on with /tmp/floci-hot-reload allowed, as the
+#                       docker/compose.hot-reload.yml overlay sets (`make native-up` includes it)
 #   COMPAT_SUITES="..." space-separated subset of the suite directories below to run
 #                       (default: all of them), for example "sdk-test-java compat-cdk"
 
 # 1. Start Floci
 if [ "${FLOCI_START:-1}" != "0" ]; then
   echo "=== Starting Floci with docker-compose ==="
-  docker compose up -d --build
+  docker compose -f docker-compose.yml -f docker/compose.hot-reload.yml up -d --build
 
   # Wait for healthy
   echo "Waiting for Floci to be healthy..."

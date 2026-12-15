@@ -75,6 +75,12 @@ just setup-typescript  # npm install
 just setup-awscli      # Clone bats-core, bats-support, bats-assert
 ```
 
+The boto3 and botocore versions in `sdk-test-python/requirements.txt` pin the test clients,
+not the AWS models used to generate Floci's vendored data. For model audits and data
+regeneration, use the pin in `tools/aws/requirements.txt` at the repository root and check
+the selected model source. See [Botocore pin of record](../CONTRIBUTING.md#botocore-pin-of-record)
+for the distinction and the generators' data-source precedence.
+
 ## Running Tests
 
 ### All SDKs
@@ -126,6 +132,12 @@ Each file also runs under a `BATS_FILE_TIMEOUT` (default `12m`): a fixture that 
 fails under its own name with its TAP output ending at the stuck test, and the reports of
 the files that finished are still published, instead of the whole job dying at the
 workflow's 20 minute limit with nothing reported.
+
+Set `TF_LOG_PROVIDER=DEBUG` to keep the AWS provider's log for each file that fails, as
+`<terraform|tofu>-debug-<bats file>.log` beside its report. Every SDK request is logged with
+its `amz-sdk-request` header, so a create the SDK retried shows up as `attempt=2` under the
+same `amz-sdk-invocation-id`. Files that pass delete their log. The native compat jobs set
+this for both suites and upload the logs with the test results.
 
 ## Configuration
 

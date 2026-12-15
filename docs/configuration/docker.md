@@ -2,6 +2,21 @@
 
 Floci spawns real Docker containers for services that need them: Lambda, RDS, ElastiCache, OpenSearch, MSK, and ECS. All of these share the same Docker client configuration, controlled under `floci.docker`.
 
+## Built-in helper build inputs
+
+Built-in helper Dockerfiles may declare additional source files in a sibling
+`<Dockerfile>.files` manifest, with one filename per line. The local builder includes
+those files from the Dockerfile's classpath directory in its Docker build context.
+Blank lines are ignored; duplicate, missing, and non-basename filenames fail the build.
+Set executable permissions in the Dockerfile when needed.
+
+The helper cache label covers the Dockerfile and every declared file, so changing
+source invalidates the cached image even when the Dockerfile is unchanged. For multiple files,
+the local builder hashes the concatenated
+`filename`, NUL, content SHA-256, and newline records in filename order. Dockerfile-only
+helpers keep their existing Dockerfile SHA-256 label. Custom image references remain
+the caller's responsibility and do not trigger a local build.
+
 ## Docker Daemon Socket
 
 By default Floci connects to the local Docker daemon via the Unix socket. Override it with `docker-host` when needed (e.g. a remote Docker host or a non-standard socket path):
@@ -15,6 +30,16 @@ floci:
 **Running natively on Windows** (not inside WSL or a container): Windows has no equivalent of `/var/run/docker.sock`, so when `docker-host` is left at its default and `DOCKER_HOST` isn't set, Floci automatically falls back to Docker Desktop's named pipe (`npipe:////./pipe/docker_engine`) instead. An explicit `docker-host` or `DOCKER_HOST` always takes priority over this fallback.
 
 Environment variable: `FLOCI_DOCKER_DOCKER_HOST`
+
+An `ssh://` Docker host (from `docker-host`, `DOCKER_HOST`, or the active Docker context) is opt-in and refused at startup by default, because each Docker connection runs an `ssh` process (`ssh <host> docker system dial-stdio`). Set `allow-ssh-host` to `true` to allow it:
+
+```yaml
+floci:
+  docker:
+    allow-ssh-host: true
+```
+
+Environment variable: `FLOCI_DOCKER_ALLOW_SSH_HOST`
 
 When running Floci inside Docker Compose, mount the host socket:
 
@@ -48,11 +73,23 @@ services:
 
 Use this only when the socket's permissions require root. Without the option, Floci retains its unprivileged default. The setting applies to the container entrypoint, not to `floci.docker` configuration.
 
+The entrypoint needs to start as root to read the socket's group and to honour this option. A container started as a non-root user, with `--user 1001` or a Kubernetes `runAsUser`, skips both, so give it the socket's group yourself: `--group-add "$(stat -c '%g' /var/run/docker.sock)"`.
+
+!!! warning "The mounted socket is root on the host"
+    Whoever controls a Docker daemon can start a container with the host's `/` mounted in it. Access to the socket of a rootful daemon is therefore access to the host as root, and Docker's own guidance is that [only trusted users should control the daemon](https://docs.docker.com/engine/security/#docker-daemon-attack-surface).
+
+    Floci drives that daemon for whoever calls its API, and it accepts any credentials. That includes code running in the containers it starts: a Lambda function or an ECS task reaches Floci over the Docker network, whichever host address port 4566 is published on. Some services also start privileged containers, among them EKS in real mode, [EC2 instances](../services/ec2.md#instance-execution-model) once `FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES` is set and security-group enforcement is off, CodeBuild builds with `privilegedMode` once `FLOCI_SERVICES_CODEBUILD_ALLOW_PRIVILEGED_CONTAINERS` is set, and ECS tasks once `FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS` is set.
+
+    To limit who gets that access:
+
+    - Publish Floci's port on loopback only, as [Network Exposure](environment-variables.md#network-exposure) describes. The ports Floci publishes for the containers it starts then stay on loopback too: see [Published Port Address](#published-port-address).
+    - Run only code you would run as root on that machine, or mount the socket of a daemon that is not root: see [Running on Rootless Docker](#running-on-rootless-docker).
+
 ## Connection Pool
 
-Every Docker call Floci makes goes through one shared client with a bounded connection pool. Some of those connections stay open for as long as a container runs: each Lambda container holds one (the watcher that notices its runtime exiting) plus one per Lambda extension. Log-follow streams use a second pool, described below. When those long-lived connections fill the pool, every other Docker call (create, start, stop, remove) waits for one to free up, and Floci stops making progress.
+Floci's short Docker calls (create, start, stop, remove and the like) go through one client with a bounded connection pool. When it is full, every other Docker call waits for a connection to free up, and Floci stops making progress. Streams that stay open while they run use the separate streaming pool below, so this pool only fills under a burst of short calls.
 
-The default of 1024 connections covers the 500 concurrent Lambda containers the default [Runtime API port range](../services/lambda.md#configuration) allows. Raise it if you widen that range or run many other containers at the same time:
+The default is 1024 connections:
 
 ```yaml
 floci:
@@ -62,15 +99,126 @@ floci:
 
 Environment variable: `FLOCI_DOCKER_MAX_CONNECTIONS`
 
-Container log-follow streams use a second, separate pool so they can never starve create, start, stop and remove calls. Its size defaults to 512 and follows the same rule (at least 1). Exec-output and container-wait streams (CodeBuild phases, Lambda extensions and exit watchers, EKS audit followers) still use the main pool and count against `max-connections`:
+Streams that stay open for as long as a container or a command runs use a second, separate pool, so they can never starve create, start, stop and remove calls. Each Lambda container holds two of these (its log stream and the watcher that notices its runtime exiting) plus one per Lambda extension; short-lived containers' log streams use it too (a long-lived service container's log is read on a timer instead, see [Container Log Settings](#container-log-settings)), and so does the output of each long-running command: CodeBuild build phases, SSM run commands, ECS Exec sessions, EKS audit log followers, ECR garbage collection, EC2 and EKS user data and EMR bootstrap actions. The default of 3072 covers the 500 concurrent Lambda containers the default [Runtime API port range](../services/lambda.md#configuration) allows, with two extensions each (2000 connections), and leaves about 1000 for every other stream. Raise it if you widen that range, or run many builds, sessions or other containers at the same time. It follows the same rule (at least 1):
 
 ```yaml
 floci:
   docker:
-    streaming-max-connections: 512
+    streaming-max-connections: 3072
 ```
 
 Environment variable: `FLOCI_DOCKER_STREAMING_MAX_CONNECTIONS`
+
+When a pool is full, a Docker call waits for a free connection, then fails. The wait defaults to 30 seconds for both pools and must be at least 1 (httpclient5 reads 0 as no limit, so a call would wait forever); a failed wait is not retried, because a full pool means Floci is saturated:
+
+```yaml
+floci:
+  docker:
+    connection-request-timeout-seconds: 30
+```
+
+Environment variable: `FLOCI_DOCKER_CONNECTION_REQUEST_TIMEOUT_SECONDS`
+
+Opening a new connection to the daemon may take up to `connect-timeout`, 30 seconds by default, for every pool; a daemon that does not accept the connection in time fails the call. It bounds only the connect, so a stream that is already open is not affected. It is a duration, such as `30s`, `500ms` or `1m` (ISO-8601 like `PT30S` works too), and must be at least `1ms`, since httpclient5 reads 0 as no limit:
+
+```yaml
+floci:
+  docker:
+    connect-timeout: 30s
+```
+
+Environment variable: `FLOCI_DOCKER_CONNECT_TIMEOUT`
+
+A Docker call that gets no response within `api-timeout-seconds` fails, on Unix-socket and TCP hosts alike, so a hung daemon cannot block a request indefinitely. A request that is safe to repeat is retried after a transient connection error, but only within the same limit, counted from its first attempt: no retry starts once the limit would pass, so a silent daemon fails the call after about the limit. An attempt already running is not cut short, so a fast failure followed by a silent retry can take up to twice the limit. It defaults to 300 seconds (5 minutes) for both pools and must be at least 1, since httpclient5 reads 0 as no limit. Requests that follow a container for as long as it runs (container waits, exec and attach output, followed logs, streamed stats, daemon events, image pulls and builds) have no such limit, since they can stay silent while healthy:
+
+```yaml
+floci:
+  docker:
+    api-timeout-seconds: 300
+```
+
+Environment variable: `FLOCI_DOCKER_API_TIMEOUT_SECONDS`
+
+An image pull has a limit of its own: each attempt may take up to `image-pull-timeout-seconds`, 300 seconds (5 minutes) by default. A pull still downloading when the limit passes fails that attempt with "Could not pull image: Downloading" and is tried again, three attempts in all, so a launch that needs an image Docker does not have yet can wait up to about three times the limit before it fails; a pull that has reported no progress at all within the limit fails at once with "Timed out pulling image". A large image, such as an EMR Serverless runtime of 3.5 to 4.3 GB, can need longer on a slow connection: raise the limit, or pull the image with `docker pull` before the first launch. It must be at least 1:
+
+```yaml
+floci:
+  docker:
+    image-pull-timeout-seconds: 300
+```
+
+Environment variable: `FLOCI_DOCKER_IMAGE_PULL_TIMEOUT_SECONDS`
+
+To see how close Floci is to those limits, it logs a line every `pool-gauge-interval-seconds` (60 by default) while a pool is in use, and nothing while both are idle. Each pool reports its leased, available and pending connections against its limit and its open streams by kind and by the service whose container each one follows, followed by the number of docker-java stream threads:
+
+```
+Docker pools: control-plane leased=2 available=6 pending=0 max=1024; streaming leased=40 available=0 pending=0 max=3072 streams[logs=20 wait=20] services[lambda=36 unattributed=4]; stream threads=40
+```
+
+A stream is `unattributed` when it follows no container (an exec, an image pull or build, daemon events), or a container this Floci process did not start with a service label: one started before a restart, by a tool other than Floci, or by a Floci helper that labels no service.
+
+Each open stream is read on a virtual thread of its own, so `stream threads` counts the streams being read and costs no platform thread each. Virtual threads do not appear in a plain `jstack`; `jcmd <pid> Thread.dump_to_file -format=json <file>` lists them.
+
+A `pending` above 0 means calls are waiting for a connection, and a call that waits longer than `connection-request-timeout-seconds` fails. To turn the lines off, set the interval to 0:
+
+```yaml
+floci:
+  docker:
+    pool-gauge-interval-seconds: 0
+```
+
+Environment variable: `FLOCI_DOCKER_POOL_GAUGE_INTERVAL_SECONDS`
+
+### Unreachable daemon
+
+When the Docker daemon stops answering, Floci stops waiting on it. After `breaker-failure-threshold` attempts in a row (3 by default) fail before the daemon answers (a broken connection, a refused or missing socket, a call that times out), Floci pings the daemon. Each retry of a call is an attempt, so a single call that Floci retries can reach the threshold on its own; the ping is what keeps that from turning Docker off. If the ping fails too, every Docker call fails at once instead of waiting out its own connect, response and retry timeouts, so a container-backed request reports a missing daemon in about a second. Floci logs one warning when this starts, pings the daemon every `breaker-probe-interval-seconds` (5 by default), and logs one line when it answers again. An error status from the daemon (a 404, a 500) is an answer and never counts, for a call or for the ping, and a ping that never reaches the daemon (Floci shutting down) neither turns Docker off nor back on. The ping uses a connection of its own and gives up after 5 seconds. Set the threshold to 0 to turn this off:
+
+```yaml
+floci:
+  docker:
+    breaker-failure-threshold: 3
+    breaker-probe-interval-seconds: 5
+```
+
+Environment variables: `FLOCI_DOCKER_BREAKER_FAILURE_THRESHOLD`, `FLOCI_DOCKER_BREAKER_PROBE_INTERVAL_SECONDS`
+
+### Concurrent container launches
+
+Floci sends at most `max-concurrent-launches` container creates and starts to the daemon at once, so a burst of container work (a pipeline stage starting a dozen containers, a fan-out of Lambda cold starts) reaches it a few at a time instead of all at once. The rest wait up to `connection-request-timeout-seconds` for one to finish, and a launch that waits longer fails. The default, 0, means twice the CPUs Floci sees and at least 4. Image pulls, stops, removes and every other Docker call are not limited by it:
+
+```yaml
+floci:
+  docker:
+    max-concurrent-launches: 0
+```
+
+Environment variable: `FLOCI_DOCKER_MAX_CONCURRENT_LAUNCHES`
+
+### Per-service container budgets
+
+`service-max-containers` caps how many containers one service may run at once, keyed by the service's `io.floci.service` label, so one busy service cannot take every container the Docker host can hold. A request that would start one more fails at once with the capacity or limit error that service's API declares, so the SDK reports it the way it would on AWS: Lambda `Invoke` answers `TooManyRequestsException` (429, retried by the SDKs, and an asynchronous invocation is retried like a throttled one), RDS `InsufficientDBInstanceCapacity`, ElastiCache `InsufficientCacheClusterCapacity`, Redshift `InsufficientClusterCapacity`, MemoryDB `InsufficientClusterCapacityFault`, DocumentDB and Neptune `DBClusterQuotaExceededFault`, MSK `TooManyRequestsException`, OpenSearch `LimitExceededException`, CodeBuild `AccountLimitExceededException`, SageMaker `ResourceLimitExceeded` and Glue `ConcurrentRunsExceededException`; a service without such an error gets `ThrottlingException`. A job that starts its container after the request returns (a build, a training job, a Glue run, an ECS task) fails the job instead. A Lambda container left warm counts until a launch needs its slot: the least recently used idle container of any function is stopped first, and an invoke is throttled only when none is idle. The count is of the containers Floci created and has not removed, so one removed outside Floci (`docker rm`, a prune) keeps its slot until Floci restarts. No service is limited by default:
+
+```yaml
+floci:
+  docker:
+    service-max-containers:
+      lambda: 50
+      rds: 4
+```
+
+Environment variables: `FLOCI_DOCKER_SERVICE_MAX_CONTAINERS_<SERVICE>`, with the label in upper case (`FLOCI_DOCKER_SERVICE_MAX_CONTAINERS_LAMBDA=50`)
+
+### Container exits through Docker events
+
+Each running Lambda container holds a streaming connection whose only job is to notice its runtime exiting, so an invocation reports `Runtime.ExitError` at once instead of waiting out its timeout. With `events-exit-detection` on, Floci watches every Lambda container's exit through one Docker events subscription instead, which saves each container that connection and its thread. After the subscription drops (a daemon restart, a lost connection), Floci subscribes again and inspects every watched container, so an exit in the gap is still reported. It is off by default while it proves itself:
+
+```yaml
+floci:
+  docker:
+    events-exit-detection: false
+```
+
+Environment variable: `FLOCI_DOCKER_EVENTS_EXIT_DETECTION`
 
 ## Private Registry Authentication
 
@@ -78,7 +226,7 @@ Any service that pulls a container image from a private registry (Lambda image f
 
 ### Mount the host Docker config
 
-Reuses existing `docker login` sessions and credential helpers from the host machine. Mount the host `~/.docker` directory and point Floci at it:
+Reuses `docker login` sessions that the host's Docker config stores inline. Mount the host `~/.docker` directory and point Floci at it:
 
 ```yaml
 services:
@@ -98,7 +246,13 @@ floci:
     docker-config-path: /root/.docker
 ```
 
-This works with any credential helper configured on the host (`docker-credential-desktop`, `ecr-credential-helper`, etc.) as long as the helper binary is also available inside the Floci container.
+Floci reads only the inline `auths` entries of the `config.json` in that directory. Credential helpers are not supported: the `credsStore` and `credHelpers` settings are ignored, so a login that Docker Desktop keeps in the OS keychain (`"credsStore": "desktop"`) is not found. For such a host, either use [explicit per-registry credentials](#explicit-per-registry-credentials), or log in with a separate config directory that has no credential store and mount that one instead:
+
+```bash
+DOCKER_CONFIG=$HOME/.docker-floci docker login
+```
+
+Use an access token, since the credentials end up base64-encoded in `config.json`.
 
 ### Explicit per-registry credentials
 
@@ -131,13 +285,61 @@ floci:
         password: otherpassword
 ```
 
-The `server` field must match the registry hostname exactly as it appears in the image URI (e.g. `myregistry.example.com` for `myregistry.example.com/repo:tag`). Docker Hub images (e.g. `ubuntu:22.04`) have an empty hostname and are not matched by any explicit credential entry — use the Docker config mount approach for Docker Hub authentication.
+The `server` field must match the registry hostname as it appears in the image URI (e.g. `myregistry.example.com` for `myregistry.example.com/repo:tag`). The comparison ignores case.
+
+Images without a registry in their reference, such as `ubuntu:22.04` or `floci/floci-ui:0.11.0`, live on Docker Hub. Use `docker.io` as the `server` for them:
+
+```yaml
+floci:
+  docker:
+    registry-credentials:
+      - server: docker.io
+        username: myuser
+        password: my-access-token
+```
+
+`index.docker.io` and `registry-1.docker.io` are accepted as aliases for `docker.io`, and the image reference may also spell out `docker.io/` or `index.docker.io/`. Prefer a Docker Hub access token over your account password.
 
 ### Precedence
 
 Explicit credentials take precedence for registries they cover. For everything else, Floci falls back to the Docker config file (if `docker-config-path` is set) and then to an anonymous pull.
 
 ## Container Log Settings
+
+Floci forwards each container's output to the console and to CloudWatch Logs. A container that runs for one job or invocation (a Lambda function, a build, an ECS task) has its log followed as it is written. A long-lived service container (a database, cache or broker, the ECR registry, the EKS API server) instead has its log read every `log-poll-interval-millis` (1000 by default) with one short call, so it holds no Docker connection between reads. Its lines reach the console and CloudWatch Logs up to one interval later, and its last lines are read between its stop and its removal:
+
+```yaml
+floci:
+  docker:
+    log-poll-interval-millis: 1000
+```
+
+Environment variable: `FLOCI_DOCKER_LOG_POLL_INTERVAL_MILLIS` (at least 100)
+
+### Log-driver mode (opt-in)
+
+With `log-driver-mode` on, the long-lived service containers whose logs Floci forwards (RDS, DocumentDB, Neptune, ElastiCache, MemoryDB, MSK, Redshift, Amazon MQ, the Managed Flink JobManager and the ECR registry) are started with Docker's `gelf` log driver pointed at a listener in Floci, so the daemon pushes each line as it is written: no reads on a timer and no Docker connection held for the container's log. Containers whose log Floci never reads, such as Flink TaskManagers and ephemeral RDS instances, keep the `json-file` driver.
+
+Docker opens that connection itself, from wherever the daemon runs, so the mode only works when the daemon can reach Floci: Docker Desktop, which dials `host.docker.internal`, or a daemon on Floci's own host, which dials `127.0.0.1`. It does not work with Podman (which has no `gelf` driver), Docker-in-Docker, a remote daemon, or Floci running in a container whose port the daemon cannot reach, and when the daemon cannot connect, the container fails to start.
+
+The daemon's local copy of the log (dual logging, on by default since Docker Engine 20.10) is what `docker logs`, the RDS log-file APIs and the fallback below read, so keep it on; `log-max-size` and `log-max-file` bound it.
+
+GELF delivery uses Docker's non-blocking mode so a listener outage does not block application log writes. Its per-container delivery buffer uses Docker's default size of `1m` (1 MB). When that buffer fills, Docker drops new messages: the live console and CloudWatch Logs streams are not lossless under sustained backpressure. Increasing the buffer only delays overflow. Overflow of the GELF delivery buffer does not discard the local dual-log copy: `docker logs`, the RDS log-file APIs and the polling fallback can still read those lines while they remain in the local cache. `log-max-size` and `log-max-file` control local rotation, not this delivery buffer.
+
+Docker keeps the listener's address in each container's log configuration and dials it every time the container starts, so the listener takes a fixed port, `log-driver-port` (12201, GELF's standard port), and Floci opens it before it starts any container. A stopped container that Floci adopts after a restart therefore starts again. The port must be free on Floci's host. A container created with another `log-driver-port` or `log-driver-host` keeps dialing the old address: Floci reads its log on a timer from the local copy and logs a warning, and once stopped it starts again only after the setting is restored or the resource is recreated.
+
+`log-driver-host` overrides the host the daemon dials. When it names an address of Floci's own host (Floci's address on a Docker network, for example), the listener binds that address instead of loopback; the listener has no authentication beyond each container's random tag, so only point it at a network you trust:
+
+```yaml
+floci:
+  docker:
+    log-driver-mode: true
+    log-driver-host: host.docker.internal
+    log-driver-port: 12201
+```
+
+Environment variables: `FLOCI_DOCKER_LOG_DRIVER_MODE`, `FLOCI_DOCKER_LOG_DRIVER_HOST`, `FLOCI_DOCKER_LOG_DRIVER_PORT`
+
 
 Configure log rotation for all containers spawned by Floci:
 
@@ -245,6 +447,54 @@ A network mode of `host`, `none` or `container:<id>` places the spawned containe
 !!! tip
     In Docker Compose, the default network name is `<project-name>_default`. If your compose file is in a directory named `myapp`, the network is `myapp_default`.
 
+## Published Port Address
+
+Some containers Floci starts have their port published on the host by Docker: OpenSearch domains, Amazon MQ brokers, EKS API servers, MSK brokers, the web console, EC2 instance SSH and the ports their security groups open, and, when Floci runs outside a container, the database and cache backends behind its proxies. Several of them have no authentication of their own, so Docker publishes them only as widely as Floci's own API is reachable:
+
+- Floci outside a container: on `127.0.0.1` while Floci listens on loopback, which is the default, and on every interface once `QUARKUS_HTTP_HOST` names another address.
+- Floci in a container: on `127.0.0.1` when its port `4566` is published on loopback only (`"127.0.0.1:4566:4566"`) or not published at all, and on every interface otherwise, as with the usual `"4566:4566"`. Otherwise includes `4566` published on one LAN address (`"192.168.1.20:4566:4566"`) or on IPv4 only (`"0.0.0.0:4566:4566"`): the endpoints services report name `localhost`, which a port bound on one LAN address wouldn't answer, and a single binding can't tell an IPv4-only mapping from the usual one on a daemon without IPv6. Set the address below to narrow them. Floci finds its own container by the id in `/etc/hostname`; when it can't inspect it (a `hostname:` set on the service replaces that id), it publishes on every interface and logs a warning naming the setting below.
+- Floci on a Docker daemon reached over `ssh://`: on every interface of that host, because a port on its loopback would be out of Floci's reach. Floci logs a warning naming the setting below.
+
+Floci logs the address it chose, and why, when it publishes its first port. Set it yourself with `FLOCI_DOCKER_PUBLISHED_PORT_BIND_ADDRESS` (`floci.docker.published-port-bind-address`), an IP address. An address other than loopback needs `FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE=true`, as for Floci's own listener, wherever Floci runs. Floci reaches a port bound on one address at that address, and MSK brokers advertise it, but the other endpoints services report still name `localhost`, so clients need that address instead. An EC2 port that a security group opens to one address family only is published on that family's form of the address, and isn't published when the address is of the other family.
+
+```yaml
+environment:
+  FLOCI_DOCKER_PUBLISHED_PORT_BIND_ADDRESS: "0.0.0.0"
+```
+
+!!! warning
+    Before Docker Engine 28.0.0, hosts on the same local network could reach a port Docker published on a loopback address, and before 28.3.3 they could again after a firewalld reload. On an older engine, a loopback binding keeps these ports off the other interfaces but not out of a neighbour's reach: upgrade Docker, or keep the host off networks you don't trust.
+
+A setting of its own still wins for its port: `FLOCI_SERVICES_UI_BIND_ADDRESS` for the web console, `FLOCI_SERVICES_ECS_HOST_PORT_BIND_ADDRESS` for ECS. A container that an earlier Floci started and kept running keeps the binding it was created with until it is recreated; the web console is recreated when Floci adopts it.
+
+## Running on Rootless Docker
+
+A [rootless Docker daemon](https://docs.docker.com/engine/security/rootless/) runs as an unprivileged user, and so do the containers it starts, privileged ones included. Mounting its socket instead of the system daemon's limits what a caller of Floci can do on the host to what that user can do.
+
+Floci needs no extra settings for it. Mount the rootless daemon's socket where the examples above mount `/var/run/docker.sock`:
+
+```bash
+export DOCKER_HOST="unix://$XDG_RUNTIME_DIR/docker.sock"
+
+docker run -d --name floci \
+  -p 127.0.0.1:4566:4566 \
+  -v "$XDG_RUNTIME_DIR/docker.sock:/var/run/docker.sock" \
+  floci/floci:latest
+```
+
+Leave `FLOCI_RUN_AS_ROOT` unset: inside the container the socket belongs to group `0`, which is the `floci` user's primary group. The default bridge network works too, so the named network of the [Podman setup](#running-on-podman-rootless) is optional here.
+
+The following was measured with Docker Engine 29.9.2 in rootless mode on Ubuntu 26.04 (cgroup v2):
+
+- Lambda, RDS, Aurora, ElastiCache, MemoryDB, ECS, CodeBuild and EC2 instances (UserData and IMDS) worked.
+- A privileged container could not read or mount the host's disk, create a device node, read `/etc/shadow` through a bind mount of `/`, or write to the host's system directories. On the host, container processes belonged to the daemon's user or to its subordinate IDs.
+- The daemon user's own files, its home directory included, were readable from a container. Give the daemon a dedicated user that owns nothing else.
+- EKS real mode needs the cgroup v2 controllers delegated to the daemon's user, as Docker's [Limiting resources](https://docs.docker.com/engine/security/rootless/tips/#limiting-resources) section describes (`Delegate=cpu cpuset io memory pids` for `user@.service`). Without `cpuset`, k3s exits with `failed to find cpuset cgroup (v2)`. The node came up with those five controllers; fewer were not tested.
+
+Current limits on a rootless daemon:
+
+- EBS volumes cannot be attached as block devices: `losetup` is denied in a rootless daemon's containers, so `AttachVolume` fails with `InternalError`. With `FLOCI_SERVICES_EC2_VOLUME_BLOCK_DEVICES=false` the attachment is recorded as [metadata only](../services/ec2.md#volumes).
+
 ## Running on Podman (rootless)
 
 Floci runs under rootless Podman, but Podman's network topology needs a few
@@ -257,7 +507,8 @@ podman network create floci-net
 podman run -d --name floci \
   --network floci-net \
   -p 4566:4566 \
-  -v /run/user/$(id -u)/podman/podman.sock:/var/run/docker.sock:z \
+  -v /run/user/$(id -u)/podman/podman.sock:/var/run/docker.sock \
+  --security-opt label=disable \
   -e FLOCI_SERVICES_LAMBDA_DOCKER_NETWORK=floci-net \
   -e FLOCI_HOSTNAME=floci \
   floci/floci
@@ -272,14 +523,14 @@ What each setting does and why it is needed:
   Lambda containers it spawns to that same named network.
 - **`FLOCI_HOSTNAME=floci`** — gives Floci a stable name that Lambda containers
   resolve when calling back to the Runtime API.
-- **`:z` on the socket mount** — relabels the Podman socket for SELinux. Without
-  it, Floci fails to talk to the Podman socket: Lambda/ECR container creation
-  errors with `java.io.IOException: Broken pipe`, and the **Floci UI** sidecar
-  fails to launch with `java.net.BindException: Permission denied`. Use the
-  lowercase `:z` (shared relabel) rather than `:Z` — the Podman API socket is
-  shared with the Podman service, and `:Z` applies a container-private SELinux
-  label that can break access. If `:z` is still not enough on your host, fall
-  back to `--security-opt label=disable`.
+- **`--security-opt label=disable`**: turns off SELinux labeling for the Floci
+  container. With SELinux enforcing, the container's label keeps Floci from
+  talking to the Podman socket: Lambda/ECR container creation fails with
+  `java.net.BindException: Permission denied` (or
+  `java.io.IOException: Broken pipe`), and so does the **Floci UI** sidecar.
+  Relabeling the mount with `:z` or `:Z` is not a substitute: it fixes access to
+  the socket file, but SELinux also denies `connectto` on the Podman service at
+  the other end of the socket.
 
 !!! tip "When the Runtime API address is still unreachable"
     On some Podman network topologies the auto-detected Runtime API address
@@ -288,13 +539,15 @@ What each setting does and why it is needed:
     explicitly to bypass auto-detection:
 
     ```bash
-    FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE=floci
+    FLOCI_DOCKER_HOST_OVERRIDE=floci
     ```
 
-    This forces every spawned Lambda container to reach the Runtime API at the
-    given host (here the `FLOCI_HOSTNAME` value), skipping Floci's
-    auto-detection entirely. See the [Lambda docs](../services/lambda.md#configuration)
-    for details.
+    This forces every container Floci spawns to reach Floci, and Lambda
+    containers its Runtime API, at the given host (here the `FLOCI_HOSTNAME`
+    value), skipping Floci's auto-detection entirely. The former
+    `FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE` still works when
+    `FLOCI_DOCKER_HOST_OVERRIDE` is unset, but is deprecated. See the
+    [Lambda docs](../services/lambda.md#runtime-api-host-override) for details.
 
 ## Transient I/O retry
 
@@ -302,16 +555,37 @@ All of Floci's short-lived docker calls (create/start/inspect/remove container, 
 
 A request is only replayed when doing so cannot change semantics: requests carrying a one-shot upload stream (e.g. copying an archive into a container), bidirectional attach streams, and `exec` requests (which would re-run the command) are never retried. Log-follow connections use a separate transport that does not retry at all. Bodyless actions whose replay changes the outcome (unnamed container create, network create, container restart, network connect and disconnect) are not retried either. A tar-writer failure on the Floci host (for example an unreadable source file) is reported at once instead of retried.
 
+Archive uploads that use the shared tar-copy helper retry above the transport layer, rebuilding
+the upload stream for each attempt with the same six-attempt backoff. This includes user-data
+scripts, the container CA bundle, Verdaccio's configuration, SageMaker model data and training
+inputs, Flink log configuration and application properties, and EKS audit policies, IRSA
+signing keys, the containerd certificate-directory link and the Pod Identity manifest. Only the
+upload is retried, not script execution. Daemon rejections still stop immediately, and each
+caller keeps its existing failure handling after retries are exhausted.
+
 ## Full Reference
 
 | Environment variable | Default | Description |
 |---|---|---|
 | `FLOCI_DOCKER_DOCKER_HOST` | `unix:///var/run/docker.sock` | Docker daemon socket |
+| `FLOCI_DOCKER_ALLOW_SSH_HOST` | `false` | Allow an `ssh://` Docker host (off by default because each Docker connection runs an `ssh` process; refused at startup until enabled) |
+| `FLOCI_DOCKER_PUBLISHED_PORT_BIND_ADDRESS` | _(unset)_ | Host address container ports Floci publishes bind; unset follows Floci's own listener. See [Published Port Address](#published-port-address) |
 | `FLOCI_DOCKER_DOCKER_CONFIG_PATH` | _(unset)_ | Path to directory containing Docker's `config.json` |
-| `FLOCI_DOCKER_MAX_CONNECTIONS` | `1024` | Connection pool size for Floci's Docker client. Each live Lambda container holds two connections, so about half this many can run at once |
+| `FLOCI_DOCKER_MAX_CONNECTIONS` | `1024` | Connection pool size for Floci's short Docker calls |
+| `FLOCI_DOCKER_BREAKER_FAILURE_THRESHOLD` | `3` | Docker call attempts in a row (each retry counts) that fail before the daemon answers, after which a failed ping makes every Docker call fail at once until the daemon answers again; `0` turns this off |
+| `FLOCI_DOCKER_BREAKER_PROBE_INTERVAL_SECONDS` | `5` | Seconds between the pings that check whether an unreachable Docker daemon is back |
+| `FLOCI_DOCKER_MAX_CONCURRENT_LAUNCHES` | `0` | Most container creates and starts sent to the daemon at once; `0` means twice the CPUs Floci sees, at least 4 |
+| `FLOCI_DOCKER_SERVICE_MAX_CONTAINERS_<SERVICE>` | _(none)_ | Most containers one service runs at once, by its `io.floci.service` label; unset means unlimited |
+| `FLOCI_DOCKER_EVENTS_EXIT_DETECTION` | `false` | Watch Lambda containers' exits through one Docker events subscription instead of a wait stream per container |
+| `FLOCI_DOCKER_CONNECT_TIMEOUT` | `30s` | How long opening a connection to the daemon may take before the call fails, for every pool, as a duration (`30s`, `500ms`); at least `1ms` |
+| `FLOCI_DOCKER_STREAMING_MAX_CONNECTIONS` | `3072` | Connection pool size for streams that last a container's lifetime or a long command's run. Each live Lambda container holds two (log stream and exit watcher) plus one per extension, and each CodeBuild phase, SSM command, ECS Exec session, EKS audit follower, user data script and EMR bootstrap action one |
 | `FLOCI_DOCKER_REGISTRY_CREDENTIALS_0__SERVER` | _(unset)_ | Registry hostname for credential entry 0 |
 | `FLOCI_DOCKER_REGISTRY_CREDENTIALS_0__USERNAME` | _(unset)_ | Username for credential entry 0 |
 | `FLOCI_DOCKER_REGISTRY_CREDENTIALS_0__PASSWORD` | _(unset)_ | Password for credential entry 0 |
+| `FLOCI_DOCKER_LOG_POLL_INTERVAL_MILLIS` | `1000` | Milliseconds between the reads of a long-lived service container's log (databases, caches, brokers, the ECR registry, the EKS API server), read on a timer instead of followed; at least 100 |
+| `FLOCI_DOCKER_LOG_DRIVER_MODE` | `false` | Long-lived service containers push their logs to Floci through Docker's `gelf` driver; needs a daemon that can reach Floci |
+| `FLOCI_DOCKER_LOG_DRIVER_HOST` | _(unset)_ | Host the daemon dials for the log-driver mode; `host.docker.internal` on Docker Desktop, `127.0.0.1` otherwise |
+| `FLOCI_DOCKER_LOG_DRIVER_PORT` | `12201` | Fixed port of Floci's log listener in the log-driver mode; Docker dials it on every start of a container created in the mode |
 | `FLOCI_DOCKER_LOG_MAX_SIZE` | `10m` | Max container log file size before rotation |
 | `FLOCI_DOCKER_LOG_MAX_FILE` | `3` | Number of rotated log files to retain |
 | `FLOCI_DOCKER_EXTRA_LABELS_0__KEY` | _(unset)_ | Label key for extra-label entry 0, applied to every Floci-created container and volume (increment the index for more) |

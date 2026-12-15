@@ -39,9 +39,9 @@ import software.amazon.awssdk.services.glue.model.GetSchemaVersionsDiffResponse;
 import software.amazon.awssdk.services.glue.model.GetTagsRequest;
 import software.amazon.awssdk.services.glue.model.InvalidInputException;
 import software.amazon.awssdk.services.glue.model.ListRegistriesRequest;
+import software.amazon.awssdk.services.glue.model.ListSchemaVersionsRequest;
 import software.amazon.awssdk.services.glue.model.ListSchemaVersionsResponse;
 import software.amazon.awssdk.services.glue.model.ListSchemasRequest;
-import software.amazon.awssdk.services.glue.model.ListSchemaVersionsRequest;
 import software.amazon.awssdk.services.glue.model.MetadataKeyValuePair;
 import software.amazon.awssdk.services.glue.model.PutSchemaVersionMetadataRequest;
 import software.amazon.awssdk.services.glue.model.PutSchemaVersionMetadataResponse;
@@ -926,7 +926,7 @@ class GlueSchemaRegistryTest {
 
             Map<String, Object> configs = new HashMap<>();
             configs.put(AWSSchemaRegistryConstants.AWS_ENDPOINT, TestFixtures.endpoint().toString());
-            configs.put(AWSSchemaRegistryConstants.AWS_REGION, "us-east-1");
+            configs.put(AWSSchemaRegistryConstants.AWS_REGION, TestFixtures.region().id());
             configs.put(AWSSchemaRegistryConstants.DATA_FORMAT, DataFormat.AVRO.name());
             configs.put(AWSSchemaRegistryConstants.REGISTRY_NAME, registryName);
             configs.put(AWSSchemaRegistryConstants.SCHEMA_NAME, schemaName);

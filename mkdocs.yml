@@ -76,6 +76,7 @@ nav:
   - Getting Started:
     - Quick Start: getting-started/quick-start.md
     - Installation: getting-started/installation.md
+    - Kubernetes (Helm): getting-started/kubernetes.md
     - AWS CLI & SDK Setup: getting-started/aws-setup.md
     - Terraform: getting-started/terraform.md
     - Migrate from LocalStack: getting-started/migrate-from-localstack.md
@@ -85,6 +86,7 @@ nav:
     - Docker Compose: configuration/docker-compose.md
     - Docker Configuration: configuration/docker.md
     - Ports Reference: configuration/ports.md
+    - Control-Plane Endpoints: configuration/endpoints.md
     - Multi-Account Isolation: configuration/multi-account.md
     - AWS Partitions: configuration/partitions.md
     - Storage Modes: configuration/storage.md
@@ -105,6 +107,7 @@ nav:
     - DynamoDB: services/dynamodb.md
     - Lambda: services/lambda.md
     - Lambda MicroVMs: services/lambda-microvms.md
+    - Lambda Web Functions: services/lambda-web-functions.md
     - API Gateway: services/api-gateway.md
     - Cognito: services/cognito.md
     - Cognito Identity: services/cognitoidentity.md
@@ -113,6 +116,7 @@ nav:
     - CloudHSM v2: services/cloudhsmv2.md
     - Kinesis: services/kinesis.md
     - Managed Service for Apache Flink: services/kinesisanalytics.md
+    - Kinesis Video Streams: services/kinesisvideo.md
     - Secrets Manager: services/secrets-manager.md
     - CloudFormation: services/cloudformation.md
     - Cloud Control API: services/cloudcontrol.md
@@ -139,6 +143,7 @@ nav:
     - AWS Service Catalog: services/service-catalog.md
     - ElastiCache: services/elasticache.md
     - MemoryDB: services/memorydb.md
+    - Aurora DSQL: services/dsql.md
     - RDS: services/rds.md
     - RDS Data API: services/rds-data.md
     - Timestream for InfluxDB: services/timestream-influxdb.md
@@ -150,31 +155,40 @@ nav:
     - DocumentDB: services/docdb.md
     - DMS: services/dms.md
     - Athena: services/athena.md
+    - QuickSight: services/quicksight.md
     - Redshift: services/redshift.md
     - Redshift Data API: services/redshift-data.md
     - Redshift Serverless: services/redshift-serverless.md
     - Data Firehose: services/firehose.md
     - EventBridge: services/eventbridge.md
+    - EventBridge V2: services/eventbridgev2.md
     - EventBridge Pipes: services/pipes.md
     - EventBridge Scheduler: services/scheduler.md
     - CloudWatch: services/cloudwatch.md
     - CloudWatch Metric Filter Verification: services/cloudwatch-metric-filters-verification.md
     - CloudWatch OAM: services/oam.md
+    - CloudWatch Observability Admin: services/observabilityadmin.md
     - CloudWatch RUM: services/rum.md
+    - X-Ray: services/xray.md
     - Managed Prometheus (AMP): services/managed-prometheus.md
     - GuardDuty: services/guardduty.md
     - Connect: services/connect.md
     - AppIntegrations: services/appintegrations.md
     - Amazon Data Lifecycle Manager: services/dlm.md
     - ACM: services/acm.md
+    - AWS Signer: services/signer.md
+    - Payment Cryptography: services/payment-cryptography.md
+    - Payment Cryptography data plane: services/payment-cryptography-data.md
     - ECS: services/ecs.md
     - ECR: services/ecr.md
+    - AWS Resource Groups: services/resource-groups.md
     - Resource Groups Tagging API: services/resource-groups-tagging.md
     - Resource Explorer 2: services/resource-explorer.md
     - EKS: services/eks.md
     - MWAA: services/mwaa.md
     - OpenSearch: services/opensearch.md
     - EC2: services/ec2.md
+    - EC2 Instance Connect: services/ec2-instance-connect.md
     - Lightsail: services/lightsail.md
     - AppConfig: services/appconfig.md
     - Bedrock: services/bedrock.md
@@ -198,6 +212,7 @@ nav:
     - AWS FIS: services/fis.md
     - CloudTrail: services/cloudtrail.md
     - CloudFront: services/cloudfront.md
+    - CloudFront Private S3 Origin: services/cloudfront-private-origin.md
     - Route53: services/route53.md
     - Route 53 Resolver: services/route53resolver.md
     - AWS Cloud Map: services/cloudmap.md
@@ -207,6 +222,7 @@ nav:
     - DataSync: services/datasync.md
     - AWS Config: services/config.md
     - EMR: services/emr.md
+    - EMR on EKS: services/emr-containers.md
     - EMR Serverless: services/emr-serverless.md
     - WAF v2: services/wafv2.md
     - AWS Network Firewall: services/network-firewall.md
@@ -230,4 +246,6 @@ nav:
     - Python: testcontainers/python.md
     - .NET: testcontainers/dotnet.md
     - Go: testcontainers/go.md
-  - Contributing: contributing.md
+  - Development:
+    - Contributing: contributing.md
+    - Local concurrency primitives: concurrency.md

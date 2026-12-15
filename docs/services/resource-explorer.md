@@ -31,8 +31,8 @@ the shared port 4566.
 | `GetDefaultView` | The Region's default view ARN, if it has one |
 | `GetAccountLevelServiceConfiguration` | Organization status — always `DISABLED`, as no organization is modeled |
 | `ListIndexesForMembers` | Member accounts' indexes — this account's own, or empty |
-| `ListManagedViews` | AWS-managed views — always empty, as none are modeled |
-| `GetManagedView` | Always reports the managed view as not found |
+| `ListManagedViews` | AWS-managed views of the Region, by `ServicePrincipal` when it is given |
+| `GetManagedView` | One AWS-managed view, or `ResourceNotFoundException` |
 | `ListServiceViews` | Service-owned views — always empty, as none are modeled |
 | `GetServiceView` | Always reports the service view as not found |
 | `ListServiceIndexes` | Indexes across Regions, in the service-index shape |
@@ -85,6 +85,7 @@ map as empty.
 | ACM | `acm:certificate` |
 | Amazon MQ | `mq:broker` |
 | API Gateway | `apigateway:restapis`, `apigateway:restapis/stages`, `apigateway:apikeys`, `apigateway:usageplans`, `apigateway:domainnames` |
+| Bedrock | `bedrock:guardrail` |
 | CloudFormation | `cloudformation:stack` |
 | CloudWatch Logs | `logs:log-group` |
 | Cognito | `cognito-idp:userpool` |
@@ -113,6 +114,11 @@ map as empty.
 | SQS | `sqs:queue` |
 | SSM | `ssm:parameter` |
 | Step Functions | `states:statemachine` |
+
+Lambda MicroVM images (`lambda:microvm-image`) and network connectors
+(`lambda:network-connector`) are discoverable through `Search`, `ListResources` and the Resource
+Groups Tagging API, but `ListSupportedResourceTypes` does not list them, because AWS does not
+advertise them.
 
 API Gateway ARNs carry no account; its resources report the calling account as their owner.
 Route 53 is not discoverable yet: `Route53Service` resolves no account id, and a hosted zone's ARN
@@ -166,10 +172,14 @@ results carry no tag data.
   rather than derived from a view's name, so `DisassociateDefaultView` survives a restart.
 - **IAM tags are indexed.** AWS does not index tags attached to IAM users and roles; floci does,
   because hiding them would make locally tagged roles unfindable for no benefit.
-- **Organization and trusted-service surfaces are empty.** floci models neither AWS
-  Organizations nor trusted-service integrations, so `ListManagedViews`, `ListServiceViews` and
-  `ListStreamingAccessForServices` answer with empty lists, `GetManagedView` and `GetServiceView`
-  report `ResourceNotFoundException`, `GetAccountLevelServiceConfiguration` reports
+- **Managed views are those floci's services create.** Starting CloudWatch Observability Admin's
+  resource tags for telemetry creates the one managed view floci models (see
+  [CloudWatch Observability Admin](observabilityadmin.md)), with a `LOCAL` index in its Region
+  when the Region has none. `GetManagedView` reports `ResourceNotFoundException` for any other ARN.
+- **Organization and other trusted-service surfaces are empty.** floci models neither AWS
+  Organizations nor other trusted-service integrations, so `ListServiceViews` and
+  `ListStreamingAccessForServices` answer with empty lists, `GetServiceView`
+  reports `ResourceNotFoundException`, `GetAccountLevelServiceConfiguration` reports
   `AWSServiceAccessStatus: DISABLED`, and `ListIndexesForMembers` returns this account's indexes
   when its id is among those asked for and nothing otherwise.
 

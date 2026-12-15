@@ -38,8 +38,11 @@ eight documented counts split by launch type (`runningEC2TasksCount`, `runningFa
 `pendingEC2TasksCount`, `pendingFargateTasksCount`, `activeEC2ServiceCount`,
 `activeFargateServiceCount`, `drainingEC2ServiceCount`, `drainingFargateServiceCount`) as
 name/value strings. The API reference spells one of those names `RunningFargateTasksCount`; Floci
-follows the wire, which is lower camel case like the other seven. `ATTACHMENTS` is always an empty
-list, because Floci creates no managed scaling policies to attach.
+follows the wire, which is lower camel case like the other seven. The reference also describes
+`pendingTasksCount` as tasks in the `PENDING` state, but ECS counts a task as pending from
+`RunTask` until it runs, so Floci's count and the two pending statistics include a `PROVISIONING`
+task too. `ATTACHMENTS` is always an empty list, because Floci creates no managed scaling policies
+to attach.
 
 `DescribeClusters` reports a cluster it cannot resolve as a `MISSING` entry in `failures` rather
 than dropping it, as `DescribeServices` and `DescribeTasks` do. `ListClusters` pages with
@@ -65,12 +68,20 @@ instances and stop the tasks first, as on AWS.
 A task definition round-trips whole. Members Floci acts on are modelled
 (`ephemeralStorage`, `pidMode`, `ipcMode`, `runtimePlatform`, and at container level `dependsOn`,
 `startTimeout`, `stopTimeout`, `user`, `workingDirectory`, `readonlyRootFilesystem`,
-`environmentFiles`, `dockerLabels`, `repositoryCredentials` and the rest); everything else it does
-not act on, such as `proxyConfiguration`, `linuxParameters`, `ulimits`, `resourceRequirements`,
+`environmentFiles`, `dockerLabels`, `repositoryCredentials` and the rest); everything else,
+such as `proxyConfiguration`, `resourceRequirements`,
 `systemControls` and placement constraints, is kept verbatim and returned as registered. A client
 that reads back what it wrote (Terraform, or a deploy tool verifying its own
-`RegisterTaskDefinition`) sees no drift. `runtimePlatform` does not change where a local task
-runs: Floci launches every task on the host's own architecture.
+`RegisterTaskDefinition`) sees no drift. A task runs its images for the architecture its
+`runtimePlatform.cpuArchitecture` names (`X86_64` as `linux/amd64`, `ARM64` as `linux/arm64`):
+a local image built for that platform is used as is, a pull asks the registry for that platform,
+and the container is created for it, so an `X86_64` task runs under emulation on an arm64 Docker
+host. Without a `cpuArchitecture` a task runs on the Docker host's own architecture. An `AWS::ECS::TaskDefinition` in a
+CloudFormation template carries its containers' `LinuxParameters` into the same place, read as the
+ECS handler reads them (see [CloudFormation](cloudformation.md#ecs-task-definitions)), so they are
+returned in the API's shape and checked against the Fargate rules below exactly as if the task
+definition had been registered through the API. As CloudFormation's handler does, it sends the
+`devices` and `tmpfs` lists empty when the template has none.
 
 The round trip reaches inside the members Floci does parse. A port mapping keeps its `name`,
 `appProtocol` and `containerPortRange`, which is what a service's `serviceConnectConfiguration`
@@ -117,12 +128,64 @@ default) keeps both. It pages with `maxResults` and `nextToken` the same way.
 At launch, a container's `dependsOn` decides the start order, and a `COMPLETE`, `SUCCESS` or
 `HEALTHY` condition holds the dependent container until the dependency gets there. The wait is
 bounded by the dependent container's `startTimeout`, defaulting to 60 seconds rather than AWS's
-longer agent default, because `RunTask` here answers synchronously. A container's `cpu` becomes its
-CPU shares, its `memory` its hard limit, and a container without a `memory` of its own is capped at
-the task's; the task's `cpu` becomes a CPU quota. `stopTimeout` is the grace period the container gets
+longer agent default, because the service scheduler starts a service's tasks on its own thread,
+which a long wait holds up. A container's `cpu` becomes its CPU shares, its `memory` its hard
+limit, and a container without a `memory` of its own is capped at the task's; the task's `cpu`
+becomes a CPU quota. `stopTimeout` is the grace period the container gets
 on teardown; a container that does not ask for one gets 5 seconds rather than AWS's 30, because
 `StopTask` here answers synchronously and most containers ignore SIGTERM as PID 1. A container
 still running when its grace period is up is killed, so its exit code is always reported.
+
+A container's `healthCheck` is its Docker health check, with ECS's defaults for the members it leaves
+out (`interval` 30, `timeout` 5, `retries` 3), and it is what `healthStatus` and a `HEALTHY`
+dependency go by. As on ECS, a `HEALTHCHECK` in the image is not used: a container with no
+`healthCheck` in its definition runs none and reports `UNKNOWN`, so a `HEALTHY` dependency on it is
+never met. A definition without a `startPeriod`, or with `0`, keeps the one an image's `HEALTHCHECK`
+declares, because Docker reads zero as unset.
+
+A container's `linuxParameters` reach Docker as ECS documents them. `initProcessEnabled` runs an
+init process as PID 1 (`docker run --init`) that forwards signals and reaps orphaned processes;
+`capabilities` are added and dropped (`--cap-add`, `--cap-drop`); each of `devices` is exposed
+(`--device`), with read, write and mknod when it names no `permissions` and at its `hostPath` when
+it names no `containerPath`; `sharedMemorySize` sizes `/dev/shm` in MiB (`--shm-size`); each of
+`tmpfs` is mounted at its `containerPath` with its `mountOptions` and `size` in MiB (`--tmpfs`);
+`maxSwap` caps memory plus swap at the container's hard limit plus that many MiB (`--memory-swap`,
+so `0` means no swap), and `swappiness` (`--memory-swappiness`) goes with it: as on ECS,
+`RegisterTaskDefinition` refuses a `maxSwap` without a `swappiness`, and drops a `swappiness`
+without `maxSwap` from the definition it stores. A container with no hard limit, neither its own
+`memory` nor the task's, gets no swap limit, because Docker cannot limit swap without one, but
+still its `swappiness`. A daemon on cgroup v2 discards
+`swappiness`, as Amazon Linux 2023 does. Inside a task behind a security group, `NET_ADMIN` and
+`NET_RAW` stay dropped whatever `capabilities` adds, because the group is enforced in the network
+namespace the task's containers share.
+
+A container's `ulimits` reach Docker as `--ulimit name=soft:hard`, each replacing the daemon's
+default for the resource it names, with `-1` as unlimited; a resource the definition does not name
+keeps the daemon's default. An entry Docker would refuse, with a name the `Ulimit` reference does
+not list, without both limits as whole numbers of `-1` or more, or with a soft limit above its hard
+limit, is skipped with a warning in the log, so the task still starts.
+
+Adding a capability outside Docker's default set (`AUDIT_WRITE`, `CHOWN`, `DAC_OVERRIDE`, `FOWNER`,
+`FSETID`, `KILL`, `MKNOD`, `NET_BIND_SERVICE`, `NET_RAW`, `SETFCAP`, `SETGID`, `SETPCAP`, `SETUID`,
+`SYS_CHROOT`) and `SYS_PTRACE`, which Fargate allows, widens what the container can do on the host,
+so in Docker mode `RunTask` and `StartTask` refuse a task that adds one, or `ALL`, with a
+`ClientException` unless the operator sets `FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS=true`, as for
+`privileged: true`.
+
+A device hands the container the host's hardware, so Floci refuses one as it refuses a host volume:
+by default, unless its `hostPath` is under `floci.services.ecs.host-volume-roots`
+(`FLOCI_SERVICES_ECS_HOST_VOLUME_ROOTS`) or `floci.services.ecs.allow-unsafe-host-volumes` is set,
+at `RegisterTaskDefinition` after AWS's own checks and again at launch. `RegisterTaskDefinition`
+reads the members as AWS does: a member of the wrong JSON type is refused with the deserializer's
+message (`STRING_VALUE cannot be converted to Integer`, `Unexpected value type in payload`, ...) before
+any other check, walking the shapes vendored in `src/main/resources/aws/ecs-request-shapes.json`
+(generated by `tools/aws/regen_ecs_shapes.py` from the botocore release pinned in
+`tools/aws/requirements.txt`), a number is stored as an integer with its fraction dropped and its range capped to
+32 bits, a boolean may come as text in any case, and a null member is left out. Every member of every container
+definition is walked this way before it is read, so a `privileged` of `1` is refused with
+`NUMBER_VALUE cannot be converted to Boolean` rather than read as true; IAM gives such a value no `ecs:privileged`,
+so a deny on privileged containers never meets a request that goes on. The container's booleans, a mount point's and
+a `volumesFrom` entry's `readOnly` included, are then read as the deserializer reads them, so `"TRUE"` is true.
 
 `firelensConfiguration` is stored and returned the same way. `RegisterTaskDefinition` rejects a
 missing or unsupported `type` (`fluentd` and `fluentbit` only), and a task using `awsfirelens`
@@ -131,7 +194,14 @@ port `24224`, is rejected at launch. A `fluentbit` or `fluentd` FireLens
 container is acted on at launch: Floci generates the router config (unix socket input, TCP forward
 on bridge/awsvpc, ECS metadata, optional include of a `config-file-type=file` or `s3` extra
 config, and one output per `awsfirelens` container), starts that router first, and points application
-containers with `logDriver: awsfirelens` at the generated unix socket. A container with
+containers with `logDriver: awsfirelens` at the generated unix socket. As the ECS agent does, the router
+starts first only while it declares no `dependsOn` of its own: a router that waits on another container
+starts in `dependsOn` order, and the containers that log to it connect once it is up. What a container
+logs before it exits is lost when it exits before the router starts. In `awsvpc` mode with a shared task
+namespace, a container started ahead of the router still gets `FLUENT_HOST=127.0.0.1` and `FLUENT_PORT`;
+without one, Floci learns the router's address only once it runs, so such a container gets neither. In
+`bridge` mode an `awsfirelens` container ordered ahead of the router fails the task, as the ECS agent
+cannot give it the router's bridge address. A container with
 `logDriver: awslogs` streams to CloudWatch Logs through Floci, in the `awslogs-group` log group
 and the `awslogs-region` region (the task's region when it is not set). The log stream is
 `<awslogs-stream-prefix>/<container-name>/<task-id>`, or the Docker container ID when no prefix is
@@ -158,12 +228,25 @@ An injected `http://` endpoint also gets `tls Off`. Fluent Bit 1.9 (the `aws-for
 and `:latest` line) still calls `flb_tls_session_create` on HTTP S3 and SIGSEGVs on a NULL
 TLS context; the scheme alone is not enough. A `tls` the task definition already set is left
 alone.
-The TCP forward listens on `0.0.0.0` rather than AWS's awsvpc `127.0.0.1` because Floci only
-shares a network namespace when security-group enforcement is enabled for an awsvpc task. In every
-other case, the injected `FLUENT_HOST` (the router's container IP) must be reachable. Fluent Bit
+The TCP forward listens on `0.0.0.0` rather than AWS's awsvpc `127.0.0.1` because Floci shares a
+network namespace only when security-group enforcement or
+[a shared task network](#same-task-localhost-for-awsvpc-tasks) gives an awsvpc task one. Such a task
+gets `FLUENT_HOST=127.0.0.1`, the value the ECS agent sets for awsvpc. In every other case, the
+injected `FLUENT_HOST` (the router's container IP) must be reachable. Fluent Bit
 config is written to `/fluent-bit/etc/fluent-bit.conf`. Fluentd config is
 written to `/fluentd/etc/fluent.conf` and uses `@type` (not `Name`) for output plugins; Floci
 does not inject an `endpoint` into Fluentd outputs.
+FireLens uses a bounded socket-volume name derived from the complete deployment and task identity,
+while its Docker labels retain the full configured resource namespace. The inspected host socket
+path must fit Linux's 107-byte Unix socket pathname limit. An unusually long Docker data root can
+still exceed that limit; launch then fails before creating containers and retains any failed volume
+cleanup for retry. Operator-named volumes are unaffected.
+
+FireLens configuration archive uploads retry transient Docker connection failures up to six
+attempts, with exponential backoff starting at 500 ms. Each attempt sends the complete prebuilt
+archive through a fresh byte-backed stream, without a streaming pipe or writer thread.
+The router and application containers start only after the upload succeeds;
+permanent errors or exhausted retries follow the existing task-launch cleanup path.
 `config-file-type=s3` follows where ECS itself draws the line. `RegisterTaskDefinition` rejects
 it for a Fargate-compatible task definition, with `Fargate launch type does not support
 FirelensConfiguration config file from 's3'`, and rejects a `config-file-value` that is not an S3
@@ -214,8 +297,19 @@ at registration:
 - None of the parameters that are not valid in a Fargate task: `disableNetworking`,
   `dnsSearchDomains`, `dnsServers`, `dockerSecurityOptions`, `extraHosts`, a `GPU`
   `resourceRequirements` entry, `ipcMode`, `links`, `placementConstraints`, `privileged`,
-  `linuxParameters.maxSwap`, `linuxParameters.swappiness`, a `pidMode` other than `task`, or a
-  host volume with a `sourcePath`. All of them are accepted on an EC2-compatible definition.
+  `linuxParameters.devices` (an empty list passes), `linuxParameters.sharedMemorySize`,
+  `linuxParameters.maxSwap`, `linuxParameters.swappiness`, a `linuxParameters.capabilities.add`
+  entry other than `SYS_PTRACE` as written (`sys_ptrace` is refused by name), a `pidMode` other
+  than `task`, or a host volume with a `sourcePath`. All of them are accepted on an EC2-compatible
+  definition. The `linuxParameters` among them are checked in that order, with AWS's messages.
+- Whatever the launch type, in this order and with AWS's messages: every `capabilities` entry one
+  of the names the KernelCapabilities reference lists, in any case and without a `CAP_` prefix
+  (`Unrecognized Linux capabilities in add: [CAP_NET_ADMIN]`); every device with a `hostPath`, and
+  only `read`, `write` and `mknod` as `permissions`, as written; every `tmpfs` mount with a
+  `containerPath`, a `size` above zero and `mountOptions` the Tmpfs reference lists, as written and
+  with any `=value`; a `sharedMemorySize` above zero; and a `maxSwap` only with a `swappiness`, of
+  zero or more, with a `swappiness` from 0 to 100. These come before the Fargate rules. The stored
+  `capabilities` always carry both an `add` and a `drop` list, as on AWS.
 - A `dependsOn` graph that names only containers of the same task definition and has no cycle.
 
 A launched Fargate task reports what AWS reports: `platformVersion` (with `LATEST` resolved to a
@@ -241,6 +335,13 @@ A created service reports the documented defaults: `propagateTags` is `NONE` and
 a load-balanced service whose task definition does not use `awsvpc`, which is the only case AWS
 permits it in.
 
+A Fargate service retains its requested `platformVersion`, defaulting to `LATEST` when omitted.
+`CreateService`, `UpdateService` and `DescribeServices` return that setting, while its tasks,
+deployments and service revisions report the resolved version (`1.4.0` for `LATEST`). Updating
+between `LATEST` and that concrete version changes the service setting without rolling the
+deployment. Rollback restores the requested version from the successful revision. Older persisted
+revisions without that setting restore their stored platform version. EC2 services omit the platform members.
+
 A described service always carries `events` and `taskSets`, empty list and all, so a client can
 tell an empty answer from a member Floci never wrote. `taskSets` holds the service's task sets, the
 same ones `DescribeTaskSets` returns, which is where a blue/green deploy tool reads them from.
@@ -252,8 +353,19 @@ converging reports none. Each `deployments` entry carries the placement it runs 
 `networkConfiguration`, not only its id and counts.
 
 `RunTask` places at most 10 tasks per call and rejects `propagateTags: SERVICE`, which is a
-service-only option; `TASK_DEFINITION` copies the task definition's tags onto each task.
+service-only option; `TASK_DEFINITION` copies the task definition's tags onto each task beside the
+request's own `tags`, the request's value winning on a key in both; a request whose tasks would carry more than
+50 tags that way is refused with `InvalidParameterException` before any task is launched. Under IAM enforcement only the request's
+`tags` are checked (`aws:RequestTag`, `aws:TagKeys` and `ecs:TagResource`), not the propagated ones.
 `StartTask` requires the `containerInstances` it places onto, at most 10 of them.
+
+`RunTask` and `StartTask` answer before the task's images are pulled, as AWS does. An `awsvpc` task
+comes back `PROVISIONING` with its ENI attachment `PRECREATED`, and any other task `PENDING`, each
+with its containers `PENDING`. The task then moves to `RUNNING` in the background. A launch that
+fails, on an image that cannot be pulled for example, shows in `DescribeTasks` as `STOPPED` with
+`stopCode` `TaskFailedToStart`. A `StopTask` on a task still launching answers with the task's status
+unchanged and `desiredStatus` `STOPPED`; the task then stops without its containers ever starting,
+or as soon as they have.
 
 `ListTasks` filters by `cluster`, `family`, `desiredStatus`, `launchType`, `containerInstance`,
 `serviceName` and `startedBy`, and pages with `maxResults` and `nextToken` (100 per page by
@@ -272,8 +384,22 @@ applied without rolling anything. An update replaces only the members it names: 
 array clears a member the way AWS clears it.
 
 When a service replaces or stops a task in Docker mode, the task remains `STOPPING` until its
-containers are removed. A failed Docker removal is retried on later reconciliation ticks, so the
-task is not reported as `STOPPED` while its container may still be serving.
+containers are removed. The service scheduler runs these Docker stops in the background, up to
+eight at a time, so a container waiting out its `stopTimeout` does not hold up the reconciliation
+of other tasks and services; a `DAEMON` replacement still starts only once the task it replaces
+is `STOPPED`. A failed Docker removal is retried on later reconciliation ticks, so the task is not
+reported as `STOPPED` while its container may still be serving. `StopTask` answers once its stop
+has landed, and on a task the scheduler is already stopping it waits for that stop rather than
+starting a second one.
+
+In Docker mode, an essential container exiting stops the other containers in its task,
+including when it exits successfully. An omitted `essential` flag defaults to true. Floci reports
+`EssentialContainerExited` and `Essential container in task exited`, retaining each container's
+exit code. A nonessential container's exit updates that container to `STOPPED` without stopping
+its still-running siblings. Remaining containers are stopped through the same background stop
+and retry path described above. When an essential exit initiates the stop, Floci deregisters its
+load-balancer targets but stops the siblings without waiting for the service-replacement drain
+period. Graceful service replacements retain their configured drain delay.
 
 Every `awsvpc` task gets a real ENI in the subnet it asked for, in Docker and in mock mode alike,
 and reports it as an `attachments` entry with its `networkInterfaceId`, `privateIPv4Address` and
@@ -285,6 +411,16 @@ instance that a task does not have. The ECS attachment is reported as `DELETED` 
 stops, and the ENI is released. Security-group enforcement
 (`FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_ENABLED`) adds packet filtering on top of the ENI; it is
 not needed for the ENI itself.
+
+With Docker-backed VPC networks (`FLOCI_SERVICES_EC2_VPC_NETWORKS_ENABLED=true` and
+`FLOCI_SERVICES_EC2_MOCK=false`), a Docker-mode task also joins its VPC's Docker network at the ENI
+address, so an EC2 instance, a `VpcConfig` Lambda function or any other container on that network
+reaches the task at the `privateIPv4Address` that `DescribeTasks` reports. AWS gives the whole task
+that one address; Floci gives it to one container, the first in the task definition that maps a
+port, else the first, and the task's other containers do not answer at it. A task with
+[a shared task network](#same-task-localhost-for-awsvpc-tasks) gives it to the helper holding its
+namespace instead, so every container answers at it. A task in a security-group protected namespace
+keeps that namespace and does not join the VPC network.
 
 #### Capacity providers
 
@@ -304,8 +440,19 @@ provider resolves to. A service reports one or the other: `DescribeServices` omi
 for a service created with a strategy, and omits `capacityProviderStrategy` for one created with a
 launch type, which is what AWS documents for the `Service` shape.
 
+Service reconciliation calculates the provider split for the desired task count and fills deficits
+using the current deployment's running tasks. Scale-out and stopped-task replacement account for
+existing provider counts; tasks from a previous deployment do not cover the new deployment's targets.
+
 With no launch type, no strategy and no cluster default, a task keeps Floci's `FARGATE` default: a
 local cluster has no container instances, so an EC2 default would have nowhere to place it.
+
+A `REPLICA` service task placed on the `EC2` launch type, or on a capacity provider other than
+`FARGATE` and `FARGATE_SPOT`, runs on an `ACTIVE` container instance of the cluster: the one
+running the fewest tasks, among the instances registered for that capacity provider when any are,
+otherwise among those registered for none. `DescribeTasks` then reports its
+`containerInstanceArn`. A cluster with no container instance to offer still runs the task, without
+one, where AWS would leave it unplaced. Placement constraints and strategies are not evaluated.
 
 #### Task metadata endpoint
 
@@ -365,7 +512,12 @@ a mock-mode task reports the `ExecuteCommandAgent` as running but has no runtime
 `ExecuteCommand` answers `TargetNotConnectedException`.
 
 The response carries a `session` with a `streamUrl` pointing at Floci's own data channel and a
-single-use `tokenValue`, so the AWS CLI works as documented:
+single-use `tokenValue`, so the AWS CLI works as documented. The channel URL uses the incoming
+HTTP request's hostname, port and application base path instead of Floci's configured internal
+hostname. HTTP endpoints produce `ws://` URLs and HTTPS endpoints produce `wss://` URLs. Calls
+made inside Floci without an HTTP request retain the configured base URL. Reverse proxies must
+expose the data channel under the same endpoint and configure trusted forwarding on the server
+if they terminate TLS or rewrite the application base path:
 
 ```bash
 aws ecs execute-command --cluster my-cluster --task <task-arn> \
@@ -375,7 +527,9 @@ aws ecs execute-command --cluster my-cluster --task <task-arn> \
 
 Floci plays the SSM agent's half of the Session Manager protocol on that channel (the binary
 `AgentMessage` framing, the handshake, sequenced acknowledgements and terminal resizes) and bridges
-it to a `docker exec` in the container. Deliberate limits:
+it to a `docker exec` in the container. Output is forwarded as bytes, including leading control
+bytes and invalid UTF-8, without interpreting the process's PTY output as Docker multiplexed headers.
+Deliberate limits:
 
 - The session runs as root (uid 0) whatever the container definition's `user`, as the real ECS Exec
   agent does.
@@ -393,16 +547,52 @@ it to a `docker exec` in the container. Deliberate limits:
 | `DeleteService` | Delete a service (supports `force`) |
 | `DescribeServices` | Describe one or more services (includes `deployments`, see below) |
 | `ListServices` | List service ARNs in a cluster |
-| `ListServicesByNamespace` | List services filtered by Cloud Map namespace |
+| `ListServicesByNamespace` | List the Region's services whose Service Connect configuration joined a Cloud Map namespace, given by name or ARN (a service with no namespace of its own joins its cluster's default); pages with `maxResults` and `nextToken` |
 
 `ListServices` filters on `launchType` and `schedulingStrategy` as well as `cluster`, and pages
-with `maxResults` and `nextToken`. Unlike every other ECS listing, which pages a hundred at a
-time, a request that names no `maxResults` gets ten ARNs and a `nextToken`.
+with `maxResults` and `nextToken`. Like `ListServicesByNamespace`, and unlike every other ECS
+listing, which pages a hundred at a time, a request that names no `maxResults` gets ten ARNs and
+a `nextToken`. A service joins the namespace its Service Connect configuration names, or its
+cluster's default when it names none, at the time the configuration is set: a later change to the
+cluster default does not move it.
+
+Each `services[]` entry of a Service Connect configuration is an endpoint, and Floci creates a
+Cloud Map service for it in the namespace the service joined, named its `discoveryName` or,
+without one, its `portName`, as AWS does. A client configuration, with no entries, gets one Cloud
+Map service for the client, `aws-ecs-sc.client.<UUID>.<service name>`, as on AWS; Floci derives the
+UUID from the service's ARN, since how AWS derives its own isn't documented. Each Cloud Map service
+is of type `HTTP`, with no DNS records, since Service Connect does not use Route 53, is described as
+`Managed by <ECS service ARN>` and is tagged `AmazonECSManaged=true`, as ECS creates them. The
+deployments of `DescribeServices` report them as `serviceConnectResources` (`discoveryName`, and the
+Cloud Map service's ARN as `discoveryArn`). An `UpdateService` keeps the Cloud Map service of an
+endpoint it keeps, creates the new ones and deletes the ones it drops, and `DeleteService` deletes
+them all, so the namespace can be deleted afterwards; AWS deletes them within a minute or so, Floci
+in the call. A deployment rollback brings them in line with the configuration it restores, or, when
+another service took one of its discovery names meanwhile, leaves the service without endpoints.
+
+A discovery name is up to 64 lowercase letters, numbers, underscores and hyphens, not beginning with
+a hyphen, and unique in its namespace, compared as Cloud Map compares names (without case in a DNS
+namespace). `CreateService` refuses a configuration that breaks this with `ClientException`, and
+`UpdateService` with `InvalidParameterException`, each with ECS's message, and the request then
+changes nothing: a name outside the rule; a name the configuration gives twice ("The following
+discoveryNames are defined more than once: [...]"); a name another ECS service's endpoint holds ("SC
+service is already used by" the namespace's ARN); or one a Cloud Map service created outside ECS
+holds, refused with Cloud Map's "Service already exists.", which ECS passes on. The Cloud Map
+services are created when `CreateService` or `UpdateService` sets the configuration, in the
+namespace it joins then, so a configuration whose namespace Cloud Map does not hold at that point
+gets none. Floci registers
+no task in them and does not route the `clientAliases`: a task reaches another service's tasks
+through `serviceRegistries` and DNS, not through Service Connect's names.
 
 With persistent storage, services survive a restart but their tasks do not: task state is
 held in memory. The service scheduler starts at boot, so within a few seconds of startup every
 persisted service is brought back to its `desiredCount`, re-registering load balancer targets
 and Cloud Map instances as its tasks start, without waiting for an ECS request.
+
+Before shared container teardown, Floci pauses ECS reconciliation and waits for its current
+pass to finish. It also interrupts and waits for background task launches before other services
+retire their credentials or networking. A state reset starts fresh executors after the old tasks
+have been drained.
 
 #### Service deployments
 
@@ -423,8 +613,11 @@ Known differences from AWS:
 
 - There is never a second `ACTIVE` deployment draining alongside the `PRIMARY` one.
   The running tasks *are* rolled onto a changed task definition (replacements on the new
-  revision start first, then the stale tasks are drained, one reconciler tick apart), but
+  revision normally start first, then the stale tasks are drained, one reconciler tick apart), but
   the deployments list reports only the single `PRIMARY` throughout.
+  A Docker-backed `REPLICA` service with an explicit `minimumHealthyPercent: 0` stops
+  stale tasks first when their fixed published ports conflict with the replacement's ports.
+  See [stable-port replacement](#stable-port-replacement) below.
 - `deployments` is reported for every service. AWS omits it for services that use the
   `CODE_DEPLOY` or `EXTERNAL` deployment controller; Floci records and echoes
   `deploymentController` (along with `schedulingStrategy` and
@@ -435,9 +628,27 @@ Known differences from AWS:
   `CODE_DEPLOY` / `EXTERNAL` controllers, as on AWS. Placement constraints are not evaluated.
 - `pendingCount` is always `0`, matching the top-level service field.
 - `forceNewDeployment` (with an unchanged task definition) mints a new deployment `id`
-  and rolls the running tasks: a replacement on the new deployment starts first, then
+  and rolls the running tasks: a replacement on the new deployment normally starts first, then
   the task from the previous deployment is drained one reconciler tick later. The
   `deployments` list still reports a single `PRIMARY` throughout.
+- A task of a service with `loadBalancers` that runs on a container instance is registered in a
+  target group of target type `instance` as ECS registers it on AWS: the container instance's
+  `ec2InstanceId` on the container's host port. The load balancer and its health checks reach
+  that instance port at the task's container. When another task on the same instance already holds
+  the host port, as when Floci runs in Docker and publishes no host ports so the tasks share a
+  container port, the target gets a port from the ECS agent's dynamic range (32768 to 60999)
+  instead, and `networkBindings` keeps reporting the published port. The container's other
+  published host ports are taken on the instance too where free, so a target group health check on
+  one of them reaches the container. The task holds these ports until it is `STOPPED`, through its
+  deregistration delay, so a replacement on the same instance gets other ones. An `ip` target
+  group, or a task with no container instance, gets the container's own address.
+- A rolling deployment of a service with `loadBalancers` stops a stale task only once every
+  replacement's targets report `healthy`. A replacement that never turns healthy holds the
+  deployment.
+- A stale or scaled-in task of a service with `loadBalancers` stays `DEACTIVATING`, its
+  containers still running, for the longest `deregistration_delay.timeout_seconds` of its target
+  groups (300 seconds by default), then turns `STOPPING` on the next reconciler tick. A `StopTask`
+  call does not wait. The target leaves its target group at once rather than reporting `draining`.
 - `updatedAt` starts at `createdAt` and advances when the deployment status changes.
 - `deploymentConfiguration` is stored and reported as given. The deployment circuit breaker
   counts tasks that fail to start and moves a deployment through `STOP_REQUESTED` to `STOPPED`,
@@ -478,6 +689,30 @@ Known differences from AWS:
 - `SubmitTaskStateChange` / `SubmitContainerStateChange` remain ACK-only; Floci drives
   the task lifecycle itself rather than via agent submissions.
 
+#### Container Insights metrics
+
+A service on a cluster whose own `containerInsights` setting is `enabled` or `enhanced`, set
+through `CreateCluster`, `UpdateCluster`, `UpdateClusterSettings` or CloudFormation
+`ClusterSettings`, publishes its task counts to CloudWatch, one sample a minute, in both docker
+and mock mode.
+
+| Namespace | Metrics | Dimensions | Unit |
+|---|---|---|---|
+| `ECS/ContainerInsights` | `RunningTaskCount`, `PendingTaskCount`, `DesiredTaskCount` | `ClusterName`, `ServiceName` | `Count` |
+
+As on AWS, nothing is published while the service has no `RUNNING` task, so an alarm on
+`RunningTaskCount` sees missing data rather than a zero: set `TreatMissingData` to `breaching`
+to alarm on a stopped service.
+
+Known differences from AWS:
+
+- Only these three service task counts are published. CPU, memory, network and storage metrics,
+  the cluster and task dimension sets, and the performance log events are not.
+- The account default set with `PutAccountSettingDefault` does not turn metrics on for a cluster;
+  only the cluster's own setting does.
+- A stack update that removes `ClusterSettings` leaves the cluster's settings in place: declare
+  `containerInsights` as `disabled` to stop the metrics.
+
 #### Service discovery
 
 A service that declares `serviceRegistries` has each of its running tasks registered as a
@@ -486,7 +721,7 @@ carries `AWS_INSTANCE_IPV4` and `AWS_INSTANCE_PORT`, chosen by network mode:
 
 | Network mode | `AWS_INSTANCE_IPV4` | `AWS_INSTANCE_PORT` |
 |---|---|---|
-| `awsvpc` | the address the task's container holds on its Docker network | the entry's `containerPort` |
+| `awsvpc` | the address the task's container holds on the Docker network it was created on, or the namespace helper's for a task whose containers share one | the entry's `containerPort` |
 | `bridge` or `host` | the address Floci reaches the container at: `127.0.0.1` when Floci runs natively, the container's Docker network address when Floci runs in Docker | the host port the entry's `containerPort` was published on, or the `containerPort` when it has no binding |
 
 An explicit `port` on the registry entry is registered as-is in every mode, as on AWS. The
@@ -507,8 +742,9 @@ Known differences from AWS:
   only A records, so such a task registers its address and its published host port and
   resolves by address; the port is readable through `DiscoverInstances` rather than DNS.
 - An awsvpc task registers its container's Docker network address, not its ENI address. On
-  AWS the two are the same interface. In Floci a task's containers never join the subnet's
-  network, so the ENI address `DescribeTasks` reports is not one a peer can connect to. The
+  AWS the two are the same interface. In Floci the ENI address is held only on the VPC's
+  Docker network, when VPC networks are enabled, so it is not one a peer outside that network
+  can connect to. The
   registrar falls back to the ENI address only when it cannot read an address from a running
   container. Because the address is the container's own, the port is its `containerPort`, not
   any host port Floci also published it on.
@@ -600,10 +836,14 @@ The task set round-trips `networkConfiguration` (defaulting to the service's), `
 scale percentage, always rounded up: 3 desired at 50 percent is 2 tasks, not 1. `UpdateTaskSet`
 recomputes it.
 
-Floci places no tasks for a task set, so `runningCount` and `pendingCount` stay at 0 and
-`stabilityStatus` is always `STEADY_STATE`. On AWS the status reaches `STEADY_STATE` once the
-running count matches the computed one; reporting `STABILIZING` here would hang anything that
-waits for the set to stabilise, since no count ever moves.
+Creating a service with the `CODE_DEPLOY` controller creates an initial `PRIMARY` task set
+at 100 percent scale. Its running and pending counts track the tasks launched by the service
+scheduler. The set reaches `STEADY_STATE` when the running count matches its computed desired
+count and no tasks are pending. `CreateService` and `DescribeServices` return the task set and an
+empty `deployments` list for this controller.
+
+Sets added through `CreateTaskSet` have simulated scheduling. Their running and pending counts
+stay at zero, and they report `STEADY_STATE` so deployment tools can continue.
 
 `DeleteTaskSet` refuses a task set that has not been scaled down to zero unless `force` is set.
 `DescribeTaskSets` returns tags only for `include: ["TAGS"]` and reports a reference naming no
@@ -629,13 +869,23 @@ re-registered `containerInstanceArn` all round-trip. The agent version is report
 `agentVersion`. An instance also reports `registeredAt` and a `version` counter that each state
 change increments.
 
+The container instance's `ec2InstanceId` is the `instanceId` of the `instanceIdentityDocument` the
+agent registers with, so it names the EC2 instance the agent runs on, as on AWS. A registration
+without a document gets a generated `i-floci-...` id; one whose document is not JSON or names no
+`instanceId` fails with `InvalidParameterException`. Floci does not check
+`instanceIdentityDocumentSignature`.
+
 `DeregisterContainerInstance` leaves the instance in the cluster as `INACTIVE` rather than
 dropping it, so a later `DescribeContainerInstances` still answers for it, as on AWS. A cluster's
 `registeredContainerInstancesCount` counts only the `ACTIVE` and `DRAINING` instances.
 
 `ListContainerInstances` defaults to every instance other than the `INACTIVE` ones, validates
 `status` against the five documented values, and pages with `maxResults` (1 to 100) and
-`nextToken`. The cluster query language `filter` is accepted and ignored.
+`nextToken`. Its `filter` supports a single `runningTasksCount` numeric comparison with
+`==`, `!=`, `>`, `>=`, `<`, `<=` or their named equivalents. Other cluster query subjects
+and compound expressions are not implemented and return `InvalidParameterException`. The
+running count in list filtering and `DescribeContainerInstances` includes tasks whose desired
+status is `RUNNING`, even while their last status is `PENDING`.
 
 `UpdateContainerInstancesState` sets only `ACTIVE` or `DRAINING`, takes at most 10 instances per
 call, and refuses to drain an instance that is not `ACTIVE` first. It and
@@ -671,9 +921,16 @@ their name.
 `DeleteCapacityProvider` refuses the reserved `FARGATE` and `FARGATE_SPOT` providers, one that is
 still attached to a cluster (detach it with `PutClusterCapacityProviders`, or delete the cluster,
 first), and one still named in an active service's capacity provider strategy, which AWS requires
-to be removed with `UpdateService` before the provider goes. A deleted provider is reported with
-`updateStatus: DELETE_IN_PROGRESS` and an unchanged `status`, because `DELETE_IN_PROGRESS` is not
-one of the four values `CapacityProviderStatus` takes.
+to be removed with `UpdateService` before the provider goes. The delete response reports
+`DEPROVISIONING` in `status` and `DELETE_IN_PROGRESS` in `updateStatus`. After deletion, describing the provider
+by name or ARN returns its original ARN with `status` set to `INACTIVE` and `updateStatus` set to
+`DELETE_COMPLETE`.
+Floci retains that record and its tags until the name is reused or state is reset. Resource-tag
+conditions still apply to the explicit describe. An unfiltered describe lists live providers.
+Updating or deleting a missing or previously deleted provider returns HTTP 400 with `ClientException`.
+Updating a name that never existed and repeating a delete both report that the provider does not exist.
+Updating a deleted provider reports that it has been deleted and preserves its scaling settings.
+Deleting a name that never existed reports `Failed to get info for provided CapacityProvider`.
 
 ### Service Deployments & Revisions
 
@@ -759,19 +1016,37 @@ with `maxResults` (1 to 100) and `nextToken`.
 | `SubmitAttachmentStateChanges` | Agent callback stub |
 | `DiscoverPollEndpoint` | Returns the agent polling endpoint |
 
+## IAM Enforcement
+
+With IAM enforcement on, each ECS request is checked on the resources it names, from the generated request
+resources: a cluster, service, task, container instance, task set or capacity provider by its name or its ARN; a
+service, task or container instance in the request's `cluster`, given by name or ARN, or in the `default` cluster
+when the request names none, as ECS does; an attribute on the container instance its `targetId` names; a service
+deployment or revision by its ARN, which Floci mints under its service as AWS does
+(`service-deployment/<cluster>/<service>/<id>`); and a task definition as the revision ECS resolves its reference to, a
+family alone being its latest revision, so `web`, `web:3` and the revision's ARN are the same resource. A service or
+task given by its ARN is checked on that ARN and, when the request's cluster is another, on the one of its name in
+that cluster too, which `UpdateService` acts on. A task definition ECS does not have is checked on any revision,
+`task-definition/*:*`. An operation whose action has no
+resource type in the Service Authorization Reference (`ListClusters`, `ListServices`, `DescribeTaskDefinition`,
+`DeregisterTaskDefinition`, the account settings) is checked on `*`. The roles a request passes are checked as
+`iam:PassRole` and the tags it sets as `ecs:TagResource`.
+
 ## Configuration
 
-Every `awsvpc` task receives an ENI in its subnet. With `FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_ENABLED=true`, a Docker-backed task's containers additionally share one protected network namespace built around that ENI, and packets are filtered against its security groups. A task without explicit security groups uses its subnet VPC's default group. Containers in the same task can communicate over localhost. Bridge and host task networking do not attach task-level `awsvpc` security groups. Mock mode reports control-plane state, including the ENI, and does not enforce packet filtering.
+Every `awsvpc` task receives an ENI in its subnet. With `FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_ENABLED=true`, a Docker-backed task's containers additionally share one protected network namespace built around that ENI, and packets are filtered against its security groups. Without enforcement, `FLOCI_SERVICES_ECS_SHARED_TASK_NETWORK=true` gives them one namespace with no filtering; see [Same-task localhost for awsvpc tasks](#same-task-localhost-for-awsvpc-tasks). A task without explicit security groups uses its subnet VPC's default group. Containers in the same task can communicate over localhost. Bridge and host task networking do not attach task-level `awsvpc` security groups. Mock mode reports control-plane state, including the ENI, and does not enforce packet filtering.
 
 | Variable | Default | Description |
 |---|---|---|
 | `FLOCI_SERVICES_ECS_ENABLED` | `true` | Enable or disable the ECS service |
-| `FLOCI_SERVICES_ECS_MOCK` | `false` | Skip Docker; tasks go straight to `RUNNING` (useful for CI) |
+| `FLOCI_SERVICES_ECS_MOCK` | `false` | Skip Docker; tasks reach `RUNNING` with nothing running behind them (useful for CI) |
 | `FLOCI_SERVICES_ECS_DOCKER_NETWORK` | *(unset)* | Docker network for task containers |
+| `FLOCI_SERVICES_ECS_SHARED_TASK_NETWORK` | `false` | Put an `awsvpc` task's containers in one network namespace, so they reach each other on `localhost`, without security-group enforcement (see [Same-task localhost for awsvpc tasks](#same-task-localhost-for-awsvpc-tasks)) |
 | `FLOCI_SERVICES_ECS_DEFAULT_MEMORY_MB` | `512` | Default memory (MB) when the task definition omits it |
 | `FLOCI_SERVICES_ECS_DEFAULT_CPU_UNITS` | `256` | Default CPU units when the task definition omits it |
-| `FLOCI_SERVICES_ECS_HOST_VOLUME_ROOTS` | *(unset)* | Approved parent directories for host volume bind mounts (`volumes[].host.sourcePath`) |
+| `FLOCI_SERVICES_ECS_HOST_VOLUME_ROOTS` | *(unset)* | Approved parent directories for host volume bind mounts (`volumes[].host.sourcePath`) and container devices (`linuxParameters.devices[].hostPath`) |
 | `FLOCI_SERVICES_ECS_ALLOW_UNSAFE_HOST_VOLUMES` | `false` | Allow any host path, bypassing the `HOST_VOLUME_ROOTS` allowlist; traversal, the bare root, and the Docker socket are still always rejected |
+| `FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS` | `false` | Allow EC2 task containers requesting `privileged: true`, or adding a capability outside Docker's default set and `SYS_PTRACE`, to run on the host |
 | `FLOCI_SERVICES_ECS_RECONCILE_CONTAINERS_ON_STARTUP` | `true` | On startup, in Docker mode, remove the ECS containers a previous run of this Floci left on the daemon before the scheduler starts replacement tasks (see [Restarts](#restarts)) |
 | `FLOCI_SERVICES_ECS_IMAGE_PULL_BEHAVIOR` | `default` | How task images are pulled at launch, as the ECS agent's `ECS_IMAGE_PULL_BEHAVIOR`: `default`, `always`, `once` or `prefer-cached` (see [Image pulls](#image-pulls)) |
 | `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_ENABLED` | `false` | Vend real task IAM role credentials to task containers |
@@ -815,12 +1090,23 @@ them: Floci
 writes `AWS_CONTAINER_CREDENTIALS_RELATIVE_URI` into every container in the task, pointing at one
 `/v2/credentials/{id}` path per task, and the AWS SDKs pick it up with no code change.
 
+The published path stays the same when credentials renew, including when a task first reads it
+after the previous credentials expire. Reads near expiry return a fresh session. Credentials
+already cached by another client remain valid until their original expiry; stopping the task
+revokes every generation. A deleted or recreated task role invalidates the endpoint.
+
 **A user-defined Docker network is required.** Set `FLOCI_SERVICES_ECS_DOCKER_NETWORK` to a network
 you created; the default bridge will not work. The SDKs hardcode `169.254.170.2` for this endpoint,
 so Floci runs a small proxy container that holds that address on the task's network and forwards to
 `FLOCI_SERVICES_ECS_TASK_ROLE_CREDENTIALS_PORT`. Each task container is also given its own address
 in `169.254.0.0/16`, without which it would have no route to the endpoint at all. Docker only
 allows both of those on a user-defined network.
+
+A task under security-group enforcement gets its credentials the same way. Its containers share the
+helper's protected namespace, so the helper takes the one link-local address for the whole task, and
+the helper's ruleset always lets TCP to `169.254.170.2:80` through. AWS security groups do not
+filter traffic to the ECS task metadata endpoints either. The exception covers that one listener
+and nothing else on the network.
 
 ```bash
 docker network create floci-net
@@ -839,7 +1125,7 @@ Credentials a task sets for itself always win. Floci drops only the baseline `AW
 environment credentials before the container endpoint and leaving them in place would silently
 shadow the role. Anything the task definition sets explicitly is left alone.
 
-In three cases a task that asks for a role gets none. It starts without the relative URI and keeps
+In two cases a task that asks for a role gets none. It starts without the relative URI and keeps
 whatever baseline credentials Floci would have injected anyway. Usually that is the emulator's
 default account, but if Floci itself was started with AWS credentials in its environment those are
 forwarded into the task instead, and Floci logs a warning once per process when it does that.
@@ -852,11 +1138,33 @@ for reasons that have nothing to do with the role's policy.
   names a different account: Floci looks the role up in the account the request authenticated as
   and requires an exact ARN match, so a cross-account `taskRoleArn` never resolves.
 - **No user-defined Docker network is configured.** The endpoint has nowhere to listen.
-- **The task runs under security-group enforcement.** Its containers join an isolated helper
-  namespace rather than the shared network the proxy sits on, so the endpoint would not be
-  reachable.
 
 Each of these logs a warning naming the task and the role it asked for.
+
+The same credentials server and per-network proxy also serve a CodeBuild build its project's
+service role, whether or not this setting is on (see [CodeBuild](codebuild.md#the-builds-credentials)).
+
+### Ephemeral task volumes
+
+A volume declared with only a `name`, or with an empty `host` and no `sourcePath`, supplies
+ephemeral storage shared by the containers in that task. Each container's `mountPoints` selects
+the volume, mount path and read-only mode. Floci creates a Docker volume for each mounted task
+volume; different tasks get separate storage even when they use the same task definition.
+
+Both `RegisterTaskDefinition` and CloudFormation task definitions reject a mount source that
+does not name a declared volume, a volume with multiple configuration kinds, and an EFS access
+point or IAM authorization without transit encryption enabled. EFS, S3 Files and
+configured-at-launch volumes require a name; generic volumes and mount members remain optional.
+
+Task teardown removes this storage after the containers have been removed. Cleanup also runs
+when a task exits naturally or fails to launch. The task reconciler retries failed removals,
+including cleanup left pending by a failed launch or a state reset.
+With `reconcile-containers-on-startup` enabled, Floci also removes task volumes left by a previous
+run after their containers are gone. Failed volume cleanup retries on reconciler ticks without
+blocking new task launches. The sweep matches the emulator owner and run labels; it
+leaves current-run volumes and other emulator instances alone. Unlike AWS's configurable delayed
+EC2 agent cleanup, Floci attempts removal during teardown. EFS-backed volumes remain shared and persistent, and the
+unsupported external volume configurations listed above remain unimplemented.
 
 ### Host volume safety
 
@@ -882,11 +1190,19 @@ Always rejected, regardless of configuration:
 
 - `FLOCI_SERVICES_ECS_ALLOW_UNSAFE_HOST_VOLUMES=true`: allow any host path (for local development where any host path should be mountable). The traversal, bare-root, and Docker socket blocks above are never bypassed by this flag.
 
-A rejected `sourcePath` fails `RegisterTaskDefinition` with `InvalidParameterException`; a rejection caught again at `RunTask` time (e.g. a task definition registered before this policy existed) stops the task with that message as its `stoppedReason`. Named Docker volumes, EFS volumes, and host volumes with no `sourcePath` (ephemeral, container-local storage) are unaffected by these checks.
+A container device's `hostPath` (`linuxParameters.devices`) goes through the same checks and the same allowlist, since a device hands the container the host's hardware.
+
+An EC2 task definition may contain `privileged: true`, but in Docker mode `RunTask` and `StartTask` refuse a task using it with a `ClientException` unless the Floci operator sets `FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS=true`. A privileged container has access to all host devices and can bypass the host path restrictions above, so enable this only when task definition callers are trusted.
+
+A rejected `sourcePath` or device `hostPath` fails `RegisterTaskDefinition` with `InvalidParameterException`; a rejection caught again at `RunTask` time (e.g. a task definition registered before this policy existed) stops the task with that message as its `stoppedReason`. Named Docker volumes, EFS volumes, and host volumes with no `sourcePath` (ephemeral storage shared within a task) are unaffected by these checks.
 
 ### EFS volume ownership
 
-A task's `efsVolumeConfiguration` volumes are backed by shared local Docker volumes (Floci cannot mount a real EFS file system). A Docker named volume is created `root:root 0755`, so a task whose image runs as a non-root `USER` cannot write it. To emulate an [EFS access point](https://docs.aws.amazon.com/efs/latest/ug/efs-access-points.html)'s `RootDirectory.CreationInfo` and `PosixUser`, configure `floci.storage.efs.*` (all opt-in; the default is a plain named volume, so existing behaviour is unchanged):
+A task's `efsVolumeConfiguration` volumes are backed by shared local Docker volumes (Floci cannot mount a real EFS file system). When `authorizationConfig.accessPointId` identifies an access point stored by the EFS service in the task's region, Floci initialises the volume root using that access point's `RootDirectory.CreationInfo` (`OwnerUid`, `OwnerGid`, and `Permissions`). Its `PosixUser` adds the access point's GID and secondary GIDs to the mounting container as supplementary groups, preserving the container's own user. Access points with different settings initialise their own isolated volumes without requiring environment variables.
+
+The `floci.storage.efs.*` settings below provide the fallback: ownership and permissions when the access point has no `CreationInfo`, and user and supplementary group when it has no `PosixUser`. They also apply when no access point is specified or its metadata is unavailable; unavailable metadata produces a warning. Without access point settings or fallback configuration, a plain named volume retains Docker's `root:root 0755` defaults.
+
+Unlike [real EFS user enforcement](https://docs.aws.amazon.com/efs/latest/ug/enforce-identity-access-points.html), which applies identity per file system request, this local emulation preserves the container process identity and grants volume access by attaching the POSIX user's group and secondary groups as container supplementary groups. Explicit user overrides remain available via `floci.storage.efs.mount-user`. Root ownership retains unsigned 32-bit IDs, but the Docker runtime can reject supplementary group IDs above `2147483647`.
 
 | Key (`floci.storage.efs.`) | Env | AWS equivalent | Description |
 |---|---|---|---|
@@ -895,13 +1211,13 @@ A task's `efsVolumeConfiguration` volumes are backed by shared local Docker volu
 | `root-permissions` | `FLOCI_STORAGE_EFS_ROOT_PERMISSIONS` | `CreationInfo.Permissions` | 3-4 octal digits, e.g. `0777`, or `2775` for the setgid bit |
 | `mount-user` | `FLOCI_STORAGE_EFS_MOUNT_USER` | `PosixUser {Uid,Gid}` | Run mounting containers as `uid[:gid]` |
 | `mount-group-add` | `FLOCI_STORAGE_EFS_MOUNT_GROUP_ADD` | `PosixUser` supplementary | Supplementary gid added to mounting containers |
-| `init-image` | `FLOCI_STORAGE_EFS_INIT_IMAGE` | — | Image for the one-off `chown`/`chmod` of the volume root (default `busybox:stable`) |
+| `init-image` | `FLOCI_STORAGE_EFS_INIT_IMAGE` | N/A | Image for the one-off `chown`/`chmod` of the volume root (default `busybox:stable`) |
 
-`owner-uid` and `owner-gid` must be set together (a partial `CreationInfo` is not valid on AWS). The volume root is initialised once per volume; express the setgid bit through a 4-digit `root-permissions` (e.g. `2775`) so subdirectories inherit the owner gid.
+`owner-uid` and `owner-gid` must be set together (a partial `CreationInfo` is not valid on AWS). The volume root is initialised once per volume per Floci process; express the setgid bit through a 4-digit `root-permissions` (e.g. `2775`) so subdirectories inherit the owner gid. Initialisation changes only the root's ownership and permissions and preserves existing files. A Floci restart reapplies these settings on the next mount, unlike real EFS, which preserves permissions on an existing root directory.
 
 ### Mock mode
 
-Set `FLOCI_SERVICES_ECS_MOCK=true` to run without Docker. In this mode tasks skip container launch and immediately transition to `RUNNING`, then to `STOPPED` when stopped. The task still reports a container per container definition and, for `awsvpc`, a real ENI, so a client reading `containers[]` or waiting on the task's address behaves as it does against AWS; nothing is running behind those containers, so ECS Exec answers `TargetNotConnectedException` and no logs are streamed. This is the recommended mode for unit/integration tests and CI pipelines where Docker-in-Docker is unavailable.
+Set `FLOCI_SERVICES_ECS_MOCK=true` to run without Docker. In this mode tasks skip container launch and reach `RUNNING` right after `RunTask` answers, then `STOPPED` when stopped. The task still reports a container per container definition and, for `awsvpc`, a real ENI, so a client reading `containers[]` or waiting on the task's address behaves as it does against AWS; nothing is running behind those containers, so ECS Exec answers `TargetNotConnectedException` and no logs are streamed. This is the recommended mode for unit/integration tests and CI pipelines where Docker-in-Docker is unavailable.
 
 ```yaml
 # docker-compose.yml — CI / test environment
@@ -938,11 +1254,57 @@ services:
       FLOCI_SERVICES_ECS_DOCKER_NETWORK: aws-local_default
 ```
 
+### Same-task localhost for awsvpc tasks
+
+On Fargate, the containers of an `awsvpc` task share one network namespace and reach each other on
+`localhost`: an nginx in front of php-fpm on `127.0.0.1:9000`, or an Envoy or log-router sidecar.
+Floci gives each task container a namespace of its own by default, so `127.0.0.1:<port of a sibling>`
+is refused. Security-group enforcement shares one, but it needs rootful Docker on Linux.
+
+Set `FLOCI_SERVICES_ECS_SHARED_TASK_NETWORK=true` (`floci.services.ecs.shared-task-network`,
+default `false`) to share one namespace without enforcement. Each Docker-backed `awsvpc` task then
+gets a helper container that holds its namespace, as the ECS agent's pause container does, and every
+container in the task joins it. Nothing is filtered, and the helper needs no privileges, so this works
+on rootless Docker and Podman. With enforcement on, the setting changes nothing: the task gets its
+protected namespace.
+
+The helper holds what the task has once rather than per container: its published ports (with the
+host-port settings below), the link-local address its containers reach the
+[task-role credential endpoint](#task-iam-role-credentials) from, and its ENI address on the VPC's
+Docker network. It is removed when the task stops, and a helper a previous run left behind is
+removed at startup with the task's other containers. It uses the security-group helper image,
+`FLOCI_NETWORK_SECURITY_GROUP_ENFORCEMENT_HELPER_IMAGE`, which Floci builds locally by default.
+
+As on AWS, two containers in one task can no longer listen on the same port, and a container
+reaches its siblings only on `localhost`, not at an address of its own.
+
 ### Host access to awsvpc task ports
 
-By default, Floci preserves the isolation expected from `awsvpc`: native runs use a dynamic Docker host port, while Floci-in-Docker exposes the container port only on the configured Docker network. A process running directly on the Docker host therefore has no stable port for an `awsvpc` task.
+Native runs publish `awsvpc` task ports on dynamically allocated Docker host ports.
+When Floci runs in Docker, task ports remain private to the configured Docker network
+unless `FLOCI_SERVICES_ECS_PUBLISH_AWSVPC_PORTS_TO_HOST=true` is set.
 
-Set `FLOCI_SERVICES_ECS_PUBLISH_AWSVPC_PORTS_TO_HOST=true` to opt into stable host publishing. Floci binds each `containerPort` to the same host port, or uses an explicit non-zero `hostPort` when one is present. A host-side Terraform provider can then connect to `localhost:<port>`.
+Enabling host publishing preserves stable ports by default: an explicit non-zero
+`hostPort` is used, otherwise the host port equals `containerPort`. Existing host-side
+clients can keep using `localhost:<hostPort>`. Only one task at a time can reserve each
+stable port on the shared Docker host.
+
+To run tasks with matching container ports concurrently, including rolling-deployment
+revisions, also set `FLOCI_SERVICES_ECS_DYNAMIC_AWSVPC_HOST_PORTS=true`
+(`floci.services.ecs.dynamic-awsvpc-host-ports`, default `false`). Docker then allocates
+an available host port per task, including tasks declaring an explicit `hostPort`.
+Discover the actual published address and port in `DescribeTasks`:
+
+```bash
+aws ecs describe-tasks --cluster my-cluster --tasks "$TASK_ARN" \
+  --query 'tasks[].containers[].networkBindings[]'
+```
+
+Published `awsvpc` ports bind to `127.0.0.1` by default. Set
+`floci.services.ecs.host-port-bind-address` (`FLOCI_SERVICES_ECS_HOST_PORT_BIND_ADDRESS`)
+to another Docker-host interface if clients need one. The same stable or dynamic
+allocation and interface settings apply to security-group network-namespace helpers.
+These are interfaces on the Docker daemon's host, which may differ from Floci's host.
 
 ```yaml
 services:
@@ -952,9 +1314,42 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
       FLOCI_SERVICES_ECS_PUBLISH_AWSVPC_PORTS_TO_HOST: "true"
+      FLOCI_SERVICES_ECS_DYNAMIC_AWSVPC_HOST_PORTS: "true"
+      FLOCI_SERVICES_ECS_HOST_PORT_BIND_ADDRESS: "127.0.0.1"
 ```
 
-This setting is an emulator-specific networking convenience and defaults to `false`. Docker cannot bind the same host port twice, so use it only when at most one running task publishes each port.
+Host publishing is an emulator convenience and defaults to `false` in Docker mode.
+With dynamic allocation enabled, host-side clients must use each task's reported host
+port. Load balancers inside Docker use the container's Docker-network address and
+container port; native load balancers use the published host port. Bridge/host-mode
+explicit bindings retain their existing fixed-port behavior.
+
+### Stable-port replacement
+
+A Docker-backed `REPLICA` service can reuse a stable published host port across
+deployments by explicitly setting `deploymentConfiguration.minimumHealthyPercent`
+to `0`. When a stale task holds a fixed port needed by the replacement, the scheduler
+stops that task before placing the replacement. This applies both to forced deployments
+of the same task definition and to task-definition changes that reuse the port.
+
+The task stays `STOPPING` until Docker confirms removal of every container and any
+security-group namespace helper that owns its published ports. Incomplete removal is
+retried on later ticks. Stops run in the background so a slow graceful stop
+does not hold up unrelated services. Task protection still applies: a protected stale
+task keeps its port and delays replacement until its protection expires or is disabled.
+
+For `awsvpc`, stable ports require `FLOCI_SERVICES_ECS_PUBLISH_AWSVPC_PORTS_TO_HOST=true`
+and `FLOCI_SERVICES_ECS_DYNAMIC_AWSVPC_HOST_PORTS=false`. An explicit non-zero
+`hostPort` is stable, and an omitted or zero `hostPort` uses `containerPort`. Explicit
+fixed bindings in bridge/host modes can also be reused this way. Dynamic ports and
+nonconflicting port changes keep the replacement-first behavior, as do services with
+positive or omitted minima. `DAEMON` scheduling is unchanged.
+Collision detection follows the actual Docker publisher, which currently publishes
+every mapping as TCP: changing a declared protocol alone does not free the host port.
+
+This permits an outage at the stable endpoint. Zero is a minimum healthy percentage,
+not a general requirement for AWS to stop tasks first. Floci does not implement the
+full percentage-based deployment scheduler.
 
 ## Examples
 

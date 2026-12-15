@@ -105,6 +105,12 @@ JSON and supports booleans, longs, strings, entity references, IP addresses, dec
 datetimes, durations, sets, records, entity parents, and entity tags. When duplicate entity
 identifiers are supplied in an entity list, the last definition wins.
 
+As in AVP, the action entities come from the policy store schema: each schema action is added to
+the request's entities with its `memberOf` action groups as parents, so a policy scoped with
+`action in NS::Action::"Group"` matches every member action. The schema's definition replaces an
+action entity the caller supplies for the same identifier, such as the identifier-only action entities
+that `IsAuthorizedWithToken` accepts.
+
 ## Identity sources and tokens
 
 Cognito identity sources derive the OIDC issuer from the user pool ARN, enforce same-Region user
@@ -122,8 +128,21 @@ attributes. Access-token claims are exposed under `context.token`.
 
 Policy stores and all child resources use Floci's configured storage backend. Keys include the
 resolved AWS Region and are wrapped by the normal account-aware storage layer, preserving
-account and Region isolation. `/_floci/reset` clears policy stores, policies, templates,
+account and Region isolation. `POST /_floci/state/reset` clears policy stores, policies, templates,
 aliases, identity sources, and idempotency records with other resettable service state.
+
+A policy store's ARN carries no Region, `arn:aws:verifiedpermissions::<account>:policy-store/<id>`,
+as AWS gives it; a policy store alias's does,
+`arn:aws:verifiedpermissions:<region>:<account>:policy-store-alias/<name>`.
+
+With IAM enforcement on, a request is checked on the policy store or alias it names. A request
+naming its policy store by an alias, in any `policyStoreId` it takes, is checked as its own action
+on the store the alias points at and as `verifiedpermissions:GetPolicyStoreAlias` on the alias, as
+the user guide's "Controlling access to policy store aliases" says. `BatchIsAuthorized`,
+`BatchIsAuthorizedWithToken` and `BatchGetPolicy` have no IAM permission of their own and are
+checked as `verifiedpermissions:IsAuthorized`, `verifiedpermissions:IsAuthorizedWithToken` and
+`verifiedpermissions:GetPolicy`, as their API reference pages say. A policy store's tags are read
+for `aws:ResourceTag`.
 
 ## Limitations
 

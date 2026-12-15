@@ -317,7 +317,8 @@ def test_iot_data_retained_messages_and_shadow_conflicts(iot_data_client, unique
         thingName=thing_name,
         payload=json.dumps({"version": 1, "state": {"desired": {"color": None}}}).encode(),
     )
-    document = json.loads(updated["payload"].read())
+    assert json.loads(updated["payload"].read())["version"] == 2
+    document = json.loads(iot_data_client.get_thing_shadow(thingName=thing_name)["payload"].read())
     assert "color" not in document["state"]["desired"]
     assert document["state"]["desired"]["mode"] == "auto"
     try:
@@ -327,7 +328,8 @@ def test_iot_data_retained_messages_and_shadow_conflicts(iot_data_client, unique
         )
         raise AssertionError("stale shadow update should fail")
     except ClientError as exc:
-        assert exc.response["Error"]["Code"] == "VersionConflictException"
+        assert exc.response["Error"]["Code"] == "ConflictException"
+        assert exc.response["Error"]["Message"] == "Version conflict"
 
 
 def test_topic_rule_crud_and_sqs_action(iot_client, iot_data_client, sqs_client, unique_name):
@@ -520,16 +522,71 @@ def test_mqtt_shadow_reserved_topics(unique_name):
             topic, payload = mqtt_read_publish(subscriber)
             assert topic == f"$aws/things/{thing_name}/shadow/delete/accepted"
             deleted = json.loads(payload)
-            assert deleted["state"]["desired"]["color"] == "blue"
+            assert deleted["version"] == got["version"]
             assert deleted["clientToken"] == "delete-token"
 
 
-def mqtt_connect(client_id):
+def test_mqtt_persistent_session_receives_qos1_messages_queued_while_offline(unique_name):
+    client_id = f"{unique_name}-persistent"
+    topic = f"devices/{unique_name}/commands"
+
+    try:
+        with mqtt_connect(f"{unique_name}-watcher") as watcher:
+            mqtt_subscribe(watcher, f"$aws/events/presence/disconnected/{client_id}")
+            with mqtt_connect(client_id, clean_session=False) as device:
+                mqtt_subscribe(device, topic, qos=1)
+                device.sendall(b"\xe0\x00")
+            mqtt_read_publish(watcher)
+
+        with mqtt_connect(f"{unique_name}-pub") as publisher:
+            mqtt_publish(publisher, topic, b"offline-qos0")
+            mqtt_publish(publisher, topic, b"offline-qos1", qos=1)
+
+        with mqtt_connect(client_id, clean_session=False, session_present=True) as device:
+            packet = mqtt_read_packet(device)
+            assert (packet[0] >> 1) & 0x03 == 1
+            assert mqtt_parse_publish(packet) == (topic, b"offline-qos1")
+    finally:
+        try:
+            mqtt_connect(client_id).close()
+        except (OSError, AssertionError):
+            pass
+
+
+def test_delete_connection_publishes_the_will_unless_prevent_will_message_is_true(iot_data_client, unique_name):
+    client_id = f"{unique_name}-device"
+    topic = f"devices/{unique_name}/status"
+    disconnected = f"$aws/events/presence/disconnected/{client_id}"
+    will = (topic, b"offline")
+
+    with mqtt_connect(f"{unique_name}-watcher") as watcher:
+        mqtt_subscribe(watcher, topic)
+        mqtt_subscribe(watcher, disconnected)
+        with mqtt_connect(client_id, will=will):
+            iot_data_client.delete_connection(clientId=client_id)
+        received = [mqtt_read_publish(watcher) for _ in range(2)]
+        assert will in received
+        assert any(name == disconnected for name, _ in received)
+
+        with mqtt_connect(client_id, will=will):
+            iot_data_client.delete_connection(clientId=client_id, preventWillMessage=True)
+        assert mqtt_read_publish(watcher)[0] == disconnected
+        mqtt_publish(watcher, topic, b"after")
+        assert mqtt_read_publish(watcher) == (topic, b"after")
+
+
+def mqtt_connect(client_id, clean_session=True, session_present=False, will=None):
     client = socket.create_connection(("floci", 1883), timeout=5)
     client.settimeout(5)
-    body = mqtt_utf8("MQTT") + bytes([4, 2, 0, 60]) + mqtt_utf8(client_id)
+    flags = 0x02 if clean_session else 0x00
+    payload = mqtt_utf8(client_id)
+    if will is not None:
+        flags |= 0x04
+        topic, message = will
+        payload += mqtt_utf8(topic) + struct.pack("!H", len(message)) + message
+    body = mqtt_utf8("MQTT") + bytes([4, flags, 0, 60]) + payload
     client.sendall(bytes([0x10]) + mqtt_remaining_length(len(body)) + body)
-    assert mqtt_read_packet(client) == b"\x20\x02\x00\x00"
+    assert mqtt_read_packet(client) == bytes([0x20, 0x02, 0x01 if session_present else 0x00, 0x00])
     return client
 
 
@@ -552,19 +609,27 @@ def mqtt_assert_v5_connack(packet):
     assert packet[index + 1] == 0x00
 
 
-def mqtt_subscribe(client, topic):
-    body = b"\x00\x01" + mqtt_utf8(topic) + b"\x00"
+def mqtt_subscribe(client, topic, qos=0):
+    body = b"\x00\x01" + mqtt_utf8(topic) + bytes([qos])
     client.sendall(bytes([0x82]) + mqtt_remaining_length(len(body)) + body)
-    assert mqtt_read_packet(client) == b"\x90\x03\x00\x01\x00"
+    assert mqtt_read_packet(client) == b"\x90\x03\x00\x01" + bytes([qos])
 
 
-def mqtt_publish(client, topic, payload):
-    body = mqtt_utf8(topic) + payload
-    client.sendall(bytes([0x30]) + mqtt_remaining_length(len(body)) + body)
+def mqtt_publish(client, topic, payload, qos=0):
+    if qos == 0:
+        body = mqtt_utf8(topic) + payload
+        client.sendall(bytes([0x30]) + mqtt_remaining_length(len(body)) + body)
+        return
+    body = mqtt_utf8(topic) + b"\x00\x01" + payload
+    client.sendall(bytes([0x32]) + mqtt_remaining_length(len(body)) + body)
+    assert mqtt_read_packet(client) == b"\x40\x02\x00\x01"
 
 
 def mqtt_read_publish(client):
-    packet = mqtt_read_packet(client)
+    return mqtt_parse_publish(mqtt_read_packet(client))
+
+
+def mqtt_parse_publish(packet):
     assert packet[0] & 0xF0 == 0x30
     index = 1
     while packet[index] & 0x80:
@@ -574,6 +639,8 @@ def mqtt_read_publish(client):
     index += 2
     topic = packet[index:index + topic_length].decode()
     index += topic_length
+    if packet[0] & 0x06:
+        index += 2
     return topic, packet[index:]
 
 

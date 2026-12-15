@@ -13,7 +13,8 @@
 | `CreateBackupVault` | `PUT` | `/backup-vaults/{backupVaultName}` | Create a backup vault |
 | `DescribeBackupVault` | `GET` | `/backup-vaults/{backupVaultName}` | Describe a backup vault |
 | `DeleteBackupVault` | `DELETE` | `/backup-vaults/{backupVaultName}` | Delete an empty backup vault, locked or not |
-| `ListBackupVaults` | `GET` | `/backup-vaults/` | List all backup vaults |
+| `ListBackupVaults` | `GET` | `/backup-vaults/` | List all backup vaults; honours the `vaultType` filter |
+| `CreateLogicallyAirGappedBackupVault` | `PUT` | `/logically-air-gapped-backup-vaults/{backupVaultName}` | Create a logically air-gapped vault, `AVAILABLE` at once; `DescribeBackupVault` reports its `VaultType`, `VaultState`, retention and a compliance lock whose `LockDate` is the creation date |
 
 ### Backup Vault Access Policy
 
@@ -22,6 +23,13 @@
 | `PutBackupVaultAccessPolicy` | `PUT` | `/backup-vaults/{backupVaultName}/access-policy` | Attach a resource policy to a vault |
 | `GetBackupVaultAccessPolicy` | `GET` | `/backup-vaults/{backupVaultName}/access-policy` | Read a vault's resource policy |
 | `DeleteBackupVaultAccessPolicy` | `DELETE` | `/backup-vaults/{backupVaultName}/access-policy` | Remove a vault's resource policy |
+
+With IAM enforcement enabled, the stored policy is the vault's resource-based policy: IAM evaluates it beside
+the caller's own policies for a request on the vault, so an explicit `Deny` in it refuses the request. AWS
+honours one cross-account grant in a vault policy, `backup:CopyIntoBackupVault`, and rejects every other
+request from another account whatever the policy says. Floci does not refuse the others yet: a vault policy
+that allows another account any action lets that account call it. See
+[Resource-based policies](iam.md#resource-based-policies) for the rules.
 
 ### Backup Vault Notifications
 
@@ -88,6 +96,13 @@
 |---|---|---|---|
 | `GetSupportedResourceTypes` | `GET` | `/supported-resource-types` | List resource types supported for backup |
 
+## Plan Tags
+
+`CreateBackupPlan` stores `BackupPlanTags`. `TagResource`, `ListTags` and `UntagResource`
+accept the plan ARN returned at creation. Adding tags merges keys, an existing key's value
+is replaced, and removing absent keys is harmless. Tags survive plan updates and are stored
+with the plan in persistent modes. Plans stored before tag support start with an empty tag map.
+
 ## Job Lifecycle
 
 Backup jobs transition through states automatically after `StartBackupJob`:
@@ -108,6 +123,28 @@ FLOCI_SERVICES_BACKUP_JOB_COMPLETION_DELAY_SECONDS=3
 ```
 
 Use a shorter delay (e.g. `1`) in test environments to speed up job-completion assertions.
+
+On startup, persisted `CREATED`, `RUNNING` and `ABORTING` jobs resume in their owning
+account and original region. Existing completion deadlines are retained; older jobs without
+one use their creation time plus the configured delay. A `CREATED` job whose start window
+has elapsed becomes `EXPIRED`. Terminal jobs are not restarted and cannot be stopped.
+
+Completion writes a stable recovery point before marking the job `COMPLETED`. Recovery
+after an interrupted completion reuses that point without changing its original creation
+date, and reconciles the vault count only on this retry path. A new point increments the
+count without scanning the recovery-point store. Completion and recovery-point deletion
+share the vault monitor so retention checks, deletion and count updates stay consistent.
+
+New jobs persist the vault's internal `FlociVaultId` before scheduling.
+Completion requires the original vault ARN and captured id, so deleting and recreating a
+vault with the same name and ARN, even within one second, fails the old job without writing
+a point or notifying the replacement. Legacy jobs without `FlociVaultId` accept only a vault
+no newer than the job; historical dates cannot prove that a same-second vault is the original
+incarnation. Recovery never
+fills a missing job id from the currently resolved vault. The internal identity field stays
+in persisted JSON but is omitted from `DescribeBackupJob` and `ListBackupJobs` responses.
+Successful resumed completions use the existing SNS notification path and event filter;
+publish failures do not undo the job or recovery point.
 
 ## Supported Resource Types
 
@@ -191,7 +228,8 @@ Actual backup is simulated — no data is read from or written to the referenced
 - The access policy and notification configuration are **not** returned by
   `DescribeBackupVault`, matching AWS: each is reachable only through its own `Get`
   operation. The lock fields (`Locked`, `LockDate`, `MinRetentionDays`,
-  `MaxRetentionDays`) are on the vault, also matching AWS.
+  `MaxRetentionDays`) are on the vault, also matching AWS. A standard vault reports
+  `VaultType` `BACKUP_VAULT` in `DescribeBackupVault` and `ListBackupVaults`.
 
 ## Configuration
 
@@ -202,23 +240,38 @@ Actual backup is simulated — no data is read from or written to the referenced
 
 ## Not Yet Supported
 
-- **Notification delivery.** `PutBackupVaultNotifications` stores the configuration and
-  `GetBackupVaultNotifications` reports it, but no vault event is ever published to the SNS
-  topic: a subscriber receives nothing when a backup job completes. The configuration is
-  modelled, the delivery is not, so a Terraform configuration that attaches notifications
-  applies and reads back correctly while a test asserting on a received message will fail.
-- **Access policy enforcement.** `PutBackupVaultAccessPolicy` stores a resource policy and
-  `GetBackupVaultAccessPolicy` reports it, but no authorization path consults it: a policy
-  denying a vault operation does not prevent that operation, even with IAM enforcement
-  enabled. This matches the rest of Floci rather than being specific to Backup -- S3 bucket
-  policies are the only resource policies any service enforces today. Stated here because a
-  stored-and-ignored policy is otherwise indistinguishable from an enforced one.
+- **Notification delivery, beyond `BACKUP_JOB_COMPLETED`.** When a backup job completes in a
+  vault whose `BackupVaultEvents` include `BACKUP_JOB_COMPLETED`, Floci publishes one message to
+  the configured `SNSTopicArn` with AWS's documented subject (`Notification from AWS Backup`), body
+  (recovery point, resource and job ID) and message attributes (`EventType`, `State`, `AccountId`,
+  `Id`, `StartTime`), so subscription filter policies on those attributes match. That is the only
+  event delivered. Every other event --
+  including `BACKUP_JOB_STARTED`, `BACKUP_JOB_SUCCESSFUL`, `BACKUP_JOB_FAILED` and all
+  `RESTORE_JOB_*` and `COPY_JOB_*` events -- is stored and reported by
+  `GetBackupVaultNotifications` but never published. A failed publish (for example, a topic that does not
+  exist) is logged and dropped without affecting the job.
 - Restore jobs (`StartRestoreJob`, `DescribeRestoreJob`, `ListRestoreJobs`)
 - Copy jobs (`StartCopyJob`, `DescribeCopyJob`, `ListCopyJobs`)
 - Report plans (`CreateReportPlan`, `DescribeReportPlan`, etc.)
 - Framework operations (`CreateFramework`, etc.)
 - Legal holds
-- Pagination tokens on list operations
+- Pagination tokens on list operations other than `ListBackupVaults` and `ListBackupPlans`
+
+`ListBackupVaults` accepts `maxResults` from 1 to 1000 and returns `NextToken` when
+more vaults remain. Pass it as `nextToken` with the same region and `vaultType`
+filter to continue. Floci uses vault-name order and a page size of 1000 when the
+size is omitted; AWS does not document a default order or page size.
+
+`ListBackupPlans` also accepts `maxResults` from 1 to 1000. Floci uses plan-ID
+order and defaults to 1000; AWS does not document a default order or page size.
+Continue with `nextToken` in the same account and region, keeping `includeDeleted`
+unchanged. Region and deletion-date filters apply before paging. Final pages omit
+`NextToken`, and deleting or renaming the cursor plan does not skip the next plan.
+`includeDeleted` defaults to false. When true, retained records include their
+`DeletionDate`. Deleting a plan retains its listing metadata in the configured
+storage backend. Deleted plans remain unavailable to Get, Update, tags and new
+selections, and are omitted from default listings. Plans with active selections
+cannot be deleted.
 
 ## Examples
 

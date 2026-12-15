@@ -1,0 +1,3794 @@
+{
+  "formatVersion" : "v1.0",
+  "disclaimer" : "This pricing list is for informational purposes only. All prices are subject to the additional terms included in the pricing pages on http://aws.amazon.com. All Free Tier prices are also subject to the terms included at https://aws.amazon.com/free/",
+  "offerCode" : "AWSCloudMap",
+  "version" : "20261125150116",
+  "publicationDate" : "2026-11-25T15:01:16Z",
+  "products" : {
+    "T8B4PJHF2J2UHT7N" : {
+      "sku" : "T8B4PJHF2J2UHT7N",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Middle East (Bahrain)",
+        "locationType" : "AWS Region",
+        "usagetype" : "MES1-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "me-south-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "ZEG84URSFZRJW72D" : {
+      "sku" : "ZEG84URSFZRJW72D",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "EU (Ireland)",
+        "locationType" : "AWS Region",
+        "usagetype" : "EU-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "eu-west-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "T25SCD42V6GTK7J7" : {
+      "sku" : "T25SCD42V6GTK7J7",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Tokyo)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APN1-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "ap-northeast-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "SG6CD8VAK7A73GKG" : {
+      "sku" : "SG6CD8VAK7A73GKG",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Hyderabad)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS5-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "ap-south-2",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "JAF56EEF95B2NSXP" : {
+      "sku" : "JAF56EEF95B2NSXP",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Seoul)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APN2-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "ap-northeast-2",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "V84KCX89FVYPR4VC" : {
+      "sku" : "V84KCX89FVYPR4VC",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Mumbai)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS3-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "ap-south-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "UEDJ9VK5JAK2NE5X" : {
+      "sku" : "UEDJ9VK5JAK2NE5X",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Hong Kong)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APE1-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "ap-east-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "H8PWFBFMHKJ3C9NR" : {
+      "sku" : "H8PWFBFMHKJ3C9NR",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Africa (Cape Town)",
+        "locationType" : "AWS Region",
+        "usagetype" : "AFS1-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "af-south-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "EPT2XXNRXDJV3HXJ" : {
+      "sku" : "EPT2XXNRXDJV3HXJ",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Africa (Cape Town)",
+        "locationType" : "AWS Region",
+        "usagetype" : "AFS1-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "af-south-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "UQX2HK6K4ZBD7FRE" : {
+      "sku" : "UQX2HK6K4ZBD7FRE",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Mumbai)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS3-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "ap-south-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "3E9W4YB4T76D69AW" : {
+      "sku" : "3E9W4YB4T76D69AW",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "EU (Milan)",
+        "locationType" : "AWS Region",
+        "usagetype" : "EUS1-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "eu-south-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "RXNWN8GGJ86R26PP" : {
+      "sku" : "RXNWN8GGJ86R26PP",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Israel (Tel Aviv)",
+        "locationType" : "AWS Region",
+        "usagetype" : "ILC1-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "il-central-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "GJJQ563MVCYF2CF4" : {
+      "sku" : "GJJQ563MVCYF2CF4",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Mexico (Central)",
+        "locationType" : "AWS Region",
+        "usagetype" : "MXC1-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "mx-central-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "UZKFX2KYEJJCMBT3" : {
+      "sku" : "UZKFX2KYEJJCMBT3",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Canada West (Calgary)",
+        "locationType" : "AWS Region",
+        "usagetype" : "CAN2-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "ca-west-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "6YNTW8W4T9TPYF2M" : {
+      "sku" : "6YNTW8W4T9TPYF2M",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Israel (Tel Aviv)",
+        "locationType" : "AWS Region",
+        "usagetype" : "ILC1-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "il-central-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "4MVQT8EBGECZMB4M" : {
+      "sku" : "4MVQT8EBGECZMB4M",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Singapore)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS1-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "ap-southeast-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "V2JBU5C9RRHRE9RT" : {
+      "sku" : "V2JBU5C9RRHRE9RT",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "EU (Paris)",
+        "locationType" : "AWS Region",
+        "usagetype" : "EUW3-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "eu-west-3",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "YEVZXTPGW9PJDW87" : {
+      "sku" : "YEVZXTPGW9PJDW87",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Tokyo)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APN1-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "ap-northeast-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "3BSWSD4T2CCEB9NF" : {
+      "sku" : "3BSWSD4T2CCEB9NF",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "EU (Frankfurt)",
+        "locationType" : "AWS Region",
+        "usagetype" : "EUC1-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "eu-central-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "T9R3GCYQBZMG7K4K" : {
+      "sku" : "T9R3GCYQBZMG7K4K",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Canada West (Calgary)",
+        "locationType" : "AWS Region",
+        "usagetype" : "CAN2-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "ca-west-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "N2MNZ3TPCXQ6UA97" : {
+      "sku" : "N2MNZ3TPCXQ6UA97",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Thailand)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS9-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "ap-southeast-7",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "F6HWSKG7ZWGXH7P9" : {
+      "sku" : "F6HWSKG7ZWGXH7P9",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Sydney)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS2-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "ap-southeast-2",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "G5G8D69KY6HTCTRR" : {
+      "sku" : "G5G8D69KY6HTCTRR",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Israel (Tel Aviv)",
+        "locationType" : "AWS Region",
+        "usagetype" : "ILC1-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "il-central-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "2CC999RJD7RHA52N" : {
+      "sku" : "2CC999RJD7RHA52N",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "AWS GovCloud (US-West)",
+        "locationType" : "AWS Region",
+        "usagetype" : "UGW1-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "us-gov-west-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "HW8AW5PM9YSUAVP7" : {
+      "sku" : "HW8AW5PM9YSUAVP7",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Taipei)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APE2-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "ap-east-2",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "6EDXQA928AG79YK7" : {
+      "sku" : "6EDXQA928AG79YK7",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Middle East (UAE)",
+        "locationType" : "AWS Region",
+        "usagetype" : "MEC1-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "me-central-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "NEVKWDGN5YQ3A2Y2" : {
+      "sku" : "NEVKWDGN5YQ3A2Y2",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Jakarta)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS4-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "ap-southeast-3",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "4ZC2BWYQG6Y56KXA" : {
+      "sku" : "4ZC2BWYQG6Y56KXA",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "US East (N. Virginia)",
+        "locationType" : "AWS Region",
+        "usagetype" : "USE1-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "us-east-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "TVCAAC78XM559EUT" : {
+      "sku" : "TVCAAC78XM559EUT",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "South America (Sao Paulo)",
+        "locationType" : "AWS Region",
+        "usagetype" : "SAE1-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "sa-east-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "4TX9WZKK97AUFZCE" : {
+      "sku" : "4TX9WZKK97AUFZCE",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Osaka)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APN3-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "ap-northeast-3",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "NKJWC94GH52HXTCX" : {
+      "sku" : "NKJWC94GH52HXTCX",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Sydney)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS2-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "ap-southeast-2",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "4WMQ9E9E3BU9TX23" : {
+      "sku" : "4WMQ9E9E3BU9TX23",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "US West (N. California)",
+        "locationType" : "AWS Region",
+        "usagetype" : "USW1-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "us-west-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "SMKJ2JQGPZA94MNK" : {
+      "sku" : "SMKJ2JQGPZA94MNK",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "AWS GovCloud (US-West)",
+        "locationType" : "AWS Region",
+        "usagetype" : "UGW1-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "us-gov-west-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "5AVENJB55UMMJ3E9" : {
+      "sku" : "5AVENJB55UMMJ3E9",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "EU (Paris)",
+        "locationType" : "AWS Region",
+        "usagetype" : "EUW3-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "eu-west-3",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "AGPRV8DVMAUGND9B" : {
+      "sku" : "AGPRV8DVMAUGND9B",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Europe (Zurich)",
+        "locationType" : "AWS Region",
+        "usagetype" : "EUC2-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "eu-central-2",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "SMRXUB4XTPXSYJKC" : {
+      "sku" : "SMRXUB4XTPXSYJKC",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Hong Kong)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APE1-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "ap-east-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "C24R3FQAQP5MJDYM" : {
+      "sku" : "C24R3FQAQP5MJDYM",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Europe (Zurich)",
+        "locationType" : "AWS Region",
+        "usagetype" : "EUC2-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "eu-central-2",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "MRXRZ96N867Z6Z52" : {
+      "sku" : "MRXRZ96N867Z6Z52",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "US East (Ohio)",
+        "locationType" : "AWS Region",
+        "usagetype" : "USE2-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "us-east-2",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "JX5NYYFFGKFXF3TQ" : {
+      "sku" : "JX5NYYFFGKFXF3TQ",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "US West (Oregon)",
+        "locationType" : "AWS Region",
+        "usagetype" : "USW2-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "us-west-2",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "A9AX8ETNFCMPNMY3" : {
+      "sku" : "A9AX8ETNFCMPNMY3",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Mexico (Central)",
+        "locationType" : "AWS Region",
+        "usagetype" : "MXC1-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "mx-central-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "VVUW6YEWEMTT3G6X" : {
+      "sku" : "VVUW6YEWEMTT3G6X",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Osaka)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APN3-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "ap-northeast-3",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "FTWKUVEARWW9RH5Z" : {
+      "sku" : "FTWKUVEARWW9RH5Z",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "EU (Frankfurt)",
+        "locationType" : "AWS Region",
+        "usagetype" : "EUC1-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "eu-central-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "F3FE8EBUTHKY6U63" : {
+      "sku" : "F3FE8EBUTHKY6U63",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Hyderabad)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS5-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "ap-south-2",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "WRAUCVVYZN2C8RUQ" : {
+      "sku" : "WRAUCVVYZN2C8RUQ",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "EU (London)",
+        "locationType" : "AWS Region",
+        "usagetype" : "EUW2-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "eu-west-2",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "5XG4XVAZFHGMADBC" : {
+      "sku" : "5XG4XVAZFHGMADBC",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Europe (Spain)",
+        "locationType" : "AWS Region",
+        "usagetype" : "EUS2-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "eu-south-2",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "2GVFMSBABNEGXGZD" : {
+      "sku" : "2GVFMSBABNEGXGZD",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Middle East (UAE)",
+        "locationType" : "AWS Region",
+        "usagetype" : "MEC1-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "me-central-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "KB89Q3TD4SDHPJHY" : {
+      "sku" : "KB89Q3TD4SDHPJHY",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "EU (Ireland)",
+        "locationType" : "AWS Region",
+        "usagetype" : "EU-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "eu-west-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "U9RSS68G4YUFY3UP" : {
+      "sku" : "U9RSS68G4YUFY3UP",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (New Zealand)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS8-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "ap-southeast-6",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "DQ5XZQUSZFBHR7VK" : {
+      "sku" : "DQ5XZQUSZFBHR7VK",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Taipei)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APE2-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "ap-east-2",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "Z7ARAAXB3MNTBUT3" : {
+      "sku" : "Z7ARAAXB3MNTBUT3",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "US West (N. California)",
+        "locationType" : "AWS Region",
+        "usagetype" : "USW1-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "us-west-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "N2RK6MPUHHDM43J2" : {
+      "sku" : "N2RK6MPUHHDM43J2",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Canada (Central)",
+        "locationType" : "AWS Region",
+        "usagetype" : "CAN1-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "ca-central-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "CT3TT4TPZ58XFFRN" : {
+      "sku" : "CT3TT4TPZ58XFFRN",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Osaka)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APN3-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "ap-northeast-3",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "CM8KZNURAXEBK97G" : {
+      "sku" : "CM8KZNURAXEBK97G",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Middle East (Bahrain)",
+        "locationType" : "AWS Region",
+        "usagetype" : "MES1-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "me-south-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "D6HEQTVU252UPPX4" : {
+      "sku" : "D6HEQTVU252UPPX4",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Europe (Spain)",
+        "locationType" : "AWS Region",
+        "usagetype" : "EUS2-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "eu-south-2",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "TKBA5PRAUPEKYGC4" : {
+      "sku" : "TKBA5PRAUPEKYGC4",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "EU (Stockholm)",
+        "locationType" : "AWS Region",
+        "usagetype" : "EUN1-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "eu-north-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "B62QP5MXF42RHFV6" : {
+      "sku" : "B62QP5MXF42RHFV6",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "EU (London)",
+        "locationType" : "AWS Region",
+        "usagetype" : "EUW2-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "eu-west-2",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "7Z4DNJBKHHRHFEDZ" : {
+      "sku" : "7Z4DNJBKHHRHFEDZ",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Melbourne)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS6-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "ap-southeast-4",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "89KM3KDA2YNK5W7Y" : {
+      "sku" : "89KM3KDA2YNK5W7Y",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "AWS GovCloud (US-East)",
+        "locationType" : "AWS Region",
+        "usagetype" : "UGE1-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "us-gov-east-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "JUE7FWWR9HEZYJSM" : {
+      "sku" : "JUE7FWWR9HEZYJSM",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "US West (Oregon)",
+        "locationType" : "AWS Region",
+        "usagetype" : "USW2-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "us-west-2",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "JJX23CVD2NBBVG26" : {
+      "sku" : "JJX23CVD2NBBVG26",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Thailand)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS9-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "ap-southeast-7",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "RDVTBPYVTA3KVZ9P" : {
+      "sku" : "RDVTBPYVTA3KVZ9P",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "South America (Sao Paulo)",
+        "locationType" : "AWS Region",
+        "usagetype" : "SAE1-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "sa-east-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "G9ESCYNQNXEVA5B5" : {
+      "sku" : "G9ESCYNQNXEVA5B5",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Europe (Zurich)",
+        "locationType" : "AWS Region",
+        "usagetype" : "EUC2-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "eu-central-2",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "NMTRF32C8KFJA2BE" : {
+      "sku" : "NMTRF32C8KFJA2BE",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Canada (Central)",
+        "locationType" : "AWS Region",
+        "usagetype" : "CAN1-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "ca-central-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "VSTGE8B7E6YTAFGX" : {
+      "sku" : "VSTGE8B7E6YTAFGX",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Malaysia)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS7-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "ap-southeast-5",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "UZWKD2DHAV7KA3PG" : {
+      "sku" : "UZWKD2DHAV7KA3PG",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Singapore)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS1-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "ap-southeast-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "ERH9J73BASZNZZCZ" : {
+      "sku" : "ERH9J73BASZNZZCZ",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "EU (Ireland)",
+        "locationType" : "AWS Region",
+        "usagetype" : "EU-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "eu-west-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "4XG8CDBZY5JMJ983" : {
+      "sku" : "4XG8CDBZY5JMJ983",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (New Zealand)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS8-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "ap-southeast-6",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "Q8RGGVQKNTW9QQ34" : {
+      "sku" : "Q8RGGVQKNTW9QQ34",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Jakarta)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS4-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "ap-southeast-3",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "6X7E3Q8QUMZ2RM7E" : {
+      "sku" : "6X7E3Q8QUMZ2RM7E",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Hyderabad)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS5-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "ap-south-2",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "8Q2QKKAZGAVBFMHJ" : {
+      "sku" : "8Q2QKKAZGAVBFMHJ",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Sydney)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS2-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "ap-southeast-2",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "TYUBC76WSCJQQN5X" : {
+      "sku" : "TYUBC76WSCJQQN5X",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "EU (Milan)",
+        "locationType" : "AWS Region",
+        "usagetype" : "EUS1-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "eu-south-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "266DFY974GB4E5FK" : {
+      "sku" : "266DFY974GB4E5FK",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Europe (Spain)",
+        "locationType" : "AWS Region",
+        "usagetype" : "EUS2-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "eu-south-2",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "QQ3G9AZ64KSSVZGJ" : {
+      "sku" : "QQ3G9AZ64KSSVZGJ",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Hong Kong)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APE1-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "ap-east-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "WJYPMDB3PG7VSE9R" : {
+      "sku" : "WJYPMDB3PG7VSE9R",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (New Zealand)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS8-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "ap-southeast-6",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "DGDSE62WC45AKGTX" : {
+      "sku" : "DGDSE62WC45AKGTX",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "EU (Paris)",
+        "locationType" : "AWS Region",
+        "usagetype" : "EUW3-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "eu-west-3",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "R8QDMM9CDGBCUW62" : {
+      "sku" : "R8QDMM9CDGBCUW62",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "South America (Sao Paulo)",
+        "locationType" : "AWS Region",
+        "usagetype" : "SAE1-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "sa-east-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "9NR9Q3GHDRCF42HK" : {
+      "sku" : "9NR9Q3GHDRCF42HK",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "AWS GovCloud (US-East)",
+        "locationType" : "AWS Region",
+        "usagetype" : "UGE1-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "us-gov-east-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "N77PUCPWUVFZ3MJG" : {
+      "sku" : "N77PUCPWUVFZ3MJG",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Africa (Cape Town)",
+        "locationType" : "AWS Region",
+        "usagetype" : "AFS1-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "af-south-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "9NNWHBNN28SPWUV6" : {
+      "sku" : "9NNWHBNN28SPWUV6",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "EU (Frankfurt)",
+        "locationType" : "AWS Region",
+        "usagetype" : "EUC1-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "eu-central-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "AUHJHFUDBEURCJZT" : {
+      "sku" : "AUHJHFUDBEURCJZT",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Middle East (UAE)",
+        "locationType" : "AWS Region",
+        "usagetype" : "MEC1-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "me-central-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "M9AJYZKUF3TBMKSZ" : {
+      "sku" : "M9AJYZKUF3TBMKSZ",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "US East (N. Virginia)",
+        "locationType" : "AWS Region",
+        "usagetype" : "USE1-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "us-east-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "9Q5USPM3KY9E8XR2" : {
+      "sku" : "9Q5USPM3KY9E8XR2",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "US East (Ohio)",
+        "locationType" : "AWS Region",
+        "usagetype" : "USE2-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "us-east-2",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "WN2FYHJBPT9SUSX6" : {
+      "sku" : "WN2FYHJBPT9SUSX6",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Canada West (Calgary)",
+        "locationType" : "AWS Region",
+        "usagetype" : "CAN2-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "ca-west-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "GBZJSPSET8E9ESSD" : {
+      "sku" : "GBZJSPSET8E9ESSD",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "AWS GovCloud (US-East)",
+        "locationType" : "AWS Region",
+        "usagetype" : "UGE1-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "us-gov-east-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "SVPSGK5BWQZ6VBGH" : {
+      "sku" : "SVPSGK5BWQZ6VBGH",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "US West (N. California)",
+        "locationType" : "AWS Region",
+        "usagetype" : "USW1-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "us-west-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "N7XWRQ4ZVGB29ATS" : {
+      "sku" : "N7XWRQ4ZVGB29ATS",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Middle East (Bahrain)",
+        "locationType" : "AWS Region",
+        "usagetype" : "MES1-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "me-south-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "JQKKSV6ESDKHTVYJ" : {
+      "sku" : "JQKKSV6ESDKHTVYJ",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "AWS GovCloud (US-West)",
+        "locationType" : "AWS Region",
+        "usagetype" : "UGW1-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "us-gov-west-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "79KPXEYADEMX9CN6" : {
+      "sku" : "79KPXEYADEMX9CN6",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Malaysia)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS7-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "ap-southeast-5",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "2C6RSNERVD9HE853" : {
+      "sku" : "2C6RSNERVD9HE853",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Malaysia)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS7-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "ap-southeast-5",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "87VB4F58DXVFY7ZG" : {
+      "sku" : "87VB4F58DXVFY7ZG",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Taipei)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APE2-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "ap-east-2",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "SVGSSENQPU2U6CUW" : {
+      "sku" : "SVGSSENQPU2U6CUW",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Singapore)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS1-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "ap-southeast-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "KHM5W7BFSK2ZWA2M" : {
+      "sku" : "KHM5W7BFSK2ZWA2M",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Seoul)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APN2-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "ap-northeast-2",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "FSFBYTEDQ3UR7QS8" : {
+      "sku" : "FSFBYTEDQ3UR7QS8",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "EU (Stockholm)",
+        "locationType" : "AWS Region",
+        "usagetype" : "EUN1-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "eu-north-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "WAFNJWJ7GRBQWSGZ" : {
+      "sku" : "WAFNJWJ7GRBQWSGZ",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "EU (London)",
+        "locationType" : "AWS Region",
+        "usagetype" : "EUW2-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "eu-west-2",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "RUMZH2DPRD6VWPTS" : {
+      "sku" : "RUMZH2DPRD6VWPTS",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "US West (Oregon)",
+        "locationType" : "AWS Region",
+        "usagetype" : "USW2-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "us-west-2",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "REPVTQT2J479WD88" : {
+      "sku" : "REPVTQT2J479WD88",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Tokyo)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APN1-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "ap-northeast-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "WE3HMQYAX2JZ2QM6" : {
+      "sku" : "WE3HMQYAX2JZ2QM6",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "US East (N. Virginia)",
+        "locationType" : "AWS Region",
+        "usagetype" : "USE1-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "us-east-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "JC4P89GBZG67WWYM" : {
+      "sku" : "JC4P89GBZG67WWYM",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Seoul)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APN2-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "ap-northeast-2",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "MCF4PUKJCGK9MTRA" : {
+      "sku" : "MCF4PUKJCGK9MTRA",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Melbourne)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS6-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "ap-southeast-4",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "5H3G52AW6X5M9HGC" : {
+      "sku" : "5H3G52AW6X5M9HGC",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Melbourne)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS6-Cloud-Map-DIR-API-Calls",
+        "operation" : "",
+        "regionCode" : "ap-southeast-4",
+        "servicename" : "AWS Cloud Map",
+        "type" : "DIR-API-Calls"
+      }
+    },
+    "HRJRECKHFZ7WEKTN" : {
+      "sku" : "HRJRECKHFZ7WEKTN",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Mumbai)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS3-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "ap-south-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "GN9PYSMNNHUYR922" : {
+      "sku" : "GN9PYSMNNHUYR922",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Thailand)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS9-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "ap-southeast-7",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "PQPZSSYCVV9G3F6C" : {
+      "sku" : "PQPZSSYCVV9G3F6C",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Canada (Central)",
+        "locationType" : "AWS Region",
+        "usagetype" : "CAN1-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "ca-central-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    },
+    "3EYN3SE5RUKHCA2A" : {
+      "sku" : "3EYN3SE5RUKHCA2A",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "EU (Stockholm)",
+        "locationType" : "AWS Region",
+        "usagetype" : "EUN1-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "eu-north-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "HMBJ5TNEPSMZJTFW" : {
+      "sku" : "HMBJ5TNEPSMZJTFW",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Mexico (Central)",
+        "locationType" : "AWS Region",
+        "usagetype" : "MXC1-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "mx-central-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "CQW8NT7G6PQHKXAF" : {
+      "sku" : "CQW8NT7G6PQHKXAF",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "EU (Milan)",
+        "locationType" : "AWS Region",
+        "usagetype" : "EUS1-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "eu-south-1",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "XCK55FWSY36JXPWF" : {
+      "sku" : "XCK55FWSY36JXPWF",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "US East (Ohio)",
+        "locationType" : "AWS Region",
+        "usagetype" : "USE2-Cloud-Map-API-Calls",
+        "operation" : "",
+        "regionCode" : "us-east-2",
+        "servicename" : "AWS Cloud Map",
+        "type" : "API calls"
+      }
+    },
+    "657YBNAEZ3UDU9RD" : {
+      "sku" : "657YBNAEZ3UDU9RD",
+      "productFamily" : "AWS Cloud Map",
+      "attributes" : {
+        "servicecode" : "AWSCloudMap",
+        "location" : "Asia Pacific (Jakarta)",
+        "locationType" : "AWS Region",
+        "usagetype" : "APS4-Cloud-Map-Resources",
+        "operation" : "",
+        "regionCode" : "ap-southeast-3",
+        "servicename" : "AWS Cloud Map",
+        "type" : "Resource-Month"
+      }
+    }
+  },
+  "terms" : {
+    "OnDemand" : {
+      "T8B4PJHF2J2UHT7N" : {
+        "T8B4PJHF2J2UHT7N.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "T8B4PJHF2J2UHT7N",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "T8B4PJHF2J2UHT7N.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "T8B4PJHF2J2UHT7N.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD 1.00 per 1,000,000 Cloud Map API Calls in Middle East (Bahrain)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "ZEG84URSFZRJW72D" : {
+        "ZEG84URSFZRJW72D.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "ZEG84URSFZRJW72D",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "ZEG84URSFZRJW72D.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "ZEG84URSFZRJW72D.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "T25SCD42V6GTK7J7" : {
+        "T25SCD42V6GTK7J7.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "T25SCD42V6GTK7J7",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "T25SCD42V6GTK7J7.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "T25SCD42V6GTK7J7.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "SG6CD8VAK7A73GKG" : {
+        "SG6CD8VAK7A73GKG.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "SG6CD8VAK7A73GKG",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "SG6CD8VAK7A73GKG.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "SG6CD8VAK7A73GKG.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD 0.1 CloudMapResource in Asia Pacific (Hyderabad)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "JAF56EEF95B2NSXP" : {
+        "JAF56EEF95B2NSXP.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "JAF56EEF95B2NSXP",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "JAF56EEF95B2NSXP.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "JAF56EEF95B2NSXP.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.10 per resource-month",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "V84KCX89FVYPR4VC" : {
+        "V84KCX89FVYPR4VC.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "V84KCX89FVYPR4VC",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "V84KCX89FVYPR4VC.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "V84KCX89FVYPR4VC.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "UEDJ9VK5JAK2NE5X" : {
+        "UEDJ9VK5JAK2NE5X.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "UEDJ9VK5JAK2NE5X",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "UEDJ9VK5JAK2NE5X.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "UEDJ9VK5JAK2NE5X.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD 1.00 per 1,000,000 Cloud Map API Calls in Asia Pacific (Hong Kong)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "H8PWFBFMHKJ3C9NR" : {
+        "H8PWFBFMHKJ3C9NR.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "H8PWFBFMHKJ3C9NR",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "H8PWFBFMHKJ3C9NR.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "H8PWFBFMHKJ3C9NR.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD0.1 per CloudMapResource for Cloud-Map-Resources in Africa (Cape Town)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "EPT2XXNRXDJV3HXJ" : {
+        "EPT2XXNRXDJV3HXJ.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "EPT2XXNRXDJV3HXJ",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "EPT2XXNRXDJV3HXJ.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "EPT2XXNRXDJV3HXJ.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD1.0E-6 per CloudMapAPICall for Cloud-Map-API-Calls in Africa (Cape Town)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "UQX2HK6K4ZBD7FRE" : {
+        "UQX2HK6K4ZBD7FRE.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "UQX2HK6K4ZBD7FRE",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "UQX2HK6K4ZBD7FRE.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "UQX2HK6K4ZBD7FRE.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "3E9W4YB4T76D69AW" : {
+        "3E9W4YB4T76D69AW.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "3E9W4YB4T76D69AW",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "3E9W4YB4T76D69AW.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "3E9W4YB4T76D69AW.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD $0.10 per Cloud Map resource per month in EU (Milan)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "RXNWN8GGJ86R26PP" : {
+        "RXNWN8GGJ86R26PP.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "RXNWN8GGJ86R26PP",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "RXNWN8GGJ86R26PP.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "RXNWN8GGJ86R26PP.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD1.0E-6 per CloudMapAPICall for Cloud-Map-API-Calls in Israel (Tel Aviv)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "GJJQ563MVCYF2CF4" : {
+        "GJJQ563MVCYF2CF4.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "GJJQ563MVCYF2CF4",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "GJJQ563MVCYF2CF4.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "GJJQ563MVCYF2CF4.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.000001 per Cloud-Map-API-Calls in Mexico (Central)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "UZKFX2KYEJJCMBT3" : {
+        "UZKFX2KYEJJCMBT3.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "UZKFX2KYEJJCMBT3",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "UZKFX2KYEJJCMBT3.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "UZKFX2KYEJJCMBT3.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD0.1 per CloudMapResource for Cloud-Map-Resources in Canada West (Calgary)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "6YNTW8W4T9TPYF2M" : {
+        "6YNTW8W4T9TPYF2M.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "6YNTW8W4T9TPYF2M",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "6YNTW8W4T9TPYF2M.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "6YNTW8W4T9TPYF2M.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD0.1 per CloudMapResource for Cloud-Map-Resources in Israel (Tel Aviv)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "4MVQT8EBGECZMB4M" : {
+        "4MVQT8EBGECZMB4M.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "4MVQT8EBGECZMB4M",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "4MVQT8EBGECZMB4M.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "4MVQT8EBGECZMB4M.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.10 per resource-month",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "V2JBU5C9RRHRE9RT" : {
+        "V2JBU5C9RRHRE9RT.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "V2JBU5C9RRHRE9RT",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "V2JBU5C9RRHRE9RT.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "V2JBU5C9RRHRE9RT.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "YEVZXTPGW9PJDW87" : {
+        "YEVZXTPGW9PJDW87.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "YEVZXTPGW9PJDW87",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "YEVZXTPGW9PJDW87.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "YEVZXTPGW9PJDW87.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "3BSWSD4T2CCEB9NF" : {
+        "3BSWSD4T2CCEB9NF.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "3BSWSD4T2CCEB9NF",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "3BSWSD4T2CCEB9NF.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "3BSWSD4T2CCEB9NF.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "T9R3GCYQBZMG7K4K" : {
+        "T9R3GCYQBZMG7K4K.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "T9R3GCYQBZMG7K4K",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "T9R3GCYQBZMG7K4K.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "T9R3GCYQBZMG7K4K.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD1.0E-6 per CloudMapAPICall for Cloud-Map-DIR-API-Calls in Canada West (Calgary)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "N2MNZ3TPCXQ6UA97" : {
+        "N2MNZ3TPCXQ6UA97.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "N2MNZ3TPCXQ6UA97",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "N2MNZ3TPCXQ6UA97.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "N2MNZ3TPCXQ6UA97.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.000001 per Cloud-Map-API-Calls in Asia Pacific (Thailand)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "F6HWSKG7ZWGXH7P9" : {
+        "F6HWSKG7ZWGXH7P9.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "F6HWSKG7ZWGXH7P9",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "F6HWSKG7ZWGXH7P9.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "F6HWSKG7ZWGXH7P9.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "G5G8D69KY6HTCTRR" : {
+        "G5G8D69KY6HTCTRR.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "G5G8D69KY6HTCTRR",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "G5G8D69KY6HTCTRR.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "G5G8D69KY6HTCTRR.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "2CC999RJD7RHA52N" : {
+        "2CC999RJD7RHA52N.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "2CC999RJD7RHA52N",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "2CC999RJD7RHA52N.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "2CC999RJD7RHA52N.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD $0.1 per CloudMapResource in AWS GovCloud (US-West)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "HW8AW5PM9YSUAVP7" : {
+        "HW8AW5PM9YSUAVP7.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "HW8AW5PM9YSUAVP7",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "HW8AW5PM9YSUAVP7.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "HW8AW5PM9YSUAVP7.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.000001 per Cloud-Map-API-Calls in Asia Pacific (Taipei)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "6EDXQA928AG79YK7" : {
+        "6EDXQA928AG79YK7.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "6EDXQA928AG79YK7",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "6EDXQA928AG79YK7.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "6EDXQA928AG79YK7.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD 1.00 per 1,000,000 CloudMapAPICall in Middle East (UAE)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "NEVKWDGN5YQ3A2Y2" : {
+        "NEVKWDGN5YQ3A2Y2.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "NEVKWDGN5YQ3A2Y2",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "NEVKWDGN5YQ3A2Y2.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "NEVKWDGN5YQ3A2Y2.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD 1.00 per 1,000,000 CloudMapAPICall in Asia Pacific (Jakarta)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "4ZC2BWYQG6Y56KXA" : {
+        "4ZC2BWYQG6Y56KXA.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "4ZC2BWYQG6Y56KXA",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "4ZC2BWYQG6Y56KXA.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "4ZC2BWYQG6Y56KXA.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "TVCAAC78XM559EUT" : {
+        "TVCAAC78XM559EUT.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "TVCAAC78XM559EUT",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "TVCAAC78XM559EUT.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "TVCAAC78XM559EUT.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.10 per resource-month",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "4TX9WZKK97AUFZCE" : {
+        "4TX9WZKK97AUFZCE.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "4TX9WZKK97AUFZCE",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "4TX9WZKK97AUFZCE.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "4TX9WZKK97AUFZCE.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "NKJWC94GH52HXTCX" : {
+        "NKJWC94GH52HXTCX.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "NKJWC94GH52HXTCX",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "NKJWC94GH52HXTCX.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "NKJWC94GH52HXTCX.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "4WMQ9E9E3BU9TX23" : {
+        "4WMQ9E9E3BU9TX23.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "4WMQ9E9E3BU9TX23",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "4WMQ9E9E3BU9TX23.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "4WMQ9E9E3BU9TX23.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "SMKJ2JQGPZA94MNK" : {
+        "SMKJ2JQGPZA94MNK.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "SMKJ2JQGPZA94MNK",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "SMKJ2JQGPZA94MNK.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "SMKJ2JQGPZA94MNK.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD $1.00 per 1,000,000 CloudMapAPICalls in AWS GovCloud (US-West)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "5AVENJB55UMMJ3E9" : {
+        "5AVENJB55UMMJ3E9.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "5AVENJB55UMMJ3E9",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "5AVENJB55UMMJ3E9.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "5AVENJB55UMMJ3E9.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "AGPRV8DVMAUGND9B" : {
+        "AGPRV8DVMAUGND9B.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "AGPRV8DVMAUGND9B",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "AGPRV8DVMAUGND9B.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "AGPRV8DVMAUGND9B.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "SMRXUB4XTPXSYJKC" : {
+        "SMRXUB4XTPXSYJKC.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "SMRXUB4XTPXSYJKC",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "SMRXUB4XTPXSYJKC.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "SMRXUB4XTPXSYJKC.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "C24R3FQAQP5MJDYM" : {
+        "C24R3FQAQP5MJDYM.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "C24R3FQAQP5MJDYM",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "C24R3FQAQP5MJDYM.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "C24R3FQAQP5MJDYM.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD 1.00 per 1,000,000 CloudMapAPICal in Europe (Zurich)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "MRXRZ96N867Z6Z52" : {
+        "MRXRZ96N867Z6Z52.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "MRXRZ96N867Z6Z52",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "MRXRZ96N867Z6Z52.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "MRXRZ96N867Z6Z52.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.10 per resource-month",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "JX5NYYFFGKFXF3TQ" : {
+        "JX5NYYFFGKFXF3TQ.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "JX5NYYFFGKFXF3TQ",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "JX5NYYFFGKFXF3TQ.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "JX5NYYFFGKFXF3TQ.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "A9AX8ETNFCMPNMY3" : {
+        "A9AX8ETNFCMPNMY3.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "A9AX8ETNFCMPNMY3",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "A9AX8ETNFCMPNMY3.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "A9AX8ETNFCMPNMY3.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.10 per Cloud-Map-Resources per resource-month in Mexico (Central)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "VVUW6YEWEMTT3G6X" : {
+        "VVUW6YEWEMTT3G6X.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "VVUW6YEWEMTT3G6X",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "VVUW6YEWEMTT3G6X.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "VVUW6YEWEMTT3G6X.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD 0.10 per Cloud Map Resource in Asia Pacific (Osaka)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "FTWKUVEARWW9RH5Z" : {
+        "FTWKUVEARWW9RH5Z.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "FTWKUVEARWW9RH5Z",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "FTWKUVEARWW9RH5Z.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "FTWKUVEARWW9RH5Z.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "F3FE8EBUTHKY6U63" : {
+        "F3FE8EBUTHKY6U63.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "F3FE8EBUTHKY6U63",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "F3FE8EBUTHKY6U63.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "F3FE8EBUTHKY6U63.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "WRAUCVVYZN2C8RUQ" : {
+        "WRAUCVVYZN2C8RUQ.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "WRAUCVVYZN2C8RUQ",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "WRAUCVVYZN2C8RUQ.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "WRAUCVVYZN2C8RUQ.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "5XG4XVAZFHGMADBC" : {
+        "5XG4XVAZFHGMADBC.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "5XG4XVAZFHGMADBC",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "5XG4XVAZFHGMADBC.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "5XG4XVAZFHGMADBC.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "2GVFMSBABNEGXGZD" : {
+        "2GVFMSBABNEGXGZD.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "2GVFMSBABNEGXGZD",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "2GVFMSBABNEGXGZD.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "2GVFMSBABNEGXGZD.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "KB89Q3TD4SDHPJHY" : {
+        "KB89Q3TD4SDHPJHY.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "KB89Q3TD4SDHPJHY",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "KB89Q3TD4SDHPJHY.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "KB89Q3TD4SDHPJHY.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.10 per resource-month",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "U9RSS68G4YUFY3UP" : {
+        "U9RSS68G4YUFY3UP.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "U9RSS68G4YUFY3UP",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "U9RSS68G4YUFY3UP.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "U9RSS68G4YUFY3UP.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.000001 per Cloud-Map-API-Calls in Asia Pacific (New Zealand)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "DQ5XZQUSZFBHR7VK" : {
+        "DQ5XZQUSZFBHR7VK.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "DQ5XZQUSZFBHR7VK",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "DQ5XZQUSZFBHR7VK.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "DQ5XZQUSZFBHR7VK.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million Cloud-Map-API-Calls in Asia Pacific (Taipei)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "Z7ARAAXB3MNTBUT3" : {
+        "Z7ARAAXB3MNTBUT3.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "Z7ARAAXB3MNTBUT3",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "Z7ARAAXB3MNTBUT3.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "Z7ARAAXB3MNTBUT3.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "N2RK6MPUHHDM43J2" : {
+        "N2RK6MPUHHDM43J2.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "N2RK6MPUHHDM43J2",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "N2RK6MPUHHDM43J2.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "N2RK6MPUHHDM43J2.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "CT3TT4TPZ58XFFRN" : {
+        "CT3TT4TPZ58XFFRN.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "CT3TT4TPZ58XFFRN",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "CT3TT4TPZ58XFFRN.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "CT3TT4TPZ58XFFRN.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD 1.00 per 1,000,000 Cloud Map API Calls in Asia Pacific (Osaka)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "CM8KZNURAXEBK97G" : {
+        "CM8KZNURAXEBK97G.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "CM8KZNURAXEBK97G",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "CM8KZNURAXEBK97G.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "CM8KZNURAXEBK97G.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD 0.10 per Cloud Map Resources in Middle East (Bahrain)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "D6HEQTVU252UPPX4" : {
+        "D6HEQTVU252UPPX4.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "D6HEQTVU252UPPX4",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "D6HEQTVU252UPPX4.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "D6HEQTVU252UPPX4.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD 1.00 per 1,000,000 CloudMapAPICal in Europe (Spain)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "TKBA5PRAUPEKYGC4" : {
+        "TKBA5PRAUPEKYGC4.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "TKBA5PRAUPEKYGC4",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "TKBA5PRAUPEKYGC4.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "TKBA5PRAUPEKYGC4.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.10 per resource-month",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "B62QP5MXF42RHFV6" : {
+        "B62QP5MXF42RHFV6.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "B62QP5MXF42RHFV6",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "B62QP5MXF42RHFV6.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "B62QP5MXF42RHFV6.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "7Z4DNJBKHHRHFEDZ" : {
+        "7Z4DNJBKHHRHFEDZ.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "7Z4DNJBKHHRHFEDZ",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "7Z4DNJBKHHRHFEDZ.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "7Z4DNJBKHHRHFEDZ.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD 1.00 per 1,000,000 Cloud Map API Calls in Asia Pacific (Melbourne)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "89KM3KDA2YNK5W7Y" : {
+        "89KM3KDA2YNK5W7Y.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "89KM3KDA2YNK5W7Y",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "89KM3KDA2YNK5W7Y.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "89KM3KDA2YNK5W7Y.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "JUE7FWWR9HEZYJSM" : {
+        "JUE7FWWR9HEZYJSM.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "JUE7FWWR9HEZYJSM",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "JUE7FWWR9HEZYJSM.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "JUE7FWWR9HEZYJSM.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.10 per resource-month",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "JJX23CVD2NBBVG26" : {
+        "JJX23CVD2NBBVG26.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "JJX23CVD2NBBVG26",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "JJX23CVD2NBBVG26.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "JJX23CVD2NBBVG26.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.10 per Cloud-Map-Resources per resource-month in Asia Pacific (Thailand)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "RDVTBPYVTA3KVZ9P" : {
+        "RDVTBPYVTA3KVZ9P.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "RDVTBPYVTA3KVZ9P",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "RDVTBPYVTA3KVZ9P.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "RDVTBPYVTA3KVZ9P.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "G9ESCYNQNXEVA5B5" : {
+        "G9ESCYNQNXEVA5B5.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "G9ESCYNQNXEVA5B5",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "G9ESCYNQNXEVA5B5.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "G9ESCYNQNXEVA5B5.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD 0.1 CloudMapResource in Europe (Zurich)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "NMTRF32C8KFJA2BE" : {
+        "NMTRF32C8KFJA2BE.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "NMTRF32C8KFJA2BE",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "NMTRF32C8KFJA2BE.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "NMTRF32C8KFJA2BE.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "VSTGE8B7E6YTAFGX" : {
+        "VSTGE8B7E6YTAFGX.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "VSTGE8B7E6YTAFGX",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "VSTGE8B7E6YTAFGX.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "VSTGE8B7E6YTAFGX.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD0.000001 per CloudMapAPICall for Cloud-Map-API-Calls in Asia Pacific (Malaysia)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "UZWKD2DHAV7KA3PG" : {
+        "UZWKD2DHAV7KA3PG.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "UZWKD2DHAV7KA3PG",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "UZWKD2DHAV7KA3PG.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "UZWKD2DHAV7KA3PG.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "ERH9J73BASZNZZCZ" : {
+        "ERH9J73BASZNZZCZ.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "ERH9J73BASZNZZCZ",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "ERH9J73BASZNZZCZ.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "ERH9J73BASZNZZCZ.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "4XG8CDBZY5JMJ983" : {
+        "4XG8CDBZY5JMJ983.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "4XG8CDBZY5JMJ983",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "4XG8CDBZY5JMJ983.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "4XG8CDBZY5JMJ983.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million Cloud-Map-API-Calls in Asia Pacific (New Zealand)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "Q8RGGVQKNTW9QQ34" : {
+        "Q8RGGVQKNTW9QQ34.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "Q8RGGVQKNTW9QQ34",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "Q8RGGVQKNTW9QQ34.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "Q8RGGVQKNTW9QQ34.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "6X7E3Q8QUMZ2RM7E" : {
+        "6X7E3Q8QUMZ2RM7E.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "6X7E3Q8QUMZ2RM7E",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "6X7E3Q8QUMZ2RM7E.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "6X7E3Q8QUMZ2RM7E.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD 1.00 per 1,000,000 CloudMapAPICall in Asia Pacific (Hyderabad)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "8Q2QKKAZGAVBFMHJ" : {
+        "8Q2QKKAZGAVBFMHJ.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "8Q2QKKAZGAVBFMHJ",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "8Q2QKKAZGAVBFMHJ.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "8Q2QKKAZGAVBFMHJ.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.10 per resource-month",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "TYUBC76WSCJQQN5X" : {
+        "TYUBC76WSCJQQN5X.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "TYUBC76WSCJQQN5X",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "TYUBC76WSCJQQN5X.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "TYUBC76WSCJQQN5X.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "266DFY974GB4E5FK" : {
+        "266DFY974GB4E5FK.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "266DFY974GB4E5FK",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "266DFY974GB4E5FK.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "266DFY974GB4E5FK.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD 0.1 CloudMapResource in Europe (Spain)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "QQ3G9AZ64KSSVZGJ" : {
+        "QQ3G9AZ64KSSVZGJ.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "QQ3G9AZ64KSSVZGJ",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "QQ3G9AZ64KSSVZGJ.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "QQ3G9AZ64KSSVZGJ.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD 0.10 per Cloud Map Resource in Asia Pacific (Hong Kong)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "WJYPMDB3PG7VSE9R" : {
+        "WJYPMDB3PG7VSE9R.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "WJYPMDB3PG7VSE9R",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "WJYPMDB3PG7VSE9R.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "WJYPMDB3PG7VSE9R.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.10 per Cloud-Map-Resources per resource-month in Asia Pacific (New Zealand)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "DGDSE62WC45AKGTX" : {
+        "DGDSE62WC45AKGTX.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "DGDSE62WC45AKGTX",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "DGDSE62WC45AKGTX.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "DGDSE62WC45AKGTX.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.10 per resource-month",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "R8QDMM9CDGBCUW62" : {
+        "R8QDMM9CDGBCUW62.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "R8QDMM9CDGBCUW62",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "R8QDMM9CDGBCUW62.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "R8QDMM9CDGBCUW62.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "9NR9Q3GHDRCF42HK" : {
+        "9NR9Q3GHDRCF42HK.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "9NR9Q3GHDRCF42HK",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "9NR9Q3GHDRCF42HK.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "9NR9Q3GHDRCF42HK.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls in US GovCloud East 1",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "N77PUCPWUVFZ3MJG" : {
+        "N77PUCPWUVFZ3MJG.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "N77PUCPWUVFZ3MJG",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "N77PUCPWUVFZ3MJG.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "N77PUCPWUVFZ3MJG.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "9NNWHBNN28SPWUV6" : {
+        "9NNWHBNN28SPWUV6.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "9NNWHBNN28SPWUV6",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "9NNWHBNN28SPWUV6.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "9NNWHBNN28SPWUV6.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.10 per resource-month",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "AUHJHFUDBEURCJZT" : {
+        "AUHJHFUDBEURCJZT.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "AUHJHFUDBEURCJZT",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "AUHJHFUDBEURCJZT.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "AUHJHFUDBEURCJZT.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD 0.1 CloudMapResource in Middle East (UAE)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "M9AJYZKUF3TBMKSZ" : {
+        "M9AJYZKUF3TBMKSZ.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "M9AJYZKUF3TBMKSZ",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "M9AJYZKUF3TBMKSZ.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "M9AJYZKUF3TBMKSZ.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "9Q5USPM3KY9E8XR2" : {
+        "9Q5USPM3KY9E8XR2.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "9Q5USPM3KY9E8XR2",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "9Q5USPM3KY9E8XR2.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "9Q5USPM3KY9E8XR2.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "WN2FYHJBPT9SUSX6" : {
+        "WN2FYHJBPT9SUSX6.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "WN2FYHJBPT9SUSX6",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "WN2FYHJBPT9SUSX6.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "WN2FYHJBPT9SUSX6.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD1.0E-6 per CloudMapAPICall for Cloud-Map-API-Calls in Canada West (Calgary)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "GBZJSPSET8E9ESSD" : {
+        "GBZJSPSET8E9ESSD.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "GBZJSPSET8E9ESSD",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "GBZJSPSET8E9ESSD.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "GBZJSPSET8E9ESSD.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.10 per resource-month in US GovCloud East 1",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "SVPSGK5BWQZ6VBGH" : {
+        "SVPSGK5BWQZ6VBGH.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "SVPSGK5BWQZ6VBGH",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "SVPSGK5BWQZ6VBGH.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "SVPSGK5BWQZ6VBGH.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.10 per resource-month",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "N7XWRQ4ZVGB29ATS" : {
+        "N7XWRQ4ZVGB29ATS.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "N7XWRQ4ZVGB29ATS",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "N7XWRQ4ZVGB29ATS.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "N7XWRQ4ZVGB29ATS.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "JQKKSV6ESDKHTVYJ" : {
+        "JQKKSV6ESDKHTVYJ.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "JQKKSV6ESDKHTVYJ",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "JQKKSV6ESDKHTVYJ.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "JQKKSV6ESDKHTVYJ.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "79KPXEYADEMX9CN6" : {
+        "79KPXEYADEMX9CN6.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "79KPXEYADEMX9CN6",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "79KPXEYADEMX9CN6.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "79KPXEYADEMX9CN6.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD0.1 per CloudMapResource for Cloud-Map-Resources in Asia Pacific (Malaysia)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "2C6RSNERVD9HE853" : {
+        "2C6RSNERVD9HE853.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "2C6RSNERVD9HE853",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "2C6RSNERVD9HE853.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "2C6RSNERVD9HE853.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD0.000001 per CloudMapAPICall for Cloud-Map-DIR-API-Calls in Asia Pacific (Malaysia)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "87VB4F58DXVFY7ZG" : {
+        "87VB4F58DXVFY7ZG.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "87VB4F58DXVFY7ZG",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "87VB4F58DXVFY7ZG.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "87VB4F58DXVFY7ZG.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.10 per Cloud-Map-Resources per resource-month in Asia Pacific (Taipei)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "SVGSSENQPU2U6CUW" : {
+        "SVGSSENQPU2U6CUW.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "SVGSSENQPU2U6CUW",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "SVGSSENQPU2U6CUW.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "SVGSSENQPU2U6CUW.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "KHM5W7BFSK2ZWA2M" : {
+        "KHM5W7BFSK2ZWA2M.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "KHM5W7BFSK2ZWA2M",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "KHM5W7BFSK2ZWA2M.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "KHM5W7BFSK2ZWA2M.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "FSFBYTEDQ3UR7QS8" : {
+        "FSFBYTEDQ3UR7QS8.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "FSFBYTEDQ3UR7QS8",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "FSFBYTEDQ3UR7QS8.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "FSFBYTEDQ3UR7QS8.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "WAFNJWJ7GRBQWSGZ" : {
+        "WAFNJWJ7GRBQWSGZ.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "WAFNJWJ7GRBQWSGZ",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "WAFNJWJ7GRBQWSGZ.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "WAFNJWJ7GRBQWSGZ.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.10 per resource-month",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "RUMZH2DPRD6VWPTS" : {
+        "RUMZH2DPRD6VWPTS.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "RUMZH2DPRD6VWPTS",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "RUMZH2DPRD6VWPTS.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "RUMZH2DPRD6VWPTS.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "REPVTQT2J479WD88" : {
+        "REPVTQT2J479WD88.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "REPVTQT2J479WD88",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "REPVTQT2J479WD88.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "REPVTQT2J479WD88.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.10 per resource-month",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "WE3HMQYAX2JZ2QM6" : {
+        "WE3HMQYAX2JZ2QM6.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "WE3HMQYAX2JZ2QM6",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "WE3HMQYAX2JZ2QM6.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "WE3HMQYAX2JZ2QM6.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.10 per resource-month",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "JC4P89GBZG67WWYM" : {
+        "JC4P89GBZG67WWYM.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "JC4P89GBZG67WWYM",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "JC4P89GBZG67WWYM.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "JC4P89GBZG67WWYM.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "MCF4PUKJCGK9MTRA" : {
+        "MCF4PUKJCGK9MTRA.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "MCF4PUKJCGK9MTRA",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "MCF4PUKJCGK9MTRA.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "MCF4PUKJCGK9MTRA.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD 0.1 per Cloud Map Resource in Asia Pacific (Melbourne)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "5H3G52AW6X5M9HGC" : {
+        "5H3G52AW6X5M9HGC.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "5H3G52AW6X5M9HGC",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "5H3G52AW6X5M9HGC.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "5H3G52AW6X5M9HGC.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "HRJRECKHFZ7WEKTN" : {
+        "HRJRECKHFZ7WEKTN.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "HRJRECKHFZ7WEKTN",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "HRJRECKHFZ7WEKTN.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "HRJRECKHFZ7WEKTN.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.10 per resource-month",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "GN9PYSMNNHUYR922" : {
+        "GN9PYSMNNHUYR922.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "GN9PYSMNNHUYR922",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "GN9PYSMNNHUYR922.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "GN9PYSMNNHUYR922.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million Cloud-Map-API-Calls in Asia Pacific (Thailand)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "PQPZSSYCVV9G3F6C" : {
+        "PQPZSSYCVV9G3F6C.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "PQPZSSYCVV9G3F6C",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "PQPZSSYCVV9G3F6C.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "PQPZSSYCVV9G3F6C.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$0.10 per resource-month",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "3EYN3SE5RUKHCA2A" : {
+        "3EYN3SE5RUKHCA2A.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "3EYN3SE5RUKHCA2A",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "3EYN3SE5RUKHCA2A.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "3EYN3SE5RUKHCA2A.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "HMBJ5TNEPSMZJTFW" : {
+        "HMBJ5TNEPSMZJTFW.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "HMBJ5TNEPSMZJTFW",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "HMBJ5TNEPSMZJTFW.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "HMBJ5TNEPSMZJTFW.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million Cloud-Map-API-Calls in Mexico (Central)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "CQW8NT7G6PQHKXAF" : {
+        "CQW8NT7G6PQHKXAF.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "CQW8NT7G6PQHKXAF",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "CQW8NT7G6PQHKXAF.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "CQW8NT7G6PQHKXAF.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD $1.00 for 1,000,000 Cloud Map API Calls in EU (Milan)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "XCK55FWSY36JXPWF" : {
+        "XCK55FWSY36JXPWF.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "XCK55FWSY36JXPWF",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "XCK55FWSY36JXPWF.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "XCK55FWSY36JXPWF.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "$1.00 per million API calls",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapAPICall",
+              "pricePerUnit" : {
+                "USD" : "0.0000010000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      },
+      "657YBNAEZ3UDU9RD" : {
+        "657YBNAEZ3UDU9RD.JRTCKXETXF" : {
+          "offerTermCode" : "JRTCKXETXF",
+          "sku" : "657YBNAEZ3UDU9RD",
+          "effectiveDate" : "2026-11-01T00:00:00Z",
+          "priceDimensions" : {
+            "657YBNAEZ3UDU9RD.JRTCKXETXF.6YS6EN2CT7" : {
+              "rateCode" : "657YBNAEZ3UDU9RD.JRTCKXETXF.6YS6EN2CT7",
+              "description" : "USD 0.1 CloudMapResource in Asia Pacific (Jakarta)",
+              "beginRange" : "0",
+              "endRange" : "Inf",
+              "unit" : "CloudMapResource",
+              "pricePerUnit" : {
+                "USD" : "0.1000000000"
+              },
+              "appliesTo" : [ ]
+            }
+          },
+          "termAttributes" : { }
+        }
+      }
+    }
+  },
+  "attributesList" : { }
+}

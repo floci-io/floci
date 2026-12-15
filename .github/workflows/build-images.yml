@@ -65,6 +65,7 @@ jobs:
   prepare:
     name: Resolve source and image
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
     outputs:
@@ -140,6 +141,30 @@ jobs:
           persist-credentials: false
           ref: ${{ inputs.source-ref }}
 
+      - &restore-maven-wrapper
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/wrapper
+          key: maven-wrapper-${{ runner.os }}-${{ hashFiles('.mvn/wrapper/maven-wrapper.properties') }}
+
+      # Run inline because source-ref can select older revisions of the project.
+      - &bootstrap-maven
+        name: Bootstrap Maven distribution
+        shell: bash
+        run: |
+          for attempt in 1 2 3; do
+            if timeout --kill-after=5s 60s ./mvnw --version; then
+              exit 0
+            else
+              status=$?
+            fi
+            if (( attempt == 3 )); then
+              exit "$status"
+            fi
+            echo "::warning::Maven wrapper setup failed (exit $status), retrying."
+            sleep 5
+          done
+
       - name: Resolve source revision
         id: source
         shell: bash
@@ -147,10 +172,24 @@ jobs:
           source_sha="$(git rev-parse HEAD)"
           source_short="${source_sha:0:8}"
           timestamp="$(date -u +'%Y%m%d.%H%M%S')"
-          product_version="$(./mvnw -q -DforceStdout help:evaluate -Dexpression=project.version)"
+          # Keep this inline because source-ref can select a checkout without current CI scripts.
+          product_version="$(python3 - <<'PYTHON'
+          import xml.etree.ElementTree as ET
 
-          if [[ -z "$product_version" ]]; then
-            echo "Could not resolve the Floci project version." >&2
+          try:
+              project = ET.parse("pom.xml")
+              version = project.findtext("{http://maven.apache.org/POM/4.0.0}version", default="")
+          except ET.ParseError:
+              # Let Maven read POMs that ElementTree cannot parse.
+              version = ""
+          print(version.strip())
+          PYTHON
+          )"
+          if [[ -z "$product_version" || "$product_version" == *'${'* ]]; then
+            product_version="$(./mvnw -q -DforceStdout help:evaluate -Dexpression=project.version)"
+          fi
+          if [[ -z "$product_version" || "$product_version" == *[[:space:]]* || "$product_version" == *'${'* ]]; then
+            echo "Expected a single project version in pom.xml." >&2
             exit 1
           fi
 
@@ -162,7 +201,9 @@ jobs:
     name: Build native artifact (amd64)
     if: inputs.publish-native
     needs: prepare
-    runs-on: ubuntu-latest
+    # Pinned, like the arm64 jobs. Built on ubuntu-26.04 the binary asks glibc for x86-64-v3
+    # whatever -march says, and no longer starts on x86-64-v2 CPUs.
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     permissions:
       contents: read
@@ -173,12 +214,15 @@ jobs:
           persist-credentials: false
           ref: ${{ needs.prepare.outputs.source-sha }}
 
-      - uses: graalvm/setup-graalvm@5298d94fb55a4f185c602eeac5de1b553882abe2 # v1
+      - uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1
         with:
           java-version: '25'
           distribution: mandrel
           cache: maven
           github-token: ${{ github.token }}
+
+      - *restore-maven-wrapper
+      - *bootstrap-maven
 
       - name: Build native executable
         # Quarkus 3.39 switches on -H:+AOTSingleCallsiteInline for Mandrel 25.0.4+. The generated
@@ -186,9 +230,12 @@ jobs:
         # single call site of a very large method; inlined, the method outgrows the aarch64
         # conditional-branch range and the build dies with BranchTargetOutOfBoundsException.
         # The flag only exists on Mandrel, so it is passed here rather than in application.yml.
-        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.additional-build-args-append="-march=x86-64-v2,-H:-AOTSingleCallsiteInline"
+        # Left to itself native-image takes 75% of the runner's 16 GB as heap, and the build has
+        # filled it and taken the runner down. With 10 GB it collects earlier, and a build that
+        # needs more fails with an OutOfMemoryError in the log.
+        run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.native-image-xmx=10g -Dquarkus.native.additional-build-args-append="-march=x86-64-v2,-H:-AOTSingleCallsiteInline"
 
-      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: floci-native-amd64-${{ needs.prepare.outputs.image-tag }}
           path: |
@@ -213,12 +260,15 @@ jobs:
           persist-credentials: false
           ref: ${{ needs.prepare.outputs.source-sha }}
 
-      - uses: graalvm/setup-graalvm@5298d94fb55a4f185c602eeac5de1b553882abe2 # v1
+      - uses: graalvm/setup-graalvm@60e76998d25690099182b796e99b8804da582d90 # v1
         with:
           java-version: '25'
           distribution: mandrel
           cache: maven
           github-token: ${{ github.token }}
+
+      - *restore-maven-wrapper
+      - *bootstrap-maven
 
       - name: Build native executable
         # Quarkus 3.39 switches on -H:+AOTSingleCallsiteInline for Mandrel 25.0.4+. The generated
@@ -228,7 +278,7 @@ jobs:
         # The flag only exists on Mandrel, so it is passed here rather than in application.yml.
         run: ./mvnw clean package -Dnative -DskipTests -B -Dquarkus.native.additional-build-args-append="-H:-AOTSingleCallsiteInline"
 
-      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: floci-native-arm64-${{ needs.prepare.outputs.image-tag }}
           path: |
@@ -268,21 +318,25 @@ jobs:
           persist-credentials: false
           ref: ${{ needs.prepare.outputs.source-sha }}
 
-      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.publish-native
         with:
           name: floci-native-amd64-${{ needs.prepare.outputs.image-tag }}
           path: native/amd64/
 
-      - uses: actions/download-artifact@70fc10c6e5e1ce46ad2ea6f2b72d43f7d47b13c3 # v8.0.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         if: inputs.publish-native
         with:
           name: floci-native-arm64-${{ needs.prepare.outputs.image-tag }}
           path: native/arm64/
 
-      - name: Make native binaries executable
+      - name: Stage native binaries under a fixed name
         if: inputs.publish-native
-        run: chmod +x native/amd64/*-runner native/arm64/*-runner
+        run: |
+          for arch in amd64 arm64; do
+            mv native/$arch/*-runner native/$arch/application
+            chmod +x native/$arch/application
+          done
 
       - name: Set build metadata
         id: metadata
@@ -291,11 +345,11 @@ jobs:
           echo "created=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
           echo "source-date-epoch=$(git log -1 --pretty=%ct)" >> "$GITHUB_OUTPUT"
 
-      - uses: docker/setup-buildx-action@37fe631027851001ddb9b187196cc803df7f5f0e # v4.3.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
       - name: Log in to GitHub Container Registry
         if: needs.prepare.outputs.registry == 'ghcr.io'
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -303,7 +357,7 @@ jobs:
 
       - name: Log in to configured registry
         if: needs.prepare.outputs.registry != 'ghcr.io'
-        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ${{ needs.prepare.outputs.registry }}
           username: ${{ secrets.REGISTRY_USERNAME }}
@@ -311,7 +365,7 @@ jobs:
 
       - name: Build and publish JVM image
         id: jvm
-        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           SOURCE_DATE_EPOCH: ${{ steps.metadata.outputs.source-date-epoch }}
         with:
@@ -337,7 +391,7 @@ jobs:
       - name: Build and publish native image
         id: native
         if: inputs.publish-native
-        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           SOURCE_DATE_EPOCH: ${{ steps.metadata.outputs.source-date-epoch }}
         with:
@@ -363,7 +417,7 @@ jobs:
       - name: Build and publish compat image
         id: compat
         if: inputs.publish-native
-        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         env:
           SOURCE_DATE_EPOCH: ${{ steps.metadata.outputs.source-date-epoch }}
         with:
@@ -470,7 +524,7 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: floci-image-provenance-${{ needs.prepare.outputs.image-tag }}
           path: floci-image-provenance.json
