@@ -2341,7 +2341,7 @@ public class NativeDynamoDbJsonHandler {
                 }
                 if (currentTable.findGsi(indexName).filter(GlobalSecondaryIndex::inAllocation).isPresent()) {
                     throw new AwsException("ResourceInUseException",
-                            "Attempt to change a resource which is still in use: Index is being created but is "
+                            DynamoDbService.RESOURCE_IN_USE + "Index is being created but is "
                             + "not backfilling yet.  Table: " + currentTable.getTableName()
                             + " Index: " + indexName, 400);
                 }

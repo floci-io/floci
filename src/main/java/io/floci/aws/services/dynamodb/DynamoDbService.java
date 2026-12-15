@@ -100,6 +100,8 @@ import static io.floci.aws.services.dynamodb.DynamoDbTimestamps.instantOf;
 @ApplicationScoped
 public class DynamoDbService {
 
+    static final String RESOURCE_IN_USE = "Attempt to change a resource which is still in use: ";
+
     private static final String LOCAL_REPLICA_UPDATE_ERROR =
             "Cannot add, delete, or update the local region through ReplicaUpdates. "
                     + "Use CreateTable, DeleteTable, or UpdateTable as required.";
@@ -1217,7 +1219,7 @@ public class DynamoDbService {
         if (fromApi && "UPDATING".equals(table.getTableStatus())
                 && pendingWindows.containsKey(scopedItemsKey(storageKey))) {
             throw new AwsException("ResourceInUseException",
-                    "Attempt to change a resource which is still in use: Table: " + table.getTableName()
+                    RESOURCE_IN_USE + "Table: " + table.getTableName()
                     + " is in the process of being updated.", 400);
         }
         if (table.getVectorIndexes().stream().anyMatch(v -> "CREATING".equals(v.getIndexStatus()))) {
@@ -1240,7 +1242,7 @@ public class DynamoDbService {
 
     private static AwsException indexesInFlux() {
         return new AwsException("ResourceInUseException",
-                "Attempt to change a resource which is still in use: Cannot delete table while "
+                RESOURCE_IN_USE + "Cannot delete table while "
                 + "indexes are being created, updated, or deleted.", 400);
     }
 
@@ -3407,8 +3409,6 @@ public class DynamoDbService {
     }
 
     /** Refuses the table changes AWS holds back while an index is in resource allocation. */
-    private static final String RESOURCE_IN_USE = "Attempt to change a resource which is still in use: ";
-
     void requireNoChangeDuringIndexAllocation(String tableName, boolean provisionedThroughput, String billingMode,
                                               boolean onDemandThroughput, boolean streamSpecification,
                                               String tableClass, String region) {
@@ -3469,7 +3469,7 @@ public class DynamoDbService {
 
     private static AwsException indexInAllocation(TableDefinition table, String indexName) {
         return new AwsException("ResourceInUseException",
-                "Attempt to change a resource which is still in use: Index creation is in "
+                RESOURCE_IN_USE + "Index creation is in "
                 + "resource allocation phase. Retry deletion during backfilling phase or "
                 + "when the index is active. Table: " + table.getTableName()
                 + " Index: " + indexName, 400);
@@ -3489,7 +3489,7 @@ public class DynamoDbService {
         for (GlobalSecondaryIndex create : gsiCreates) {
             if (table.findGsi(create.getIndexName()).filter(GlobalSecondaryIndex::creating).isPresent()) {
                 throw new AwsException("ResourceInUseException",
-                        "Attempt to change a resource which is still in use: Index is being created.  Table: "
+                        RESOURCE_IN_USE + "Index is being created.  Table: "
                         + table.getTableName() + " Index: " + create.getIndexName(), 400);
             }
         }
@@ -3769,7 +3769,7 @@ public class DynamoDbService {
                 .orElseThrow(() -> resourceNotFoundException(canonicalTableName));
         if ("DELETING".equals(table.getTableStatus())) {
             throw new AwsException("ResourceInUseException",
-                    "Attempt to change a resource which is still in use: Table " + table.getTableName()
+                    RESOURCE_IN_USE + "Table " + table.getTableName()
                     + " is being deleted", 400);
         }
         table.setTtlAttributeName(ttlAttributeName);
@@ -6897,12 +6897,12 @@ public class DynamoDbService {
     private static void requireNotCreatingOrDeleting(TableDefinition table) {
         if ("CREATING".equals(table.getTableStatus())) {
             throw new AwsException("ResourceInUseException",
-                    "Attempt to change a resource which is still in use: Table is being created: "
+                    RESOURCE_IN_USE + "Table is being created: "
                     + table.getTableName(), 400);
         }
         if ("DELETING".equals(table.getTableStatus())) {
             throw new AwsException("ResourceInUseException",
-                    "Attempt to change a resource which is still in use: Table is being deleted: "
+                    RESOURCE_IN_USE + "Table is being deleted: "
                     + table.getTableName(), 400);
         }
     }
