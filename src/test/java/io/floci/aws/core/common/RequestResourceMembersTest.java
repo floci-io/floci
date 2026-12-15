@@ -722,12 +722,19 @@ class RequestResourceMembersTest {
                     part);
         }
         // An ARN member past one structure, a member filling a variable past two, or one filling it from a list in a
-        // structure or past a list in a list.
+        // structure or past a structure of a list's structure's list.
         assertThrows(IllegalStateException.class, () -> parse(document(formats, "{\"types\":[\"thing\"],\"arn\":\"A[].B.ThingArn\"}")));
-        for (String bad : List.of("A.Names[]", "A[].Names[].Value", "A[].B.C.Name")) {
+        for (String bad : List.of("A.Names[]", "A[].Names[].Value.Item.Name", "A[].Names[].Values[]", "A[].B.C.Name")) {
             assertThrows(IllegalStateException.class, () -> parse(document(formats,
                     "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"" + bad + "\"}}")), bad);
         }
+        // A field of each structure a list of each of a list's structures holds fills a variable, or a field of a
+        // structure inside it (CreateFleet's `LaunchTemplateConfigs[].Overrides[].Placement.GroupName`).
+        assertEquals(Map.of("ThingName", new Member("A", true, new Member("Items", true,
+                        new Member("Item", false, new Member("Name", false))))),
+                parseUnchecked(document(formats,
+                        "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"A[].Items[].Item.Name\"}}"))
+                        .operations().get("a:Op").getFirst().fill());
         // Each of a list each of a list's structures holds fills a variable, one value each (RunInstances'
         // `NetworkInterfaces[].Groups[]`), and an EC2 Query request sends it under each step's wire name.
         Member listed = new Member("A", true, new Member("Names", true));

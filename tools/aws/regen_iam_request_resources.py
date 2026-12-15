@@ -168,6 +168,10 @@ Beyond the members' names, botocore's shapes and documentation say what a member
   element of a top-level list of structures instead ("If you specify a network interface, you must specify any
   security groups as part of the network interface instead of using this parameter") is read there too, at the field
   of its name or holding its shape (RunInstances' `NetworkInterfaces[].Groups[]` and `NetworkInterfaces[].SubnetId`);
+  and each structure of a top-level list whose structures hold a list documented as overriding a thing's parameters
+  ("Any parameters that you specify override the same parameters in the launch template") gives the fields of its
+  structures and of each override and its structures (CreateFleet's `LaunchTemplateConfigs[].LaunchTemplateSpecification
+  .LaunchTemplateId`, `LaunchTemplateConfigs[].Overrides[].SubnetId` and `.Placement.GroupName`);
 - the id a create answers beside another type's ARN is that type's (`RunJobFlow`: `JobFlowId`, `ClusterArn`), an
   account id member fills a type's `AccountId`, a member qualified by the type's name fills it first
   (`SnapshotClusterIdentifier` for a snapshot), and a variable the reference names `ResourceId` is the type's own
@@ -858,6 +862,11 @@ INHERITED_PARAMETER_SOURCES = {"ec2": fetch_ec2_conditions.OUTPUT}
 INHERITED_PARAMETER_FETCHERS = {"ec2": fetch_ec2_conditions}
 # A request member's documentation saying the request takes the parameters of the thing it names where it gives none.
 INHERITS_RE = re.compile(r"\boverwrite the corresponding parameters included in the (?P<thing>[a-z]+(?: [a-z]+)*)\.")
+# A member's documentation saying the structure holding it names a thing whose parameters each of the member's
+# structures overrides ("Any parameters that you specify override the same parameters in the launch template", the
+# `Overrides` of each of CreateFleet's `LaunchTemplateConfigs[]`).
+OVERRIDES_RE = re.compile(r"\bany parameters that you specify override the same parameters in the "
+                          r"(?P<thing>[a-z]+(?: [a-z]+)*)\.")
 # A member of a request, as botocore names it.
 _MEMBER_NAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 
@@ -2064,8 +2073,9 @@ def _without_service_name(lead: str, model: dict) -> str:
 
 def documented_members(models: dict[str, dict], operation: str) -> dict[str, dict]:
     """The request's members holding a string or a list of strings, top-level and fields of a top-level structure,
-    each with its documentation's lead, without its service's own name (`_without_service_name`), its pattern and
-    whether it is nested, by name or `Name.Field`."""
+    and those a launch takes from each structure of a top-level list overriding a thing's parameters
+    (`overriding_fields`), each with its documentation's lead, without its service's own name
+    (`_without_service_name`), its pattern and whether it is nested, by name or `Name.Field`."""
     found: dict[str, dict] = {}
     for model in models.values():
         spec = model["operations"].get(operation)
@@ -2079,6 +2089,8 @@ def documented_members(models: dict[str, dict], operation: str) -> dict[str, dic
             if shape["type"] == "structure" and member.get("location") in BODY_LOCATIONS:
                 entries += [(f"{name}.{field}", nested, model["shapes"][nested["shape"]])
                             for field, nested in shape.get("members", {}).items()]
+            if member.get("location") in BODY_LOCATIONS:
+                entries += overriding_fields(model, name, shape)
             for path, item, item_shape in entries:
                 strings = _strings(model, item_shape)
                 # A list inside a structure (`InstanceSpecification.ExcludeDataVolumeIds`) is no path the vendored
@@ -2095,6 +2107,39 @@ def documented_members(models: dict[str, dict], operation: str) -> dict[str, dic
                                             r"(?:^|\. )this value is an amazon resource name \(arn\)\.",
                                             _lead_text(item.get("documentation") or item_shape.get("documentation")))),
                                         "pattern": element.get("pattern") or ""})
+    return found
+
+
+def overriding_fields(model: dict, name: str, shape: dict) -> list[tuple[str, dict, dict]]:
+    """The fields of each structure of a top-level list whose structures name a thing and hold a list overriding its
+    parameters (`OVERRIDES_RE`), each launch the request makes taking the thing's parameters but those an override
+    gives: the fields of each of the structure's structures (`LaunchTemplateConfigs[].LaunchTemplateSpecification
+    .LaunchTemplateId`), and of each structure the overriding list holds and of its structures
+    (`LaunchTemplateConfigs[].Overrides[].SubnetId`, `LaunchTemplateConfigs[].Overrides[].Placement.GroupName`), each
+    with its botocore member and shape; none for any other member."""
+    shapes = model["shapes"]
+    element = shapes[shape["member"]["shape"]] if shape["type"] == "list" else None
+    if element is None or element["type"] != "structure":
+        return []
+    fields = element.get("members", {})
+    if not any(OVERRIDES_RE.search(_lead_text(ref.get("documentation"))) for ref in fields.values()):
+        return []
+
+    def leaves(prefix: str, structure: dict) -> list[tuple[str, dict, dict]]:
+        return [(f"{prefix}.{field}", ref, shapes[ref["shape"]]) for field, ref in structure.get("members", {}).items()]
+
+    found: list[tuple[str, dict, dict]] = []
+    for field, ref in fields.items():
+        inner = shapes[ref["shape"]]
+        overriding = OVERRIDES_RE.search(_lead_text(ref.get("documentation")))
+        if overriding and inner["type"] == "list" and shapes[inner["member"]["shape"]]["type"] == "structure":
+            override = shapes[inner["member"]["shape"]]
+            found += leaves(f"{name}[].{field}[]", override)
+            found += [leaf for nested, nested_ref in override.get("members", {}).items()
+                      if shapes[nested_ref["shape"]]["type"] == "structure"
+                      for leaf in leaves(f"{name}[].{field}[].{nested}", shapes[nested_ref["shape"]])]
+        elif inner["type"] == "structure":
+            found += leaves(f"{name}[].{field}", inner)
     return found
 
 
@@ -7507,8 +7552,11 @@ FIND_PATH_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\[]|(\.[A-Za-z][A-Za-z0-9_]*)
 # A member of a request's body at any depth, as `body_only_identifiers` writes it: `Delete.Objects[].Key`.
 BODY_PATH_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\[])?(\.[A-Za-z][A-Za-z0-9_]*(\[])?)*$")
 # A member filling a variable may also be a field of a structure, or of a structure inside one, or of each element of
-# a list of structures, one value for each, or each of a list each element holds (`NetworkInterfaces[].Groups[]`).
-FILL_PATH_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\[]|\[]\.[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*|\[])?|\{}"
+# a list of structures, one value for each, or each of a list each element holds (`NetworkInterfaces[].Groups[]`), or a
+# field of each structure of that list or of a structure inside it (`LaunchTemplateConfigs[].Overrides[].SubnetId`,
+# `LaunchTemplateConfigs[].Overrides[].Placement.GroupName`).
+FILL_PATH_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\[]|\[]\.[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*"
+                          r"|\[](\.[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)?)?)?|\{}"
                           r"|\{}\.[A-Za-z][A-Za-z0-9_]*|(\.[A-Za-z][A-Za-z0-9_]*){1,2})?$")
 # ARN paths can traverse structures, array elements ([]) and map values ({}).
 ARN_PATH_RE = re.compile(r"^(?:[A-Za-z][A-Za-z0-9_]*(\[])?(\.[A-Za-z][A-Za-z0-9_]*(\[])?)?"

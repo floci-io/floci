@@ -261,6 +261,59 @@ class RequestResourcesTest {
     }
 
     @Test
+    void aFleetIsCheckedOnEachConfigsTemplateAndEachOverridesResourcesPastOneNamingNone() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        // The second config's first override names none of them; its second override is read all the same, as the
+        // request's normalization numbers them.
+        String fleet = "Action=CreateFleet&Type=instant"
+                + "&LaunchTemplateConfigs.1.LaunchTemplateSpecification.LaunchTemplateId=lt-one"
+                + "&LaunchTemplateConfigs.1.LaunchTemplateSpecification.Version=1"
+                + "&LaunchTemplateConfigs.1.Overrides.1.SubnetId=subnet-one"
+                + "&LaunchTemplateConfigs.1.Overrides.1.ImageId=ami-one"
+                + "&LaunchTemplateConfigs.2.LaunchTemplateSpecification.LaunchTemplateId=lt-two"
+                + "&LaunchTemplateConfigs.2.LaunchTemplateSpecification.Version=1"
+                + "&LaunchTemplateConfigs.2.Overrides.1.InstanceType=t3.micro"
+                + "&LaunchTemplateConfigs.2.Overrides.2.SubnetId=subnet-two"
+                + "&LaunchTemplateConfigs.2.Overrides.2.Placement.GroupName=spread";
+        List<String> checked = of("ec2:CreateFleet", form(fleet));
+        assertTrue(checked.containsAll(List.of(prefix + "fleet/*", prefix + "launch-template/lt-one",
+                prefix + "launch-template/lt-two", prefix + "subnet/subnet-one", prefix + "subnet/subnet-two",
+                "arn:aws:ec2:us-east-1::image/ami-one", prefix + "placement-group/spread")), checked.toString());
+    }
+
+    @Test
+    void aRuleUpdateNamingNoRuleEndsTheRulesReadAsItsHandlerStopsThere() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:security-group-rule/";
+        // A field of each rule is read rule by rule, up to the first naming none of the members read: a first rule
+        // giving only a description hides the second's ID, as the handler stops at a rule without one.
+        String past = "Action=ModifySecurityGroupRules&GroupId=sg-one"
+                + "&SecurityGroupRule.1.SecurityGroupRule.Description=first"
+                + "&SecurityGroupRule.2.SecurityGroupRuleId=sgr-second";
+        List<String> stopped = of("ec2:ModifySecurityGroupRules", form(past));
+        assertFalse(stopped.contains(prefix + "sgr-second"), stopped.toString());
+        List<String> both = of("ec2:ModifySecurityGroupRules", form(past
+                + "&SecurityGroupRule.1.SecurityGroupRuleId=sgr-first"));
+        assertTrue(both.containsAll(List.of(prefix + "sgr-first", prefix + "sgr-second")), both.toString());
+    }
+
+    @Test
+    void aLaunchIsCheckedOnEachInterfacesGroupsPastAnInterfaceGivingNone() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        // The second interface is an existing one and gives no groups; the third's are read all the same, as AWS
+        // launches on each interface the request numbers, though Floci's handler launches on the first alone. Each
+        // interface's subnet, a field of the interface itself, was already read so.
+        String launch = "Action=RunInstances&MinCount=1&MaxCount=1&ImageId=ami-0own"
+                + "&NetworkInterface.1.DeviceIndex=0&NetworkInterface.1.SubnetId=subnet-first"
+                + "&NetworkInterface.1.SecurityGroupId.1=sg-first"
+                + "&NetworkInterface.2.DeviceIndex=1&NetworkInterface.2.NetworkInterfaceId=eni-existing"
+                + "&NetworkInterface.3.DeviceIndex=2&NetworkInterface.3.SubnetId=subnet-third"
+                + "&NetworkInterface.3.SecurityGroupId.1=sg-third";
+        List<String> checked = of("ec2:RunInstances", form(launch));
+        assertTrue(checked.containsAll(List.of(prefix + "security-group/sg-first", prefix + "security-group/sg-third",
+                prefix + "subnet/subnet-first", prefix + "subnet/subnet-third")), checked.toString());
+    }
+
+    @Test
     void vpcEndpointModificationChecksAddedAndRemovedResources() {
         String prefix = "arn:aws:ec2:us-east-1:000000000000:";
         List<String> expected = List.of(prefix + "route-table/rtb-add", prefix + "security-group/sg-add",
