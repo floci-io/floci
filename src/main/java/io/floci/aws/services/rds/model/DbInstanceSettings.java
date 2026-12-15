@@ -234,6 +234,16 @@ public record DbInstanceSettings(Boolean storageEncrypted,
                 caCertificateIdentifier, licenseModel, iops, storageThroughput, performanceInsightsKmsKeyId);
     }
 
+    /** The same settings with the Performance Insights key the service resolved to a key ARN. */
+    public DbInstanceSettings withPerformanceInsightsKmsKeyId(String resolvedKeyId) {
+        return new DbInstanceSettings(storageEncrypted, kmsKeyId, backupRetentionPeriod,
+                preferredBackupWindow, preferredMaintenanceWindow, copyTagsToSnapshot,
+                monitoringInterval, monitoringRoleArn, performanceInsightsEnabled,
+                performanceInsightsRetentionPeriod, engineLifecycleSupport,
+                enabledCloudwatchLogsExports, logExportChanges, maxAllocatedStorage, storageType,
+                caCertificateIdentifier, licenseModel, iops, storageThroughput, resolvedKeyId);
+    }
+
     public DbInstanceSettings withStorageType(String resolvedStorageType) {
         return new DbInstanceSettings(storageEncrypted, kmsKeyId, backupRetentionPeriod,
                 preferredBackupWindow, preferredMaintenanceWindow, copyTagsToSnapshot,
