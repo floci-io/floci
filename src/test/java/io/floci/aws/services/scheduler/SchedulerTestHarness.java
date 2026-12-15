@@ -37,7 +37,6 @@ final class SchedulerTestHarness {
 
     static final String REGION = "us-east-1";
     static final String ROLE_ARN = "arn:aws:iam::000000000000:role/scheduler-role";
-    static final String UUID_PATTERN = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 
     private static final String ACCOUNT = "000000000000";
     private static final String SFN_CONTENT_TYPE = "application/x-amz-json-1.0";

@@ -44,6 +44,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.UnaryOperator;
 
+import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -66,7 +67,6 @@ import static org.mockito.Mockito.when;
 
 class FirehoseServiceTest {
 
-    private static final String UUID_REGEX = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
     /** AWS delivers every format as application/octet-stream, compressed or not. */
     private static final String OCTET_STREAM = "application/octet-stream";
     private static final String FIVE_RECORDS = "{\"n\":0}\n{\"n\":1}\n{\"n\":2}\n{\"n\":3}\n{\"n\":4}\n";
@@ -382,7 +382,7 @@ class FirehoseServiceTest {
         putRecordsAndFlush("my-stream");
 
         String key = deliveredKey("floci-firehose-results");
-        assertTrue(key.matches("2026/01/01/00/my-stream-1-2026-01-01-00-00-00-" + UUID_REGEX), key);
+        assertTrue(key.matches("2026/01/01/00/my-stream-1-2026-01-01-00-00-00-" + UUID_PATTERN), key);
     }
 
     @Test
@@ -394,7 +394,7 @@ class FirehoseServiceTest {
         putRecordsAndFlush("my-stream");
 
         String key = deliveredKey("custom-bucket");
-        assertTrue(key.matches("events/data/2026/01/01/00/my-stream-1-2026-01-01-00-00-00-" + UUID_REGEX), key);
+        assertTrue(key.matches("events/data/2026/01/01/00/my-stream-1-2026-01-01-00-00-00-" + UUID_PATTERN), key);
     }
 
     @Test
@@ -406,7 +406,7 @@ class FirehoseServiceTest {
         putRecordsAndFlush("my-stream");
 
         String key = deliveredKey("custom-bucket");
-        assertTrue(key.matches("2026/01/01/01/my-stream-1-2026-01-01-01-00-00-" + UUID_REGEX), key);
+        assertTrue(key.matches("2026/01/01/01/my-stream-1-2026-01-01-01-00-00-" + UUID_PATTERN), key);
     }
 
     @Test
@@ -432,7 +432,7 @@ class FirehoseServiceTest {
 
         putRecordsAndFlush("my-stream");
         String key = deliveredKey("custom-bucket");
-        assertTrue(key.matches("events/2026/01/01/09/my-stream-3-2026-01-01-09-00-00-" + UUID_REGEX), key);
+        assertTrue(key.matches("events/2026/01/01/09/my-stream-3-2026-01-01-09-00-00-" + UUID_PATTERN), key);
     }
 
     @Test
@@ -681,7 +681,7 @@ class FirehoseServiceTest {
 
         Delivered delivered = delivered("custom-bucket");
         // Ending in the UUID means nothing was appended to the object name.
-        assertTrue(delivered.key().matches(".*-" + UUID_REGEX), delivered.key());
+        assertTrue(delivered.key().matches(".*-" + UUID_PATTERN), delivered.key());
         assertEquals(OCTET_STREAM, delivered.contentType());
         assertNull(delivered.contentEncoding());
         assertEquals(FIVE_RECORDS, delivered.text());

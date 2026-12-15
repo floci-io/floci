@@ -22,10 +22,10 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.REGION;
-import static io.floci.aws.services.scheduler.SchedulerTestHarness.UUID_PATTERN;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.atExpression;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.queueArn;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.uniqueName;
+import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
