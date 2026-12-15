@@ -97,6 +97,16 @@ class EventBridgeListArchivesReplaysPaginationIntegrationTest {
     }
 
     @Test
+    void blankFiltersCountAsAbsentForTheSameCursor() {
+        createArchive(prefix + "a");
+        createArchive(prefix + "b");
+        String token = client.listArchives(request -> request.namePrefix(" ").eventSourceArn(" ").limit(1)).nextToken();
+        assertNotNull(token);
+        ListArchivesResponse next = client.listArchives(request -> request.limit(1).nextToken(token));
+        assertEquals(1, next.archives().size());
+    }
+
+    @Test
     void sdkCallsWalkReplaysInNameOrder() {
         String archiveArn = createArchive(prefix + "archive");
         startReplay(archiveArn, prefix + "r2");
