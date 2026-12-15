@@ -1809,6 +1809,14 @@ public final class TestFixtures {
                 .build();
     }
 
+    public static BedrockClient bedrockClient(String accountId) {
+        return BedrockClient.builder()
+                .endpointOverride(ENDPOINT)
+                .region(REGION)
+                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(accountId, "test")))
+                .build();
+    }
+
     public static BedrockAgentCoreControlClient bedrockAgentCoreControlClient() {
         return BedrockAgentCoreControlClient.builder()
                 .endpointOverride(ENDPOINT)

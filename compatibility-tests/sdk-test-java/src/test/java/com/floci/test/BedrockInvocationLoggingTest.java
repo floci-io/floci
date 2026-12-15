@@ -8,20 +8,25 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 import software.amazon.awssdk.services.bedrock.BedrockClient;
+import software.amazon.awssdk.services.bedrock.model.AccessDeniedException;
 import software.amazon.awssdk.services.bedrock.model.GetModelInvocationLoggingConfigurationRequest;
 import software.amazon.awssdk.services.bedrock.model.LoggingConfig;
 import software.amazon.awssdk.services.bedrock.model.ValidationException;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowableOfType;
 
 @DisplayName("Bedrock model invocation logging configuration")
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class BedrockInvocationLoggingTest {
 
+    /** The account the client signs as, so same-account and cross-account roles do not depend on the server's default. */
+    private static final String ACCOUNT = "210987654321";
+    private static final String OTHER_ACCOUNT = "123456789012";
+
     private static final LoggingConfig CONFIG = LoggingConfig.builder()
             .cloudWatchConfig(c -> c.logGroupName("/aws/bedrock/sdk-compat")
-                    .roleArn("arn:aws:iam::000000000000:role/sdk-compat-bedrock-logging")
+                    .roleArn("arn:aws:iam::" + ACCOUNT + ":role/sdk-compat-bedrock-logging")
                     .largeDataDeliveryS3Config(s -> s.bucketName("sdk-compat-large").keyPrefix("large/")))
             .s3Config(s -> s.bucketName("sdk-compat-logs").keyPrefix("logs/"))
             .textDataDeliveryEnabled(true)
@@ -35,15 +40,18 @@ class BedrockInvocationLoggingTest {
 
     @BeforeAll
     static void setup() {
-        bedrock = TestFixtures.bedrockClient();
+        bedrock = TestFixtures.bedrockClient(ACCOUNT);
         bedrock.deleteModelInvocationLoggingConfiguration(r -> { });
     }
 
     @AfterAll
     static void cleanup() {
         if (bedrock != null) {
-            bedrock.deleteModelInvocationLoggingConfiguration(r -> { });
-            bedrock.close();
+            try {
+                bedrock.deleteModelInvocationLoggingConfiguration(r -> { });
+            } finally {
+                bedrock.close();
+            }
         }
     }
 
@@ -69,10 +77,14 @@ class BedrockInvocationLoggingTest {
     @Test
     @Order(3)
     void invalidRoleArnIsRejectedAndKeepsTheStoredConfiguration() {
-        assertThatThrownBy(() -> bedrock.putModelInvocationLoggingConfiguration(r -> r.loggingConfig(c -> c
-                .cloudWatchConfig(w -> w.logGroupName("g").roleArn("not-a-role-arn")))))
-                .isInstanceOf(ValidationException.class)
-                .hasMessageStartingWith("The provided role ARN is invalid.");
+        ValidationException e = catchThrowableOfType(
+                () -> bedrock.putModelInvocationLoggingConfiguration(r -> r.loggingConfig(c -> c
+                        .cloudWatchConfig(w -> w.logGroupName("g").roleArn("not-a-role-arn")))),
+                ValidationException.class);
+
+        assertThat(e).isNotNull();
+        assertThat(e.awsErrorDetails().errorCode()).isEqualTo("ValidationException");
+        assertThat(e.awsErrorDetails().errorMessage()).isEqualTo("The provided role ARN is invalid.");
 
         assertThat(read()).isEqualTo(CONFIG);
     }
@@ -80,16 +92,35 @@ class BedrockInvocationLoggingTest {
     @Test
     @Order(4)
     void configurationWithoutDestinationIsRejected() {
-        assertThatThrownBy(() -> bedrock.putModelInvocationLoggingConfiguration(r -> r.loggingConfig(c -> c
-                .textDataDeliveryEnabled(true))))
-                .isInstanceOf(ValidationException.class)
-                .hasMessageStartingWith("At least one logging config must be specified.");
+        ValidationException e = catchThrowableOfType(
+                () -> bedrock.putModelInvocationLoggingConfiguration(r -> r.loggingConfig(c -> c
+                        .textDataDeliveryEnabled(true))),
+                ValidationException.class);
 
+        assertThat(e).isNotNull();
+        assertThat(e.awsErrorDetails().errorCode()).isEqualTo("ValidationException");
+        assertThat(e.awsErrorDetails().errorMessage()).isEqualTo("At least one logging config must be specified.");
         assertThat(read()).isEqualTo(CONFIG);
     }
 
     @Test
     @Order(5)
+    void roleArnOfAnotherAccountIsAccessDenied() {
+        AccessDeniedException e = catchThrowableOfType(
+                () -> bedrock.putModelInvocationLoggingConfiguration(r -> r.loggingConfig(c -> c
+                        .cloudWatchConfig(w -> w.logGroupName("g")
+                                .roleArn(TestFixtures.globalArn("iam", OTHER_ACCOUNT, "role/sdk-compat"))))),
+                AccessDeniedException.class);
+
+        assertThat(e).isNotNull();
+        assertThat(e.statusCode()).isEqualTo(403);
+        assertThat(e.awsErrorDetails().errorCode()).isEqualTo("AccessDeniedException");
+        assertThat(e.awsErrorDetails().errorMessage()).isEqualTo("Cross-account pass role is not allowed.");
+        assertThat(read()).isEqualTo(CONFIG);
+    }
+
+    @Test
+    @Order(6)
     void flagsLeftOutReadBackAsTrueExceptAudio() {
         bedrock.putModelInvocationLoggingConfiguration(r -> r.loggingConfig(c -> c
                 .s3Config(s -> s.bucketName("sdk-compat-logs"))));
@@ -104,7 +135,7 @@ class BedrockInvocationLoggingTest {
     }
 
     @Test
-    @Order(6)
+    @Order(7)
     void deleteRemovesTheConfigurationAndIsIdempotent() {
         bedrock.deleteModelInvocationLoggingConfiguration(r -> { });
         assertThat(read()).isNull();

@@ -320,8 +320,9 @@ public class BedrockController {
     @PUT
     @Path("/logging/modelinvocations")
     public Response putModelInvocationLoggingConfiguration(@Context HttpHeaders headers, String body) {
-        invocationLoggingService.putConfiguration(readTree(body), regionResolver.resolveRegion(headers));
-        return Response.ok(objectMapper.createObjectNode()).build();
+        invocationLoggingService.putConfiguration(readTree(body), regionResolver.resolveRegion(headers),
+                regionResolver.getAccountId());
+        return Response.ok().build();
     }
 
     /**
@@ -341,7 +342,7 @@ public class BedrockController {
     @Path("/logging/modelinvocations")
     public Response deleteModelInvocationLoggingConfiguration(@Context HttpHeaders headers) {
         invocationLoggingService.deleteConfiguration(regionResolver.resolveRegion(headers));
-        return Response.ok(objectMapper.createObjectNode()).build();
+        return Response.ok().build();
     }
 
     // Tags
