@@ -639,7 +639,7 @@ class EcsContainerManagerFirelensTest {
         order.verify(uploads.commands.get(1)).exec();
         order.verify(lifecycleManager).startCreated(eq("router-id"), any());
         order.verify(lifecycleManager).createAndStartEphemeral(any(), any());
-        verify(lifecycleManager, never()).removeIfExists(anyString());
+        verify(lifecycleManager, never()).removeIfExistsStrict(anyString(), eq(true));
         if (external) {
             verify(s3Service).getObject("firelens-configs", "extra.conf");
         }
@@ -686,7 +686,7 @@ class EcsContainerManagerFirelensTest {
         assertEquals(1, uploads.completed.size());
         verify(lifecycleManager).startCreated(eq("router-id"), any());
         verify(lifecycleManager, never()).createAndStartEphemeral(any(), any());
-        verify(lifecycleManager).removeIfExists("router-id");
+        verify(lifecycleManager).removeIfExistsStrict("router-id", true);
         verifyFirelensVolumeRemoved();
     }
 
@@ -784,7 +784,7 @@ class EcsContainerManagerFirelensTest {
         verify(lifecycleManager).create(any(), any());
         verify(lifecycleManager, never()).startCreated(anyString(), any());
         verify(lifecycleManager, never()).createAndStartEphemeral(any(), any());
-        verify(lifecycleManager).removeIfExists("router-id");
+        verify(lifecycleManager).removeIfExistsStrict("router-id", true);
         verifyFirelensVolumeRemoved();
     }
 

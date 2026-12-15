@@ -291,7 +291,7 @@ public class ContainerLifecycleManager {
             }
             return withPublishedHostPorts(startCreated(containerId, spec), spec);
         } catch (RuntimeException failure) {
-            removeFailedContainer(containerId, failure, removeAnonymousVolumes);
+            removeFailedContainer(containerId, failure, removeAnonymousVolumes || spec.readonlyRootfs());
             throw failure;
         }
     }
@@ -366,7 +366,7 @@ public class ContainerLifecycleManager {
             try {
                 attachNetworkBeforeStart(containerId, spec);
             } catch (RuntimeException e) {
-                removeFailedContainer(containerId, e, removeAnonymousVolumes);
+                removeFailedContainer(containerId, e, removeAnonymousVolumes || spec.readonlyRootfs());
                 throw new IllegalStateException(
                         "Failed to attach pre-start network configuration for container " + containerId, e);
             }
@@ -375,7 +375,7 @@ public class ContainerLifecycleManager {
             try {
                 dockerClient.connectToNetworkCmd().withContainerId(containerId).withNetworkId(network).exec();
             } catch (RuntimeException e) {
-                removeFailedContainer(containerId, e, removeAnonymousVolumes);
+                removeFailedContainer(containerId, e, removeAnonymousVolumes || spec.readonlyRootfs());
                 throw new IllegalStateException("Could not connect container " + containerId + " to Docker network "
                         + network + ": " + e.getMessage(), e);
             }
@@ -396,7 +396,9 @@ public class ContainerLifecycleManager {
         if (caBundle.isEmpty()) {
             return createContainer(spec, resolvedImage, platform, hostConfig, spec.env());
         }
-        List<String> env = ContainerCaBundle.appendEnv(spec.env());
+        String trustDirectory = spec.readonlyRootfs()
+                ? "/floci-trust-" + UUID.randomUUID() : ContainerCaBundle.CONTAINER_DIR;
+        List<String> env = ContainerCaBundle.appendEnv(spec.env(), trustDirectory);
         Path javaTrustStore = null;
         List<String> jvmImageEnv = List.of();
         if (spec.javaTrustStore()) {
@@ -405,26 +407,67 @@ public class ContainerLifecycleManager {
             if (imageEnv.isPresent()) {
                 javaTrustStore = trustStore.get();
                 jvmImageEnv = imageEnv.get();
-                env = ContainerCaBundle.appendJavaTrustEnv(env, jvmImageEnv);
+                env = ContainerCaBundle.appendJavaTrustEnv(env, jvmImageEnv, trustDirectory);
             }
         }
         if (spec.httpsFlociEndpoint() != null && (!spec.javaTrustStore() || javaTrustStore != null)
                 && !ContainerCaBundle.namesOwnTrustStore(spec.env(), jvmImageEnv)) {
             env = withHttpsFlociEndpoint(env, spec.httpsFlociEndpoint());
         }
+        List<Mount> originalMounts = hostConfig.getMounts();
+        if (spec.readonlyRootfs()) {
+            // Docker owns this anonymous volume and removes it with the task's other anonymous volumes.
+            List<Mount> mounts = originalMounts == null ? new ArrayList<>() : new ArrayList<>(originalMounts);
+            mounts.add(new Mount().withType(MountType.VOLUME).withTarget(trustDirectory).withReadOnly(true)
+                    .withVolumeOptions(new VolumeOptions().withNoCopy(true)));
+            hostConfig.withMounts(mounts);
+        }
         String containerId = createContainer(spec, resolvedImage, platform, hostConfig, env);
-        if (copyCaBundle(containerId, caBundle.get(), javaTrustStore)) {
+        boolean copied = spec.readonlyRootfs()
+                ? populateReadOnlyTrustVolume(containerId, trustDirectory, resolvedImage, platform,
+                        caBundle.get(), javaTrustStore)
+                : copyCaBundle(containerId, caBundle.get(), javaTrustStore);
+        if (copied) {
             return containerId;
         }
         // SSL_CERT_FILE and friends replace the image's trust store, and so does JAVA_TOOL_OPTIONS
         // the JVM's, so they must never name a file that is not there. Start over without them: the
         // container keeps its own trust, and the spec's own environment names Floci over http.
-        if (removeAnonymousVolumes) {
+        if (spec.readonlyRootfs() || removeAnonymousVolumes) {
             removeIfExistsStrict(containerId, true);
         } else {
             dockerClient.removeContainerCmd(containerId).withForce(true).exec();
         }
+        hostConfig.withMounts(originalMounts);
         return createContainer(spec, resolvedImage, platform, hostConfig, spec.env());
+    }
+
+    // Seed just the target's trust volume through the Docker API. This also works with a remote daemon:
+    // neither a host bind path nor a writable task root filesystem is needed. The helper never starts.
+    private boolean populateReadOnlyTrustVolume(String containerId, String directory, String image, String platform,
+                                                Path bundle, Path javaTrustStore) {
+        try {
+            String volume = dockerClient.inspectContainerCmd(containerId).exec().getMounts().stream()
+                    .filter(mount -> directory.equals(mount.getDestination().getPath()))
+                    .map(InspectContainerResponse.Mount::getName).findFirst().orElseThrow();
+            Mount writable = new Mount().withType(MountType.VOLUME).withSource(volume)
+                    .withTarget(ContainerCaBundle.CONTAINER_DIR).withVolumeOptions(new VolumeOptions().withNoCopy(true));
+            CreateContainerCmd create = dockerClient.createContainerCmd(image).withLabels(mergedLabels(Map.of()))
+                    .withEntrypoint("/unused").withHostConfig(HostConfig.newHostConfig().withNetworkMode("none")
+                            .withMounts(List.of(writable)));
+            if (platform != null) {
+                create.withPlatform(platform);
+            }
+            String helperId = create.exec().getId();
+            try {
+                return copyCaBundle(helperId, bundle, javaTrustStore);
+            } finally {
+                removeIfExistsStrict(helperId, true);
+            }
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Could not prepare the CA volume for read-only container {0}", containerId);
+            return false;
+        }
     }
 
     /**

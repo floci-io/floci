@@ -642,7 +642,11 @@ public class EcsContainerManager implements DnsClientVpcSource {
                                 firelensExternalConfig, firelensBackoffMillis);
                         lifecycleManager.startCreated(dockerId, spec);
                     } catch (RuntimeException e) {
-                        lifecycleManager.removeIfExists(dockerId);
+                        try {
+                            lifecycleManager.removeIfExistsStrict(dockerId, true);
+                        } catch (RuntimeException cleanupFailure) {
+                            e.addSuppressed(cleanupFailure);
+                        }
                         throw e;
                     }
                     // The ECS agent's FLUENT_HOST for awsvpc, where every container shares the task's
