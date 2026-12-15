@@ -7,6 +7,7 @@ import io.floci.aws.core.common.SmithyValidationErrors;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -19,7 +20,9 @@ final class DynamoDbResourcePolicies {
 
     static final int MAX_POLICY_BYTES = 20480;
 
-    private static final ObjectMapper STRICT = JsonMapper.builder().build();
+    private static final ObjectMapper STRICT = JsonMapper.builder()
+            .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
+            .build();
 
     record Target(String tableName, String streamLabel) {}
 

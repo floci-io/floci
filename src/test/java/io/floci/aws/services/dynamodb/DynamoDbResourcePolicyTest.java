@@ -344,6 +344,14 @@ class DynamoDbResourcePolicyTest {
     }
 
     @Test
+    void decimalsThatRoundToTheSameDoubleAreDifferentDocuments() throws Exception {
+        String first = put("{\"a\":0.1}", null);
+        String second = put("{\"a\":0.10000000000000001}", null);
+        assertNotEquals(first, second);
+        assertEquals(second, put("{\"a\":0.10000000000000001}", null));
+    }
+
+    @Test
     void aPolicyPutAgainAfterADeleteInTheSameMillisecondGetsANewRevision() throws Exception {
         DynamoDbService service = new DynamoDbService(new InMemoryStorage<>(), new InMemoryStorage<>(), null, null,
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new RegionResolver(REGION, ACCOUNT), null, null,
