@@ -75,9 +75,6 @@ class BedrockInferenceProfileIamEnforcementIntegrationTest {
                         .inferenceProfileIdentifier(deniedId)));
                 assertRefusedOn(denied.inferenceProfileArn(), () -> user.getInferenceProfile(r -> r
                         .inferenceProfileIdentifier(denied.inferenceProfileArn())));
-            } finally {
-                root.deleteInferenceProfile(r -> r.inferenceProfileIdentifier(denied.inferenceProfileArn()));
-                root.deleteInferenceProfile(r -> r.inferenceProfileIdentifier(allowed.inferenceProfileArn()));
             }
         }
     }
@@ -106,8 +103,17 @@ class BedrockInferenceProfileIamEnforcementIntegrationTest {
                 error.awsErrorDetails().errorMessage());
     }
 
-    private static CreateInferenceProfileResponse create(BedrockClient client, String model) {
-        return client.createInferenceProfile(r -> r.inferenceProfileName("iam-profile-" + UUID.randomUUID())
+    /** Creates an application inference profile and registers its delete, which runs even when the test fails. */
+    private CreateInferenceProfileResponse create(BedrockClient client, String model) {
+        CreateInferenceProfileResponse created = client.createInferenceProfile(r -> r
+                .inferenceProfileName("iam-profile-" + UUID.randomUUID())
                 .modelSource(InferenceProfileModelSource.builder().copyFrom(model).build()));
+        String arn = created.inferenceProfileArn();
+        cleanup.register(() -> {
+            try (BedrockClient root = AwsTestClients.create(BedrockClient.builder(), ACCOUNT, Region.US_EAST_1)) {
+                root.deleteInferenceProfile(r -> r.inferenceProfileIdentifier(arn));
+            }
+        });
+        return created;
     }
 }
