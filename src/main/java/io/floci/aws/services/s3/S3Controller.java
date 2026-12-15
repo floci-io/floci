@@ -2985,7 +2985,7 @@ public class S3Controller {
     private Response handlePutBucketTagging(String bucket, byte[] body) {
         String xml = new String(body, StandardCharsets.UTF_8);
         XmlTags.requireDistinctKeys(xml, "Tag", "Key");
-        Map<String, String> tags = XmlParser.extractPairs(xml, "Tag", "Key", "Value");
+        Map<String, String> tags = XmlTags.parse(xml, "Tag", "Key", "Value");
         s3Service.putBucketTaggingOutsideAbac(bucket, tags);
         return Response.noContent().build();
     }
