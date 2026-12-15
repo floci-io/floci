@@ -464,24 +464,24 @@ class BedrockRuntimeCliIntegrationTest {
     void converse_returnsInvalidModelIdentifierForAnUnknownApplicationInferenceProfile() {
         String unknown = unknownApplicationProfileArn();
 
-        try (BedrockRuntimeClient client = bedrockRuntime(Region.US_EAST_1)) {
-            ValidationException error = assertThrows(ValidationException.class,
-                    () -> client.converse(request -> request.modelId(unknown)
-                            .messages(Message.builder().role(ConversationRole.USER)
-                                    .content(ContentBlock.fromText("hi")).build())));
-
-            assertEquals(400, error.statusCode());
-            assertEquals(INVALID_MODEL_IDENTIFIER, error.awsErrorDetails().errorMessage());
-        }
+        assertConverseInvalidModelIdentifier(Region.US_EAST_1, unknown);
     }
 
     @Test
     void converse_returnsInvalidModelIdentifierForAProfileOfAnotherRegion() {
         String profileArn = createClaudeApplicationProfile();
 
-        try (BedrockRuntimeClient client = bedrockRuntime(Region.US_WEST_2)) {
+        assertConverseInvalidModelIdentifier(Region.US_WEST_2, profileArn);
+    }
+
+    /**
+     * Converse through the AWS SDK in {@code region} answers {@code modelId} with Bedrock's invalid
+     * model identifier.
+     */
+    private static void assertConverseInvalidModelIdentifier(Region region, String modelId) {
+        try (BedrockRuntimeClient client = bedrockRuntime(region)) {
             ValidationException error = assertThrows(ValidationException.class,
-                    () -> client.converse(request -> request.modelId(profileArn)
+                    () -> client.converse(request -> request.modelId(modelId)
                             .messages(Message.builder().role(ConversationRole.USER)
                                     .content(ContentBlock.fromText("hi")).build())));
 
