@@ -1764,6 +1764,11 @@ public class Ec2ContainerManager {
      * {@code stopped} and {@code stillDeclared} keeps them. Only containers with no surviving
      * record, or whose record is already terminated/shutting-down, are removed.
      *
+     * <p><strong>Only instance containers.</strong> The routers of VPC peering connections and
+     * transit gateways carry the EC2 service label too, with a component label an instance
+     * container never has; {@code VpcRouters.retainOnly} keeps or removes them at startup, so
+     * containers with a component are left alone here.
+     *
      * @param stillDeclared answers whether (region, instanceId) is still a live instance record
      * @return the number of containers removed
      */
@@ -1780,7 +1785,8 @@ public class Ec2ContainerManager {
                     .exec();
             for (Container container : containers) {
                 Map<String, String> labels = container.getLabels() == null ? Map.of() : container.getLabels();
-                if (!ALIASES.consistent(container.getId(), labels) || !ALIASES.matches(labels, LABEL_OWNER, owner)) {
+                if (!ALIASES.consistent(container.getId(), labels) || !ALIASES.matches(labels, LABEL_OWNER, owner)
+                        || ALIASES.labelValue(labels, ContainerStorageHelper.COMPONENT_LABEL) != null) {
                     continue;
                 }
                 String instanceId = labels.get(LABEL_RESOURCE_ID);

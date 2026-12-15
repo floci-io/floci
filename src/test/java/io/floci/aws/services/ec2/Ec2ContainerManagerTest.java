@@ -44,6 +44,7 @@ import io.floci.aws.core.common.docker.ContainerLiveness;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.ContainerSpec;
+import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.LaunchImage;
@@ -3704,6 +3705,40 @@ class Ec2ContainerManagerTest {
 
         assertEquals(0, removed);
         verify(harness.lifecycleManager, never()).removeIfExistsStrict(anyString());
+    }
+
+    @Test
+    void reconcileOrphanedContainersLeavesTheRoutersAlone() {
+        // Routers carry the EC2 service label and this Floci's owner, but no
+        // Region and no instance id: a transit gateway's router, removed here at startup, was
+        // never set up again, and the gateway's routes stayed down until it next changed.
+        LaunchHarness harness = reconcileHarness(true, 4680);
+        stubContainerListing(harness.dockerClient,
+                component("c-tgw-router", TransitGatewayRouters.COMPONENT, "tgw-0123456789abcdef0"),
+                component("c-pcx-router", VpcPeeringRouters.COMPONENT, "pcx-0123456789abcdef0"),
+                withOwners("c-legacy-router", Map.of("io.floci.owner", "4680", "floci.component",
+                        TransitGatewayRouters.COMPONENT), "tgw-0fedcba9876543210"),
+                labelled("c-orphan", "4680", "us-east-1", "i-orphan"));
+
+        int removed = harness.manager.reconcileOrphanedContainers((region, instanceId) -> false);
+
+        assertEquals(1, removed);
+        verify(harness.lifecycleManager).removeIfExistsStrict("c-orphan");
+        verify(harness.lifecycleManager, never()).removeIfExistsStrict("c-tgw-router");
+        verify(harness.lifecycleManager, never()).removeIfExistsStrict("c-pcx-router");
+        verify(harness.lifecycleManager, never()).removeIfExistsStrict("c-legacy-router");
+    }
+
+    /** A container labelled as {@code VpcRouters} labels a router: owner, service, component and resource, no Region. */
+    private static Container component(String containerId, String component, String resourceId) {
+        Container container = mock(Container.class);
+        when(container.getId()).thenReturn(containerId);
+        when(container.getLabels()).thenReturn(Map.of(
+                Ec2ContainerManager.LABEL_OWNER, "4680",
+                Ec2ContainerManager.LABEL_SERVICE, Ec2ContainerManager.SERVICE_VALUE,
+                ContainerStorageHelper.COMPONENT_LABEL, component,
+                Ec2ContainerManager.LABEL_RESOURCE_ID, resourceId));
+        return container;
     }
 
     private static Container withOwners(String containerId, Map<String, String> owners, String instanceId) {
