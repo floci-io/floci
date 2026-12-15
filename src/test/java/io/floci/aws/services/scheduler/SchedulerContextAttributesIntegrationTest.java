@@ -22,6 +22,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.REGION;
+import static io.floci.aws.services.scheduler.SchedulerTestHarness.UUID_PATTERN;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.atExpression;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.queueArn;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.uniqueName;
@@ -82,7 +83,7 @@ class SchedulerContextAttributesIntegrationTest {
         assertEquals(fireAt.toString(), body.path("time").asString());
         assertTrue(body.path("time").asString().matches("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z"),
                 body.toString());
-        assertTrue(body.path("executionId").asString().matches("[0-9a-f]{16}"), body.toString());
+        assertTrue(body.path("executionId").asString().matches(UUID_PATTERN), body.toString());
         assertEquals(1, body.path("attempt").asInt());
         assertTrue(body.path("attempt").isInt(), body.toString());
     }
@@ -102,7 +103,7 @@ class SchedulerContextAttributesIntegrationTest {
         JsonNode body = singleBody(queueUrl);
         assertEquals(schedule.getArn(), body.path("arn").asString());
         assertEquals(firstFire.toString(), body.path("time").asString());
-        assertTrue(body.path("executionId").asString().matches("[0-9a-f]{16}"), body.toString());
+        assertTrue(body.path("executionId").asString().matches(UUID_PATTERN), body.toString());
         assertEquals(1, body.path("attempt").asInt());
     }
 
@@ -121,7 +122,7 @@ class SchedulerContextAttributesIntegrationTest {
         JsonNode body = singleBody(queueUrl);
         assertEquals(2, body.path("attempt").asInt());
         assertEquals(fireAt.toString(), body.path("time").asString());
-        assertTrue(body.path("executionId").asString().matches("[0-9a-f]{16}"), body.toString());
+        assertTrue(body.path("executionId").asString().matches(UUID_PATTERN), body.toString());
     }
 
     @ParameterizedTest

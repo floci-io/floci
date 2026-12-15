@@ -36,9 +36,11 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Base64;
+import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
 
 /**
@@ -156,7 +158,7 @@ public class ScheduleInvoker {
             case STEP_FUNCTIONS -> {
                 String targetAccount = AwsArnUtils.parse(arn).accountId();
                 RequestScopes.runAs(targetAccount,
-                        () -> stepFunctionsService.startExecution(arn, null, payload, targetRegion));
+                        () -> stepFunctionsService.startExecution(arn, executionId, payload, targetRegion));
                 LOG.debugv("Scheduler started Step Functions execution: {0}", arn);
             }
             case EVENT_BRIDGE -> {
@@ -166,14 +168,14 @@ public class ScheduleInvoker {
             case UNSUPPORTED ->
                     throw new UnsupportedOperationException("Scheduler: unsupported target ARN type: " + arn);
         }
-        return templatedTargetRequest(target, kind, payload);
+        return templatedTargetRequest(target, kind, payload, executionId);
     }
 
     /**
      * Returns the JSON request sent to the target service, for invocation diagnostics and DLQs.
-     * Templated targets use the field names of the target service's API (SQS SendMessage, Lambda
-     * Invoke, SNS Publish, ECS RunTask, Step Functions StartExecution, EventBridge PutEvents), as
-     * in the dead-letter queue example of the Scheduler user guide.
+     * Templated targets use the members of the target service's SDK request (SQS SendMessage, Lambda
+     * Invoke, SNS Publish, ECS RunTask, Step Functions StartExecution, EventBridge PutEvents) in
+     * alphabetical order, as AWS writes them to a dead-letter queue.
      */
     public String materializeRequest(Schedule schedule, Instant scheduledAt) {
         return materializeRequest(schedule, scheduledAt, newExecutionId(), 1);
@@ -191,16 +193,16 @@ public class ScheduleInvoker {
             return universalTargetRequest(input);
         }
         return templatedTargetRequest(target, TargetKind.of(target),
-                templatedPayload(schedule, input, scheduledAt));
+                templatedPayload(schedule, input, scheduledAt), executionId);
     }
 
     static String formatScheduledTime(Instant scheduledAt) {
         return scheduledAt.truncatedTo(ChronoUnit.SECONDS).toString();
     }
 
-    /** A Scheduler-style execution id: 16 lowercase hex characters. */
+    /** A Scheduler execution id, which AWS gives as a UUID. */
     public static String newExecutionId() {
-        return UUID.randomUUID().toString().replace("-", "").substring(0, 16);
+        return UUID.randomUUID().toString();
     }
 
     /**
@@ -264,9 +266,9 @@ public class ScheduleInvoker {
         return validJsonOrString(input != null ? input : "{}");
     }
 
-    private String templatedTargetRequest(Target target, TargetKind kind, String payload) {
+    private String templatedTargetRequest(Target target, TargetKind kind, String payload, String executionId) {
         String arn = target.getArn();
-        Map<String, Object> request = new LinkedHashMap<>();
+        Map<String, Object> request = new TreeMap<>();
         switch (kind) {
             case SQS -> {
                 request.put("MessageBody", payload);
@@ -282,13 +284,14 @@ public class ScheduleInvoker {
                 request.put("Payload", payload);
             }
             case SNS -> {
-                request.put("TopicArn", arn);
                 request.put("Message", payload);
+                request.put("TopicArn", arn);
             }
             case ECS_RUN_TASK -> request.putAll(ecsRunTaskRequest(target));
             case STEP_FUNCTIONS -> {
-                request.put("stateMachineArn", arn);
-                request.put("input", payload);
+                request.put("Input", payload);
+                request.put("Name", executionId);
+                request.put("StateMachineArn", arn);
             }
             case EVENT_BRIDGE -> request.put("Entries", List.of(eventBridgeEntry(target, payload)));
             case UNSUPPORTED -> {
@@ -300,25 +303,25 @@ public class ScheduleInvoker {
 
     private static Map<String, Object> ecsRunTaskRequest(Target target) {
         EcsParameters ecs = target.getEcsParameters();
-        Map<String, Object> request = new LinkedHashMap<>();
-        request.put("cluster", target.getArn());
-        request.put("taskDefinition", ecs.getTaskDefinitionArn());
-        request.put("count", ecs.getTaskCount() != null ? ecs.getTaskCount() : 1);
-        putIfPresent(request, "launchType", ecs.getLaunchType());
-        putIfPresent(request, "group", ecs.getGroup());
+        Map<String, Object> request = new TreeMap<>();
+        request.put("Cluster", target.getArn());
+        request.put("TaskDefinition", ecs.getTaskDefinitionArn());
+        request.put("Count", ecs.getTaskCount() != null ? ecs.getTaskCount() : 1);
+        putIfPresent(request, "LaunchType", ecs.getLaunchType());
+        putIfPresent(request, "Group", ecs.getGroup());
         if (ecs.getNetworkConfiguration() != null && ecs.getNetworkConfiguration().getAwsvpcConfiguration() != null) {
             AwsVpcConfiguration vpc = ecs.getNetworkConfiguration().getAwsvpcConfiguration();
-            Map<String, Object> awsvpc = new LinkedHashMap<>();
-            putIfPresent(awsvpc, "subnets", vpc.getSubnets());
-            putIfPresent(awsvpc, "securityGroups", vpc.getSecurityGroups());
-            putIfPresent(awsvpc, "assignPublicIp", vpc.getAssignPublicIp());
-            request.put("networkConfiguration", Map.of("awsvpcConfiguration", awsvpc));
+            Map<String, Object> awsvpc = new TreeMap<>();
+            putIfPresent(awsvpc, "Subnets", vpc.getSubnets());
+            putIfPresent(awsvpc, "SecurityGroups", vpc.getSecurityGroups());
+            putIfPresent(awsvpc, "AssignPublicIp", vpc.getAssignPublicIp());
+            request.put("NetworkConfiguration", Map.of("AwsvpcConfiguration", awsvpc));
         }
         return request;
     }
 
     private static void putIfPresent(Map<String, Object> map, String key, Object value) {
-        if (value != null) {
+        if (value != null && !(value instanceof Collection<?> values && values.isEmpty())) {
             map.put(key, value);
         }
     }
@@ -536,7 +539,6 @@ public class ScheduleInvoker {
     /** One PutEvents entry for an event-bus target, as delivered and as reported in diagnostics. */
     private Map<String, Object> eventBridgeEntry(Target target, String payload) {
         String busArn = target.getArn();
-        String busName = AwsArnUtils.parse(busArn).resourceAfterType();
 
         // AWS requires DetailType and Source on the target's EventBridgeParameters for
         // event-bus targets; honor them. Keep the historical defaults as a fallback for
@@ -547,8 +549,8 @@ public class ScheduleInvoker {
         String detailType = ebp != null && ebp.getDetailType() != null && !ebp.getDetailType().isBlank()
                 ? ebp.getDetailType() : "Scheduled Event";
 
-        Map<String, Object> entry = new LinkedHashMap<>();
-        entry.put("EventBusName", busName);
+        Map<String, Object> entry = new TreeMap<>();
+        entry.put("EventBusName", busArn);
         entry.put("Source", source);
         entry.put("DetailType", detailType);
         entry.put("Detail", asDetail(payload));

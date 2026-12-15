@@ -19,9 +19,11 @@ import java.util.Map;
 
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.REGION;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.ROLE_ARN;
+import static io.floci.aws.services.scheduler.SchedulerTestHarness.UUID_PATTERN;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.atExpression;
 import static io.floci.aws.services.scheduler.SchedulerTestHarness.uniqueName;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class SchedulerStepFunctionsIntegrationTest {
@@ -71,6 +73,24 @@ class SchedulerStepFunctionsIntegrationTest {
         assertEquals("SUCCEEDED", execution.jsonPath().getString("status"));
         assertEquals(input, execution.jsonPath().getString("input"));
         assertEquals(input, execution.jsonPath().getString("output"));
+    }
+
+    @Test
+    void executionIsNamedWithTheExecutionId() {
+        String stateMachineArn = createPassStateMachine();
+        String scheduleName = uniqueName("sfn-name");
+        Instant fireAt = Instant.now().plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
+        harness.createSchedule(scheduleName, atExpression(fireAt), "ENABLED", stateMachineArn,
+                "{\"id\":\"<aws.scheduler.execution-id>\"}");
+
+        harness.dispatcherFor(scheduleName).tick(fireAt);
+
+        List<Map<String, Object>> executions = harness.listExecutions(stateMachineArn);
+        assertEquals(1, executions.size());
+        String name = (String) executions.get(0).get("name");
+        assertTrue(name.matches(UUID_PATTERN), name);
+        Response execution = harness.waitForTerminalExecution((String) executions.get(0).get("executionArn"));
+        assertEquals("{\"id\":\"" + name + "\"}", execution.jsonPath().getString("input"));
     }
 
     @Test
