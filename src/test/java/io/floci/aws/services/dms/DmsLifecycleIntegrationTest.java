@@ -334,7 +334,27 @@ class DmsLifecycleIntegrationTest {
         .when().post("/")
         .then().statusCode(200);
 
-        describeTask("lc-task").body("ReplicationTasks[0].Status", equalTo("stopped"));
+        describeTask("lc-task")
+                .body("ReplicationTasks[0].Status", equalTo("stopped"))
+                .body("ReplicationTasks[0].StopReason", equalTo("Stop Reason NORMAL"));
+
+        // No worker moves data between these endpoints, so the task has no table statistics.
+        dms("DescribeTableStatistics")
+                .body("{\"ReplicationTaskArn\":\"" + task + "\"}")
+        .when().post("/")
+        .then()
+                .statusCode(200)
+                .body("ReplicationTaskArn", equalTo(task))
+                .body("TableStatistics", hasSize(0))
+                .body("$", not(hasKey("Marker")));
+
+        dms("StartReplicationTask")
+                .body("{\"ReplicationTaskArn\":\"" + task + "\",\"StartReplicationTaskType\":\"resume-processing\","
+                        + "\"CdcStartPosition\":\"checkpoint:V1#1\",\"CdcStartTime\":1700000000}")
+        .when().post("/")
+        .then()
+                .statusCode(400)
+                .body("__type", equalTo("InvalidParameterValueException"));
 
         // The Terraform provider treats exactly this message as "already stopped".
         dms("StopReplicationTask")
@@ -430,6 +450,16 @@ class DmsLifecycleIntegrationTest {
         delete("DeleteEndpoint", "EndpointArn", source);
         delete("DeleteEndpoint", "EndpointArn", target);
         delete("DeleteReplicationInstance", "ReplicationInstanceArn", instance);
+    }
+
+    @Test
+    void tableStatisticsOfAnUnknownTaskAreNotFound() {
+        dms("DescribeTableStatistics")
+                .body("{\"ReplicationTaskArn\":\"arn:aws:dms:us-east-1:" + ACCOUNT_ID + ":task:NOSUCHTASK\"}")
+        .when().post("/")
+        .then()
+                .statusCode(400)
+                .body("__type", equalTo("ResourceNotFoundFault"));
     }
 
     @Test
