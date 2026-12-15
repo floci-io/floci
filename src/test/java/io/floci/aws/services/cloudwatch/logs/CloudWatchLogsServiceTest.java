@@ -120,6 +120,15 @@ class CloudWatchLogsServiceTest {
                 .items().getFirst().getRetentionInDays());
     }
 
+    @Test
+    void createLogGroupRefusesARetentionAwsDoesNotOfferAndCreatesNothing() {
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.createLogGroup("/app", 4, Map.of(), REGION));
+
+        assertEquals("InvalidParameterException", error.getErrorCode());
+        assertTrue(service.describeLogGroups("/app", null, null, REGION, 50, null).items().isEmpty());
+    }
+
     // ──────────────────────────── Missing resources ────────────────────────────
 
     @Test

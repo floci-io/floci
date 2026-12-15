@@ -304,6 +304,9 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
                 throw new AwsException("InvalidParameterException", "logGroupName is required.", 400);
             }
             validateLogGroupClass(logGroupClass);
+            if (retentionInDays != null) {
+                validateRetentionInDays(retentionInDays);
+            }
             String key = groupKey(region, name);
             if (getForAccount(groupStore, accountId, key).isPresent()) {
                 throw new AwsException("ResourceAlreadyExistsException",
@@ -475,11 +478,15 @@ public class CloudWatchLogsService implements ResourceProvider, Resettable {
         groupStore.put(key, group);
     }
 
-    public void putRetentionPolicy(String groupName, int days, String region) {
+    private static void validateRetentionInDays(int days) {
         if (!RETENTION_DAYS.contains(days)) {
             throw new AwsException("InvalidParameterException",
                     "Invalid retentionInDays: " + days + ". Allowed values are " + RETENTION_DAYS + ".", 400);
         }
+    }
+
+    public void putRetentionPolicy(String groupName, int days, String region) {
+        validateRetentionInDays(days);
         String key = groupKey(region, groupName);
         LogGroup group = requireNamedLogGroup(region, groupName);
         group.setRetentionInDays(days);
