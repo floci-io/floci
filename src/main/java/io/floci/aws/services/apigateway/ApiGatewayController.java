@@ -1338,8 +1338,8 @@ public class ApiGatewayController {
                     SmithyValidationErrors.notInEnum(resourceOwner, "resourceOwner", owners));
         }
         String region = regionResolver.resolveRegion(headers);
-        PaginatedResult<CustomDomain> page =
-                service.getDomainNamePage(region, pageLimit(limit), requestedPosition(position, uriInfo));
+        PaginatedResult<CustomDomain> page = service.getDomainNamePage(
+                region, pageLimit(limit), requestedPosition(position, uriInfo), resourceOwner);
         return pageResponse(page, domain -> toDomainNode(region, domain));
     }
 
