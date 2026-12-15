@@ -67,50 +67,21 @@ final class DynamoDbResourcePolicies {
     }
 
     static Target target(String arn, String region, String callerAccount) {
-        if (!AwsArnUtils.looksLikeArn(arn)) {
-            throw DynamoDbService.invalidParameter("ARNs must start with 'arn:': " + arn);
-        }
-        int partitionEnd = arn.indexOf(':', 4);
-        if (partitionEnd < 0) {
-            throw DynamoDbService.invalidParameter("Second colon partition not found: " + arn);
-        }
-        String partition = arn.substring(4, partitionEnd);
-        if (partition.isEmpty()) {
-            throw DynamoDbService.invalidParameter("Partition must be non-empty: " + arn);
-        }
-        int vendorEnd = arn.indexOf(':', partitionEnd + 1);
-        if (vendorEnd < 0) {
-            throw DynamoDbService.invalidParameter("Third colon vendor not found: " + arn);
-        }
-        String vendor = arn.substring(partitionEnd + 1, vendorEnd);
-        if (vendor.isEmpty()) {
-            throw DynamoDbService.invalidParameter("Vendor must be non-empty: " + arn);
-        }
-        int regionEnd = arn.indexOf(':', vendorEnd + 1);
-        if (regionEnd < 0) {
-            throw DynamoDbService.invalidParameter("Fourth colon (region/namespace delimiter) not found: " + arn);
-        }
-        String arnRegion = arn.substring(vendorEnd + 1, regionEnd);
-        int accountEnd = arn.indexOf(':', regionEnd + 1);
-        if (accountEnd < 0) {
-            throw DynamoDbService.invalidParameter("Fifth colon (namespace/relative-id delimiter) not found: " + arn);
-        }
-        String account = arn.substring(regionEnd + 1, accountEnd);
-        String relativeId = arn.substring(accountEnd + 1);
-        if (relativeId.isEmpty()) {
-            throw DynamoDbService.invalidParameter("The Relative Id must be non-empty: " + arn);
-        }
-        if (!"dynamodb".equals(vendor) || !partition.equals(AwsRegions.partitionFor(region))
-                || !arnRegion.equals(region) || account.isEmpty()) {
+        requireArnFormat(arn);
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String account = parsed.accountId();
+        if (!"dynamodb".equals(parsed.service()) || !parsed.partition().equals(AwsRegions.partitionFor(region))
+                || !parsed.region().equals(region) || account.isEmpty()) {
             throw DynamoDbService.invalidParameter("Invalid resource Arn: " + arn);
         }
         if (!account.equals(callerAccount)) {
             throw DynamoDbTableNames.notResourceOwner();
         }
-        if (!relativeId.startsWith("table/")) {
+        String resource = parsed.resource();
+        if (!resource.startsWith("table/")) {
             throw DynamoDbService.invalidParameter("Provided Arn is not a DynamoDB resource arn: " + arn);
         }
-        String[] parts = relativeId.substring("table/".length()).split("/", -1);
+        String[] parts = resource.substring("table/".length()).split("/", -1);
         boolean table = parts.length == 1 && !parts[0].isEmpty();
         boolean index = parts.length == 3 && "index".equals(parts[1]) && !parts[2].isEmpty();
         boolean stream = parts.length == 3 && "stream".equals(parts[1]) && !parts[2].isEmpty();
@@ -127,6 +98,38 @@ final class DynamoDbResourcePolicies {
             throw invalid("Invalid TableArn: Invalid TableName provided: " + name);
         }
         return new Target(name, streamLabel);
+    }
+
+    /** DynamoDB's own ARN reader names the first separator or segment it misses. */
+    private static void requireArnFormat(String arn) {
+        if (!AwsArnUtils.looksLikeArn(arn)) {
+            throw DynamoDbService.invalidParameter("ARNs must start with 'arn:': " + arn);
+        }
+        int partitionEnd = arn.indexOf(':', 4);
+        if (partitionEnd < 0) {
+            throw DynamoDbService.invalidParameter("Second colon partition not found: " + arn);
+        }
+        if (partitionEnd == 4) {
+            throw DynamoDbService.invalidParameter("Partition must be non-empty: " + arn);
+        }
+        int vendorEnd = arn.indexOf(':', partitionEnd + 1);
+        if (vendorEnd < 0) {
+            throw DynamoDbService.invalidParameter("Third colon vendor not found: " + arn);
+        }
+        if (vendorEnd == partitionEnd + 1) {
+            throw DynamoDbService.invalidParameter("Vendor must be non-empty: " + arn);
+        }
+        int regionEnd = arn.indexOf(':', vendorEnd + 1);
+        if (regionEnd < 0) {
+            throw DynamoDbService.invalidParameter("Fourth colon (region/namespace delimiter) not found: " + arn);
+        }
+        int accountEnd = arn.indexOf(':', regionEnd + 1);
+        if (accountEnd < 0) {
+            throw DynamoDbService.invalidParameter("Fifth colon (namespace/relative-id delimiter) not found: " + arn);
+        }
+        if (accountEnd == arn.length() - 1) {
+            throw DynamoDbService.invalidParameter("The Relative Id must be non-empty: " + arn);
+        }
     }
 
     static JsonNode requirePolicyDocument(String policy) {
