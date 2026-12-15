@@ -2464,10 +2464,8 @@ class CognitoServiceTest {
         assertEquals("Google", identity.get("providerName").asString());
         assertEquals("Google", identity.get("providerType").asString());
         assertTrue(identity.get("issuer").isNull());
-        assertFalse(identity.get("primary").asBoolean());
-        assertTrue(identity.get("dateCreated").isNumber(),
-                "dateCreated must be a JSON number, not a string");
-        assertTrue(identity.get("dateCreated").asLong() > 1_600_000_000_000L,
+        assertEquals("false", identity.get("primary").stringValue());
+        assertTrue(Long.parseLong(identity.get("dateCreated").stringValue()) > 1_600_000_000_000L,
                 "dateCreated must be epoch milliseconds, not seconds");
     }
 
@@ -2553,6 +2551,50 @@ class CognitoServiceTest {
         AwsException ex = assertThrows(AwsException.class, () ->
                 service.adminLinkProviderForUser("us-east-1_missing", "alice", "Google", "google-sub-123"));
         assertEquals("ResourceNotFoundException", ex.getErrorCode());
+    }
+
+    @Test
+    void idTokenIdentitiesClaimIsTheAttributeAsAnArray() throws Exception {
+        UserPool pool = createPoolAndUser();
+        service.adminLinkProviderForUser(pool.getId(), "alice", "Google", "google-sub-123");
+
+        JsonNode claim = idTokenIdentities(pool, "alice");
+        assertTrue(claim.isArray());
+        assertEquals(identitiesOf(pool, "alice"), claim);
+    }
+
+    @Test
+    void idTokenIdentitiesClaimHasStringFieldsForAnAttributeStoredWithBooleanAndNumber() throws Exception {
+        UserPool pool = createPoolAndUser();
+        service.adminUpdateUserAttributes(pool.getId(), "alice", Map.of("identities", """
+                [{"userId":"google-sub-123","issuer":null,"primary":false,"dateCreated":1642699117273}]
+                """));
+
+        assertEquals(MAPPER.readTree("""
+                [{"userId":"google-sub-123","issuer":null,"primary":"false","dateCreated":"1642699117273"}]
+                """), idTokenIdentities(pool, "alice"));
+    }
+
+    @Test
+    void idTokenHasNoIdentitiesClaimForAUserWithoutALinkedIdentity() throws Exception {
+        assertTrue(idTokenIdentities(createPoolAndUser(), "alice").isMissingNode());
+    }
+
+    @Test
+    void idTokenIdentitiesClaimDiscardsMalformedAttribute() throws Exception {
+        UserPool pool = createPoolAndUser();
+
+        for (String malformed : List.of("not-json-at-all", "{\"userId\":\"google-sub-123\"}")) {
+            service.adminUpdateUserAttributes(pool.getId(), "alice", Map.of("identities", malformed));
+            assertEquals(MAPPER.createArrayNode(), idTokenIdentities(pool, "alice"), malformed);
+        }
+    }
+
+    private JsonNode idTokenIdentities(UserPool pool, String username) throws Exception {
+        UserPoolClient client = openClient(service, pool.getId(), "identities-client", false);
+        String idToken = service.generateSignedJwt(
+                service.adminGetUser(pool.getId(), username), pool, "id", client, null);
+        return CognitoCustomDomainFixtures.jwtPayload(idToken).path("identities");
     }
 
     private JsonNode identitiesOf(UserPool pool, String username) {

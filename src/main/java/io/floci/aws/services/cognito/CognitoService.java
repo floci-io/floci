@@ -67,6 +67,8 @@ import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -3172,16 +3174,10 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             }
 
             ArrayNode identities = readIdentities(user);
-            identities.addObject()
-                    .put("userId", sourceUserId)
-                    .put("providerName", sourceProviderName)
-                    .put("providerType",
-                            NAMED_PROVIDER_TYPES.contains(sourceProviderName) ? sourceProviderName : null)
-                    .putNull("issuer")
-                    .put("primary", false)
-                    // AWS emits dateCreated in epoch milliseconds, unlike the seconds this
-                    // service uses for its own user timestamps.
-                    .put("dateCreated", System.currentTimeMillis());
+            String providerType = identityProviderStore.get(identityProviderKey(userPoolId, sourceProviderName))
+                    .map(IdentityProvider::getProviderType)
+                    .orElse(NAMED_PROVIDER_TYPES.contains(sourceProviderName) ? sourceProviderName : null);
+            addIdentity(identities, sourceUserId, sourceProviderName, providerType, null, false);
 
             user.getAttributes().put(IDENTITIES_ATTRIBUTE, identities.toString());
             user.setLastModifiedDate(System.currentTimeMillis() / 1000L);
@@ -3193,19 +3189,24 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
     private boolean hasLinkedIdentity(CognitoUser user, String providerName, String userId) {
         for (JsonNode identity : readIdentities(user)) {
-            if (providerName.equals(JsonNodes.asText(identity.path("providerName")))
-                    && userId.equals(JsonNodes.asText(identity.path("userId")))) {
+            if (isIdentityOf(identity, providerName, userId)) {
                 return true;
             }
         }
         return false;
     }
 
-    private ArrayNode readIdentities(CognitoUser user) {
+    private static boolean isIdentityOf(JsonNode identity, String providerName, String userId) {
+        return providerName.equals(JsonNodes.asText(identity.path("providerName")))
+                && userId.equals(JsonNodes.asText(identity.path("userId")));
+    }
+
+    private static ArrayNode readIdentities(CognitoUser user) {
         String raw = user.getAttributes().get(IDENTITIES_ATTRIBUTE);
         if (raw != null && !raw.isBlank()) {
             try {
                 if (MAPPER.readTree(raw) instanceof ArrayNode stored) {
+                    stringifyIdentityFields(stored);
                     return stored;
                 }
                 LOG.warnv("Discarding non-array identities attribute for user {0}", user.getUsername());
@@ -3214,6 +3215,33 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
             }
         }
         return MAPPER.createArrayNode();
+    }
+
+    /** Storage written by earlier releases holds {@code primary} as a boolean and {@code dateCreated} as a number. */
+    private static void stringifyIdentityFields(ArrayNode identities) {
+        for (JsonNode identity : identities) {
+            for (Map.Entry<String, JsonNode> field : identity.properties()) {
+                JsonNode value = field.getValue();
+                if (value.isBoolean() || value.isNumber()) {
+                    field.setValue(StringNode.valueOf(JsonNodes.asText(value)));
+                }
+            }
+        }
+    }
+
+    /**
+     * A user pool writes {@code primary} and {@code dateCreated} as strings. {@code dateCreated} is in epoch
+     * milliseconds, unlike the seconds this service uses for its own user timestamps.
+     */
+    private static void addIdentity(ArrayNode identities, String userId, String providerName, String providerType,
+                                    String issuer, boolean primary) {
+        identities.addObject()
+                .put("dateCreated", Long.toString(System.currentTimeMillis()))
+                .put("userId", userId)
+                .put("providerName", providerName)
+                .put("providerType", providerType)
+                .put("issuer", issuer)
+                .put("primary", Boolean.toString(primary));
     }
 
     public Optional<CognitoUser> findFederatedUser(String userPoolId, String providerName, String subject) {
@@ -3297,28 +3325,27 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                 + ("Google".equals(provider.getProviderType()) ? subject : UUID.randomUUID().toString());
     }
 
+    /**
+     * An identity the user already has stays as it was recorded: one added by AdminLinkProviderForUser keeps
+     * its null {@code issuer} after a sign-in. Only a null {@code providerType} is filled in, left by a link made
+     * before the provider was registered. Only the identity a user was created from is {@code primary}.
+     */
     private void updateFederatedIdentity(CognitoUser user, IdentityProvider provider, String subject, String issuer) {
         ArrayNode identities = readIdentities(user);
-        ArrayNode reconciled = MAPPER.createArrayNode();
-        long dateCreated = System.currentTimeMillis();
+        boolean recorded = false;
         for (JsonNode identity : identities) {
-            if (provider.getProviderName().equals(JsonNodes.asText(identity.path("providerName")))
-                    && subject.equals(JsonNodes.asText(identity.path("userId")))) {
-                if (identity.has("dateCreated") && identity.path("dateCreated").isIntegralNumber()) {
-                    dateCreated = JsonNodes.asLong(identity.path("dateCreated"), 0L);
+            if (isIdentityOf(identity, provider.getProviderName(), subject)) {
+                recorded = true;
+                if (identity.path("providerType").isNull()) {
+                    ((ObjectNode) identity).put("providerType", provider.getProviderType());
                 }
-            } else {
-                reconciled.add(identity);
             }
         }
-        reconciled.addObject()
-                .put("userId", subject)
-                .put("providerName", provider.getProviderName())
-                .put("providerType", provider.getProviderType())
-                .put("issuer", issuer)
-                .put("primary", false)
-                .put("dateCreated", dateCreated);
-        user.getAttributes().put(IDENTITIES_ATTRIBUTE, reconciled.toString());
+        if (!recorded) {
+            addIdentity(identities, subject, provider.getProviderName(), provider.getProviderType(), issuer,
+                    user.isFederatedAutoProvisioned());
+        }
+        user.getAttributes().put(IDENTITIES_ATTRIBUTE, identities.toString());
     }
 
     public List<CognitoUser> listUsers(String userPoolId, String filter) {
@@ -5679,6 +5706,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                         // OIDC requires updated_at to be a JSON number; omit invalid values.
                     }
                 }
+                case IDENTITIES_ATTRIBUTE -> claims.put(name, readIdentities(user));
                 default -> claims.put(name, value);
             }
         }
