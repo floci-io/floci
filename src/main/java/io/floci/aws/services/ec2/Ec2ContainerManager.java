@@ -1764,6 +1764,13 @@ public class Ec2ContainerManager {
      * {@code stopped} and {@code stillDeclared} keeps them. Only containers with no surviving
      * record, or whose record is already terminated/shutting-down, are removed.
      *
+     * <p><strong>Routers are left to their own sweep.</strong> The routers of VPC peering
+     * connections and transit gateways carry the EC2 service label too, with no Region and no
+     * instance id. While Docker-backed VPC networking is on, {@code VpcRouters.retainOnly} keeps
+     * the routers of active resources and removes the rest at startup, so a router, as
+     * {@code VpcRouters} labels it, is left alone here; with networking off nothing else removes
+     * it, and it is swept as before.
+     *
      * @param stillDeclared answers whether (region, instanceId) is still a live instance record
      * @return the number of containers removed
      */
@@ -1780,7 +1787,8 @@ public class Ec2ContainerManager {
                     .exec();
             for (Container container : containers) {
                 Map<String, String> labels = container.getLabels() == null ? Map.of() : container.getLabels();
-                if (!ALIASES.consistent(container.getId(), labels) || !ALIASES.matches(labels, LABEL_OWNER, owner)) {
+                if (!ALIASES.consistent(container.getId(), labels) || !ALIASES.matches(labels, LABEL_OWNER, owner)
+                        || sweptByVpcRouters(labels)) {
                     continue;
                 }
                 String instanceId = labels.get(LABEL_RESOURCE_ID);
@@ -1809,6 +1817,22 @@ public class Ec2ContainerManager {
             LOG.infov("Removed {0} orphaned EC2 container(s)", String.valueOf(removed));
         }
         return removed;
+    }
+
+    /**
+     * Whether {@code labels} are those of a router {@code VpcRouters.retainOnly} sweeps at startup:
+     * Docker-backed VPC networking is on, and the router component is paired with its own resource
+     * label naming the container's resource, which an instance's image labels would not carry.
+     */
+    private boolean sweptByVpcRouters(Map<String, String> labels) {
+        if (vpcNetworkManager == null || !vpcNetworkManager.enabled()) {
+            return false;
+        }
+        String component = labels.get(ContainerStorageHelper.COMPONENT_LABEL);
+        String routerLabel = TransitGatewayRouters.COMPONENT.equals(component) ? TransitGatewayRouters.GATEWAY_LABEL
+                : VpcPeeringRouters.COMPONENT.equals(component) ? VpcPeeringRouters.CONNECTION_LABEL : null;
+        String resourceId = labels.get(LABEL_RESOURCE_ID);
+        return routerLabel != null && resourceId != null && resourceId.equals(labels.get(routerLabel));
     }
 
     private void refreshMetadataAddresses(Instance instance, String containerId) {
