@@ -429,11 +429,10 @@ class DynamoDbTableStateWindowTest {
     void updateTable_newerWindow_replacesTheHeldToken() {
         useWindows(0, 0, WINDOW_MS);
         call("CreateTable", createRequest("Tbl", ""));
-        String update = "{\"TableName\": \"Tbl\", \"ProvisionedThroughput\": "
-                + "{\"ReadCapacityUnits\": %d, \"WriteCapacityUnits\": 6}}";
-        call("UpdateTable", update.formatted(6));
+        call("UpdateTable", "{\"TableName\": \"Tbl\", \"StreamSpecification\": "
+                + "{\"StreamEnabled\": true, \"StreamViewType\": \"NEW_IMAGE\"}}");
         Object first = service.pendingWindowToken("Tbl", REGION);
-        call("UpdateTable", update.formatted(7));
+        call("UpdateTable", "{\"TableName\": \"Tbl\", \"TableClass\": \"STANDARD_INFREQUENT_ACCESS\"}");
         Object second = service.pendingWindowToken("Tbl", REGION);
 
         assertNotNull(first);
@@ -445,6 +444,160 @@ class DynamoDbTableStateWindowTest {
         assertThat(statusOf("Tbl"), is("UPDATING"));
         timer.endWindows();
         assertThat(statusOf("Tbl"), is("ACTIVE"));
+    }
+
+    private static String throughputUpdate(long read, long write) {
+        return "{\"TableName\": \"Tbl\", \"ProvisionedThroughput\": {\"ReadCapacityUnits\": " + read
+                + ", \"WriteCapacityUnits\": " + write + "}}";
+    }
+
+    private JsonNode described() {
+        return call("DescribeTable", named("Tbl")).path("Table");
+    }
+
+    private void assertShows(JsonNode table, long read, long write, long warmRead, long warmWrite) {
+        assertThat(table.path("ProvisionedThroughput").path("ReadCapacityUnits").asLong(), is(read));
+        assertThat(table.path("ProvisionedThroughput").path("WriteCapacityUnits").asLong(), is(write));
+        assertThat(table.path("WarmThroughput").path("ReadUnitsPerSecond").asLong(), is(warmRead));
+        assertThat(table.path("WarmThroughput").path("WriteUnitsPerSecond").asLong(), is(warmWrite));
+    }
+
+    private void assertIopsRefused(String request, String message) {
+        AwsException e = refused("UpdateTable", request);
+        assertThat(e.getErrorCode(), is("ResourceInUseException"));
+        assertThat(e.getMessage(), is("Attempt to change a resource which is still in use: " + message
+                + " Table: Tbl"));
+    }
+
+    @Test
+    void updateTable_updatingWindow_showsTheOldCapacityUntilTheWindowEnds() {
+        useWindows(0, 0, WINDOW_MS);
+        call("CreateTable", createRequest("Tbl", ""));
+
+        assertShows(call("UpdateTable", throughputUpdate(6, 7)).path("TableDescription"), 5, 5, 5, 5);
+        assertShows(described(), 5, 5, 5, 5);
+        timer.endWindows();
+        assertShows(described(), 6, 7, 6, 7);
+    }
+
+    @Test
+    void updateTable_updatingWindow_keepsTheWarmThroughputOnADecrease() {
+        useWindows(0, 0, WINDOW_MS);
+        call("CreateTable", createRequest("Tbl", ""));
+
+        call("UpdateTable", throughputUpdate(1, 1));
+        timer.endWindows();
+
+        assertShows(described(), 1, 1, 5, 5);
+    }
+
+    @Test
+    void updateTable_iopsUpdating_refusesThroughputBillingStreamAndClassChanges() {
+        useWindows(0, 0, WINDOW_MS);
+        call("CreateTable", createRequest("Tbl", GSI));
+        call("UpdateTable", throughputUpdate(6, 7));
+
+        assertIopsRefused(throughputUpdate(5, 5), "Table IOPS are currently being updated.");
+        assertIopsRefused("{\"TableName\": \"Tbl\", \"BillingMode\": \"PAY_PER_REQUEST\"}",
+                "Table IOPS are currently being updated.");
+        String streamMessage = "Can't enable or disable stream while table IOPS are being updated.";
+        assertIopsRefused("{\"TableName\": \"Tbl\", \"StreamSpecification\": {\"StreamEnabled\": false}}",
+                streamMessage);
+        assertIopsRefused("{\"TableName\": \"Tbl\", \"StreamSpecification\": "
+                + "{\"StreamEnabled\": true, \"StreamViewType\": \"NEW_IMAGE\"}}", streamMessage);
+        assertIopsRefused("{\"TableName\": \"Tbl\", \"TableClass\": \"STANDARD\"}",
+                "Can't update table class while table IOPS are being updated.");
+        String indexMessage = "Can't create or delete indexes while table IOPS are being updated.";
+        assertIopsRefused("{\"TableName\": \"Tbl\", \"GlobalSecondaryIndexUpdates\": "
+                + "[{\"Delete\": {\"IndexName\": \"byG\"}}]}", indexMessage);
+        assertIopsRefused("""
+                {"TableName": "Tbl",
+                 "AttributeDefinitions": [{"AttributeName": "h", "AttributeType": "S"}],
+                 "GlobalSecondaryIndexUpdates": [{"Create": {"IndexName": "byH",
+                   "KeySchema": [{"AttributeName": "h", "KeyType": "HASH"}],
+                   "Projection": {"ProjectionType": "ALL"},
+                   "ProvisionedThroughput": {"ReadCapacityUnits": 5, "WriteCapacityUnits": 5}}}]}
+                """, indexMessage);
+
+        call("UpdateTable", "{\"TableName\": \"Tbl\", \"GlobalSecondaryIndexUpdates\": [{\"Update\": "
+                + "{\"IndexName\": \"byG\", \"ProvisionedThroughput\": "
+                + "{\"ReadCapacityUnits\": 6, \"WriteCapacityUnits\": 6}}}]}");
+        call("UpdateTable", "{\"TableName\": \"Tbl\", \"DeletionProtectionEnabled\": true}");
+
+        timer.endWindows();
+        call("UpdateTable", throughputUpdate(8, 8));
+    }
+
+    @Test
+    void updateTable_billingSwitchToOnDemand_waitsForTheWarmThroughputRaise() {
+        useWindows(0, 0, WINDOW_MS);
+        call("CreateTable", createRequest("Tbl", ""));
+
+        JsonNode answer = call("UpdateTable", "{\"TableName\": \"Tbl\", \"BillingMode\": \"PAY_PER_REQUEST\"}")
+                .path("TableDescription");
+        assertThat(answer.path("BillingModeSummary").path("BillingMode").asText(), is("PAY_PER_REQUEST"));
+        assertShows(described(), 0, 0, 5, 5);
+        assertIopsRefused("{\"TableName\": \"Tbl\", \"StreamSpecification\": {\"StreamEnabled\": false}}",
+                "Can't enable or disable stream while table IOPS are being updated.");
+
+        timer.endWindows();
+        assertShows(described(), 0, 0, 12000, 4000);
+    }
+
+    @Test
+    void updateTable_billingSwitchToProvisioned_showsTheNewCapacityAtOnce() {
+        useWindows(0, 0, WINDOW_MS);
+        call("CreateTable", """
+                {"TableName": "Tbl", "BillingMode": "PAY_PER_REQUEST",
+                 "KeySchema": [{"AttributeName": "pk", "KeyType": "HASH"}],
+                 "AttributeDefinitions": [{"AttributeName": "pk", "AttributeType": "S"}]}
+                """);
+
+        assertShows(call("UpdateTable", "{\"TableName\": \"Tbl\", \"BillingMode\": \"PROVISIONED\", "
+                + "\"ProvisionedThroughput\": {\"ReadCapacityUnits\": 3, \"WriteCapacityUnits\": 4}}")
+                .path("TableDescription"), 3, 4, 12000, 4000);
+        assertIopsRefused(throughputUpdate(5, 5), "Table IOPS are currently being updated.");
+
+        timer.endWindows();
+        assertShows(described(), 3, 4, 12000, 4000);
+        call("UpdateTable", throughputUpdate(5, 5));
+    }
+
+    @Test
+    void restart_appliesThePendingThroughputOfAStoredTable() {
+        RegionResolver resolver = new RegionResolver(REGION, "000000000000");
+        AccountAwareStorageBackend<TableDefinition> tables =
+                new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "000000000000");
+        DynamoDbService before = new DynamoDbService(tables, new InMemoryStorage<>(), resolver, null, null,
+                new DynamoDbService.TableStateWindows(0, 0, WINDOW_MS, new ManualWindowTimer()));
+        before.createTable("Tbl", List.of(new KeySchemaElement("pk", "HASH")),
+                List.of(new AttributeDefinition("pk", "S")), 5L, 5L, REGION);
+        TableDefinition stored = before.describeTable("Tbl", REGION);
+        stored.getProvisionedThroughput().setPendingReadCapacityUnits(6L);
+        stored.getProvisionedThroughput().setPendingWriteCapacityUnits(7L);
+        stored.setIopsUpdating(true);
+        stored.setTableStatus("UPDATING");
+        tables.put(REGION + "::Tbl", stored);
+
+        DynamoDbService restarted = new DynamoDbService(tables, new InMemoryStorage<>(), resolver, null, null,
+                DynamoDbService.TableStateWindows.NONE);
+
+        TableDefinition table = restarted.describeTable("Tbl", REGION);
+        assertEquals("ACTIVE", table.getTableStatus());
+        assertEquals(6L, table.getProvisionedThroughput().getReadCapacityUnits());
+        assertEquals(7L, table.getProvisionedThroughput().getWriteCapacityUnits());
+        assertEquals(6L, table.getWarmReadUnitsPerSecond());
+        assertThat(table.isIopsUpdating(), is(false));
+    }
+
+    @Test
+    void updateTable_windowsOfZero_applyThroughputAtOnceAndAcceptTheNextChange() {
+        useWindows(0, 0, 0);
+        call("CreateTable", createRequest("Tbl", ""));
+
+        assertShows(call("UpdateTable", throughputUpdate(6, 7)).path("TableDescription"), 6, 7, 6, 7);
+        call("UpdateTable", throughputUpdate(8, 9));
+        assertShows(described(), 8, 9, 8, 9);
     }
 
     @Test

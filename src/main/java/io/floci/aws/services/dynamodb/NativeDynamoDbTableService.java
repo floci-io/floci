@@ -493,6 +493,9 @@ public class NativeDynamoDbTableService {
         dynamoDbService.requireNoChangeDuringIndexAllocation(tableName, throughput != null, settings.billingMode(),
                 settings.onDemandThroughput() != null, settings.streamEnabled() != null, settings.tableClass(),
                 region);
+        dynamoDbService.requireNoChangeDuringIopsUpdate(tableName, throughput != null, settings.billingMode(),
+                settings.streamEnabled() != null, settings.tableClass() != null,
+                !request.gsiCreates().isEmpty() || !request.gsiDeletes().isEmpty(), region);
         requireStreamStatusChange(settings, tableName, region);
 
         TableDefinition table = dynamoDbService.updateTable(tableName,
