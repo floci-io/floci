@@ -117,30 +117,30 @@ class WafV2ListPaginationIntegrationTest {
             JsonPath summary = call("CreateWebACL", "{\"Name\":\"" + name + "\",\"Scope\":\"REGIONAL\","
                     + "\"DefaultAction\":{\"Allow\":{}}," + VISIBILITY + "}", 200);
             String arn = summary.getString("Summary.ARN");
-            call("PutLoggingConfiguration", "{\"LoggingConfiguration\":{\"ResourceArn\":\"" + arn
-                    + "\",\"LogDestinationConfigs\":[\"arn:aws:firehose:us-east-1:000000000000:"
-                    + "deliverystream/aws-waf-logs-" + i + "\"]}}", 200);
-            expected.add(arn);
             cleanups.add(() -> {
                 call("DeleteLoggingConfiguration", "{\"ResourceArn\":\"" + arn + "\"}", 200);
                 call("DeleteWebACL", "{\"Name\":\"" + name + "\",\"Scope\":\"REGIONAL\",\"Id\":\""
                         + summary.getString("Summary.Id") + "\",\"LockToken\":\""
                         + summary.getString("Summary.LockToken") + "\"}", 200);
             });
+            call("PutLoggingConfiguration", "{\"LoggingConfiguration\":{\"ResourceArn\":\"" + arn
+                    + "\",\"LogDestinationConfigs\":[\"arn:aws:firehose:us-east-1:000000000000:"
+                    + "deliverystream/aws-waf-logs-" + i + "\"]}}", 200);
+            expected.add(arn);
         }
         List<String> arns = new ArrayList<>();
         String marker = null;
-        for (int page = 0; page < MAX_PAGES; page++) {
+        boolean reachedLastPage = false;
+        for (int page = 0; page < MAX_PAGES && !reachedLastPage; page++) {
             JsonPath response = call("ListLoggingConfigurations", "{\"Scope\":\"REGIONAL\",\"Limit\":" + PAGE_SIZE
                     + (marker == null ? "" : ",\"NextMarker\":\"" + marker + "\"") + "}", 200);
             List<String> pageArns = response.getList("LoggingConfigurations.ResourceArn");
             assertTrue(pageArns.size() <= PAGE_SIZE, "returned " + pageArns.size() + " items");
             arns.addAll(pageArns);
             marker = response.getString("NextMarker");
-            if (marker == null) {
-                break;
-            }
+            reachedLastPage = marker == null;
         }
+        assertTrue(reachedLastPage, "ListLoggingConfigurations never reached its last page");
         assertEquals(expected, arns.stream().filter(expected::contains).collect(Collectors.toSet()));
         assertEquals(arns.size(), arns.stream().distinct().count());
     }
@@ -153,6 +153,14 @@ class WafV2ListPaginationIntegrationTest {
         }
         assertEquals("WAFInvalidParameterException", call("ListLoggingConfigurations",
                 "{\"Scope\":\"REGIONAL\",\"NextMarker\":\"not-a-marker\"}", 400).getString("__type"));
+    }
+
+    @Test
+    void listLoggingConfigurationsRejectsMarkerIssuedForAnotherOperation() {
+        createFive("CreateIPSet", "\"IPAddressVersion\":\"IPV4\",\"Addresses\":[\"10.0.0.0/24\"]");
+        String marker = call("ListIPSets", "{\"Scope\":\"REGIONAL\",\"Limit\":1}", 200).getString("NextMarker");
+        assertEquals("WAFInvalidParameterException", call("ListLoggingConfigurations",
+                "{\"Scope\":\"REGIONAL\",\"NextMarker\":\"" + marker + "\"}", 400).getString("__type"));
     }
 
     @Test
