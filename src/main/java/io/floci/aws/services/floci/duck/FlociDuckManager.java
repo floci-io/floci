@@ -15,6 +15,7 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.util.Optional;
+import java.util.regex.Pattern;
 
 /**
  * Lazily starts and manages the floci-duck sidecar container.
@@ -28,6 +29,9 @@ import java.util.Optional;
  */
 @ApplicationScoped
 public class FlociDuckManager implements ContainerTeardown {
+
+    /** A token an {@code Authorization} header can carry: visible ASCII, at least one character. */
+    private static final Pattern BEARER_TOKEN = Pattern.compile("[\\x21-\\x7E]+");
 
     private static final Logger LOG = Logger.getLogger(FlociDuckManager.class);
     private static final String CONTAINER_NAME = "duck";
@@ -93,19 +97,42 @@ public class FlociDuckManager implements ContainerTeardown {
         return resolvedUrl;
     }
 
+    /**
+     * The bearer token floci-duck requires on {@code /query} and {@code /execute}, when
+     * {@code floci.services.duck.token} sets one: the managed container gets it as {@code FLOCI_DUCK_TOKEN}, and a
+     * pre-configured floci-duck has to be started with the same value. Empty when unset, which keeps the sidecar's API
+     * open, as before; an empty value counts as unset, since the configuration reads it as absent.
+     *
+     * <p>A value that is blank or holds a character an HTTP header cannot carry (whitespace, a control or a non-ASCII
+     * character) is refused rather than dropped, which would leave the API open, and rather than sent, which would
+     * fail in the HTTP client with an error that quotes it. The refusal names the setting, never the value.
+     */
+    public Optional<String> token() {
+        Optional<String> token = config.services().duck().token();
+        if (token.isPresent() && !BEARER_TOKEN.matcher(token.get()).matches()) {
+            throw new IllegalStateException("floci.services.duck.token must be printable ASCII with no whitespace;"
+                    + " the configured value is not, so floci-duck is not used");
+        }
+        return token;
+    }
+
     private void startContainer() {
+        // Refused before anything is touched, so a bad token leaves no container half started.
+        Optional<String> token = token();
         String image = config.services().duck().defaultImage();
         LOG.infov("Starting floci-duck container using image {0}", image);
 
         String containerName = ContainerStorageHelper.dockerName(config, CONTAINER_NAME);
         ContainerStorageHelper.removeStaleContainer(config, lifecycleManager, containerName);
 
-        ContainerSpec spec = containerBuilder.newContainer(image)
+        ContainerBuilder.Builder builder = containerBuilder.newContainer(image)
                 .withName(containerName)
                 .withInit()
                 .withEnv("FLOCI_DUCK_S3_ACCESS_KEY", "test")
                 .withEnv("FLOCI_DUCK_S3_SECRET_KEY", "test")
-                .withEnv("FLOCI_DUCK_S3_REGION", config.defaultRegion())
+                .withEnv("FLOCI_DUCK_S3_REGION", config.defaultRegion());
+        token.ifPresent(value -> builder.withEnv("FLOCI_DUCK_TOKEN", value));
+        ContainerSpec spec = builder
                 .withDynamicPort(DUCK_PORT)
                 .withDockerNetwork(config.services().dockerNetwork())
                 .withEmbeddedDns()

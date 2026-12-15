@@ -32,12 +32,29 @@ import java.util.stream.Stream;
  * Wraps the two duck endpoints used across services:
  * - /execute — fire-and-forget SQL, writes results to S3 (used by Athena)
  * - /query   — SQL that returns rows as JSON maps (used by S3 Select)
+ *
+ * <p>floci-duck runs a request's setup SQL first and then locks its database down: the statement itself must be one
+ * statement of a type the request allows ({@code SELECT} when it names none), and it reads files and URLs only under
+ * {@code s3://} and the request's {@link #READ_PREFIXES}. A caller whose statement is not a {@code SELECT} passes its
+ * DuckDB statement type ({@code INSERT}, {@code COPY}, {@code MERGE_INTO}, ...). A statement in Athena mode, with an
+ * output path, runs inside the sidecar's own {@code COPY} and needs no type.
  */
 @ApplicationScoped
 public class FlociDuckClient {
 
     /** A bucket an {@code s3://} path in the SQL, the setup or the output path names. */
     private static final Pattern S3_BUCKET = Pattern.compile("s3://([a-z0-9][a-z0-9.-]{1,62})");
+
+    /**
+     * The paths besides {@code s3://} a statement may read once floci-duck has locked its database: Hadoop's
+     * {@code s3a://} and {@code s3n://}, which name the same buckets (see {@link io.floci.aws.core.common.S3Uri}) and
+     * which a Glue table's location or an Iceberg table's metadata, written by Spark on EMR, often uses. DuckDB reads
+     * them through the same S3 settings and endpoint as {@code s3://}.
+     */
+    static final List<String> READ_PREFIXES = List.of("s3a://", "s3n://");
+
+    /** The statement types of a {@code COPY ... TO}, which floci-duck admits only when a request names them. */
+    public static final List<String> COPY_STATEMENT = List.of("COPY");
 
     private final FlociDuckManager duckManager;
     private final EmulatorConfig config;
@@ -109,16 +126,35 @@ public class FlociDuckClient {
     }
 
     /**
+     * Variant of {@link #execute(String, String, String, String)} for a statement of one of {@code statementTypes},
+     * DuckDB's names for statement types ({@code INSERT}, {@code MERGE_INTO}, ...); empty allows only {@code SELECT}.
+     */
+    public void execute(String sql, String setupDdl, String outputS3Path, String accessKeyId,
+                        List<String> statementTypes) {
+        execute(sql, setupDdl, outputS3Path, accessKeyId, null, null, statementTypes);
+    }
+
+    /**
      * Variant of {@link #execute(String, String, String, String)} that passes
      * explicit credentials (including session token for SigV4 authentication).
      */
     public void execute(String sql, String setupDdl, String outputS3Path,
                         String accessKeyId, String secretAccessKey, String sessionToken) {
+        execute(sql, setupDdl, outputS3Path, accessKeyId, secretAccessKey, sessionToken, List.of());
+    }
+
+    /**
+     * Variant of {@link #execute(String, String, String, String, String, String)} for a statement of one of
+     * {@code statementTypes}; see {@link #execute(String, String, String, String, List)}.
+     */
+    public void execute(String sql, String setupDdl, String outputS3Path,
+                        String accessKeyId, String secretAccessKey, String sessionToken,
+                        List<String> statementTypes) {
         String duckUrl = duckManager.ensureReady();
 
         String effectiveSetup = withBucketRegions(injectSessionToken(setupDdl, sessionToken),
                 accessKeyId, secretAccessKey, sessionToken, sql, setupDdl, outputS3Path);
-        Map<String, Object> body = buildBaseBody(sql, effectiveSetup, accessKeyId, secretAccessKey);
+        Map<String, Object> body = buildBaseBody(sql, effectiveSetup, accessKeyId, secretAccessKey, statementTypes);
         if (outputS3Path != null) {
             body.put("output_s3_path", outputS3Path);
         }
@@ -153,11 +189,30 @@ public class FlociDuckClient {
      */
     public List<Map<String, Object>> query(String sql, String setupDdl,
                                            String accessKeyId, String secretAccessKey, String sessionToken) {
+        return query(sql, setupDdl, accessKeyId, secretAccessKey, sessionToken, List.of());
+    }
+
+    /**
+     * Variant of {@link #query(String, String, String)} for a statement of one of {@code statementTypes}; see
+     * {@link #execute(String, String, String, String, List)}.
+     */
+    public List<Map<String, Object>> query(String sql, String setupDdl, String accessKeyId,
+                                           List<String> statementTypes) {
+        return query(sql, setupDdl, accessKeyId, null, null, statementTypes);
+    }
+
+    /**
+     * Variant of {@link #query(String, String, String, String, String)} for a statement of one of
+     * {@code statementTypes}; see {@link #execute(String, String, String, String, List)}.
+     */
+    public List<Map<String, Object>> query(String sql, String setupDdl,
+                                           String accessKeyId, String secretAccessKey, String sessionToken,
+                                           List<String> statementTypes) {
         String duckUrl = duckManager.ensureReady();
 
         String effectiveSetup = withBucketRegions(injectSessionToken(setupDdl, sessionToken),
                 accessKeyId, secretAccessKey, sessionToken, sql, setupDdl, null);
-        Map<String, Object> body = buildBaseBody(sql, effectiveSetup, accessKeyId, secretAccessKey);
+        Map<String, Object> body = buildBaseBody(sql, effectiveSetup, accessKeyId, secretAccessKey, statementTypes);
 
         String responseBody = post(duckUrl + "/query", body, "query");
         return parseQueryRows(responseBody);
@@ -222,15 +277,8 @@ public class FlociDuckClient {
 
     // ── internals ─────────────────────────────────────────────────────────────
 
-    private Map<String, Object> buildBaseBody(String sql, String setupDdl) {
-        return buildBaseBody(sql, setupDdl, null, null);
-    }
-
-    private Map<String, Object> buildBaseBody(String sql, String setupDdl, String accessKeyId) {
-        return buildBaseBody(sql, setupDdl, accessKeyId, null);
-    }
-
-    private Map<String, Object> buildBaseBody(String sql, String setupDdl, String accessKeyId, String secretAccessKey) {
+    private Map<String, Object> buildBaseBody(String sql, String setupDdl, String accessKeyId, String secretAccessKey,
+                                              List<String> statementTypes) {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("sql", sql);
         if (setupDdl != null && !setupDdl.isBlank()) {
@@ -244,18 +292,22 @@ public class FlociDuckClient {
         body.put("s3_access_key", accessKeyId == null || accessKeyId.isEmpty() ? "test" : accessKeyId);
         body.put("s3_secret_key", secretAccessKey == null || secretAccessKey.isEmpty() ? "test" : secretAccessKey);
         body.put("s3_url_style", "path");
+        if (statementTypes != null && !statementTypes.isEmpty()) {
+            body.put("allowed_statement_types", statementTypes);
+        }
+        body.put("allowed_prefixes", READ_PREFIXES);
         return body;
     }
 
     private String post(String url, Map<String, Object> body, String operation) {
         try {
             String json = mapper.writeValueAsString(body);
-            HttpRequest request = HttpRequest.newBuilder()
+            HttpRequest.Builder request = HttpRequest.newBuilder()
                     .uri(URI.create(url))
                     .header("Content-Type", "application/json")
-                    .POST(HttpRequest.BodyPublishers.ofString(json))
-                    .build();
-            HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+                    .POST(HttpRequest.BodyPublishers.ofString(json));
+            duckManager.token().ifPresent(token -> request.header("Authorization", "Bearer " + token));
+            HttpResponse<String> response = httpClient.send(request.build(), HttpResponse.BodyHandlers.ofString());
             if (response.statusCode() != 200) {
                 throw new RuntimeException("floci-duck " + operation + " returned HTTP "
                         + response.statusCode() + ": " + response.body());

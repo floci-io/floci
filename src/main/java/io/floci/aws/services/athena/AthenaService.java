@@ -105,6 +105,17 @@ public class AthenaService {
     private static final Pattern RESULT_STATEMENT_PATTERN = Pattern.compile(
             "^(?:SELECT|WITH|SHOW|DESCRIBE|DESC|EXPLAIN|VALUES)\\b",
             Pattern.CASE_INSENSITIVE | Pattern.DOTALL);
+    /**
+     * The writes to an Iceberg table the engine runs, by their first word, with the type floci-duck admits each as.
+     * The C API names no type for {@code MERGE INTO}, so floci-duck calls it {@code MERGE_INTO}. A {@code CREATE} is
+     * admitted only as a {@code CREATE TABLE AS} (see {@link #engineStatementTypes}).
+     */
+    private static final Map<String, String> ENGINE_STATEMENT_TYPES = Map.of(
+            "INSERT", "INSERT",
+            "UPDATE", "UPDATE",
+            "DELETE", "DELETE",
+            "MERGE", "MERGE_INTO");
+    private static final Pattern FIRST_WORD = Pattern.compile("^([A-Za-z]+)\\b");
 
     private final StorageBackend<String, QueryExecution> queryStore;
     private final StorageBackend<String, WorkGroup> workGroupStore;
@@ -334,7 +345,8 @@ public class AthenaService {
                         }
                         // floci-duck runs a query that returns rows as COPY (<query>) TO ... on one line, so a line
                         // comment ending the query would comment out the ) TO ... after it; a line break ends it.
-                        duckClient.execute(duckQuery + "\n", setupDdl, outputLocation, accountId);
+                        duckClient.execute(duckQuery + "\n", setupDdl, outputLocation, accountId,
+                                outputLocation != null ? List.of() : engineStatementTypes(duckQuery));
                         if (outputLocation != null) {
                             resultColumnTypeStore.put(id, describeColumnTypes(duckQuery, setupDdl, accountId));
                         }
@@ -840,11 +852,42 @@ public class AthenaService {
         return RESULT_STATEMENT_PATTERN.matcher(statementText(query)).find();
     }
 
+    /**
+     * The type floci-duck has to admit {@code statement} as, when it returns no rows and so runs on its own rather than
+     * inside a result {@code COPY}: none for a statement of another kind, which floci-duck then admits only as a
+     * {@code SELECT} and otherwise refuses, failing the query.
+     */
+    static List<String> engineStatementTypes(String statement) {
+        String text = statementText(statement);
+        Matcher word = FIRST_WORD.matcher(text);
+        if (!word.find()) {
+            return List.of();
+        }
+        String first = word.group(1).toUpperCase(Locale.ROOT);
+        if (first.equals("CREATE")) {
+            // Only a CREATE TABLE AS reaches the engine as Athena SQL; any other CREATE (a schema, a macro, a
+            // secret) is DuckDB's own and stays refused.
+            return AthenaHiveDdl.isCreateTableAs(text) ? List.of("CREATE") : List.of();
+        }
+        String type = ENGINE_STATEMENT_TYPES.get(first);
+        return type == null ? List.of() : List.of(type);
+    }
+
+    private static int lineEnd(String text) {
+        for (int i = 0; i < text.length(); i++) {
+            if (text.charAt(i) == '\n' || text.charAt(i) == '\r') {
+                return i;
+            }
+        }
+        return -1;
+    }
+
     private static String statementText(String query) {
         String statement = query == null ? "" : query.stripLeading();
         while (true) {
             if (statement.startsWith("--")) {
-                int lineEnd = statement.indexOf('\n');
+                // A line comment ends at a carriage return as at a line feed, in Trino as in DuckDB.
+                int lineEnd = lineEnd(statement);
                 statement = lineEnd >= 0 ? statement.substring(lineEnd + 1).stripLeading() : "";
                 continue;
             }
