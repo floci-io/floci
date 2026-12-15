@@ -99,16 +99,21 @@ public class MemoryDbHandler {
         return Response.ok(response).build();
     }
 
-    private <T> PaginatedResult<T> page(String operation, JsonNode request, String region,
-                                        Collection<T> all, Function<T, String> nameOf) {
+    private record Paging(int limit, String nextToken) { }
+
+    private static Paging paging(JsonNode request) {
         Integer maxResults = Pagination.parseMaxResults(request, "MaxResults", INVALID_PARAMETER);
         if (maxResults != null && maxResults < 1) {
             throw new AwsException(INVALID_PARAMETER, "MaxResults must be at least 1.", 400);
         }
-        String nextToken = Pagination.parseNextToken(request, "NextToken", INVALID_PARAMETER);
-        return Pagination.paginate(new ArrayList<>(all), nameOf,
-                maxResults == null ? DEFAULT_PAGE_SIZE : Math.min(maxResults, DEFAULT_PAGE_SIZE), nextToken,
-                "memorydb:" + operation + ":" + region,
+        return new Paging(maxResults == null ? DEFAULT_PAGE_SIZE : Math.min(maxResults, DEFAULT_PAGE_SIZE),
+                Pagination.parseNextToken(request, "NextToken", INVALID_PARAMETER));
+    }
+
+    private static <T> PaginatedResult<T> page(String operation, String region, String name, Paging paging,
+                                               Collection<T> all, Function<T, String> nameOf) {
+        return Pagination.paginate(new ArrayList<>(all), nameOf, paging.limit(), paging.nextToken(),
+                "memorydb:" + operation + ":" + region + ":" + (name == null ? "" : name),
                 token -> new AwsException(INVALID_PARAMETER, "Invalid NextToken.", 400));
     }
 
@@ -121,8 +126,10 @@ public class MemoryDbHandler {
     private Response handleDescribeClusters(JsonNode request, String region) {
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode arr = response.putArray("Clusters");
-        PaginatedResult<Cluster> page = page("DescribeClusters", request, region,
-                service.describeClusters(text(request, "ClusterName"), region), Cluster::getName);
+        Paging paging = paging(request);
+        String name = text(request, "ClusterName");
+        PaginatedResult<Cluster> page = page("DescribeClusters", region, name, paging,
+                service.describeClusters(name, region), Cluster::getName);
         for (Cluster cluster : page.items()) {
             arr.add(clusterNode(cluster));
         }
@@ -161,8 +168,10 @@ public class MemoryDbHandler {
     private Response handleDescribeUsers(JsonNode request, String region) {
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode arr = response.putArray("Users");
-        PaginatedResult<User> page = page("DescribeUsers", request, region,
-                service.describeUsers(text(request, "UserName"), region), User::getName);
+        Paging paging = paging(request);
+        String name = text(request, "UserName");
+        PaginatedResult<User> page = page("DescribeUsers", region, name, paging,
+                service.describeUsers(name, region), User::getName);
         for (User user : page.items()) {
             arr.add(userNode(user));
         }
@@ -191,8 +200,10 @@ public class MemoryDbHandler {
     private Response handleDescribeAcls(JsonNode request, String region) {
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode arr = response.putArray("ACLs");
-        PaginatedResult<Acl> page = page("DescribeACLs", request, region,
-                service.describeAcls(text(request, "ACLName"), region), Acl::getName);
+        Paging paging = paging(request);
+        String name = text(request, "ACLName");
+        PaginatedResult<Acl> page = page("DescribeACLs", region, name, paging,
+                service.describeAcls(name, region), Acl::getName);
         for (Acl acl : page.items()) {
             arr.add(aclNode(acl));
         }

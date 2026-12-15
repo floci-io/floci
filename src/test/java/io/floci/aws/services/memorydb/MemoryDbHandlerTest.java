@@ -1,6 +1,7 @@
 package io.floci.aws.services.memorydb;
 
 import io.floci.aws.core.common.AwsErrorResponse;
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.memorydb.model.Acl;
 import io.floci.aws.services.memorydb.model.AuthMode;
@@ -200,6 +201,30 @@ class MemoryDbHandlerTest {
 
         assertEquals(400, response.getStatus());
         assertEquals("InvalidParameterValueException", ((AwsErrorResponse) response.getEntity()).type());
+    }
+
+    @Test
+    void describeUsersChecksPagingBeforeLookingTheNameUp() throws Exception {
+        when(service.describeUsers(eq("missing"), eq("us-east-1")))
+                .thenThrow(new AwsException("UserNotFoundFault", "User not found.", 400));
+
+        Response response = handler.handle("DescribeUsers",
+                objectMapper.readTree("{\"UserName\":\"missing\",\"MaxResults\":0}"), "us-east-1");
+
+        assertEquals(400, response.getStatus());
+        assertEquals("InvalidParameterValueException", ((AwsErrorResponse) response.getEntity()).type());
+    }
+
+    @Test
+    void describeUsersRefusesATokenIssuedForAnotherNameFilter() throws Exception {
+        when(service.describeUsers(any(), eq("us-east-1"))).thenReturn(List.of(user("a"), user("b")));
+        String token = body(handler.handle("DescribeUsers",
+                objectMapper.readTree("{\"MaxResults\":1}"), "us-east-1")).path("NextToken").asString();
+
+        Response response = handler.handle("DescribeUsers",
+                objectMapper.readTree("{\"UserName\":\"a\",\"NextToken\":\"" + token + "\"}"), "us-east-1");
+
+        assertEquals(400, response.getStatus());
     }
 
     @Test
