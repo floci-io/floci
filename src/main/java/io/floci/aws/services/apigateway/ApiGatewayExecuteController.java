@@ -599,7 +599,8 @@ public class ApiGatewayExecuteController {
         Response vpcLinkError = validateVpcLink(scope, region, integration);
         if (vpcLinkError != null) return vpcLinkError;
 
-        String cacheKey = cacheKeyFor(scope, stage, matched, httpMethod, path, integration, authorizerResult);
+        MethodSetting methodSetting = stage != null ? methodSettingFor(stage, matched.getPath(), httpMethod) : null;
+        String cacheKey = cacheKeyFor(scope, stage, methodSetting, matched, path, integration, authorizerResult);
         if (cacheKey != null) {
             CachedResponse cached = responseCache.get(cacheKey);
             if (cached != null && cached.expiresAt() > System.currentTimeMillis()) {
@@ -627,8 +628,7 @@ public class ApiGatewayExecuteController {
 
         // Only successful responses are cached — AWS does not serve an error from the cache.
         if (cacheKey != null && response.getStatus() < 400) {
-            responseCache.put(cacheKey,
-                    snapshotForCache(response, cacheTtlSeconds(methodSettingFor(stage, matched.getPath(), httpMethod))));
+            responseCache.put(cacheKey, snapshotForCache(response, methodSetting.getCacheTtlInSeconds()));
         }
         return response;
     }
@@ -810,17 +810,15 @@ public class ApiGatewayExecuteController {
 
     // ──────────────────────────── Response caching ────────────────────────────
 
-    /** AWS's default integration cache TTL when a method enables caching without naming one. */
-    private static final int DEFAULT_CACHE_TTL_SECONDS = 300;
-
     private record CachedResponse(int status, Object entity, Map<String, String> headers, long expiresAt) {}
 
     private final Map<String, CachedResponse> responseCache = new ConcurrentHashMap<>();
 
     /**
      * The cache key for this request, or {@code null} when caching does not apply. AWS caches only
-     * when the stage has a cache cluster <em>and</em> the method — or the wildcard entry — enables
-     * caching. The key is the integration's {@code cacheNamespace} plus the values of its
+     * when the stage has a cache cluster <em>and</em> {@code setting}, the method's or the wildcard
+     * entry's, enables caching with a TTL above 0: "TTL=0 means caching is disabled", as the caching
+     * guide says. The key is the integration's {@code cacheNamespace} plus the values of its
      * {@code cacheKeyParameters}, so two requests differing only in an uncached parameter share an
      * entry, which is exactly the behaviour that surprises people in production. A key naming an
      * integration request parameter takes the value the integration's mapping gives it, whatever its source.
@@ -831,12 +829,15 @@ public class ApiGatewayExecuteController {
      * resources could never share an entry, which is the setting's whole purpose. The namespace
      * defaults to the resource id, so resources that did not opt into sharing stay separate.
      */
-    private String cacheKeyFor(GatewayResponseScope scope, Stage stage, ApiGatewayResource resource,
-                               String httpMethod, String path, Integration integration,
+    private String cacheKeyFor(GatewayResponseScope scope, Stage stage, MethodSetting setting,
+                               ApiGatewayResource resource, String path, Integration integration,
                                AuthorizerResult authorizerResult) {
-        if (stage == null || !stage.isCacheClusterEnabled()) return null;
-        MethodSetting setting = methodSettingFor(stage, resource.getPath(), httpMethod);
-        if (setting == null || !setting.isCachingEnabled()) return null;
+        if (stage == null || !stage.isCacheClusterEnabled()) {
+            return null;
+        }
+        if (setting == null || !setting.isCachingEnabled() || setting.getCacheTtlInSeconds() <= 0) {
+            return null;
+        }
 
         StringBuilder key = new StringBuilder();
         key.append(integration.getCacheNamespace() != null
@@ -909,11 +910,6 @@ public class ApiGatewayExecuteController {
             return requestPathParams(resourcePath, path).get(param.substring("method.request.path.".length()));
         }
         return null;
-    }
-
-    private static int cacheTtlSeconds(MethodSetting setting) {
-        int ttl = setting != null ? setting.getCacheTtlInSeconds() : 0;
-        return ttl > 0 ? ttl : DEFAULT_CACHE_TTL_SECONDS;
     }
 
     private static CachedResponse snapshotForCache(Response response, int ttlSeconds) {
