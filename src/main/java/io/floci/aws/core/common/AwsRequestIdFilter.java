@@ -1,6 +1,5 @@
 package io.floci.aws.core.common;
 
-import io.floci.aws.services.s3.S3Controller;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.container.ContainerRequestContext;
@@ -51,8 +50,7 @@ public class AwsRequestIdFilter implements ContainerResponseFilter {
         // Reuse the same ID across all header variants for this response
         String requestId = existingRequestId(headers);
         if (requestId == null) {
-            requestId = AwsRequestIds.of(currentRequest.getCurrent(),
-                    S3Controller.class.equals(RoutedResource.resourceClass(resourceInfo)));
+            requestId = AwsRequestIds.of(currentRequest.getCurrent(), RoutedResource.resourceClass(resourceInfo));
         }
 
         if (!headers.containsKey(AMZ_REQUEST_ID)) {

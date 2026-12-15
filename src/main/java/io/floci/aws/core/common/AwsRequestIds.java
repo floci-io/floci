@@ -1,5 +1,6 @@
 package io.floci.aws.core.common;
 
+import io.floci.aws.services.s3.S3Controller;
 import io.quarkus.arc.Arc;
 import io.quarkus.arc.ArcContainer;
 import io.quarkus.arc.InstanceHandle;
@@ -43,9 +44,18 @@ public final class AwsRequestIds {
         return mint(false);
     }
 
-    /** {@link #current()} or {@link #s3()} for {@code request}, for a caller that holds it already. */
-    public static String of(RoutingContext request, boolean s3) {
-        return held(request, s3);
+    /**
+     * The request's ID in the shape of the service its route goes to, {@link #s3()} on S3's and {@link #current()}
+     * on the others', for a caller outside the service, such as a filter. The first to ask chooses the shape, so a
+     * filter that answers before the service runs asks here.
+     */
+    public static String forRoute(Class<?> resourceClass) {
+        return of(currentRequest(), resourceClass);
+    }
+
+    /** {@link #forRoute} for {@code request}, for a caller that holds it already. */
+    public static String of(RoutingContext request, Class<?> resourceClass) {
+        return held(request, S3Controller.class.equals(resourceClass));
     }
 
     private static String held(RoutingContext request, boolean s3) {
