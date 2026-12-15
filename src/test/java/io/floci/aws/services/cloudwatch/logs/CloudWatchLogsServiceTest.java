@@ -94,6 +94,41 @@ class CloudWatchLogsServiceTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(ints = {0, 2, 4, 10, 31, 366, 3654})
+    void putRetentionPolicyRefusesARetentionAwsDoesNotOffer(int days) {
+        service.createLogGroup("/app", null, Map.of(), REGION);
+        service.putRetentionPolicy("/app", 7, REGION);
+
+        AwsException error = assertThrows(AwsException.class, () -> service.putRetentionPolicy("/app", days, REGION));
+
+        assertEquals("InvalidParameterException", error.getErrorCode());
+        assertEquals(400, error.getHttpStatus());
+        assertEquals(7, service.describeLogGroups("/app", null, null, REGION, 50, null)
+                .items().getFirst().getRetentionInDays());
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {1, 3, 5, 7, 14, 30, 60, 90, 120, 150, 180, 365, 400, 545, 731, 1096, 1827, 2192, 2557, 2922,
+            3288, 3653})
+    void putRetentionPolicyAcceptsEveryRetentionAwsOffers(int days) {
+        service.createLogGroup("/app", null, Map.of(), REGION);
+
+        service.putRetentionPolicy("/app", days, REGION);
+
+        assertEquals(days, service.describeLogGroups("/app", null, null, REGION, 50, null)
+                .items().getFirst().getRetentionInDays());
+    }
+
+    @Test
+    void createLogGroupRefusesARetentionAwsDoesNotOfferAndCreatesNothing() {
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.createLogGroup("/app", 4, Map.of(), REGION));
+
+        assertEquals("InvalidParameterException", error.getErrorCode());
+        assertTrue(service.describeLogGroups("/app", null, null, REGION, 50, null).items().isEmpty());
+    }
+
     // ──────────────────────────── Missing resources ────────────────────────────
 
     @Test
