@@ -29,6 +29,7 @@ import java.util.*;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
+import static io.floci.aws.services.ec2.Ec2QueryProtocol.anyParamStartsWith;
 import static io.floci.aws.services.ec2.Ec2QueryProtocol.boolParam;
 import static io.floci.aws.services.ec2.Ec2QueryProtocol.booleanResponse;
 import static io.floci.aws.services.ec2.Ec2QueryProtocol.endResponse;
@@ -964,7 +965,7 @@ public class Ec2QueryHandler {
         String marketType = p.getFirst("InstanceMarketOptions.MarketType");
 
         List<LaunchTemplateData.BlockDeviceMapping> blockDeviceMappings =
-                parseLaunchTemplateBlockDeviceMappings(p, "");
+                Ec2LaunchTemplateInputs.blockDeviceMappings(p, "");
 
         LaunchTemplateData launchTemplateData = resolveRunInstancesLaunchTemplateData(
                 p, region, userDataEncoded == null || userDataEncoded.isBlank());
@@ -986,13 +987,7 @@ public class Ec2QueryHandler {
             if (marketType == null && launchTemplateData.getInstanceMarketOptions() != null) {
                 marketType = launchTemplateData.getInstanceMarketOptions().getMarketType();
             }
-            // Checked on each side before the merge, which would fold a device named twice into one;
-            // a request entry spelling a template device differently ("xvdf") then merges into it.
-            Ec2Service.requireValidLaunchDevices(launchTemplateData.getBlockDeviceMappings());
-            Ec2Service.requireValidLaunchDevices(blockDeviceMappings);
-            blockDeviceMappings = LaunchTemplateData.BlockDeviceMapping.merge(
-                    launchTemplateData.getBlockDeviceMappings(),
-                    Ec2Service.spelledAs(launchTemplateData.getBlockDeviceMappings(), blockDeviceMappings));
+            blockDeviceMappings = Ec2LaunchTemplateInputs.launchMappings(launchTemplateData, blockDeviceMappings);
             // With neither request interfaces nor, after the checks above, a request SubnetId
             // or PrivateIpAddress, the template's primary interface places the launch.
             LaunchTemplateData.NetworkInterface templatePrimary = taken.primaryNetworkInterface();
@@ -7122,7 +7117,7 @@ public class Ec2QueryHandler {
         // RunInstances itself doesn't have today (it only accepts SecurityGroupId); see
         // docs/services/ec2.md's launch-template section.
         data.setSecurityGroupIds(getList(p, prefix + ".SecurityGroupId"));
-        data.setBlockDeviceMappings(parseLaunchTemplateBlockDeviceMappings(p, prefix));
+        data.setBlockDeviceMappings(Ec2LaunchTemplateInputs.blockDeviceMappings(p, prefix));
         data.setNetworkInterfaces(parseLaunchTemplateNetworkInterfaces(p, prefix));
         data.setTagSpecifications(parseLaunchTemplateTagSpecifications(p, prefix));
 
@@ -7318,36 +7313,6 @@ public class Ec2QueryHandler {
         return new LaunchTemplateData.DoubleRange(min, max);
     }
 
-    private List<LaunchTemplateData.BlockDeviceMapping> parseLaunchTemplateBlockDeviceMappings(
-            MultivaluedMap<String, String> p, String prefix) {
-        List<LaunchTemplateData.BlockDeviceMapping> mappings = new ArrayList<>();
-        for (int i = 1; ; i++) {
-            // An empty prefix reads RunInstances' own top-level BlockDeviceMapping.N members.
-            String base = (prefix.isEmpty() ? "" : prefix + ".") + "BlockDeviceMapping." + i;
-            if (!anyParamStartsWith(p, base + ".")) {
-                break;
-            }
-            LaunchTemplateData.BlockDeviceMapping mapping = new LaunchTemplateData.BlockDeviceMapping();
-            mapping.setDeviceName(p.getFirst(base + ".DeviceName"));
-            mapping.setVirtualName(p.getFirst(base + ".VirtualName"));
-            mapping.setNoDevice(p.getFirst(base + ".NoDevice"));
-            if (anyParamStartsWith(p, base + ".Ebs.")) {
-                LaunchTemplateData.Ebs ebs = new LaunchTemplateData.Ebs();
-                ebs.setEncrypted(boolParam(p, base + ".Ebs.Encrypted"));
-                ebs.setDeleteOnTermination(boolParam(p, base + ".Ebs.DeleteOnTermination"));
-                ebs.setIops(intParam(p, base + ".Ebs.Iops"));
-                ebs.setKmsKeyId(p.getFirst(base + ".Ebs.KmsKeyId"));
-                ebs.setSnapshotId(p.getFirst(base + ".Ebs.SnapshotId"));
-                ebs.setVolumeSize(intParam(p, base + ".Ebs.VolumeSize"));
-                ebs.setVolumeType(p.getFirst(base + ".Ebs.VolumeType"));
-                ebs.setThroughput(intParam(p, base + ".Ebs.Throughput"));
-                mapping.setEbs(ebs);
-            }
-            mappings.add(mapping);
-        }
-        return mappings;
-    }
-
     private List<LaunchTemplateData.NetworkInterface> parseLaunchTemplateNetworkInterfaces(
             MultivaluedMap<String, String> p, String prefix) {
         List<LaunchTemplateData.NetworkInterface> interfaces = new ArrayList<>();
@@ -7409,15 +7374,6 @@ public class Ec2QueryHandler {
             specs.add(new LaunchTemplateData.TagSpecification(resourceType, tagList));
         }
         return specs;
-    }
-
-    private boolean anyParamStartsWith(MultivaluedMap<String, String> p, String prefix) {
-        for (String name : p.keySet()) {
-            if (name.startsWith(prefix)) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static boolean isSet(String value) {

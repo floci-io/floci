@@ -1427,6 +1427,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     }
                 }
             }
+            // Each resource of its type the request makes is checked on the keys it will hold (a launch's volumes).
+            resourceContexts = conditionContextResolver.withMadeResources(credentialScope, operationAction, resource,
+                    region, accountId, IamConditionContextResolver.formParameters(ctx), resourceContexts);
             for (Map<String, List<String>> targetContext : resourceContexts) {
                 Map<String, List<String>> taggedContext = targetContext;
                 if ("ec2".equals(credentialScope) && !RequestResources.hasIndividualTargets(operationAction)

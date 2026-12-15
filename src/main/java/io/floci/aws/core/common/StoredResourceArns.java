@@ -182,6 +182,16 @@ public interface StoredResourceArns {
     }
 
     /**
+     * The resources of the type the operation makes for a request whose own parameters are {@code request}, each as the
+     * service will hold it once made, so that a check on the type's ARN with its id open ({@code volume/*}) reads the
+     * resource keys each will hold, as it reads a held resource's. Read without changing what the service holds. Empty
+     * where the operation makes none of the type, or the service does not say.
+     */
+    default List<Object> made(String operation, String type, Map<String, String> request, String region) {
+        return List.of();
+    }
+
+    /**
      * The tags of the resource stored under {@code arn}, in the account and Region the ARN names, by key, which the
      * resource-tag keys the table gives the ARN's type take as their values ({@code aws:ResourceTag/<key>}); empty
      * when the service holds no such resource or keeps no tags on it. Read on every request checked on such an ARN,

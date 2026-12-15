@@ -7,8 +7,8 @@ import java.util.Map;
 import java.util.function.Supplier;
 
 /**
- * Keeps name and version resolution stable between IAM evaluation and the operation in the same request, and the
- * subnet a launch naming none is placed in.
+ * Keeps name and version resolution stable between IAM evaluation and the operation in the same request, the
+ * subnet a launch naming none is placed in, and the EBS defaults the volumes a launch makes take.
  */
 @RequestScoped
 public class Ec2LaunchTemplateSelections {
@@ -26,9 +26,13 @@ public class Ec2LaunchTemplateSelections {
     private record SubnetKey(String account, String region, String zone) {
     }
 
+    private record RegionKey(String account, String region) {
+    }
+
     private final Map<Key, Selection> selections = new HashMap<>();
     private final Map<VersionKey, String> versions = new HashMap<>();
     private final Map<SubnetKey, String> subnets = new HashMap<>();
+    private final Map<RegionKey, Ec2EbsEncryptionService.EbsDefaults> ebsDefaults = new HashMap<>();
 
     Selection resolve(String account, String region, String name, Supplier<String> lookup) {
         return selections.computeIfAbsent(new Key(account, region, name), ignored -> new Selection(lookup.get()));
@@ -62,6 +66,16 @@ public class Ec2LaunchTemplateSelections {
     /** The subnet {@link #pinSubnet} recorded, or null. */
     String pinnedSubnet(String account, String region, String zone) {
         return subnets.get(new SubnetKey(account, region, zone(zone)));
+    }
+
+    /** Records the EBS defaults IAM read for the volumes a launch makes in the region; the first reading stands. */
+    void pinEbsDefaults(String account, String region, Ec2EbsEncryptionService.EbsDefaults defaults) {
+        ebsDefaults.putIfAbsent(new RegionKey(account, region), defaults);
+    }
+
+    /** The EBS defaults {@link #pinEbsDefaults} recorded, or null. */
+    Ec2EbsEncryptionService.EbsDefaults pinnedEbsDefaults(String account, String region) {
+        return ebsDefaults.get(new RegionKey(account, region));
     }
 
     private static String zone(String zone) {
