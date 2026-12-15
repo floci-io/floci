@@ -169,6 +169,26 @@ class MemoryDbHandlerTest {
     }
 
     @Test
+    void describeClustersPagesAtOneHundredByDefaultAndCapsLargerMaxResults() throws Exception {
+        List<Cluster> clusters = new ArrayList<>();
+        for (int i = 0; i < 101; i++) {
+            clusters.add(cluster(String.format("c%03d", i)));
+        }
+        when(service.describeClusters(any(), eq("us-east-1"))).thenReturn(clusters);
+
+        for (String request : List.of("{}", "{\"MaxResults\":500}")) {
+            JsonNode first = body(handler.handle("DescribeClusters", objectMapper.readTree(request), "us-east-1"));
+            assertEquals(100, names(first, "Clusters").size());
+            String token = first.path("NextToken").asString();
+
+            JsonNode second = body(handler.handle("DescribeClusters",
+                    objectMapper.readTree("{\"NextToken\":\"" + token + "\"}"), "us-east-1"));
+            assertThat(names(second, "Clusters"), is(List.of("c100")));
+            assertThat(second.has("NextToken"), is(false));
+        }
+    }
+
+    @Test
     void describeClustersRefusesATokenFromAnotherOperation() throws Exception {
         when(service.describeClusters(any(), eq("us-east-1"))).thenReturn(List.of(cluster("a"), cluster("b")));
         when(service.describeUsers(any(), eq("us-east-1"))).thenReturn(List.of(user("a"), user("b")));
