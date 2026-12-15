@@ -31,13 +31,14 @@ class DynamoDbUpdateIndexKeyTypeTest {
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private DynamoDbService service;
     private NativeDynamoDbJsonHandler handler;
+    private ManualWindowTimer timer;
 
     @BeforeEach
     void setUp() {
         DynamoDbStreamService streams = new DynamoDbStreamService(mapper, new InMemoryStorage<>());
         service = new DynamoDbService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new RegionResolver(REGION, "000000000000"), streams, null,
-                new DynamoDbService.TableStateWindows(0, 0, 0, 0, 2_000, new ManualWindowTimer()));
+                new DynamoDbService.TableStateWindows(0, 0, 0, 0, 2_000, timer = new ManualWindowTimer()));
         handler = new NativeDynamoDbJsonHandler(service, streams, null, mapper);
         call("CreateTable", """
                 {"TableName": "Tbl",
@@ -209,6 +210,34 @@ class DynamoDbUpdateIndexKeyTypeTest {
     }
 
     @Test
+    void executeTransactionRefusesARequestValueBeforeAFailingCondition() {
+        assertStatementRefused("UPDATE \\\"Tbl\\\" SET gk = 7 WHERE pk = 'a' AND sk = 's' AND num = 0",
+                MISMATCH + "gk Expected: S Actual: N IndexName: by-g");
+        JsonNode body = call("ExecuteTransaction", "{\"TransactStatements\": [{\"Statement\": "
+                + "\"UPDATE \\\"Tbl\\\" SET gk = num WHERE pk = 'a' AND sk = 's' AND num = 0\"}]}");
+        assertThat(body.path("CancellationReasons").get(0).path("Code").asText(), is("ConditionalCheckFailed"));
+    }
+
+    @Test
+    void transactionsRefuseAnEmptyRequestValueBeforeAFailingCondition() {
+        AwsException write = refused("TransactWriteItems", """
+                {"TransactItems": [{"Update": {"TableName": "Tbl", "Key": {"pk": {"S": "a"}, "sk": {"S": "s"}},
+                  "UpdateExpression": "SET gk = :e", "ConditionExpression": "attribute_not_exists(pk)",
+                  "ExpressionAttributeValues": {":e": {"S": ""}}}}]}
+                """);
+        assertThat(write.getMessage(), is(EMPTY_UPDATE));
+        AwsException statement = refused("ExecuteTransaction", "{\"TransactStatements\": [{\"Statement\": "
+                + "\"UPDATE \\\"Tbl\\\" SET gk = '' WHERE pk = 'a' AND sk = 's' AND num = 0\"}]}");
+        assertThat(statement.getMessage(), is(EMPTY_UPDATE));
+    }
+
+    @Test
+    void aTableKeyThatIsAlsoAnIndexKeyIsRefusedAsPartOfTheKey() {
+        assertUpdateRefused("SET pk = :n", null,
+                "One or more parameter values were invalid: Cannot update attribute pk. This attribute is part of the key");
+    }
+
+    @Test
     void executeStatementAnswersBothKinds() {
         AwsException mismatch = refused("ExecuteStatement",
                 "{\"Statement\": \"UPDATE \\\"Tbl\\\" SET gk = 7 WHERE pk = 'a' AND sk = 's'\"}");
@@ -255,9 +284,13 @@ class DynamoDbUpdateIndexKeyTypeTest {
                 """);
     }
 
-    @Test
-    void leftOutItemRefusesUpdatesThatKeepItsKey() {
-        leftOutItem();
+    private void finishIndexBuild() {
+        timer.endWindows();
+        assertThat(call("DescribeTable", "{\"TableName\": \"Left\"}").path("Table")
+                .path("GlobalSecondaryIndexes").get(0).path("IndexStatus").asText(), is("ACTIVE"));
+    }
+
+    private void assertLeftOutItemRefused() {
         for (String expression : new String[] {"SET kept = :s", "REMOVE kept", "SET gk = if_not_exists(gk, :s)"}) {
             AwsException e = refused("UpdateItem", update("Left", expression, null));
             assertThat(expression, e.getMessage(), is(UNSUPPORTED));
@@ -267,8 +300,17 @@ class DynamoDbUpdateIndexKeyTypeTest {
     }
 
     @Test
+    void leftOutItemRefusesUpdatesThatKeepItsKey() {
+        leftOutItem();
+        assertLeftOutItemRefused();
+        finishIndexBuild();
+        assertLeftOutItemRefused();
+    }
+
+    @Test
     void leftOutItemAcceptsUpdatesThatFixItsKey() {
         leftOutItem();
+        finishIndexBuild();
         call("UpdateItem", update("Left", "SET gk = :s", null));
         call("UpdateItem", """
                 {"TableName": "Left", "Key": {"pk": {"S": "b"}}, "UpdateExpression": "REMOVE gk"}

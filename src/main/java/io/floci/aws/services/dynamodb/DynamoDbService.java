@@ -1945,7 +1945,7 @@ public class DynamoDbService {
         }
 
         if (updateExpression != null) {
-            requireKnownIndexKeyTypes(table, updateExpression, expressionAttrNames, expressionAttrValues, true);
+            requireKnownIndexKeyTypes(table, updateExpression, expressionAttrNames, expressionAttrValues);
         }
 
         return withItemLock(storageKey, itemKey, () -> {
@@ -2631,6 +2631,7 @@ public class DynamoDbService {
                                         Map<String, DynamoDbWriteCapacity.Cost> replayCapacity) {}
 
     private AppliedTransactWrite applyTransactWrite(List<JsonNode> transactItems, String region) {
+        requireKnownTransactIndexKeyTypes(transactItems, region);
         // Acquire every participant's item lock in a deterministic (storageKey, itemKey)
         // order before evaluating conditions or applying writes. Total-ordered acquisition
         // prevents deadlock across concurrent transactions; re-entrant locks let the inner
@@ -2896,6 +2897,24 @@ public class DynamoDbService {
         }
     }
 
+    // ExecuteTransaction has no member stage of its own, and these come before every condition.
+    private void requireKnownTransactIndexKeyTypes(List<JsonNode> transactItems, String region) {
+        for (int i = 0; i < transactItems.size(); i++) {
+            JsonNode update = transactItems.get(i).get("Update");
+            if (update == null || !update.has("UpdateExpression")) {
+                continue;
+            }
+            TableDefinition table = requireActiveTable(
+                    regionKey(region, canonicalTableName(region, JsonNodes.asText(update.path("TableName")))));
+            try {
+                requireKnownIndexKeyTypes(table, JsonNodes.asText(update.get("UpdateExpression")),
+                        update.get("ExpressionAttributeNames"), update.get("ExpressionAttributeValues"));
+            } catch (KeySchemaMismatchException e) {
+                throw cancelledByMember(transactItems.size(), i, e.getMessage());
+            }
+        }
+    }
+
     private static JsonNode transactTarget(JsonNode transactItem) {
         return transactItem.has("Put") ? transactItem.get("Put")
                 : transactItem.has("Update") ? transactItem.get("Update")
@@ -2934,7 +2953,7 @@ public class DynamoDbService {
                     path -> parsePath(path, names), target.get("ExpressionAttributeValues"))
                     .ifPresent(DynamoDbService::requireUpdateStatementWithinSizeLimit);
             requireKnownIndexKeyTypes(table, JsonNodes.asText(target.get("UpdateExpression")), names,
-                    target.get("ExpressionAttributeValues"), false);
+                    target.get("ExpressionAttributeValues"));
         }
     }
 
@@ -3096,7 +3115,6 @@ public class DynamoDbService {
                 if (!updateExpression.isEmpty()) {
                     DynamoDbUpdateExpressionSyntax.checkPaths(updateExpression, exprAttrNames);
                 }
-                requireKnownIndexKeyTypes(table, updateExpression, exprAttrNames, exprAttrValues, false);
                 applyUpdateExpression(item, updateExpression, exprAttrNames, exprAttrValues);
             }
             validateKeyNotModified(table, key, item);
@@ -5632,7 +5650,7 @@ public class DynamoDbService {
     }
 
     private void requireKnownIndexKeyTypes(TableDefinition table, String updateExpression, JsonNode names,
-                                           JsonNode values, boolean checkEmpty) {
+                                           JsonNode values) {
         if (updateExpression.isEmpty()) {
             return;
         }
@@ -5642,7 +5660,7 @@ public class DynamoDbService {
             return;
         }
         forEachSecondaryIndexKeySchema(table, (indexName, keySchema) ->
-                requireKnownKeyTypes(table, known, indexName, keySchema, checkEmpty));
+                requireKnownKeyTypes(table, known, indexName, keySchema));
     }
 
     private static void forEachSecondaryIndexKeySchema(TableDefinition table,
@@ -5663,25 +5681,28 @@ public class DynamoDbService {
 
     private void requireKnownKeyTypes(TableDefinition table,
                                       List<DynamoDbUpdateExpressionSyntax.KnownAssignment> known,
-                                      String indexName, List<KeySchemaElement> keySchema, boolean checkEmpty) {
+                                      String indexName, List<KeySchemaElement> keySchema) {
         if (keySchema == null) {
             return;
         }
         for (KeySchemaElement element : keySchema) {
             String attrName = element.getAttributeName();
             String expectedType = table.attributeType(attrName);
+            // A table key refuses any update as part of the key, whatever its type.
+            if (expectedType == null || attrName.equals(table.getPartitionKeyName())
+                    || attrName.equals(table.getSortKeyName())) {
+                continue;
+            }
             for (DynamoDbUpdateExpressionSyntax.KnownAssignment assignment : known) {
-                if (!assignment.attribute().equals(attrName) || expectedType == null) {
+                if (!assignment.attribute().equals(attrName)) {
                     continue;
                 }
                 if (!expectedType.equals(assignment.type())) {
                     throw DynamoDbKeyValueErrors.indexKeyTypeMismatch(attrName, expectedType,
                             assignment.reportedType(), indexName);
                 }
-                JsonNode value = assignment.value();
-                if (checkEmpty && value != null && ("S".equals(expectedType) || "B".equals(expectedType))
-                        && JsonNodes.asText(value.get(expectedType)).isEmpty()) {
-                    throw emptyIndexKeyValue(expectedType, indexName, attrName, true);
+                if (assignment.value() != null) {
+                    requireNonEmptyIndexKeyValue(assignment.value(), indexName, attrName, true);
                 }
             }
         }
@@ -5756,11 +5777,15 @@ public class DynamoDbService {
                 throw DynamoDbKeyValueErrors.indexKeyTypeMismatch(attrName, expectedType,
                         attr.propertyNames().iterator().next(), indexName);
             }
-            if (attr.has("S") && JsonNodes.asText(attr.get("S")).isEmpty()) {
-                throw emptyIndexKeyValue("S", indexName, attrName, write.isUpdate());
-            }
-            if (attr.has("B") && JsonNodes.asText(attr.get("B")).isEmpty()) {
-                throw emptyIndexKeyValue("B", indexName, attrName, write.isUpdate());
+            requireNonEmptyIndexKeyValue(attr, indexName, attrName, write.isUpdate());
+        }
+    }
+
+    private static void requireNonEmptyIndexKeyValue(JsonNode value, String indexName, String attrName,
+                                                     boolean isUpdate) {
+        for (String type : List.of("S", "B")) {
+            if (value.has(type) && JsonNodes.asText(value.get(type)).isEmpty()) {
+                throw emptyIndexKeyValue(type, indexName, attrName, isUpdate);
             }
         }
     }
