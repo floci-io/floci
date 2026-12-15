@@ -7,10 +7,12 @@ import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
 import java.io.IOException;
-import java.io.UncheckedIOException;
+import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.util.stream.Stream;
 
 /**
@@ -103,19 +105,26 @@ public class CodeStore {
         }
         Path target = getVersionCodePath(accountId, region, functionName, version);
         deleteDirectory(target, functionName);
-        try (Stream<Path> walk = Files.walk(source)) {
-            for (Path from : walk.toList()) {
-                Path to = target.resolve(source.relativize(from).toString());
-                if (Files.isDirectory(from)) {
-                    Files.createDirectories(to);
-                } else {
-                    Files.createDirectories(to.getParent());
-                    Files.copy(from, to, StandardCopyOption.REPLACE_EXISTING);
+        try {
+            Files.walkFileTree(source, new SimpleFileVisitor<>() {
+                @Override
+                public FileVisitResult preVisitDirectory(Path directory, BasicFileAttributes attributes)
+                        throws IOException {
+                    Files.createDirectories(target.resolve(source.relativize(directory).toString()));
+                    return FileVisitResult.CONTINUE;
                 }
-            }
-        } catch (UncheckedIOException e) {
-            deleteDirectory(target, functionName);
-            throw e.getCause();
+
+                @Override
+                public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) throws IOException {
+                    Path destination = target.resolve(source.relativize(file).toString());
+                    if (attributes.isSymbolicLink() && Files.isDirectory(file)) {
+                        Files.createDirectory(destination);
+                    } else {
+                        Files.copy(file, destination, StandardCopyOption.REPLACE_EXISTING);
+                    }
+                    return FileVisitResult.CONTINUE;
+                }
+            });
         } catch (IOException e) {
             deleteDirectory(target, functionName);
             throw e;
