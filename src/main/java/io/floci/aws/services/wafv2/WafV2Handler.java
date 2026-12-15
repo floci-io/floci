@@ -5,9 +5,12 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsJson11Controller;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
 import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.services.wafv2.model.IpSet;
 import io.floci.aws.services.wafv2.model.RegexPatternSet;
 import io.floci.aws.services.wafv2.model.RuleGroup;
+import io.floci.aws.services.wafv2.model.WafV2Resource;
 import io.floci.aws.services.wafv2.model.WebAcl;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -22,6 +25,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Function;
 
 /**
  * WAF v2 JSON 1.1 handler. Dispatched from {@link AwsJson11Controller} under the
@@ -31,6 +35,10 @@ import java.util.Map;
 public class WafV2Handler {
 
     private static final Logger LOG = Logger.getLogger(WafV2Handler.class);
+
+    private static final String INVALID_PARAMETER = "WAFInvalidParameterException";
+    private static final int MAX_LIST_LIMIT = 100;
+    private static final int MAX_MARKER_LENGTH = 256;
 
     private final WafV2Service service;
     private final ObjectMapper objectMapper;
@@ -154,11 +162,23 @@ public class WafV2Handler {
     }
 
     private Response handleListWebAcls(JsonNode request) {
+        return listPage(request, "WebACLs", service.listWebAcls(text(request, "Scope")), WebAcl::getDescription);
+    }
+
+    private <T extends WafV2Resource> Response listPage(JsonNode request, String key, List<T> all,
+                                                        Function<T, String> descriptionOf) {
+        PaginatedResult<T> page = Pagination.paginate(all, WafV2Resource::getName,
+                Pagination.parseMaxResults(request, "Limit", INVALID_PARAMETER),
+                Pagination.parseNextToken(request, "NextMarker", INVALID_PARAMETER),
+                MAX_LIST_LIMIT, MAX_LIST_LIMIT, MAX_MARKER_LENGTH, INVALID_PARAMETER, "waf-" + key, true);
         ObjectNode response = objectMapper.createObjectNode();
-        ArrayNode arr = response.putArray("WebACLs");
-        for (WebAcl acl : service.listWebAcls(text(request, "Scope"))) {
-            arr.add(summaryNode(acl.getName(), acl.getId(), acl.getDescription(),
-                    acl.getLockToken(), acl.getArn()));
+        ArrayNode arr = response.putArray(key);
+        for (T resource : page.items()) {
+            arr.add(summaryNode(resource.getName(), resource.getId(), descriptionOf.apply(resource),
+                    resource.getLockToken(), resource.getArn()));
+        }
+        if (page.nextToken() != null) {
+            response.put("NextMarker", page.nextToken());
         }
         return Response.ok(response).build();
     }
@@ -200,13 +220,7 @@ public class WafV2Handler {
     }
 
     private Response handleListIpSets(JsonNode request) {
-        ObjectNode response = objectMapper.createObjectNode();
-        ArrayNode arr = response.putArray("IPSets");
-        for (IpSet ipSet : service.listIpSets(text(request, "Scope"))) {
-            arr.add(summaryNode(ipSet.getName(), ipSet.getId(), ipSet.getDescription(),
-                    ipSet.getLockToken(), ipSet.getArn()));
-        }
-        return Response.ok(response).build();
+        return listPage(request, "IPSets", service.listIpSets(text(request, "Scope")), IpSet::getDescription);
     }
 
     // ──────────────────────────── Regex pattern set ────────────────────────────
@@ -247,13 +261,7 @@ public class WafV2Handler {
     }
 
     private Response handleListRegexPatternSets(JsonNode request) {
-        ObjectNode response = objectMapper.createObjectNode();
-        ArrayNode arr = response.putArray("RegexPatternSets");
-        for (RegexPatternSet set : service.listRegexPatternSets(text(request, "Scope"))) {
-            arr.add(summaryNode(set.getName(), set.getId(), set.getDescription(),
-                    set.getLockToken(), set.getArn()));
-        }
-        return Response.ok(response).build();
+        return listPage(request, "RegexPatternSets", service.listRegexPatternSets(text(request, "Scope")), RegexPatternSet::getDescription);
     }
 
     // ──────────────────────────── Rule group ────────────────────────────
@@ -299,13 +307,7 @@ public class WafV2Handler {
     }
 
     private Response handleListRuleGroups(JsonNode request) {
-        ObjectNode response = objectMapper.createObjectNode();
-        ArrayNode arr = response.putArray("RuleGroups");
-        for (RuleGroup group : service.listRuleGroups(text(request, "Scope"))) {
-            arr.add(summaryNode(group.getName(), group.getId(), group.getDescription(),
-                    group.getLockToken(), group.getArn()));
-        }
-        return Response.ok(response).build();
+        return listPage(request, "RuleGroups", service.listRuleGroups(text(request, "Scope")), RuleGroup::getDescription);
     }
 
     private Response handleCheckCapacity(JsonNode request) {
