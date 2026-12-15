@@ -70,6 +70,8 @@ public class EcsServiceDiscoveryRegistrar {
     private final StripedLocks serviceConnectNamespaceLocks = new StripedLocks(256);
     // Cloud Map service id → held while a task registers in it, and while its instances are released and it is deleted
     private final StripedLocks cloudMapServiceLocks = new StripedLocks(256);
+    // task ARN → held while its ledger record is read and written back
+    private final StripedLocks ledgerLocks = new StripedLocks(256);
 
     /** The most characters a label of a Cloud Map service name holds. */
     private static final int MAX_LABEL = 63;
@@ -103,8 +105,11 @@ public class EcsServiceDiscoveryRegistrar {
      * #serviceConnectEndpoints}). The registrations are recorded before they are made, so a process
      * killed in between still leaves a record for the next run to release; releasing one that never
      * registered is harmless.
+     *
+     * @return the Cloud Map services the task was to register in
      */
-    public void registerTask(EcsTask task, EcsServiceModel svc, TaskDefinition taskDefinition, String region) {
+    public Set<String> registerTask(EcsTask task, EcsServiceModel svc, TaskDefinition taskDefinition,
+                                    String region) {
         String instanceId = instanceId(task);
         Map<String, Map<String, String>> planned = new LinkedHashMap<>();
         for (Map<String, Object> registry : registries(svc)) {
@@ -130,8 +135,16 @@ public class EcsServiceDiscoveryRegistrar {
             planned.putIfAbsent(endpoint.cloudMapServiceId(), attributes);
         }
         String taskArn = task.getTaskArn();
+        // Registering only ever adds: what the task's record and list already hold stays in them, since its instance
+        // is still there. Only reregisterTask takes a Cloud Map service out, once the task is deregistered from it.
+        Set<String> recordedBefore = new LinkedHashSet<>();
         if (!planned.isEmpty() && taskArn != null) {
-            ledger.put(taskArn, new EcsRegisteredInstances(region, instanceId, List.copyOf(planned.keySet())));
+            synchronized (ledgerLocks.lockFor(taskArn)) {
+                ledger.get(taskArn).map(EcsRegisteredInstances::cloudMapServiceIds).ifPresent(recordedBefore::addAll);
+                Set<String> recorded = new LinkedHashSet<>(planned.keySet());
+                recorded.addAll(recordedBefore);
+                ledger.put(taskArn, new EcsRegisteredInstances(region, instanceId, List.copyOf(recorded)));
+            }
         }
         Set<String> registered = new LinkedHashSet<>();
         for (Map.Entry<String, Map<String, String>> entry : planned.entrySet()) {
@@ -149,14 +162,68 @@ public class EcsServiceDiscoveryRegistrar {
                         task.getTaskArn(), cloudMapServiceId, e.getMessage());
             }
         }
-        task.setServiceDiscoveryServiceIds(List.copyOf(registered));
+        Set<String> held = new LinkedHashSet<>(task.getServiceDiscoveryServiceIds());
+        held.addAll(registered);
+        task.setServiceDiscoveryServiceIds(List.copyOf(held));
         if (taskArn == null || registered.size() == planned.size()) {
-            return;
+            return planned.keySet();
         }
-        if (registered.isEmpty()) {
-            ledger.delete(taskArn);
-        } else {
-            ledger.put(taskArn, new EcsRegisteredInstances(region, instanceId, List.copyOf(registered)));
+        synchronized (ledgerLocks.lockFor(taskArn)) {
+            Set<String> recorded = new LinkedHashSet<>(registered);
+            recorded.addAll(recordedBefore);
+            recorded.addAll(held);
+            if (recorded.isEmpty()) {
+                ledger.delete(taskArn);
+            } else {
+                ledger.put(taskArn, new EcsRegisteredInstances(region, instanceId, List.copyOf(recorded)));
+            }
+        }
+        return planned.keySet();
+    }
+
+    /**
+     * Registers a running task again for what the ECS service now declares, as after its registries or endpoints
+     * changed: each instance is registered anew first, which Cloud Map takes as an update of the one already there,
+     * and only then is the task deregistered from the Cloud Map services it no longer belongs in, so an unchanged
+     * one never goes without the task meanwhile. One whose new registration failed keeps the instance it had, and so
+     * does one the ECS service still has, as an endpoint whose port mapping only a newer task definition names; a
+     * deregistration that fails keeps the instance recorded, for the task's stop or the next release.
+     */
+    public void reregisterTask(EcsTask task, EcsServiceModel svc, TaskDefinition taskDefinition, String region) {
+        List<String> before = List.copyOf(task.getServiceDiscoveryServiceIds());
+        Set<String> planned = registerTask(task, svc, taskDefinition, region);
+        Set<String> registered = new LinkedHashSet<>(task.getServiceDiscoveryServiceIds());
+        List<String> stillOffered = cloudMapServiceIds(svc);
+        String instanceId = instanceId(task);
+        for (String cloudMapServiceId : before) {
+            if (planned.contains(cloudMapServiceId) || stillOffered.contains(cloudMapServiceId)) {
+                continue;
+            }
+            try {
+                cloudMapService.deregisterInstance(cloudMapServiceId, instanceId, region);
+                registered.remove(cloudMapServiceId);
+            } catch (AwsException e) {
+                if ("InstanceNotFound".equals(e.getErrorCode()) || "ServiceNotFound".equals(e.getErrorCode())) {
+                    registered.remove(cloudMapServiceId);
+                } else {
+                    LOG.warnv("Could not deregister ECS task {0} from Cloud Map service {1}: {2}",
+                            task.getTaskArn(), cloudMapServiceId, e.getMessage());
+                }
+            } catch (RuntimeException e) {
+                LOG.warnv("Could not deregister ECS task {0} from Cloud Map service {1}: {2}",
+                        task.getTaskArn(), cloudMapServiceId, e.getMessage());
+            }
+        }
+        task.setServiceDiscoveryServiceIds(List.copyOf(registered));
+        if (task.getTaskArn() != null) {
+            synchronized (ledgerLocks.lockFor(task.getTaskArn())) {
+                if (registered.isEmpty()) {
+                    ledger.delete(task.getTaskArn());
+                } else {
+                    ledger.put(task.getTaskArn(), new EcsRegisteredInstances(region, instanceId,
+                            List.copyOf(registered)));
+                }
+            }
         }
     }
 
@@ -177,7 +244,9 @@ public class EcsServiceDiscoveryRegistrar {
         }
         task.setServiceDiscoveryServiceIds(List.of());
         if (task.getTaskArn() != null) {
-            ledger.delete(task.getTaskArn());
+            synchronized (ledgerLocks.lockFor(task.getTaskArn())) {
+                ledger.delete(task.getTaskArn());
+            }
         }
     }
 
@@ -488,23 +557,33 @@ public class EcsServiceDiscoveryRegistrar {
      */
     private void releaseRecordedInstancesOf(String cloudMapServiceId) {
         for (String taskArn : ledger.keys()) {
-            EcsRegisteredInstances recorded = ledger.get(taskArn).orElse(null);
-            if (recorded == null || recorded.cloudMapServiceIds() == null
-                    || !recorded.cloudMapServiceIds().contains(cloudMapServiceId)) {
-                continue;
-            }
-            try {
-                cloudMapService.deregisterInstance(cloudMapServiceId, recorded.instanceId(), recorded.region());
-            } catch (Exception e) {
-                LOG.debugv("Could not deregister Cloud Map instance {0} of {1}: {2}", recorded.instanceId(),
-                        cloudMapServiceId, e.getMessage());
-            }
-            List<String> left = recorded.cloudMapServiceIds().stream()
-                    .filter(id -> !id.equals(cloudMapServiceId)).toList();
-            if (left.isEmpty()) {
-                ledger.delete(taskArn);
-            } else {
-                ledger.put(taskArn, new EcsRegisteredInstances(recorded.region(), recorded.instanceId(), left));
+            synchronized (ledgerLocks.lockFor(taskArn)) {
+                EcsRegisteredInstances recorded = ledger.get(taskArn).orElse(null);
+                if (recorded == null || recorded.cloudMapServiceIds() == null
+                        || !recorded.cloudMapServiceIds().contains(cloudMapServiceId)) {
+                    continue;
+                }
+                try {
+                    cloudMapService.deregisterInstance(cloudMapServiceId, recorded.instanceId(), recorded.region());
+                } catch (AwsException e) {
+                    if (!"InstanceNotFound".equals(e.getErrorCode()) && !"ServiceNotFound".equals(e.getErrorCode())) {
+                        // Left registered, the instance keeps Cloud Map from deleting the service: keep the record.
+                        LOG.warnv("Could not deregister Cloud Map instance {0} of {1}: {2}", recorded.instanceId(),
+                                cloudMapServiceId, e.getMessage());
+                        continue;
+                    }
+                } catch (RuntimeException e) {
+                    LOG.warnv("Could not deregister Cloud Map instance {0} of {1}: {2}", recorded.instanceId(),
+                            cloudMapServiceId, e.getMessage());
+                    continue;
+                }
+                List<String> left = recorded.cloudMapServiceIds().stream()
+                        .filter(id -> !id.equals(cloudMapServiceId)).toList();
+                if (left.isEmpty()) {
+                    ledger.delete(taskArn);
+                } else {
+                    ledger.put(taskArn, new EcsRegisteredInstances(recorded.region(), recorded.instanceId(), left));
+                }
             }
         }
     }
@@ -627,7 +706,6 @@ public class EcsServiceDiscoveryRegistrar {
     private Map<String, String> instanceAttributes(EcsTask task, EcsServiceModel svc,
                                                    Map<String, Object> registry, String region) {
         Container container = containerFor(task, string(registry, "containerName"));
-        boolean awsvpc = isAwsvpc(task);
         String address = address(task, container);
         if (address == null || address.isBlank()) {
             return Map.of();
@@ -635,7 +713,7 @@ public class EcsServiceDiscoveryRegistrar {
 
         Map<String, String> attributes = new LinkedHashMap<>();
         attributes.put("AWS_INSTANCE_IPV4", address);
-        Integer port = instancePort(container, registry, awsvpc);
+        Integer port = instancePort(container, registry, address);
         if (port != null) {
             attributes.put("AWS_INSTANCE_PORT", String.valueOf(port));
         }
@@ -659,14 +737,13 @@ public class EcsServiceDiscoveryRegistrar {
     private Map<String, String> serviceConnectAttributes(EcsTask task, EcsServiceModel svc,
                                                          ServiceConnectEndpoint endpoint, String region) {
         Container container = containerFor(task, endpoint.containerName());
-        boolean awsvpc = isAwsvpc(task);
         String address = address(task, container);
         if (address == null || address.isBlank()) {
             return Map.of();
         }
         Map<String, String> attributes = new LinkedHashMap<>();
         attributes.put("AWS_INSTANCE_IPV4", address);
-        attributes.put("AWS_INSTANCE_PORT", String.valueOf(publishedPort(container, endpoint.containerPort(), awsvpc)));
+        attributes.put("AWS_INSTANCE_PORT", String.valueOf(publishedPort(container, endpoint.containerPort(), address)));
         if (task.getAvailabilityZone() != null && !task.getAvailabilityZone().isBlank()) {
             attributes.put("AvailabilityZone", task.getAvailabilityZone());
             attributes.put("AvailabilityZoneId", AvailabilityZoneIds.forZoneName(region, task.getAvailabilityZone()));
@@ -688,6 +765,9 @@ public class EcsServiceDiscoveryRegistrar {
         return new AwsArnUtils.Arn(cluster.partition(), "ecs", cluster.region(), cluster.accountId(), "task-set/"
                 + cluster.resourceAfterType() + "/" + svc.getServiceName() + "/" + task.getDeploymentId()).toString();
     }
+
+    /** What {@link EcsContainerManager#resolveContainerHost} answers for the Docker host's published ports. */
+    private static final String PUBLISHED_HOST = "127.0.0.1";
 
     /** Whether the task has an ENI address, as an awsvpc task does. */
     private static boolean isAwsvpc(EcsTask task) {
@@ -750,21 +830,22 @@ public class EcsServiceDiscoveryRegistrar {
      * {@code containerPort} was published on, falling back to the {@code containerPort} when
      * there is no matching binding.
      */
-    private Integer instancePort(Container container, Map<String, Object> registry, boolean awsvpc) {
+    private Integer instancePort(Container container, Map<String, Object> registry, String address) {
         Integer port = integer(registry, "port");
         if (port != null) {
             return port;
         }
         Integer containerPort = integer(registry, "containerPort");
-        return containerPort == null ? null : publishedPort(container, containerPort, awsvpc);
+        return containerPort == null ? null : publishedPort(container, containerPort, address);
     }
 
     /**
-     * The port a peer reaches {@code containerPort} on: the port itself at an awsvpc task's own address, and at a
-     * bridge-mode task's host the host port it was published on, or the port itself without a matching binding.
+     * The port a peer reaches {@code containerPort} on at {@code address}: at the Docker host, the host port it was
+     * published on, or the port itself without a matching binding; at an address of the container's own, as an
+     * awsvpc task's, or a bridge-mode task's when Floci runs in Docker and reaches it on its network, the port itself.
      */
-    private static int publishedPort(Container container, int containerPort, boolean awsvpc) {
-        if (awsvpc || container == null || container.getNetworkBindings() == null) {
+    private static int publishedPort(Container container, int containerPort, String address) {
+        if (!PUBLISHED_HOST.equals(address) || container == null || container.getNetworkBindings() == null) {
             return containerPort;
         }
         return container.getNetworkBindings().stream()

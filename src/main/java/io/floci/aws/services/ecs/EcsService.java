@@ -1746,6 +1746,10 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             task.setGroup(request.getGroup() != null ? request.getGroup() : "family:" + taskDef.getFamily());
             task.setStartedBy(request.getStartedBy());
             task.setOwningServiceArn(owningServiceArn);
+            if (owningServiceArn != null) {
+                // A service's task is started by its deployment, and registers in Cloud Map under it before returning.
+                task.setDeploymentId(request.getStartedBy());
+            }
             // AWS answers an awsvpc task PROVISIONING, its ENI PRECREATED, until the ENI is attached.
             boolean awsvpc = taskDef.getNetworkMode() == NetworkMode.awsvpc;
             task.setLastStatus(awsvpc ? TaskStatus.PROVISIONING.name() : TaskStatus.PENDING.name());
@@ -3418,6 +3422,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 boolean registriesChanged = request.getServiceRegistries() != null
                         && !request.getServiceRegistries().equals(svc.getServiceRegistries());
                 List<ServiceConnectServiceResource> endpointsBefore = serviceConnectResourcesOf(svc);
+                Map<String, Object> serviceConnectBefore = svc.getServiceConnectConfiguration();
                 if (request.getServiceRegistries() != null) {
                     rollingChange |= registriesChanged;
                     svc.setServiceRegistries(request.getServiceRegistries());
@@ -3436,8 +3441,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     svc.setServiceConnectResources(serviceConnectResources);
                 }
                 // After the Service Connect endpoints are in place, so the running tasks register in them too.
-                if (registriesChanged || !Objects.equals(endpointsBefore, serviceConnectResourcesOf(svc))) {
-                    reconcileServiceDiscoveryRegistries(svc, cluster, region);
+                if (registriesChanged || !Objects.equals(endpointsBefore, serviceConnectResourcesOf(svc))
+                        || !Objects.equals(serviceConnectBefore, svc.getServiceConnectConfiguration())) {
+                    reconcileServiceDiscoveryRegistries(svc, cluster, region, task -> true);
                 }
                 boolean taskDefChanged = false;
                 String platformVersionBefore = resolvePlatformVersion(svc.getPlatformVersion());
@@ -3469,20 +3475,21 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
     }
 
-    private void reconcileServiceDiscoveryRegistries(EcsServiceModel svc, EcsCluster cluster, String region) {
+    /** Registers the service's running tasks that {@code which} selects again, for its current registries and endpoints. */
+    private void reconcileServiceDiscoveryRegistries(EcsServiceModel svc, EcsCluster cluster, String region,
+                                                     Predicate<EcsTask> which) {
         if (!dockerMode || discoveryRegistrar == null || cluster == null) {
             return;
         }
         for (EcsTask task : tasks.values()) {
-            if (!ownedBy(task, svc, cluster)) {
+            if (!ownedBy(task, svc, cluster) || !which.test(task)) {
                 continue;
             }
             synchronized (task) {
                 if (!TaskStatus.RUNNING.name().equals(task.getLastStatus())) {
                     continue;
                 }
-                discoveryRegistrar.deregisterTask(task, region);
-                discoveryRegistrar.registerTask(task, svc, findTaskDefinition(task.getTaskDefinitionArn(), region),
+                discoveryRegistrar.reregisterTask(task, svc, findTaskDefinition(task.getTaskDefinitionArn(), region),
                         region);
             }
         }
@@ -5545,6 +5552,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     private void restoreServiceRevision(EcsServiceModel svc, ServiceRevision revision) {
         List<Map<String, Object>> registriesBefore = svc.getServiceRegistries();
         List<ServiceConnectServiceResource> endpointsBefore = serviceConnectResourcesOf(svc);
+        Map<String, Object> serviceConnectBefore = svc.getServiceConnectConfiguration();
         String revisionArn = revision.getServiceRevisionArn();
         String taskSetId = revisionTaskSetId(revisionArn);
         svc.setTaskDefinition(revision.getTaskDefinition());
@@ -5574,9 +5582,13 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                         serviceConnectResourcesOf(svc), region, "InvalidParameterException"));
             }
             // The restored deployment's tasks keep running: changed registries or endpoints get their instances back.
+            // The failed deployment's are on their way out and are not registered in what the rollback restores.
             if (!Objects.equals(registriesBefore, svc.getServiceRegistries())
-                    || !Objects.equals(endpointsBefore, serviceConnectResourcesOf(svc))) {
-                reconcileServiceDiscoveryRegistries(svc, resolveClusterByArn(svc.getClusterArn()), region);
+                    || !Objects.equals(endpointsBefore, serviceConnectResourcesOf(svc))
+                    || !Objects.equals(serviceConnectBefore, svc.getServiceConnectConfiguration())) {
+                String restoredDeploymentId = "ecs-svc/" + taskSetId;
+                reconcileServiceDiscoveryRegistries(svc, resolveClusterByArn(svc.getClusterArn()), region,
+                        task -> restoredDeploymentId.equals(task.getDeploymentId()));
             }
         }
         svc.setDeploymentId("ecs-svc/" + taskSetId);

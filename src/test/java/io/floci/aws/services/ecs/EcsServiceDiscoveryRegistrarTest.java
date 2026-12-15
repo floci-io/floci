@@ -1,5 +1,6 @@
 package io.floci.aws.services.ecs;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudmap.CloudMapService;
 import io.floci.aws.services.cloudmap.model.Instance;
 import io.floci.aws.services.cloudmap.model.Operation;
@@ -30,6 +31,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 /**
  * Component test for {@link EcsServiceDiscoveryRegistrar}: drives register/deregister directly
@@ -334,6 +338,118 @@ class EcsServiceDiscoveryRegistrarTest {
         assertTrue(cloudMapService.listServices(REGION, endpoint.getNamespaceId()).isEmpty(),
                 "the endpoint should be deleted, not kept by the starting task's instance");
         assertTrue(task.getServiceDiscoveryServiceIds().isEmpty());
+    }
+
+    @Test
+    void reregisterTaskUpdatesARemappedEndpointWithoutEverDeregisteringIt() {
+        Service endpoint = createHttpService(uniqueName("scns"), "http");
+        Service dropped = cloudMapService.createService("dropped", endpoint.getNamespaceId(), null, null, null, null,
+                null, null, Map.of(), REGION);
+        EcsTask task = task("172.31.0.43", "web", 80, 80);
+        EcsServiceModel svc = serviceConnectService("web-svc", "http", "orders", endpoint);
+        svc.setServiceRegistries(List.of(Map.of("registryArn", dropped.getArn(), "containerName", "web",
+                "containerPort", 80)));
+        TaskDefinition taskDefinition = taskDefinition("web", "http", 80);
+        taskDefinition.getContainerDefinitions().getFirst().setPortMappings(List.of(
+                new PortMapping(80, 0, "tcp", "http", "http", null),
+                new PortMapping(9000, 0, "tcp", "admin", "http", null)));
+        registrar.registerTask(task, svc, taskDefinition, REGION);
+
+        // The same discovery name now offers the admin port, and the registry is gone.
+        svc.setServiceConnectConfiguration(Map.of("enabled", true, "services", List.of(Map.of(
+                "portName", "admin", "discoveryName", "orders", "clientAliases", List.of(Map.of("port", 8080))))));
+        svc.setServiceRegistries(List.of());
+        registrar.reregisterTask(task, svc, taskDefinition, REGION);
+
+        assertEquals("9000", cloudMapService.listInstances(endpoint.getId()).getFirst()
+                .getAttributes().get("AWS_INSTANCE_PORT"));
+        assertTrue(cloudMapService.listInstances(dropped.getId()).isEmpty());
+        verify(cloudMapService, never()).deregisterInstance(eq(endpoint.getId()), any(), any());
+        assertEquals(List.of(endpoint.getId()), task.getServiceDiscoveryServiceIds());
+    }
+
+    @Test
+    void anInstanceThatCouldNotBeDeregisteredKeepsItsRecordForTheNextRelease() {
+        Service endpoint = createHttpService(uniqueName("scns"), "http");
+        EcsServiceModel svc = serviceConnectService("web-svc", "http", null, endpoint);
+        EcsTask task = task("172.31.0.44", "web", 80, 80);
+        registrar.registerTask(task, svc, taskDefinition("web", "http", 80), REGION);
+        doThrow(new AwsException("ThrottlingException", "Rate exceeded", 400)).doCallRealMethod()
+                .when(cloudMapService).deregisterInstance(eq(endpoint.getId()), any(), any());
+
+        registrar.deleteServiceConnectServices(svc.getServiceConnectResources());
+        registrar.releaseRecordedInstances();
+
+        assertTrue(cloudMapService.listInstances(endpoint.getId()).isEmpty(),
+                "the record kept after the failed deregistration should let the next release remove the instance");
+    }
+
+    @Test
+    void reregisterTaskKeepsAnInstanceItCouldNotDeregisterForTheTasksStop() {
+        Service endpoint = createHttpService(uniqueName("scns"), "http");
+        Service dropped = cloudMapService.createService("dropped", endpoint.getNamespaceId(), null, null, null, null,
+                null, null, Map.of(), REGION);
+        EcsTask task = task("172.31.0.45", "web", 80, 80);
+        EcsServiceModel svc = serviceConnectService("web-svc", "http", null, endpoint);
+        svc.setServiceRegistries(List.of(Map.of("registryArn", dropped.getArn(), "containerName", "web",
+                "containerPort", 80)));
+        registrar.registerTask(task, svc, taskDefinition("web", "http", 80), REGION);
+        doThrow(new AwsException("ThrottlingException", "Rate exceeded", 400)).doCallRealMethod()
+                .when(cloudMapService).deregisterInstance(eq(dropped.getId()), any(), any());
+
+        svc.setServiceRegistries(List.of());
+        registrar.reregisterTask(task, svc, taskDefinition("web", "http", 80), REGION);
+        registrar.deregisterTask(task, REGION);
+
+        assertTrue(cloudMapService.listInstances(dropped.getId()).isEmpty(),
+                "the instance left behind by the failed deregistration should go when the task stops");
+    }
+
+    @Test
+    void reregisterTaskKeepsATaskInAnEndpointOnlyANewerTaskDefinitionServes() {
+        Service endpoint = createHttpService(uniqueName("scns"), "http");
+        EcsTask task = task("172.31.0.46", "web", 80, 80);
+        EcsServiceModel svc = serviceConnectService("web-svc", "http", "orders", endpoint);
+        registrar.registerTask(task, svc, taskDefinition("web", "http", 80), REGION);
+
+        // The new configuration names a port mapping only the next task definition has.
+        svc.setServiceConnectConfiguration(Map.of("enabled", true, "services", List.of(Map.of(
+                "portName", "http2", "discoveryName", "orders", "clientAliases", List.of(Map.of("port", 8080))))));
+        registrar.reregisterTask(task, svc, taskDefinition("web", "http", 80), REGION);
+
+        assertEquals(1, cloudMapService.listInstances(endpoint.getId()).size(),
+                "the old task should keep serving the endpoint until a task of the new definition replaces it");
+    }
+
+    @Test
+    void anUnexpectedFailureDeregisteringAnEndpointsInstanceDoesNotAbortTheDeletion() {
+        Service endpoint = createHttpService(uniqueName("scns"), "http");
+        EcsServiceModel svc = serviceConnectService("web-svc", "http", null, endpoint);
+        registrar.registerTask(task("172.31.0.47", "web", 80, 80), svc, taskDefinition("web", "http", 80), REGION);
+        doThrow(new IllegalStateException("storage unavailable")).doCallRealMethod()
+                .when(cloudMapService).deregisterInstance(eq(endpoint.getId()), any(), any());
+
+        registrar.deleteServiceConnectServices(svc.getServiceConnectResources());
+        registrar.releaseRecordedInstances();
+
+        assertTrue(cloudMapService.listInstances(endpoint.getId()).isEmpty());
+    }
+
+    @Test
+    void aFailedRegistrationAgainKeepsTheEarlierInstanceRecordedForTheNextRelease() {
+        Service endpoint = createHttpService(uniqueName("scns"), "http");
+        EcsServiceModel svc = serviceConnectService("web-svc", "http", null, endpoint);
+        EcsTask task = task("172.31.0.48", "web", 80, 80);
+        registrar.registerTask(task, svc, taskDefinition("web", "http", 80), REGION);
+        doThrow(new AwsException("InvalidInput", "Rejected", 400)).doCallRealMethod()
+                .when(cloudMapService).registerInstance(eq(endpoint.getId()), any(), any(), any(), any());
+
+        // A re-registration whose new instance is refused, and a process that dies before anything else runs.
+        registrar.registerTask(task, svc, taskDefinition("web", "http", 80), REGION);
+        registrar.releaseRecordedInstances();
+
+        assertTrue(cloudMapService.listInstances(endpoint.getId()).isEmpty(),
+                "the earlier instance, still registered, should stay recorded and be released");
     }
 
     /** Stands in for the process dying between the registration and anything after it. */

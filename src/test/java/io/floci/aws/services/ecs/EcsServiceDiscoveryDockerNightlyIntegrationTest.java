@@ -179,6 +179,9 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
             assertTrue(containerAddresses(task).contains(attributes.get("AWS_INSTANCE_IPV4")),
                     "the instance must be at an address the container holds: " + attributes);
             assertEquals("8080", attributes.get("AWS_INSTANCE_PORT"));
+            assertEquals("arn:aws:ecs:" + REGION + ":000000000000:task-set/" + clusterName + "/" + serviceName + "/"
+                    + task.getDeploymentId(), attributes.get("DeploymentId"),
+                    "the instance must name the deployment that started the task");
 
             // An UpdateService renaming the endpoint moves the running task to the renamed one.
             UpdateServiceRequest rename = new UpdateServiceRequest();

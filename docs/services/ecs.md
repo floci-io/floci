@@ -591,10 +591,13 @@ tasks. The instance has the task's id and ECS's attributes (as measured on AWS):
 the endpoint's `portName` names, where on AWS the task's Service Connect proxy listens; Floci runs
 no proxy on the serving side, so the application answers there itself. The address is chosen as for
 `serviceRegistries`: an awsvpc task's container address, and for a bridge-mode task its host and the
-host port the `containerPort` is published on. `DiscoverInstances` finds them. A client
+host port the `containerPort` is published on, or, when Floci itself runs in Docker and reaches the
+task on its network, the container's address and the `containerPort` (for `serviceRegistries` too). `DiscoverInstances` finds them. A client
 configuration's Cloud Map service gets no instances, as on AWS. An `UpdateService` or a rollback
 that changes the endpoints or the service registries registers the running tasks again, in the
-ones then in place. Deleting an endpoint's Cloud Map service, by `UpdateService`, a rollback or
+ones then in place: each instance is registered anew before the task leaves a Cloud Map service it
+no longer belongs in, so an unchanged one keeps it throughout. A rollback registers only the restored
+deployment's tasks again, not those of the failed deployment still draining. Deleting an endpoint's Cloud Map service, by `UpdateService`, a rollback or
 `DeleteService`, first deregisters the instances ECS registered for its tasks, since AWS deletes it
 while the tasks still run.
 
