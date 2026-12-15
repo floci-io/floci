@@ -422,6 +422,22 @@ public class BedrockService implements ResourceProvider {
                 .orElseThrow(() -> profileNotFound(identifier));
     }
 
+    /**
+     * The application inference profile {@code arn} names in the request's account and {@code region}, or empty:
+     * an ARN of another account or Region names none. These are the profiles {@link #inferenceTargetArns} expands
+     * for IAM.
+     */
+    public Optional<ApplicationInferenceProfile> findApplicationInferenceProfile(String arn, String region) {
+        AwsArnUtils.Arn parsed = arnOf(arn);
+        if (parsed == null || !parsed.accountId().equals(regionResolver.getAccountId())
+                || !isBedrockArnIn(parsed, region)
+                || !parsed.resource().startsWith(APPLICATION_INFERENCE_PROFILE_PREFIX)) {
+            return Optional.empty();
+        }
+        return applicationInferenceProfiles.get(applicationProfileKey(region,
+                parsed.resource().substring(APPLICATION_INFERENCE_PROFILE_PREFIX.length())));
+    }
+
     public synchronized void deleteApplicationInferenceProfile(String identifier, String region) {
         ApplicationInferenceProfile profile = getApplicationInferenceProfile(identifier, region);
         applicationInferenceProfiles.delete(applicationProfileKey(region, profile.getInferenceProfileId()));
@@ -630,7 +646,8 @@ public class BedrockService implements ResourceProvider {
                 && regionResolver.partitionForRegion(region).equals(arn.partition());
     }
 
-    private static AwsException invalidModelIdentifier() {
+    /** AWS's answer to a model identifier it cannot resolve, at the control plane and at the runtime alike. */
+    public static AwsException invalidModelIdentifier() {
         return new AwsException("ValidationException", "The provided model identifier is invalid.", 400);
     }
 

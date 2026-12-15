@@ -166,14 +166,13 @@ class CliBackendTest {
     }
 
     @Test
-    void converse_returnsNotFoundForAnUnknownProfileWithoutStartingTheCommand() throws IOException {
+    void converse_returnsInvalidModelIdentifierForAnUnknownProfileWithoutStartingTheCommand() throws IOException {
         Path started = dir.resolve("started");
         CliBackend backend = backend("touch '" + started + "'\n");
 
         AwsException error = assertThrows(AwsException.class, () -> backend.converse(UNKNOWN_PROFILE_ARN, request()));
 
-        assertEquals("ResourceNotFoundException", error.getErrorCode());
-        assertEquals(404, error.getHttpStatus());
+        assertInvalidModelIdentifier(error);
         assertFalse(Files.exists(started));
         assertEquals(0, backend.runningCommands());
     }
@@ -649,14 +648,13 @@ class CliBackendTest {
     }
 
     @Test
-    void invokeModel_returnsNotFoundForAnUnknownProfileWithoutStartingTheCommand() throws IOException {
+    void invokeModel_returnsInvalidModelIdentifierForAnUnknownProfileWithoutStartingTheCommand() throws IOException {
         Path started = dir.resolve("started");
         CliBackend backend = backend("touch '" + started + "'\n");
         AwsException error = assertThrows(AwsException.class,
                 () -> backend.invokeModel(UNKNOWN_PROFILE_ARN, utf8(ANTHROPIC_BODY)));
 
-        assertEquals("ResourceNotFoundException", error.getErrorCode());
-        assertEquals(404, error.getHttpStatus());
+        assertInvalidModelIdentifier(error);
         assertFalse(Files.exists(started));
         assertEquals(0, backend.runningCommands());
     }
@@ -796,15 +794,14 @@ class CliBackendTest {
     }
 
     @Test
-    void invokeModelWithResponseStream_returnsNotFoundForAnUnknownProfileWithoutStartingTheCommand()
+    void invokeModelWithResponseStream_returnsInvalidModelIdentifierForAnUnknownProfileWithoutStartingTheCommand()
             throws IOException {
         Path started = dir.resolve("started");
         CliBackend backend = backend("touch '" + started + "'\n");
         AwsException error = assertThrows(AwsException.class,
                 () -> backend.invokeModelWithResponseStream(UNKNOWN_PROFILE_ARN, utf8(ANTHROPIC_BODY)));
 
-        assertEquals("ResourceNotFoundException", error.getErrorCode());
-        assertEquals(404, error.getHttpStatus());
+        assertInvalidModelIdentifier(error);
         assertFalse(Files.exists(started));
         assertEquals(0, backend.runningCommands());
     }
@@ -979,15 +976,14 @@ class CliBackendTest {
     }
 
     @Test
-    void converseStream_returnsNotFoundForAnUnknownProfileWithoutStartingTheCommand() throws IOException {
+    void converseStream_returnsInvalidModelIdentifierForAnUnknownProfileWithoutStartingTheCommand() throws IOException {
         Path started = dir.resolve("started");
         CliBackend backend = backend("touch '" + started + "'\n");
 
         AwsException error = assertThrows(AwsException.class,
                 () -> backend.converseStream(UNKNOWN_PROFILE_ARN, request()));
 
-        assertEquals("ResourceNotFoundException", error.getErrorCode());
-        assertEquals(404, error.getHttpStatus());
+        assertInvalidModelIdentifier(error);
         assertFalse(Files.exists(started));
         assertEquals(0, backend.runningCommands());
     }
@@ -1496,21 +1492,27 @@ class CliBackendTest {
     }
 
     /**
-     * Stands in for Floci's control plane: the model ARNs of the known profiles, 404 otherwise. The
+     * Stands in for Floci's control plane: the model ARNs of the known profiles, empty otherwise. The
      * Claude profile copies from a cross-Region system profile, so it lists one model per Region.
      */
-    private static List<String> applicationProfileModels(String profileArn) {
+    private static Optional<List<String>> applicationProfileModels(String profileArn) {
         return switch (profileArn) {
-            case CLAUDE_PROFILE_ARN -> List.of(
+            case CLAUDE_PROFILE_ARN -> Optional.of(List.of(
                     "arn:aws:bedrock:us-east-1::foundation-model/" + CLAUDE_MODEL,
-                    "arn:aws:bedrock:us-west-2::foundation-model/" + CLAUDE_MODEL);
-            case MIXED_PROFILE_ARN -> List.of(
+                    "arn:aws:bedrock:us-west-2::foundation-model/" + CLAUDE_MODEL));
+            case MIXED_PROFILE_ARN -> Optional.of(List.of(
                     "arn:aws:bedrock:us-east-1::foundation-model/" + CLAUDE_MODEL,
                     "arn:aws:bedrock:us-west-2::foundation-model/" + GPT_OSS_MODEL,
-                    "arn:aws:bedrock:us-west-2::foundation-model/" + CLAUDE_MODEL);
-            default -> throw new AwsException("ResourceNotFoundException",
-                    "The inference profile " + profileArn + " was not found.", 404);
+                    "arn:aws:bedrock:us-west-2::foundation-model/" + CLAUDE_MODEL));
+            default -> Optional.empty();
         };
+    }
+
+    /** AWS's answer to a profile it does not hold in the request's account and Region. */
+    private static void assertInvalidModelIdentifier(AwsException error) {
+        assertEquals("ValidationException", error.getErrorCode());
+        assertEquals(400, error.getHttpStatus());
+        assertEquals("The provided model identifier is invalid.", error.getMessage());
     }
 
     /** The profileModelIds of the request the command received, failing when the field is absent. */

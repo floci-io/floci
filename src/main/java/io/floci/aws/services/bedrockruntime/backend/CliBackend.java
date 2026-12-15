@@ -3,7 +3,9 @@ package io.floci.aws.services.bedrockruntime.backend;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.bedrock.BedrockService;
+import io.floci.aws.services.bedrock.model.ApplicationInferenceProfile;
 import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import io.vertx.ext.web.RoutingContext;
 import jakarta.annotation.PreDestroy;
@@ -21,6 +23,7 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -40,7 +43,8 @@ import java.util.function.Supplier;
  * InvokeModel reaches the command as a Converse call (see {@link #invokeModel}), and
  * InvokeModelWithResponseStream as a ConverseStream call (see {@link #invokeModelWithResponseStream}).
  * When the model ID is an application inference profile ARN, every operation looks the profile up
- * first and sends the command the ids of the models it copies from (see {@link #profileModelIds}).
+ * in the request's account and Region first and sends the command the ids of the models it copies from
+ * (see {@link #profileModelIds}).
  */
 @ApplicationScoped
 public class CliBackend implements BedrockBackend {
@@ -57,26 +61,30 @@ public class CliBackend implements BedrockBackend {
     private final CliSlots slots;
     private final LongSupplier nanoTime;
     private final Set<CliProcess> active = ConcurrentHashMap.newKeySet();
-    private final Function<String, List<String>> applicationProfileModels;
+    private final Function<String, Optional<List<String>>> applicationProfileModels;
 
+    /**
+     * The profile is looked up in the request's Region, the Region IAM expands it in
+     * ({@code BedrockStoredResourceArns}), so the command never receives models IAM did not check.
+     */
     @Inject
     public CliBackend(ObjectMapper objectMapper, EmulatorConfig config, CurrentVertxRequest currentRequest,
-            BedrockService bedrockService) {
+            BedrockService bedrockService, RegionResolver regionResolver) {
         this(objectMapper, commandLine(config.services().bedrockRuntime().cli()),
                 Duration.ofSeconds(config.services().bedrockRuntime().cli().requestTimeoutSeconds()),
                 () -> callerDisconnected(currentRequest), config.services().bedrockRuntime().cli().maxConcurrency(),
-                System::nanoTime, profileArn -> bedrockService.getApplicationInferenceProfile(profileArn,
-                        AwsArnUtils.parse(profileArn).region()).getModels());
+                System::nanoTime, profileArn -> bedrockService.findApplicationInferenceProfile(profileArn,
+                        regionResolver.getRegion()).map(ApplicationInferenceProfile::getModels));
     }
 
     /**
      * {@code nanoTime} is the clock request deadlines are read against. {@code applicationProfileModels}
-     * returns the model ARNs an application inference profile copies from, or throws the control
-     * plane's error.
+     * returns the model ARNs an application inference profile copies from, or empty when the request
+     * names no profile Floci holds.
      */
     CliBackend(ObjectMapper objectMapper, List<String> command, Duration requestTimeout,
             Supplier<BooleanSupplier> cancellation, int maxConcurrency, LongSupplier nanoTime,
-            Function<String, List<String>> applicationProfileModels) {
+            Function<String, Optional<List<String>>> applicationProfileModels) {
         this.objectMapper = objectMapper;
         this.command = List.copyOf(command);
         this.requestTimeout = requestTimeout;
@@ -115,7 +123,7 @@ public class CliBackend implements BedrockBackend {
     }
 
     /**
-     * An unknown application inference profile fails with 404 before any command starts, as for
+     * An unknown application inference profile fails with 400 before any command starts, as for
      * {@link #invokeModel}.
      */
     @Override
@@ -158,9 +166,9 @@ public class CliBackend implements BedrockBackend {
      * (see {@link InvokeModelFormat}), so the command receives an ordinary {@code Converse} call and
      * the concurrency limit, timeout, cancellation and error mapping are those of Converse. The
      * command receives the model ID from the request path, also for an application inference
-     * profile, together with the profile's model ids. A body that cannot be translated, or a model
-     * of another family, fails with 400, and an unknown application inference profile with 404,
-     * before any command starts.
+     * profile, together with the profile's model ids. A body that cannot be translated, a model of
+     * another family, or an unknown application inference profile fails with 400 before any command
+     * starts.
      */
     @Override
     public byte[] invokeModel(String modelId, byte[] body) {
@@ -177,7 +185,7 @@ public class CliBackend implements BedrockBackend {
     }
 
     /**
-     * An unknown application inference profile fails with 404 before any command starts, as for
+     * An unknown application inference profile fails with 400 before any command starts, as for
      * {@link #invokeModelWithResponseStream}.
      */
     @Override
@@ -193,9 +201,9 @@ public class CliBackend implements BedrockBackend {
      * stream event in a {@code chunk} frame. The concurrency limit, timeout, cancellation, the read up
      * to the first content event and the error mapping are those of ConverseStream. The format is
      * chosen as for {@link #invokeModel}, including application inference profiles, and the command
-     * receives the model ID from the request path. A body that cannot be translated, or a model of
-     * another family, fails with 400, and an unknown application inference profile with 404, before
-     * any command starts.
+     * receives the model ID from the request path. A body that cannot be translated, a model of
+     * another family, or an unknown application inference profile fails with 400 before any command
+     * starts.
      */
     @Override
     public Consumer<OutputStream> invokeModelWithResponseStream(String modelId, byte[] body) {
@@ -327,14 +335,16 @@ public class CliBackend implements BedrockBackend {
      * application inference profile ARN. A system inference profile ID or ARN is not looked up: its
      * ID already names the model.
      *
-     * @throws AwsException the control plane's error, 404 {@code ResourceNotFoundException} for an
-     *         unknown profile
+     * @throws AwsException 400 {@code ValidationException} for a profile Floci does not hold in the
+     *         request's account and Region, as AWS answers one
      */
     private List<String> profileModelIds(String modelId) {
         if (!AwsArnUtils.isArnFor(modelId, BEDROCK, APPLICATION_INFERENCE_PROFILE)) {
             return null;
         }
-        return applicationProfileModels.apply(modelId).stream()
+        List<String> modelArns = applicationProfileModels.apply(modelId)
+                .orElseThrow(BedrockService::invalidModelIdentifier);
+        return modelArns.stream()
                 .map(modelArn -> AwsArnUtils.parse(modelArn).resourceId())
                 .toList();
     }

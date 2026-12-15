@@ -92,6 +92,23 @@ class BedrockApplicationInferenceProfileServiceTest {
     }
 
     @Test
+    void theRuntimeFindsAProfileOnlyWhereIamExpandsIt() {
+        ApplicationInferenceProfile created = service.createApplicationInferenceProfile(
+                "runtime", null, MODEL_ARN, Map.of(), REGION);
+        String arn = created.getInferenceProfileArn();
+        BedrockService otherAccount = serviceFor("000000000001");
+
+        assertEquals(List.of(MODEL_ARN),
+                service.findApplicationInferenceProfile(arn, REGION).orElseThrow().getModels());
+        assertEquals(List.of(arn, MODEL_ARN), service.inferenceTargetArns(arn, REGION));
+        assertTrue(service.findApplicationInferenceProfile(arn, "us-west-2").isEmpty());
+        assertEquals(List.of(arn), service.inferenceTargetArns(arn, "us-west-2"));
+        assertTrue(otherAccount.findApplicationInferenceProfile(arn, REGION).isEmpty());
+        assertEquals(List.of(arn), otherAccount.inferenceTargetArns(arn, REGION));
+        assertTrue(service.findApplicationInferenceProfile(arn + "x", REGION).isEmpty());
+    }
+
+    @Test
     void deleteRemovesTheProfileAndCannotDeleteSystemProfiles() {
         ApplicationInferenceProfile created = service.createApplicationInferenceProfile(
                 "to delete", null, MODEL_ARN, Map.of(), REGION);

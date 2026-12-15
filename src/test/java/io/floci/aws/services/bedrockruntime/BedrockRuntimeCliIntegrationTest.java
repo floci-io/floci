@@ -16,7 +16,7 @@ import software.amazon.awssdk.services.bedrockruntime.model.ContentBlock;
 import software.amazon.awssdk.services.bedrockruntime.model.ConversationRole;
 import software.amazon.awssdk.services.bedrockruntime.model.ConverseResponse;
 import software.amazon.awssdk.services.bedrockruntime.model.Message;
-import software.amazon.awssdk.services.bedrockruntime.model.ResourceNotFoundException;
+import software.amazon.awssdk.services.bedrockruntime.model.ValidationException;
 import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
@@ -53,6 +53,11 @@ class BedrockRuntimeCliIntegrationTest {
     private static final String ACCESS_KEY = "AKID";
     private static final String AUTH_HEADER =
             "AWS4-HMAC-SHA256 Credential=" + ACCESS_KEY + "/20260101/us-east-1/bedrock/aws4_request";
+    /** Signed for another Region than the one {@link #createClaudeApplicationProfile} creates the profile in. */
+    private static final String OTHER_REGION_AUTH_HEADER =
+            "AWS4-HMAC-SHA256 Credential=" + ACCESS_KEY + "/20260101/us-west-2/bedrock/aws4_request";
+    /** What AWS answers for an application inference profile it does not hold in the request's account and Region. */
+    private static final String INVALID_MODEL_IDENTIFIER = "The provided model identifier is invalid.";
     private static final String REQUEST = """
             {"messages": [{"role": "user", "content": [{"text": "hi"}]}]}
             """;
@@ -230,7 +235,7 @@ class BedrockRuntimeCliIntegrationTest {
     }
 
     @Test
-    void invokeModel_returnsNotFoundForAnUnknownApplicationInferenceProfile() {
+    void invokeModel_returnsInvalidModelIdentifierForAnUnknownApplicationInferenceProfile() {
         String unknown = unknownApplicationProfileArn();
 
         given()
@@ -240,8 +245,41 @@ class BedrockRuntimeCliIntegrationTest {
         .when()
             .post("/model/" + unknown + "/invoke")
         .then()
-            .statusCode(404)
-            .body("__type", equalTo("ResourceNotFoundException"));
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo(INVALID_MODEL_IDENTIFIER));
+    }
+
+    @Test
+    void invokeModel_returnsInvalidModelIdentifierForAProfileOfAnotherRegion() {
+        String profileArn = createClaudeApplicationProfile();
+
+        given()
+            .contentType("application/json")
+            .header("Authorization", OTHER_REGION_AUTH_HEADER)
+            .body(ANTHROPIC_REQUEST)
+        .when()
+            .post("/model/" + profileArn + "/invoke")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo(INVALID_MODEL_IDENTIFIER));
+    }
+
+    @Test
+    void invokeModelWithResponseStream_returnsInvalidModelIdentifierForAProfileOfAnotherRegion() {
+        String profileArn = createClaudeApplicationProfile();
+
+        given()
+            .contentType("application/json")
+            .header("Authorization", OTHER_REGION_AUTH_HEADER)
+            .body(ANTHROPIC_REQUEST)
+        .when()
+            .post("/model/" + profileArn + "/invoke-with-response-stream")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo(INVALID_MODEL_IDENTIFIER));
     }
 
     @Test
@@ -413,7 +451,7 @@ class BedrockRuntimeCliIntegrationTest {
     void converse_sendsTheModelIdsOfAnApplicationInferenceProfileToTheCommand() {
         String profileArn = createClaudeApplicationProfile();
 
-        try (BedrockRuntimeClient client = bedrockRuntime()) {
+        try (BedrockRuntimeClient client = bedrockRuntime(Region.US_EAST_1)) {
             ConverseResponse response = client.converse(request -> request.modelId(profileArn)
                     .messages(Message.builder().role(ConversationRole.USER)
                             .content(ContentBlock.fromText("hi")).build()));
@@ -423,13 +461,32 @@ class BedrockRuntimeCliIntegrationTest {
     }
 
     @Test
-    void converse_returnsNotFoundForAnUnknownApplicationInferenceProfile() {
+    void converse_returnsInvalidModelIdentifierForAnUnknownApplicationInferenceProfile() {
         String unknown = unknownApplicationProfileArn();
 
-        try (BedrockRuntimeClient client = bedrockRuntime()) {
-            assertThrows(ResourceNotFoundException.class, () -> client.converse(request -> request.modelId(unknown)
-                    .messages(Message.builder().role(ConversationRole.USER)
-                            .content(ContentBlock.fromText("hi")).build())));
+        try (BedrockRuntimeClient client = bedrockRuntime(Region.US_EAST_1)) {
+            ValidationException error = assertThrows(ValidationException.class,
+                    () -> client.converse(request -> request.modelId(unknown)
+                            .messages(Message.builder().role(ConversationRole.USER)
+                                    .content(ContentBlock.fromText("hi")).build())));
+
+            assertEquals(400, error.statusCode());
+            assertEquals(INVALID_MODEL_IDENTIFIER, error.awsErrorDetails().errorMessage());
+        }
+    }
+
+    @Test
+    void converse_returnsInvalidModelIdentifierForAProfileOfAnotherRegion() {
+        String profileArn = createClaudeApplicationProfile();
+
+        try (BedrockRuntimeClient client = bedrockRuntime(Region.US_WEST_2)) {
+            ValidationException error = assertThrows(ValidationException.class,
+                    () -> client.converse(request -> request.modelId(profileArn)
+                            .messages(Message.builder().role(ConversationRole.USER)
+                                    .content(ContentBlock.fromText("hi")).build())));
+
+            assertEquals(400, error.statusCode());
+            assertEquals(INVALID_MODEL_IDENTIFIER, error.awsErrorDetails().errorMessage());
         }
     }
 
@@ -451,7 +508,7 @@ class BedrockRuntimeCliIntegrationTest {
     }
 
     @Test
-    void converseStream_returnsNotFoundForAnUnknownApplicationInferenceProfile() {
+    void converseStream_returnsInvalidModelIdentifierForAnUnknownApplicationInferenceProfile() {
         given()
             .contentType("application/json")
             .header("Authorization", AUTH_HEADER)
@@ -459,12 +516,27 @@ class BedrockRuntimeCliIntegrationTest {
         .when()
             .post("/model/" + unknownApplicationProfileArn() + "/converse-stream")
         .then()
-            .statusCode(404)
-            .body("__type", equalTo("ResourceNotFoundException"));
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo(INVALID_MODEL_IDENTIFIER));
     }
 
-    private static BedrockRuntimeClient bedrockRuntime() {
-        return AwsTestClients.create(BedrockRuntimeClient.builder(), ACCESS_KEY, "test", Region.US_EAST_1);
+    @Test
+    void converseStream_returnsInvalidModelIdentifierForAProfileOfAnotherRegion() {
+        given()
+            .contentType("application/json")
+            .header("Authorization", OTHER_REGION_AUTH_HEADER)
+            .body(REQUEST)
+        .when()
+            .post("/model/" + createClaudeApplicationProfile() + "/converse-stream")
+        .then()
+            .statusCode(400)
+            .body("__type", equalTo("ValidationException"))
+            .body("message", equalTo(INVALID_MODEL_IDENTIFIER));
+    }
+
+    private static BedrockRuntimeClient bedrockRuntime(Region region) {
+        return AwsTestClients.create(BedrockRuntimeClient.builder(), ACCESS_KEY, "test", region);
     }
 
     /** An application inference profile ARN in this account and Region that names no profile. */
