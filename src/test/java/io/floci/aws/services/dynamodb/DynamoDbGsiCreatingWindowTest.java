@@ -486,7 +486,7 @@ class DynamoDbGsiCreatingWindowTest {
         useWindows(ALLOCATION_MS, BACKFILL_MS, 5_000);
         create("Tbl");
         call("UpdateTable", """
-                {"TableName": "Tbl", "ProvisionedThroughput": {"ReadCapacityUnits": 6, "WriteCapacityUnits": 6}}
+                {"TableName": "Tbl", "TableClass": "STANDARD_INFREQUENT_ACCESS"}
                 """);
         build();
         assertThat(timer.delays(), is(List.of(5_000L, ALLOCATION_MS)));
@@ -502,7 +502,7 @@ class DynamoDbGsiCreatingWindowTest {
         useWindows(ALLOCATION_MS, BACKFILL_MS, 5_000);
         create("Tbl");
         call("UpdateTable", """
-                {"TableName": "Tbl", "ProvisionedThroughput": {"ReadCapacityUnits": 6, "WriteCapacityUnits": 6}}
+                {"TableName": "Tbl", "TableClass": "STANDARD_INFREQUENT_ACCESS"}
                 """);
         build();
 

@@ -1319,10 +1319,52 @@ public class DynamoDbService {
         }
     }
 
+    private static boolean applyPendingThroughput(TableDefinition table) {
+        ProvisionedThroughput throughput = table.getProvisionedThroughput();
+        boolean changed = table.isIopsUpdating() || throughput.getPendingReadCapacityUnits() != null
+                || throughput.getPendingWriteCapacityUnits() != null;
+        if (!changed) {
+            return false;
+        }
+        takePendingCapacity(throughput);
+        long warmRead;
+        long warmWrite;
+        if ("PAY_PER_REQUEST".equals(table.getBillingMode())) {
+            warmRead = TableDefinition.defaultWarmReadUnits("PAY_PER_REQUEST", null);
+            warmWrite = TableDefinition.defaultWarmWriteUnits("PAY_PER_REQUEST", null);
+        } else {
+            warmRead = throughput.getReadCapacityUnits();
+            warmWrite = throughput.getWriteCapacityUnits();
+        }
+        if (warmRead > table.getWarmReadUnitsPerSecond()) {
+            table.setWarmReadUnitsPerSecond(warmRead);
+        }
+        if (warmWrite > table.getWarmWriteUnitsPerSecond()) {
+            table.setWarmWriteUnitsPerSecond(warmWrite);
+        }
+        table.setIopsUpdating(false);
+        return true;
+    }
+
+    private static void takePendingCapacity(ProvisionedThroughput throughput) {
+        if (throughput.getPendingReadCapacityUnits() != null) {
+            throughput.setReadCapacityUnits(throughput.getPendingReadCapacityUnits());
+            throughput.setPendingReadCapacityUnits(null);
+        }
+        if (throughput.getPendingWriteCapacityUnits() != null) {
+            throughput.setWriteCapacityUnits(throughput.getPendingWriteCapacityUnits());
+            throughput.setPendingWriteCapacityUnits(null);
+        }
+    }
+
     private void finishUpdating(String storageKey) {
         tableStore.get(storageKey).ifPresent(table -> {
-            if ("UPDATING".equals(table.getTableStatus()) && !holdsIndexInAllocation(table)) {
+            boolean applied = applyPendingThroughput(table);
+            boolean activated = "UPDATING".equals(table.getTableStatus()) && !holdsIndexInAllocation(table);
+            if (activated) {
                 table.setTableStatus("ACTIVE");
+            }
+            if (applied || activated) {
                 tableStore.put(storageKey, table);
             }
         });
@@ -1330,6 +1372,20 @@ public class DynamoDbService {
 
     private String indexWindowKey(String storageKey, String indexName) {
         return scopedItemsKey(storageKey) + "/index/" + indexName;
+    }
+
+    void startIopsWindow(TableDefinition updated, String region) {
+        String canonicalTableName = updated.getTableName();
+        synchronized (tableControlLock(canonicalTableName, region)) {
+            String storageKey = regionKey(region, canonicalTableName);
+            boolean stored = tableStore.get(storageKey)
+                    .filter(table -> Objects.equals(table.getTableId(), updated.getTableId()))
+                    .filter(TableDefinition::isIopsUpdating)
+                    .isPresent();
+            if (stored && !pendingWindows.containsKey(scopedItemsKey(storageKey))) {
+                startUpdatingWindow(updated, region);
+            }
+        }
     }
 
     /** Starts the window of each index UpdateTable stored as CREATING that has none yet. */
@@ -3234,33 +3290,34 @@ public class DynamoDbService {
                     gsiDeletes, gsiUpdates, reservedCapacity(region), region);
         }
 
+        String currentBilling = table.getBillingMode() != null ? table.getBillingMode() : "PROVISIONED";
+        boolean billingSwitch = billingMode != null && !billingMode.equals(currentBilling);
+        boolean iopsChange = readCapacity != null || writeCapacity != null || billingSwitch;
+        if (iopsChange) {
+            // A table stored without warm throughput derives it from the capacity this change replaces.
+            table.setWarmReadUnitsPerSecond(table.getWarmReadUnitsPerSecond());
+            table.setWarmWriteUnitsPerSecond(table.getWarmWriteUnitsPerSecond());
+        }
+        ProvisionedThroughput throughput = table.getProvisionedThroughput();
         if (readCapacity != null) {
-            table.getProvisionedThroughput().setReadCapacityUnits(readCapacity);
-            if (readCapacity > table.getWarmReadUnitsPerSecond()) {
-                table.setWarmReadUnitsPerSecond(readCapacity);
-            }
+            throughput.setPendingReadCapacityUnits(readCapacity);
         }
         if (writeCapacity != null) {
-            table.getProvisionedThroughput().setWriteCapacityUnits(writeCapacity);
-            if (writeCapacity > table.getWarmWriteUnitsPerSecond()) {
-                table.setWarmWriteUnitsPerSecond(writeCapacity);
-            }
+            throughput.setPendingWriteCapacityUnits(writeCapacity);
         }
-
-        // Handle billing mode switch.
-        if (billingMode != null && !billingMode.equals(table.getBillingMode())) {
+        if (billingSwitch) {
             table.setBillingMode(billingMode);
             if ("PAY_PER_REQUEST".equals(billingMode)) {
-                table.getProvisionedThroughput().setReadCapacityUnits(0L);
-                table.getProvisionedThroughput().setWriteCapacityUnits(0L);
-                long wru = TableDefinition.defaultWarmReadUnits("PAY_PER_REQUEST", null);
-                long wwu = TableDefinition.defaultWarmWriteUnits("PAY_PER_REQUEST", null);
-                if (wru > table.getWarmReadUnitsPerSecond()) {
-                    table.setWarmReadUnitsPerSecond(wru);
-                }
-                if (wwu > table.getWarmWriteUnitsPerSecond()) {
-                    table.setWarmWriteUnitsPerSecond(wwu);
-                }
+                throughput.setPendingReadCapacityUnits(0L);
+                throughput.setPendingWriteCapacityUnits(0L);
+            }
+            // A billing switch shows its capacity at once. Only its warm throughput waits for the window.
+            takePendingCapacity(throughput);
+        }
+        if (iopsChange) {
+            table.setIopsUpdating(true);
+            if (!fromApi || tableStateWindows.updatingMs() == 0) {
+                applyPendingThroughput(table);
             }
         }
 
@@ -3350,10 +3407,12 @@ public class DynamoDbService {
     }
 
     /** Refuses the table changes AWS holds back while an index is in resource allocation. */
+    private static final String RESOURCE_IN_USE = "Attempt to change a resource which is still in use: ";
+
     void requireNoChangeDuringIndexAllocation(String tableName, boolean provisionedThroughput, String billingMode,
                                               boolean onDemandThroughput, boolean streamSpecification,
                                               String tableClass, String region) {
-        TableDefinition table = tableStore.get(regionKey(region, canonicalTableName(region, tableName))).orElse(null);
+        TableDefinition table = findTable(tableName, region).orElse(null);
         if (table == null) {
             return;
         }
@@ -3364,7 +3423,7 @@ public class DynamoDbService {
         }
         String indexes = "[" + String.join(", ", allocating) + "]";
         String suffix = " Table: " + table.getTableName() + " Indexes: " + indexes;
-        String prefix = "Attempt to change a resource which is still in use: ";
+        String prefix = RESOURCE_IN_USE;
         String currentBilling = table.getBillingMode() != null ? table.getBillingMode() : "PROVISIONED";
         String currentClass = table.getTableClass() != null ? table.getTableClass() : "STANDARD";
         String message;
@@ -3377,6 +3436,31 @@ public class DynamoDbService {
             message = prefix + "Can't change stream status when an index is being created." + suffix;
         } else if (tableClass != null && !tableClass.equals(currentClass)) {
             message = prefix + "Can't update table class when an index is being created." + suffix;
+        } else {
+            return;
+        }
+        throw new AwsException("ResourceInUseException", message, 400);
+    }
+
+    void requireNoChangeDuringIopsUpdate(String tableName, boolean provisionedThroughput, String billingMode,
+                                         boolean streamSpecification, boolean tableClass,
+                                         boolean indexCreateOrDelete, String region) {
+        TableDefinition table = findTable(tableName, region).orElse(null);
+        if (table == null || !table.isIopsUpdating()) {
+            return;
+        }
+        String prefix = RESOURCE_IN_USE;
+        String suffix = " Table: " + table.getTableName();
+        String currentBilling = table.getBillingMode() != null ? table.getBillingMode() : "PROVISIONED";
+        String message;
+        if (provisionedThroughput || (billingMode != null && !billingMode.equals(currentBilling))) {
+            message = prefix + "Table IOPS are currently being updated." + suffix;
+        } else if (streamSpecification) {
+            message = prefix + "Can't enable or disable stream while table IOPS are being updated." + suffix;
+        } else if (tableClass) {
+            message = prefix + "Can't update table class while table IOPS are being updated." + suffix;
+        } else if (indexCreateOrDelete) {
+            message = prefix + "Can't create or delete indexes while table IOPS are being updated." + suffix;
         } else {
             return;
         }
@@ -6880,10 +6964,11 @@ public class DynamoDbService {
                         settledIndex = true;
                     }
                 }
+                boolean settledIops = applyPendingThroughput(table);
                 boolean interrupted = "CREATING".equals(table.getTableStatus())
                         || ("UPDATING".equals(table.getTableStatus()) && table.getVectorIndexes().stream()
                                 .noneMatch(index -> "CREATING".equals(index.getIndexStatus())));
-                if (interrupted || settledIndex) {
+                if (interrupted || settledIndex || settledIops) {
                     if (interrupted) {
                         table.setTableStatus("ACTIVE");
                     }
