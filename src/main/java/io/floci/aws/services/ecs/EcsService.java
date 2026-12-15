@@ -4854,20 +4854,21 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     }
 
     /**
-     * {@code arn:<partition>:ecs:<region>:<account>:task-set/<cluster>/<service>/<id>}, under the cluster ARN's
-     * partition, Region and account, as AWS mints a task set's ARN.
+     * {@code arn:<partition>:ecs:<region>:<account>:task-set/<cluster>/<service>/<id>}, as AWS mints a task set's ARN,
+     * from its service's ARN, {@code service/<cluster>/<service>}. The service's ARN is minted in the Region it was
+     * created in, which a cluster ARN need not be: a request may name its cluster by another Region's ARN.
      */
-    static String taskSetArn(String clusterArn, String serviceName, String taskSetId) {
-        AwsArnUtils.Arn cluster = AwsArnUtils.parse(clusterArn);
-        return new AwsArnUtils.Arn(cluster.partition(), "ecs", cluster.region(), cluster.accountId(), "task-set/"
-                + cluster.resourceAfterType() + "/" + serviceName + "/" + taskSetId).toString();
+    static String taskSetArn(String serviceArn, String taskSetId) {
+        AwsArnUtils.Arn service = AwsArnUtils.parse(serviceArn);
+        return new AwsArnUtils.Arn(service.partition(), "ecs", service.region(), service.accountId(),
+                "task-set/" + service.resourceAfterType() + "/" + taskSetId).toString();
     }
 
     private TaskSet newTaskSet(String id, EcsServiceModel svc, EcsCluster cluster,
                                String taskDefinition, String region) {
         TaskSet ts = new TaskSet();
         ts.setId(id);
-        ts.setTaskSetArn(taskSetArn(cluster.getClusterArn(), svc.getServiceName(), id));
+        ts.setTaskSetArn(taskSetArn(svc.getServiceArn(), id));
         ts.setServiceArn(svc.getServiceArn());
         ts.setClusterArn(cluster.getClusterArn());
         ts.setTaskDefinition(taskDefinition);
@@ -5039,7 +5040,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 found.add(match);
             } else {
                 failures.add(Failure.missing(AwsArnUtils.looksLikeArn(ref) ? ref
-                        : taskSetArn(cluster.getClusterArn(), svc.getServiceName(), ref)));
+                        : taskSetArn(svc.getServiceArn(), ref)));
             }
         }
         return new DescribeTaskSetsResult(found, failures);

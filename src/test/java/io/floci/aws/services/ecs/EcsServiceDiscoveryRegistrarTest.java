@@ -476,6 +476,7 @@ class EcsServiceDiscoveryRegistrarTest {
                                                          Service endpoint) {
         EcsServiceModel svc = new EcsServiceModel();
         svc.setServiceName(serviceName);
+        svc.setServiceArn("arn:aws:ecs:" + REGION + ":000000000000:service/payments/" + serviceName);
         Map<String, Object> entry = new LinkedHashMap<>();
         entry.put("portName", portName);
         if (discoveryName != null) {
