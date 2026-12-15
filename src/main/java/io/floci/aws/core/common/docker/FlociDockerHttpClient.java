@@ -7,11 +7,11 @@
  */
 package io.floci.aws.core.common.docker;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.transport.DockerHttpClient;
 import com.github.dockerjava.transport.NamedPipeSocket;
 import com.github.dockerjava.transport.SSLConfig;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import org.apache.hc.client5.http.SystemDefaultDnsResolver;
 import org.apache.hc.client5.http.classic.methods.HttpUriRequestBase;
 import org.apache.hc.client5.http.config.ConnectionConfig;
@@ -46,6 +46,9 @@ import org.apache.hc.core5.pool.PoolStats;
 import org.apache.hc.core5.util.TimeValue;
 import org.apache.hc.core5.util.Timeout;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import javax.net.ssl.SSLContext;
 import java.io.IOException;
@@ -82,7 +85,7 @@ import java.util.stream.Stream;
  */
 public final class FlociDockerHttpClient implements DockerHttpClient {
 
-    private static final ObjectMapper EXEC_CONFIG_MAPPER = new ObjectMapper();
+    private static final ObjectMapper EXEC_CONFIG_MAPPER = JacksonConfig.jsonMapper();
 
     /**
      * A pooled connection idle this long is checked before it is leased again, so a socket the daemon
@@ -243,7 +246,7 @@ public final class FlociDockerHttpClient implements DockerHttpClient {
             }
             return new FlociResponse(httpRequest, response, ttyExec && response.getCode() == 200,
                     openOfKind, openOfService);
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             throw new RuntimeException(e);
         } catch (LinkageError e) {
             // docker-java's named-pipe socket loads JNA when the pipe will not open. A JNA that
@@ -303,7 +306,7 @@ public final class FlociDockerHttpClient implements DockerHttpClient {
             return false;
         }
         JsonNode config = EXEC_CONFIG_MAPPER.readTree(request.bodyBytes());
-        return config != null && config.path("Tty").asBoolean() && !config.path("Detach").asBoolean();
+        return config != null && JsonNodes.asBoolean(config.path("Tty"), false) && !JsonNodes.asBoolean(config.path("Detach"), false);
     }
 
     /**

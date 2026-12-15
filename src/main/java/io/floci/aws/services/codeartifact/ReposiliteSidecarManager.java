@@ -32,7 +32,7 @@ import java.util.Optional;
  *
  * <p>Implements {@link ContainerTeardown} rather than observing {@code ShutdownEvent} directly:
  * {@code ContainerTeardowns} already drains every implementation both at process shutdown
- * and on {@code /state/reset}/{@code /state/nuke}, so a reset now actually stops the managed
+ * and on {@code /state/reset}, so a reset now actually stops the managed
  * container instead of leaving it running with every {@code CodeArtifactRepository} record that
  * named it gone.
  */

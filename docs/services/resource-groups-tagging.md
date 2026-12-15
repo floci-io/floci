@@ -32,6 +32,18 @@ API is invoked` (or `UntagResources`), and nothing is tagged or untagged.
 `GetResources`, `GetTagKeys`, and `GetTagValues` support pagination tokens for
 multi-page responses; a token past the last result returns an empty page.
 
+`TagResources` and `UntagResources` also enforce the member sizes the AWS model
+declares: `ResourceARNList` carries 1 to 20 ARNs, and `Tags` and `TagKeys` 1 to
+50 entries. A body outside those bounds is refused the way AWS refuses it, by
+Smithy's validation layer rather than by the `InvalidParameterException` the two
+operations declare: HTTP 400 `ValidationException` reading
+`1 validation error detected: Value at 'resourceARNList' failed to satisfy
+constraint: Member must have length less than or equal to 20`. A member the body
+leaves out takes the not-null violation, and a body that breaks both members
+lists both violations in one message. The `Tags` violation quotes the map, the
+form a recorded 51-tag refusal carries, while the two list members are named
+without echoing their values. Nothing is tagged or untagged.
+
 ## Resource discovery
 
 Reads merge two sources for the request's region and account:

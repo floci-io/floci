@@ -9,6 +9,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -53,6 +55,31 @@ class ReplayDispatcherTest {
         assertTrue(terminalStates.await(5, TimeUnit.SECONDS));
         assertEquals(ReplayState.CANCELLED, terminalStateByArn.get(first.getReplayArn()));
         assertEquals(ReplayState.COMPLETED, terminalStateByArn.get(second.getReplayArn()));
+    }
+
+    @Test
+    void replayedEntriesKeepTheArchivedEventTime() throws InterruptedException {
+        Instant putTime = Instant.parse("2026-01-02T03:04:05Z");
+        ArchivedEvent current = archivedEvent();
+        current.setEnvelopeTime(putTime);
+        // An event archived before the envelope time was kept falls back to its archive time.
+        ArchivedEvent legacy = archivedEvent();
+        List<Object> times = Collections.synchronizedList(new ArrayList<>());
+        CountDownLatch completed = new CountDownLatch(1);
+
+        dispatcher.dispatch(
+                replay("arn:aws:events:us-east-1:111111111111:replay/times"),
+                List.of(current, legacy),
+                events -> times.add(events.get(0).get("Time")),
+                (ignoredName, state) -> {
+                    if (state == ReplayState.COMPLETED) {
+                        completed.countDown();
+                    }
+                },
+                ignoredTime -> { });
+
+        assertTrue(completed.await(5, TimeUnit.SECONDS));
+        assertEquals(List.of(putTime, Instant.EPOCH.plusSeconds(1)), times);
     }
 
     private void dispatch(Replay replay,

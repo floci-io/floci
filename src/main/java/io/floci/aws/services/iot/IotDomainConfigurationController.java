@@ -1,9 +1,7 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.iot.model.IotDomainConfiguration;
 import io.floci.aws.services.iot.model.IotDomainConfiguration.AuthorizerConfig;
@@ -23,6 +21,9 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * REST-JSON routes for AWS IoT domain configurations: CreateDomainConfiguration,
@@ -30,7 +31,7 @@ import jakarta.ws.rs.core.Response;
  * ListDomainConfigurations, on the paths and shapes the AWS SDKs use.
  */
 @Path("/domainConfigurations")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class IotDomainConfigurationController {
 

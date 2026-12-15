@@ -1,9 +1,11 @@
 package io.floci.aws.services.ecs.container;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * The ECS task-definition secret selector for Secrets Manager {@code valueFrom} values:
@@ -20,7 +22,7 @@ import io.floci.aws.core.common.AwsException;
  */
 record SecretsManagerSelector(String secretId, String jsonKey, String versionStage, String versionId) {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String INVALID_ARN_MESSAGE =
             "an invalid ARN format for the AWS Secrets Manager secret was specified. "
                     + "Specify a valid ARN and try again.";
@@ -69,7 +71,7 @@ record SecretsManagerSelector(String secretId, String jsonKey, String versionSta
             throw new AwsException("ResourceNotFoundException",
                     "retrieved secret from Secrets Manager did not contain json key " + jsonKey, 400);
         }
-        return value.isValueNode() ? value.asText() : value.toString();
+        return value.isValueNode() ? JsonNodes.asText(value) : value.toString();
     }
 
     private static String emptyToNull(String segment) {

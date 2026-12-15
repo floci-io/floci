@@ -1,8 +1,6 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigateway.model.ApiGatewayResource;
 import io.floci.aws.services.apigateway.model.Authorizer;
 import io.floci.aws.services.apigateway.model.Deployment;
@@ -17,6 +15,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -30,7 +30,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @QuarkusTest
 class ApiGatewayExportIntegrationTest {
     private static final String REGION = "us-east-1";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String TEMPLATE = "{\"quote\":\"a\\\"b\",\"path\":\"$input.path('$')\"}";
 
     @Inject
@@ -90,8 +90,8 @@ class ApiGatewayExportIntegrationTest {
                 .header("Content-Type", containsString(accepts)).header("Content-Disposition", containsString("attachment"))
                 .extract().response();
         JsonNode document = parse(response.asString(), accepts);
-        assertEquals(type.equals("swagger") ? "2.0" : "3.0.1", document.path(type.equals("swagger") ? "swagger" : "openapi").asText());
-        assertEquals(TEMPLATE, document.at("/paths/~1widgets/post/x-amazon-apigateway-integration/requestTemplates/application~1json").asText());
+        assertEquals(type.equals("swagger") ? "2.0" : "3.0.1", document.path(type.equals("swagger") ? "swagger" : "openapi").asString());
+        assertEquals(TEMPLATE, document.at("/paths/~1widgets/post/x-amazon-apigateway-integration/requestTemplates/application~1json").asString());
         assertTrue(document.at("/paths/~1/x-amazon-apigateway-any-method").isObject());
         String restoredId = given().contentType(accepts).queryParam("mode", "import").body(response.asByteArray())
                 .post("/restapis").then().statusCode(201).extract().path("id");
@@ -144,7 +144,7 @@ class ApiGatewayExportIntegrationTest {
         service.updateDeployment(REGION, apiId, deploymentId, List.of(Map.of("op", "replace", "path", "/description", "value", "new description")));
         service.updateModel(REGION, apiId, "Widget", List.of(Map.of("op", "replace", "path", "/schema", "value", "{\"type\":\"integer\"}")));
         assertEquals("object", JSON.readTree(given().queryParam("extensions", "apigateway").get(exportPath("dev", "oas30"))
-                .then().statusCode(200).extract().asString()).at("/components/schemas/Widget/type").asText());
+                .then().statusCode(200).extract().asString()).at("/components/schemas/Widget/type").asString());
         service.deleteMethod(REGION, apiId, resourceId, "POST");
         assertTrue(JSON.readTree(given().get(exportPath("dev", "oas30")).then().statusCode(200).extract().asString())
                 .at("/paths/~1widgets/post").isObject());
@@ -189,6 +189,6 @@ class ApiGatewayExportIntegrationTest {
     }
 
     private JsonNode parse(String body, String type) throws Exception {
-        return type.equals("application/yaml") ? new YAMLMapper().readTree(body) : JSON.readTree(body);
+        return type.equals("application/yaml") ? JacksonConfig.yamlMapper().readTree(body) : JSON.readTree(body);
     }
 }

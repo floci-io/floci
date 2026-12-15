@@ -1,8 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.S3IamEnforcementProfile;
@@ -15,6 +13,9 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.S3Exception;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.UUID;
 
@@ -25,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 @TestProfile(S3IamEnforcementProfile.class)
 class CloudFormationS3PolicyJsonIntegrationTest {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ACCOUNT = "000000000000";
 
     @ParameterizedTest
@@ -62,7 +63,7 @@ class CloudFormationS3PolicyJsonIntegrationTest {
                         CfnStackWaits.awaitStatus(cfn, name, "CREATE_COMPLETE").stackStatusAsString());
                 JsonNode stored = MAPPER.readTree(s3.getBucketPolicy(request -> request.bucket(name)).policy());
                 assertTrue(stored.isObject());
-                assertEquals(resourceArn, stored.path("Statement").get(0).path("Resource").asText());
+                assertEquals(resourceArn, stored.path("Statement").get(0).path("Resource").asString());
                 s3.putObject(request -> request.bucket(name).key("owned"), RequestBody.fromString("owned"));
                 objectCreated = true;
                 S3Exception denied = assertThrows(S3Exception.class,

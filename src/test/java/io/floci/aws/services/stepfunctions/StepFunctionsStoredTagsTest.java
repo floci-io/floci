@@ -1,9 +1,10 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.stepfunctions.model.Activity;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.MapRun;
@@ -44,8 +45,10 @@ class StepFunctionsStoredTagsTest {
                 .doReturn(AccountAwareStorageBackend.<MapRun>inMemory(ACCOUNT))
                 .doReturn(AccountAwareStorageBackend.<StateMachineAlias>inMemory(ACCOUNT))
                 .when(factory).create(anyString(), anyString(), any());
-        service = new StepFunctionsService(factory, new RegionResolver(REGION, ACCOUNT), null, new ObjectMapper(),
-                mock(SfnMockLoader.class), mock(StepFunctionsEventPublisher.class), Clock.systemUTC());
+        service = new StepFunctionsService(factory, new RegionResolver(REGION, ACCOUNT), null, JacksonConfig.jsonMapper(),
+                mock(SfnMockLoader.class), mock(StepFunctionsEventPublisher.class),
+                mock(KmsService.class),
+                mock(StepFunctionsKeyAuthorizer.class), Clock.systemUTC());
     }
 
     @Test

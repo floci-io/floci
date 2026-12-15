@@ -1,11 +1,11 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.RemoveContainerCmd;
 import com.github.dockerjava.api.command.StopContainerCmd;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.ContainerTeardown;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.PerKeyContainerPool;
@@ -43,7 +43,7 @@ class VerdaccioSidecarManagerTest {
     private final EmulatorConfig config = mock(EmulatorConfig.class);
 
     @Test
-    void implementsContainerTeardownSoStateResetAndNukeCanFindIt() {
+    void implementsContainerTeardownSoStateResetCanFindIt() {
         assertInstanceOf(ContainerTeardown.class, manager());
     }
 
@@ -70,7 +70,7 @@ class VerdaccioSidecarManagerTest {
     void releaseDefersStopUntilTheLastActiveUseEnds() throws Exception {
         VerdaccioSidecarManager manager = manager();
         seedPooledContainer(manager, "npm-repo-1", "tracked-verdaccio-1", "http://127.0.0.1:1");
-        RepositorySidecarManager client = new VerdaccioSidecarClient(manager, config, new ObjectMapper(),
+        RepositorySidecarManager client = new VerdaccioSidecarClient(manager, config, JacksonConfig.jsonMapper(),
                 HttpClient.newHttpClient());
         client.registerRepository("npm-repo-1");
         client.beginUse("npm-repo-1");

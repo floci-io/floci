@@ -1,7 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
 import io.floci.aws.services.ec2instanceconnect.InstanceConnectKeys;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.PartitionCleanup;
@@ -20,6 +18,7 @@ import org.junit.jupiter.params.provider.MethodSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.applicationautoscaling.ApplicationAutoScalingClient;
 import software.amazon.awssdk.services.applicationautoscaling.model.ScalableTargetAction;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -49,7 +48,7 @@ class PartitionCrossServiceSmokeIntegrationTest {
     static final Set<String> COVERED_PACKAGES = Set.of(
             "accessanalyzer", "acm", "amazonmq", "apigateway", "apigatewayv2", "applicationautoscaling", "appsync",
             "aps", "autoscaling", "backup", "batch", "bcmdataexports", "bedrock", "bedrockagentcorecontrol", "ce",
-            "cloudfront", "cloudmap", "cloudwatch", "codebuild", "codedeploy", "codepipeline", "cognito",
+            "cloudfront", "cloudmap", "cloudwatch", "codebuild", "codedeploy", "codepipeline", "cognito", "cognitoidentity",
             "configservice", "connect", "controlcatalog", "controltower", "datasync", "dlm", "dms", "dsql", "dynamodb", "ec2",
             "ec2instanceconnect", "ecr", "ecs", "efs", "eks", "elasticache", "elasticbeanstalk", "elb", "elbv2", "emr", "emrcontainers", "emrserverless",
             "eventbridge", "eventbridgev2", "firehose", "fis", "glue", "guardduty", "iot", "kinesis", "kinesisanalytics", "kinesisvideo", "lambda",
@@ -207,6 +206,51 @@ class PartitionCrossServiceSmokeIntegrationTest {
         PartitionMatrix.assertArnIn(partitionCase, arn);
     }
 
+    /**
+     * Inbound: the stream's own ARN with its partition field emptied names no stream, and Kinesis's model patterns
+     * StreamARN as {@code arn:aws.*:kinesis:...}.
+     */
+    @ParameterizedTest
+    @MethodSource(PartitionMatrix.NON_COMMERCIAL_CASES)
+    void kinesisStreamArnWithNoPartitionIsRefused(PartitionCase partitionCase) {
+        assertKinesisRefusesItsStreamArnRespelledIn("", "smoke-inbound", partitionCase);
+    }
+
+    /**
+     * Inbound: the stream's own ARN respelled in the commercial partition names a Region that partition does not
+     * hold, so it names no stream.
+     */
+    @ParameterizedTest
+    @MethodSource(PartitionMatrix.NON_COMMERCIAL_CASES)
+    void kinesisStreamArnInAnotherPartitionIsRefused(PartitionCase partitionCase) {
+        assertKinesisRefusesItsStreamArnRespelledIn("aws", "smoke-foreign", partitionCase);
+    }
+
+    private void assertKinesisRefusesItsStreamArnRespelledIn(String partition, String prefix,
+                                                             PartitionCase partitionCase) {
+        String region = offered(partitionCase, "kinesis");
+        String name = unique(prefix, partitionCase);
+        json11(region, "kinesis", "Kinesis_20131202.CreateStream",
+                "{\"StreamName\":\"" + name + "\",\"ShardCount\":1}")
+        .when().post("/").then().statusCode(200);
+        cleanup.register(() -> json11(region, "kinesis", "Kinesis_20131202.DeleteStream",
+                "{\"StreamName\":\"" + name + "\"}").when().post("/"));
+        AwsArnUtils.Arn own = AwsArnUtils.parse(json11(region, "kinesis", "Kinesis_20131202.DescribeStreamSummary",
+                "{\"StreamName\":\"" + name + "\"}")
+        .when().post("/").then().statusCode(200)
+            .extract().jsonPath().getString("StreamDescriptionSummary.StreamARN"));
+        String respelled = new AwsArnUtils.Arn(partition, own.service(), own.region(), own.accountId(), own.resource())
+                .toString();
+
+        Response refused = json11(region, "kinesis", "Kinesis_20131202.DescribeStreamSummary",
+                "{\"StreamARN\":\"" + respelled + "\"}")
+        .when().post("/");
+
+        assertEquals(400, refused.statusCode(), respelled + " was answered with " + refused.asString());
+        assertTrue(Set.of("InvalidArgumentException", "ResourceNotFoundException", "ValidationException")
+                .contains(refused.jsonPath().getString("__type")), respelled + ": " + refused.asString());
+    }
+
     @ParameterizedTest
     @MethodSource(PartitionMatrix.NON_COMMERCIAL_CASES)
     void firehoseDeliveryStreamArn(PartitionCase partitionCase) {
@@ -232,9 +276,10 @@ class PartitionCrossServiceSmokeIntegrationTest {
         .when().post("/v2/apis").then().statusCode(201).extract().response();
         String apiId = created.jsonPath().getString("apiId");
         cleanup.register(() -> signed(region, "apigateway").when().delete("/v2/apis/" + apiId));
+        // The default endpoint strategy names Floci's own execute-api host, region label included,
+        // so the region (and with it the partition) still reaches the API's data plane.
         String host = URI.create(created.jsonPath().getString("apiEndpoint")).getHost();
-        PartitionMatrix.assertHostIn(partitionCase, host);
-        assertEquals(apiId + ".execute-api." + region + "." + partitionCase.dnsSuffix(), host);
+        assertEquals(apiId + ".execute-api." + region + ".localhost.floci.io", host);
     }
 
     @ParameterizedTest
@@ -714,6 +759,26 @@ class PartitionCrossServiceSmokeIntegrationTest {
         cleanup.register(() -> json11(region, "cognito-idp", "AWSCognitoIdentityProviderService.DeleteUserPool",
                 "{\"UserPoolId\":\"" + poolId + "\"}").when().post("/"));
         PartitionMatrix.assertArnIn(partitionCase, created.jsonPath().getString("UserPool.Arn"));
+    }
+
+    @ParameterizedTest
+    @MethodSource(PartitionMatrix.NON_COMMERCIAL_CASES)
+    void cognitoIdentityDeveloperOpenIdIssuer(PartitionCase partitionCase) throws Exception {
+        String region = offered(partitionCase, "cognito-identity");
+        String name = unique("smoke-id-pool", partitionCase);
+        String poolId = json11(region, "cognito-identity", "AWSCognitoIdentityService.CreateIdentityPool",
+                "{\"IdentityPoolName\":\"" + name + "\",\"AllowUnauthenticatedIdentities\":false,"
+                        + "\"DeveloperProviderName\":\"login.example.com\"}")
+        .when().post("/").then().statusCode(200).extract().path("IdentityPoolId");
+        cleanup.register(() -> json11(region, "cognito-identity", "AWSCognitoIdentityService.DeleteIdentityPool",
+                "{\"IdentityPoolId\":\"" + poolId + "\"}").when().post("/"));
+        String token = json11(region, "cognito-identity",
+                "AWSCognitoIdentityService.GetOpenIdTokenForDeveloperIdentity",
+                "{\"IdentityPoolId\":\"" + poolId + "\",\"Logins\":{\"login.example.com\":\"workload-1\"}}")
+        .when().post("/").then().statusCode(200).extract().path("Token");
+        String payloadJson = Base64Url.decode(token.split("\\.")[1]);
+        String issuer = new ObjectMapper().readTree(payloadJson).get("iss").asString();
+        assertEquals("https://cognito-identity." + region + "." + partitionCase.dnsSuffix(), issuer);
     }
 
     @ParameterizedTest
@@ -1216,7 +1281,7 @@ class PartitionCrossServiceSmokeIntegrationTest {
     @MethodSource(PartitionMatrix.NON_COMMERCIAL_CASES)
     void eventBridgeV2EventBusArn(PartitionCase partitionCase) throws Exception {
         String region = offered(partitionCase, "events");
-        ObjectMapper cbor = new ObjectMapper(new CBORFactory());
+        ObjectMapper cbor = JacksonConfig.cborMapper();
         byte[] body = signed(region, "events")
             .header("smithy-protocol", "rpc-v2-cbor")
             .contentType("application/cbor")
@@ -1224,7 +1289,7 @@ class PartitionCrossServiceSmokeIntegrationTest {
             .body(cbor.writeValueAsBytes(Map.of("Name", unique("smoke-busv2", partitionCase))))
         .when().post("/service/AWSEventsV2/operation/CreateEventBus").then().statusCode(200)
             .extract().asByteArray();
-        PartitionMatrix.assertArnIn(partitionCase, cbor.readTree(body).path("EventBusArn").asText());
+        PartitionMatrix.assertArnIn(partitionCase, cbor.readTree(body).path("EventBusArn").asString());
     }
 
     @ParameterizedTest

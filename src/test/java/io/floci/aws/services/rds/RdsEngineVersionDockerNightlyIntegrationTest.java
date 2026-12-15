@@ -1,5 +1,6 @@
 package io.floci.aws.services.rds;
 
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -11,7 +12,6 @@ import software.amazon.awssdk.services.rds.model.DBInstance;
 import software.amazon.awssdk.services.rds.model.RdsException;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -35,11 +35,8 @@ class RdsEngineVersionDockerNightlyIntegrationTest {
     private static final String PASSWORD = "Passw0rd12345";
 
     @BeforeEach
-    void checkDocker() throws InterruptedException, ClassNotFoundException {
+    void checkDocker() throws InterruptedException {
         assumeDocker();
-        // DriverManager hands out only a driver this test's class loader can see, and after a Quarkus
-        // restart the one registered earlier belongs to another loader.
-        Class.forName("org.postgresql.Driver");
     }
 
     @Test
@@ -113,7 +110,7 @@ class RdsEngineVersionDockerNightlyIntegrationTest {
     }
 
     private static Connection connect(int port) throws SQLException {
-        return DriverManager.getConnection("jdbc:postgresql://127.0.0.1:" + port
+        return JdbcConnections.open("jdbc:postgresql://127.0.0.1:" + port
                 + "/appdb?sslmode=disable&connectTimeout=5&socketTimeout=5", "admin", PASSWORD);
     }
 

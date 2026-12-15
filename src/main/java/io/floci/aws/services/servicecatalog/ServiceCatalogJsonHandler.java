@@ -1,19 +1,21 @@
 package io.floci.aws.services.servicecatalog;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
+import java.util.function.Function;
 
 @ApplicationScoped
 public class ServiceCatalogJsonHandler {
@@ -63,7 +65,7 @@ public class ServiceCatalogJsonHandler {
                 case "DescribePortfolioShareStatus" -> shareStatusResponse(
                         service.describePortfolioShareStatus(text(request, "PortfolioShareToken")));
                 case "DescribeProduct" -> describeProductForUser(request);
-                case "DescribePortfolioShares" -> describePortfolioShares(request);
+                case "DescribePortfolioShares" -> describePortfolioShares(request, region, accountId);
                 case "ListPortfoliosForProduct" -> listPortfoliosForProduct(text(request, "ProductId"));
                 case "CopyProduct" -> copyProductResponse(service.copyProduct(request, region, accountId));
                 case "DescribeProvisioningArtifact" -> describeProvisioningArtifact(request);
@@ -145,22 +147,32 @@ public class ServiceCatalogJsonHandler {
         }
     }
 
-    private Response listPortfolios(JsonNode request, String region, String accountId) {
+    /**
+     * Pages one Service Catalog listing with the bounds the model pins on it: {@code PageSize} of 0 means
+     * "no size given", the page defaults to and caps at 100, the minted cursor is a {@code PageToken} the
+     * model bounds at 2,024 characters, and every refusal is the service's only modeled page error.
+     */
+    private Response pagedListing(JsonNode request, String listKey, List<ObjectNode> rows,
+                                  Function<ObjectNode, String> cursorOf, String namespace) {
         Integer pageSize = Pagination.parseMaxResults(request, "PageSize", "InvalidParametersException");
         if (pageSize != null && pageSize == 0) {
             pageSize = null;
         }
         String pageToken = Pagination.parseNextToken(request, "PageToken", "InvalidParametersException");
-        PaginatedResult<ObjectNode> page = Pagination.paginate(service.listPortfolios(region, accountId),
-                item -> text(item, "Id"), pageSize, pageToken, 100, 100, 2024, "InvalidParametersException",
-                "ListPortfolios:" + accountId + ":" + region);
+        PaginatedResult<ObjectNode> page = Pagination.paginate(rows, cursorOf, pageSize, pageToken,
+                100, 100, 2024, "InvalidParametersException", namespace);
         ObjectNode response = objectMapper.createObjectNode();
-        ArrayNode details = response.putArray("PortfolioDetails");
+        ArrayNode details = response.putArray(listKey);
         page.items().forEach(details::add);
         if (page.nextToken() != null) {
             response.put("NextPageToken", page.nextToken());
         }
         return Response.ok(response).build();
+    }
+
+    private Response listPortfolios(JsonNode request, String region, String accountId) {
+        return pagedListing(request, "PortfolioDetails", service.listPortfolios(region, accountId),
+                item -> text(item, "Id"), "ListPortfolios:" + accountId + ":" + region);
     }
 
     private Response listPortfolios(String region, String accountId) {
@@ -170,8 +182,14 @@ public class ServiceCatalogJsonHandler {
         return Response.ok(response).build();
     }
 
+    /** A portfolio's detail, with its tags beside it, as DescribePortfolio and UpdatePortfolio answer them. */
     private Response portfolioResponse(ObjectNode portfolio) {
-        return Response.ok(objectMapper.createObjectNode().set("PortfolioDetail", portfolio)).build();
+        ObjectNode response = objectMapper.createObjectNode();
+        response.set("PortfolioDetail", portfolio);
+        if (portfolio.has("Tags")) {
+            response.set("Tags", portfolio.get("Tags").deepCopy());
+        }
+        return Response.ok(response).build();
     }
 
     private Response listProducts() {
@@ -196,8 +214,8 @@ public class ServiceCatalogJsonHandler {
         JsonNode ids = product.path("ProvisioningArtifactIds");
         JsonNode names = product.path("ProvisioningArtifactNames");
         for (int i = 0; i < ids.size(); i++) {
-            artifacts.add(objectMapper.createObjectNode().put("Id", ids.get(i).asText())
-                    .put("Name", i < names.size() ? names.get(i).asText() : "")
+            artifacts.add(objectMapper.createObjectNode().put("Id", JsonNodes.asText(ids.get(i)))
+                    .put("Name", i < names.size() ? JsonNodes.asText(names.get(i)) : "")
                     .put("Active", true).put("Type", "CLOUD_FORMATION_TEMPLATE"));
         }
         return Response.ok(response).build();
@@ -219,12 +237,16 @@ public class ServiceCatalogJsonHandler {
     private Response productResponse(ObjectNode product) {
         ObjectNode response = objectMapper.createObjectNode();
         response.set("ProductViewDetail", productView(product));
+        // DescribeProductAsAdmin and UpdateProduct answer the product's tags beside its view.
+        if (product.has("Tags")) {
+            response.set("Tags", product.get("Tags").deepCopy());
+        }
         ArrayNode artifacts = response.putArray("ProvisioningArtifactDetails");
         JsonNode ids = product.path("ProvisioningArtifactIds");
         JsonNode names = product.path("ProvisioningArtifactNames");
         for (int i = 0; i < ids.size(); i++) {
-            artifacts.add(objectMapper.createObjectNode().put("Id", ids.get(i).asText())
-                    .put("Name", i < names.size() ? names.get(i).asText() : "")
+            artifacts.add(objectMapper.createObjectNode().put("Id", JsonNodes.asText(ids.get(i)))
+                    .put("Name", i < names.size() ? JsonNodes.asText(names.get(i)) : "")
                     .put("Active", true).put("Type", "CLOUD_FORMATION_TEMPLATE"));
         }
         return Response.ok(response).build();
@@ -232,7 +254,7 @@ public class ServiceCatalogJsonHandler {
 
     private ObjectNode productView(ObjectNode product) {
         ObjectNode summary = product.deepCopy();
-        summary.put("ProductId", product.path("Id").asText());
+        summary.put("ProductId", JsonNodes.asText(product.path("Id")));
         ObjectNode view = objectMapper.createObjectNode();
         view.set("ProductViewSummary", summary);
         view.put("Status", "AVAILABLE");
@@ -252,14 +274,14 @@ public class ServiceCatalogJsonHandler {
 
     private Response shareResponse(ObjectNode share) {
         return Response.ok(objectMapper.createObjectNode()
-                .put("PortfolioShareToken", share.path("PortfolioShareToken").asText())
-                .put("Status", share.path("Status").asText())).build();
+                .put("PortfolioShareToken", JsonNodes.asText(share.path("PortfolioShareToken")))
+                .put("Status", JsonNodes.asText(share.path("Status")))).build();
     }
 
     private Response shareStatusResponse(ObjectNode share) {
         return Response.ok(objectMapper.createObjectNode()
-                .put("PortfolioShareToken", share.path("PortfolioShareToken").asText())
-                .put("Status", share.path("Status").asText())).build();
+                .put("PortfolioShareToken", JsonNodes.asText(share.path("PortfolioShareToken")))
+                .put("Status", JsonNodes.asText(share.path("Status")))).build();
     }
 
     private Response empty(Runnable operation) {
@@ -269,7 +291,7 @@ public class ServiceCatalogJsonHandler {
 
     private String text(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
-        return value == null || value.isNull() ? null : value.asText();
+        return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 
     private Response describeProductForUser(JsonNode request) {
@@ -285,16 +307,15 @@ public class ServiceCatalogJsonHandler {
         JsonNode names = product.path("ProvisioningArtifactNames");
         for (int i = 0; i < ids.size(); i++) {
             artifacts.add(objectMapper.createObjectNode()
-                    .put("Id", ids.get(i).asText())
-                    .put("Name", i < names.size() ? names.get(i).asText() : "")
-                    .put("CreatedTime", product.path("CreatedTime").asDouble(0.0)));
+                    .put("Id", JsonNodes.asText(ids.get(i)))
+                    .put("Name", i < names.size() ? JsonNodes.asText(names.get(i)) : "")
+                    .put("CreatedTime", JsonNodes.asDouble(product.path("CreatedTime"), 0.0)));
         }
         return Response.ok(response).build();
     }
 
-    private Response describePortfolioShares(JsonNode request) {
-        ObjectNode response = objectMapper.createObjectNode();
-        ArrayNode details = response.putArray("PortfolioShareDetails");
+    private Response describePortfolioShares(JsonNode request, String region, String accountId) {
+        String portfolioId = text(request, "PortfolioId");
         String type = text(request, "Type");
         // Validated only when supplied: botocore marks Type required, but this emulator has
         // always treated it as an optional filter and tests pin that leniency (lesson 3's
@@ -304,8 +325,20 @@ public class ServiceCatalogJsonHandler {
             ServiceCatalogService.requireEnum(type, "Type",
                     ServiceCatalogService.DESCRIBE_PORTFOLIO_SHARE_TYPES);
         }
-        service.describePortfolioShares(text(request, "PortfolioId"), type).forEach(details::add);
-        return Response.ok(response).build();
+        // The type and principal together are what the share store keys a row under, so they are the only
+        // cursor unique per row: the modeled OrganizationNode.Value pattern takes an account id under every
+        // node type, so one id can sit under two share types, and either half alone would put two shares
+        // on one cursor and drop the second past every page.
+        // The filter the token was minted under belongs in the namespace for the same reason: a cursor
+        // read back against a different filter names a position in a listing the caller is not walking,
+        // and every ACCOUNT cursor sorts before an ORGANIZATIONAL_UNIT one, so the resume would answer an
+        // empty final page while account shares are still unread. PageSize stays out of it, so a caller
+        // may shrink or grow the page between requests.
+        String filter = type == null ? "ALL" : type;
+        return pagedListing(request, "PortfolioShareDetails",
+                service.describePortfolioShares(portfolioId, type),
+                item -> text(item, "Type") + ":" + text(item, "PrincipalId"),
+                "DescribePortfolioShares:" + accountId + ":" + region + ":" + portfolioId + ":" + filter);
     }
 
     private Response listPortfoliosForProduct(String productId) {
@@ -329,14 +362,14 @@ public class ServiceCatalogJsonHandler {
         int index = -1;
         if (artifactId != null) {
             for (int i = 0; i < ids.size(); i++) {
-                if (artifactId.equals(ids.get(i).asText())) {
+                if (artifactId.equals(JsonNodes.asText(ids.get(i)))) {
                     index = i;
                     break;
                 }
             }
         } else if (artifactName != null) {
             for (int i = 0; i < names.size(); i++) {
-                if (artifactName.equals(names.get(i).asText())) {
+                if (artifactName.equals(JsonNodes.asText(names.get(i)))) {
                     index = i;
                     break;
                 }
@@ -347,10 +380,10 @@ public class ServiceCatalogJsonHandler {
                     "Unknown provisioning artifact: " + (artifactId != null ? artifactId : artifactName), 400);
         }
         ObjectNode detail = objectMapper.createObjectNode();
-        detail.put("Id", ids.get(index).asText());
-        detail.put("Name", index < names.size() ? names.get(index).asText() : "");
+        detail.put("Id", JsonNodes.asText(ids.get(index)));
+        detail.put("Name", index < names.size() ? JsonNodes.asText(names.get(index)) : "");
         detail.put("Type", "CLOUD_FORMATION_TEMPLATE");
-        detail.put("CreatedTime", product.path("CreatedTime").asDouble());
+        detail.put("CreatedTime", JsonNodes.asDouble(product.path("CreatedTime"), 0.0));
         detail.put("Active", true);
         ObjectNode response = objectMapper.createObjectNode();
         response.set("ProvisioningArtifactDetail", detail);
@@ -396,20 +429,20 @@ public class ServiceCatalogJsonHandler {
     private Response createProvisionedProductPlan(JsonNode request, String region, String accountId) {
         ObjectNode plan = service.createProvisionedProductPlan(request, region, accountId);
         ObjectNode response = objectMapper.createObjectNode();
-        response.put("PlanId", plan.path("PlanId").asText());
-        response.put("PlanName", plan.path("PlanName").asText());
-        response.put("ProvisionProductId", plan.path("ProvisionProductId").asText());
-        response.put("ProvisionedProductName", plan.path("ProvisionedProductName").asText());
-        response.put("ProvisioningArtifactId", plan.path("ProvisioningArtifactId").asText());
+        response.put("PlanId", JsonNodes.asText(plan.path("PlanId")));
+        response.put("PlanName", JsonNodes.asText(plan.path("PlanName")));
+        response.put("ProvisionProductId", JsonNodes.asText(plan.path("ProvisionProductId")));
+        response.put("ProvisionedProductName", JsonNodes.asText(plan.path("ProvisionedProductName")));
+        response.put("ProvisioningArtifactId", JsonNodes.asText(plan.path("ProvisioningArtifactId")));
         return Response.ok(response).build();
     }
 
     private Response createServiceActionResponse(ObjectNode action) {
         ObjectNode summary = objectMapper.createObjectNode();
-        summary.put("Id", action.path("Id").asText());
-        summary.put("Name", action.path("Name").asText());
-        summary.put("DefinitionType", action.path("DefinitionType").asText());
-        summary.put("Description", action.path("Description").asText());
+        summary.put("Id", JsonNodes.asText(action.path("Id")));
+        summary.put("Name", JsonNodes.asText(action.path("Name")));
+        summary.put("DefinitionType", JsonNodes.asText(action.path("DefinitionType")));
+        summary.put("Description", JsonNodes.asText(action.path("Description")));
         ObjectNode detail = objectMapper.createObjectNode();
         detail.set("Definition", action.path("Definition"));
         detail.set("ServiceActionSummary", summary);
@@ -419,12 +452,12 @@ public class ServiceCatalogJsonHandler {
     private Response describeConstraint(JsonNode request) {
         ObjectNode constraint = service.describeConstraint(text(request, "Id"));
         ObjectNode detail = objectMapper.createObjectNode();
-        detail.put("ConstraintId", constraint.path("ConstraintId").asText());
-        detail.put("Description", constraint.path("Description").asText());
-        detail.put("Owner", constraint.path("Owner").asText());
-        detail.put("PortfolioId", constraint.path("PortfolioId").asText());
-        detail.put("ProductId", constraint.path("ProductId").asText());
-        detail.put("Type", constraint.path("Type").asText());
+        detail.put("ConstraintId", JsonNodes.asText(constraint.path("ConstraintId")));
+        detail.put("Description", JsonNodes.asText(constraint.path("Description")));
+        detail.put("Owner", JsonNodes.asText(constraint.path("Owner")));
+        detail.put("PortfolioId", JsonNodes.asText(constraint.path("PortfolioId")));
+        detail.put("ProductId", JsonNodes.asText(constraint.path("ProductId")));
+        detail.put("Type", JsonNodes.asText(constraint.path("Type")));
         ObjectNode response = objectMapper.createObjectNode();
         response.set("ConstraintDetail", detail);
         response.put("Status", "AVAILABLE");
@@ -444,9 +477,9 @@ public class ServiceCatalogJsonHandler {
         JsonNode names = product.path("ProvisioningArtifactNames");
         for (int i = 0; i < ids.size(); i++) {
             artifacts.add(objectMapper.createObjectNode()
-                    .put("Id", ids.get(i).asText())
-                    .put("Name", i < names.size() ? names.get(i).asText() : "")
-                    .put("CreatedTime", product.path("CreatedTime").asDouble(0.0)));
+                    .put("Id", JsonNodes.asText(ids.get(i)))
+                    .put("Name", i < names.size() ? JsonNodes.asText(names.get(i)) : "")
+                    .put("CreatedTime", JsonNodes.asDouble(product.path("CreatedTime"), 0.0)));
         }
         return Response.ok(response).build();
     }
@@ -461,24 +494,24 @@ public class ServiceCatalogJsonHandler {
     private Response describeProvisionedProductPlan(JsonNode request) {
         ObjectNode plan = service.describeProvisionedProductPlan(text(request, "PlanId"));
         ObjectNode details = objectMapper.createObjectNode();
-        details.put("PlanId", plan.path("Id").asText());
+        details.put("PlanId", JsonNodes.asText(plan.path("Id")));
         if (plan.has("PlanName")) {
-            details.put("PlanName", plan.get("PlanName").asText());
+            details.put("PlanName", JsonNodes.asText(plan.get("PlanName")));
         }
         if (plan.has("ProductId")) {
-            details.put("ProductId", plan.get("ProductId").asText());
+            details.put("ProductId", JsonNodes.asText(plan.get("ProductId")));
         }
         if (plan.has("ProvisionProductId")) {
-            details.put("ProvisionProductId", plan.get("ProvisionProductId").asText());
+            details.put("ProvisionProductId", JsonNodes.asText(plan.get("ProvisionProductId")));
         }
         if (plan.has("ProvisionedProductName")) {
-            details.put("ProvisionProductName", plan.get("ProvisionedProductName").asText());
+            details.put("ProvisionProductName", JsonNodes.asText(plan.get("ProvisionedProductName")));
         }
         if (plan.has("ProvisioningArtifactId")) {
-            details.put("ProvisioningArtifactId", plan.get("ProvisioningArtifactId").asText());
+            details.put("ProvisioningArtifactId", JsonNodes.asText(plan.get("ProvisioningArtifactId")));
         }
         if (plan.has("CreatedTime")) {
-            details.put("CreatedTime", plan.get("CreatedTime").asDouble());
+            details.put("CreatedTime", JsonNodes.asDouble(plan.get("CreatedTime"), 0.0));
         }
         ObjectNode response = objectMapper.createObjectNode();
         response.set("ProvisionedProductPlanDetails", details);
@@ -494,13 +527,13 @@ public class ServiceCatalogJsonHandler {
             for (JsonNode param : storedParams) {
                 ObjectNode p = objectMapper.createObjectNode();
                 if (param.has("Name")) {
-                    p.put("ParameterKey", param.get("Name").asText());
+                    p.put("ParameterKey", JsonNodes.asText(param.get("Name")));
                 }
                 if (param.has("Description")) {
-                    p.put("Description", param.get("Description").asText());
+                    p.put("Description", JsonNodes.asText(param.get("Description")));
                 }
                 if (param.has("Type")) {
-                    p.put("ParameterType", param.get("Type").asText());
+                    p.put("ParameterType", JsonNodes.asText(param.get("Type")));
                 }
                 params.add(p);
             }
@@ -516,7 +549,7 @@ public class ServiceCatalogJsonHandler {
     }
 
     private Response recordResponse(ObjectNode result) {
-        ObjectNode record = service.describeRecord(result.path("RecordId").asText());
+        ObjectNode record = service.describeRecord(JsonNodes.asText(result.path("RecordId")));
         return Response.ok(objectMapper.createObjectNode().set("RecordDetail", record)).build();
     }
 
@@ -580,8 +613,8 @@ public class ServiceCatalogJsonHandler {
         ArrayNode summaries = response.putArray("LaunchPathSummaries");
         service.listPortfoliosForProduct(productId).forEach(portfolio -> {
             ObjectNode summary = objectMapper.createObjectNode();
-            summary.put("Id", portfolio.path("Id").asText());
-            summary.put("Name", portfolio.path("DisplayName").asText());
+            summary.put("Id", JsonNodes.asText(portfolio.path("Id")));
+            summary.put("Name", JsonNodes.asText(portfolio.path("DisplayName")));
             if (portfolio.has("Tags")) {
                 summary.set("Tags", portfolio.get("Tags").deepCopy());
             }
@@ -601,8 +634,8 @@ public class ServiceCatalogJsonHandler {
         ArrayNode nodes = response.putArray("OrganizationNodes");
         service.describePortfolioShares(text(request, "PortfolioId"), nodeType).forEach(share -> {
             ObjectNode node = objectMapper.createObjectNode();
-            node.put("Type", share.path("Type").asText());
-            node.put("Value", share.path("PrincipalId").asText());
+            node.put("Type", JsonNodes.asText(share.path("Type")));
+            node.put("Value", JsonNodes.asText(share.path("PrincipalId")));
             nodes.add(node);
         });
         return Response.ok(response).build();
@@ -628,7 +661,7 @@ public class ServiceCatalogJsonHandler {
         int pageSize = 20;
         JsonNode pageSizeNode = request.get("PageSize");
         if (pageSizeNode != null && pageSizeNode.isInt()) {
-            pageSize = Math.max(0, Math.min(20, pageSizeNode.asInt()));
+            pageSize = Math.max(0, Math.min(20, JsonNodes.asInt(pageSizeNode, 0)));
         }
         String pageToken = text(request, "PageToken");
         int offset = 0;
@@ -678,21 +711,21 @@ public class ServiceCatalogJsonHandler {
         service.listRecordHistory().forEach(source -> {
             ObjectNode record = objectMapper.createObjectNode();
             boolean storedRecord = source.hasNonNull("RecordId");
-            record.put("ProvisionedProductId", source.path(storedRecord ? "ProvisionedProductId" : "Id").asText());
-            record.put("ProvisionedProductName", source.path(storedRecord ? "ProvisionedProductName" : "Name").asText());
-            String productType = source.path(storedRecord ? "ProvisionedProductType" : "Type").asText(null);
+            record.put("ProvisionedProductId", JsonNodes.asText(source.path(storedRecord ? "ProvisionedProductId" : "Id")));
+            record.put("ProvisionedProductName", JsonNodes.asText(source.path(storedRecord ? "ProvisionedProductName" : "Name")));
+            String productType = JsonNodes.asText(source.path(storedRecord ? "ProvisionedProductType" : "Type"), null);
             if (productType != null) {
                 record.put("ProvisionedProductType", productType);
             }
-            record.put("ProductId", source.path("ProductId").asText());
-            record.put("ProvisioningArtifactId", source.path("ProvisioningArtifactId").asText());
-            record.put("CreatedTime", source.path("CreatedTime").asDouble());
-            record.put("Status", storedRecord ? source.path("Status").asText() : "SUCCEEDED");
+            record.put("ProductId", JsonNodes.asText(source.path("ProductId")));
+            record.put("ProvisioningArtifactId", JsonNodes.asText(source.path("ProvisioningArtifactId")));
+            record.put("CreatedTime", JsonNodes.asDouble(source.path("CreatedTime"), 0.0));
+            record.put("Status", storedRecord ? JsonNodes.asText(source.path("Status")) : "SUCCEEDED");
             if (storedRecord) {
-                record.put("RecordId", source.path("RecordId").asText());
-                record.put("RecordType", source.path("RecordType").asText());
+                record.put("RecordId", JsonNodes.asText(source.path("RecordId")));
+                record.put("RecordType", JsonNodes.asText(source.path("RecordType")));
                 if (source.hasNonNull("UpdatedTime")) {
-                    record.put("UpdatedTime", source.path("UpdatedTime").asDouble());
+                    record.put("UpdatedTime", JsonNodes.asDouble(source.path("UpdatedTime"), 0.0));
                 }
             }
             details.add(record);
@@ -712,12 +745,12 @@ public class ServiceCatalogJsonHandler {
         ArrayNode summaries = response.putArray("ServiceActionSummaries");
         service.listServiceActions().forEach(action -> {
             ObjectNode summary = objectMapper.createObjectNode();
-            summary.put("Id", action.path("Id").asText());
+            summary.put("Id", JsonNodes.asText(action.path("Id")));
             if (action.has("Name")) {
-                summary.put("Name", action.get("Name").asText());
+                summary.put("Name", JsonNodes.asText(action.get("Name")));
             }
             if (action.has("Description")) {
-                summary.put("Description", action.get("Description").asText());
+                summary.put("Description", JsonNodes.asText(action.get("Description")));
             }
             summary.put("DefinitionType", "SSM_AUTOMATION");
             summaries.add(summary);
@@ -738,7 +771,7 @@ public class ServiceCatalogJsonHandler {
         JsonNode ids = product.path("ProvisioningArtifactIds");
         boolean found = false;
         for (JsonNode id : ids) {
-            if (artifactId.equals(id.asText())) {
+            if (artifactId.equals(JsonNodes.asText(id))) {
                 found = true;
                 break;
             }
@@ -761,7 +794,7 @@ public class ServiceCatalogJsonHandler {
 
     private Response scanProvisionedProducts(JsonNode request) {
         List<ObjectNode> all = service.scanProvisionedProducts();
-        int pageSize = request.path("PageSize").asInt(0);
+        int pageSize = JsonNodes.asInt(request.path("PageSize"), 0);
         int offset = 0;
         String pageToken = text(request, "PageToken");
         if (pageToken != null && !pageToken.isBlank()) {
@@ -790,7 +823,7 @@ public class ServiceCatalogJsonHandler {
         ObjectNode detail = objectMapper.createObjectNode();
         detail.put("ConstraintId", id);
         if (constraint.has("Description")) {
-            detail.put("Description", constraint.get("Description").asText());
+            detail.put("Description", JsonNodes.asText(constraint.get("Description")));
         }
         detail.put("Owner", accountId);
         detail.put("PortfolioId", text(constraint, "PortfolioId"));
@@ -813,9 +846,9 @@ public class ServiceCatalogJsonHandler {
     private Response updateProvisionedProductProperties(JsonNode request) {
         ObjectNode result = service.updateProvisionedProductProperties(text(request, "ProvisionedProductId"), request);
         ObjectNode response = objectMapper.createObjectNode();
-        response.put("ProvisionedProductId", result.path("Id").asText());
+        response.put("ProvisionedProductId", JsonNodes.asText(result.path("Id")));
         response.set("ProvisionedProductProperties", result.path("ProvisionedProductProperties"));
-        response.put("RecordId", result.path("RecordId").asText());
+        response.put("RecordId", JsonNodes.asText(result.path("RecordId")));
         response.put("Status", "SUCCEEDED");
         return Response.ok(response).build();
     }
@@ -823,12 +856,12 @@ public class ServiceCatalogJsonHandler {
     private Response updateServiceAction(JsonNode request) {
         ObjectNode action = service.updateServiceAction(text(request, "Id"), request);
         ObjectNode summary = objectMapper.createObjectNode();
-        summary.put("Id", action.path("Id").asText());
+        summary.put("Id", JsonNodes.asText(action.path("Id")));
         if (action.has("Name")) {
-            summary.put("Name", action.get("Name").asText());
+            summary.put("Name", JsonNodes.asText(action.get("Name")));
         }
         if (action.has("Description")) {
-            summary.put("Description", action.get("Description").asText());
+            summary.put("Description", JsonNodes.asText(action.get("Description")));
         }
         summary.put("DefinitionType", "SSM_AUTOMATION");
         ObjectNode detail = objectMapper.createObjectNode();
@@ -851,8 +884,8 @@ public class ServiceCatalogJsonHandler {
         String token = text(request, "CopyProductToken");
         ObjectNode record = service.describeCopyProductStatus(token);
         ObjectNode response = objectMapper.createObjectNode();
-        response.put("CopyProductStatus", record.path("Status").asText("SUCCEEDED"));
-        String targetProductId = record.path("TargetProductId").asText("");
+        response.put("CopyProductStatus", JsonNodes.asText(record.path("Status"), "SUCCEEDED"));
+        String targetProductId = JsonNodes.asText(record.path("TargetProductId"), "");
         if (!targetProductId.isEmpty()) {
             response.put("TargetProductId", targetProductId);
         }

@@ -1,8 +1,9 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -14,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 
 class CfnApiShapeConverterTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
     void ecsAliasesAndOpaqueVolumeOptionsKeepTheirApiShape() throws Exception {
@@ -42,7 +43,7 @@ class CfnApiShapeConverterTest {
                  "s3filesVolumeConfiguration":{"bucketName":"bucket"}}
                 """), CfnApiShapeConverter.convert(properties, rules));
         assertEquals("2049", properties.path("EFSVolumeConfiguration")
-                .path("TransitEncryptionPort").asText());
+                .path("TransitEncryptionPort").asString());
     }
 
     @Test
@@ -89,6 +90,6 @@ class CfnApiShapeConverterTest {
         assertEquals(Map.of("managedScaling", Map.of(
                 "status", "ENABLED", "targetCapacity", 80, "scalingStep", 1.5,
                 "settings", List.of(true, 2, Map.of("name", "x")))), converted);
-        assertEquals("", properties.path("ManagedScaling").path("Empty").asText());
+        assertEquals("", properties.path("ManagedScaling").path("Empty").asString());
     }
 }

@@ -55,7 +55,7 @@ class EmrPrestoRoutesTest {
         AppUiRoute route = routes.route(HOST, "http");
 
         assertEquals(404, route.status());
-        assertEquals(String.format(EmrQueryEngineRoutes.NO_SUCH_CLUSTER, CLUSTER, "Presto"), route.refusal());
+        assertEquals(String.format(EmrClusterHostRoutes.NO_SUCH_CLUSTER, CLUSTER, "Presto"), route.refusal());
         verify(clusters, never()).queryEngineInterface(anyString(), anyInt());
     }
 
@@ -67,7 +67,7 @@ class EmrPrestoRoutesTest {
         AppUiRoute route = routes.route(HOST, "https");
 
         assertEquals(403, route.status());
-        assertEquals(String.format(EmrQueryEngineRoutes.NOT_RUN, CLUSTER, "Presto", EmrPresto.NO_AUTHENTICATION),
+        assertEquals(String.format(EmrClusterHostRoutes.NOT_RUN, CLUSTER, "Presto", EmrPresto.NO_AUTHENTICATION),
                 route.refusal());
         verify(clusters, never()).queryEngineInterface(anyString(), anyInt());
         verify(clusters, never()).startPrimaryNode(anyString());

@@ -14,7 +14,7 @@ public class ServiceCatalog {
     private final Map<String, ServiceDescriptor> byExternalKey;
     private final Map<String, ServiceDescriptor> byStorageKey;
     private final Map<String, ServiceDescriptor> byCredentialScope;
-    private final Map<Class<?>, ServiceDescriptor> byResourceClass;
+    private final Map<Class<?>, List<ServiceDescriptor>> servicesByResourceClass;
     private final Map<String, ServiceDescriptor> byCborSdkServiceId;
     private final List<Map.Entry<String, ServiceDescriptor>> targetPrefixes;
 
@@ -24,7 +24,7 @@ public class ServiceCatalog {
         Map<String, ServiceDescriptor> external = new LinkedHashMap<>();
         Map<String, ServiceDescriptor> storage = new LinkedHashMap<>();
         Map<String, ServiceDescriptor> credentialScopes = new LinkedHashMap<>();
-        Map<Class<?>, ServiceDescriptor> resourceClasses = new LinkedHashMap<>();
+        Map<Class<?>, List<ServiceDescriptor>> resourceClasses = new LinkedHashMap<>();
         Map<String, ServiceDescriptor> cborSdkServiceIds = new LinkedHashMap<>();
         List<Map.Entry<String, ServiceDescriptor>> targets = new ArrayList<>();
         List<ServiceDescriptor> status = new ArrayList<>();
@@ -41,7 +41,7 @@ public class ServiceCatalog {
                 credentialScopes.put(scope, descriptor);
             }
             for (Class<?> resourceClass : descriptor.resourceClasses()) {
-                resourceClasses.put(resourceClass, descriptor);
+                resourceClasses.computeIfAbsent(resourceClass, key -> new ArrayList<>()).add(descriptor);
             }
             for (String serviceId : descriptor.cborSdkServiceIds()) {
                 cborSdkServiceIds.put(serviceId, descriptor);
@@ -68,7 +68,8 @@ public class ServiceCatalog {
         this.byExternalKey = Map.copyOf(external);
         this.byStorageKey = Map.copyOf(storage);
         this.byCredentialScope = Map.copyOf(credentialScopes);
-        this.byResourceClass = Map.copyOf(resourceClasses);
+        resourceClasses.replaceAll((resourceClass, services) -> List.copyOf(services));
+        this.servicesByResourceClass = Map.copyOf(resourceClasses);
         this.byCborSdkServiceId = Map.copyOf(cborSdkServiceIds);
         this.targetPrefixes = List.copyOf(targets);
     }
@@ -85,8 +86,18 @@ public class ServiceCatalog {
         return Optional.ofNullable(byCredentialScope.get(credentialScope));
     }
 
+    /**
+     * The service whose routes the resource class serves; empty for a class several services share, whose request is
+     * the service's it is signed for ({@link #servicesOf}).
+     */
     public Optional<ServiceDescriptor> byResourceClass(Class<?> resourceClass) {
-        return Optional.ofNullable(byResourceClass.get(resourceClass));
+        List<ServiceDescriptor> services = servicesOf(resourceClass);
+        return services.size() == 1 ? Optional.of(services.getFirst()) : Optional.empty();
+    }
+
+    /** Every service whose routes the resource class serves: GuardDuty, Macie and Security Hub share one. */
+    public List<ServiceDescriptor> servicesOf(Class<?> resourceClass) {
+        return resourceClass == null ? List.of() : servicesByResourceClass.getOrDefault(resourceClass, List.of());
     }
 
     public Optional<ServiceDescriptor> byCborSdkServiceId(String serviceId) {

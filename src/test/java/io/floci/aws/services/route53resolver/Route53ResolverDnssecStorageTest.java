@@ -1,11 +1,12 @@
 package io.floci.aws.services.route53resolver;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashSet;
 import java.util.List;
@@ -17,16 +18,16 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class Route53ResolverDnssecStorageTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ACCOUNT_ID = "000000000000";
 
     @Test
     void failedUpdatePreservesStoredValidationStatus() {
-        ObjectMapper objectMapper = new ObjectMapper();
+        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         InMemoryStorage<String, ObjectNode> dnssecConfigs = new InMemoryStorage<>() {
             @Override
             public synchronized void put(String key, ObjectNode value) {
-                if ("DISABLED".equals(value.path("ValidationStatus").asText())) {
+                if ("DISABLED".equals(value.path("ValidationStatus").asString())) {
                     throw new IllegalStateException("simulated storage write failure");
                 }
                 super.put(key, value);
@@ -47,10 +48,10 @@ class Route53ResolverDnssecStorageTest {
                 () -> service.updateResolverDnssecConfig(request, region, accountId));
 
         ObjectNode stored = dnssecConfigs.get(region + "::" + vpcId).orElseThrow();
-        assertEquals("ENABLED", stored.path("ValidationStatus").asText());
-        assertEquals(original.path("Id").asText(), stored.path("Id").asText());
+        assertEquals("ENABLED", stored.path("ValidationStatus").asString());
+        assertEquals(original.path("Id").asString(), stored.path("Id").asString());
         assertEquals("ENABLED", service.getResolverDnssecConfig(vpcId, region)
-                .path("ValidationStatus").asText());
+                .path("ValidationStatus").asString());
     }
 
     @Test
@@ -62,10 +63,10 @@ class Route53ResolverDnssecStorageTest {
         ObjectNode result = service.listResolverDnssecConfigs(null, null, null, "us-east-1");
         JsonNode east = result.path("ResolverDnssecConfigs");
         assertEquals(1, east.size());
-        assertEquals("vpc-east", east.get(0).path("ResourceId").asText());
-        assertEquals(ACCOUNT_ID, east.get(0).path("OwnerId").asText());
-        assertEquals("ENABLED", east.get(0).path("ValidationStatus").asText());
-        assertTrue(east.get(0).path("Id").asText().startsWith("rdsc-"));
+        assertEquals("vpc-east", east.get(0).path("ResourceId").asString());
+        assertEquals(ACCOUNT_ID, east.get(0).path("OwnerId").asString());
+        assertEquals("ENABLED", east.get(0).path("ValidationStatus").asString());
+        assertTrue(east.get(0).path("Id").asString().startsWith("rdsc-"));
         assertTrue(service.listResolverDnssecConfigs(null, null, null, "eu-west-1")
                 .path("ResolverDnssecConfigs").isEmpty());
     }
@@ -83,7 +84,7 @@ class Route53ResolverDnssecStorageTest {
                 MAPPER.createArrayNode().add(filter), null, null, "us-east-1");
         JsonNode matched = result.path("ResolverDnssecConfigs");
         assertEquals(1, matched.size());
-        assertEquals("vpc-b", matched.get(0).path("ResourceId").asText());
+        assertEquals("vpc-b", matched.get(0).path("ResourceId").asString());
         assertTrue(result.path("NextToken").isMissingNode());
     }
 
@@ -97,7 +98,7 @@ class Route53ResolverDnssecStorageTest {
         ObjectNode firstPage = service.listResolverDnssecConfigs(null,
                 MAPPER.getNodeFactory().numberNode(2), null, "us-east-1");
         assertEquals(2, firstPage.path("ResolverDnssecConfigs").size());
-        String token = firstPage.path("NextToken").asText(null);
+        String token = firstPage.path("NextToken").asString(null);
         assertTrue(token != null && !token.isBlank());
 
         ObjectNode secondPage = service.listResolverDnssecConfigs(null, null, token, "us-east-1");
@@ -123,7 +124,7 @@ class Route53ResolverDnssecStorageTest {
         assertEquals(Set.of("vpc-on", "vpc-local"), resourceIds(result.path("ResolverDnssecConfigs")));
         assertTrue(result.path("NextToken").isMissingNode(), "a disabled config takes no place on a page");
         assertEquals("DISABLED", service.getResolverDnssecConfig("vpc-off", "us-east-1")
-                .path("ValidationStatus").asText());
+                .path("ValidationStatus").asString());
     }
 
     private static Route53ResolverService service() {
@@ -139,7 +140,7 @@ class Route53ResolverDnssecStorageTest {
 
     private static Set<String> resourceIds(JsonNode configs) {
         Set<String> ids = new HashSet<>();
-        configs.forEach(config -> ids.add(config.path("ResourceId").asText()));
+        configs.forEach(config -> ids.add(config.path("ResourceId").asString()));
         return ids;
     }
 }

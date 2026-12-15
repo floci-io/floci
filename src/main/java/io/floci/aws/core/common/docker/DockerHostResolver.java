@@ -40,7 +40,7 @@ public class DockerHostResolver {
     }
 
     public String resolve() {
-        Optional<String> override = config.services().lambda().dockerHostOverride();
+        Optional<String> override = config.effectiveDockerHostOverride();
         if (override.isPresent() && !override.get().isBlank()) {
             LOG.debugv("Using configured docker host override: {0}", override.get());
             return override.get();
@@ -95,7 +95,7 @@ public class DockerHostResolver {
      * the address {@link #resolve()} gives.
      */
     public String resolveOn(String network) {
-        Optional<String> override = config.services().lambda().dockerHostOverride();
+        Optional<String> override = config.effectiveDockerHostOverride();
         if ((override.isEmpty() || override.get().isBlank()) && currentContainerNetworkResolver != null
                 && containerDetector.isRunningInContainer()) {
             Optional<String> address = currentContainerNetworkResolver.resolveContainerIpOn(network);

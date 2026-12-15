@@ -1,10 +1,8 @@
 package io.floci.aws.services.redshift;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
@@ -21,6 +19,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -61,7 +62,7 @@ class RedshiftEventServiceTest {
     private static final String TOPIC = "arn:aws:sns:us-east-1:000000000000:redshift-events";
     private static final BiPredicate<String, String> ALL_SOURCES_EXIST = (type, id) -> true;
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private SnsService sns;
     private ServiceCallAuthorizer authorizer;
     private MutableClock clock;
@@ -417,13 +418,13 @@ class RedshiftEventServiceTest {
         ArgumentCaptor<String> message = forClass(String.class);
         verify(sns).publish(eq(TOPIC), eq(null), message.capture(), eq("Amazon Redshift Notification"), eq("us-east-1"));
         JsonNode body = objectMapper.readTree(message.getValue());
-        assertEquals("cluster", body.get("Event Source").asText());
-        assertEquals("warehouse", body.get("Source ID").asText());
-        assertEquals("REDSHIFT-EVENT-2000", body.get("Event ID").asText());
-        assertEquals("INFO", body.get("Severity").asText());
-        assertEquals("management", body.get("Event Categories").get(0).asText());
-        assertEquals("2026-10-26 12:00:00.000", body.get("Event Time").asText());
-        assertEquals("Amazon Redshift cluster 'warehouse' created.", body.get("Event Message").asText());
+        assertEquals("cluster", body.get("Event Source").asString());
+        assertEquals("warehouse", body.get("Source ID").asString());
+        assertEquals("REDSHIFT-EVENT-2000", body.get("Event ID").asString());
+        assertEquals("INFO", body.get("Severity").asString());
+        assertEquals("management", body.get("Event Categories").get(0).asString());
+        assertEquals("2026-10-26 12:00:00.000", body.get("Event Time").asString());
+        assertEquals("Amazon Redshift cluster 'warehouse' created.", body.get("Event Message").asString());
     }
 
     @Test

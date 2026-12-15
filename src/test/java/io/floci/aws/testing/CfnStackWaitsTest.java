@@ -93,7 +93,8 @@ class CfnStackWaitsTest {
         CfnStackWaits.deleteStack(client, NAME);
 
         verify(client, times(2)).describeStacks(REQUEST);
-        verify(client).deleteStack(DeleteStackRequest.builder().stackName(stackId).build());
+        verify(client).deleteStack(argThat((DeleteStackRequest delete) ->
+                stackId.equals(delete.stackName()) && delete.clientRequestToken() != null));
         verify(client, times(2)).describeStacks(byId);
     }
 
@@ -110,6 +111,39 @@ class CfnStackWaitsTest {
         AssertionError failure = assertThrows(AssertionError.class, () -> CfnStackWaits.deleteStack(client, NAME));
 
         assertEquals("Stack " + stackId + " reached DELETE_FAILED instead of DELETE_COMPLETE: Version has an alias",
+                failure.getMessage());
+        verify(client).describeStacks(byId);
+    }
+
+    @Test
+    void sdkDeleteRetryReportsTheSameFailureAfterDeletionStarted() {
+        String stackId = "arn:aws:cloudformation:us-east-1:123456789012:stack/waiter-stack/id";
+        DescribeStacksRequest byId = DescribeStacksRequest.builder().stackName(stackId).build();
+        Stack failed = Stack.builder().stackId(stackId).stackStatus("DELETE_FAILED")
+                .stackStatusReason("Bucket is not empty").build();
+        when(client.describeStacks(REQUEST)).thenReturn(response(failed));
+        when(client.describeStacks(byId)).thenReturn(
+                response(Stack.builder().stackId(stackId).stackStatus("DELETE_IN_PROGRESS").build()), response(failed));
+
+        AssertionError failure = assertThrows(AssertionError.class, () -> CfnStackWaits.deleteStack(client, NAME));
+
+        assertEquals("Stack " + stackId + " reached DELETE_FAILED instead of DELETE_COMPLETE: Bucket is not empty",
+                failure.getMessage());
+        verify(client, times(2)).describeStacks(byId);
+    }
+
+    @Test
+    void sdkDeleteReportsFastRepeatFailureOnTheFirstPoll() {
+        String stackId = "retained-stack-id";
+        DescribeStacksRequest byId = DescribeStacksRequest.builder().stackName(stackId).build();
+        Stack failed = Stack.builder().stackId(stackId).stackStatus("DELETE_FAILED")
+                .stackStatusReason("Bucket is not empty").build();
+        when(client.describeStacks(REQUEST)).thenReturn(response(failed));
+        when(client.describeStacks(byId)).thenReturn(response(failed));
+
+        AssertionError failure = assertThrows(AssertionError.class, () -> CfnStackWaits.deleteStack(client, NAME));
+
+        assertEquals("Stack " + stackId + " reached DELETE_FAILED instead of DELETE_COMPLETE: Bucket is not empty",
                 failure.getMessage());
         verify(client).describeStacks(byId);
     }

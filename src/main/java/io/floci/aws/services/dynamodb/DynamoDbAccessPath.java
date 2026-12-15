@@ -1,17 +1,22 @@
 package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.dynamodb.model.GlobalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
 import io.floci.aws.services.dynamodb.model.LocalSecondaryIndex;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import tools.jackson.databind.JsonNode;
 
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 
 record DynamoDbAccessPath(String indexName, Kind kind, List<KeySchemaElement> keySchema,
-                          String projectionType, List<String> nonKeyAttributes) {
+                          String projectionType, List<String> nonKeyAttributes, Map<String, String> keyTypes) {
 
     enum Kind { TABLE, GLOBAL_SECONDARY_INDEX, LOCAL_SECONDARY_INDEX }
 
@@ -25,28 +30,80 @@ record DynamoDbAccessPath(String indexName, Kind kind, List<KeySchemaElement> ke
     // (characterised on real AWS, eu-west-1, 2026-09-02).
     static DynamoDbAccessPath resolve(TableDefinition table, String indexName, String missingIndexMessage) {
         if (indexName == null) {
-            return new DynamoDbAccessPath(null, Kind.TABLE, table.getKeySchema(), "ALL", List.of());
+            return new DynamoDbAccessPath(null, Kind.TABLE, table.getKeySchema(), "ALL", List.of(), Map.of());
         }
 
         GlobalSecondaryIndex gsi = table.findGsi(indexName).orElse(null);
         if (gsi != null) {
+            if (gsi.inAllocation()) {
+                throw new AwsException("ValidationException", missingIndexMessage, 400);
+            }
+            if (gsi.inBackfill()) {
+                throw new AwsException("ValidationException",
+                        "Cannot read from backfilling global secondary index: " + indexName, 400);
+            }
             return new DynamoDbAccessPath(indexName, Kind.GLOBAL_SECONDARY_INDEX,
-                    gsi.getKeySchema(), gsi.getProjectionType(), gsi.getNonKeyAttributes());
+                    gsi.getKeySchema(), gsi.getProjectionType(), gsi.getNonKeyAttributes(),
+                    keyTypes(table, gsi.getKeySchema()));
         }
 
         LocalSecondaryIndex lsi = table.findLsi(indexName).orElse(null);
         if (lsi != null) {
             return new DynamoDbAccessPath(indexName, Kind.LOCAL_SECONDARY_INDEX,
-                    lsi.getKeySchema(), lsi.getProjectionType(), lsi.getNonKeyAttributes());
+                    lsi.getKeySchema(), lsi.getProjectionType(), lsi.getNonKeyAttributes(),
+                    keyTypes(table, lsi.getKeySchema()));
         }
 
         throw new AwsException("ValidationException", missingIndexMessage, 400);
+    }
+
+    DynamoDbAccessPath(String indexName, Kind kind, List<KeySchemaElement> keySchema,
+                       String projectionType, List<String> nonKeyAttributes) {
+        this(indexName, kind, keySchema, projectionType, nonKeyAttributes, Map.of());
+    }
+
+    /** The membership of an item in a secondary index keyed by this schema. */
+    static DynamoDbAccessPath ofKeySchema(TableDefinition table, List<KeySchemaElement> keySchema) {
+        return new DynamoDbAccessPath(null, Kind.GLOBAL_SECONDARY_INDEX, keySchema, "ALL", List.of(),
+                keyTypes(table, keySchema));
+    }
+
+    private static Map<String, String> keyTypes(TableDefinition table, List<KeySchemaElement> keySchema) {
+        Map<String, String> types = new HashMap<>();
+        for (KeySchemaElement key : keySchema) {
+            String type = table.attributeType(key.getAttributeName());
+            if (type != null) {
+                types.put(key.getAttributeName(), type);
+            }
+        }
+        return types;
     }
 
     DynamoDbAccessPath {
         keySchema = keySchema != null ? List.copyOf(keySchema) : List.of();
         projectionType = projectionType != null ? projectionType : "ALL";
         nonKeyAttributes = nonKeyAttributes != null ? List.copyOf(nonKeyAttributes) : List.of();
+        keyTypes = keyTypes != null ? Map.copyOf(keyTypes) : Map.of();
+    }
+
+    /** An item is in an index when each key attribute is there with its defined type and a non-empty value. */
+    boolean contains(JsonNode item) {
+        for (KeySchemaElement key : keySchema) {
+            String name = key.getAttributeName();
+            if (!DynamoDbService.hasNonNullAttribute(item, name)) {
+                return false;
+            }
+            JsonNode value = item.get(name);
+            String type = keyTypes.get(name);
+            if (type != null && !value.has(type)) {
+                return false;
+            }
+            if ((value.has("S") && JsonNodes.asText(value.get("S")).isEmpty())
+                    || (value.has("B") && JsonNodes.asText(value.get("B")).isEmpty())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     String partitionKeyName() {
@@ -87,6 +144,12 @@ record DynamoDbAccessPath(String indexName, Kind kind, List<KeySchemaElement> ke
 
     boolean isGlobalSecondaryIndex() {
         return kind == Kind.GLOBAL_SECONDARY_INDEX;
+    }
+
+    boolean fetchesFromTable(TableDefinition table, String select, Collection<String> requestedAttributes) {
+        return kind == Kind.LOCAL_SECONDARY_INDEX && !"ALL".equals(projectionType)
+                && ("ALL_ATTRIBUTES".equals(select)
+                        || !projectedAttributeNames(table).containsAll(requestedAttributes));
     }
 
     Set<String> projectedAttributeNames(TableDefinition table) {

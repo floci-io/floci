@@ -1,7 +1,5 @@
 package io.floci.aws.services.s3;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
@@ -14,6 +12,8 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.UUID;
@@ -81,7 +81,7 @@ class S3NotificationDestinationIamEnforcementIntegrationTest {
             List<Message> ownMessages = sqsService.receiveMessage(ownQueueUrl, 1, 0, 0, REGION);
             assertFalse(ownMessages.isEmpty());
             JsonNode testEvent = objectMapper.readTree(ownMessages.getFirst().getBody());
-            assertEquals("s3:TestEvent", testEvent.path("Event").asText());
+            assertEquals("s3:TestEvent", testEvent.path("Event").asString());
             assertFalse(testEvent.has("Records"));
             assertTrue(sqsService.receiveMessage(otherQueueUrl, 1, 0, 0, REGION).isEmpty());
         } finally {

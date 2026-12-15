@@ -1,12 +1,12 @@
 package io.floci.aws.services.rds.proxy;
 
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -71,7 +71,7 @@ class RdsPostgresCancelIntegrationTest {
         properties.setProperty("user", "master");
         properties.setProperty("password", "Master123!");
         properties.setProperty("sslmode", "disable");
-        return DriverManager.getConnection("jdbc:postgresql://127.0.0.1:" + port + "/appdb", properties);
+        return JdbcConnections.open("jdbc:postgresql://127.0.0.1:" + port + "/appdb", properties);
     }
 
     /** Whether the backend runs the sleep, so a cancel sent now has a query to stop. */

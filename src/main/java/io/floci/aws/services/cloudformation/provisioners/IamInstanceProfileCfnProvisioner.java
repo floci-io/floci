@@ -1,47 +1,38 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext.NamedChange;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.InstanceProfile;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 
 /**
  * CloudFormation provisioning for {@code AWS::IAM::InstanceProfile}. {@code Ref} returns the
- * instance profile name (the primary identifier) and {@code Fn::GetAtt Arn} its arn. The declared
+ * instance profile name (the primary identifier) and {@code Fn::GetAtt Arn} its ARN. The declared
  * {@code Path} and {@code Roles} are applied, and the roles are detached before delete because IAM
  * refuses to delete a profile that still holds one.
  *
- * <p>{@code InstanceProfileName} and {@code Path} are both createOnly, so an update that changes
- * either, or drops an explicit name, replaces the profile: the new one is created and the displaced
- * one is deleted once the update commits (or restored on rollback), via {@link ReplacementCleanup}.
- * A rename creates the new name outright, and dropping the name (whether the profile was created
- * under an explicit one is recorded at create time) mints a generated one. A {@code Path}
- * change that keeps an explicit name is attempted with that same name, so {@code CreateInstanceProfile}
- * collides and IAM answers {@code EntityAlreadyExists}, exactly as CloudFormation surfaces that update.
+ * <p>The CloudFormation engine decides replacement from the template changes to the create-only
+ * {@code InstanceProfileName} and {@code Path} properties. A replacement uses the new explicit name
+ * or a freshly generated name when the updated template omits the name. The engine refuses a
+ * replacement that keeps the same explicit name, such as a named profile's {@code Path} change.
+ * {@link ReplacementCleanup} deletes the displaced profile on commit or restores the reference to
+ * it on rollback. A roles-only update reconciles the roles in place.
  */
 @ApplicationScoped
 public class IamInstanceProfileCfnProvisioner implements CfnResourceProvisioner {
 
     private static final String TYPE = "AWS::IAM::InstanceProfile";
-    /**
-     * Whether the profile was created under an explicit {@code InstanceProfileName}, recorded at
-     * create time so that dropping the name later reads as the createOnly change it is. Filtered
-     * out of the published attributes by the {@code __Floci} prefix, as the other provisioners do.
-     * Recorded rather than inferred from the id's shape: a generated name loses its
-     * {@code <stack>-<logicalId>-} prefix once that would push the name past 128 characters, so a
-     * shape check misreads every long-named stack as explicitly named and churns the profile on
-     * every update.
-     */
-    private static final String EXPLICIT_NAME_ATTR = "__FlociIamInstanceProfileExplicitName";
 
     private final IamService iamService;
 
@@ -69,24 +60,9 @@ public class IamInstanceProfileCfnProvisioner implements CfnResourceProvisioner 
                     "AWS::IAM::InstanceProfile requires at least one role in Roles.", 400);
         }
 
-        InstanceProfile prior = ctx.isUpdate() ? findProfile(ctx.priorPhysicalId()) : null;
-        boolean named = explicitName != null && !explicitName.isBlank();
-        boolean nameChanged = named && !explicitName.equals(ctx.priorPhysicalId());
-        // Dropping InstanceProfileName is a createOnly change too: a profile created under an explicit
-        // name (recorded at create time) that now declares none must be replaced with a generated
-        // name, not left standing under the old explicit one. A prior profile with no record (created
-        // before the record existed) is treated as unnamed: keeping it is the conservative outcome.
-        boolean nameDropped = !named && ctx.isUpdate()
-                && Boolean.parseBoolean(attributesBefore.get(EXPLICIT_NAME_ATTR));
-        boolean pathChanged = prior != null && !normalizePath(path).equals(prior.getPath());
-        if (prior != null && (nameChanged || nameDropped || pathChanged)) {
-            replaceProfile(r, ctx, explicitName, path, roles, attributesBefore);
-            return;
-        }
-
-        // A create-only name kept stable across updates: an unnamed profile keeps the name it was
-        // given rather than getting a fresh random one each update, which would orphan the first.
-        String name = ctx.stablePhysicalName(explicitName, r.getLogicalId(), 128, false);
+        NamedChange change = ctx.changes(TYPE, props, explicitName, r.getLogicalId(), 128, false,
+                UnaryOperator.identity());
+        String name = change.name();
         r.setPhysicalId(name);
 
         InstanceProfile profile;
@@ -95,39 +71,17 @@ public class IamInstanceProfileCfnProvisioner implements CfnResourceProvisioner 
         } catch (AwsException e) {
             // Only re-provisioning the same profile on update is tolerated; any other failure,
             // including a name collision with a profile outside this stack, propagates.
-            if (!ctx.reusesPriorEntity(name) || !"EntityAlreadyExists".equals(e.getErrorCode())) {
+            if (!ctx.isUpdate() || change.replaces() || !"EntityAlreadyExists".equals(e.getErrorCode())) {
                 throw e;
             }
             profile = iamService.getInstanceProfile(name);
         }
         r.getAttributes().put("Arn", profile.getArn());
-        r.getAttributes().put(EXPLICIT_NAME_ATTR, String.valueOf(named));
         reconcileRoles(name, profile.getRoleNames(), roles);
-        // Nothing was displaced here, so this only carries forward any delete an earlier failed
-        // rollback still owed; a genuine replacement is recorded in replaceProfile.
-        ReplacementCleanup.record(r, ctx, attributesBefore);
+        ReplacementCleanup.record(r, ctx, attributesBefore, change.replaces());
     }
 
-    /**
-     * Replaces the profile a createOnly change displaced: creates the new one and leaves the old for
-     * cleanup once the update commits. A rename uses the new explicit name; a dropped name or a Path
-     * change on an auto-named profile mints a fresh name. A Path change that keeps an explicit name
-     * is attempted with that same name, so {@code CreateInstanceProfile} collides and IAM answers
-     * {@code EntityAlreadyExists}, exactly as CloudFormation surfaces that update.
-     */
-    private void replaceProfile(StackResource r, ProvisionContext ctx, String explicitName,
-                                String path, List<String> roles, Map<String, String> attributesBefore) {
-        boolean named = explicitName != null && !explicitName.isBlank();
-        String replacementName = named ? explicitName : ctx.generatePhysicalName(r.getLogicalId(), 128, false);
-        r.setPhysicalId(replacementName);
-        InstanceProfile replacement = iamService.createInstanceProfile(replacementName, path);
-        r.getAttributes().put("Arn", replacement.getArn());
-        r.getAttributes().put(EXPLICIT_NAME_ATTR, String.valueOf(named));
-        reconcileRoles(replacementName, replacement.getRoleNames(), roles);
-        ReplacementCleanup.record(r, ctx, attributesBefore);
-    }
-
-    /** The prior profile, or null when it was deleted out of band so the update recreates it. */
+    /** Looks up a profile after a role detach reports {@code NoSuchEntity}. */
     private InstanceProfile findProfile(String name) {
         try {
             return iamService.getInstanceProfile(name);
@@ -172,14 +126,6 @@ public class IamInstanceProfileCfnProvisioner implements CfnResourceProvisioner 
                 throw e;
             }
         }
-    }
-
-    private static String normalizePath(String path) {
-        if (path == null || path.isEmpty()) {
-            return "/";
-        }
-        String withLeading = path.startsWith("/") ? path : "/" + path;
-        return withLeading.endsWith("/") ? withLeading : withLeading + "/";
     }
 
     @Override

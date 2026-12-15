@@ -1,10 +1,9 @@
 package io.floci.aws.services.lambda.launcher.kubernetes;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.JsonNode;
 
 import java.net.URI;
 import java.net.URLDecoder;
@@ -471,6 +470,6 @@ class EksTokenMinterTest {
     }
 
     private static JsonNode execNode(String yaml) throws Exception {
-        return new ObjectMapper(new YAMLFactory()).readTree(yaml);
+        return JacksonConfig.yamlMapper().readTree(yaml);
     }
 }

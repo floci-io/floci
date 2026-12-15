@@ -1,8 +1,8 @@
 package io.floci.aws.services.controltower.model;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import tools.jackson.databind.JsonNode;
 
 /**
  * A Control Tower enabled baseline (a baseline applied to an OU or the landing zone itself).

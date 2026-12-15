@@ -1,12 +1,15 @@
 package io.floci.aws.services.codedeploy;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.PaginatedResult;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
 
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
@@ -15,11 +18,18 @@ import static org.mockito.Mockito.when;
 
 class CodeDeployTagFilterHandlerTest {
 
-    @Test
-    void optionalTagFilterMembersRemainAbsent() throws Exception {
+    private static CodeDeployService serviceListingNothing() {
         CodeDeployService service = mock(CodeDeployService.class);
         when(service.listOnPremisesInstances(eq("us-east-1"), isNull(), anyList())).thenReturn(List.of());
-        ObjectMapper mapper = new ObjectMapper();
+        when(service.page(eq("ListOnPremisesInstances"), eq("us-east-1"), anyString(), anyList(), isNull()))
+                .thenReturn(new PaginatedResult<>(List.of(), null));
+        return service;
+    }
+
+    @Test
+    void optionalTagFilterMembersRemainAbsent() throws Exception {
+        CodeDeployService service = serviceListingNothing();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         CodeDeployJsonHandler handler = new CodeDeployJsonHandler(service, mapper);
 
         handler.handle("ListOnPremisesInstances", mapper.readTree("""
@@ -32,9 +42,8 @@ class CodeDeployTagFilterHandlerTest {
 
     @Test
     void explicitNullTagFiltersAreTreatedAsAbsent() throws Exception {
-        CodeDeployService service = mock(CodeDeployService.class);
-        when(service.listOnPremisesInstances(eq("us-east-1"), isNull(), anyList())).thenReturn(List.of());
-        ObjectMapper mapper = new ObjectMapper();
+        CodeDeployService service = serviceListingNothing();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         CodeDeployJsonHandler handler = new CodeDeployJsonHandler(service, mapper);
 
         handler.handle("ListOnPremisesInstances", mapper.readTree("{\"tagFilters\":null}"), "us-east-1");
@@ -44,9 +53,8 @@ class CodeDeployTagFilterHandlerTest {
 
     @Test
     void nullTagFilterMembersAreTreatedAsAbsent() throws Exception {
-        CodeDeployService service = mock(CodeDeployService.class);
-        when(service.listOnPremisesInstances(eq("us-east-1"), isNull(), anyList())).thenReturn(List.of());
-        ObjectMapper mapper = new ObjectMapper();
+        CodeDeployService service = serviceListingNothing();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         CodeDeployJsonHandler handler = new CodeDeployJsonHandler(service, mapper);
 
         handler.handle("ListOnPremisesInstances", mapper.readTree("""

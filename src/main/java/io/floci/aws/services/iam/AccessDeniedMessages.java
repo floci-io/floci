@@ -1,12 +1,13 @@
 package io.floci.aws.services.iam;
 
+import io.floci.aws.services.iam.IamPolicyEvaluator.Outcome;
+import io.floci.aws.services.iam.IamPolicyEvaluator.Refusal;
 import io.floci.aws.services.iam.IamPolicyEvaluator.SimulationDecision;
 import io.floci.aws.services.iam.IamService.HeldPolicies;
 import io.floci.aws.services.iam.IamService.HeldPolicy;
 import io.floci.aws.services.iam.model.CallerContext;
 
 import java.util.List;
-import java.util.Map;
 
 /**
  * The access denied message AWS returns when a policy refuses a call, and the end of it that names the
@@ -59,56 +60,49 @@ public final class AccessDeniedMessages {
     }
 
     /**
-     * Why {@code caller} may not perform {@code action} on {@code resource}, or null when it may, for a
-     * resource with no policy of its own. Each policy type is checked in turn, service control policies,
-     * identity policies, permissions boundary, then session policy, and the first that refuses names the
-     * reason, by its explicit deny or by the allow it lacks. So identity policies with no allow win over
-     * an explicit deny in the boundary (measured for {@code lambda:PassNetworkConnector}). AWS names one
-     * of several denying identity policies at random, and this names the first in {@code held}, which is
-     * null when the caller holds no policies by ARN.
+     * The end of the message naming {@code refusal}, the policy type that refused {@code action} as the decision
+     * record gives it ({@link IamPolicyEvaluator.DecisionRecord#refusal}), by its explicit deny or by the allow it
+     * lacks; null for no refusal. An identity policy's explicit deny names the managed policy that holds the denying
+     * statement by its ARN, and a boundary's names the boundary's, as AWS does; an inline policy, and a document
+     * {@code held} does not hold by ARN, name none. AWS names one of several denying identity policies at random, and
+     * this names the one the record's statement is in.
      */
-    public static String firstRefusal(IamPolicyEvaluator evaluator, CallerContext caller,
-                                      HeldPolicies held, String action, String resource,
-                                      Map<String, List<String>> context) {
-        for (List<String> level : caller.scpLevels() == null ? List.<List<String>>of() : caller.scpLevels()) {
-            SimulationDecision decision = level.isEmpty()
-                    ? SimulationDecision.ALLOWED : simulate(evaluator, level, action, resource, context);
-            if (decision != SimulationDecision.ALLOWED) {
-                return PolicyType.SERVICE_CONTROL_POLICY.refusal(decision, action, null);
-            }
+    public static String reason(Refusal refusal, CallerContext caller, HeldPolicies held, String action) {
+        if (refusal == null) {
+            return null;
         }
-        SimulationDecision identity = simulate(evaluator, caller.identityPolicies(), action, resource, context);
-        if (identity != SimulationDecision.ALLOWED) {
-            String denying = identity == SimulationDecision.EXPLICIT_DENY && held != null
-                    ? held.identity().stream()
-                            .filter(policy -> simulate(evaluator, List.of(policy.document()), action, resource,
-                                    context) == SimulationDecision.EXPLICIT_DENY)
-                            .findFirst()
-                            .map(HeldPolicy::arn)
-                            .orElse(null)
-                    : null;
-            return PolicyType.IDENTITY_BASED_POLICY.refusal(identity, action, denying);
-        }
-        if (caller.boundaryPolicyDocument() != null) {
-            SimulationDecision boundary = simulate(evaluator, List.of(caller.boundaryPolicyDocument()), action,
-                    resource, context);
-            if (boundary != SimulationDecision.ALLOWED) {
-                return PolicyType.PERMISSIONS_BOUNDARY.refusal(boundary, action,
-                        held == null ? null : held.permissionsBoundaryArn());
-            }
-        }
-        if (caller.sessionPolicyDocument() != null) {
-            SimulationDecision session = simulate(evaluator, List.of(caller.sessionPolicyDocument()), action,
-                    resource, context);
-            if (session != SimulationDecision.ALLOWED) {
-                return PolicyType.SESSION_POLICY.refusal(session, action, null);
-            }
-        }
-        return null;
+        SimulationDecision decision = refusal.outcome() == Outcome.EXPLICIT_DENY
+                ? SimulationDecision.EXPLICIT_DENY : SimulationDecision.IMPLICIT_DENY;
+        return switch (refusal.layer()) {
+            case SERVICE_CONTROL -> PolicyType.SERVICE_CONTROL_POLICY.refusal(decision, action, null);
+            case IDENTITY -> PolicyType.IDENTITY_BASED_POLICY.refusal(decision, action,
+                    decision == SimulationDecision.EXPLICIT_DENY ? heldArn(refusal, caller, held) : null);
+            case RESOURCE -> PolicyType.RESOURCE_BASED_POLICY.refusal(decision, action, null);
+            case PERMISSIONS_BOUNDARY -> PolicyType.PERMISSIONS_BOUNDARY.refusal(decision, action,
+                    held == null ? null : held.permissionsBoundaryArn());
+            case SESSION -> PolicyType.SESSION_POLICY.refusal(decision, action, null);
+        };
     }
 
-    private static SimulationDecision simulate(IamPolicyEvaluator evaluator, List<String> documents, String action,
-                                               String resource, Map<String, List<String>> context) {
-        return evaluator.simulatePrincipalPolicy(CallerContext.of(documents), action, resource, context);
+    /**
+     * The ARN of the held policy whose document holds the refusal's statement, or null for none held by ARN: the one
+     * at the statement's position, as a user's or role's policies are collected in the order {@code held} lists them,
+     * and otherwise the first held with the same document, for a caller whose documents are collected differently.
+     */
+    private static String heldArn(Refusal refusal, CallerContext caller, HeldPolicies held) {
+        int document = refusal.statement() == null ? -1 : refusal.statement().document();
+        List<String> documents = caller.identityPolicies();
+        if (held == null || documents == null || document < 0 || document >= documents.size()) {
+            return null;
+        }
+        String denying = documents.get(document);
+        if (document < held.identity().size() && denying.equals(held.identity().get(document).document())) {
+            return held.identity().get(document).arn();
+        }
+        return held.identity().stream()
+                .filter(policy -> denying.equals(policy.document()))
+                .findFirst()
+                .map(HeldPolicy::arn)
+                .orElse(null);
     }
 }

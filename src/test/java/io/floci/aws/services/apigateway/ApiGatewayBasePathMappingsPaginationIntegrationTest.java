@@ -1,6 +1,5 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.apigateway.model.BasePathMapping;
@@ -14,6 +13,7 @@ import software.amazon.awssdk.services.apigateway.model.BadRequestException;
 import software.amazon.awssdk.services.apigateway.model.EndpointType;
 import software.amazon.awssdk.services.apigateway.model.GetBasePathMappingsResponse;
 import software.amazon.awssdk.services.apigateway.model.NotFoundException;
+import tools.jackson.core.type.TypeReference;
 
 import java.util.HashSet;
 import java.util.List;
@@ -158,6 +158,7 @@ class ApiGatewayBasePathMappingsPaginationIntegrationTest {
             this.region = region;
             client = AwsTestClients.create(ApiGatewayClient.builder(), account, region);
             apiId = client.createRestApi(r -> r.name("basepath-page-" + UUID.randomUUID())).id();
+            client.createDeployment(r -> r.restApiId(apiId).stageName("prod"));
             client.createDomainName(r -> r.domainName(domain)
                     .endpointConfiguration(c -> c.types(EndpointType.REGIONAL)));
             for (int i = 0; i < count; i++) {

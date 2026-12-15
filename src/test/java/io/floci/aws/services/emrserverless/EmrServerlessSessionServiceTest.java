@@ -1,9 +1,8 @@
 package io.floci.aws.services.emrserverless;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SparkConnectEndpoint;
 import io.floci.aws.core.common.SparkConnectTargets;
@@ -21,6 +20,7 @@ import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -48,7 +48,7 @@ class EmrServerlessSessionServiceTest {
     private static final String ACCOUNT_ID = "000000000000";
     private static final String ROLE = "arn:aws:iam::000000000000:role/emr-serverless-session";
 
-    private final ObjectMapper objectMapper = new ObjectMapper().registerModule(new JavaTimeModule());
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private EmrServerlessService applications;
     private EmrServerlessSessionService sessions;
     private MutableClock clock;

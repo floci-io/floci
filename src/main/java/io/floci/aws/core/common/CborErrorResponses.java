@@ -1,15 +1,20 @@
 package io.floci.aws.core.common;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
+import io.floci.aws.services.eventbridgev2.EventBridgeV2Handler;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /**
  * The one shape a CBOR error takes: a CBOR-encoded {@link AwsErrorResponse}, the
  * {@code smithy-protocol} header, and the query-error header AWS sends alongside it. Shared so the
  * rpcv2 controller and {@link IamEnforcementFilter} cannot drift into answering the same failure
  * two different ways, which is how a CBOR client ends up unable to decode a rejection.
+ * EventBridge V2 sends no query-error header, and writes its modeled errors with {@code Message} and
+ * their full shape id.
  */
 public final class CborErrorResponses {
 
@@ -17,8 +22,9 @@ public final class CborErrorResponses {
     public static final String GENERIC_CBOR_MEDIA_TYPE = "application/cbor";
 
     // AWS sends no member for an error without a message.
-    private static final ObjectMapper CBOR_MAPPER = new ObjectMapper(new CBORFactory())
-            .setSerializationInclusion(JsonInclude.Include.NON_NULL);
+    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapperBuilder()
+            .changeDefaultPropertyInclusion(incl -> incl.withContentInclusion(JsonInclude.Include.NON_NULL).withValueInclusion(JsonInclude.Include.NON_NULL))
+            .build();
 
     private CborErrorResponses() {
     }
@@ -31,17 +37,35 @@ public final class CborErrorResponses {
     }
 
     public static Response of(AwsException e, String mediaType) {
+        return of(e, mediaType, null);
+    }
+
+    /** As {@link #of(AwsException, String)}, in the envelope the given service writes, null for the generic one. */
+    public static Response of(AwsException e, String mediaType, ServiceDescriptor service) {
         try {
-            byte[] body = CBOR_MAPPER.writeValueAsBytes(AwsErrorResponse.omittingNullMessage(e.jsonType(), e.getMessage()));
+            boolean eventBridgeV2 = service != null && "eventsv2".equals(service.externalKey());
+            Object entity = eventBridgeV2 && EventBridgeV2Handler.MODELED_ERRORS.contains(e.jsonType())
+                    ? modeledBody(e)
+                    : AwsErrorResponse.omittingNullMessage(e.jsonType(), e.getMessage());
+            byte[] body = CBOR_MAPPER.writeValueAsBytes(entity);
             String fault = e.getHttpStatus() < 500 ? "Sender" : "Receiver";
-            return Response.status(e.getHttpStatus())
-                    .header("smithy-protocol", "rpc-v2-cbor")
-                    .header("x-amzn-query-error", e.getErrorCode() + ";" + fault)
-                    .type(mediaType)
-                    .entity(body)
-                    .build();
+            Response.ResponseBuilder response = Response.status(e.getHttpStatus())
+                    .header("smithy-protocol", "rpc-v2-cbor");
+            if (!eventBridgeV2) {
+                response.header("x-amzn-query-error", e.getErrorCode() + ";" + fault);
+            }
+            return response.type(mediaType).entity(body).build();
         } catch (Exception ex) {
             return Response.status(e.getHttpStatus()).build();
         }
+    }
+
+    private static Map<String, String> modeledBody(AwsException e) {
+        Map<String, String> body = new LinkedHashMap<>();
+        body.put("__type", EventBridgeV2Handler.ERROR_NAMESPACE + e.jsonType());
+        if (e.getMessage() != null) {
+            body.put("Message", e.getMessage());
+        }
+        return body;
     }
 }

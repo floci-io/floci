@@ -1,14 +1,16 @@
 package io.floci.aws.services.apigatewayv2.proxy;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.apigatewayv2.model.IntegrationSubtype;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -34,8 +36,9 @@ public class AwsServiceIntegrationMapper {
     private static final String CONTEXT = "$context.";
     private static final List<String> SOURCE_PREFIXES = List.of("$request.header.", "$request.querystring.",
             REQUEST_PATH + ".", BODY + ".", CONTEXT, STAGE_VARIABLES);
-    private static final ObjectMapper TEMPLATE_READER = new ObjectMapper()
-            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS);
+    private static final ObjectMapper TEMPLATE_READER = JacksonConfig.jsonMapperBuilder()
+            .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
+            .build();
 
     private final ObjectMapper objectMapper;
     private final ContextValueResolver contextValueResolver;
@@ -109,8 +112,8 @@ public class AwsServiceIntegrationMapper {
     }
 
     private static String unsupportedLeafExpression(JsonNode node) {
-        if (node.isTextual()) {
-            return unsupportedExpression(node.asText(), false);
+        if (node.isString()) {
+            return unsupportedExpression(JsonNodes.asText(node), false);
         }
         for (JsonNode child : node) {
             String unsupported = unsupportedLeafExpression(child);
@@ -142,15 +145,15 @@ public class AwsServiceIntegrationMapper {
         try {
             JsonNode node = TEMPLATE_READER.readTree(value);
             return node != null && node.isObject() ? node : null;
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return null;
         }
     }
 
     private JsonNode resolveLeaves(JsonNode node, RequestContext ctx) {
-        if (node.isTextual()) {
-            String resolved = resolveValue(node.asText(), ctx);
-            return TextNode.valueOf(resolved != null ? resolved : "");
+        if (node.isString()) {
+            String resolved = resolveValue(JsonNodes.asText(node), ctx);
+            return StringNode.valueOf(resolved != null ? resolved : "");
         }
         if (node.isObject()) {
             ObjectNode copy = objectMapper.createObjectNode();

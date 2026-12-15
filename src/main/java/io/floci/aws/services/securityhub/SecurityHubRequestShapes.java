@@ -1,11 +1,12 @@
 package io.floci.aws.services.securityhub;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestConstraintCheck;
 import io.floci.aws.core.common.VendoredResources;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 
@@ -14,10 +15,10 @@ final class SecurityHubRequestShapes {
 
     private static final RequestConstraintCheck CHECK = RequestConstraintCheck.of(
             VendoredResources.read("aws/securityhub-request-shapes.json", "Security Hub request shapes", input -> {
-                JsonNode model = new ObjectMapper().readTree(input);
+                JsonNode model = JacksonConfig.jsonMapper().readTree(input);
                 ObjectNode nonEmptyString = (ObjectNode) model.path("shapes").path("NonEmptyString");
                 // Java's dot excludes line breaks, but Security Hub accepts multiline non-blank text.
-                nonEmptyString.put("pattern", "(?s:" + nonEmptyString.path("pattern").asText() + ")");
+                nonEmptyString.put("pattern", "(?s:" + JsonNodes.asText(nonEmptyString.path("pattern")) + ")");
                 return model;
             }),
             new RequestConstraintCheck.Messages() {

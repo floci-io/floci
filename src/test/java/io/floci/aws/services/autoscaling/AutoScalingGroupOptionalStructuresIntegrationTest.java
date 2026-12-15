@@ -180,7 +180,7 @@ class AutoScalingGroupOptionalStructuresIntegrationTest {
             .then()
                 .statusCode(200);
 
-        describe(GROUP).body(not(containsString("<EnabledMetrics>")));
+        describe(GROUP).body(containsString("<EnabledMetrics></EnabledMetrics>"));
     }
 
     @Test
@@ -219,7 +219,7 @@ class AutoScalingGroupOptionalStructuresIntegrationTest {
 
     @Test
     @Order(7)
-    void aGroupThatSetsNoneOfThemOmitsThemFromDescribe() {
+    void aGroupThatSetsNoneOfThemOmitsThemFromDescribeExceptAnEmptyEnabledMetrics() {
         given()
                 .formParam("Action", "CreateAutoScalingGroup")
                 .formParam("AutoScalingGroupName", BARE_GROUP)
@@ -239,7 +239,7 @@ class AutoScalingGroupOptionalStructuresIntegrationTest {
                 .body(not(containsString("<InstanceMaintenancePolicy>")))
                 .body(not(containsString("<AvailabilityZoneDistribution>")))
                 .body(not(containsString("<CapacityReservationSpecification>")))
-                .body(not(containsString("<EnabledMetrics>")));
+                .body(containsString("<EnabledMetrics></EnabledMetrics>"));
     }
 
     @Test

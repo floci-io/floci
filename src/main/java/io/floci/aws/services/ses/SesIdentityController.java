@@ -1,10 +1,8 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
@@ -25,6 +23,10 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -50,7 +52,7 @@ import static io.floci.aws.services.ses.SesV2Json.stringMemberOrAbsent;
  * call {@link SesIdentityCertificateService}.
  */
 @Path("/v2/email")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class SesIdentityController {
 
@@ -85,12 +87,12 @@ public class SesIdentityController {
             JsonNode request = readOptionBody(objectMapper, body);
             JsonNode emailIdentityNode = request.path("EmailIdentity");
             if (!emailIdentityNode.isMissingNode() && !emailIdentityNode.isNull()
-                    && !emailIdentityNode.isTextual()) {
+                    && !emailIdentityNode.isString()) {
                 // A non-string EmailIdentity is rejected rather than coerced (asText would turn 123
                 // into "123"), the same as ConfigurationSetName below.
                 throw new AwsException("SerializationException", null, 400);
             }
-            String emailIdentity = emailIdentityNode.asText(null);
+            String emailIdentity = JsonNodes.asText(emailIdentityNode, null);
             if (emailIdentity == null || emailIdentity.isBlank()) {
                 throw new AwsException("BadRequestException", "EmailIdentity is required.", 400);
             }
@@ -100,10 +102,10 @@ public class SesIdentityController {
             JsonNode configSetNode = request.path("ConfigurationSetName");
             String configurationSetName = null;
             if (!configSetNode.isMissingNode() && !configSetNode.isNull()) {
-                if (!configSetNode.isTextual()) {
+                if (!configSetNode.isString()) {
                     throw new AwsException("SerializationException", null, 400);
                 }
-                configurationSetName = configSetNode.textValue();
+                configurationSetName = configSetNode.stringValue(null);
             }
 
             List<Tag> parsedTags = parseTagsArray(request.path("Tags"));
@@ -280,12 +282,12 @@ public class SesIdentityController {
             throw SmithyValidationErrors.badRequest(
                     SmithyValidationErrors.notNullWithoutValue("policy"));
         }
-        if (!policyNode.isTextual()) {
+        if (!policyNode.isString()) {
             // Policy is a String; AWS rejects a non-string with an empty-bodied 400. Don't coerce
             // (asText would turn 123 into "123"); surface a serialization error instead.
             throw new AwsException("SerializationException", null, 400);
         }
-        return policyNode.textValue();
+        return policyNode.stringValue(null);
     }
 
     @PUT
@@ -315,20 +317,20 @@ public class SesIdentityController {
         try {
             JsonNode request = readOptionBody(objectMapper, body);
             SesV2RequestShapes.check("PutEmailIdentityDkimSigningAttributes", request);
-            String origin = request.path("SigningAttributesOrigin").asText(null);
+            String origin = JsonNodes.asText(request.path("SigningAttributesOrigin"), null);
             if (!"AWS_SES".equals(origin) && !"EXTERNAL".equals(origin)) {
                 throw new AwsException("BadRequestException",
                         "SigningAttributesOrigin must be AWS_SES or EXTERNAL.", 400);
             }
             JsonNode attrs = request.path("SigningAttributes");
-            String selector = attrs.path("DomainSigningSelector").asText(null);
-            String nextKeyLength = attrs.path("NextSigningKeyLength").asText(null);
+            String selector = JsonNodes.asText(attrs.path("DomainSigningSelector"), null);
+            String nextKeyLength = JsonNodes.asText(attrs.path("NextSigningKeyLength"), null);
             if (nextKeyLength != null
                     && !"RSA_1024_BIT".equals(nextKeyLength) && !"RSA_2048_BIT".equals(nextKeyLength)) {
                 throw new AwsException("BadRequestException",
                         "NextSigningKeyLength must be RSA_1024_BIT or RSA_2048_BIT.", 400);
             }
-            String privateKey = attrs.path("DomainSigningPrivateKey").asText(null);
+            String privateKey = JsonNodes.asText(attrs.path("DomainSigningPrivateKey"), null);
             if ("EXTERNAL".equals(origin)
                     && (selector == null || selector.isBlank()
                         || privateKey == null || privateKey.isBlank())) {
@@ -365,21 +367,21 @@ public class SesIdentityController {
                 throw new AwsException("BadRequestException",
                         "MailFromDomain is required (use an empty string to clear the existing setting).", 400);
             }
-            if (!mailFromDomainNode.isNull() && !mailFromDomainNode.isTextual()) {
+            if (!mailFromDomainNode.isNull() && !mailFromDomainNode.isString()) {
                 throw new AwsException("BadRequestException",
                         "MailFromDomain must be a JSON string (or null).", 400);
             }
             String mailFromDomain = mailFromDomainNode.isNull()
                     ? ""
-                    : mailFromDomainNode.asText("");
+                    : JsonNodes.asText(mailFromDomainNode, "");
             JsonNode behaviorNode = request.path("BehaviorOnMxFailure");
             String behaviorV2 = null;
             if (!behaviorNode.isMissingNode() && !behaviorNode.isNull()) {
-                if (!behaviorNode.isTextual()) {
+                if (!behaviorNode.isString()) {
                     throw new AwsException("BadRequestException",
                             "BehaviorOnMxFailure must be a JSON string.", 400);
                 }
-                behaviorV2 = behaviorNode.asText(null);
+                behaviorV2 = JsonNodes.asText(behaviorNode, null);
             }
             String behaviorV1 = v2BehaviorToV1(behaviorV2);
             identityService.setMailFromDomain(emailIdentity, mailFromDomain, behaviorV1, region);
@@ -420,11 +422,11 @@ public class SesIdentityController {
             String configurationSetName = null;
             JsonNode node = readOptionBody(objectMapper, body).path("ConfigurationSetName");
             if (!node.isMissingNode() && !node.isNull()) {
-                if (!node.isTextual()) {
+                if (!node.isString()) {
                     throw new AwsException("BadRequestException",
                             "ConfigurationSetName must be a JSON string.", 400);
                 }
-                configurationSetName = node.asText();
+                configurationSetName = JsonNodes.asText(node);
             }
             sesService.setEmailIdentityConfigurationSet(emailIdentity, configurationSetName, region);
             return Response.ok(objectMapper.createObjectNode()).build();

@@ -1,5 +1,6 @@
 package io.floci.aws.services.ses.mime;
 
+import io.floci.aws.core.common.MimeMessages;
 import io.floci.aws.services.ses.mime.SesContentScan.Result;
 import org.junit.jupiter.api.Test;
 
@@ -155,17 +156,24 @@ class SesContentScanTest {
     }
 
     @Test
-    void thousandsOfForwardingLayersAreWalked() {
-        byte[] bytes = nestedForwards(3_000);
+    void forwardingLayersUpToTheNestingLimitAreWalked() {
+        byte[] bytes = nestedForwards(MimeMessages.MAX_NESTING_DEPTH - 1);
 
         assertFalse(new String(bytes, StandardCharsets.ISO_8859_1).contains(SIGNATURE));
         assertEquals(Result.REJECTED, scan(bytes));
     }
 
     @Test
+    void forwardingLayersOverTheNestingLimitAreUnreadable() {
+        // Too deep to parse, so the scan says so rather than calling the message clean; a raw send
+        // refuses an unreadable message.
+        assertEquals(Result.UNREADABLE, scan(nestedForwards(MimeMessages.MAX_NESTING_DEPTH)));
+    }
+
+    @Test
     void nestingBeyondTheParserIsRefusedNotCrashed() {
-        // mime4j nests a reader per forwarded message and overflows the stack at this depth; the
-        // scan must say so rather than throw an Error or call the message clean.
+        // Without the nesting limit mime4j, which nests a reader per forwarded message, overflows the
+        // stack at this depth; the scan must say so rather than throw an Error or call the message clean.
         assertEquals(Result.UNREADABLE, scan(nestedForwards(100_000)));
     }
 

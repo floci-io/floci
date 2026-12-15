@@ -1,29 +1,31 @@
 package io.floci.aws.services.sagemaker;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsJsonTimestamp;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.AccountAwareStorageBackend.AccountEntry;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointConfigResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.ModelResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.TrainingJobResource;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -46,7 +48,7 @@ public class SageMakerService {
     private static final Logger LOG = Logger.getLogger(SageMakerService.class);
     static final int DEFAULT_LIMIT = 100;
     static final int MAX_RESULTS_CEILING = 100;
-    private static final ObjectMapper STATIC_MAPPER = new ObjectMapper();
+    private static final ObjectMapper STATIC_MAPPER = JacksonConfig.jsonMapper();
 
     private final StorageBackend<String, ModelResource> modelStore;
     private final StorageBackend<String, EndpointConfigResource> endpointConfigStore;
@@ -509,7 +511,7 @@ public class SageMakerService {
     public synchronized ObjectNode deleteTags(JsonNode request) {
         String arn = required(request, "ResourceArn");
         Map<String, String> tags = resourceTags(arn);
-        request.path("TagKeys").forEach(k -> tags.remove(k.asText()));
+        request.path("TagKeys").forEach(k -> tags.remove(JsonNodes.asText(k)));
         persistByArn(arn);
         return mapper.createObjectNode();
     }
@@ -766,7 +768,7 @@ public class SageMakerService {
 
     static String text(JsonNode node, String field) {
         JsonNode v = node.path(field);
-        return v.isMissingNode() || v.isNull() ? null : v.asText();
+        return v.isMissingNode() || v.isNull() ? null : JsonNodes.asText(v);
     }
 
     static Map<String, Object> map(JsonNode node) {
@@ -779,7 +781,7 @@ public class SageMakerService {
     static Map<String, String> stringMap(JsonNode node) {
         Map<String, String> out = new LinkedHashMap<>();
         if (node.isObject()) {
-            node.fields().forEachRemaining(e -> out.put(e.getKey(), e.getValue().asText()));
+            node.properties().iterator().forEachRemaining(e -> out.put(e.getKey(), JsonNodes.asText(e.getValue())));
         }
         return out;
     }
@@ -1018,21 +1020,21 @@ public class SageMakerService {
         }
         try {
             JsonNode cursor = STATIC_MAPPER.readTree(Base64Url.decode(token));
-            if (cursor == null || cursor.path("version").asInt() != 1
-                    || !scope.operation().equals(cursor.path("operation").asText(null))
-                    || !scope.region().equals(cursor.path("region").asText(null))
-                    || !sortBy.equals(cursor.path("sortBy").asText(null))
-                    || !sortOrder.equals(cursor.path("sortOrder").asText(null))
-                    || !scope.nameContains().equals(cursor.path("nameContains").asText(null))
-                    || !scope.statusEquals().equals(cursor.path("statusEquals").asText(null))
-                    || !scope.creationTimes().equals(cursor.path("creationTimes").asText(""))
-                    || !cursor.path("value").isTextual()
-                    || !cursor.path("name").isTextual()
-                    || cursor.path("name").asText().isBlank()) {
+            if (cursor == null || JsonNodes.asInt(cursor.path("version"), 0) != 1
+                    || !scope.operation().equals(JsonNodes.asText(cursor.path("operation"), null))
+                    || !scope.region().equals(JsonNodes.asText(cursor.path("region"), null))
+                    || !sortBy.equals(JsonNodes.asText(cursor.path("sortBy"), null))
+                    || !sortOrder.equals(JsonNodes.asText(cursor.path("sortOrder"), null))
+                    || !scope.nameContains().equals(JsonNodes.asText(cursor.path("nameContains"), null))
+                    || !scope.statusEquals().equals(JsonNodes.asText(cursor.path("statusEquals"), null))
+                    || !scope.creationTimes().equals(JsonNodes.asText(cursor.path("creationTimes"), ""))
+                    || !cursor.path("value").isString()
+                    || !cursor.path("name").isString()
+                    || JsonNodes.asText(cursor.path("name")).isBlank()) {
                 throw validation("Invalid NextToken.");
             }
-            return new SortCursor(sortBy, sortOrder, cursor.path("value").asText(), cursor.path("name").asText());
-        } catch (IllegalArgumentException | JsonProcessingException e) {
+            return new SortCursor(sortBy, sortOrder, JsonNodes.asText(cursor.path("value")), JsonNodes.asText(cursor.path("name")));
+        } catch (IllegalArgumentException | JacksonException e) {
             throw validation("Invalid NextToken.");
         }
     }
@@ -1070,7 +1072,7 @@ public class SageMakerService {
         if (node.isMissingNode() || node.isNull()) {
             return DEFAULT_LIMIT;
         }
-        int max = node.asInt();
+        int max = JsonNodes.asInt(node, 0);
         if (max < 1 || max > MAX_RESULTS_CEILING) {
             throw validation("MaxResults must be between 1 and " + MAX_RESULTS_CEILING + ".");
         }

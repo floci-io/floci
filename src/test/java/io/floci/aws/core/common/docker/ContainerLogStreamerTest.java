@@ -10,7 +10,6 @@ import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.LogConfig;
 import com.github.dockerjava.api.model.StreamType;
-import io.floci.aws.services.cloudwatch.logs.CloudWatchLogsService;
 import io.floci.aws.testutil.LogCapture;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -48,6 +47,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_SELF;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -104,40 +104,58 @@ class ContainerLogStreamerTest {
 
     @Test
     void ensureLogGroupAndStreamUsesOwningAccount() {
-        CloudWatchLogsService cloudWatchLogsService = mock(CloudWatchLogsService.class);
-        ContainerLogStreamer streamer = new ContainerLogStreamer(null, cloudWatchLogsService);
+        ContainerLogSink logSink = mock(ContainerLogSink.class);
+        ContainerLogStreamer streamer = new ContainerLogStreamer(null, logSink);
 
         streamer.ensureLogGroupAndStreamForAccount(
                 "555555555555", "/aws/lambda/example", "2026/09/17/[$LATEST]stream", "us-east-1");
 
-        verify(cloudWatchLogsService).createLogGroupForAccount(
-                "555555555555", "/aws/lambda/example", null, null, "us-east-1");
-        verify(cloudWatchLogsService).createLogStreamForAccount(
+        verify(logSink).ensureGroup("555555555555", "/aws/lambda/example", "us-east-1");
+        verify(logSink).ensureStream(
                 "555555555555", "/aws/lambda/example", "2026/09/17/[$LATEST]stream", "us-east-1");
+    }
+
+    // Catches: a sink failure while creating the log group escaping the streamer or skipping the log stream.
+    @Test
+    void ensureLogGroupAndStreamWarnsAndCarriesOnWhenTheSinkFails() {
+        ContainerLogSink logSink = mock(ContainerLogSink.class);
+        doThrow(new IllegalStateException("store unavailable"))
+                .when(logSink).ensureGroup(any(), any(), any());
+        ContainerLogStreamer streamer = new ContainerLogStreamer(null, logSink);
+
+        List<LogRecord> records = LogCapture.capture(ContainerLogStreamer.class, () ->
+                streamer.ensureLogGroupAndStreamForAccount("555555555555", "/aws/lambda/example", "stream",
+                        "us-east-1"));
+
+        assertTrue(records.stream().anyMatch(record -> record.getLevel().intValue() >= Level.WARNING.intValue()
+                && LogCapture.formatted(record).equals(
+                        "Could not create CloudWatch log group /aws/lambda/example: store unavailable")),
+                records.toString());
+        verify(logSink).ensureStream("555555555555", "/aws/lambda/example", "stream", "us-east-1");
     }
 
     @Test
     void streamToCloudWatchLogsForAccountUsesOwningAccount() {
-        CloudWatchLogsService cloudWatchLogsService = mock(CloudWatchLogsService.class);
-        ContainerLogStreamer streamer = new ContainerLogStreamer(null, cloudWatchLogsService);
+        ContainerLogSink logSink = mock(ContainerLogSink.class);
+        ContainerLogStreamer streamer = new ContainerLogStreamer(null, logSink);
 
         streamer.streamToCloudWatchLogsForAccount(
                 "555555555555", "/aws/lambda/example", "stream", "us-east-1", "function output");
 
-        verify(cloudWatchLogsService).putLogEventsForAccount(
+        verify(logSink).putEvents(
                 eq("555555555555"), eq("/aws/lambda/example"), eq("stream"), anyList(), eq("us-east-1"));
     }
 
     @Test
     void execLogCallbackForAccountForwardsExtensionOutputToOwningAccount() {
-        CloudWatchLogsService cloudWatchLogsService = mock(CloudWatchLogsService.class);
-        ContainerLogStreamer streamer = new ContainerLogStreamer(null, cloudWatchLogsService);
+        ContainerLogSink logSink = mock(ContainerLogSink.class);
+        ContainerLogStreamer streamer = new ContainerLogStreamer(null, logSink);
         ResultCallback.Adapter<Frame> callback = streamer.execLogCallbackForAccount(
                 "555555555555", "/aws/lambda/example", "stream", "us-east-1", "lambda:example:extension");
 
         callback.onNext(new Frame(StreamType.STDOUT, utf8("extension output\n")));
 
-        verify(cloudWatchLogsService).putLogEventsForAccount(
+        verify(logSink).putEvents(
                 eq("555555555555"), eq("/aws/lambda/example"), eq("stream"), anyList(), eq("us-east-1"));
     }
 
@@ -156,9 +174,9 @@ class ContainerLogStreamerTest {
         return docker;
     }
 
-    private static ContainerLogStreamer streamerWith(DockerClient docker, CloudWatchLogsService cloudWatch,
+    private static ContainerLogStreamer streamerWith(DockerClient docker, ContainerLogSink logSink,
                                                      GelfLogListener listener) {
-        return new ContainerLogStreamer(docker, docker, cloudWatch, Duration.ofHours(1), listener);
+        return new ContainerLogStreamer(docker, docker, logSink, Duration.ofHours(1), listener);
     }
 
     // Catches: a container tagged for the log-driver mode not claimed by the listener, so its pushed log
@@ -168,9 +186,9 @@ class ContainerLogStreamerTest {
         GelfLogListener listener = new GelfLogListener(mock(DockerClient.class), true, "127.0.0.1");
         try {
             String address = listener.logConfigFor("token-a", Map.of()).getConfig().get("gelf-address");
-            CloudWatchLogsService cloudWatch = mock(CloudWatchLogsService.class);
+            ContainerLogSink logSink = mock(ContainerLogSink.class);
             ContainerLogStreamer streamer = streamerWith(
-                    dockerWithLogTag("container-1", "token-a", address), cloudWatch, listener);
+                    dockerWithLogTag("container-1", "token-a", address), logSink, listener);
 
             Closeable handle = streamer.attachPolled("container-1", "/aws/rds/instance/db/error", "stream",
                     "us-east-1", "rds:db");
@@ -178,8 +196,8 @@ class ContainerLogStreamerTest {
                     utf8("{\"short_message\":\"ready\",\"level\":6,\"_tag\":\"token-a\"}\0")));
 
             assertFalse(handle instanceof PolledLogHandle, "the log is pushed, not read on a timer");
-            verify(cloudWatch).putLogEventsForAccount(any(), eq("/aws/rds/instance/db/error"), eq("stream"),
-                    argThat(events -> "ready".equals(events.getFirst().get("message"))), eq("us-east-1"));
+            verify(logSink).putEvents(any(), eq("/aws/rds/instance/db/error"), eq("stream"),
+                    argThat(events -> "ready".equals(events.getFirst().message())), eq("us-east-1"));
         } finally {
             listener.close();
         }
@@ -194,7 +212,7 @@ class ContainerLogStreamerTest {
             listener.ensureStarted();
             ContainerLogStreamer streamer = streamerWith(
                     dockerWithLogTag("container-1", "token-a", "tcp://127.0.0.1:1"),
-                    mock(CloudWatchLogsService.class), listener);
+                    mock(ContainerLogSink.class), listener);
             List<Closeable> handles = new ArrayList<>();
 
             List<LogRecord> records = LogCapture.capture(ContainerLogStreamer.class, () -> handles.add(
@@ -214,8 +232,8 @@ class ContainerLogStreamerTest {
         DockerClient dockerClient = mock(DockerClient.class);
         LogContainerCmd command = mock(LogContainerCmd.class, RETURNS_SELF);
         when(dockerClient.logContainerCmd("container-1")).thenReturn(command);
-        CloudWatchLogsService cloudWatchLogsService = mock(CloudWatchLogsService.class);
-        ContainerLogStreamer streamer = new ContainerLogStreamer(dockerClient, cloudWatchLogsService);
+        ContainerLogSink logSink = mock(ContainerLogSink.class);
+        ContainerLogStreamer streamer = new ContainerLogStreamer(dockerClient, logSink);
 
         streamer.attachForAccount("555555555555", "container-1", "/aws/eks/cluster/cluster",
                 "stream", "us-east-1", "eks:cluster");
@@ -227,10 +245,10 @@ class ContainerLogStreamerTest {
                 callback.getValue().onNext(new Frame(StreamType.STDOUT, utf8("container output\n"))));
 
         assertEquals(1, records.size());
-        verify(cloudWatchLogsService).putLogEventsForAccount(
+        verify(logSink).putEvents(
                 eq("555555555555"), eq("/aws/eks/cluster/cluster"), eq("stream"),
                 argThat(events ->
-                        events.size() == 1 && "container output".equals(events.getFirst().get("message"))),
+                        events.size() == 1 && "container output".equals(events.getFirst().message())),
                 eq("us-east-1"));
     }
 
@@ -239,8 +257,8 @@ class ContainerLogStreamerTest {
         DockerClient dockerClient = mock(DockerClient.class);
         LogContainerCmd command = mock(LogContainerCmd.class, RETURNS_SELF);
         when(dockerClient.logContainerCmd("container-1")).thenReturn(command);
-        CloudWatchLogsService cloudWatchLogsService = mock(CloudWatchLogsService.class);
-        ContainerLogStreamer streamer = new ContainerLogStreamer(dockerClient, cloudWatchLogsService);
+        ContainerLogSink logSink = mock(ContainerLogSink.class);
+        ContainerLogStreamer streamer = new ContainerLogStreamer(dockerClient, logSink);
 
         streamer.attachConsoleOnly("container-1", "ecs:family:main");
         ArgumentCaptor<ContainerLogStreamer.LogReassemblyCallback> callback =
@@ -251,8 +269,8 @@ class ContainerLogStreamerTest {
                 callback.getValue().onNext(new Frame(StreamType.STDOUT, utf8("container output\n"))));
 
         assertEquals(1, records.size());
-        verify(cloudWatchLogsService, never()).createLogGroupForAccount(any(), any(), any(), any(), any());
-        verify(cloudWatchLogsService, never()).putLogEventsForAccount(any(), any(), any(), anyList(), any());
+        verify(logSink, never()).ensureGroup(any(), any(), any());
+        verify(logSink, never()).putEvents(any(), any(), any(), anyList(), any());
     }
 
     @Test
@@ -260,8 +278,8 @@ class ContainerLogStreamerTest {
         DockerClient dockerClient = mock(DockerClient.class);
         LogContainerCmd command = mock(LogContainerCmd.class, RETURNS_SELF);
         when(dockerClient.logContainerCmd("container-1")).thenReturn(command);
-        CloudWatchLogsService cloudWatchLogsService = mock(CloudWatchLogsService.class);
-        ContainerLogStreamer streamer = new ContainerLogStreamer(dockerClient, cloudWatchLogsService);
+        ContainerLogSink logSink = mock(ContainerLogSink.class);
+        ContainerLogStreamer streamer = new ContainerLogStreamer(dockerClient, logSink);
 
         streamer.attachByStreamForAccount("555555555555", "container-1", "/aws/emr-serverless",
                 "/jobs/1/SPARK_DRIVER/stdout", "/jobs/1/SPARK_DRIVER/stderr", "us-east-1", "emr-serverless:1");
@@ -275,16 +293,16 @@ class ContainerLogStreamerTest {
         });
 
         assertEquals(2, records.size());
-        verify(cloudWatchLogsService).createLogStreamForAccount(
+        verify(logSink).ensureStream(
                 "555555555555", "/aws/emr-serverless", "/jobs/1/SPARK_DRIVER/stdout", "us-east-1");
-        verify(cloudWatchLogsService).createLogStreamForAccount(
+        verify(logSink).ensureStream(
                 "555555555555", "/aws/emr-serverless", "/jobs/1/SPARK_DRIVER/stderr", "us-east-1");
-        verify(cloudWatchLogsService).putLogEventsForAccount(eq("555555555555"), eq("/aws/emr-serverless"),
+        verify(logSink).putEvents(eq("555555555555"), eq("/aws/emr-serverless"),
                 eq("/jobs/1/SPARK_DRIVER/stdout"),
-                argThat(events -> "Pi is roughly 3.14".equals(events.getFirst().get("message"))), eq("us-east-1"));
-        verify(cloudWatchLogsService).putLogEventsForAccount(eq("555555555555"), eq("/aws/emr-serverless"),
+                argThat(events -> "Pi is roughly 3.14".equals(events.getFirst().message())), eq("us-east-1"));
+        verify(logSink).putEvents(eq("555555555555"), eq("/aws/emr-serverless"),
                 eq("/jobs/1/SPARK_DRIVER/stderr"),
-                argThat(events -> "INFO SparkContext: stopped".equals(events.getFirst().get("message"))),
+                argThat(events -> "INFO SparkContext: stopped".equals(events.getFirst().message())),
                 eq("us-east-1"));
     }
 
@@ -293,8 +311,8 @@ class ContainerLogStreamerTest {
         DockerClient dockerClient = mock(DockerClient.class);
         LogContainerCmd command = mock(LogContainerCmd.class, RETURNS_SELF);
         when(dockerClient.logContainerCmd("container-1")).thenReturn(command);
-        CloudWatchLogsService cloudWatchLogsService = mock(CloudWatchLogsService.class);
-        ContainerLogStreamer streamer = new ContainerLogStreamer(dockerClient, cloudWatchLogsService);
+        ContainerLogSink logSink = mock(ContainerLogSink.class);
+        ContainerLogStreamer streamer = new ContainerLogStreamer(dockerClient, logSink);
         streamer.attachByStreamForAccount("555555555555", "container-1", "/emr-on-eks/jobs", "driver/stdout",
                 "driver/stderr", "us-east-1", "emr-containers:1");
         ArgumentCaptor<ContainerLogStreamer.LogReassemblyCallback> callback =
@@ -306,9 +324,9 @@ class ContainerLogStreamerTest {
 
         // One call for the frame's lines, which keep their whitespace; the empty one, which CloudWatch Logs refuses
         // as an event, is left out.
-        verify(cloudWatchLogsService, times(1)).putLogEventsForAccount(any(), any(), any(), anyList(), any());
-        verify(cloudWatchLogsService).putLogEventsForAccount(eq("555555555555"), eq("/emr-on-eks/jobs"),
-                eq("driver/stdout"), argThat(events -> events.stream().map(event -> event.get("message")).toList()
+        verify(logSink, times(1)).putEvents(any(), any(), any(), anyList(), any());
+        verify(logSink).putEvents(eq("555555555555"), eq("/emr-on-eks/jobs"),
+                eq("driver/stdout"), argThat(events -> events.stream().map(event -> event.message()).toList()
                         .equals(List.of("first", "   ", "  indented  ", "last"))), eq("us-east-1"));
     }
 
@@ -317,8 +335,8 @@ class ContainerLogStreamerTest {
         DockerClient dockerClient = mock(DockerClient.class);
         LogContainerCmd command = mock(LogContainerCmd.class, RETURNS_SELF);
         when(dockerClient.logContainerCmd("container-1")).thenReturn(command);
-        CloudWatchLogsService cloudWatchLogsService = mock(CloudWatchLogsService.class);
-        ContainerLogStreamer streamer = new ContainerLogStreamer(dockerClient, cloudWatchLogsService);
+        ContainerLogSink logSink = mock(ContainerLogSink.class);
+        ContainerLogStreamer streamer = new ContainerLogStreamer(dockerClient, logSink);
 
         streamer.attachByStreamForAccount("555555555555", "container-1", "/aws/emr-serverless",
                 "/jobs/1/SPARK_DRIVER/stdout", null, "us-east-1", "emr-serverless:1");
@@ -330,15 +348,15 @@ class ContainerLogStreamerTest {
                 callback.getValue().onNext(new Frame(StreamType.STDERR, utf8("INFO SparkContext: stopped\n"))));
 
         assertEquals(1, records.size());
-        verify(cloudWatchLogsService, never()).createLogStreamForAccount(any(), any(), eq(null), any());
-        verify(cloudWatchLogsService, never()).putLogEventsForAccount(any(), any(), any(), anyList(), any());
+        verify(logSink, never()).ensureStream(any(), any(), eq(null), any());
+        verify(logSink, never()).putEvents(any(), any(), any(), anyList(), any());
     }
 
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
     void execStreamAlwaysReachesCloudWatchAndConsoleIsOptional(boolean logToConsole) {
-        CloudWatchLogsService cloudWatchLogsService = mock(CloudWatchLogsService.class);
-        ContainerLogStreamer streamer = new ContainerLogStreamer(null, cloudWatchLogsService);
+        ContainerLogSink logSink = mock(ContainerLogSink.class);
+        ContainerLogStreamer streamer = new ContainerLogStreamer(null, logSink);
         ResultCallback.Adapter<Frame> callback = logToConsole
                 ? streamer.execLogCallbackForAccount("555555555555", "/aws/eks/cluster/cluster",
                         "stream", "us-east-1", "eks-audit:cluster")
@@ -349,10 +367,10 @@ class ContainerLogStreamerTest {
                 callback.onNext(new Frame(StreamType.STDOUT, utf8("audit event\n"))));
 
         assertEquals(logToConsole ? 1 : 0, records.size());
-        verify(cloudWatchLogsService).putLogEventsForAccount(
+        verify(logSink).putEvents(
                 eq("555555555555"), eq("/aws/eks/cluster/cluster"), eq("stream"),
                 argThat(events ->
-                        events.size() == 1 && "audit event".equals(events.getFirst().get("message"))),
+                        events.size() == 1 && "audit event".equals(events.getFirst().message())),
                 eq("us-east-1"));
     }
 
@@ -780,7 +798,7 @@ class ContainerLogStreamerTest {
         DockerClient dockerClient = mock(DockerClient.class);
         LogContainerCmd command = mock(LogContainerCmd.class, RETURNS_SELF);
         when(dockerClient.logContainerCmd("container-1")).thenReturn(command);
-        ContainerLogStreamer streamer = new ContainerLogStreamer(dockerClient, mock(CloudWatchLogsService.class));
+        ContainerLogStreamer streamer = new ContainerLogStreamer(dockerClient, mock(ContainerLogSink.class));
         attach.apply(streamer, "container-1");
         return command;
     }

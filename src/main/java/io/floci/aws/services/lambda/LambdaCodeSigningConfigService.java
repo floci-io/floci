@@ -1,17 +1,18 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.common.SmithyValidationErrors;
-import io.floci.aws.core.storage.StorageBackend;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.lambda.model.CodeSigningConfig;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 
 import java.security.SecureRandom;
 import java.time.Instant;
@@ -19,8 +20,10 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Pattern;
 
@@ -57,6 +60,8 @@ public class LambdaCodeSigningConfigService {
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSXXX").withZone(ZoneOffset.UTC);
 
     private final StorageBackend<String, CodeSigningConfig> store;
+    /** Apart from the configurations, which the responses serialize as stored: AWS's CodeSigningConfig has no Tags. */
+    private final StorageBackend<String, Map<String, String>> tagStore;
     private final RegionResolver regionResolver;
     private final SignedMarkers markers = new SignedMarkers();
     private final SecureRandom random = new SecureRandom();
@@ -67,6 +72,8 @@ public class LambdaCodeSigningConfigService {
         this.regionResolver = regionResolver;
         this.store = storageFactory.create("lambda", "lambda-code-signing-configs.json",
                 new TypeReference<Map<String, CodeSigningConfig>>() {});
+        this.tagStore = storageFactory.create("lambda", "lambda-code-signing-config-tags.json",
+                new TypeReference<Map<String, Map<String, String>>>() {});
         Arrays.setAll(configLocks, ignored -> new Object());
     }
 
@@ -80,9 +87,16 @@ public class LambdaCodeSigningConfigService {
     public CodeSigningConfig create(String region, String accountId, String description,
                                     CodeSigningConfig.AllowedPublishers allowedPublishers,
                                     CodeSigningConfig.CodeSigningPolicies policies) {
+        return create(region, accountId, description, allowedPublishers, policies, null);
+    }
+
+    public CodeSigningConfig create(String region, String accountId, String description,
+                                    CodeSigningConfig.AllowedPublishers allowedPublishers,
+                                    CodeSigningConfig.CodeSigningPolicies policies, Map<String, String> tags) {
         validateDescription(description);
         validateAllowedPublishers(allowedPublishers);
         validatePolicies(policies);
+        LambdaService.validateTagKeys(tags);
 
         String id = "csc-" + randomId();
         CodeSigningConfig config = new CodeSigningConfig();
@@ -93,6 +107,9 @@ public class LambdaCodeSigningConfigService {
         config.setAllowedPublishers(allowedPublishers);
         config.setCodeSigningPolicies(policies != null ? policies : defaultPolicies());
         config.setLastModified(now());
+        if (tags != null) {
+            tagStore.put(key(region, id), new HashMap<>(tags));
+        }
         store.put(key(region, id), config);
         return config;
     }
@@ -174,6 +191,50 @@ public class LambdaCodeSigningConfigService {
             throw notFound(arn);
         }
         store.delete(key(region, id));
+        tagStore.delete(key(region, id));
+    }
+
+    /** The tags of the configuration {@code arn} names in the caller's account and its own Region. */
+    public Map<String, String> listTags(String accountId, String arn) {
+        String region = AwsArnUtils.parse(arn).region();
+        return tagStore.get(key(region, get(region, accountId, arn).getCodeSigningConfigId())).orElse(Map.of());
+    }
+
+    public void tagResource(String accountId, String arn, Map<String, String> tags) {
+        retag(accountId, arn, next -> next.putAll(tags));
+    }
+
+    public void untagResource(String accountId, String arn, List<String> tagKeys) {
+        retag(accountId, arn, next -> tagKeys.forEach(next::remove));
+    }
+
+    /**
+     * Writes a changed copy of the tags under the configuration lock, so a tag request cannot store tags for a
+     * configuration a concurrent delete has removed.
+     */
+    private void retag(String accountId, String arn, Consumer<Map<String, String>> change) {
+        String region = AwsArnUtils.parse(arn).region();
+        withConfigLock(arn, () -> {
+            String key = key(region, get(region, accountId, arn).getCodeSigningConfigId());
+            Map<String, String> next = new HashMap<>(tagStore.get(key).orElse(Map.of()));
+            change.accept(next);
+            tagStore.put(key, next);
+            return null;
+        });
+    }
+
+    /**
+     * The tags of the configuration stored under {@code arn} in the account and Region it names, matched on the whole
+     * ARN, for a reader outside the owner's request; empty when nothing is stored there.
+     */
+    public Map<String, String> storedTags(String arn) {
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String key = key(parsed.region(), idFromArn(arn));
+        return AccountAwareStorageBackend.readInAccount(store, parsed.accountId(), key)
+                .filter(config -> arn.equals(config.getCodeSigningConfigArn()))
+                .flatMap(config -> AccountAwareStorageBackend.readInAccount(tagStore, parsed.accountId(), key))
+                .map(Map::copyOf)
+                .orElse(Map.of());
     }
 
     public List<CodeSigningConfig> list(String region) {
@@ -247,6 +308,15 @@ public class LambdaCodeSigningConfigService {
         }
         int colon = arn.lastIndexOf(':');
         return colon < 0 ? arn : arn.substring(colon + 1);
+    }
+
+    /**
+     * True when {@code arn} is a code signing configuration ARN the tag operations take: the configuration ARN's
+     * pattern, with the partition their Resource pattern requires.
+     */
+    static boolean ownsArn(String arn) {
+        return arn != null && arn.length() <= ARN_MAX_LENGTH && CODE_SIGNING_CONFIG_ARN.matcher(arn).matches()
+                && !AwsArnUtils.parse(arn).partition().isEmpty();
     }
 
     static void validateArn(String arn) {

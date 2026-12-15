@@ -1,9 +1,9 @@
 package io.floci.aws.services.cloudformation.model;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -144,7 +144,7 @@ class StackConcurrencyTest {
     /** The persisted shape is unchanged: the same property names, serialized from a consistent snapshot. */
     @Test
     void jacksonRoundTripKeepsTheStoredShape() throws Exception {
-        ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         Stack stack = new Stack();
         stack.setStackName("s");
         StackEvent event = new StackEvent();
@@ -167,7 +167,7 @@ class StackConcurrencyTest {
         Set<String> expected = Set.of("parameters", "resolvedParameters", "outputs", "exports",
                 "outputExportNames", "resources", "events", "changeSets", "tags");
         for (String field : expected) {
-            assertTrue(json.has(field), "persisted stack lacks " + field + ": " + json.fieldNames());
+            assertTrue(json.has(field), "persisted stack lacks " + field + ": " + json.propertyNames().iterator());
         }
         assertTrue(json.get("events").isArray() && json.get("events").size() == 1);
         assertTrue(json.get("resources").isObject() && json.get("resources").has("Bucket"));

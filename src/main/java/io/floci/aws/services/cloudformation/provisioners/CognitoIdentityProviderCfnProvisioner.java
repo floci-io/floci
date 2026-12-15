@@ -1,8 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CognitoPoolScopedLifecycle.Identity;
 import io.floci.aws.services.cloudformation.provisioners.CognitoPoolScopedLifecycle.Prior;
@@ -10,6 +9,8 @@ import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.cognito.model.IdentityProvider;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -129,13 +130,13 @@ public class CognitoIdentityProviderCfnProvisioner implements CfnResourceProvisi
             throw new AwsException("ValidationError", TYPE + " " + property + " must be a map of strings", 400);
         }
         Map<String, String> values = new LinkedHashMap<>();
-        Iterator<Map.Entry<String, JsonNode>> fields = resolved.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = resolved.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> field = fields.next();
             if (!field.getValue().isValueNode() || field.getValue().isNull()) {
                 throw new AwsException("ValidationError", TYPE + " " + property + " must be a map of strings", 400);
             }
-            values.put(field.getKey(), field.getValue().asText());
+            values.put(field.getKey(), JsonNodes.asText(field.getValue()));
         }
         return values;
     }
@@ -154,13 +155,13 @@ public class CognitoIdentityProviderCfnProvisioner implements CfnResourceProvisi
 
     private static Map<String, String> snapshotMap(JsonNode node) {
         Map<String, String> values = new LinkedHashMap<>();
-        node.fields().forEachRemaining(field -> values.put(field.getKey(), field.getValue().asText()));
+        node.properties().iterator().forEachRemaining(field -> values.put(field.getKey(), JsonNodes.asText(field.getValue())));
         return values;
     }
 
     private static List<String> snapshotList(JsonNode node) {
         List<String> values = new ArrayList<>();
-        node.forEach(value -> values.add(value.asText()));
+        node.forEach(value -> values.add(JsonNodes.asText(value)));
         return values;
     }
 

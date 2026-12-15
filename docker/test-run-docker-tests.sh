@@ -11,8 +11,8 @@ export FAIL_RUN_SUITE=sdk-test-node
 export FAIL_BUILD_SUITE=
 
 docker() {
-  if [[ "$1" == compose && "$2" == up ]]; then
-    printf 'compose-up\n' >> "$DOCKER_TEST_LOG"
+  if [[ "$1" == compose && " $* " == *" up "* ]]; then
+    printf 'compose-up %s\n' "$*" >> "$DOCKER_TEST_LOG"
     return 0
   fi
 
@@ -86,6 +86,12 @@ export FAIL_RUN_SUITE=
 
 bash "$REPO_ROOT/docker/run-docker-tests.sh" || {
   echo "expected all successful suites to produce a zero exit status" >&2
+  exit 1
+}
+
+# sdk-test-java's hot-reload test needs hot reload on with its allow-list, which only the overlay sets.
+grep -q "^compose-up .*-f docker/compose.hot-reload.yml" "$LOG_FILE" || {
+  echo "expected compose to start Floci with the docker/compose.hot-reload.yml overlay" >&2
   exit 1
 }
 

@@ -1,8 +1,7 @@
 package io.floci.aws.core.storage;
 
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.core.common.ResolvedServiceCatalog;
-import io.floci.aws.core.common.ServiceDescriptor;
+import io.floci.aws.core.storage.StorageCatalog.StoredService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -23,11 +22,11 @@ public class PersistentPathValidator {
 
     private static final Logger LOG = Logger.getLogger(PersistentPathValidator.class);
 
-    private final ResolvedServiceCatalog catalog;
+    private final StorageCatalog catalog;
     private final EmulatorConfig config;
 
     @Inject
-    public PersistentPathValidator(ResolvedServiceCatalog catalog, EmulatorConfig config) {
+    public PersistentPathValidator(StorageCatalog catalog, EmulatorConfig config) {
         this.catalog = catalog;
         this.config = config;
     }
@@ -36,8 +35,8 @@ public class PersistentPathValidator {
      * @throws IllegalStateException when persistence is enabled but the path is unusable
      */
     public void validateAtBoot() {
-        List<ServiceDescriptor> persistent = catalog.all().stream()
-                .filter(d -> d.enabled() && d.supportsStorage() && !"memory".equals(d.storageMode()))
+        List<StoredService> persistent = catalog.storedServices().stream()
+                .filter(d -> !"memory".equals(d.storageMode()))
                 .toList();
         if (persistent.isEmpty()) {
             LOG.info("Storage mode: memory (state is NOT persisted across restarts)");
@@ -63,7 +62,7 @@ public class PersistentPathValidator {
         }
     }
 
-    private static String describe(List<ServiceDescriptor> persistent) {
+    private static String describe(List<StoredService> persistent) {
         return persistent.stream()
                 .map(d -> d.storageKey() + "=" + d.storageMode())
                 .distinct()

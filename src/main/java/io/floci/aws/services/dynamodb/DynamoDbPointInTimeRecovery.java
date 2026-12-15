@@ -1,10 +1,10 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.dynamodb.model.PointInTimeChange;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
+import io.floci.core.storage.StorageBackend;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -12,6 +12,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -22,6 +23,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiFunction;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 /**
@@ -77,6 +79,36 @@ final class DynamoDbPointInTimeRecovery {
 
     void clear() {
         changesByTable.clear();
+    }
+
+    /** Gives each change stored with an older item key form the current key of its item. */
+    void rekey(String scopedKey, Collection<JsonNode> liveItems, Function<JsonNode, String> currentKeyOf,
+               Function<JsonNode, String> oldKeyOf) {
+        Changes changes = changesByTable.get(scopedKey);
+        if (changes == null) {
+            return;
+        }
+        synchronized (changes) {
+            if (changes.list.stream().allMatch(change -> change.getItemKeyVersion() != 0)) {
+                return;
+            }
+            Map<String, String> currentKeys = new HashMap<>();
+            for (JsonNode item : liveItems) {
+                currentKeys.put(oldKeyOf.apply(item), currentKeyOf.apply(item));
+            }
+            for (PointInTimeChange change : changes.list) {
+                if (change.getOldItem() != null) {
+                    currentKeys.put(oldKeyOf.apply(change.getOldItem()), currentKeyOf.apply(change.getOldItem()));
+                }
+            }
+            for (PointInTimeChange change : changes.list) {
+                String currentKey = change.getItemKeyVersion() == 0 ? currentKeys.get(change.getItemKey()) : null;
+                if (currentKey != null) {
+                    change.setItemKey(currentKey);
+                    change.setItemKeyVersion(PointInTimeChange.CURRENT_ITEM_KEY_VERSION);
+                }
+            }
+        }
     }
 
     /** Call after point-in-time recovery of the table is turned off, so no writer records again. */

@@ -20,7 +20,7 @@ public enum PinBlockFormat {
     /** The eight-byte Triple DES block that fills with random nibbles. */
     ISO_FORMAT_3(8, false),
 
-    /** The sixteen-byte AES block that binds the PIN to the whole account number. */
+    /** The sixteen-byte AES block, which binds the PIN to the account field in its PAN field. */
     ISO_FORMAT_4(16, true);
 
     /** The block the format is, in bytes. */

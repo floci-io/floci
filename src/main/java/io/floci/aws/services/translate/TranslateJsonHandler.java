@@ -1,13 +1,14 @@
 package io.floci.aws.services.translate;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.BinaryNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.BinaryNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Base64;
 /**
@@ -59,8 +60,8 @@ public class TranslateJsonHandler {
         Response response = handle(action, request, region);
         if ("TranslateDocument".equals(action) && response.getEntity() instanceof ObjectNode root) {
             JsonNode document = root.get("TranslatedDocument");
-            if (document instanceof ObjectNode documentNode && documentNode.path("Content").isTextual()) {
-                byte[] bytes = Base64.getDecoder().decode(documentNode.get("Content").textValue());
+            if (document instanceof ObjectNode documentNode && documentNode.path("Content").isString()) {
+                byte[] bytes = Base64.getDecoder().decode(documentNode.get("Content").stringValue(null));
                 documentNode.set("Content", BinaryNode.valueOf(bytes));
             }
         }
@@ -78,11 +79,11 @@ public class TranslateJsonHandler {
         if (value == null || value.isNull()) {
             return null;
         }
-        if (!value.isTextual()) {
+        if (!value.isString()) {
             throw new AwsException("SerializationException",
                     "Unable to unmarshal request; the value for '" + field + "' is not a string.", 400);
         }
-        return value.asText();
+        return JsonNodes.asText(value);
     }
     /**
      * Extracts a blob field nested one level under {@code parent} (e.g. Document.Content) as

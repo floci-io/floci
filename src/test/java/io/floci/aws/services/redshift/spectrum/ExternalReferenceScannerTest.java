@@ -3,6 +3,7 @@ package io.floci.aws.services.redshift.spectrum;
 import io.floci.aws.services.redshift.spectrum.ExternalReferenceScanner.Reference;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 
@@ -220,5 +221,136 @@ class ExternalReferenceScannerTest {
         assertThat(ExternalReferenceScanner.scan(
                 "SELECT $sql$ FROM analytics.events $sql$ FROM analytics.events", SCHEMAS),
                 contains(new Reference("analytics", "events")));
+    }
+
+    @Test
+    void findsObjectsCreatedInAnExternalSchemaWhateverTheirKind() {
+        for (String sql : List.of("CREATE SEQUENCE analytics.ids",
+                "CREATE OR REPLACE FUNCTION analytics.f(int) RETURNS int AS $$ SELECT 1 $$ LANGUAGE sql",
+                "CREATE EXTERNAL FUNCTION analytics.f(int) RETURNS int VOLATILE LAMBDA 'f' IAM_ROLE 'r'",
+                "CREATE MATERIALIZED VIEW analytics.mv AS SELECT 1",
+                "create table if not exists analytics.t (id int)")) {
+            assertThat(sql, ExternalReferenceScanner.schemaChangeTarget(sql, SCHEMAS).map(Reference::schema),
+                    equalTo(Optional.of("analytics")));
+        }
+    }
+
+    @Test
+    void findsAnyAlterationOfAnExternalSchema() {
+        for (String sql : List.of("ALTER SCHEMA analytics OWNER TO bob", "ALTER SCHEMA analytics RENAME TO other",
+                "alter schema if exists analytics owner to bob")) {
+            assertThat(sql, ExternalReferenceScanner.schemaChangeTarget(sql, SCHEMAS),
+                    equalTo(Optional.of(new Reference("analytics", ""))));
+        }
+    }
+
+    @Test
+    void leavesLocalObjectsAndReadsOfExternalTablesAlone() {
+        for (String sql : List.of("CREATE SEQUENCE public.ids", "CREATE TABLE t (id int REFERENCES analytics.x)",
+                "CREATE TABLE t AS SELECT * FROM analytics.events", "CREATE VIEW v AS SELECT * FROM analytics.events",
+                "CREATE INDEX i ON public.t (id)", "ALTER SCHEMA public OWNER TO bob", "SELECT * FROM analytics.events",
+                "CREATE EXTERNAL SCHEMA analytics FROM POSTGRES DATABASE 'db' URI 'h' IAM_ROLE 'r' SECRET_ARN 's'")) {
+            assertThat(sql, ExternalReferenceScanner.schemaChangeTarget(sql, SCHEMAS), equalTo(Optional.empty()));
+        }
+    }
+
+    @Test
+    void listsTheUnqualifiedRelationsAStatementNames() {
+        assertThat(ExternalReferenceScanner.unqualifiedTables(
+                "SELECT * FROM orders o, customers JOIN lines AS l ON l.id = o.id WHERE o.id IN (SELECT id FROM refunds)"),
+                contains("orders", "customers", "lines", "refunds"));
+        assertThat(ExternalReferenceScanner.unqualifiedTables("INSERT INTO audit SELECT * FROM public.t"),
+                contains("audit"));
+        assertThat(ExternalReferenceScanner.unqualifiedTables("UPDATE orders SET id = 1"), contains("orders"));
+        assertThat(ExternalReferenceScanner.unqualifiedTables("DELETE FROM orders USING lines WHERE true"),
+                contains("orders", "lines"));
+        assertThat(ExternalReferenceScanner.unqualifiedTables("TRUNCATE orders, public.audit, ONLY lines"),
+                contains("orders", "lines"));
+        assertThat(ExternalReferenceScanner.unqualifiedTables("DROP TABLE IF EXISTS orders, public.audit"),
+                contains("orders"));
+        assertThat(ExternalReferenceScanner.unqualifiedTables("ALTER TABLE ONLY orders ADD COLUMN c int"),
+                contains("orders"));
+        assertThat(ExternalReferenceScanner.unqualifiedTables("COPY orders FROM STDIN"),
+                contains("orders"));
+        assertThat(ExternalReferenceScanner.unqualifiedTables("COPY (SELECT * FROM orders) TO STDOUT"),
+                contains("orders"));
+        assertThat(ExternalReferenceScanner.unqualifiedTables(
+                "COPY (SELECT EXTRACT(YEAR FROM created_at) FROM orders) TO STDOUT"),
+                contains("orders"));
+    }
+
+    @Test
+    void detectsTransactionControlInStatements() {
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
+                "SELECT * FROM apg.orders;"), equalTo(true));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
+                "SELECT * FROM apg.orders"), equalTo(true));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
+                "SET timezone = 'UTC'; SELECT * FROM apg.orders"), equalTo(true));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
+                "SELECT CASE WHEN true THEN 1 END FROM apg.orders"), equalTo(true));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
+                "BEGIN; SELECT * FROM apg.orders; COMMIT;"), equalTo(false));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
+                "START TRANSACTION"), equalTo(false));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
+                "END;"), equalTo(false));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
+                "ABORT; SELECT * FROM apg.orders"), equalTo(false));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
+                "SELECT 1; abort"), equalTo(false));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl(
+                "SELECT abort FROM apg.orders"), equalTo(true));
+        assertThat(ExternalReferenceScanner.hasNoTransactionControl("  "), equalTo(false));
+    }
+
+    @Test
+    void detectsCopyFromStdinStatements() {
+        assertThat(ExternalReferenceScanner.hasCopyFromStdin(
+                "COPY public.local_orders FROM STDIN; SELECT * FROM apg.orders"), equalTo(true));
+        assertThat(ExternalReferenceScanner.hasCopyFromStdin(
+                "SELECT * FROM apg.orders; COPY local_orders (id, name) FROM stdin WITH (FORMAT csv)"),
+                equalTo(true));
+        assertThat(ExternalReferenceScanner.hasCopyFromStdin(
+                "COPY (SELECT * FROM apg.orders) TO STDOUT"), equalTo(false));
+        assertThat(ExternalReferenceScanner.hasCopyFromStdin(
+                "SELECT * FROM apg.orders"), equalTo(false));
+    }
+
+    @Test
+    void detectsCreateViewStatements() {
+        for (String sql : List.of("CREATE VIEW v AS SELECT 1", "CREATE OR REPLACE VIEW public.v AS SELECT 1",
+                "CREATE MATERIALIZED VIEW mv AS SELECT 1", "CREATE TEMP VIEW tv AS SELECT 1")) {
+            assertThat(sql, ExternalReferenceScanner.createsView(sql), equalTo(true));
+        }
+        for (String sql : List.of("CREATE TABLE t (id int)", "SELECT * FROM v", "DROP VIEW v")) {
+            assertThat(sql, ExternalReferenceScanner.createsView(sql), equalTo(false));
+        }
+    }
+
+    @Test
+    void leavesAliasesCtesFunctionsAndExpressionFromsOutOfTheUnqualifiedRelations() {
+        for (String sql : List.of("SELECT * FROM public.orders o JOIN public.lines l USING (id)",
+                "WITH recent AS (SELECT 1), \"Other\" (a) AS (SELECT 2) SELECT * FROM recent, \"Other\"",
+                "SELECT * FROM generate_series(1, 3)", "SELECT EXTRACT(year FROM ts) FROM public.t",
+                "SELECT a IS DISTINCT FROM b FROM public.t", "SELECT * INTO copy FROM public.t",
+                "SELECT 'FROM orders'")) {
+            assertThat(sql, ExternalReferenceScanner.unqualifiedTables(sql), empty());
+        }
+    }
+
+    @Test
+    void tellsWhenAStatementCreatesAnObjectUnderAnUnqualifiedName() {
+        for (String sql : List.of("CREATE TABLE t (id int)", "create table if not exists t (id int)",
+                "CREATE OR REPLACE VIEW v AS SELECT 1", "CREATE MATERIALIZED VIEW mv AS SELECT 1",
+                "CREATE EXTERNAL FUNCTION f(int) RETURNS int VOLATILE LAMBDA 'f' IAM_ROLE 'r'",
+                "CREATE SEQUENCE s", "SELECT * INTO copy FROM public.t")) {
+            assertThat(sql, ExternalReferenceScanner.createsUnqualifiedObject(sql), equalTo(true));
+        }
+        for (String sql : List.of("CREATE TABLE public.t (id int)", "CREATE TEMP TABLE t (id int)",
+                "SELECT * INTO TEMP copy FROM public.t", "INSERT INTO t VALUES (1)", "CREATE SCHEMA s",
+                "CREATE DATABASE d", "CREATE INDEX i ON t (id)", "CREATE TABLE \"T\".x (id int)")) {
+            assertThat(sql, ExternalReferenceScanner.createsUnqualifiedObject(sql), equalTo(false));
+        }
     }
 }

@@ -2,7 +2,6 @@ package io.floci.aws.services.configservice;
 
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
@@ -12,6 +11,7 @@ import org.junit.jupiter.api.TestMethodOrder;
 import java.util.Collections;
 import java.util.Map;
 
+import static io.floci.aws.testing.ConfigRequests.call;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 
@@ -454,27 +454,27 @@ class ConfigRuleIntegrationTest {
                 "Tags": [%s]
             }
             """;
-        post("PutConfigRule", body.formatted("{\"Key\": \"env\", \"Value\": \"prod\"}"))
+        call("PutConfigRule", body.formatted("{\"Key\": \"env\", \"Value\": \"prod\"}"))
             .then().statusCode(200);
-        String arn = post("DescribeConfigRules", "{\"ConfigRuleNames\": [\"rule-tags-test\"]}")
+        String arn = call("DescribeConfigRules", "{\"ConfigRuleNames\": [\"rule-tags-test\"]}")
             .then().statusCode(200).extract().path("ConfigRules[0].ConfigRuleArn");
         String listTags = "{\"ResourceArn\": \"" + arn + "\"}";
 
-        post("ListTagsForResource", listTags)
+        call("ListTagsForResource", listTags)
             .then().statusCode(200)
             .body("Tags", hasSize(1))
             .body("Tags[0].Key", equalTo("env"))
             .body("Tags[0].Value", equalTo("prod"));
 
         // Tags are applied at creation only; a later Put with other Tags leaves them alone.
-        post("PutConfigRule", body.formatted("{\"Key\": \"env\", \"Value\": \"dev\"}"))
+        call("PutConfigRule", body.formatted("{\"Key\": \"env\", \"Value\": \"dev\"}"))
             .then().statusCode(200);
-        post("ListTagsForResource", listTags)
+        call("ListTagsForResource", listTags)
             .then().statusCode(200)
             .body("Tags", hasSize(1))
             .body("Tags[0].Value", equalTo("prod"));
 
-        post("DeleteConfigRule", "{\"ConfigRuleName\": \"rule-tags-test\"}").then().statusCode(200);
+        call("DeleteConfigRule", "{\"ConfigRuleName\": \"rule-tags-test\"}").then().statusCode(200);
     }
 
     /** PutConfigRule's TagsList (config/2014-11-12): at most 50 tags, Key 1-128, Value 0-256,
@@ -492,7 +492,7 @@ class ConfigRuleIntegrationTest {
             "{\"Key\": 7, \"Value\": \"v\"}", "ValidationException",
             fiftyOne, "ValidationException");
         invalid.forEach((tags, errorCode) ->
-            post("PutConfigRule", """
+            call("PutConfigRule", """
                 {
                     "ConfigRule": {
                         "ConfigRuleName": "rule-bad-tags",
@@ -503,7 +503,7 @@ class ConfigRuleIntegrationTest {
                 """.formatted(tags))
                 .then().statusCode(400)
                 .body("__type", equalTo(errorCode)));
-        post("DescribeConfigRules", "{\"ConfigRuleNames\": [\"rule-bad-tags\"]}")
+        call("DescribeConfigRules", "{\"ConfigRuleNames\": [\"rule-bad-tags\"]}")
             .then().statusCode(400)
             .body("__type", equalTo("NoSuchConfigRuleException"));
     }
@@ -512,7 +512,7 @@ class ConfigRuleIntegrationTest {
     @Test
     @Order(102)
     void putConfigRuleAcceptsATagWithoutAValue() {
-        post("PutConfigRule", """
+        call("PutConfigRule", """
             {
                 "ConfigRule": {
                     "ConfigRuleName": "rule-keyonly-tag",
@@ -521,37 +521,28 @@ class ConfigRuleIntegrationTest {
                 "Tags": [{"Key": "owner"}]
             }
             """).then().statusCode(200);
-        String arn = post("DescribeConfigRules", "{\"ConfigRuleNames\": [\"rule-keyonly-tag\"]}")
+        String arn = call("DescribeConfigRules", "{\"ConfigRuleNames\": [\"rule-keyonly-tag\"]}")
             .then().statusCode(200).extract().path("ConfigRules[0].ConfigRuleArn");
-        post("ListTagsForResource", "{\"ResourceArn\": \"" + arn + "\"}")
+        call("ListTagsForResource", "{\"ResourceArn\": \"" + arn + "\"}")
             .then().statusCode(200)
             .body("Tags", hasSize(1))
             .body("Tags[0].Key", equalTo("owner"))
             .body("Tags[0].Value", equalTo(""));
-        post("DeleteConfigRule", "{\"ConfigRuleName\": \"rule-keyonly-tag\"}").then().statusCode(200);
+        call("DeleteConfigRule", "{\"ConfigRuleName\": \"rule-keyonly-tag\"}").then().statusCode(200);
     }
 
     /** PutAggregationAuthorization takes the same TagsList. */
     @Test
     @Order(103)
     void putAggregationAuthorizationRejectsAnInvalidTag() {
-        post("PutAggregationAuthorization", """
+        call("PutAggregationAuthorization", """
             {"AuthorizedAccountId": "444455556666", "AuthorizedAwsRegion": "eu-west-1",
              "Tags": [{"Key": "", "Value": "v"}]}
             """)
             .then().statusCode(400)
             .body("__type", equalTo("ValidationException"));
-        post("DescribeAggregationAuthorizations", "{}")
+        call("DescribeAggregationAuthorizations", "{}")
             .then().statusCode(200)
             .body("AggregationAuthorizations.AuthorizedAccountId", not(hasItem("444455556666")));
-    }
-
-    private static Response post(String action, String body) {
-        return given()
-            .header("X-Amz-Target", TARGET_PREFIX + action)
-            .contentType(CONTENT_TYPE)
-            .body(body)
-        .when()
-            .post("/");
     }
 }

@@ -1,11 +1,9 @@
 package io.floci.aws.services.rds.export;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonExceptions;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.services.rds.container.RdsContainerHandle;
 import io.floci.aws.services.rds.container.RdsContainerManager;
@@ -14,6 +12,11 @@ import io.floci.aws.services.s3.S3Service;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.BufferedOutputStream;
 import java.io.BufferedReader;
@@ -175,14 +178,14 @@ public class PostgresSnapshotExporter implements SnapshotExporter {
                 continue;
             }
             JsonNode row = readTree(line);
-            String schema = row.get("schema").asText();
-            String name = row.get("table").asText();
-            boolean partitioned = "p".equals(row.path("kind").asText());
+            String schema = JsonNodes.asText(row.get("schema"));
+            String name = JsonNodes.asText(row.get("table"));
+            boolean partitioned = "p".equals(JsonNodes.asText(row.path("kind")));
             tables.computeIfAbsent(schema + "\u0000" + name,
                             key -> new Table(database, schema, name, partitioned, new ArrayList<>()))
                     .columns()
-                    .add(new ExportColumn(row.get("column").asText(), row.get("type").asText(),
-                            row.path("builtin").asBoolean(true)));
+                    .add(new ExportColumn(JsonNodes.asText(row.get("column")), JsonNodes.asText(row.get("type")),
+                            JsonNodes.asBoolean(row.path("builtin"), true)));
         }
         return List.copyOf(tables.values());
     }
@@ -249,8 +252,8 @@ public class PostgresSnapshotExporter implements SnapshotExporter {
                         layout.dataFileKey(table.database(), table.schema(), table.name()), parquet, PARQUET, Map.of());
             }
             return size;
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+        } catch (IOException | JacksonException e) {
+            throw new UncheckedIOException(JacksonExceptions.asIOException(e));
         } finally {
             for (String key : staged) {
                 deleteQuietly(stagingBucket, key);
@@ -357,8 +360,8 @@ public class PostgresSnapshotExporter implements SnapshotExporter {
     private void putJson(String bucket, String key, JsonNode body) {
         try {
             s3Service.putObject(bucket, key, mapper.writeValueAsBytes(body), JSON, Map.of());
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+        } catch (JacksonException e) {
+            throw new UncheckedIOException(JacksonExceptions.asIOException(e));
         }
     }
 
@@ -370,7 +373,7 @@ public class PostgresSnapshotExporter implements SnapshotExporter {
         List<String> values = new ArrayList<>();
         for (String line : output.split("\n")) {
             if (!line.isBlank()) {
-                values.add(readTree(line).asText());
+                values.add(JsonNodes.asText(readTree(line)));
             }
         }
         return values;
@@ -379,8 +382,8 @@ public class PostgresSnapshotExporter implements SnapshotExporter {
     private JsonNode readTree(String json) {
         try {
             return mapper.readTree(json);
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+        } catch (JacksonException e) {
+            throw new UncheckedIOException(JacksonExceptions.asIOException(e));
         }
     }
 

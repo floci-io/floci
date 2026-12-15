@@ -63,6 +63,9 @@ public class ExportDescription {
     @JsonProperty("S3SseAlgorithm")
     private String s3SseAlgorithm;
 
+    @JsonProperty("S3SseKmsKeyId")
+    private String s3SseKmsKeyId;
+
     @JsonProperty("S3BucketOwner")
     private String s3BucketOwner;
 
@@ -127,6 +130,9 @@ public class ExportDescription {
 
     public String getS3SseAlgorithm() { return s3SseAlgorithm; }
     public void setS3SseAlgorithm(String s3SseAlgorithm) { this.s3SseAlgorithm = s3SseAlgorithm; }
+
+    public String getS3SseKmsKeyId() { return s3SseKmsKeyId; }
+    public void setS3SseKmsKeyId(String s3SseKmsKeyId) { this.s3SseKmsKeyId = s3SseKmsKeyId; }
 
     public String getS3BucketOwner() { return s3BucketOwner; }
     public void setS3BucketOwner(String s3BucketOwner) { this.s3BucketOwner = s3BucketOwner; }

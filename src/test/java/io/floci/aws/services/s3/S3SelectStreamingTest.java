@@ -1,7 +1,7 @@
 package io.floci.aws.services.s3;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.testing.EventStreamMessages;
@@ -32,6 +32,8 @@ class S3SelectStreamingTest {
     private static final String CSV_NONE = "<CSV><FileHeaderInfo>NONE</FileHeaderInfo></CSV>";
     private static final String JSON_IN = "<JSON/>";
     private static final String CSV_OUT = "<CSV/>";
+    private static final S3SelectService.DuckCredential AS_DEFAULT_ACCOUNT =
+            S3SelectService.DuckCredential.account("000000000000");
 
     private S3SelectService service;
 
@@ -39,7 +41,7 @@ class S3SelectStreamingTest {
     void setUp() {
         FlociDuckClient duck = mock(FlociDuckClient.class);
         when(duck.isAvailable()).thenReturn(false);
-        service = new S3SelectService(new ObjectMapper(), duck);
+        service = new S3SelectService(JacksonConfig.jsonMapper(), duck);
     }
 
     @Test
@@ -112,13 +114,13 @@ class S3SelectStreamingTest {
     }
 
     @Test
-    void aStatementTheEvaluatorDoesNotReadReturnsTheObjectAsItIs() throws IOException {
+    void anInputFormatTheEvaluatorDoesNotReadReturnsTheObjectAsItIs() throws IOException {
         byte[] object = new byte[200_000];
         for (int i = 0; i < object.length; i++) {
             object[i] = (byte) ('a' + i % 26);
         }
 
-        List<Message> events = select(object, "DESCRIBE S3Object", CSV_NONE, CSV_OUT);
+        List<Message> events = select(object, "SELECT * FROM S3Object", "", CSV_OUT);
 
         ByteArrayOutputStream returned = new ByteArrayOutputStream();
         events.stream().filter(event -> "Records".equals(event.type()))
@@ -127,13 +129,27 @@ class S3SelectStreamingTest {
     }
 
     @Test
-    void aStatementThatCannotBeEvaluatedFailsBeforeTheObjectIsReadAndClosesIt() {
+    void aStatementOutsideTheGrammarFailsBeforeTheObjectIsReadAndClosesIt() {
         TrackedStream body = new TrackedStream(bytes("Alice,30\n"));
 
-        AwsException error = assertThrows(AwsException.class, () -> service.select(read(body, 9),
-                request("SELECT * FROM S3Object s WHERE CAST(s._2 AS INTEGER) > 25", CSV_NONE, CSV_OUT)));
+        AwsException error = assertThrows(AwsException.class, () -> service.select(read(body, 9), AS_DEFAULT_ACCOUNT,
+                S3SelectRequests.body("DESCRIBE S3Object", CSV_NONE, CSV_OUT)));
 
-        assertEquals("ExternalEvalException", error.getErrorCode());
+        assertEquals("UnsupportedSqlOperation", error.getErrorCode());
+        assertFalse(body.read, "the object was read");
+        assertTrue(body.closed, "the object was left open");
+    }
+
+    @Test
+    void aStatementTheEvaluatorDoesNotRunFailsBeforeTheObjectIsReadAndClosesIt() {
+        TrackedStream body = new TrackedStream(bytes("Alice,30\n"));
+
+        AwsException error = assertThrows(AwsException.class, () -> service.select(read(body, 9), AS_DEFAULT_ACCOUNT,
+                S3SelectRequests.body("SELECT * FROM S3Object s WHERE TO_TIMESTAMP(s._2) > UTCNOW()", CSV_NONE,
+                        CSV_OUT)));
+
+        assertEquals("NotImplemented", error.getErrorCode());
+        assertEquals(501, error.getHttpStatus());
         assertFalse(body.read, "the object was read");
         assertTrue(body.closed, "the object was left open");
     }
@@ -142,8 +158,8 @@ class S3SelectStreamingTest {
     void theObjectIsClosedOnceTheResponseIsWritten() throws IOException {
         TrackedStream body = new TrackedStream(bytes("Alice,30\n"));
 
-        S3SelectService.EventStream events = service.select(read(body, 9),
-                request("SELECT * FROM S3Object", CSV_NONE, CSV_OUT));
+        S3SelectService.EventStream events = service.select(read(body, 9), AS_DEFAULT_ACCOUNT,
+                S3SelectRequests.body("SELECT * FROM S3Object", CSV_NONE, CSV_OUT));
         assertFalse(body.closed, "closed before the response was written");
         events.writeTo(new ByteArrayOutputStream());
 
@@ -269,23 +285,13 @@ class S3SelectStreamingTest {
     private List<Message> select(InputStream object, long size, String expression, String input, String output)
             throws IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
-        service.select(read(object, size), request(expression, input, output)).writeTo(out);
+        service.select(read(object, size), AS_DEFAULT_ACCOUNT, S3SelectRequests.body(expression, input, output))
+                .writeTo(out);
         return EventStreamMessages.decode(out.toByteArray());
     }
 
     private static S3Service.ObjectRead read(InputStream body, long size) {
         return new S3Service.ObjectRead(new S3Object("bucket", "data", size, "text/plain", "\"etag\""), body);
-    }
-
-    private static String request(String expression, String input, String output) {
-        return """
-                <SelectObjectContentRequest>
-                    <Expression>%s</Expression>
-                    <ExpressionType>SQL</ExpressionType>
-                    <InputSerialization>%s</InputSerialization>
-                    <OutputSerialization>%s</OutputSerialization>
-                </SelectObjectContentRequest>
-                """.formatted(expression.replace("&", "&amp;").replace("<", "&lt;"), input, output);
     }
 
     private static void assertOverMaxRecordSizeAfter(String records, List<Message> events) {

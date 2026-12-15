@@ -1,12 +1,13 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -45,7 +46,7 @@ class StepFunctionsEmrIntegrationTest {
             {"Name": "job", "ActionOnFailure": "CONTINUE",
              "HadoopJarStep": {"Jar": "command-runner.jar", "Args": ["spark-submit", "s3://bucket/job.py"]}}
             """;
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -81,33 +82,33 @@ class StepFunctionsEmrIntegrationTest {
         assertEquals("SUCCEEDED", execution.jsonPath().getString("status"), execution.asString());
         JsonNode output = MAPPER.readTree(execution.jsonPath().getString("output"));
         JsonNode cluster = output.path("cluster");
-        String clusterId = cluster.path("ClusterId").asText();
+        String clusterId = cluster.path("ClusterId").asString();
         assertEquals(List.of("Cluster", "ClusterId"), fieldNames(cluster));
-        assertEquals(clusterId, cluster.path("Cluster").path("Id").asText());
-        assertEquals("WAITING", cluster.path("Cluster").path("Status").path("State").asText());
+        assertEquals(clusterId, cluster.path("Cluster").path("Id").asString());
+        assertEquals("WAITING", cluster.path("Cluster").path("Status").path("State").asString());
         JsonNode step = output.path("step");
         assertEquals(List.of("Step", "StepId"), fieldNames(step));
-        assertEquals(step.path("StepId").asText(), step.path("Step").path("Id").asText());
-        assertEquals("COMPLETED", step.path("Step").path("Status").path("State").asText());
-        String queuedId = output.path("queued").path("StepId").asText();
+        assertEquals(step.path("StepId").asString(), step.path("Step").path("Id").asString());
+        assertEquals("COMPLETED", step.path("Step").path("Status").path("State").asString());
+        String queuedId = output.path("queued").path("StepId").asString();
         assertEquals(List.of("StepId"), fieldNames(output.path("queued")));
         assertTrue(queuedId.startsWith("s-"), queuedId);
         JsonNode cancelled = output.path("cancel").path("CancelStepsInfo");
-        assertEquals(queuedId, cancelled.path("StepId").asText());
-        assertEquals("FAILED", cancelled.path("Status").asText());
+        assertEquals(queuedId, cancelled.path("StepId").asString());
+        assertEquals("FAILED", cancelled.path("Status").asString());
         assertEquals(MAPPER.createObjectNode(), output.path("resize"));
-        assertEquals("TERMINATED", output.path("terminated").path("Cluster").path("Status").path("State").asText());
+        assertEquals("TERMINATED", output.path("terminated").path("Cluster").path("Status").path("State").asString());
 
         emr(REGION, "ListInstanceGroups", "{\"ClusterId\":\"" + clusterId + "\"}").then().statusCode(200)
                 .body("InstanceGroups.find { it.Name == 'Core' }.RequestedInstanceCount", equalTo(4));
         emr("DescribeCluster", "{\"ClusterId\":\"" + clusterId + "\"}").then().statusCode(400);
 
         JsonNode submitted = history(execution).stream()
-                .filter(event -> "TaskSubmitted".equals(event.path("type").asText()))
+                .filter(event -> "TaskSubmitted".equals(event.path("type").asString()))
                 .findFirst().orElseThrow().path("taskSubmittedEventDetails");
-        assertEquals("elasticmapreduce", submitted.path("resourceType").asText());
-        assertEquals("createCluster.sync", submitted.path("resource").asText());
-        assertEquals(clusterId, MAPPER.readTree(submitted.path("output").asText()).path("ClusterId").asText());
+        assertEquals("elasticmapreduce", submitted.path("resourceType").asString());
+        assertEquals("createCluster.sync", submitted.path("resource").asString());
+        assertEquals(clusterId, MAPPER.readTree(submitted.path("output").asString()).path("ClusterId").asString());
     }
 
     @Test
@@ -127,7 +128,7 @@ class StepFunctionsEmrIntegrationTest {
         assertEquals("SUCCEEDED", execution.jsonPath().getString("status"), execution.asString());
         JsonNode output = MAPPER.readTree(execution.jsonPath().getString("output"));
         assertEquals(List.of("ClusterId"), fieldNames(output.path("cluster")));
-        emr(REGION, "ListInstanceFleets", "{\"ClusterId\":\"" + output.path("cluster").path("ClusterId").asText() + "\"}")
+        emr(REGION, "ListInstanceFleets", "{\"ClusterId\":\"" + output.path("cluster").path("ClusterId").asString() + "\"}")
                 .then().statusCode(200)
                 .body("InstanceFleets.find { it.Name == 'Core' }.TargetOnDemandCapacity", equalTo(5));
     }
@@ -241,7 +242,7 @@ class StepFunctionsEmrIntegrationTest {
 
     private static List<String> fieldNames(JsonNode node) {
         List<String> names = new ArrayList<>();
-        node.fieldNames().forEachRemaining(names::add);
+        node.propertyNames().iterator().forEachRemaining(names::add);
         return names;
     }
 }

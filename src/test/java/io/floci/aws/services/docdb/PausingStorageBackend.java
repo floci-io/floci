@@ -1,6 +1,6 @@
 package io.floci.aws.services.docdb;
 
-import io.floci.aws.core.storage.StorageBackend;
+import io.floci.core.storage.StorageBackend;
 
 import java.util.List;
 import java.util.Optional;

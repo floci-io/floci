@@ -1,15 +1,16 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.NetworkAcl;
 import io.floci.aws.services.ec2.model.NetworkAclAssociation;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -34,7 +35,7 @@ class Ec2NetworkAclCfnProvisionerTest {
 
     private final Ec2Service ec2 = mock(Ec2Service.class);
     private final Ec2NetworkAclCfnProvisioner provisioner = new Ec2NetworkAclCfnProvisioner(ec2);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx() {
         // The engine is a collaborator; scalars resolve to their text and {"Ref": "X"} nodes
@@ -47,10 +48,10 @@ class Ec2NetworkAclCfnProvisionerTest {
                 return null;
             }
             if (node.isObject() && node.has("Ref")) {
-                String ref = node.get("Ref").asText();
+                String ref = node.get("Ref").asString();
                 return "AWS::NoValue".equals(ref) ? "" : "resolved-" + ref;
             }
-            return node.asText();
+            return node.asString();
         });
         return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack");
     }
@@ -112,14 +113,14 @@ class Ec2NetworkAclCfnProvisionerTest {
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
             if (node.isObject() && node.has("Ref")) {
-                return switch (node.get("Ref").asText()) {
+                return switch (node.get("Ref").asString()) {
                     case "Acl" -> "acl-abc";
                     case "Rule" -> "150";
                     case "Port" -> "22";
                     default -> "";
                 };
             }
-            return node.asText();
+            return node.asString();
         });
         provisioner.provision(r, props, new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack"));
 

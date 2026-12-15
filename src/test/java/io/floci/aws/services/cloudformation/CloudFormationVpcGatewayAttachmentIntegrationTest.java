@@ -1,13 +1,17 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.response.Response;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
+import java.util.List;
+
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
-import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
+import static org.hamcrest.Matchers.hasItem;
 import static org.hamcrest.Matchers.not;
 
 /**
@@ -58,7 +62,7 @@ class CloudFormationVpcGatewayAttachmentIntegrationTest {
         .then()
             .statusCode(200);
 
-        awaitStackStatus(stackName, "CREATE_COMPLETE");
+        CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE", CFN_AUTH);
 
         String resourcesXml = given()
             .contentType("application/x-www-form-urlencoded")
@@ -74,11 +78,7 @@ class CloudFormationVpcGatewayAttachmentIntegrationTest {
         String vpcId = physicalIdByLogicalId(resourcesXml, "Vpc");
         String igwId = physicalIdByLogicalId(resourcesXml, "Igw");
 
-        // The gateway reports an attachment to the stack's VPC.
-        describeIgw(igwId)
-            .then()
-            .statusCode(200)
-            .body(containsString(vpcId));
+        assertThat(attachedVpcIds(igwId), hasItem(vpcId));
 
         given()
             .contentType("application/x-www-form-urlencoded")
@@ -90,69 +90,25 @@ class CloudFormationVpcGatewayAttachmentIntegrationTest {
         .then()
             .statusCode(200);
 
-        // Gateway (and with it the attachment) is gone after stack deletion. CloudFormationService
-        // runs deleteStack on a background executor and the HTTP call returns as soon as the work is
-        // queued, so poll rather than reading straight back: asserting immediately is a race that
-        // only passes while the executor happens to win.
-        String afterDelete = awaitIgwDetached(igwId, vpcId);
-        assertThat(afterDelete, not(containsString(vpcId)));
+        await("gateway " + igwId + " to detach from VPC " + vpcId)
+                .atMost(Duration.ofSeconds(10)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(50))
+                .until(() -> attachedVpcIds(igwId), not(hasItem(vpcId)));
     }
 
-    /** Polls DescribeStacks until the stack reports {@code status}; provisioning is asynchronous. */
-    private static void awaitStackStatus(String stackName, String status) {
-        String xml = "";
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (System.currentTimeMillis() < deadline) {
-            xml = given()
-                .contentType("application/x-www-form-urlencoded")
-                .header("Authorization", CFN_AUTH)
-                .formParam("Action", "DescribeStacks")
-                .formParam("StackName", stackName)
-            .when()
-                .post("/")
-            .then()
-                .statusCode(200)
-                .extract().asString();
-            if (xml.contains("<StackStatus>" + status + "</StackStatus>")) {
-                return;
-            }
-            sleepBriefly();
-        }
-        throw new AssertionError("stack " + stackName + " never reached " + status + ": " + xml);
-    }
-
-    /** Polls the gateway until it no longer reports the attachment, returning the last response. */
-    private static String awaitIgwDetached(String igwId, String vpcId) {
-        String xml = "";
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (System.currentTimeMillis() < deadline) {
-            xml = describeIgw(igwId).then().statusCode(200).extract().asString();
-            if (!xml.contains(vpcId)) {
-                return xml;
-            }
-            sleepBriefly();
-        }
-        return xml;
-    }
-
-    private static void sleepBriefly() {
-        try {
-            Thread.sleep(50);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new AssertionError("interrupted while awaiting an asynchronous stack operation", e);
-        }
-    }
-
-    private static Response describeIgw(String igwId) {
+    private static List<String> attachedVpcIds(String igwId) {
         return given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", EC2_AUTH)
             .formParam("Action", "DescribeInternetGateways")
-            .formParam("InternetGatewayId.1", igwId)
+            .formParam("Filter.1.Name", "internet-gateway-id")
+            .formParam("Filter.1.Value.1", igwId)
             .formParam("Version", "2016-11-15")
         .when()
-            .post("/");
+            .post("/")
+        .then()
+            .statusCode(200)
+            .extract().xmlPath().getList(
+                "DescribeInternetGatewaysResponse.internetGatewaySet.item.attachmentSet.item.vpcId", String.class);
     }
 
     private static String physicalIdByLogicalId(String xml, String logicalId) {

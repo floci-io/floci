@@ -1,9 +1,8 @@
 package io.floci.aws.services.eventbridge;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -14,6 +13,8 @@ import io.floci.aws.services.eventbridge.model.Target;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -34,7 +35,9 @@ class EventBridgeTargetLookupPersistenceTest {
     private static final String ACCOUNT = "000000000000";
     private static final String REGION = "us-east-1";
     private static final String TARGET = "arn:aws:sqs:us-east-1:" + ACCOUNT + ":owned";
-    private static final ObjectMapper MAPPER = new ObjectMapper().findAndRegisterModules();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapperBuilder()
+            .findAndAddModules()
+            .build();
     @TempDir
     Path directory;
 

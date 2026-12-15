@@ -1,7 +1,8 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
@@ -10,6 +11,7 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -39,7 +41,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class CloudFormationEventsArchiveIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String CFN_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20261001/us-east-1/cloudformation/aws4_request";
     private static final String EVENTS_AUTH =
@@ -233,6 +235,35 @@ class CloudFormationEventsArchiveIntegrationTest {
     }
 
     @Test
+    void aLaterCreateFailureRollsBackTheArchiveReplacement() throws Exception {
+        String original = "orders-" + suffix();
+        String replacement = "replacement-" + suffix();
+        String broken = "broken-" + suffix();
+        String stack = createStack(defaultBusTemplate(original, "original archive", 7, null), "CREATE_COMPLETE");
+
+        updateStack(stack, defaultBusTemplate(replacement, "replacement archive", 30, broken));
+        awaitStatus(stack, "UPDATE_ROLLBACK_COMPLETE");
+
+        List<Map<String, String>> stackEvents = XmlParser.extractGroups(cfn(stack, "DescribeStackEvents", null)
+                .then().statusCode(200).extract().asString(), "member");
+        assertTrue(stackEvents.stream().anyMatch(event -> "Archive".equals(event.get("LogicalResourceId"))
+                && "UPDATE_COMPLETE".equals(event.get("ResourceStatus"))
+                && replacement.equals(event.get("PhysicalResourceId"))), stackEvents.toString());
+        String missingBusReason = "Event bus " + broken + "-missing-bus does not exist.";
+        assertTrue(stackEvents.stream().anyMatch(event -> "Broken".equals(event.get("LogicalResourceId"))
+                && "CREATE_FAILED".equals(event.get("ResourceStatus"))
+                && missingBusReason.equals(event.get("ResourceStatusReason"))), stackEvents.toString());
+        JsonPath archive = describeArchive(original).then().statusCode(200).extract().jsonPath();
+        assertEquals("original archive", archive.getString("Description"));
+        assertEquals(7, archive.getInt("RetentionDays"));
+        assertArchiveGone(replacement);
+        assertArchiveGone(broken);
+
+        deleteStack(stack);
+        assertArchiveGone(original);
+    }
+
+    @Test
     void updateAfterStubUpgradeProvisionsTheRealArchive() throws Exception {
         // A stack created before AWS::Events::Archive had a provisioner holds the dispatcher's stub
         // for it, a <logicalId>-<8 hex> physical id naming no archive. Its next update must create
@@ -313,14 +344,8 @@ class CloudFormationEventsArchiveIntegrationTest {
         cfn(stack, "UpdateStack", template).then().statusCode(200);
     }
 
-    /** Waits for the stack to be gone, which a DELETE_FAILED stack never is. */
     private void deleteStack(String stack) {
-        cfn(stack, "DeleteStack", null).then().statusCode(200);
-        await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> {
-            Response response = cfn(stack, "DescribeStacks", null);
-            assertEquals(400, response.statusCode(), response.asString());
-            assertTrue(response.asString().contains("does not exist"), response.asString());
-        });
+        CfnStackWaits.deleteStack(stack, CFN_AUTH, Duration.ofSeconds(15));
         stacks.remove(stack);
     }
 

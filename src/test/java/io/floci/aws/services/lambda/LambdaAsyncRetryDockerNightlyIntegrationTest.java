@@ -1,6 +1,5 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.testing.LambdaCodeFixtures;
@@ -11,6 +10,7 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Duration;
 import java.util.UUID;
@@ -64,12 +64,12 @@ class LambdaAsyncRetryDockerNightlyIntegrationTest {
 
             assertTrue(elapsedMillis >= 3000,
                     "the retries should wait 1 s and then 2 s, but the record arrived after " + elapsedMillis + " ms");
-            assertEquals("RetriesExhausted", record.path("requestContext").path("condition").asText());
+            assertEquals("RetriesExhausted", record.path("requestContext").path("condition").asString());
             assertEquals(3, record.path("requestContext").path("approximateInvokeCount").asInt());
-            String functionArn = record.path("requestContext").path("functionArn").asText();
+            String functionArn = record.path("requestContext").path("functionArn").asString();
             assertTrue(functionArn.endsWith(":1"), "functionArn should name the executed version: " + functionArn);
-            assertEquals("1", record.path("responseContext").path("executedVersion").asText());
-            assertEquals("alias", record.path("requestPayload").path("probe").asText());
+            assertEquals("1", record.path("responseContext").path("executedVersion").asString());
+            assertEquals("alias", record.path("requestPayload").path("probe").asString());
             assertTrue(fixture.latestQueue().receive().isEmpty(),
                     "the unqualified OnFailure destination should receive nothing");
         } finally {
@@ -91,9 +91,9 @@ class LambdaAsyncRetryDockerNightlyIntegrationTest {
 
             JsonNode record = fixture.latestQueue().awaitJson(RECEIVE_DEADLINE);
 
-            assertEquals("RetriesExhausted", record.path("requestContext").path("condition").asText());
+            assertEquals("RetriesExhausted", record.path("requestContext").path("condition").asString());
             assertEquals(1, record.path("requestContext").path("approximateInvokeCount").asInt());
-            assertEquals("latest", record.path("requestPayload").path("probe").asText());
+            assertEquals("latest", record.path("requestPayload").path("probe").asString());
             assertTrue(fixture.aliasQueue().receive().isEmpty(),
                     "the alias OnFailure destination should receive nothing");
         } finally {

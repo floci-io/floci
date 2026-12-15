@@ -17,6 +17,7 @@ import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.notNullValue;
+import static org.hamcrest.Matchers.nullValue;
 import static org.hamcrest.Matchers.startsWith;
 
 /**
@@ -456,9 +457,69 @@ class IotFleetIndexingIntegrationTest {
         search(auth, """
             {"queryString": "*", "indexName": "AWS_ThingGroups"}
             """)
+            .statusCode(200)
+            .body("thingGroups", empty())
+            .body("$", not(hasKey("things")));
+    }
+
+    /**
+     * The thing group index as the SDKs see it: the groups of the caller's account and region come in
+     * {@code thingGroups} in group name order, with only the members a group has, and a page continues
+     * after the group it stopped at.
+     */
+    @Test
+    void searchOfThingGroupsReturnsTheGroupsOfTheCallersAccount() {
+        String auth = auth("111100000012", "us-east-1");
+        update(auth, """
+            {"thingGroupIndexingConfiguration": {"thingGroupIndexingMode": "ON"}}
+            """);
+        post(auth, "/thing-groups/release", """
+            {"thingGroupProperties": {"thingGroupDescription": "canary releases",
+             "attributePayload": {"attributes": {"release_channel": "stable"}}}}
+            """);
+        post(auth, "/thing-groups/stable", "{}");
+
+        search(auth, """
+            {"queryString": "*", "indexName": "AWS_ThingGroups"}
+            """)
+            .statusCode(200)
+            .body("thingGroups", hasSize(2))
+            .body("thingGroups.thingGroupName", contains("release", "stable"))
+            .body("thingGroups[0].thingGroupId", notNullValue())
+            .body("thingGroups[0].thingGroupDescription", equalTo("canary releases"))
+            .body("thingGroups[0].attributes.release_channel", equalTo("stable"))
+            .body("thingGroups[1].thingGroupId", notNullValue())
+            .body("thingGroups[1]", not(hasKey("thingGroupDescription")))
+            .body("thingGroups[1]", not(hasKey("attributes")));
+
+        search(auth, """
+            {"queryString": "attributes.release_channel:stable", "indexName": "AWS_ThingGroups"}
+            """)
+            .statusCode(200)
+            .body("thingGroups.thingGroupName", contains("release"));
+
+        String token = search(auth, """
+            {"queryString": "thingGroupName:*", "indexName": "AWS_ThingGroups", "maxResults": 1}
+            """)
+            .statusCode(200)
+            .body("thingGroups.thingGroupName", contains("release"))
+            .body("nextToken", notNullValue())
+            .extract().jsonPath().getString("nextToken");
+        search(auth, """
+            {"queryString": "thingGroupName:*", "indexName": "AWS_ThingGroups", "maxResults": 1,
+             "nextToken": "%s"}
+            """.formatted(token))
+            .statusCode(200)
+            .body("thingGroups.thingGroupName", contains("stable"))
+            .body("nextToken", nullValue());
+
+        search(auth, """
+            {"queryString": "thingName:any", "indexName": "AWS_ThingGroups"}
+            """)
             .statusCode(400)
-            .body("__type", equalTo("InvalidRequestException"))
-            .body("message", equalTo("Floci does not support searching AWS_ThingGroups"));
+            .body("__type", equalTo("InvalidQueryException"))
+            .body("message", equalTo("Unable to parse query, invalid field name, field name: thingName, "
+                    + "query string: thingName:any"));
     }
 
     @Test

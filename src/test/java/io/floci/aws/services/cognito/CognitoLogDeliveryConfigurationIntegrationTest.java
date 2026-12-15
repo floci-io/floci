@@ -1,6 +1,5 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
@@ -8,6 +7,7 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
 
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoAction;
 import static io.floci.aws.services.cognito.CognitoRestAssuredUtils.cognitoJson;
@@ -43,7 +43,7 @@ class CognitoLogDeliveryConfigurationIntegrationTest {
                   "PoolName": "LogDeliveryTestPool"
                 }
                 """);
-        poolId = response.path("UserPool").path("Id").asText();
+        poolId = response.path("UserPool").path("Id").asString();
     }
 
     @Test
@@ -55,7 +55,7 @@ class CognitoLogDeliveryConfigurationIntegrationTest {
                 }
                 """.formatted(poolId)).path("LogDeliveryConfiguration");
 
-        assertEquals(poolId, config.path("UserPoolId").asText());
+        assertEquals(poolId, config.path("UserPoolId").asString());
         assertTrue(config.path("LogConfigurations").isArray());
         assertEquals(0, config.path("LogConfigurations").size());
     }
@@ -78,10 +78,10 @@ class CognitoLogDeliveryConfigurationIntegrationTest {
 
         assertEquals(1, config.path("LogConfigurations").size());
         JsonNode entry = config.path("LogConfigurations").get(0);
-        assertEquals("ERROR", entry.path("LogLevel").asText());
-        assertEquals("userNotification", entry.path("EventSource").asText());
+        assertEquals("ERROR", entry.path("LogLevel").asString());
+        assertEquals("userNotification", entry.path("EventSource").asString());
         assertEquals(LOG_GROUP_ARN,
-                entry.path("CloudWatchLogsConfiguration").path("LogGroupArn").asText());
+                entry.path("CloudWatchLogsConfiguration").path("LogGroupArn").asString());
 
         JsonNode readBack = cognitoJson("GetLogDeliveryConfiguration", """
                 {
@@ -179,7 +179,7 @@ class CognitoLogDeliveryConfigurationIntegrationTest {
 
         assertEquals(1, config.path("LogConfigurations").size(),
                 "Set replaces the whole list; the userNotification entry must be gone");
-        assertEquals("userAuthEvents", config.path("LogConfigurations").get(0).path("EventSource").asText());
+        assertEquals("userAuthEvents", config.path("LogConfigurations").get(0).path("EventSource").asString());
     }
 
     @Test

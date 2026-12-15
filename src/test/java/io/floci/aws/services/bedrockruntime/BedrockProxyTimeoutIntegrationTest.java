@@ -13,6 +13,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -38,30 +40,32 @@ class BedrockProxyTimeoutIntegrationTest {
     private static final int PORT = S3EnforceAuthProfile.BEDROCK_PROXY_PORT;
     private static final String MAPPED_MODEL_ID = S3EnforceAuthProfile.BEDROCK_PROXY_MAPPED_MODEL_ID;
 
+    private final CountDownLatch releaseBackend = new CountDownLatch(1);
     private HttpServer backend;
 
     @BeforeEach
     void setUp() throws IOException {
         backend = HttpServer.create(new InetSocketAddress("127.0.0.1", PORT), 0);
         backend.createContext("/v1/chat/completions", exchange -> {
-            try {
-                Thread.sleep(2000);
+            try (exchange) {
+                if (releaseBackend.await(2, TimeUnit.SECONDS)) {
+                    return;
+                }
+                // A missed proxy deadline still gets the successful backend response.
+                byte[] response = "{}".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().add("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();
-                exchange.close();
-                return;
             }
-            byte[] resp = "{}".getBytes(StandardCharsets.UTF_8);
-            exchange.getResponseHeaders().add("Content-Type", "application/json");
-            exchange.sendResponseHeaders(200, resp.length);
-            exchange.getResponseBody().write(resp);
-            exchange.close();
         });
         backend.start();
     }
 
     @AfterEach
     void tearDown() {
+        releaseBackend.countDown();
         backend.stop(0);
     }
 

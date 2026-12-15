@@ -1,7 +1,8 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -31,7 +32,7 @@ public final class AwsServiceNamespaces {
 
     static final String RESOURCE_NAME = "aws/iam-service-namespaces.json";
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static final class Holder {
         static final List<String> NAMESPACES = load();
@@ -68,7 +69,7 @@ public final class AwsServiceNamespaces {
                         + RESOURCE_NAME);
             }
             return parse(in);
-        } catch (IOException e) {
+        } catch (IOException | JacksonException e) {
             throw new IllegalStateException("Failed to read the IAM service namespace catalog "
                     + RESOURCE_NAME, e);
         }
@@ -82,7 +83,7 @@ public final class AwsServiceNamespaces {
         }
         List<String> parsed = new ArrayList<>(namespaces.size());
         for (JsonNode namespace : namespaces) {
-            String value = namespace.asText("");
+            String value = JsonNodes.asText(namespace, "");
             if (value.isBlank()) {
                 throw new IllegalStateException(RESOURCE_NAME + " carries a blank service namespace");
             }

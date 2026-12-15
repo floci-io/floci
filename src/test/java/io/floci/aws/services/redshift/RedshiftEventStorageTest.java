@@ -1,7 +1,7 @@
 package io.floci.aws.services.redshift;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.core.common.ServiceConfigAccess;
@@ -13,6 +13,7 @@ import io.floci.aws.services.sns.SnsService;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.file.Path;
 import java.time.Clock;
@@ -159,7 +160,7 @@ class RedshiftEventStorageTest {
         when(access.storageMode("redshift")).thenReturn(mode);
         when(access.storageFlushInterval("redshift")).thenReturn(60_000L);
         StorageFactory factory = new StorageFactory(config, access);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
         RedshiftEventService east = new RedshiftEventService(factory, sns, allowAll(), new RegionResolver(EAST, account), mapper, clock);
         RedshiftEventService west = new RedshiftEventService(factory, sns, allowAll(), new RegionResolver(WEST, account), mapper, clock);

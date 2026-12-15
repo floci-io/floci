@@ -1,12 +1,9 @@
 package io.floci.aws.services.scheduler;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.services.scheduler.model.DeadLetterConfig;
 import io.floci.aws.services.scheduler.model.FlexibleTimeWindow;
 import io.floci.aws.services.scheduler.model.RetryPolicy;
@@ -14,11 +11,16 @@ import io.floci.aws.services.scheduler.model.Schedule;
 import io.floci.aws.services.scheduler.model.ScheduleGroup;
 import io.floci.aws.services.scheduler.model.ScheduleRequest;
 import io.floci.aws.services.scheduler.model.Target;
+import io.floci.aws.testing.TestTime;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.PersistentStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
@@ -40,6 +42,11 @@ class SchedulerServiceTest {
                 new InMemoryStorage<>(),
                 new RegionResolver("us-east-1", "000000000000")
         );
+    }
+
+    private static SchedulerService serviceWithClock(TestTime time) {
+        return new SchedulerService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new RegionResolver(REGION, "000000000000"), time.clock());
     }
 
     private ScheduleRequest newRequest(String name, String groupName, String expression,
@@ -714,13 +721,42 @@ class SchedulerServiceTest {
     }
 
     @Test
+    void taggingAndUntaggingUpdateTheStoredGroupsModificationDate() {
+        TestTime time = TestTime.create();
+        SchedulerService schedules = serviceWithClock(time);
+        Instant createdAt = time.now();
+        schedules.createScheduleGroup("tagged", Map.of(), REGION);
+        ScheduleGroup group = schedules.getScheduleGroup("tagged", REGION);
+        assertEquals(createdAt, group.getCreationDate());
+        assertEquals(createdAt, group.getLastModificationDate());
+
+        time.advance(Duration.ofHours(1));
+        schedules.tagScheduleGroup("tagged", REGION, Map.of("owner", "example"));
+        group = schedules.getScheduleGroup("tagged", REGION);
+        assertEquals(createdAt, group.getCreationDate());
+        assertEquals(time.now(), group.getLastModificationDate());
+
+        time.advance(Duration.ofHours(2));
+        schedules.untagScheduleGroup("tagged", REGION, List.of("owner"));
+        group = schedules.getScheduleGroup("tagged", REGION);
+        assertEquals(createdAt, group.getCreationDate());
+        assertEquals(time.now(), group.getLastModificationDate());
+    }
+
+    @Test
     void updateSchedule() {
+        TestTime time = TestTime.create();
+        service = serviceWithClock(time);
+        Instant createdAt = time.now();
         ScheduleRequest createReq = newRequest("upd", null, "rate(1 hour)",
                 new FlexibleTimeWindow("OFF", null),
                 new Target("arn:t", "arn:aws:iam::000000000000:role/r", null, null));
         createReq.setDescription("original desc");
-        service.createSchedule(createReq, REGION);
+        Schedule created = service.createSchedule(createReq, REGION);
+        assertEquals(createdAt, created.getCreationDate());
+        assertEquals(createdAt, created.getLastModificationDate());
 
+        time.advance(Duration.ofHours(1));
         ScheduleRequest updateReq = newRequest("upd", null, "rate(5 minutes)",
                 new FlexibleTimeWindow("FLEXIBLE", 10),
                 new Target("arn:t2", "arn:aws:iam::000000000000:role/r2", "{}", null));
@@ -731,8 +767,9 @@ class SchedulerServiceTest {
         assertEquals("rate(5 minutes)", updated.getScheduleExpression());
         assertEquals("DISABLED", updated.getState());
         assertEquals("updated desc", updated.getDescription());
-        assertNotNull(updated.getCreationDate());
-        assertTrue(updated.getLastModificationDate().compareTo(updated.getCreationDate()) >= 0);
+        Schedule stored = service.getSchedule("upd", null, REGION);
+        assertEquals(createdAt, stored.getCreationDate());
+        assertEquals(time.now(), stored.getLastModificationDate());
     }
 
     @Test

@@ -1,12 +1,13 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -28,7 +29,7 @@ class StepFunctionsNestedSyncFailureIntegrationTest {
 
     private static final String SFN_CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/test-role";
-    private static final ObjectMapper mapper = new ObjectMapper();
+    private static final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -61,13 +62,13 @@ class StepFunctionsNestedSyncFailureIntegrationTest {
         JsonNode cause = mapper.readTree(failed.jsonPath().getString("cause"));
         assertEquals(List.of("Cause", "Error", "ExecutionArn", "Input", "InputDetails", "Name", "RedriveCount",
                 "RedriveStatus", "StartDate", "StateMachineArn", "Status", "StopDate"), fieldNames(cause));
-        assertEquals("custom cause", cause.path("Cause").asText());
-        assertEquals("Boom", cause.path("Error").asText());
-        assertEquals("{\"k\":1}", cause.path("Input").asText());
-        assertEquals(childArn, cause.path("StateMachineArn").asText());
-        assertEquals("FAILED", cause.path("Status").asText());
+        assertEquals("custom cause", cause.path("Cause").asString());
+        assertEquals("Boom", cause.path("Error").asString());
+        assertEquals("{\"k\":1}", cause.path("Input").asString());
+        assertEquals(childArn, cause.path("StateMachineArn").asString());
+        assertEquals("FAILED", cause.path("Status").asString());
         assertTrue(cause.path("StartDate").isIntegralNumber(), "epoch milliseconds: " + cause);
-        Response child = describeExecution(cause.path("ExecutionArn").asText());
+        Response child = describeExecution(cause.path("ExecutionArn").asString());
         assertEquals("Boom", child.jsonPath().getString("error"), child.body().asString());
     }
 
@@ -96,15 +97,15 @@ class StepFunctionsNestedSyncFailureIntegrationTest {
 
         assertEquals("SUCCEEDED", done.jsonPath().getString("status"), done.body().asString());
         JsonNode output = mapper.readTree(done.jsonPath().getString("output"));
-        assertEquals("States.TaskFailed", output.path("Error").asText());
-        JsonNode cause = mapper.readTree(output.path("Cause").asText());
-        assertEquals("TIMED_OUT", cause.path("Status").asText());
+        assertEquals("States.TaskFailed", output.path("Error").asString());
+        JsonNode cause = mapper.readTree(output.path("Cause").asString());
+        assertEquals("TIMED_OUT", cause.path("Status").asString());
         assertFalse(cause.has("Error"), "a TIMED_OUT child has no error: " + cause);
     }
 
     private static List<String> fieldNames(JsonNode node) {
         List<String> names = new ArrayList<>();
-        Iterator<String> it = node.fieldNames();
+        Iterator<String> it = node.propertyNames().iterator();
         while (it.hasNext()) {
             names.add(it.next());
         }

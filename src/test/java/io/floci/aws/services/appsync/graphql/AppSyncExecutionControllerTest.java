@@ -1,7 +1,7 @@
 package io.floci.aws.services.appsync.graphql;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
@@ -40,6 +40,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.lenient;
@@ -83,7 +84,7 @@ class AppSyncExecutionControllerTest {
                 fieldAuthorizationPlanner,
                 sidecarClient,
                 new AppSyncErrorFormatter(),
-                new ObjectMapper(),
+                JacksonConfig.jsonMapper(),
                 authMiddleware,
                 requestContext,
                 new RegionResolver("cn-north-1", "000000000000"),
@@ -182,6 +183,36 @@ class AppSyncExecutionControllerTest {
         ArgumentCaptor<AuthRequestInfo> info = ArgumentCaptor.forClass(AuthRequestInfo.class);
         verify(authMiddleware).authenticate(any(), any(), info.capture());
         assertEquals("cn-north-1", info.getValue().region());
+    }
+
+    @Test
+    void aVariableSentAsNullReachesTheAuthorizerAndTheEngine() {
+        GraphqlApi api = new GraphqlApi();
+        api.setApiId("api-1");
+        when(appSyncService.getGraphqlApi("api-1")).thenReturn(api);
+        when(authMiddleware.authenticate(any(), any(), any())).thenReturn(authContext(api));
+        when(schemaRegistry.getSdl("api-1")).thenReturn(Optional.of("type Query { echo(limit: Int): String }"));
+        when(schemaCompiler.withDirectivesAndScalars(any())).thenReturn("prepared-sdl");
+        when(schemaCompiler.scalarKindMapping()).thenReturn(Map.of());
+        when(sidecarClient.plan(any(), any(), any(), any()))
+                .thenReturn(new GraphqlSidecarClient.PlanResult("QUERY", List.of()));
+        when(fieldAuthorizationPlanner.planDenyFields(any(), any())).thenReturn(List.of());
+        AtomicReference<Map<String, Object>> sentToEngine = new AtomicReference<>();
+        when(sidecarClient.execute(any(), any(), any(), any(), any(), any())).thenAnswer(call -> {
+            sentToEngine.set(call.getArgument(3));
+            return Map.of("data", Map.of());
+        });
+
+        Response response = controller.execute("api-1", jsonHeaders,
+                "{\"query\":\"query($limit: Int) { echo(limit: $limit) }\",\"variables\":{\"limit\":null}}");
+
+        assertEquals(200, response.getStatus());
+        ArgumentCaptor<AuthRequestInfo> info = ArgumentCaptor.forClass(AuthRequestInfo.class);
+        verify(authMiddleware).authenticate(any(), any(), info.capture());
+        assertTrue(info.getValue().variables().containsKey("limit"));
+        assertNull(info.getValue().variables().get("limit"));
+        assertTrue(sentToEngine.get().containsKey("limit"));
+        assertNull(sentToEngine.get().get("limit"));
     }
 
     @Test

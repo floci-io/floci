@@ -1,13 +1,9 @@
 package io.floci.aws.services.identitystore;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.UuidShapes;
 import io.floci.aws.services.identitystore.model.Group;
 import io.floci.aws.services.identitystore.model.Membership;
@@ -30,6 +26,11 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.UriInfo;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -45,7 +46,7 @@ import java.util.stream.Collectors;
 @ApplicationScoped
 @Path("/{tenantId}/scim/v2")
 @Consumes(MediaType.APPLICATION_JSON)
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class ScimController {
     private static final String GROUP_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:Group";
     private static final String USER_SCHEMA = "urn:ietf:params:scim:schemas:core:2.0:User";
@@ -631,7 +632,7 @@ public class ScimController {
             JsonNode enterprise = extensions.get(IDENTITYSTORE_ENTERPRISE_EXTENSION);
             if (enterprise != null && enterprise.isObject()) {
                 schemas.add(ENTERPRISE_USER_SCHEMA);
-                ObjectNode enterpriseResponse = enterprise.deepCopy();
+                ObjectNode enterpriseResponse = (ObjectNode) enterprise.deepCopy();
                 JsonNode manager = enterpriseResponse.get("manager");
                 if (manager instanceof ObjectNode managerObject) {
                     managerObject.remove("$ref");
@@ -712,7 +713,7 @@ public class ScimController {
                 throw validation("Request is unparsable, syntactically incorrect, or violates schema.");
             }
             return node;
-        } catch (JsonProcessingException exception) {
+        } catch (JacksonException exception) {
             throw validation("Request is unparsable, syntactically incorrect, or violates schema.");
         }
     }
@@ -726,8 +727,8 @@ public class ScimController {
 
     private static void copyTextBack(JsonNode source, ObjectNode target, String sourceField, String targetField) {
         JsonNode value = source == null ? null : source.get(sourceField);
-        if (value != null && value.isTextual()) {
-            target.put(targetField, value.textValue());
+        if (value != null && value.isString()) {
+            target.put(targetField, value.stringValue(null));
         }
     }
 
@@ -770,7 +771,7 @@ public class ScimController {
     private void validatePatchSchema(JsonNode request) {
         JsonNode schemas = request.get("schemas");
         if (schemas == null || !schemas.isArray() || schemas.size() != 1
-                || !PATCH_OP_SCHEMA.equals(schemas.get(0).textValue())) {
+                || !PATCH_OP_SCHEMA.equals(schemas.get(0).stringValue(null))) {
             throw validation("schemas must contain only the SCIM PatchOp schema.");
         }
     }
@@ -807,7 +808,7 @@ public class ScimController {
                 if (!value.isObject() || value.isEmpty()) {
                     throw validation("A patch operation without path must provide an object value.");
                 }
-                Iterator<Map.Entry<String, JsonNode>> fields = value.fields();
+                Iterator<Map.Entry<String, JsonNode>> fields = value.properties().iterator();
                 while (fields.hasNext()) {
                     Map.Entry<String, JsonNode> entry = fields.next();
                     validatePatchUserAttribute(identityStoreId, userId, op, entry.getKey(), entry.getValue());
@@ -889,7 +890,7 @@ public class ScimController {
         }
         for (String field : List.of("formatted", "familyName", "givenName", "middleName", "honorificPrefix", "honorificSuffix")) {
             JsonNode fieldValue = value.get(field);
-            if (fieldValue != null && !fieldValue.isNull() && !fieldValue.isTextual()) {
+            if (fieldValue != null && !fieldValue.isNull() && !fieldValue.isString()) {
                 throw validation("name." + field + " must be a string.");
             }
         }
@@ -912,11 +913,11 @@ public class ScimController {
 
     private void applyPatchUser(String identityStoreId, String userId, JsonNode request) {
         for (JsonNode operation : request.get("Operations")) {
-            String op = operation.path("op").textValue();
+            String op = operation.path("op").stringValue(null);
             String path = optionalText(operation, "path");
             JsonNode value = operation.get("value");
             if (path == null) {
-                Iterator<Map.Entry<String, JsonNode>> fields = value.fields();
+                Iterator<Map.Entry<String, JsonNode>> fields = value.properties().iterator();
                 while (fields.hasNext()) {
                     Map.Entry<String, JsonNode> entry = fields.next();
                     applyPatchUserAttribute(identityStoreId, userId, op, entry.getKey(), entry.getValue());
@@ -943,7 +944,7 @@ public class ScimController {
                     attributeOperation.putNull("AttributeValue");
                 } else {
                     ArrayNode externalIds = mapper.createArrayNode();
-                    externalIds.addObject().put("Issuer", USER_SCHEMA).put("Id", value.textValue());
+                    externalIds.addObject().put("Issuer", USER_SCHEMA).put("Id", value.stringValue(null));
                     attributeOperation.set("AttributeValue", externalIds);
                 }
             }
@@ -976,7 +977,7 @@ public class ScimController {
                         copyObjectArray(source, converted, path, "PhoneNumbers",
                                 Map.of("value", "Value", "type", "Type", "primary", "Primary"));
                     }
-                    attributeOperation.set("AttributeValue", converted.elements().next());
+                    attributeOperation.set("AttributeValue", converted.values().iterator().next());
                 }
             }
             default -> {
@@ -1002,8 +1003,8 @@ public class ScimController {
         if (value != null && value.isBoolean()) {
             return value.booleanValue();
         }
-        if (value != null && value.isTextual() && ("true".equals(value.textValue()) || "false".equals(value.textValue()))) {
-            return Boolean.parseBoolean(value.textValue());
+        if (value != null && value.isString() && ("true".equals(value.stringValue(null)) || "false".equals(value.stringValue(null)))) {
+            return Boolean.parseBoolean(value.stringValue(null));
         }
         throw validation(field + " patch value must be true or false.");
     }
@@ -1076,11 +1077,11 @@ public class ScimController {
 
     private void applyPatchGroup(String identityStoreId, String groupId, JsonNode request) {
         for (JsonNode operation : request.get("Operations")) {
-            String op = operation.path("op").textValue();
-            String path = operation.path("path").textValue();
+            String op = operation.path("op").stringValue(null);
+            String path = operation.path("path").stringValue(null);
             if ("members".equals(path)) {
                 for (JsonNode member : operation.get("value")) {
-                    String userId = member.path("value").textValue();
+                    String userId = member.path("value").stringValue(null);
                     Membership existing = identityStoreService.listMembershipsForScim(identityStoreId).stream()
                             .filter(candidate -> groupId.equals(candidate.groupId()) && userId.equals(candidate.userId()))
                             .findFirst().orElse(null);
@@ -1113,7 +1114,7 @@ public class ScimController {
                     attributeOperation.putNull("AttributeValue");
                 } else {
                     ArrayNode externalIds = mapper.createArrayNode();
-                    externalIds.addObject().put("Issuer", GROUP_SCHEMA).put("Id", operation.get("value").textValue());
+                    externalIds.addObject().put("Issuer", GROUP_SCHEMA).put("Id", operation.get("value").stringValue(null));
                     attributeOperation.set("AttributeValue", externalIds);
                 }
             }
@@ -1122,10 +1123,10 @@ public class ScimController {
     }
 
     private static String requirePatchText(JsonNode value, String field) {
-        if (value == null || !value.isTextual() || value.textValue().isBlank()) {
+        if (value == null || !value.isString() || value.stringValue(null).isBlank()) {
             throw validation(field + " patch value must be a non-empty string.");
         }
-        return value.textValue();
+        return value.stringValue(null);
     }
 
     private ObjectNode resourceType(String id, String endpoint, String description, String schemaId,
@@ -1412,10 +1413,10 @@ public class ScimController {
         if (value == null || value.isNull()) {
             return null;
         }
-        if (!value.isTextual()) {
+        if (!value.isString()) {
             throw validation(field + " must be a string.");
         }
-        return value.textValue();
+        return value.stringValue(null);
     }
 
     private static String scimExternalId(JsonNode externalIds, String issuer) {

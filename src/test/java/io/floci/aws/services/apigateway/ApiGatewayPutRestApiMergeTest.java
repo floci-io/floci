@@ -1,12 +1,13 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashSet;
 import java.util.Set;
@@ -20,7 +21,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class ApiGatewayPutRestApiMergeTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private static final String ORIGINAL_SPEC = """
             {
@@ -135,41 +136,41 @@ class ApiGatewayPutRestApiMergeTest {
         String apiId = importApi(ORIGINAL_SPEC);
         try {
             JsonNode keptMethodBefore = getJson(methodPath(apiId, "/kept", "POST"));
-            assertFalse(keptMethodBefore.path("authorizerId").asText().isBlank());
-            assertFalse(keptMethodBefore.path("requestValidatorId").asText().isBlank());
+            assertFalse(keptMethodBefore.path("authorizerId").asString().isBlank());
+            assertFalse(keptMethodBefore.path("requestValidatorId").asString().isBlank());
             JsonNode sharedPostBefore = getJson(methodPath(apiId, "/shared", "POST"));
-            assertEquals(getJson(methodPath(apiId, "/shared", "GET")).path("authorizerId").asText(),
-                    sharedPostBefore.path("authorizerId").asText());
+            assertEquals(getJson(methodPath(apiId, "/shared", "GET")).path("authorizerId").asString(),
+                    sharedPostBefore.path("authorizerId").asString());
 
             putSpec(apiId, "merge", MERGE_SPEC);
             assertEquals(Set.of("/", "/kept", "/shared", "/new"), paths(apiId));
-            assertEquals("AfterMerge", getJson("/restapis/" + apiId).path("name").asText());
+            assertEquals("AfterMerge", getJson("/restapis/" + apiId).path("name").asString());
 
             String keptAfter = methodPath(apiId, "/kept", "POST");
             JsonNode keptMethodAfter = getJson(keptAfter);
-            String keptAuthorizerId = keptMethodAfter.path("authorizerId").asText();
-            String keptValidatorId = keptMethodAfter.path("requestValidatorId").asText();
+            String keptAuthorizerId = keptMethodAfter.path("authorizerId").asString();
+            String keptValidatorId = keptMethodAfter.path("requestValidatorId").asString();
             assertFalse(keptAuthorizerId.isBlank());
             assertFalse(keptValidatorId.isBlank());
-            assertEquals("KeptModel", keptMethodAfter.path("requestModels").path("application/json").asText());
+            assertEquals("KeptModel", keptMethodAfter.path("requestModels").path("application/json").asString());
             assertEquals("KeptAuth", getJson("/restapis/" + apiId + "/authorizers/" + keptAuthorizerId)
-                    .path("name").asText());
+                    .path("name").asString());
             assertEquals("KeptValidator", getJson("/restapis/" + apiId + "/requestvalidators/" + keptValidatorId)
-                    .path("name").asText());
-            assertTrue(getJson("/restapis/" + apiId + "/models/KeptModel").path("schema").asText()
+                    .path("name").asString());
+            assertTrue(getJson("/restapis/" + apiId + "/models/KeptModel").path("schema").asString()
                     .contains("keptField"));
             assertEquals("530", getJson("/restapis/" + apiId + "/gatewayresponses/DEFAULT_5XX")
-                    .path("statusCode").asText());
+                    .path("statusCode").asString());
 
             String sharedGet = methodPath(apiId, "/shared", "GET");
             JsonNode changedMethodAfter = getJson(sharedGet);
             JsonNode sharedPostAfter = getJson(methodPath(apiId, "/shared", "POST"));
-            String changedAuthorizerId = changedMethodAfter.path("authorizerId").asText();
-            String changedValidatorId = changedMethodAfter.path("requestValidatorId").asText();
-            assertEquals(changedAuthorizerId, sharedPostAfter.path("authorizerId").asText());
-            assertEquals(changedValidatorId, sharedPostAfter.path("requestValidatorId").asText());
-            assertEquals("ChangedModel", sharedPostAfter.path("requestModels").path("application/json").asText());
-            assertEquals("https://example.com/new", getJson(sharedGet + "/integration").path("uri").asText());
+            String changedAuthorizerId = changedMethodAfter.path("authorizerId").asString();
+            String changedValidatorId = changedMethodAfter.path("requestValidatorId").asString();
+            assertEquals(changedAuthorizerId, sharedPostAfter.path("authorizerId").asString());
+            assertEquals(changedValidatorId, sharedPostAfter.path("requestValidatorId").asString());
+            assertEquals("ChangedModel", sharedPostAfter.path("requestModels").path("application/json").asString());
+            assertEquals("https://example.com/new", getJson(sharedGet + "/integration").path("uri").asString());
             assertEquals(200, status(sharedGet + "/responses/200"));
             assertEquals(200, status(sharedGet + "/responses/400"));
             assertEquals(404, status(sharedGet + "/responses/206"));
@@ -178,20 +179,20 @@ class ApiGatewayPutRestApiMergeTest {
             assertEquals(200, status(methodPath(apiId, "/shared", "POST")));
             assertEquals(200, status(methodPath(apiId, "/new", "GET")));
             String reusedValidatorId = getJson(methodPath(apiId, "/new", "GET"))
-                    .path("requestValidatorId").asText();
+                    .path("requestValidatorId").asString();
             assertEquals("KeptValidator", getJson("/restapis/" + apiId + "/requestvalidators/" + reusedValidatorId)
-                    .path("name").asText());
+                    .path("name").asString());
 
             assertEquals(2, getJson("/restapis/" + apiId + "/authorizers").path("item").size());
             assertEquals(2, getJson("/restapis/" + apiId + "/requestvalidators").path("item").size());
-            assertTrue(getJson("/restapis/" + apiId + "/models/ChangedModel").path("schema").asText()
+            assertTrue(getJson("/restapis/" + apiId + "/models/ChangedModel").path("schema").asString()
                     .contains("newField"));
-            assertFalse(getJson("/restapis/" + apiId + "/models/ChangedModel").path("schema").asText()
+            assertFalse(getJson("/restapis/" + apiId + "/models/ChangedModel").path("schema").asString()
                     .contains("oldField"));
             assertEquals("431", getJson("/restapis/" + apiId + "/gatewayresponses/DEFAULT_4XX")
-                    .path("statusCode").asText());
+                    .path("statusCode").asString());
             assertTrue(getJson("/restapis/" + apiId + "/authorizers/" + changedAuthorizerId)
-                    .path("authorizerUri").asText().contains("newAuth"));
+                    .path("authorizerUri").asString().contains("newAuth"));
             assertTrue(getJson("/restapis/" + apiId + "/requestvalidators/" + changedValidatorId)
                     .path("validateRequestBody").asBoolean());
 
@@ -200,9 +201,9 @@ class ApiGatewayPutRestApiMergeTest {
             assertEquals(2, getJson("/restapis/" + apiId + "/authorizers").path("item").size());
             assertEquals(2, getJson("/restapis/" + apiId + "/requestvalidators").path("item").size());
             String keptAuthorizerAfterRepeat = getJson(methodPath(apiId, "/kept", "POST"))
-                    .path("authorizerId").asText();
+                    .path("authorizerId").asString();
             assertEquals("KeptAuth", getJson("/restapis/" + apiId + "/authorizers/" + keptAuthorizerAfterRepeat)
-                    .path("name").asText());
+                    .path("name").asString());
         } finally {
             given().delete("/restapis/" + apiId);
         }
@@ -216,7 +217,7 @@ class ApiGatewayPutRestApiMergeTest {
             assertEquals(Set.of("/", "/kept", "/shared", "/new"), paths(apiId));
             assertEquals(200, status(methodPath(apiId, "/shared", "POST")));
             assertEquals("530", getJson("/restapis/" + apiId + "/gatewayresponses/DEFAULT_5XX")
-                    .path("statusCode").asText());
+                    .path("statusCode").asString());
         } finally {
             given().delete("/restapis/" + apiId);
         }
@@ -289,7 +290,7 @@ class ApiGatewayPutRestApiMergeTest {
                     .queryParam("mode", "merge").body(lateFailureSpec)
                     .when().put("/restapis/" + apiId).then().statusCode(400)
                     .extract().body().asString();
-            assertTrue(MAPPER.readTree(failureBody).path("message").asText()
+            assertTrue(MAPPER.readTree(failureBody).path("message").asString()
                     .contains("Unable to put method 'GET' on resource at path '/broken'"));
             assertOriginalApi(apiId);
         } finally {
@@ -298,22 +299,22 @@ class ApiGatewayPutRestApiMergeTest {
     }
 
     private static void assertOriginalApi(String apiId) throws Exception {
-        assertEquals("BeforeMerge", getJson("/restapis/" + apiId).path("name").asText());
+        assertEquals("BeforeMerge", getJson("/restapis/" + apiId).path("name").asString());
         assertEquals(Set.of("/", "/kept", "/shared"), paths(apiId));
         assertEquals("https://example.com/old",
-                getJson(methodPath(apiId, "/shared", "GET") + "/integration").path("uri").asText());
+                getJson(methodPath(apiId, "/shared", "GET") + "/integration").path("uri").asString());
         assertEquals(2, getJson("/restapis/" + apiId + "/authorizers").path("item").size());
         assertEquals(2, getJson("/restapis/" + apiId + "/requestvalidators").path("item").size());
         assertEquals("430", getJson("/restapis/" + apiId + "/gatewayresponses/DEFAULT_4XX")
-                .path("statusCode").asText());
+                .path("statusCode").asString());
         JsonNode keptMethod = getJson(methodPath(apiId, "/kept", "POST"));
         assertEquals("KeptAuth", getJson("/restapis/" + apiId + "/authorizers/"
-                + keptMethod.path("authorizerId").asText()).path("name").asText());
+                + keptMethod.path("authorizerId").asString()).path("name").asString());
         String changedValidatorId = getJson(methodPath(apiId, "/shared", "GET"))
-                .path("requestValidatorId").asText();
+                .path("requestValidatorId").asString();
         JsonNode changedValidator = getJson("/restapis/" + apiId + "/requestvalidators/"
                 + changedValidatorId);
-        assertEquals("ChangedValidator", changedValidator.path("name").asText());
+        assertEquals("ChangedValidator", changedValidator.path("name").asString());
         assertFalse(changedValidator.path("validateRequestBody").asBoolean());
         assertTrue(changedValidator.path("validateRequestParameters").asBoolean());
     }
@@ -321,7 +322,7 @@ class ApiGatewayPutRestApiMergeTest {
     private static String importApi(String spec) throws Exception {
         String body = given().contentType(ContentType.JSON).queryParam("mode", "import").body(spec)
                 .when().post("/restapis").then().statusCode(201).extract().body().asString();
-        return MAPPER.readTree(body).path("id").asText();
+        return MAPPER.readTree(body).path("id").asString();
     }
 
     private static void putSpec(String apiId, String mode, String spec) {
@@ -346,7 +347,7 @@ class ApiGatewayPutRestApiMergeTest {
     private static Set<String> paths(String apiId) throws Exception {
         Set<String> paths = new HashSet<>();
         for (JsonNode resource : getJson("/restapis/" + apiId + "/resources").path("item")) {
-            paths.add(resource.path("path").asText());
+            paths.add(resource.path("path").asString());
         }
         return paths;
     }
@@ -354,13 +355,13 @@ class ApiGatewayPutRestApiMergeTest {
     private static String methodPath(String apiId, String path, String method) throws Exception {
         JsonNode resource = null;
         for (JsonNode candidate : getJson("/restapis/" + apiId + "/resources").path("item")) {
-            if (path.equals(candidate.path("path").asText())) {
+            if (path.equals(candidate.path("path").asString())) {
                 resource = candidate;
                 break;
             }
         }
         assertNotNull(resource, "Missing resource " + path);
-        return "/restapis/" + apiId + "/resources/" + resource.path("id").asText()
+        return "/restapis/" + apiId + "/resources/" + resource.path("id").asString()
                 + "/methods/" + method;
     }
 }

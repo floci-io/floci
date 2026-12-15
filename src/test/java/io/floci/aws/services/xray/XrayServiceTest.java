@@ -1,21 +1,31 @@
 package io.floci.aws.services.xray;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.xray.model.SamplingRule;
 import io.floci.aws.services.xray.model.Trace;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageJson;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -33,7 +43,7 @@ class XrayServiceTest {
     /** A segment id is a 64 bit hex identifier, so the fixture cannot invent a readable one. */
     private static final String SEGMENT_ID = "0f1e2d3c4b5a6978";
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private XrayService service;
 
     @BeforeEach
@@ -444,5 +454,280 @@ class XrayServiceTest {
         assertEquals(1, accepted);
     }
 
+    @Test
+    void aRuleKeepsTheTagsItWasCreatedWithAndTheTagCallsChangeThem() throws Exception {
+        String arn = service.createSamplingRule(objectMapper.readTree(withTags(rule("orders", 1, 0.5),
+                "[{\"Key\":\"team\",\"Value\":\"orders\"},{\"Key\":\"env\",\"Value\":\"\"}]")), REGION).getRuleArn();
+        assertEquals(Map.of("team", "orders", "env", ""), tags(arn));
+
+        service.tagResource(objectMapper.readTree(tagRequest(arn,
+                "[{\"Key\":\"team\",\"Value\":\"payments\"},{\"Key\":\"tier\",\"Value\":\"gold\"}]")), REGION);
+        assertEquals(Map.of("team", "payments", "env", "", "tier", "gold"), tags(arn));
+
+        Map<String, String> held = tags(arn);
+        service.untagResource(objectMapper.readTree("{\"ResourceARN\":\"" + arn
+                + "\",\"TagKeys\":[\"env\",\"absent\"]}"), REGION);
+        assertEquals(Map.of("team", "payments", "tier", "gold"), tags(arn));
+        assertEquals(3, held.size(), "a tag call publishes new tags, it does not edit the ones a reader holds");
+
+        service.updateSamplingRule(objectMapper.readTree(
+                "{\"SamplingRuleUpdate\":{\"RuleName\":\"orders\",\"FixedRate\":0.25}}"), REGION);
+        assertEquals(Map.of("team", "payments", "tier", "gold"), tags(arn), "an update keeps the tags");
+    }
+
+    @Test
+    void aCreateWhoseTagsAreNotAListMakesAnUntaggedRule() throws Exception {
+        String arn = service.createSamplingRule(objectMapper.readTree(withTags(rule("orders", 1, 0.5), "null")),
+                REGION).getRuleArn();
+
+        assertEquals(Map.of(), tags(arn));
+    }
+
+    @Test
+    void deletingARuleDropsItsTags() throws Exception {
+        String arn = service.createSamplingRule(objectMapper.readTree(withTags(rule("orders", 1, 0.5),
+                "[{\"Key\":\"team\",\"Value\":\"orders\"}]")), REGION).getRuleArn();
+
+        service.deleteSamplingRule(objectMapper.readTree("{\"RuleName\":\"orders\"}"), REGION);
+
+        assertEquals("ResourceNotFoundException",
+                assertThrows(AwsException.class, () -> tags(arn)).getErrorCode());
+        service.createSamplingRule(objectMapper.readTree(rule("orders", 1, 0.5)), REGION);
+        assertEquals(Map.of(), tags(arn));
+    }
+
+    @Test
+    void aTagCallNamingNoStoredRuleIsNotFound() throws Exception {
+        service.createSamplingRule(objectMapper.readTree(rule("orders", 1, 0.5)), REGION);
+        service.createSamplingRule(objectMapper.readTree(rule("orders", 1, 0.5)), "eu-west-1");
+
+        for (String arn : List.of("arn:aws:xray:us-east-1:000000000000:sampling-rule/ghost",
+                "arn:aws:xray:us-east-1:000000000000:sampling-rule/Default",
+                "arn:aws:xray:us-east-1:000000000000:group/orders/ABCDEFGHIJKLMNOPQRSTUVWXYZ012345",
+                "arn:aws:xray:eu-west-1:000000000000:sampling-rule/orders",
+                "arn:aws:xray:us-east-1:111111111111:sampling-rule/orders")) {
+            AwsException listed = assertThrows(AwsException.class, () -> tags(arn), arn);
+            assertEquals("ResourceNotFoundException", listed.getErrorCode(), arn);
+            assertEquals(404, listed.getHttpStatus(), arn);
+            assertEquals("Resource " + arn + " not found", listed.getMessage(), arn);
+            assertEquals("ResourceNotFoundException", assertThrows(AwsException.class, () -> service.tagResource(
+                    objectMapper.readTree(tagRequest(arn, "[]")), REGION), arn).getErrorCode(), arn);
+            assertEquals("ResourceNotFoundException", assertThrows(AwsException.class, () -> service.untagResource(
+                    objectMapper.readTree("{\"ResourceARN\":\"" + arn + "\",\"TagKeys\":[]}"), REGION), arn)
+                    .getErrorCode(), arn);
+        }
+    }
+
+    @Test
+    void aRuleTakesAtMostFiftyTags() throws Exception {
+        String arn = service.createSamplingRule(objectMapper.readTree(withTags(rule("orders", 1, 0.5), tagList(50))),
+                REGION).getRuleArn();
+
+        service.tagResource(objectMapper.readTree(tagRequest(arn, "[{\"Key\":\"key-1\",\"Value\":\"new\"}]")), REGION);
+        AwsException tooMany = assertThrows(AwsException.class, () -> service.tagResource(
+                objectMapper.readTree(tagRequest(arn, "[{\"Key\":\"key-51\",\"Value\":\"v\"}]")), REGION));
+        assertEquals("TooManyTagsException", tooMany.getErrorCode());
+        assertEquals(400, tooMany.getHttpStatus());
+        assertEquals(50, tags(arn).size());
+        assertEquals("new", tags(arn).get("key-1"), "replacing a key the rule has adds no tag");
+
+        AwsException refused = assertThrows(AwsException.class, () -> service.createSamplingRule(
+                objectMapper.readTree(withTags(rule("payments", 2, 0.5), tagList(51))), REGION));
+        assertEquals("InvalidRequestException", refused.getErrorCode());
+        assertEquals(2, service.samplingRules(REGION).size(), "the refused rule is not created");
+    }
+
+    @Test
+    void anInvalidTagIsRefusedAndNoTagOfTheCallIsApplied() throws Exception {
+        String arn = service.createSamplingRule(objectMapper.readTree(withTags(rule("orders", 1, 0.5),
+                "[{\"Key\":\"team\",\"Value\":\"orders\"}]")), REGION).getRuleArn();
+
+        for (String tag : List.of("{\"Key\":\"\",\"Value\":\"v\"}",
+                "{\"Key\":123,\"Value\":\"v\"}",
+                "{\"Key\":\"" + "k".repeat(129) + "\",\"Value\":\"v\"}",
+                "{\"Key\":\"aws:team\",\"Value\":\"v\"}",
+                "{\"Key\":\"k\"}",
+                "{\"Key\":\"k\",\"Value\":\"" + "v".repeat(257) + "\"}")) {
+            String tags = "[{\"Key\":\"tier\",\"Value\":\"gold\"}," + tag + "]";
+            assertEquals("InvalidRequestException", assertThrows(AwsException.class, () -> service.tagResource(
+                    objectMapper.readTree(tagRequest(arn, tags)), REGION), tag).getErrorCode(), tag);
+            assertEquals("InvalidRequestException", assertThrows(AwsException.class, () -> service.createSamplingRule(
+                    objectMapper.readTree(withTags(rule("payments", 2, 0.5), tags)), REGION), tag).getErrorCode(), tag);
+        }
+        for (String key : List.of("\"\"", "\"" + "k".repeat(129) + "\"", "null")) {
+            assertEquals("InvalidRequestException", assertThrows(AwsException.class, () -> service.untagResource(
+                    objectMapper.readTree("{\"ResourceARN\":\"" + arn + "\",\"TagKeys\":[\"team\"," + key + "]}"),
+                    REGION), key).getErrorCode(), key);
+        }
+        assertEquals(Map.of("team", "orders"), tags(arn));
+        assertEquals(2, service.samplingRules(REGION).size(), "no refused rule is created");
+
+        // U+10400 is one character in two UTF-16 units, and AWS counts characters.
+        for (String character : List.of("k", "𐐀")) {
+            String key = character.repeat(128);
+            service.tagResource(objectMapper.readTree(tagRequest(arn,
+                    "[{\"Key\":\"" + key + "\",\"Value\":\"" + character.repeat(256) + "\"}]")), REGION);
+            assertEquals(character.repeat(256), tags(arn).get(key));
+            service.untagResource(objectMapper.readTree("{\"ResourceARN\":\"" + arn + "\",\"TagKeys\":[\"" + key
+                    + "\"]}"), REGION);
+            assertEquals(Map.of("team", "orders"), tags(arn), "an untag takes a key of 128 characters");
+        }
+    }
+
+    @Test
+    void aTagCallListsAtMostTwoHundredEntries() throws Exception {
+        String arn = service.createSamplingRule(objectMapper.readTree(withTags(rule("orders", 1, 0.5),
+                "[{\"Key\":\"team\",\"Value\":\"orders\"}]")), REGION).getRuleArn();
+        String tier = "{\"Key\":\"tier\",\"Value\":\"gold\"}";
+
+        assertEquals("InvalidRequestException", assertThrows(AwsException.class, () -> service.tagResource(
+                objectMapper.readTree(tagRequest(arn, copies(201, tier))), REGION)).getErrorCode());
+        assertEquals("InvalidRequestException", assertThrows(AwsException.class, () -> service.untagResource(
+                objectMapper.readTree("{\"ResourceARN\":\"" + arn + "\",\"TagKeys\":" + copies(201, "\"team\"") + "}"),
+                REGION)).getErrorCode());
+        assertEquals(Map.of("team", "orders"), tags(arn));
+
+        service.tagResource(objectMapper.readTree(tagRequest(arn, copies(200, tier))), REGION);
+        service.untagResource(objectMapper.readTree("{\"ResourceARN\":\"" + arn + "\",\"TagKeys\":"
+                + copies(200, "\"team\"") + "}"), REGION);
+        assertEquals(Map.of("tier", "gold"), tags(arn));
+    }
+
+    @Test
+    void aTagCallWithoutTheListItActsOnIsRefused() throws Exception {
+        String arn = service.createSamplingRule(objectMapper.readTree(rule("orders", 1, 0.5)), REGION).getRuleArn();
+        String named = "{\"ResourceARN\":\"" + arn + "\"}";
+
+        assertEquals("InvalidRequestException", assertThrows(AwsException.class,
+                () -> service.tagResource(objectMapper.readTree(named), REGION)).getErrorCode());
+        assertEquals("InvalidRequestException", assertThrows(AwsException.class,
+                () -> service.untagResource(objectMapper.readTree(named), REGION)).getErrorCode());
+        assertEquals("InvalidRequestException", assertThrows(AwsException.class,
+                () -> service.tagsForResource(objectMapper.readTree("{}"), REGION)).getErrorCode());
+    }
+
+    @Test
+    void racingTagCallsOnOneRuleLoseNoChange() throws Exception {
+        int racers = 16;
+        String arn = service.createSamplingRule(objectMapper.readTree(withTags(rule("race", 1, 0.1),
+                tagList(racers))), REGION).getRuleArn();
+        ExecutorService pool = Executors.newFixedThreadPool(racers);
+        CountDownLatch start = new CountDownLatch(1);
+        List<Future<Object>> results = new ArrayList<>();
+        try {
+            for (int i = 1; i <= racers; i++) {
+                String key = "key-" + i;
+                results.add(pool.submit(() -> {
+                    start.await();
+                    service.untagResource(objectMapper.readTree("{\"ResourceARN\":\"" + arn
+                            + "\",\"TagKeys\":[\"" + key + "\"]}"), REGION);
+                    service.tagResource(objectMapper.readTree(tagRequest(arn,
+                            "[{\"Key\":\"new-" + key + "\",\"Value\":\"v\"}]")), REGION);
+                    return null;
+                }));
+            }
+            start.countDown();
+            for (Future<Object> result : results) {
+                result.get(10, TimeUnit.SECONDS);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        assertEquals(IntStream.rangeClosed(1, racers).boxed()
+                .collect(Collectors.toMap(i -> "new-key-" + i, i -> "v")), tags(arn));
+    }
+
+    @Test
+    void aTagCallWhoseBodyIsNotAnObjectIsRefused() {
+        assertEquals("Request payload is required.", assertThrows(AwsException.class,
+                () -> service.tagsForResource(objectMapper.readTree("[]"), REGION)).getMessage());
+        assertEquals("Request payload is required.", assertThrows(AwsException.class,
+                () -> service.tagResource(objectMapper.readTree("[]"), REGION)).getMessage());
+        assertEquals("Request payload is required.", assertThrows(AwsException.class,
+                () -> service.untagResource(objectMapper.readTree("[]"), REGION)).getMessage());
+    }
+
+    @Test
+    void aRuleWhoseNameHoldsASlashIsTaggedByItsArn() throws Exception {
+        String arn = service.createSamplingRule(objectMapper.readTree(withTags(rule("orders/eu", 1, 0.5),
+                "[{\"Key\":\"team\",\"Value\":\"orders\"}]")), REGION).getRuleArn();
+
+        assertEquals(Map.of("team", "orders"), tags(arn));
+    }
+
+    @Test
+    void aRulesTagsSurviveARestart(@TempDir Path dir) throws Exception {
+        Path file = dir.resolve("xray-sampling-rules.json");
+        service = new XrayService(AccountAwareStorageBackend.inMemory("000000000000"), storedRules(file));
+        String arn = service.createSamplingRule(objectMapper.readTree(withTags(rule("orders", 1, 0.5),
+                "[{\"Key\":\"team\",\"Value\":\"orders\"}]")), REGION).getRuleArn();
+
+        service = new XrayService(AccountAwareStorageBackend.inMemory("000000000000"), storedRules(file));
+
+        assertEquals(Map.of("team", "orders"), tags(arn));
+    }
+
+    @Test
+    void iamReadsARulesTagsByItsArnInItsOwnAccountAndRegion() throws Exception {
+        String arn = service.createSamplingRule(objectMapper.readTree(withTags(rule("orders", 1, 0.5),
+                "[{\"Key\":\"team\",\"Value\":\"orders\"}]")), REGION).getRuleArn();
+
+        assertEquals(Map.of("team", "orders"), service.storedTags(arn));
+        for (String other : List.of(arn.replace(REGION, "eu-west-1"), arn.replace("000000000000", "111111111111"),
+                arn.replace("arn:aws:", "arn:aws-cn:"), "arn:aws:xray:us-east-1:000000000000:sampling-rule/Default",
+                "arn:aws:xray:us-east-1:000000000000:group/g/1", "not-an-arn")) {
+            assertEquals(Map.of(), service.storedTags(other), other);
+        }
+    }
+
+    @Test
+    void iamReadsTheTagsOfARuleAnotherAccountHolds() {
+        AccountAwareStorageBackend<SamplingRule> rules = AccountAwareStorageBackend.inMemory("000000000000");
+        service = new XrayService(AccountAwareStorageBackend.inMemory("000000000000"), rules);
+        String arn = "arn:aws:xray:us-east-1:111111111111:sampling-rule/orders";
+        SamplingRule other = new SamplingRule();
+        other.setRuleName("orders");
+        other.setRuleArn(arn);
+        other.setTags(Map.of("team", "payments"));
+        AccountAwareStorageBackend.putInAccount(rules, "111111111111", REGION + "::orders", other);
+
+        assertEquals(Map.of("team", "payments"), service.storedTags(arn));
+    }
+
+    @Test
+    void aStoredRuleWhoseTagsAreNullIsUntagged() {
+        SamplingRule stored = StorageJson.mapper().readValue("{\"ruleName\":\"orders\",\"tags\":null}",
+                SamplingRule.class);
+
+        assertEquals(Map.of(), stored.copy().getTags());
+    }
+
+    private static AccountAwareStorageBackend<SamplingRule> storedRules(Path file) {
+        AccountAwareStorageBackend<SamplingRule> rules = new AccountAwareStorageBackend<>(
+                new PersistentStorage<>(file, new TypeReference<Map<String, SamplingRule>>() {}), null, "000000000000");
+        rules.load();
+        return rules;
+    }
+
+    private Map<String, String> tags(String arn) throws Exception {
+        return service.tagsForResource(objectMapper.readTree("{\"ResourceARN\":\"" + arn + "\"}"), REGION);
+    }
+
+    private static String tagRequest(String arn, String tags) {
+        return "{\"ResourceARN\":\"" + arn + "\",\"Tags\":" + tags + "}";
+    }
+
+    private static String withTags(String createRequest, String tags) {
+        return createRequest.substring(0, createRequest.length() - 1) + ",\"Tags\":" + tags + "}";
+    }
+
+    private static String tagList(int count) {
+        return IntStream.rangeClosed(1, count).mapToObj(i -> "{\"Key\":\"key-" + i + "\",\"Value\":\"v\"}")
+                .collect(Collectors.joining(",", "[", "]"));
+    }
+
+    private static String copies(int count, String entry) {
+        return "[" + String.join(",", Collections.nCopies(count, entry)) + "]";
+    }
 
 }

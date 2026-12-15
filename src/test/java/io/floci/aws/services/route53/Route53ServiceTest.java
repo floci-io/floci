@@ -16,6 +16,8 @@ import io.floci.aws.services.route53.model.ResourceRecord;
 import io.floci.aws.services.route53.model.ResourceRecordSet;
 import io.floci.aws.services.route53.model.VpcAssociation;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -27,6 +29,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
+import static io.floci.aws.testing.LocaleTestSupport.withTurkishLocale;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.empty;
 import static org.hamcrest.Matchers.equalTo;
@@ -77,6 +80,24 @@ class Route53ServiceTest {
     }
 
     @Test
+    void createHostedZoneStoresNameLowercased() {
+        Route53Service service = newService();
+        String id = service.createHostedZone("Svc-KqVD.Internal", "mixed-case", null, null).zone().getId();
+
+        assertEquals("svc-kqvd.internal.", service.getHostedZone(id).getName());
+    }
+
+    @Test
+    void createHostedZoneKeepsSpecialCharactersUnescaped() {
+        Route53Service service = newService();
+        String id = service.createHostedZone("A~B.Example.com", "special", null, null).zone().getId();
+
+        assertEquals("a~b.example.com.", service.getHostedZone(id).getName());
+        assertEquals(List.of(id), service.listHostedZonesByName("a~b.example.com", 0).stream()
+                .map(HostedZone::getId).toList());
+    }
+
+    @Test
     void hostedZonesByNameUseReversedLabelsAndFilteredPageBoundary() {
         Route53Service service = newService();
         String firstId = service.createHostedZone("z.example.com.", "byname-first", null, null).zone().getId();
@@ -88,6 +109,17 @@ class Route53ServiceTest {
         Route53Pagination.Page<HostedZone> lastPage = service.pageHostedZonesByName("a.other.com.", null, 1);
         assertEquals(List.of(lastId), lastPage.items().stream().map(HostedZone::getId).toList());
         assertFalse(lastPage.isTruncated());
+    }
+
+    @Test
+    void hostedZonesByNameMatchesAMixedCaseQueryAgainstLowercaseStoredNames() {
+        Route53Service service = newService();
+        service.createHostedZone("apple.com", "before", null, null);
+        String id = service.createHostedZone("zone.example.com", "mixed-query", null, null).zone().getId();
+
+        // apple.com sorts before zone.example.com, so an unlowercased start key would wrongly include it
+        assertEquals(List.of(id), service.listHostedZonesByName("Zone.Example.COM", 0).stream()
+                .map(HostedZone::getId).toList());
     }
 
     @Test
@@ -146,6 +178,23 @@ class Route53ServiceTest {
                 answer.records(), "answers");
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    @ResourceLock(Resources.GLOBAL)
+    void resolvesAsciiNamesUnderTurkishLocale(boolean privateZone) {
+        Route53Service service = newService();
+        VpcAssociation vpc = privateZone ? new VpcAssociation("vpc-123", "us-east-1") : null;
+        String zoneId = service.createHostedZone("indigo.example", "dns-case", null, vpc).zone().getId();
+        service.changeResourceRecordSets(zoneId,
+                List.of(change("CREATE", aRecord("api.indigo.example", 60, "192.0.2.53"))), null);
+        Route53DnsRecordSource dns = new Route53DnsRecordSource(service);
+        withTurkishLocale(() -> {
+            String name = "API.INDIGO.EXAMPLE.";
+            DnsAnswer answer = (privateZone ? dns.resolve(name, 1) : dns.resolveAuthoritative(name, 1)).orElseThrow();
+            assertEquals(List.of("192.0.2.53"), answer.addresses());
+        });
+    }
+
     @Test
     void privateZonesKeepTheirConfiguredNameServers() {
         Route53Service service = newService();
@@ -159,11 +208,12 @@ class Route53ServiceTest {
     @Test
     void rejectedBatchDoesNotRenameSharedStoredRecord() {
         Route53Service service = newService();
-        String zone = service.createHostedZone("EXAMPLE.COM", "shared-record", null, null).zone().getId();
+        String zone = service.createHostedZone("example.com", "shared-record", null, null).zone().getId();
         ResourceRecordSet stored = service.listResourceRecordSets(zone, null, null, 100).stream()
                 .filter(record -> "NS".equals(record.getType())).findFirst().orElseThrow();
+        // zone names are stored lowercase, so give the shared record a mixed-case name a leaked rename would show
+        stored.setName("EXAMPLE.COM.");
         String originalName = stored.getName();
-        assertEquals("EXAMPLE.COM.", originalName);
         assertThrows(AwsException.class, () -> service.changeResourceRecordSets(zone,
                 List.of(change("UPSERT", stored), change("DELETE", aRecord("missing.example.com.", 60, "192.0.2.1"))), null));
         assertEquals(originalName, stored.getName());

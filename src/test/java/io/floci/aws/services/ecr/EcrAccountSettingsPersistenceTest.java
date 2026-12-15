@@ -1,12 +1,13 @@
 package io.floci.aws.services.ecr;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.ecr.model.RegistrySettings;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 
@@ -20,7 +21,7 @@ class EcrAccountSettingsPersistenceTest {
 
     @Test
     void legacySettingsLoadAndAccountValuesSurviveSerializationAndOtherUpdates() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         InMemoryStorage<String, RegistrySettings> store = new InMemoryStorage<>();
         store.put(KEY, mapper.readValue("{\"scanType\":\"ENHANCED\",\"policyText\":\"{}\"}", RegistrySettings.class));
         EcrService service = service(store);

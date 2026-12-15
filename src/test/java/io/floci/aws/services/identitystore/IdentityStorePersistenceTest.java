@@ -1,7 +1,6 @@
 package io.floci.aws.services.identitystore;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.identitystore.model.Group;
 import io.floci.aws.services.identitystore.model.Membership;
@@ -11,6 +10,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -29,7 +30,7 @@ class IdentityStorePersistenceTest {
     private static final String STORE = "d-1234567890";
     private static final String GLOBAL_PARTITION = "000000000000";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ObjectNode idRequest(String idField, String id) {
         ObjectNode request = mapper.createObjectNode();
@@ -67,7 +68,7 @@ class IdentityStorePersistenceTest {
         assertNotNull(user.attributes());
         assertEquals("alice", user.userName());
         assertEquals("Alice", user.displayName());
-        assertEquals("Liddell", user.attributes().path("Name").path("FamilyName").asText());
+        assertEquals("Liddell", user.attributes().path("Name").path("FamilyName").asString());
         assertEquals(seeded.user().createdAt(), user.createdAt());
         assertEquals(1, reloaded.listUsers(idRequest("IdentityStoreId", STORE)).items().size());
 

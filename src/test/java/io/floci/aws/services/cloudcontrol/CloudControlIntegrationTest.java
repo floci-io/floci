@@ -1,34 +1,44 @@
 package io.floci.aws.services.cloudcontrol;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AppSyncRequests;
+import io.floci.aws.testing.AwsTestClients;
+import io.floci.aws.testing.CloudControlWaits;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.restassured.parsing.Parser;
-import io.restassured.response.ExtractableResponse;
-import io.restassured.response.Response;
-import io.restassured.specification.RequestSpecification;
+import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.iam.IamClient;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static io.restassured.config.EncoderConfig.encoderConfig;
+import static io.restassured.config.HttpClientConfig.httpClientConfig;
 import static io.restassured.config.RestAssuredConfig.config;
 import static io.restassured.http.ContentType.TEXT;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @QuarkusTest
 class CloudControlIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final Duration CREATE_TIMEOUT = Duration.ofSeconds(2);
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String EC2_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/ec2/aws4_request";
     private static final String IAM_AUTH =
@@ -48,7 +58,7 @@ class CloudControlIntegrationTest {
     }
 
     @Test
-    void listResourcesReturnsCreatedS3Ec2AndIamResources() throws JsonProcessingException {
+    void listResourcesReturnsCreatedS3Ec2AndIamResources() {
         String bucket = "cloudcontrol-test-bucket";
         given().when().put("/" + bucket).then().statusCode(200);
 
@@ -115,7 +125,7 @@ class CloudControlIntegrationTest {
     }
 
     @Test
-    void createResourceProvisionsViaCloudControlAndTokenRoundTrips() throws InterruptedException {
+    void createResourceProvisionsViaCloudControlAndTokenRoundTrips() {
         String ct = "application/x-amz-json-1.0";
         // CreateResource AWS::EC2::VPC — Cloud Control is how Formae drives AWS. It is async:
         // the call returns IN_PROGRESS + a request token immediately.
@@ -128,23 +138,7 @@ class CloudControlIntegrationTest {
                 .then().statusCode(200)
                 .extract().path("ProgressEvent.RequestToken");
 
-        // Poll GetResourceRequestStatus until the async provision reaches SUCCESS.
-        String identifier = null;
-        for (int i = 0; i < 20 && identifier == null; i++) {
-            ExtractableResponse<Response> pe = given()
-                    .config(config().encoderConfig(encoderConfig().encodeContentTypeAs(ct, TEXT)))
-                    .contentType(ct)
-                    .header("X-Amz-Target", "CloudApiService.GetResourceRequestStatus")
-                    .body("{\"RequestToken\":\"" + token + "\"}")
-                    .when().post("/")
-                    .then().statusCode(200)
-                    .extract();
-            if ("SUCCESS".equals(pe.path("ProgressEvent.OperationStatus"))) {
-                identifier = pe.path("ProgressEvent.Identifier");
-            } else {
-                Thread.sleep(100);
-            }
-        }
+        String identifier = awaitIdentifier(token, ct);
         assertThat(identifier, containsString("vpc-"));
 
         // The created VPC is now visible on the read side.
@@ -152,7 +146,60 @@ class CloudControlIntegrationTest {
     }
 
     @Test
-    void cloudControlResourcesAndTokensAreIsolatedByAccount() throws InterruptedException {
+    void failedCreateReportsTheProvisioningErrorByRequestToken() {
+        String contentType = "application/x-amz-json-1.0";
+        String desiredState = MAPPER.createObjectNode().put("LogGroupName", "cloudcontrol-missing-group").toString();
+        String token = startCreate("AWS::Logs::LogStream", desiredState, contentType, ACCOUNT_A_AUTH);
+
+        JsonNode progress = CloudControlWaits.awaitCreateProgress(token, contentType, ACCOUNT_A_AUTH, CREATE_TIMEOUT);
+
+        assertEquals("FAILED", progress.path("OperationStatus").asString(), progress::toString);
+        assertThat(progress.path("StatusMessage").asString(), containsString("log group does not exist"));
+    }
+
+    @Test
+    void failedInlinePolicyCreateCanDeleteItsSuccessfulAttachment() {
+        String role = "cc-partial-" + UUID.randomUUID();
+        String policy = role + "-policy";
+        String type = "AWS::IAM::Policy";
+        String ct = "application/x-amz-json-1.0";
+        String desired = """
+                {"PolicyName":"%s","Roles":["%s","%s-missing"],
+                 "PolicyDocument":{"Version":"2012-10-17","Statement":[
+                   {"Effect":"Allow","Action":"s3:ListAllMyBuckets","Resource":"*"}]}}
+                """.formatted(policy, role, role);
+        try (IamClient iam = AwsTestClients.create(IamClient.builder(), "111111111111", Region.US_EAST_1)) {
+            iam.createRole(r -> r.roleName(role).assumeRolePolicyDocument(TRUST_POLICY));
+            try {
+                String token = startCreate(type, desired, ct, ACCOUNT_A_AUTH);
+                JsonNode failed = CloudControlWaits.awaitCreateProgress(token, ct, ACCOUNT_A_AUTH, CREATE_TIMEOUT);
+                assertEquals("FAILED", failed.path("OperationStatus").asString(), failed::toString);
+                String identifier = failed.path("Identifier").asString();
+                assertEquals(policy, identifier, failed::toString);
+                assertEquals(List.of(policy), iam.listRolePolicies(r -> r.roleName(role)).policyNames());
+                assertNotFoundWithAuth(type, identifier, ACCOUNT_A_AUTH, ct);
+
+                deleteThroughCloudControl(ct, ACCOUNT_A_AUTH, type, identifier, "SUCCESS");
+                assertTrue(iam.listRolePolicies(r -> r.roleName(role)).policyNames().isEmpty());
+            } finally {
+                for (String name : iam.listRolePolicies(r -> r.roleName(role)).policyNames()) {
+                    iam.deleteRolePolicy(r -> r.roleName(role).policyName(name));
+                }
+                iam.deleteRole(r -> r.roleName(role));
+            }
+        }
+    }
+
+    private String startCreate(String type, String desiredState, String contentType, String auth) {
+        String create = MAPPER.createObjectNode().put("TypeName", type).put("DesiredState", desiredState).toString();
+        return given().config(config().encoderConfig(encoderConfig().encodeContentTypeAs(contentType, TEXT)))
+                .contentType(contentType).header("Authorization", auth)
+                .header("X-Amz-Target", "CloudApiService.CreateResource")
+                .body(create).when().post("/").then().statusCode(200).extract().path("ProgressEvent.RequestToken");
+    }
+
+    @Test
+    void cloudControlResourcesAndTokensAreIsolatedByAccount() {
         String ct = "application/x-amz-json-1.0";
         String tokenA = createVpcThroughCloudControl(ct, ACCOUNT_A_AUTH, "10.81.0.0/16");
         String tokenB = createVpcThroughCloudControl(ct, ACCOUNT_B_AUTH, "10.82.0.0/16");
@@ -250,7 +297,7 @@ class CloudControlIntegrationTest {
     }
 
     @Test
-    void getResourceReadsBackATypeTheReadSideDoesNotList() throws InterruptedException {
+    void getResourceReadsBackATypeTheReadSideDoesNotList() {
         String ct = "application/x-amz-json-1.0";
         // AWS::EC2::InternetGateway is provisionable but not one of the listed types, so before
         // the create-time record existed this GetResource returned ResourceNotFoundException.
@@ -284,7 +331,7 @@ class CloudControlIntegrationTest {
      * the delete removes it.
      */
     @Test
-    void aResourceIsCreatedAndDeletedInTheRequestsRegion() throws InterruptedException {
+    void aResourceIsCreatedAndDeletedInTheRequestsRegion() {
         String ct = "application/x-amz-json-1.0";
         String account = "333333333333";
         String region = "eu-west-1";
@@ -298,13 +345,16 @@ class CloudControlIntegrationTest {
                 .when().post("/").then().statusCode(200)
                 .extract().path("ProgressEvent.RequestToken");
 
-        String apiId = awaitIdentifier(token, ct, auth);
-        assertNotNull(apiId, "the create succeeds");
+        // The identifier is the API's ARN, the primary identifier its registry schema names.
+        String apiArn = awaitIdentifier(token, ct, auth);
+        assertTrue(apiArn.contains(":appsync:" + region + ":" + account + ":apis/"),
+                "the identifier should be the api's ARN: " + apiArn);
+        String apiId = apiArn.substring(apiArn.lastIndexOf('/') + 1);
 
         AppSyncRequests.signed(account, region).get("/v1/apis/" + apiId + "/environmentVariables")
                 .then().statusCode(200).body("environmentVariables.STAGE", equalTo("eu"));
 
-        deleteThroughCloudControl(ct, auth, "AWS::AppSync::GraphQLApi", apiId, "SUCCESS");
+        deleteThroughCloudControl(ct, auth, "AWS::AppSync::GraphQLApi", apiArn, "SUCCESS");
         AppSyncRequests.signed(account, region).get("/v1/apis/" + apiId).then().statusCode(404);
     }
 
@@ -345,23 +395,15 @@ class CloudControlIntegrationTest {
                 .body("ProgressEvent.OperationStatus", equalTo(status));
     }
 
-    private String awaitIdentifier(String token, String ct) throws InterruptedException {
+    private String awaitIdentifier(String token, String ct) {
         return awaitIdentifier(token, ct, null);
     }
 
-    private String awaitIdentifier(String token, String ct, String auth) throws InterruptedException {
-        for (int i = 0; i < 20; i++) {
-            RequestSpecification request = given().config(config().encoderConfig(encoderConfig().encodeContentTypeAs(ct, TEXT)))
-                    .contentType(ct).header("X-Amz-Target", "CloudApiService.GetResourceRequestStatus");
-            if (auth != null) request.header("Authorization", auth);
-            ExtractableResponse<Response> pe = request.body("{\"RequestToken\":\"" + token + "\"}")
-                    .when().post("/").then().statusCode(200).extract();
-            if ("SUCCESS".equals(pe.path("ProgressEvent.OperationStatus"))) {
-                return pe.path("ProgressEvent.Identifier");
-            }
-            Thread.sleep(100);
-        }
-        return null;
+    private String awaitIdentifier(String token, String ct, String auth) {
+        JsonNode progress = CloudControlWaits.awaitCreateProgress(token, ct, auth, CREATE_TIMEOUT);
+        assertEquals("SUCCESS", progress.path("OperationStatus").asString(), progress::toString);
+        assertTrue(progress.path("Identifier").isString(), progress::toString);
+        return progress.path("Identifier").asString();
     }
 
     @Test
@@ -370,54 +412,58 @@ class CloudControlIntegrationTest {
         // an instance has to carry what only the running resource knows — its addresses and the
         // subnet it landed in. A caller that provisions through Cloud Control and reads back has
         // no other route to them.
-        String instanceId = given()
-                .formParam("Action", "RunInstances")
-                .formParam("ImageId", "ami-0abcdef1234567890")
-                .formParam("InstanceType", "t3.micro")
-                .formParam("MinCount", "1")
-                .formParam("MaxCount", "1")
-                .header("Authorization", EC2_AUTH)
-                .when().post("/")
-                .then().statusCode(200)
-                .extract().path("RunInstancesResponse.instancesSet.item.instanceId");
-
-        assertListed("AWS::EC2::Instance", instanceId, "InstanceType");
-
-        // Terminated rather than left running: Ec2IntegrationTest's DescribeNetworkInterfaces
-        // pagination tests assert that the final page carries no nextToken, and they share this
-        // emulator, so an extra live ENI breaks them. TerminateInstances only reaches
-        // shutting-down synchronously — the flip to terminated, which is what those tests filter
-        // on, happens on a background task, so wait for it rather than race it.
-        given()
-                .formParam("Action", "TerminateInstances")
-                .formParam("InstanceId.1", instanceId)
-                .header("Authorization", EC2_AUTH)
-                .when().post("/")
-                .then().statusCode(200);
-        awaitTerminated(instanceId);
+        try (TestInstance instance = TestInstance.launch()) {
+            assertListed("AWS::EC2::Instance", instance.id(), "InstanceType");
+        }
     }
 
-    private void awaitTerminated(String instanceId) {
-        for (int i = 0; i < 100; i++) {
-            String state = given()
-                    .formParam("Action", "DescribeInstances")
-                    .formParam("InstanceId.1", instanceId)
+    private record TestInstance(String id) implements AutoCloseable {
+        private static TestInstance launch() {
+            String id = given()
+                    .formParam("Action", "RunInstances")
+                    .formParam("ImageId", "ami-0abcdef1234567890")
+                    .formParam("InstanceType", "t3.micro")
+                    .formParam("MinCount", "1")
+                    .formParam("MaxCount", "1")
                     .header("Authorization", EC2_AUTH)
-                    .when().post("/")
-                    .then().statusCode(200)
-                    .extract().xmlPath()
-                    .getString("DescribeInstancesResponse.reservationSet.item.instancesSet.item.instanceState.name");
-            if ("terminated".equals(state)) {
-                return;
-            }
-            try {
-                Thread.sleep(100);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new AssertionError("interrupted waiting for " + instanceId + " to terminate", e);
-            }
+                    .when().post("/").then().statusCode(200)
+                    .extract().path("RunInstancesResponse.instancesSet.item.instanceId");
+            return new TestInstance(id);
         }
-        throw new AssertionError(instanceId + " did not reach terminated within 10s");
+
+        @Override
+        public void close() {
+            long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+            assertTimeoutPreemptively(remaining(deadline), () -> cleanupRequest("TerminateInstances", deadline));
+
+            // The instance's network interface affects pagination in other tests until termination finishes.
+            await("EC2 instance " + id + " to terminate")
+                    .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(100)).atMost(remaining(deadline))
+                    .until(() -> state(deadline), equalTo("terminated"));
+        }
+
+        private String state(long deadline) {
+            return cleanupRequest("DescribeInstances", deadline).extract().xmlPath()
+                    .getString("DescribeInstancesResponse.reservationSet.item.instancesSet.item.instanceState.name");
+        }
+
+        private ValidatableResponse cleanupRequest(String action, long deadline) {
+            int timeoutMillis = Math.toIntExact(remaining(deadline).toMillis());
+            return given().config(config().httpClient(httpClientConfig()
+                            .setParam("http.connection.timeout", timeoutMillis)
+                            .setParam("http.socket.timeout", timeoutMillis)))
+                    .header("Authorization", EC2_AUTH)
+                    .formParam("Action", action).formParam("InstanceId.1", id)
+                    .when().post("/").then().statusCode(200);
+        }
+
+        private Duration remaining(long deadline) {
+            Duration left = Duration.ofNanos(deadline - System.nanoTime());
+            if (left.toMillis() < 1) {
+                throw new AssertionError("Timed out waiting for EC2 instance " + id + " to terminate");
+            }
+            return left;
+        }
     }
 
     private void assertListed(String typeName, String identifier, String propertyName) {
@@ -433,25 +479,25 @@ class CloudControlIntegrationTest {
     }
 
     private void assertListedWithTag(
-            String typeName, String identifier, String key, String value) throws JsonProcessingException {
+            String typeName, String identifier, String key, String value) {
         JsonNode response = MAPPER.readTree(listResources(typeName, "application/x-amz-json-1.1"));
         JsonNode description = null;
         for (JsonNode candidate : response.path("ResourceDescriptions")) {
-            if (identifier.equals(candidate.path("Identifier").asText())) {
+            if (identifier.equals(candidate.path("Identifier").asString())) {
                 description = candidate;
                 break;
             }
         }
 
         assertNotNull(description);
-        assertEquals(identifier, description.path("Identifier").asText());
-        JsonNode tags = MAPPER.readTree(description.path("Properties").asText()).path("Tags");
+        assertEquals(identifier, description.path("Identifier").asString());
+        JsonNode tags = MAPPER.readTree(description.path("Properties").asString()).path("Tags");
         assertTrue(tags.isArray());
         assertTrue(tags.valueStream().anyMatch(tag ->
-                key.equals(tag.path("Key").asText())
-                        && tag.path("Key").isTextual()
-                        && value.equals(tag.path("Value").asText())
-                        && tag.path("Value").isTextual()));
+                key.equals(tag.path("Key").asString())
+                        && tag.path("Key").isString()
+                        && value.equals(tag.path("Value").asString())
+                        && tag.path("Value").isString()));
     }
 
     private void assertListedWithAuth(String typeName, String identifier, String auth, String contentType) {

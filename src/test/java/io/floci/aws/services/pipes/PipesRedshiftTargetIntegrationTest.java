@@ -1,12 +1,12 @@
 package io.floci.aws.services.pipes;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
 import io.quarkus.test.InjectMock;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
@@ -58,11 +58,11 @@ class PipesRedshiftTargetIntegrationTest {
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.captor();
         verify(redshiftDataService, timeout(10_000)).batchExecuteStatement(request.capture(), eq("us-east-1"),
                 eq(ROLE_ARN));
-        assertEquals("warehouse", request.getValue().path("ClusterIdentifier").asText());
-        assertEquals("dev", request.getValue().path("Database").asText());
-        assertEquals("load", request.getValue().path("StatementName").asText());
-        assertEquals("INSERT INTO events VALUES (1)", request.getValue().path("Sqls").path(0).asText());
-        assertEquals("COMMIT", request.getValue().path("Sqls").path(1).asText());
+        assertEquals("warehouse", request.getValue().path("ClusterIdentifier").asString());
+        assertEquals("dev", request.getValue().path("Database").asString());
+        assertEquals("load", request.getValue().path("StatementName").asString());
+        assertEquals("INSERT INTO events VALUES (1)", request.getValue().path("Sqls").path(0).asString());
+        assertEquals("COMMIT", request.getValue().path("Sqls").path(1).asString());
 
         given().when().delete("/v1/pipes/sqs-to-redshift-pipe").then().statusCode(200);
     }

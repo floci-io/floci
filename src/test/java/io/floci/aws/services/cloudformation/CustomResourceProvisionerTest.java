@@ -1,10 +1,8 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
@@ -16,6 +14,9 @@ import io.floci.aws.services.lambda.model.InvokeResult;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -48,7 +49,7 @@ class CustomResourceProvisionerTest {
     private static final String STACK_ID =
             "arn:aws:cloudformation:us-east-1:000000000000:stack/my-stack/1b2c3d4e-0000-0000-0000-000000000001";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private LambdaService lambdaService;
     private CustomResourceResponseStore store;
     private CfnResourceDispatcher provisioner;
@@ -93,7 +94,7 @@ class CustomResourceProvisionerTest {
         when(lambdaService.invoke(any(), eq(SERVICE_TOKEN), any(), eq(InvocationType.RequestResponse)))
                 .thenAnswer(inv -> {
                     JsonNode event = mapper.readTree((byte[]) inv.getArgument(2));
-                    String responseUrl = event.get("ResponseURL").asText();
+                    String responseUrl = event.get("ResponseURL").asString();
                     String token = responseUrl.substring(responseUrl.lastIndexOf('/') + 1);
                     store.complete(token, answer.apply(event));
                     return new InvokeResult(200, null, "null".getBytes(), null, "req-1");
@@ -130,7 +131,7 @@ class CustomResourceProvisionerTest {
     }
 
     private static String message(JsonNode event, String properties) {
-        return event.path(properties).path("Message").asText(null);
+        return event.path(properties).path("Message").asString(null);
     }
 
     @Test
@@ -149,18 +150,18 @@ class CustomResourceProvisionerTest {
         verify(lambdaService).invoke(eq("us-east-1"), eq(SERVICE_TOKEN), payload.capture(),
                 eq(InvocationType.RequestResponse));
         JsonNode event = readEvent(payload);
-        assertEquals("Create", event.get("RequestType").asText());
+        assertEquals("Create", event.get("RequestType").asString());
         // The real stack id, so a handler can DescribeStacks(event.StackId).
-        assertEquals(STACK_ID, event.get("StackId").asText());
-        assertTrue(event.get("ResponseURL").asText().startsWith("http://floci:4566/cfn-response/"));
-        assertEquals("hi", event.get("ResourceProperties").get("Message").asText());
+        assertEquals(STACK_ID, event.get("StackId").asString());
+        assertTrue(event.get("ResponseURL").asString().startsWith("http://floci:4566/cfn-response/"));
+        assertEquals("hi", event.get("ResourceProperties").get("Message").asString());
         // CloudFormation carries ServiceToken both at the top level and inside ResourceProperties.
-        assertEquals(SERVICE_TOKEN, event.get("ServiceToken").asText());
-        assertEquals(SERVICE_TOKEN, event.get("ResourceProperties").get("ServiceToken").asText());
+        assertEquals(SERVICE_TOKEN, event.get("ServiceToken").asString());
+        assertEquals(SERVICE_TOKEN, event.get("ResourceProperties").get("ServiceToken").asString());
         // Scalars are stringified to match CloudFormation (true -> "true"), not native JSON booleans.
         JsonNode prune = event.get("ResourceProperties").get("Prune");
-        assertTrue(prune.isTextual(), "Prune should be stringified");
-        assertEquals("true", prune.asText());
+        assertTrue(prune.isString(), "Prune should be stringified");
+        assertEquals("true", prune.asString());
     }
 
     @Test
@@ -183,12 +184,12 @@ class CustomResourceProvisionerTest {
         verify(lambdaService).invoke(eq("us-east-1"), eq(SERVICE_TOKEN), payload.capture(),
                 eq(InvocationType.RequestResponse));
         JsonNode event = readEvent(payload);
-        assertEquals("Update", event.get("RequestType").asText());
-        assertEquals(STACK_ID, event.get("StackId").asText());
-        assertEquals("phys-123", event.get("PhysicalResourceId").asText());
-        assertEquals("hi", event.get("ResourceProperties").get("Message").asText());
+        assertEquals("Update", event.get("RequestType").asString());
+        assertEquals(STACK_ID, event.get("StackId").asString());
+        assertEquals("phys-123", event.get("PhysicalResourceId").asString());
+        assertEquals("hi", event.get("ResourceProperties").get("Message").asString());
         // CloudFormation includes the previous properties on Update so handlers can diff.
-        assertEquals("old", event.get("OldResourceProperties").get("Message").asText());
+        assertEquals("old", event.get("OldResourceProperties").get("Message").asString());
     }
 
     @Test
@@ -196,7 +197,7 @@ class CustomResourceProvisionerTest {
         when(lambdaService.invoke(any(), eq(SERVICE_TOKEN), any(), eq(InvocationType.RequestResponse)))
                 .thenAnswer(inv -> {
                     JsonNode event = mapper.readTree((byte[]) inv.getArgument(2));
-                    String responseUrl = event.get("ResponseURL").asText();
+                    String responseUrl = event.get("ResponseURL").asString();
                     String token = responseUrl.substring(responseUrl.lastIndexOf('/') + 1);
                     ObjectNode response = mapper.createObjectNode();
                     response.put("Status", "FAILED");
@@ -265,10 +266,10 @@ class CustomResourceProvisionerTest {
         verify(lambdaService, times(2)).invoke(any(), eq(SERVICE_TOKEN), payloads.capture(),
                 eq(InvocationType.RequestResponse));
         JsonNode deleteEvent = readEvent(() -> payloads.getAllValues().get(1));
-        assertEquals("Delete", deleteEvent.get("RequestType").asText());
-        assertEquals(STACK_ID, deleteEvent.get("StackId").asText());
-        assertEquals("phys-123", deleteEvent.get("PhysicalResourceId").asText());
-        assertEquals("hi", deleteEvent.get("ResourceProperties").get("Message").asText());
+        assertEquals("Delete", deleteEvent.get("RequestType").asString());
+        assertEquals(STACK_ID, deleteEvent.get("StackId").asString());
+        assertEquals("phys-123", deleteEvent.get("PhysicalResourceId").asString());
+        assertEquals("hi", deleteEvent.get("ResourceProperties").get("Message").asString());
     }
 
     @Test
@@ -283,9 +284,9 @@ class CustomResourceProvisionerTest {
         provisioner.delete(r, "us-east-1");
 
         List<JsonNode> events = capturedEvents(2);
-        String createStackId = events.get(0).get("StackId").asText();
+        String createStackId = events.get(0).get("StackId").asString();
         assertTrue(AwsArnUtils.isArnFor(createStackId, "cloudformation"), createStackId);
-        assertEquals(createStackId, events.get(1).get("StackId").asText());
+        assertEquals(createStackId, events.get(1).get("StackId").asString());
     }
 
     @Test
@@ -301,13 +302,13 @@ class CustomResourceProvisionerTest {
 
         provisioner.delete(legacy, "us-east-1");
 
-        String stackId = capturedEvents(1).get(0).get("StackId").asText();
+        String stackId = capturedEvents(1).get(0).get("StackId").asString();
         assertTrue(AwsArnUtils.isArnFor(stackId, "cloudformation"), stackId);
     }
 
     @Test
     void changedUpdateRecordsTheRollbackSnapshotBeforeTheHandlerRuns() {
-        respond(event -> "Update".equals(event.get("RequestType").asText())
+        respond(event -> "Update".equals(event.get("RequestType").asString())
                 ? failed("boom") : success("phys-123", Map.of()));
 
         StackResource updated = update(create(), "bye");
@@ -332,11 +333,11 @@ class CustomResourceProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(updated, event -> progress.add(event.getResourceStatus())));
 
         JsonNode rollback = capturedEvents(3).get(2);
-        assertEquals("Update", rollback.get("RequestType").asText());
-        assertEquals("phys-123", rollback.get("PhysicalResourceId").asText());
+        assertEquals("Update", rollback.get("RequestType").asString());
+        assertEquals("phys-123", rollback.get("PhysicalResourceId").asString());
         assertEquals("hi", message(rollback, "ResourceProperties"));
         assertEquals("bye", message(rollback, "OldResourceProperties"));
-        assertEquals(STACK_ID, rollback.get("StackId").asText());
+        assertEquals(STACK_ID, rollback.get("StackId").asString());
         assertEquals(List.of("UPDATE_IN_PROGRESS"), progress);
         assertEquals("phys-123", updated.getPhysicalId());
         assertEquals(createdStash, updated.getAttributes().get("__FlociResourceProperties"));
@@ -368,7 +369,7 @@ class CustomResourceProvisionerTest {
         assertThrows(AwsException.class, () -> provisioner.rollbackUpdate(updated, event -> { }));
 
         JsonNode retry = capturedEvents(4).get(3);
-        assertEquals("Update", retry.get("RequestType").asText());
+        assertEquals("Update", retry.get("RequestType").asString());
         assertEquals("hi", message(retry, "ResourceProperties"));
         assertEquals("bye", message(retry, "OldResourceProperties"));
     }
@@ -384,8 +385,8 @@ class CustomResourceProvisionerTest {
         provisioner.delete(updated, "us-east-1");
 
         JsonNode delete = capturedEvents(4).get(3);
-        assertEquals("Delete", delete.get("RequestType").asText());
-        assertEquals("phys-123", delete.get("PhysicalResourceId").asText());
+        assertEquals("Delete", delete.get("RequestType").asString());
+        assertEquals("phys-123", delete.get("PhysicalResourceId").asString());
         assertEquals("hi", message(delete, "ResourceProperties"));
     }
 
@@ -443,8 +444,8 @@ class CustomResourceProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(failed, event -> { }));
 
         JsonNode rollback = capturedEvents(3).get(2);
-        assertEquals("Update", rollback.get("RequestType").asText());
-        assertEquals("phys-123", rollback.get("PhysicalResourceId").asText());
+        assertEquals("Update", rollback.get("RequestType").asString());
+        assertEquals("phys-123", rollback.get("PhysicalResourceId").asString());
         assertEquals("hi", message(rollback, "ResourceProperties"));
         assertEquals("bye", message(rollback, "OldResourceProperties"));
         assertEquals("phys-123", failed.getPhysicalId());
@@ -463,8 +464,8 @@ class CustomResourceProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(failed, event -> { }));
 
         List<JsonNode> events = capturedEvents(3);
-        assertEquals(STACK_ID, events.get(1).get("StackId").asText());
-        assertEquals(STACK_ID, events.get(2).get("StackId").asText());
+        assertEquals(STACK_ID, events.get(1).get("StackId").asString());
+        assertEquals(STACK_ID, events.get(2).get("StackId").asString());
     }
 
     @Test
@@ -491,8 +492,8 @@ class CustomResourceProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(updated, event -> { }));
 
         JsonNode delete = capturedEvents(3).get(2);
-        assertEquals("Delete", delete.get("RequestType").asText());
-        assertEquals("phys-456", delete.get("PhysicalResourceId").asText());
+        assertEquals("Delete", delete.get("RequestType").asString());
+        assertEquals("phys-456", delete.get("PhysicalResourceId").asString());
         assertEquals("bye", message(delete, "ResourceProperties"));
         assertEquals("phys-123", updated.getPhysicalId());
         assertEquals(createdStash, updated.getAttributes().get("__FlociResourceProperties"));
@@ -509,10 +510,10 @@ class CustomResourceProvisionerTest {
         assertTrue(provisioner.rollbackUpdate(updated, event -> { }));
 
         List<JsonNode> events = capturedEvents(4);
-        assertEquals("Update", events.get(2).get("RequestType").asText());
+        assertEquals("Update", events.get(2).get("RequestType").asString());
         JsonNode delete = events.get(3);
-        assertEquals("Delete", delete.get("RequestType").asText());
-        assertEquals("phys-123", delete.get("PhysicalResourceId").asText());
+        assertEquals("Delete", delete.get("RequestType").asString());
+        assertEquals("phys-123", delete.get("PhysicalResourceId").asString());
         assertEquals("bye", message(delete, "ResourceProperties"));
         assertEquals("phys-789", updated.getPhysicalId());
     }
@@ -541,18 +542,18 @@ class CustomResourceProvisionerTest {
         assertTrue(result.complete());
         assertEquals("phys-123", result.previousPhysicalId());
         JsonNode delete = capturedEvents(3).get(2);
-        assertEquals("Delete", delete.get("RequestType").asText());
-        assertEquals("phys-123", delete.get("PhysicalResourceId").asText());
+        assertEquals("Delete", delete.get("RequestType").asString());
+        assertEquals("phys-123", delete.get("PhysicalResourceId").asString());
         assertEquals("hi", message(delete, "ResourceProperties"));
-        assertEquals(SERVICE_TOKEN, delete.path("ResourceProperties").path("ServiceToken").asText());
+        assertEquals(SERVICE_TOKEN, delete.path("ResourceProperties").path("ServiceToken").asString());
         assertFalse(delete.has("OldResourceProperties"));
-        assertEquals(STACK_ID, delete.get("StackId").asText());
+        assertEquals(STACK_ID, delete.get("StackId").asString());
         assertEquals("phys-456", updated.getPhysicalId());
     }
 
     @Test
     void cleanupDeleteTheHandlerFailsCountsEachAttemptWithItsReason() {
-        respond(event -> "Delete".equals(event.get("RequestType").asText())
+        respond(event -> "Delete".equals(event.get("RequestType").asString())
                 ? failed("still in use") : success(replacingId(event), Map.of()));
         StackResource updated = update(create(), "bye");
 

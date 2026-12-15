@@ -139,7 +139,7 @@ class SpectrumS3ReaderTest {
     @Test
     void deniesRoleGetObjectBeforeFetchingTheObject() {
         S3Service s3 = mock(S3Service.class);
-        when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         S3Object data = object("events/data.csv", "value\n");
         when(s3.listObjectsWithPrefixes("warehouse", "events/", "", 1000, null, null))
                 .thenReturn(new S3Service.ListObjectsResult(List.of(data), List.of(), false, null));
@@ -160,7 +160,7 @@ class SpectrumS3ReaderTest {
     @Test
     void readsRowsWhenTheBoundRoleAllowsListingAndObjectReads() {
         S3Service s3 = mock(S3Service.class);
-        when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         S3Object data = object("events/data.csv", "hello\n");
         when(s3.listObjectsWithPrefixes("warehouse", "events/", "", 1000, null, null))
                 .thenReturn(new S3Service.ListObjectsResult(List.of(data), List.of(), false, null));
@@ -182,7 +182,7 @@ class SpectrumS3ReaderTest {
     @Test
     void deniesRoleListBucketBeforeListingObjects() {
         S3Service s3 = mock(S3Service.class);
-        when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         IamService iam = iamWithRole();
         String role = "arn:aws:iam::000000000000:role/Reader";
         when(iam.resolvePrincipalContext(role)).thenReturn(CallerContext.of(List.of(policy(
@@ -225,7 +225,7 @@ class SpectrumS3ReaderTest {
     @Test
     void deniesReadsThatOnlyTheBucketPolicyForbids() {
         S3Service s3 = mock(S3Service.class);
-        when(s3.isAuthEnforced()).thenReturn(true);
+        when(s3.checksAccess()).thenReturn(true);
         S3Object data = object("events/data.csv", "value\n");
         when(s3.listObjectsWithPrefixes("warehouse", "events/", "", 1000, null, null))
                 .thenReturn(new S3Service.ListObjectsResult(List.of(data), List.of(), false, null));

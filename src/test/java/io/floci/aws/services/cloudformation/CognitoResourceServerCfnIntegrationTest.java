@@ -1,9 +1,7 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.provisioners.CfnRollback;
@@ -19,6 +17,9 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -46,7 +47,7 @@ class CognitoResourceServerCfnIntegrationTest {
     private static final String CFN_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20261001/us-east-1/cloudformation/aws4_request";
     private static final String IDENTIFIER = "https://api.example.com";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final List<String> poolIds = new ArrayList<>();
     private final String stack = "cognito-resource-server-" + Long.toString(System.nanoTime(), 36);
     private boolean createdStack;
@@ -343,14 +344,14 @@ class CognitoResourceServerCfnIntegrationTest {
         String pool = createPool();
         createStack(conditionalScopeTemplate(pool, true, true));
         assertEquals(2, server(pool, IDENTIFIER).path("Scopes").size());
-        assertEquals("write", server(pool, IDENTIFIER).path("Scopes").get(1).path("ScopeName").asText());
+        assertEquals("write", server(pool, IDENTIFIER).path("Scopes").get(1).path("ScopeName").asString());
 
         updateStack(conditionalScopeTemplate(pool, false, true), "UPDATE_COMPLETE");
         assertServer(pool, IDENTIFIER, "Conditional API", "read");
 
         updateStack(conditionalScopeTemplate(pool, true, true), "UPDATE_COMPLETE");
         assertEquals(2, server(pool, IDENTIFIER).path("Scopes").size());
-        assertEquals("write", server(pool, IDENTIFIER).path("Scopes").get(1).path("ScopeName").asText());
+        assertEquals("write", server(pool, IDENTIFIER).path("Scopes").get(1).path("ScopeName").asString());
         assertEquals(IDENTIFIER, output("ServerRef"));
     }
 
@@ -688,7 +689,7 @@ class CognitoResourceServerCfnIntegrationTest {
 
     private String createPool() throws Exception {
         String id = cognitoJson("CreateUserPool", "{\"PoolName\":\"" + stack + "\"}")
-                .path("UserPool").path("Id").asText();
+                .path("UserPool").path("Id").asString();
         poolIds.add(id);
         return id;
     }
@@ -837,10 +838,10 @@ class CognitoResourceServerCfnIntegrationTest {
 
     private static void assertServer(String pool, String identifier, String name, String scope) throws Exception {
         JsonNode server = server(pool, identifier);
-        assertEquals(identifier, server.path("Identifier").asText());
-        assertEquals(name, server.path("Name").asText());
+        assertEquals(identifier, server.path("Identifier").asString());
+        assertEquals(name, server.path("Name").asString());
         assertEquals(1, server.path("Scopes").size());
-        assertEquals(scope, server.path("Scopes").get(0).path("ScopeName").asText());
+        assertEquals(scope, server.path("Scopes").get(0).path("ScopeName").asString());
     }
 
     private static void assertServerGone(String pool, String identifier) {

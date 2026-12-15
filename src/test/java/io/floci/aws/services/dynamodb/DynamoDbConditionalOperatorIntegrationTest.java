@@ -1,9 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -22,6 +19,9 @@ import software.amazon.awssdk.services.dynamodb.model.QueryResponse;
 import software.amazon.awssdk.services.dynamodb.model.ScalarAttributeType;
 import software.amazon.awssdk.services.dynamodb.model.ScanRequest;
 import software.amazon.awssdk.services.dynamodb.model.ScanResponse;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -34,8 +34,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 @QuarkusTest
 class DynamoDbConditionalOperatorIntegrationTest {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
-    private static final ObjectMapper CBOR = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper CBOR = JacksonConfig.cborMapper();
 
     @ParameterizedTest
     @CsvSource({"Query,OR,3", "Scan,OR,3", "Query,AND,1", "Scan,AND,1", "Query,DEFAULT,1", "Scan,DEFAULT,1"})
@@ -123,7 +123,7 @@ class DynamoDbConditionalOperatorIntegrationTest {
                         .header("X-Amz-Target", "DynamoDB_20120810." + action)
                         .body(JSON.writeValueAsBytes(request)).post("/").then().statusCode(status).extract().asString();
                 if (status == 400) {
-                    assertEquals("SerializationException", JSON.readTree(response).path("__type").asText()
+                    assertEquals("SerializationException", JSON.readTree(response).path("__type").asString()
                             .replace("com.amazonaws.dynamodb.v20120810#", ""));
                 } else {
                     assertEquals(1, JSON.readTree(response).path("Count").asInt());

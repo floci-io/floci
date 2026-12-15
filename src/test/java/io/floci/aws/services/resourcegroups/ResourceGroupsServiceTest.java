@@ -1,10 +1,8 @@
 package io.floci.aws.services.resourcegroups;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.CapacityReservation;
@@ -14,6 +12,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.util.ArrayList;
@@ -34,7 +35,7 @@ class ResourceGroupsServiceTest {
              {"Type":"AWS::ResourceGroups::Generic","Parameters":[
                {"Name":"allowed-resource-types","Values":["AWS::EC2::CapacityReservation"]}]}]
             """;
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final Map<String, CapacityReservation> reservations = new HashMap<>();
     private ResourceGroupsService service;
     private AccountAwareStorageBackend<ResourceGroup> groups;

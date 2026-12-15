@@ -1,7 +1,7 @@
 package io.floci.aws.services.eventbridge;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.eventbridge.model.Rule;
 import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.Target;
@@ -237,7 +237,7 @@ class RuleSchedulerTest {
             fire.getValue().handle(1L);
 
             assertEquals("2026-06-15T12:00:59Z",
-                    new ObjectMapper().readTree(invoker.eventJson()).path("time").asText(), expression);
+                    JacksonConfig.jsonMapper().readTree(invoker.eventJson()).path("time").asString(), expression);
         }
     }
 
@@ -274,7 +274,7 @@ class RuleSchedulerTest {
 
     private static RuleScheduler newScheduler(Vertx vertx, EventBridgeInvoker invoker, Clock clock) {
         TargetDispatcher dispatcher = new TargetDispatcher(invoker, null, "http://localhost:4566", Clock.systemUTC(), null);
-        return new RuleScheduler(vertx, testConfig(), new ObjectMapper(), dispatcher, clock);
+        return new RuleScheduler(vertx, testConfig(), JacksonConfig.jsonMapper(), dispatcher, clock);
     }
 
     /**
@@ -288,7 +288,7 @@ class RuleSchedulerTest {
         private final AtomicReference<String> eventJson = new AtomicReference<>();
 
         StoppingInvoker(Runnable onDelivery) {
-            super(null, null, null, new ObjectMapper(), testConfig());
+            super(null, null, null, JacksonConfig.jsonMapper(), testConfig());
             this.onDelivery = onDelivery;
         }
 

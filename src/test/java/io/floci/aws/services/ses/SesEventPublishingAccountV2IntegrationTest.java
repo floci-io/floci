@@ -1,12 +1,13 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -38,7 +39,7 @@ class SesEventPublishingAccountV2IntegrationTest {
     private static final String SENDER = "acct-sender@floci.test";
     private static final String CS = "acct-evt-cs";
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -100,10 +101,10 @@ class SesEventPublishingAccountV2IntegrationTest {
         assertTrue(events.size() >= 1, "expected at least one SES event");
         for (JsonNode evt : events) {
             JsonNode mail = evt.path("mail");
-            assertEquals(ACCOUNT, mail.path("sendingAccountId").asText(),
+            assertEquals(ACCOUNT, mail.path("sendingAccountId").asString(),
                     "event should report the caller's account, not the default");
             assertEquals("arn:aws:ses:us-east-1:" + ACCOUNT + ":identity/" + SENDER,
-                    mail.path("sourceArn").asText());
+                    mail.path("sourceArn").asString());
         }
     }
 
@@ -120,7 +121,7 @@ class SesEventPublishingAccountV2IntegrationTest {
             }
             for (String body : bodies) {
                 JsonNode snsWrapper = MAPPER.readTree(body);
-                events.add(MAPPER.readTree(snsWrapper.path("Message").asText()));
+                events.add(MAPPER.readTree(snsWrapper.path("Message").asString()));
             }
         }
         return events;

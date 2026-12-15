@@ -1,6 +1,6 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigateway.AwsServiceRouter;
 import io.floci.aws.services.apigateway.VtlTemplateEngine;
 import io.floci.aws.services.lambda.LambdaService;
@@ -26,7 +26,7 @@ class WebSocketIntegrationInvokerSubstitutionTest {
         invoker = new WebSocketIntegrationInvoker(
                 mock(LambdaService.class),
                 mock(AwsServiceRouter.class),
-                new ObjectMapper(),
+                JacksonConfig.jsonMapper(),
                 mock(VtlTemplateEngine.class));
     }
 

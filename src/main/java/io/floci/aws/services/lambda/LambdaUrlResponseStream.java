@@ -1,10 +1,11 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.lambda.model.ResponseStreamListener;
 import jakarta.ws.rs.core.GenericEntity;
 import jakarta.ws.rs.core.StreamingOutput;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -73,7 +74,7 @@ final class LambdaUrlResponseStream implements ResponseStreamListener {
                 }
                 try {
                     head.complete(new Head(objectMapper.readTree(json), contentType));
-                } catch (IOException e) {
+                } catch (JacksonException e) {
                     head.completeExceptionally(e);
                 }
                 return;

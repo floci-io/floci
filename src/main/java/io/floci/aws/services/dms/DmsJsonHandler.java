@@ -1,9 +1,6 @@
 package io.floci.aws.services.dms;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.dms.model.DmsResource;
 import io.floci.aws.services.dms.model.ReplicationSubnetGroup;
@@ -11,6 +8,10 @@ import io.floci.aws.services.dms.model.ResourceTag;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.function.Function;
 
@@ -90,6 +91,12 @@ public class DmsJsonHandler {
                     service.startReplicationTask(request, region).getAttributes());
             case "StopReplicationTask" -> single("ReplicationTask",
                     service.stopReplicationTask(request, region).getAttributes());
+            case "ImportCertificate" -> single("Certificate",
+                    service.importCertificate(request, region).getAttributes());
+            case "DescribeCertificates" -> page("Certificates",
+                    service.describeCertificates(request, region), DmsResource::getAttributes);
+            case "DeleteCertificate" -> single("Certificate",
+                    service.deleteCertificate(request, region).getAttributes());
             default -> null;
         };
     }
@@ -117,7 +124,7 @@ public class DmsJsonHandler {
      */
     private ObjectNode instance(DmsResource resource, String region) {
         ObjectNode node = resource.getAttributes().deepCopy();
-        String groupId = node.path("ReplicationSubnetGroup").path("ReplicationSubnetGroupIdentifier").asText(null);
+        String groupId = JsonNodes.asText(node.path("ReplicationSubnetGroup").path("ReplicationSubnetGroupIdentifier"), null);
         if (groupId != null) {
             service.findReplicationSubnetGroup(region, groupId)
                     .ifPresent(group -> node.set("ReplicationSubnetGroup", subnetGroup(group)));

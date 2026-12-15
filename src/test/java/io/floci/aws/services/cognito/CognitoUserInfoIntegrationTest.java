@@ -1,8 +1,7 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -11,6 +10,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.UUID;
 
@@ -24,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class CognitoUserInfoIntegrationTest {
 
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
 
     private static String poolId;
     private static String clientId;
@@ -48,7 +49,7 @@ class CognitoUserInfoIntegrationTest {
                   ]
                 }
                 """);
-        poolId = poolResponse.path("UserPool").path("Id").asText();
+        poolId = poolResponse.path("UserPool").path("Id").asString();
 
         JsonNode clientResponse = cognitoJson("CreateUserPoolClient", """
                 {
@@ -57,7 +58,7 @@ class CognitoUserInfoIntegrationTest {
                   "ExplicitAuthFlows": ["ALLOW_USER_PASSWORD_AUTH", "ALLOW_REFRESH_TOKEN_AUTH"]
                 }
                 """.formatted(poolId));
-        clientId = clientResponse.path("UserPoolClient").path("ClientId").asText();
+        clientId = clientResponse.path("UserPoolClient").path("ClientId").asString();
 
         cognitoAction("AdminCreateUser", """
                 {
@@ -99,7 +100,7 @@ class CognitoUserInfoIntegrationTest {
                   }
                 }
                 """.formatted(clientId, USERNAME, PASSWORD));
-        accessToken = authResp.path("AuthenticationResult").path("AccessToken").asText();
+        accessToken = authResp.path("AuthenticationResult").path("AccessToken").asString();
         assertNotNull(accessToken);
         assertFalse(accessToken.isBlank());
     }
@@ -119,21 +120,21 @@ class CognitoUserInfoIntegrationTest {
 
         JsonNode body = OBJECT_MAPPER.readTree(response.asString());
 
-        assertEquals(USERNAME, body.path("username").asText());
+        assertEquals(USERNAME, body.path("username").asString());
         assertTrue(body.hasNonNull("sub"));
-        assertEquals(USERNAME, body.path("email").asText());
+        assertEquals(USERNAME, body.path("email").asString());
         // email_verified / phone_number_verified must be JSON strings, not booleans.
-        assertTrue(body.path("email_verified").isTextual(),
+        assertTrue(body.path("email_verified").isString(),
                 "email_verified must be a string per AWS Cognito spec");
-        assertEquals("true", body.path("email_verified").asText());
-        assertTrue(body.path("phone_number_verified").isTextual(),
+        assertEquals("true", body.path("email_verified").asString());
+        assertTrue(body.path("phone_number_verified").isString(),
                 "phone_number_verified must be a string per AWS Cognito spec");
-        assertEquals("false", body.path("phone_number_verified").asText());
-        assertEquals("+12065550100", body.path("phone_number").asText());
-        assertEquals("Carol", body.path("given_name").asText());
-        assertEquals("Example", body.path("family_name").asText());
-        assertEquals("carol-pref", body.path("preferred_username").asText());
-        assertEquals("tenant-42", body.path("custom:tenant_id").asText());
+        assertEquals("false", body.path("phone_number_verified").asString());
+        assertEquals("+12065550100", body.path("phone_number").asString());
+        assertEquals("Carol", body.path("given_name").asString());
+        assertEquals("Example", body.path("family_name").asString());
+        assertEquals("carol-pref", body.path("preferred_username").asString());
+        assertEquals("tenant-42", body.path("custom:tenant_id").asString());
     }
 
     @Test
@@ -251,7 +252,7 @@ class CognitoUserInfoIntegrationTest {
         JsonNode document = OBJECT_MAPPER.readTree(openIdResponse);
         assertEquals(
                 "http://localhost:4566/cognito-idp/oauth2/userInfo",
-                document.path("userinfo_endpoint").asText());
+                document.path("userinfo_endpoint").asString());
     }
 
     @Test
@@ -267,7 +268,7 @@ class CognitoUserInfoIntegrationTest {
                   }
                 }
                 """.formatted(clientId, USERNAME, PASSWORD));
-        String refreshToken = initialAuth.path("AuthenticationResult").path("RefreshToken").asText();
+        String refreshToken = initialAuth.path("AuthenticationResult").path("RefreshToken").asString();
         assertNotNull(refreshToken);
 
         JsonNode refreshed = cognitoJson("InitiateAuth", """
@@ -277,7 +278,7 @@ class CognitoUserInfoIntegrationTest {
                   "AuthParameters": { "REFRESH_TOKEN": "%s" }
                 }
                 """.formatted(clientId, refreshToken));
-        String refreshedAccess = refreshed.path("AuthenticationResult").path("AccessToken").asText();
+        String refreshedAccess = refreshed.path("AuthenticationResult").path("AccessToken").asString();
         assertNotNull(refreshedAccess);
 
         String refreshedResponse = given()
@@ -289,9 +290,9 @@ class CognitoUserInfoIntegrationTest {
                 .extract()
                 .asString();
         JsonNode refreshedBody = OBJECT_MAPPER.readTree(refreshedResponse);
-        assertEquals(USERNAME, refreshedBody.path("username").asText());
-        assertEquals("true", refreshedBody.path("email_verified").asText());
-        assertEquals("tenant-42", refreshedBody.path("custom:tenant_id").asText());
+        assertEquals(USERNAME, refreshedBody.path("username").asString());
+        assertEquals("true", refreshedBody.path("email_verified").asString());
+        assertEquals("tenant-42", refreshedBody.path("custom:tenant_id").asString());
     }
 
     @Test
@@ -303,7 +304,7 @@ class CognitoUserInfoIntegrationTest {
             JsonNode secondPool = cognitoJson("CreateUserPool", """
                     { "PoolName": "OtherPool" }
                     """);
-            secondPoolId = secondPool.path("UserPool").path("Id").asText();
+            secondPoolId = secondPool.path("UserPool").path("Id").asString();
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
@@ -365,7 +366,7 @@ class CognitoUserInfoIntegrationTest {
                 .asString();
 
         assertEquals(OBJECT_MAPPER.readTree(get), OBJECT_MAPPER.readTree(post));
-        assertEquals(USERNAME, OBJECT_MAPPER.readTree(post).path("username").asText());
+        assertEquals(USERNAME, OBJECT_MAPPER.readTree(post).path("username").asString());
     }
 
     private static String base64Url(String raw) {

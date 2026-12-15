@@ -848,7 +848,7 @@ class SqsIntegrationTest {
                 .formParam("MessageBody", "hi")
                 .formParam("MessageSystemAttribute.1.Name", "AWSTraceHeader")
                 .formParam("MessageSystemAttribute.1.Value.DataType", "String")
-                .formParam("MessageSystemAttribute.1.Value.StringValue", "Root=1-query-single")
+                .formParam("MessageSystemAttribute.1.Value.StringValue", "Root=1-5759e988-bd862e3fe1be46a994272793")
             .when().post("/").then().statusCode(200);
 
             given()
@@ -860,7 +860,7 @@ class SqsIntegrationTest {
                 .formParam("MessageSystemAttributeName.1", "AWSTraceHeader")
             .when().post("/").then().statusCode(200)
                 .body(containsString("<Name>AWSTraceHeader</Name>"))
-                .body(containsString("<Value>Root=1-query-single</Value>"));
+                .body(containsString("<Value>Root=1-5759e988-bd862e3fe1be46a994272793</Value>"));
         } finally {
             given()
                 .contentType("application/x-www-form-urlencoded")
@@ -908,12 +908,12 @@ class SqsIntegrationTest {
                 .formParam("SendMessageBatchRequestEntry.1.MessageBody", "first")
                 .formParam("SendMessageBatchRequestEntry.1.MessageSystemAttribute.1.Name", "AWSTraceHeader")
                 .formParam("SendMessageBatchRequestEntry.1.MessageSystemAttribute.1.Value.DataType", "String")
-                .formParam("SendMessageBatchRequestEntry.1.MessageSystemAttribute.1.Value.StringValue", "Root=1-aaa")
+                .formParam("SendMessageBatchRequestEntry.1.MessageSystemAttribute.1.Value.StringValue", "Root=1-5759e988-bd862e3fe1be46a994272793")
                 .formParam("SendMessageBatchRequestEntry.2.Id", "b")
                 .formParam("SendMessageBatchRequestEntry.2.MessageBody", "second")
                 .formParam("SendMessageBatchRequestEntry.2.MessageSystemAttribute.1.Name", "AWSTraceHeader")
                 .formParam("SendMessageBatchRequestEntry.2.MessageSystemAttribute.1.Value.DataType", "String")
-                .formParam("SendMessageBatchRequestEntry.2.MessageSystemAttribute.1.Value.StringValue", "Root=1-bbb")
+                .formParam("SendMessageBatchRequestEntry.2.MessageSystemAttribute.1.Value.StringValue", "Root=1-5759e988-bd862e3fe1be46a994272794;Sampled=1")
             .when().post("/").then().statusCode(200);
 
             given()
@@ -924,8 +924,8 @@ class SqsIntegrationTest {
                 .formParam("VisibilityTimeout", "0")
                 .formParam("MessageSystemAttributeName.1", "AWSTraceHeader")
             .when().post("/").then().statusCode(200)
-                .body(containsString("<Value>Root=1-aaa</Value>"))
-                .body(containsString("<Value>Root=1-bbb</Value>"));
+                .body(containsString("<Value>Root=1-5759e988-bd862e3fe1be46a994272793</Value>"))
+                .body(containsString("<Value>Root=1-5759e988-bd862e3fe1be46a994272794;Sampled=1</Value>"));
         } finally {
             given()
                 .contentType("application/x-www-form-urlencoded")
@@ -1301,7 +1301,7 @@ class SqsIntegrationTest {
                 .formParam("SendMessageBatchRequestEntry.3.MessageAttribute.1.Value.StringValue", "")
             .when().post("/").then()
                 .statusCode(400)
-                .body("ErrorResponse.Error.Code", equalTo("BatchRequestTooLong"));
+                .body("ErrorResponse.Error.Code", equalTo("AWS.SimpleQueueService.BatchRequestTooLong"));
 
             String fittingBody = "x".repeat(300_000);
             given()
@@ -1319,7 +1319,7 @@ class SqsIntegrationTest {
                         "y".repeat(200_000))
             .when().post("/").then()
                 .statusCode(400)
-                .body("ErrorResponse.Error.Code", equalTo("BatchRequestTooLong"));
+                .body("ErrorResponse.Error.Code", equalTo("AWS.SimpleQueueService.BatchRequestTooLong"));
 
             assertEquals("1", allQueueAttributes(attributeQueueUrl).get("ApproximateNumberOfMessages"));
         } finally {
@@ -1442,6 +1442,50 @@ class SqsIntegrationTest {
                 .formParam("QueueUrl", queueUrl)
             .when().post("/").then().statusCode(200)
                 .body("ReceiveMessageResponse.ReceiveMessageResult.Message.Body", equalTo("cross-account"));
+        } finally {
+            given()
+                .header("Authorization", owner)
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "DeleteQueue")
+                .formParam("QueueUrl", queueUrl)
+            .when().post("/");
+        }
+    }
+
+    @Test
+    void getQueueAttributes_callerInAnotherAccount_returnsTheQueueOwnersAttributes() {
+        String owner = "AWS4-HMAC-SHA256 Credential=111122223333/20260215/us-east-1/sqs/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        String caller = "AWS4-HMAC-SHA256 Credential=444455556666/20260215/us-east-1/sqs/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        String queueUrl = given()
+            .header("Authorization", owner)
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "CreateQueue")
+            .formParam("QueueName", "cross-account-attributes-queue")
+            .formParam("Attribute.1.Name", "VisibilityTimeout")
+            .formParam("Attribute.1.Value", "45")
+        .when().post("/").then().statusCode(200)
+            .extract().xmlPath().getString("CreateQueueResponse.CreateQueueResult.QueueUrl");
+
+        try {
+            XmlPath xml = given()
+                .header("Authorization", caller)
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "GetQueueAttributes")
+                .formParam("QueueUrl", queueUrl)
+                .formParam("AttributeName.1", "VisibilityTimeout")
+                .formParam("AttributeName.2", "QueueArn")
+            .when().post("/").then().statusCode(200)
+                .extract().xmlPath();
+
+            List<String> names = xml.getList(
+                    "GetQueueAttributesResponse.GetQueueAttributesResult.Attribute.Name", String.class);
+            List<String> values = xml.getList(
+                    "GetQueueAttributesResponse.GetQueueAttributesResult.Attribute.Value", String.class);
+            assertEquals("45", values.get(names.indexOf("VisibilityTimeout")));
+            assertEquals("arn:aws:sqs:us-east-1:111122223333:cross-account-attributes-queue",
+                    values.get(names.indexOf("QueueArn")));
         } finally {
             given()
                 .header("Authorization", owner)

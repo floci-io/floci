@@ -1,9 +1,8 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.LambdaService;
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CfnRequests;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.EventRuleQueue;
@@ -17,6 +16,14 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import software.amazon.awssdk.services.cloudformation.model.StackEvent;
+import software.amazon.awssdk.services.cloudformation.model.StackStatus;
+import software.amazon.awssdk.services.cloudformation.model.StackSummary;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -78,7 +85,7 @@ class CloudFormationStackStatusEventsIntegrationTest {
               }
             }
             """;
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String HELD_SERVICE_TOKEN =
             "arn:aws:lambda:us-east-1:000000000000:function:status-events-held-create";
 
@@ -96,7 +103,7 @@ class CloudFormationStackStatusEventsIntegrationTest {
     @BeforeEach
     void holdTheCustomResourcesCreate() {
         heldCreate = CustomResourceProbe.stub(lambdaService, HELD_SERVICE_TOKEN, "status-events-held-probe")
-                .hold(event -> "Create".equals(event.path("RequestType").asText()));
+                .hold(event -> "Create".equals(event.path("RequestType").asString()));
     }
 
     @AfterEach
@@ -115,7 +122,9 @@ class CloudFormationStackStatusEventsIntegrationTest {
     void changeSetsAndDeleteCarryEachOperationsTokenOnTheRootAndNoneOnTheNestedStack() throws Exception {
         String root = uniqueName("root");
         String rootId;
-        try (EventRuleQueue queue = EventRuleQueue.route("us-east-1", root, ALL_STATUS_CHANGES)) {
+        try (EventRuleQueue queue = EventRuleQueue.route("us-east-1", root, ALL_STATUS_CHANGES);
+             CloudFormationClient client = AwsTestClients.create(
+                     CloudFormationClient.builder(), "test", Region.US_EAST_1)) {
             rootId = createChangeSet(root, "CREATE", "create", rootTemplate("first"));
             executeChangeSet(root, "create", "a");
             CfnStackWaits.awaitStatus(root, "CREATE_COMPLETE");
@@ -124,8 +133,6 @@ class CloudFormationStackStatusEventsIntegrationTest {
             executeChangeSet(root, "update", "b");
             CfnStackWaits.awaitStatus(root, "UPDATE_COMPLETE");
 
-            // A delete that lands before the update's execution has ended waits for it, so the stack can still show
-            // UPDATE_COMPLETE: the wait is for the delete's own DELETE_COMPLETE event.
             CfnRequests.cfn("DeleteStack", root).formParam("ClientRequestToken", "c")
                     .when().post("/").then().statusCode(200);
 
@@ -141,6 +148,17 @@ class CloudFormationStackStatusEventsIntegrationTest {
             assertEquals(Set.of("c"), tokens.get("DELETE_IN_PROGRESS"));
             assertEquals(Set.of("c"), tokens.get("DELETE_COMPLETE"));
             assertEachStatusOnce(rootEvents);
+            List<StackEvent> history = client.describeStackEvents(request -> request.stackName(rootId)).stackEvents();
+            for (String start : List.of("CREATE_IN_PROGRESS", "UPDATE_IN_PROGRESS", "DELETE_IN_PROGRESS")) {
+                assertEquals(List.of("User Initiated"), history.stream()
+                        .filter(event -> root.equals(event.logicalResourceId()) && rootId.equals(event.physicalResourceId())
+                                && start.equals(event.resourceStatusAsString()))
+                        .map(StackEvent::resourceStatusReason).toList(), start);
+                assertEquals("User Initiated", withStatus(rootEvents, start).getFirst()
+                        .path("detail").path("status-details").path("status-reason").asString(), start);
+            }
+            assertFalse(history.stream().anyMatch(event -> !rootId.equals(event.physicalResourceId())
+                    && "User Initiated".equals(event.resourceStatusReason())), history.toString());
 
             List<JsonNode> nested = awaitNested(queue, events, root, "DELETE_COMPLETE");
             assertThat(tokensByStatus(nested).keySet(), hasItems("CREATE_IN_PROGRESS", "CREATE_COMPLETE",
@@ -157,22 +175,32 @@ class CloudFormationStackStatusEventsIntegrationTest {
     @Test
     void aDeleteLandingMidCreateCarriesItsOwnToken() throws Exception {
         String stack = uniqueName("mid-create");
-        try (EventRuleQueue queue = EventRuleQueue.route("us-east-1", stack, ALL_STATUS_CHANGES)) {
+        try (EventRuleQueue queue = EventRuleQueue.route("us-east-1", stack, ALL_STATUS_CHANGES);
+             CloudFormationClient client = AwsTestClients.create(
+                     CloudFormationClient.builder(), "test", Region.US_EAST_1)) {
             String stackId = createChangeSet(stack, "CREATE", "create", heldTemplate());
             executeChangeSet(stack, "create", "create-token");
             assertTrue(heldCreate.awaitRequest(10, TimeUnit.SECONDS), "the custom resource was never created");
 
             CfnRequests.cfn("DeleteStack", stack).formParam("ClientRequestToken", "delete-token")
                     .when().post("/").then().statusCode(200);
+            assertEquals(StackStatus.DELETE_IN_PROGRESS,
+                    client.describeStacks(r -> r.stackName(stackId)).stacks().getFirst().stackStatus());
+            List<StackSummary> deleting = client.listStacks(r -> r.stackStatusFilters(StackStatus.DELETE_IN_PROGRESS))
+                    .stackSummaries();
+            assertTrue(deleting.stream().anyMatch(summary -> stackId.equals(summary.stackId())
+                    && summary.stackStatus() == StackStatus.DELETE_IN_PROGRESS), () -> "Deleting stacks: " + deleting);
+            assertFalse(client.listStacks(r -> r.stackStatusFilters(StackStatus.CREATE_IN_PROGRESS))
+                    .stackSummaries().stream().anyMatch(summary -> stackId.equals(summary.stackId())));
             heldCreate.release();
 
-            // The delete starts once the create ends, so the stack shows CREATE_COMPLETE in between: the wait is for
-            // the delete's own DELETE_COMPLETE event, not a status a poll could catch at CREATE_COMPLETE.
             List<JsonNode> events = naming(awaitEvents(queue, stackId, "DELETE_COMPLETE"), stackId);
             Map<String, Set<String>> tokens = tokensByStatus(events);
             assertEquals(Set.of("create-token"), tokens.get("CREATE_IN_PROGRESS"));
             assertEquals(Set.of("delete-token"), tokens.get("DELETE_IN_PROGRESS"));
             assertEquals(Set.of("delete-token"), tokens.get("DELETE_COMPLETE"));
+            assertEquals("User Initiated", withStatus(events, "DELETE_IN_PROGRESS").getFirst()
+                    .path("detail").path("status-details").path("status-reason").asString());
             assertEachStatusOnce(events);
         }
     }
@@ -186,18 +214,18 @@ class CloudFormationStackStatusEventsIntegrationTest {
             JsonNode complete = withStatus(naming(awaitEvents(queue, stackId, "CREATE_COMPLETE"), stackId),
                     "CREATE_COMPLETE").get(0);
 
-            assertEquals("aws.cloudformation", complete.path("source").asText());
-            assertEquals(DETAIL_TYPE, complete.path("detail-type").asText());
-            assertEquals("000000000000", complete.path("account").asText());
-            assertEquals("us-east-1", complete.path("region").asText());
+            assertEquals("aws.cloudformation", complete.path("source").asString());
+            assertEquals(DETAIL_TYPE, complete.path("detail-type").asString());
+            assertEquals("000000000000", complete.path("account").asString());
+            assertEquals("us-east-1", complete.path("region").asString());
             assertEquals(1, complete.path("resources").size());
-            assertEquals(stackId, complete.path("resources").get(0).asText());
+            assertEquals(stackId, complete.path("resources").get(0).asString());
             JsonNode detail = complete.path("detail");
-            assertEquals(stackId, detail.path("stack-id").asText());
-            assertEquals("shape-token", detail.path("client-request-token").asText());
-            assertEquals("CREATE_COMPLETE", detail.path("status-details").path("status").asText());
-            assertEquals("", detail.path("status-details").path("detailed-status").asText("absent"));
-            assertEquals("", detail.path("status-details").path("status-reason").asText("absent"));
+            assertEquals(stackId, detail.path("stack-id").asString());
+            assertEquals("shape-token", detail.path("client-request-token").asString());
+            assertEquals("CREATE_COMPLETE", detail.path("status-details").path("status").asString());
+            assertEquals("", detail.path("status-details").path("detailed-status").asString("absent"));
+            assertEquals("", detail.path("status-details").path("status-reason").asString("absent"));
         }
     }
 
@@ -217,8 +245,8 @@ class CloudFormationStackStatusEventsIntegrationTest {
             assertEquals(1, withStatus(naming(events, rootId), "CREATE_IN_PROGRESS").size(), () -> "events: " + events);
             List<String> stackNames = new ArrayList<>();
             for (JsonNode event : withStatus(events, "CREATE_COMPLETE")) {
-                assertEquals(event.path("detail").path("stack-id").asText(), event.path("resources").get(0).asText());
-                stackNames.add(event.path("detail").path("stack-id").asText().split("/")[1]);
+                assertEquals(event.path("detail").path("stack-id").asString(), event.path("resources").get(0).asString());
+                stackNames.add(event.path("detail").path("stack-id").asString().split("/")[1]);
             }
             assertThat(stackNames, containsInAnyOrder(root + "-Nested", root));
         }
@@ -341,7 +369,7 @@ class CloudFormationStackStatusEventsIntegrationTest {
                     tokens.keySet());
             assertEachStatusOnce(rootEvents);
             assertFalse(withStatus(rootEvents, "ROLLBACK_IN_PROGRESS").get(0).path("detail").path("status-details")
-                    .path("status-reason").asText().isEmpty());
+                    .path("status-reason").asString().isEmpty());
             List<JsonNode> nested = nestedEvents(events, root);
             assertNoTokenOn(nested);
             assertEquals(Set.of("CREATE_IN_PROGRESS", "CREATE_FAILED", "DELETE_IN_PROGRESS", "DELETE_COMPLETE"),
@@ -556,7 +584,7 @@ class CloudFormationStackStatusEventsIntegrationTest {
     }
 
     private static String stackId(JsonNode event) {
-        return event.path("detail").path("stack-id").asText();
+        return event.path("detail").path("stack-id").asString();
     }
 
     private static void assertNoTokenOn(List<JsonNode> nested) {
@@ -568,7 +596,7 @@ class CloudFormationStackStatusEventsIntegrationTest {
 
     private static List<JsonNode> naming(List<JsonNode> events, String stackId) {
         return events.stream()
-                .filter(event -> stackId.equals(event.path("detail").path("stack-id").asText()))
+                .filter(event -> stackId.equals(event.path("detail").path("stack-id").asString()))
                 .toList();
     }
 
@@ -582,7 +610,7 @@ class CloudFormationStackStatusEventsIntegrationTest {
     }
 
     private static String status(JsonNode event) {
-        return event.path("detail").path("status-details").path("status").asText();
+        return event.path("detail").path("status-details").path("status").asString();
     }
 
     /** Each status seen, with the tokens its events carried, an event with no key counting as {@link #NO_TOKEN}. */
@@ -591,7 +619,7 @@ class CloudFormationStackStatusEventsIntegrationTest {
         for (JsonNode event : events) {
             JsonNode detail = event.path("detail");
             tokens.computeIfAbsent(status(event), key -> new LinkedHashSet<>())
-                    .add(detail.has("client-request-token") ? detail.path("client-request-token").asText() : NO_TOKEN);
+                    .add(detail.has("client-request-token") ? detail.path("client-request-token").asString() : NO_TOKEN);
         }
         return tokens;
     }

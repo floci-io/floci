@@ -1,8 +1,8 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DelayedTaskScheduler;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.DockerCapacityExceededException;
 import io.floci.aws.services.lambda.launcher.ContainerHandle;
 import io.floci.aws.services.lambda.model.ContainerState;
@@ -77,7 +77,7 @@ class LambdaExecutorServiceTest {
 
     @BeforeEach
     void setUp() {
-        executor = registerExecutor(new LambdaExecutorService(warmPool, new ObjectMapper(), concurrencyLimiter));
+        executor = registerExecutor(new LambdaExecutorService(warmPool, JacksonConfig.jsonMapper(), concurrencyLimiter));
 
         fn = new LambdaFunction();
         fn.setFunctionName("test-fn");
@@ -127,7 +127,7 @@ class LambdaExecutorServiceTest {
         version.setFunctionArn(fn.getFunctionArn() + ":1");
         LambdaService lambdaService = mock(LambdaService.class);
         when(lambdaService.findLatest(version)).thenReturn(Optional.of(fn));
-        LambdaExecutorService versionExecutor = registerExecutor(new LambdaExecutorService(warmPool, new ObjectMapper(),
+        LambdaExecutorService versionExecutor = registerExecutor(new LambdaExecutorService(warmPool, JacksonConfig.jsonMapper(),
                 new LambdaConcurrencyLimiter(), null, lambdaService));
 
         AwsException ex = assertThrows(AwsException.class,
@@ -150,7 +150,7 @@ class LambdaExecutorServiceTest {
     void asyncInvocationPastTheChainBound_startsOffThePoolWhenRecursiveLoopIsAllow() {
         // The pool's caller-runs fallback would nest an unbounded loop on one stack.
         ManualRetries retries = new ManualRetries();
-        LambdaExecutorService scheduled = registerExecutor(new LambdaExecutorService(warmPool, new ObjectMapper(),
+        LambdaExecutorService scheduled = registerExecutor(new LambdaExecutorService(warmPool, JacksonConfig.jsonMapper(),
                 concurrencyLimiter, null, null, retries.clock, Duration.ZERO, Duration.ofSeconds(30), retries));
         fn.setRecursiveLoop("Allow");
         when(warmPool.acquire(fn)).thenThrow(new IllegalStateException("no container in this test"));
@@ -176,7 +176,7 @@ class LambdaExecutorServiceTest {
         when(lambdaService.findLatest(version)).thenReturn(Optional.of(fn));
         when(lambdaService.isLive(version)).thenReturn(true);
         when(lambdaService.findEventInvokeConfig(version, null)).thenReturn(Optional.empty());
-        LambdaExecutorService versionExecutor = registerExecutor(new LambdaExecutorService(warmPool, new ObjectMapper(),
+        LambdaExecutorService versionExecutor = registerExecutor(new LambdaExecutorService(warmPool, JacksonConfig.jsonMapper(),
                 concurrencyLimiter, null, lambdaService));
 
         versionExecutor.invoke(version, "{}".getBytes(), InvocationType.Event, LambdaInvocationChain.MAX_DEPTH);
@@ -195,7 +195,7 @@ class LambdaExecutorServiceTest {
     void asyncInvocationPassesInvokedAliasToDestinationRouter() {
         AsyncInvokeDestinationRouter router = mock(AsyncInvokeDestinationRouter.class);
         executor.shutdown();
-        executor = registerExecutor(new LambdaExecutorService(warmPool, new ObjectMapper(), concurrencyLimiter, router));
+        executor = registerExecutor(new LambdaExecutorService(warmPool, JacksonConfig.jsonMapper(), concurrencyLimiter, router));
         RuntimeApiServer rtas = mock(RuntimeApiServer.class);
         ContainerHandle handle = new ContainerHandle("cid-alias", "test-fn", rtas, ContainerState.WARM);
         when(warmPool.acquire(fn)).thenReturn(handle);
@@ -354,7 +354,7 @@ class LambdaExecutorServiceTest {
     @Test
     void dispatchWait_coldRuntimeGetsTheInitBudget() {
         LambdaExecutorService withBudget =
-                registerExecutor(new LambdaExecutorService(warmPool, new ObjectMapper(), concurrencyLimiter, 10));
+                registerExecutor(new LambdaExecutorService(warmPool, JacksonConfig.jsonMapper(), concurrencyLimiter, 10));
         try {
             assertEquals(10_000, withBudget.dispatchWaitMs(1, true, 50_000, 50_000));
         } finally {
@@ -365,7 +365,7 @@ class LambdaExecutorServiceTest {
     @Test
     void dispatchWait_warmRuntimeGetsTheTimeoutPlusGraceNotTheInitBudget() {
         LambdaExecutorService withBudget =
-                registerExecutor(new LambdaExecutorService(warmPool, new ObjectMapper(), concurrencyLimiter, 10));
+                registerExecutor(new LambdaExecutorService(warmPool, JacksonConfig.jsonMapper(), concurrencyLimiter, 10));
         try {
             assertEquals(3_000, withBudget.dispatchWaitMs(1, false, 50_000, 50_000));
         } finally {
@@ -376,7 +376,7 @@ class LambdaExecutorServiceTest {
     @Test
     void dispatchWait_lateStartedRuntimeGetsWhatIsLeftOfTheInitBudget() {
         LambdaExecutorService withBudget =
-                registerExecutor(new LambdaExecutorService(warmPool, new ObjectMapper(), concurrencyLimiter, 10));
+                registerExecutor(new LambdaExecutorService(warmPool, JacksonConfig.jsonMapper(), concurrencyLimiter, 10));
         try {
             // The launcher spent 4 of the 10 seconds after the start (extensions, log attach).
             assertEquals(6_000, withBudget.dispatchWaitMs(1, true, 50_000, 54_000));
@@ -457,7 +457,7 @@ class LambdaExecutorServiceTest {
     void eventInvocation_answers202AndRoutesTheResultToDestinations() throws Exception {
         AsyncInvokeDestinationRouter router = mock(AsyncInvokeDestinationRouter.class);
         LambdaExecutorService routingExecutor =
-                registerExecutor(new LambdaExecutorService(warmPool, new ObjectMapper(), concurrencyLimiter, router));
+                registerExecutor(new LambdaExecutorService(warmPool, JacksonConfig.jsonMapper(), concurrencyLimiter, router));
 
         RuntimeApiServer rtas = mock(RuntimeApiServer.class);
         ContainerHandle handle = new ContainerHandle("cid-async", "test-fn", rtas, ContainerState.WARM);
@@ -494,7 +494,7 @@ class LambdaExecutorServiceTest {
         when(lambdaService.isLive(fn)).thenReturn(true);
 
         LambdaExecutorService retryExecutor =
-                registerExecutor(new LambdaExecutorService(warmPool, new ObjectMapper(),
+                registerExecutor(new LambdaExecutorService(warmPool, JacksonConfig.jsonMapper(),
                         concurrencyLimiter, router, lambdaService));
         RuntimeApiServer rtas = mock(RuntimeApiServer.class);
         ContainerHandle handle = new ContainerHandle("cid-retry", "test-fn", rtas, ContainerState.WARM);
@@ -532,7 +532,7 @@ class LambdaExecutorServiceTest {
         when(lambdaService.findEventInvokeConfig(fn, null)).thenReturn(Optional.of(config));
         when(lambdaService.isLive(fn)).thenReturn(true);
         LambdaExecutorService retryExecutor =
-                registerExecutor(new LambdaExecutorService(warmPool, new ObjectMapper(),
+                registerExecutor(new LambdaExecutorService(warmPool, JacksonConfig.jsonMapper(),
                         concurrencyLimiter, router, lambdaService));
 
         CountDownLatch routed = new CountDownLatch(1);
@@ -563,7 +563,7 @@ class LambdaExecutorServiceTest {
         when(lambdaService.findEventInvokeConfig(fn, null)).thenReturn(Optional.of(config));
         when(lambdaService.isLive(fn)).thenReturn(true);
         MutableClock clock = new MutableClock();
-        LambdaExecutorService retryExecutor = registerExecutor(new LambdaExecutorService(warmPool, new ObjectMapper(),
+        LambdaExecutorService retryExecutor = registerExecutor(new LambdaExecutorService(warmPool, JacksonConfig.jsonMapper(),
                 concurrencyLimiter, router, lambdaService, clock, Duration.ZERO));
 
         RuntimeApiServer rtas = mock(RuntimeApiServer.class);
@@ -775,7 +775,7 @@ class LambdaExecutorServiceTest {
         LambdaService lambdaService = eventInvokeConfig(2, 21600);
         when(lambdaService.findLatest(fn)).thenReturn(Optional.of(fn));
         ManualRetries retries = new ManualRetries();
-        LambdaExecutorService zeroExecutor = registerExecutor(new LambdaExecutorService(warmPool, new ObjectMapper(),
+        LambdaExecutorService zeroExecutor = registerExecutor(new LambdaExecutorService(warmPool, JacksonConfig.jsonMapper(),
                 new LambdaConcurrencyLimiter(), router, lambdaService, retries.clock, Duration.ZERO,
                 LambdaExecutorService.THROTTLED_RETRY_MAX_WAIT, retries));
         CountDownLatch routed = countRoutes(router);
@@ -835,7 +835,7 @@ class LambdaExecutorServiceTest {
     @Test
     void syncInvocation_withZeroReservedConcurrency_isThrottled() {
         fn.setReservedConcurrentExecutions(0);
-        LambdaExecutorService zeroExecutor = registerExecutor(new LambdaExecutorService(warmPool, new ObjectMapper(),
+        LambdaExecutorService zeroExecutor = registerExecutor(new LambdaExecutorService(warmPool, JacksonConfig.jsonMapper(),
                 new LambdaConcurrencyLimiter()));
 
         AwsException ex = assertThrows(AwsException.class,
@@ -995,7 +995,7 @@ class LambdaExecutorServiceTest {
 
     private LambdaExecutorService retryingExecutor(AsyncInvokeDestinationRouter router, LambdaService lambdaService,
                                                    Duration asyncRetryDelay) {
-        LambdaExecutorService retryExecutor = registerExecutor(new LambdaExecutorService(warmPool, new ObjectMapper(),
+        LambdaExecutorService retryExecutor = registerExecutor(new LambdaExecutorService(warmPool, JacksonConfig.jsonMapper(),
                 concurrencyLimiter, router, lambdaService, Clock.systemUTC(), asyncRetryDelay));
         return retryExecutor;
     }
@@ -1007,7 +1007,7 @@ class LambdaExecutorServiceTest {
 
     private LambdaExecutorService manualRetryExecutor(AsyncInvokeDestinationRouter router, LambdaService lambdaService,
                                                       ManualRetries retries, Duration throttledRetryMaxWait) {
-        return registerExecutor(new LambdaExecutorService(warmPool, new ObjectMapper(), concurrencyLimiter, router,
+        return registerExecutor(new LambdaExecutorService(warmPool, JacksonConfig.jsonMapper(), concurrencyLimiter, router,
                 lambdaService, retries.clock, Duration.ZERO, throttledRetryMaxWait, retries));
     }
 

@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshift;
 
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.s3.S3Service;
@@ -16,7 +17,6 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -59,7 +59,7 @@ class RedshiftUnloadParquetDockerNightlyIntegrationTest {
                     .until(() -> "available".equals(redshift.describeClusters(id).getFirst().getClusterStatus()));
             String url = "jdbc:postgresql://127.0.0.1:" + cluster.getEndpoint().getPort()
                     + "/dev?socketTimeout=90&" + (extended ? "prepareThreshold=1" : "preferQueryMode=simple");
-            try (Connection connection = DriverManager.getConnection(url, "admin", "Secret123");
+            try (Connection connection = JdbcConnections.open(url, "admin", "Secret123");
                  Statement statement = connection.createStatement()) {
                 statement.execute("CREATE TEMP TABLE pq_src (id bigint, amount decimal(18,4), label text, "
                         + "optional text, day date, happened timestamp, active boolean)");
@@ -160,7 +160,7 @@ class RedshiftUnloadParquetDockerNightlyIntegrationTest {
         assertTrue(numeric.getMessage().contains("NUMERIC without declared precision and scale"));
         assertTrue(numeric.getMessage().contains("DECIMAL(p,s)"));
         // Observe the rejected connection before sending it another command that could finish its transaction.
-        try (Connection observer = DriverManager.getConnection(url, "admin", "Secret123");
+        try (Connection observer = JdbcConnections.open(url, "admin", "Secret123");
              Statement inspection = observer.createStatement();
              ResultSet state = inspection.executeQuery("SELECT xact_start IS NULL FROM pg_stat_activity WHERE pid = " + backendPid)) {
             assertTrue(state.next());

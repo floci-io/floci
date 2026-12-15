@@ -1,7 +1,6 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -10,6 +9,9 @@ import io.floci.aws.services.lambda.model.LambdaAlias;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.model.LambdaUrlConfig;
 import io.floci.aws.services.lambda.model.ResponseStreamListener;
+import io.floci.aws.testing.PartitionMatrix;
+import io.floci.aws.testing.PartitionMatrix.PartitionCase;
+import io.quarkus.vertx.http.runtime.CurrentVertxRequest;
 import jakarta.ws.rs.core.GenericEntity;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MultivaluedHashMap;
@@ -17,7 +19,10 @@ import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
 import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -47,7 +52,14 @@ class LambdaUrlInvocationControllerTest {
         RegionResolver regionResolver = mock(RegionResolver.class);
         when(regionResolver.getAccountId()).thenReturn("100000000012");
         return new LambdaUrlInvocationController(
-                lambdaService, regionResolver, new ObjectMapper(), new RequestContext());
+                lambdaService, regionResolver, JacksonConfig.jsonMapper(), new RequestContext(), allowingAuthorizer(), new CurrentVertxRequest());
+    }
+
+    /** Lets every invocation through, as with IAM enforcement off. */
+    private static LambdaUrlAuthorizer allowingAuthorizer() {
+        LambdaUrlAuthorizer authorizer = mock(LambdaUrlAuthorizer.class);
+        when(authorizer.allows(any(), any(), any())).thenReturn(true);
+        return authorizer;
     }
 
     private HttpHeaders headersWith(String contentType) {
@@ -78,12 +90,17 @@ class LambdaUrlInvocationControllerTest {
         alias.setFunctionName("account-function");
         alias.setName("live");
         alias.setAliasArn(aliasArn);
+        LambdaUrlConfig aliasUrlConfig = new LambdaUrlConfig();
+        aliasUrlConfig.setCors(corsForOrigin("https://web.example.test"));
+        alias.setUrlConfig(aliasUrlConfig);
 
         LambdaService lambdaService = mock(LambdaService.class);
         when(lambdaService.getTargetByUrlId("url-id")).thenReturn(alias);
         InvokeResult invokeResult = new InvokeResult();
         invokeResult.setStatusCode(200);
-        invokeResult.setPayload("{\"statusCode\":200,\"body\":\"ok\"}"
+        invokeResult.setPayload(("{\"statusCode\":200,\"headers\":{"
+                + "\"Access-Control-Allow-Origin\":\"https://function.example.test\","
+                + "\"Vary\":\"Accept-Encoding\"},\"body\":\"ok\"}")
                 .getBytes(StandardCharsets.UTF_8));
         when(lambdaService.invokeArn(eq(aliasArn), any(byte[].class), eq(InvocationType.RequestResponse)))
                 .thenReturn(invokeResult);
@@ -92,10 +109,11 @@ class LambdaUrlInvocationControllerTest {
         when(regionResolver.getAccountId()).thenReturn(accountId);
         RequestContext requestContext = new RequestContext();
         LambdaUrlInvocationController controller = new LambdaUrlInvocationController(
-                lambdaService, regionResolver, new ObjectMapper(), requestContext);
+                lambdaService, regionResolver, JacksonConfig.jsonMapper(), requestContext, allowingAuthorizer(), new CurrentVertxRequest());
 
         HttpHeaders headers = mock(HttpHeaders.class);
         when(headers.getRequestHeaders()).thenReturn(new MultivaluedHashMap<>());
+        when(headers.getHeaderString("Origin")).thenReturn("https://web.example.test");
         UriInfo uriInfo = mock(UriInfo.class);
         when(uriInfo.getRequestUri()).thenReturn(URI.create("http://localhost/lambda-url/url-id/"));
         when(uriInfo.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
@@ -103,12 +121,55 @@ class LambdaUrlInvocationControllerTest {
         Response response = controller.handleGet("url-id", "", headers, uriInfo);
 
         assertEquals(200, response.getStatus());
+        List<Object> allowOrigins = response.getHeaders().get("Access-Control-Allow-Origin");
+        assertEquals(2, allowOrigins.size());
+        assertTrue(allowOrigins.contains("https://function.example.test"));
+        assertTrue(allowOrigins.contains("https://web.example.test"));
+        List<String> vary = response.getStringHeaders().get("Vary");
+        assertTrue(vary.contains("Accept-Encoding"));
+        assertTrue(vary.contains("Origin"));
         assertEquals(accountId, requestContext.getAccountId());
         assertEquals(region, requestContext.getRegion());
         ArgumentCaptor<byte[]> event = ArgumentCaptor.forClass(byte[].class);
         verify(lambdaService).invokeArn(eq(aliasArn), event.capture(), eq(InvocationType.RequestResponse));
         assertTrue(new String(event.getValue(), StandardCharsets.UTF_8)
                 .contains("\"accountId\":\"" + accountId + "\""));
+    }
+
+    /**
+     * A function URL names no Region and is not signed, so the request arrives in the deployment's Region and
+     * partition; it then runs in the function's Region, and in that Region's partition with it.
+     */
+    @ParameterizedTest
+    @MethodSource(PartitionMatrix.NON_COMMERCIAL_CASES)
+    void aUrlOfAFunctionInAnotherPartitionRunsInThatPartition(PartitionCase partitionCase) {
+        String accountId = "100000000012";
+        String aliasArn = "arn:" + partitionCase.partition() + ":lambda:" + partitionCase.region() + ":" + accountId
+                + ":function:account-function:live";
+        LambdaAlias alias = new LambdaAlias();
+        alias.setFunctionName("account-function");
+        alias.setName("live");
+        alias.setAliasArn(aliasArn);
+        alias.setUrlConfig(new LambdaUrlConfig());
+        LambdaService lambdaService = mock(LambdaService.class);
+        when(lambdaService.getTargetByUrlId("url-id")).thenReturn(alias);
+        InvokeResult invokeResult = new InvokeResult();
+        invokeResult.setStatusCode(200);
+        invokeResult.setPayload("{\"statusCode\":200,\"body\":\"ok\"}".getBytes(StandardCharsets.UTF_8));
+        when(lambdaService.invokeArn(eq(aliasArn), any(byte[].class), eq(InvocationType.RequestResponse)))
+                .thenReturn(invokeResult);
+        RequestContext requestContext = new RequestContext();
+        RegionResolver commercialDeployment = new RegionResolver("us-east-1", accountId);
+        requestContext.applyRegion("us-east-1", commercialDeployment);
+        LambdaUrlInvocationController controller = new LambdaUrlInvocationController(lambdaService,
+                commercialDeployment, JacksonConfig.jsonMapper(), requestContext, allowingAuthorizer(), new CurrentVertxRequest());
+
+        Response response = controller.handleGet("url-id", "", headersWith(null),
+                uriInfoFor("http://localhost/lambda-url/url-id/"));
+
+        assertEquals(200, response.getStatus());
+        assertEquals(partitionCase.region(), requestContext.getRegion());
+        assertEquals(partitionCase.partition(), requestContext.getPartition());
     }
 
     @Test
@@ -137,7 +198,7 @@ class LambdaUrlInvocationControllerTest {
         JsonNode eventNode = readTree(event.getValue());
 
         assertTrue(eventNode.get("isBase64Encoded").asBoolean());
-        assertEquals(Base64.getEncoder().encodeToString(binaryBody), eventNode.get("body").asText());
+        assertEquals(Base64.getEncoder().encodeToString(binaryBody), eventNode.get("body").asString());
     }
 
     @Test
@@ -167,7 +228,7 @@ class LambdaUrlInvocationControllerTest {
 
         ArgumentCaptor<byte[]> event = ArgumentCaptor.forClass(byte[].class);
         verify(lambdaService).invokeArn(eq(FUNCTION_ARN), event.capture(), eq(InvocationType.RequestResponse));
-        String time = readTree(event.getValue()).path("requestContext").path("time").asText();
+        String time = readTree(event.getValue()).path("requestContext").path("time").asString();
         assertTrue(time.matches("\\d{2}/[A-Z][a-z]{2}/\\d{4}:\\d{2}:\\d{2}:\\d{2} \\+0000"), time);
     }
 
@@ -197,7 +258,7 @@ class LambdaUrlInvocationControllerTest {
         JsonNode eventNode = readTree(event.getValue());
 
         assertTrue(eventNode.get("isBase64Encoded").asBoolean());
-        assertEquals(Base64.getEncoder().encodeToString(textLookingBody), eventNode.get("body").asText());
+        assertEquals(Base64.getEncoder().encodeToString(textLookingBody), eventNode.get("body").asString());
     }
 
     /** Media types are case-insensitive, so a mixed-case Content-Type must still classify as text. */
@@ -227,7 +288,7 @@ class LambdaUrlInvocationControllerTest {
         JsonNode eventNode = readTree(event.getValue());
 
         assertFalse(eventNode.get("isBase64Encoded").asBoolean());
-        assertEquals(new String(body, StandardCharsets.UTF_8), eventNode.get("body").asText());
+        assertEquals(new String(body, StandardCharsets.UTF_8), eventNode.get("body").asString());
     }
 
     @Test
@@ -255,7 +316,7 @@ class LambdaUrlInvocationControllerTest {
         JsonNode eventNode = readTree(event.getValue());
 
         assertFalse(eventNode.get("isBase64Encoded").asBoolean());
-        assertEquals("{\"hello\":\"world\"}", eventNode.get("body").asText());
+        assertEquals("{\"hello\":\"world\"}", eventNode.get("body").asString());
     }
 
     @Test
@@ -264,9 +325,9 @@ class LambdaUrlInvocationControllerTest {
         JsonNode eventNode = eventFor(controller -> controller.handleDelete("url-id", "items",
                 headersWith("application/json"), uriInfoFor("http://localhost/lambda-url/url-id/items"), body));
 
-        assertEquals("DELETE", eventNode.get("requestContext").get("http").get("method").asText());
+        assertEquals("DELETE", eventNode.get("requestContext").get("http").get("method").asString());
         assertFalse(eventNode.get("isBase64Encoded").asBoolean());
-        assertEquals("{\"ids\":[\"a\",\"b\"]}", eventNode.get("body").asText());
+        assertEquals("{\"ids\":[\"a\",\"b\"]}", eventNode.get("body").asString());
     }
 
     @Test
@@ -360,11 +421,11 @@ class LambdaUrlInvocationControllerTest {
                 uriInfoFor("http://localhost/lambda-url/url-id/")));
 
         assertEquals(3, eventNode.get("cookies").size());
-        assertEquals("a=1", eventNode.get("cookies").get(0).asText());
-        assertEquals("b=2", eventNode.get("cookies").get(1).asText());
-        assertEquals("c=3", eventNode.get("cookies").get(2).asText());
+        assertEquals("a=1", eventNode.get("cookies").get(0).asString());
+        assertEquals("b=2", eventNode.get("cookies").get(1).asString());
+        assertEquals("c=3", eventNode.get("cookies").get(2).asString());
         assertTrue(eventNode.get("headers").has("cookie"));
-        assertEquals("v", eventNode.get("headers").get("x-other").asText());
+        assertEquals("v", eventNode.get("headers").get("x-other").asString());
     }
 
     @Test
@@ -390,6 +451,19 @@ class LambdaUrlInvocationControllerTest {
         assertEquals("text/event-stream", response.getHeaderString("content-type"));
         assertEquals("a=1", response.getHeaderString("Set-Cookie"));
         assertEquals("data: 1\n\ndata: [DONE]\n\n", body(response));
+    }
+
+    @Test
+    void responseStreamUrlAddsConfiguredCorsHeaders() throws Exception {
+        Response response = invokeResponseStreamUrl(listener -> {
+            listener.onStart("text/plain");
+            listener.onChunk(bytes("streamed response"));
+            return streamedResult();
+        }, corsForOrigin("https://web.example.test"), "https://web.example.test");
+
+        assertEquals(200, response.getStatus());
+        assertEquals("https://web.example.test", response.getHeaderString("Access-Control-Allow-Origin"));
+        assertEquals("streamed response", body(response));
     }
 
     @Test
@@ -448,8 +522,13 @@ class LambdaUrlInvocationControllerTest {
     }
 
     private Response invokeResponseStreamUrl(StreamingFunction function) {
+        return invokeResponseStreamUrl(function, null, null);
+    }
+
+    private Response invokeResponseStreamUrl(StreamingFunction function, LambdaUrlConfig.Cors cors, String origin) {
         LambdaUrlConfig urlConfig = new LambdaUrlConfig();
         urlConfig.setInvokeMode("RESPONSE_STREAM");
+        urlConfig.setCors(cors);
         LambdaFunction fn = new LambdaFunction();
         fn.setFunctionName("my-function");
         fn.setFunctionArn(FUNCTION_ARN);
@@ -461,8 +540,18 @@ class LambdaUrlInvocationControllerTest {
         when(lambdaService.invokeArnStreaming(eq(FUNCTION_ARN), any(byte[].class), any(ResponseStreamListener.class)))
                 .thenAnswer(invocation -> function.run(invocation.getArgument(2)));
 
-        return newController(lambdaService).handleGet("url-id", "", headersWith(null),
+        HttpHeaders headers = headersWith(null);
+        if (origin != null) {
+            when(headers.getHeaderString("Origin")).thenReturn(origin);
+        }
+        return newController(lambdaService).handleGet("url-id", "", headers,
                 uriInfoFor("http://localhost/lambda-url/url-id/"));
+    }
+
+    private static LambdaUrlConfig.Cors corsForOrigin(String origin) {
+        LambdaUrlConfig.Cors cors = new LambdaUrlConfig.Cors();
+        cors.setAllowOrigins(new String[] {origin});
+        return cors;
     }
 
     private static InvokeResult streamedResult() {
@@ -487,7 +576,7 @@ class LambdaUrlInvocationControllerTest {
 
     private JsonNode readTree(byte[] json) {
         try {
-            return new ObjectMapper().readTree(json);
+            return JacksonConfig.jsonMapper().readTree(json);
         } catch (Exception e) {
             throw new RuntimeException(e);
         }

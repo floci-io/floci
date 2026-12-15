@@ -3,45 +3,21 @@ package io.floci.aws.services.iam;
 import io.floci.aws.core.common.AwsArnUtils;
 import org.jboss.logging.Logger;
 
-import java.util.HashSet;
-import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
  * What a resource policy's condition has to say for an {@code Allow} to everyone not to count as
  * public access, as the services that refuse or report public policies read it: S3's Block Public
- * Access, Lambda's function URL and resource policies, and Aurora DSQL's cluster policies. Each
- * service keeps the operators and the extra keys it was measured to accept; what they read the
- * same way lives here.
+ * Access, Lambda's web function resource policies, and Aurora DSQL's cluster policies. Each
+ * service keeps the operators it was measured to accept, and takes the keys it trusts from
+ * {@link PublicAccessTrustedKeys}; how they read a value the same way lives here.
  */
 public final class PublicAccessConditions {
 
     private static final Logger LOG = Logger.getLogger(PublicAccessConditions.class);
     private static final Pattern ACCOUNT_ID = Pattern.compile("[0-9]{12}");
 
-    /**
-     * The trusted condition keys of IAM's block public access definition that Lambda and DSQL both
-     * accept: pinned to a fixed value, one of these keeps a wildcard principal from making a
-     * statement public.
-     */
-    public static final Set<String> TRUSTED_KEYS = Set.of(
-            "aws:PrincipalAccount", "aws:PrincipalArn", "aws:PrincipalOrgID", "aws:PrincipalOrgPaths",
-            "aws:SourceAccount", "aws:SourceArn", "aws:SourceOrgID", "aws:SourceOrgPaths", "aws:SourceVpc",
-            "aws:SourceVpcArn", "aws:SourceVpce", "aws:VpceAccount", "aws:VpceOrgID", "aws:VpceOrgPaths",
-            "aws:Ec2InstanceSourceVpc", "aws:UserId", "aws:PrincipalServiceName", "aws:PrincipalServiceNamesList",
-            "aws:PrincipalIsAWSService");
-
-    /** The trusted keys whose values are ARNs, which a pattern pins only through their account. */
-    public static final Set<String> ARN_KEYS = Set.of("aws:PrincipalArn", "aws:SourceArn", "aws:SourceVpcArn");
-
     private PublicAccessConditions() {
-    }
-
-    /** {@code keys} and one more, for a service that accepts a key of its own on top of the shared ones. */
-    public static Set<String> with(Set<String> keys, String key) {
-        Set<String> all = new HashSet<>(keys);
-        all.add(key);
-        return Set.copyOf(all);
     }
 
     /** A value that names one thing: not empty, and with no wildcard or policy variable in it. */

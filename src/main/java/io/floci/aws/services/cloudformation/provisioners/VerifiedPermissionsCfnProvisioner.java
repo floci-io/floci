@@ -1,9 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.verifiedpermissions.VerifiedPermissionsService;
 import io.floci.aws.services.verifiedpermissions.model.EntityIdentifier;
@@ -11,6 +10,9 @@ import io.floci.aws.services.verifiedpermissions.model.Policy;
 import io.floci.aws.services.verifiedpermissions.model.PolicyStore;
 import io.floci.aws.services.verifiedpermissions.model.PolicyTemplate;
 import jakarta.enterprise.context.ApplicationScoped;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -49,7 +51,7 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
     private static final String SNAPSHOT_ATTR = CfnRollback.VERIFIED_PERMISSIONS_UPDATE_SNAPSHOT_ATTR;
     /** The tag keys the last deployment of a store wrote: the keys the stack owns. */
     static final String TAG_KEYS_ATTR = "__FlociVerifiedPermissionsTagKeys";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final VerifiedPermissionsService verifiedPermissions;
 
@@ -366,15 +368,15 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
         if (snapshot == null) {
             return;
         }
-        String region = snapshot.path("region").asText();
-        String policyStoreId = snapshot.path("policyStoreId").asText();
+        String region = JsonNodes.asText(snapshot.path("region"));
+        String policyStoreId = JsonNodes.asText(snapshot.path("policyStoreId"));
         switch (resource.getResourceType()) {
             case POLICY_STORE -> {
                 ObjectNode settings = MAPPER.createObjectNode();
                 settings.put("policyStoreId", policyStoreId);
-                settings.putObject("validationSettings").put("mode", snapshot.path("mode").asText());
+                settings.putObject("validationSettings").put("mode", JsonNodes.asText(snapshot.path("mode")));
                 settings.put("description", Objects.requireNonNullElse(CfnRollback.snapshotText(snapshot, "description"), ""));
-                settings.put("deletionProtection", snapshot.path("deletionProtection").asText());
+                settings.put("deletionProtection", JsonNodes.asText(snapshot.path("deletionProtection")));
                 PolicyStore restored = verifiedPermissions.updatePolicyStore(settings, region);
                 String schema = CfnRollback.snapshotText(snapshot, "schema");
                 if (!Objects.equals(schema, restored.schema())) {
@@ -383,24 +385,24 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
                             region);
                 }
                 Set<String> touched = new LinkedHashSet<>();
-                snapshot.path("touched").forEach(key -> touched.add(key.asText()));
+                snapshot.path("touched").forEach(key -> touched.add(JsonNodes.asText(key)));
                 Map<String, String> priorTags = new LinkedHashMap<>();
-                snapshot.path("tags").properties().forEach(tag -> priorTags.put(tag.getKey(), tag.getValue().asText()));
+                snapshot.path("tags").properties().forEach(tag -> priorTags.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
                 reconcileTags(restored.arn(), touched, priorTags, region);
                 Ec2Tags.restoreRecord(resource, TAG_KEYS_ATTR, snapshot);
             }
             case POLICY_TEMPLATE -> {
                 ObjectNode prior = entityRequest(snapshot, policyStoreId);
-                prior.put("policyTemplateId", snapshot.path("policyTemplateId").asText());
+                prior.put("policyTemplateId", JsonNodes.asText(snapshot.path("policyTemplateId")));
                 verifiedPermissions.updatePolicyTemplate(prior, region);
             }
             case POLICY -> {
                 ObjectNode prior = MAPPER.createObjectNode();
                 prior.put("policyStoreId", policyStoreId);
-                prior.put("policyId", snapshot.path("policyId").asText());
+                prior.put("policyId", JsonNodes.asText(snapshot.path("policyId")));
                 prior.put("name", Objects.requireNonNullElse(CfnRollback.snapshotText(snapshot, "name"), ""));
                 ObjectNode body = prior.putObject("definition").putObject("static");
-                body.put("statement", snapshot.path("statement").asText());
+                body.put("statement", JsonNodes.asText(snapshot.path("statement")));
                 body.put("description", Objects.requireNonNullElse(CfnRollback.snapshotText(snapshot, "description"), ""));
                 verifiedPermissions.updatePolicy(prior, region);
             }
@@ -424,7 +426,7 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
     private static ObjectNode entityRequest(JsonNode snapshot, String policyStoreId) {
         ObjectNode request = MAPPER.createObjectNode();
         request.put("policyStoreId", policyStoreId);
-        request.put("statement", snapshot.path("statement").asText());
+        request.put("statement", JsonNodes.asText(snapshot.path("statement")));
         request.put("description", Objects.requireNonNullElse(CfnRollback.snapshotText(snapshot, "description"), ""));
         request.put("name", Objects.requireNonNullElse(CfnRollback.snapshotText(snapshot, "name"), ""));
         return request;
@@ -474,7 +476,7 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
         JsonNode context = kms.get("EncryptionContext");
         if (context != null && context.isObject()) {
             ObjectNode contextRequest = kmsRequest.putObject("encryptionContext");
-            context.fields().forEachRemaining(entry -> contextRequest.put(entry.getKey(), ctx.engine().resolve(entry.getValue())));
+            context.properties().iterator().forEachRemaining(entry -> contextRequest.put(entry.getKey(), ctx.engine().resolve(entry.getValue())));
         }
         return request;
     }
@@ -496,7 +498,7 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
     private static boolean sameLinkedPolicy(Policy current, ObjectNode request, String name) {
         JsonNode linked = request.path("definition").path("templateLinked");
         return linked.isObject()
-                && linked.path("policyTemplateId").asText().equals(current.policyTemplateId())
+                && JsonNodes.asText(linked.path("policyTemplateId")).equals(current.policyTemplateId())
                 && Objects.equals(current.principal(), entity(linked.get("principal")))
                 && Objects.equals(current.resource(), entity(linked.get("resource")))
                 && Objects.equals(current.name(), blankToNull(name));
@@ -530,7 +532,7 @@ public class VerifiedPermissionsCfnProvisioner implements CfnResourceProvisioner
         if (node == null || !node.isObject()) {
             return null;
         }
-        return new EntityIdentifier(node.path("entityType").asText(), node.path("entityId").asText());
+        return new EntityIdentifier(JsonNodes.asText(node.path("entityType")), JsonNodes.asText(node.path("entityId")));
     }
 
     private static String blankToNull(String value) {

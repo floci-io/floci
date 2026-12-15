@@ -1,8 +1,8 @@
 package io.floci.aws.services.configservice;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestConstraintCheck;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 import java.util.Set;
@@ -16,7 +16,8 @@ import java.util.Set;
 public final class ConfigRequestShapes {
 
     private static final Set<String> MODELED_LIMITS = Set.of(
-            "DescribeAggregationAuthorizations.Limit", "DescribeConformancePacks.Limit",
+            "DescribeAggregationAuthorizations.Limit", "DescribeConfigurationAggregators.Limit",
+            "DescribeConformancePacks.Limit",
             "DescribeConformancePackStatus.Limit", "ListTagsForResource.Limit");
     private static final RequestConstraintCheck.Messages VALIDATION =
             RequestConstraintCheck.standardMessages("ValidationException");

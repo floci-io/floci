@@ -1,8 +1,6 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -15,15 +13,20 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
 
 import static io.floci.aws.testing.EnforcementFixtures.auth;
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -37,7 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestProfile(IamEnforcementProfile.class)
 class RpcV2CborEnforcementIntegrationTest {
 
-    private static final ObjectMapper CBOR_MAPPER = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
     private static final String ACCOUNT_ID = "000000000000";
 
     @TestHTTPResource("/")
@@ -113,7 +116,23 @@ class RpcV2CborEnforcementIntegrationTest {
                 .statusCode(403)
                 .extract().asByteArray();
 
-        assertEquals("MissingAuthenticationTokenException", CBOR_MAPPER.readTree(body).path("__type").asText());
+        assertEquals("MissingAuthenticationTokenException", CBOR_MAPPER.readTree(body).path("__type").asString());
+    }
+
+    /**
+     * An operation AWS serves without credentials reaches its service unsigned over RPC v2 as well: the path names
+     * Cognito's InitiateAuth by its service's target prefix, as the endpoint dispatches it, and its signed
+     * AdminInitiateAuth is still refused.
+     */
+    @Test
+    void anUnsignedRpcV2CallToAnOperationAwsServesWithoutCredentialsIsNotRefused() {
+        byte[] served = rpcV2(given(), "AWSCognitoIdentityProviderService", "InitiateAuth", "{}")
+                .extract().asByteArray();
+        assertFalse(new String(served, StandardCharsets.ISO_8859_1).contains("MissingAuthenticationToken"));
+        byte[] refused = rpcV2(given(), "AWSCognitoIdentityProviderService", "AdminInitiateAuth", "{}")
+                .statusCode(403)
+                .extract().asByteArray();
+        assertTrue(new String(refused, StandardCharsets.ISO_8859_1).contains("MissingAuthenticationToken"));
     }
 
     @Test
@@ -208,8 +227,8 @@ class RpcV2CborEnforcementIntegrationTest {
 
     private static void assertAccessDenied(ValidatableResponse response, String action) throws IOException {
         JsonNode error = CBOR_MAPPER.readTree(response.statusCode(403).extract().asByteArray());
-        assertEquals("AccessDeniedException", error.path("__type").asText());
-        assertTrue(error.path("message").asText().contains(action), error.toString());
+        assertEquals("AccessDeniedException", error.path("__type").asString());
+        assertTrue(error.path("message").asString().contains(action), error.toString());
     }
 
     private static String sendBatch(String queueUrl) {
@@ -347,8 +366,8 @@ class RpcV2CborEnforcementIntegrationTest {
 
     private static byte[] cbor(String json) {
         try {
-            return CBOR_MAPPER.writeValueAsBytes(new ObjectMapper().readTree(json));
-        } catch (IOException e) {
+            return CBOR_MAPPER.writeValueAsBytes(JacksonConfig.jsonMapper().readTree(json));
+        } catch (JacksonException e) {
             throw new IllegalArgumentException(e);
         }
     }

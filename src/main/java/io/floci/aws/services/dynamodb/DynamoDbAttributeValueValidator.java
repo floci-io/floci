@@ -1,10 +1,10 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
-import java.util.Base64;
 import java.util.List;
 import java.util.Set;
 import java.util.function.Function;
@@ -57,15 +57,15 @@ final class DynamoDbAttributeValueValidator {
         if (flag == null) {
             return false;
         }
-        return flag.isTextual() ? !"true".equalsIgnoreCase(flag.textValue()) : !flag.asBoolean();
+        return flag.isString() ? !"true".equalsIgnoreCase(flag.stringValue(null)) : !JsonNodes.asBoolean(flag, false);
     }
 
     private static String problemOf(JsonNode value) {
         if (hasFalseNull(value)) {
             return FALSE_NULL;
         }
-        if (value.path("N").isTextual()) {
-            String problem = DynamoDbNumberUtils.itemNumberProblem(value.get("N").asText());
+        if (value.path("N").isString()) {
+            String problem = DynamoDbNumberUtils.itemNumberProblem(JsonNodes.asText(value.get("N")));
             if (problem != null) {
                 return problem;
             }
@@ -89,7 +89,7 @@ final class DynamoDbAttributeValueValidator {
         }
         if ("NS".equals(setType)) {
             for (JsonNode member : members) {
-                String problem = member.isTextual() ? DynamoDbNumberUtils.itemNumberProblem(member.asText()) : null;
+                String problem = member.isString() ? DynamoDbNumberUtils.itemNumberProblem(JsonNodes.asText(member)) : null;
                 if (problem != null) {
                     return problem;
                 }
@@ -117,7 +117,7 @@ final class DynamoDbAttributeValueValidator {
     }
 
     private static String joined(List<JsonNode> members, String separator, Function<String, String> format) {
-        return members.stream().map(member -> format.apply(member.asText())).collect(Collectors.joining(separator));
+        return members.stream().map(member -> format.apply(JsonNodes.asText(member))).collect(Collectors.joining(separator));
     }
 
     // DynamoDB quotes a string as Rust's Debug format does.
@@ -157,11 +157,15 @@ final class DynamoDbAttributeValueValidator {
         requireOneType(value);
     }
 
+    static List<String> typesOf(JsonNode value) {
+        return TYPES.stream().filter(value::has).toList();
+    }
+
     static String typeOf(JsonNode value) {
         if (!value.isObject()) {
             throw serializationEx("Unexpected value type in payload");
         }
-        List<String> types = TYPES.stream().filter(value::has).toList();
+        List<String> types = typesOf(value);
         if (types.isEmpty()) {
             throw validationEx("Supplied AttributeValue is empty, must contain exactly one of the supported datatypes");
         }
@@ -324,20 +328,51 @@ final class DynamoDbAttributeValueValidator {
         }
     }
 
-    // AWS checks the length before the alphabet, and names only the length.
     private static void requireBase64Text(JsonNode encoded) {
-        if (!encoded.isTextual()) {
+        if (!encoded.isString()) {
             throw serializationEx("only base-64-encoded strings are convertible to bytes");
         }
-        String text = encoded.asText();
+        requireBase64Text(JsonNodes.asText(encoded));
+    }
+
+    // AWS checks the length before the alphabet, and names only the length.
+    static String requireBase64Text(String text) {
+        if (text.length() == 1) {
+            throw serializationEx("Buffer is too short for base64 encoding");
+        }
         if (text.length() % 4 != 0) {
             throw serializationEx("Base64 encoded length is expected a multiple of 4 bytes but found: " + text.length());
         }
-        try {
-            Base64.getDecoder().decode(text);
-        } catch (IllegalArgumentException e) {
-            throw serializationEx("Unexpected value type in payload");
+        int padding = text.endsWith("==") ? 2 : text.endsWith("=") ? 1 : 0;
+        int last = 0;
+        for (int i = 0; i < text.length() - padding; i++) {
+            last = base64Value(text.charAt(i));
+            if (last < 0) {
+                throw serializationEx("Unexpected value type in payload");
+            }
         }
+        if ((last & (padding == 2 ? 0b1111 : padding == 1 ? 0b11 : 0)) != 0) {
+            // "dectected" is DynamoDB's own spelling.
+            throw serializationEx("Invalid last non-pad Base64 character dectected");
+        }
+        return text;
+    }
+
+    static String padBase64Text(String text) {
+        return requireBase64Text(text + "=".repeat((4 - text.length() % 4) % 4));
+    }
+
+    private static int base64Value(char c) {
+        if ('A' <= c && c <= 'Z') {
+            return c - 'A';
+        }
+        if ('a' <= c && c <= 'z') {
+            return c - 'a' + 26;
+        }
+        if ('0' <= c && c <= '9') {
+            return c - '0' + 52;
+        }
+        return c == '+' ? 62 : c == '/' ? 63 : -1;
     }
 
     private static AwsException validationEx(String message) {

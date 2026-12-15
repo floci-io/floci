@@ -1,19 +1,21 @@
 package io.floci.aws.services.s3;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.auth.SigV4Canonicalization;
 import io.floci.aws.core.common.auth.SigV4RequestValidator;
+import io.floci.aws.services.iam.IamAuthorizedActions;
 import io.floci.aws.services.iam.IamService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.context.ContextNotActiveException;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.MultivaluedHashMap;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -30,12 +32,13 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 @ApplicationScoped
 public class PreSignedUrlGenerator {
 
     private static final int MAX_PRESIGN_EXPIRY_SECONDS = 604800;
-    private static final ObjectMapper POLICY_MAPPER = new ObjectMapper();
+    private static final ObjectMapper POLICY_MAPPER = JacksonConfig.jsonMapper();
     private static final char[] ACCESS_KEY_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".toCharArray();
     private static final DateTimeFormatter AMZ_DATE_FORMAT =
             DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC);
@@ -285,14 +288,17 @@ public class PreSignedUrlGenerator {
 
     private static String scopedPolicy(String method, String action, String resource) {
         try {
-            // S3 also checks GetObject for a conditional PutObject with If-Match. The
-            // presigned scope still restricts the credential to the URL's PUT operation.
+            // A presigned PUT is a PutObject, which S3 also checks for the actions a precondition it carries needs
+            // (IamAuthorizedActions#preconditions): s3:GetObject for If-Match. The presigned scope still restricts
+            // the credential to the URL's PUT operation.
             Object actions = "PUT".equals(method)
-                    ? List.of(action, "s3:GetObject") : action;
+                    ? Stream.concat(Stream.of(action), IamAuthorizedActions.preconditions("s3:PutObject").stream()
+                            .map(IamAuthorizedActions.Precondition::action)).distinct().toList()
+                    : action;
             return POLICY_MAPPER.writeValueAsString(Map.of(
                     "Version", "2012-10-17",
                     "Statement", List.of(Map.of("Effect", "Allow", "Action", actions, "Resource", resource))));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Failed to encode S3 presigned session policy", e);
         }
     }

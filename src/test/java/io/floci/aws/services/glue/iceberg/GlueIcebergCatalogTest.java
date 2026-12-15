@@ -1,8 +1,7 @@
 package io.floci.aws.services.glue.iceberg;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.glue.GlueService;
 import io.floci.aws.services.glue.model.Database;
@@ -10,8 +9,11 @@ import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.s3.S3Service;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.nio.charset.StandardCharsets;
@@ -20,6 +22,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -27,6 +30,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -44,7 +48,7 @@ class GlueIcebergCatalogTest {
              {"action":"set-location","location":"s3://lake-bucket/lake/events"}]}
             """;
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private GlueService glue;
     private S3Service s3;
     private GlueIcebergCatalog catalog;
@@ -121,6 +125,40 @@ class GlueIcebergCatalogTest {
     }
 
     @Test
+    void aNamespaceWhoseOneLevelHoldsTheSeparatorIsRefusedAsMultiLevel() throws Exception {
+        IcebergRestException e = assertThrows(IcebergRestException.class, () -> catalog.createNamespace(":",
+                mapper.readTree("{\"namespace\":[\"lake\\u001fraw\"]}")));
+
+        assertEquals("BadRequestException", e.type());
+        assertEquals("AWS Glue supports single-level namespaces only: lake\u001fraw", e.getMessage());
+        verify(glue, never()).createDatabase(any());
+    }
+
+    @Test
+    void aCreateWithoutASchemaIsRefusedBeforeAnythingIsWritten() throws Exception {
+        tableMissing();
+
+        IcebergRestException e = assertThrows(IcebergRestException.class, () -> catalog.createTable(":", "lake",
+                mapper.readTree("{\"name\":\"events\",\"stage-create\":false}")));
+
+        assertEquals("BadRequestException", e.type());
+        assertEquals("Invalid schema: null", e.getMessage());
+        verify(s3, never()).putObject(any(), any(), any(), any(), any());
+        verify(glue, never()).createTable(any(), any());
+    }
+
+    @Test
+    void aCreateWithoutASchemaIsRefusedBeforeTheCatalogLooksAtItsNamespaceOrTable() throws Exception {
+        IcebergRestException e = assertThrows(IcebergRestException.class, () -> catalog.createTable(":", "lake",
+                mapper.readTree("{\"name\":\"events\",\"stage-create\":true}")));
+
+        assertEquals("BadRequestException", e.type());
+        assertEquals("Invalid schema: null", e.getMessage());
+        verify(glue, never()).getDatabase(any());
+        verify(glue, never()).getTable(any(), any());
+    }
+
+    @Test
     void aStagedCreateIntoANamespaceThatWentAwayAnswersThatInsteadOfAConflict() throws Exception {
         tableMissing();
         doThrow(new AwsException("EntityNotFoundException", "Database not found: lake", 400))
@@ -132,5 +170,33 @@ class GlueIcebergCatalogTest {
         assertEquals("NoSuchNamespaceException", gone.type());
         String written = writtenMetadataKey();
         verify(s3).deleteObject("lake-bucket", written);
+    }
+
+    @Test
+    void aRequestWithNoBodyIsABadRequest() {
+        for (Executable operation : new Executable[] {
+                () -> catalog.createNamespace(":", null),
+                () -> catalog.updateNamespaceProperties(":", "lake", null),
+                () -> catalog.createTable(":", "lake", null),
+                () -> catalog.commitTable(":", "lake", "events", null)}) {
+            IcebergRestException refused = assertThrows(IcebergRestException.class, operation);
+
+            assertEquals(400, refused.code());
+            assertEquals("BadRequestException", refused.type());
+        }
+    }
+
+    @Test
+    void aStoreThatRefusesCommitCreatesAnswersTheRefusalForATableItDoesNotHold() throws Exception {
+        IcebergCatalogStore store = Mockito.mock(IcebergCatalogStore.class);
+        when(store.table("lake", "events")).thenReturn(Optional.empty());
+
+        IcebergRestException refused = assertThrows(IcebergRestException.class, () -> catalog.commitTable(store,
+                "single-level only", "create it first", "lake", "events", mapper.readTree(CREATE_COMMIT)));
+
+        assertEquals(400, refused.code());
+        assertEquals("create it first", refused.getMessage());
+        verify(store, never()).locationForNewTable(any(), any(), any());
+        verify(store, never()).create(any(), any(), any(), any(), any());
     }
 }

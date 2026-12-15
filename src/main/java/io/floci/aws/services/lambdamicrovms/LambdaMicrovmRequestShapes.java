@@ -1,7 +1,7 @@
 package io.floci.aws.services.lambdamicrovms;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.RequestConstraintCheck;
+import tools.jackson.databind.JsonNode;
 
 final class LambdaMicrovmRequestShapes {
 

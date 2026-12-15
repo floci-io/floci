@@ -16,11 +16,10 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
- * A v2 SendBulkEmail in which no entry names a recipient answers every entry on its own, ahead of
+ * A bulk send in which no entry names a recipient answers every entry on its own, ahead of
  * the configuration set lookup, the sending-paused gate of the set and the stored template lookup
  * (probe-confirmed). With one addressed entry the request-level checks run as usual: the set is
- * looked up first and its pause is refused after the sender check (probe-confirmed). The v1
- * SendBulkTemplatedEmail has not been probed with no recipient and keeps the configuration set first.
+ * looked up first and its pause is refused after the sender check (probe-confirmed).
  */
 class SesServiceBulkEmptyDestinationTest {
 
@@ -28,7 +27,6 @@ class SesServiceBulkEmptyDestinationTest {
     private static final String SENDER = "from@example.com";
     private static final String GHOST_SET = "ghost-set";
     private static final String PAUSED_SET = "paused-set";
-    private static final String ENABLED_SET = "enabled-set";
     private static final EmailContent.InlineTemplate INLINE =
             new EmailContent.InlineTemplate("s", "t", null, null, List.of());
     private static final BulkEmailEntry EMPTY = new BulkEmailEntry(List.of(), null, null, null, null, null);
@@ -42,7 +40,6 @@ class SesServiceBulkEmptyDestinationTest {
     void setUp() {
         builder = SesServiceTestBuilder.create();
         service = builder.build();
-        service.createConfigurationSet(new ConfigurationSet(ENABLED_SET), REGION);
         service.createConfigurationSet(new ConfigurationSet(PAUSED_SET), REGION);
         builder.configSetService().setSendingEnabled(PAUSED_SET, false, REGION);
     }
@@ -99,28 +96,6 @@ class SesServiceBulkEmptyDestinationTest {
                 () -> service.sendBulkEmail(request(PAUSED_SET, INLINE, EMPTY, ADDRESSED).build()));
 
         assertEquals("ConfigurationSetSendingPausedException", e.getErrorCode());
-    }
-
-    @Test
-    void v1Order_noRecipient_unknownConfigurationSet_isRefused() {
-        AwsException e = assertThrows(AwsException.class, () -> service.sendBulkEmail(
-                request(GHOST_SET, INLINE, EMPTY).configurationSetBeforeEmptyDestinations(true).build()));
-
-        assertEquals("ConfigurationSetDoesNotExist", e.getErrorCode());
-    }
-
-    @Test
-    void v1Order_noRecipient_pausedConfigurationSet_isRefused() {
-        AwsException e = assertThrows(AwsException.class, () -> service.sendBulkEmail(
-                request(PAUSED_SET, INLINE, EMPTY).configurationSetBeforeEmptyDestinations(true).build()));
-
-        assertEquals("ConfigurationSetSendingPausedException", e.getErrorCode());
-    }
-
-    @Test
-    void v1Order_noRecipient_knownConfigurationSet_answersEveryEntry() {
-        assertEveryEntryEmpty(service.sendBulkEmail(
-                request(ENABLED_SET, INLINE, EMPTY).configurationSetBeforeEmptyDestinations(true).build()), 1);
     }
 
     private static SendBulkEmailRequest.Builder request(String configurationSet, EmailContent.TemplateContent content,

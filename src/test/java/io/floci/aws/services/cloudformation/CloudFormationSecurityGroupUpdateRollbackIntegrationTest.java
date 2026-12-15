@@ -17,8 +17,11 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A stack update that changes an {@code AWS::EC2::SecurityGroup} in place and then fails on a later
@@ -89,6 +92,42 @@ class CloudFormationSecurityGroupUpdateRollbackIntegrationTest {
         assertEquals(Map.of("external", "preserve"), tags(groupId));
     }
 
+    @Test
+    void aFullGroupCanReplaceAnInlineRuleAndRollBackAtTheQuota() {
+        cfn.createStack(request -> request.stackName(stackName)
+                .templateBody(template(quotaIngress("10.65.0.0/24"), "")));
+        stackCreated = true;
+        String groupId = CfnStackWaits.awaitStatus(cfn, stackName, "CREATE_COMPLETE")
+                .outputs().getFirst().outputValue();
+        assertEquals(60, ingressCidrs(groupId).size());
+
+        cfn.updateStack(request -> request.stackName(stackName)
+                .templateBody(template(quotaIngress("10.66.0.0/24"), "")));
+        CfnStackWaits.awaitStatus(cfn, stackName, "UPDATE_COMPLETE");
+        assertEquals(60, ingressCidrs(groupId).size());
+        assertTrue(ingressCidrs(groupId).contains("10.66.0.0/24"));
+
+        cfn.updateStack(request -> request.stackName(stackName)
+                .templateBody(template(quotaIngress("10.67.0.0/24"), failingResource())));
+        CfnStackWaits.awaitStatus(cfn, stackName, "UPDATE_ROLLBACK_COMPLETE");
+        Set<String> afterRollback = ingressCidrs(groupId);
+        assertEquals(60, afterRollback.size());
+        assertTrue(afterRollback.contains("10.66.0.0/24"));
+        assertFalse(afterRollback.contains("10.67.0.0/24"));
+    }
+
+    private static String quotaIngress(String lastCidr) {
+        String firstRules = IntStream.range(0, 59)
+                .mapToObj(i -> "10.64." + i + ".0/24")
+                .map(CloudFormationSecurityGroupUpdateRollbackIntegrationTest::ingressRule)
+                .collect(Collectors.joining(","));
+        return "\"SecurityGroupIngress\": [" + firstRules + "," + ingressRule(lastCidr) + "]";
+    }
+
+    private static String ingressRule(String cidr) {
+        return "{\"IpProtocol\":\"tcp\",\"FromPort\":443,\"ToPort\":443,\"CidrIp\":\"" + cidr + "\"}";
+    }
+
     private String template(String groupProperties, String moreResources) {
         return """
                 {
@@ -122,6 +161,13 @@ class CloudFormationSecurityGroupUpdateRollbackIntegrationTest {
         SecurityGroup group = ec2.describeSecurityGroups(request -> request.groupIds(groupId)).securityGroups()
                 .getFirst();
         return group.ipPermissions().stream().map(permission -> permission.fromPort()).collect(Collectors.toSet());
+    }
+
+    private Set<String> ingressCidrs(String groupId) {
+        SecurityGroup group = ec2.describeSecurityGroups(request -> request.groupIds(groupId)).securityGroups()
+                .getFirst();
+        return group.ipPermissions().stream().flatMap(permission -> permission.ipRanges().stream())
+                .map(range -> range.cidrIp()).collect(Collectors.toSet());
     }
 
     private Map<String, String> tags(String groupId) {

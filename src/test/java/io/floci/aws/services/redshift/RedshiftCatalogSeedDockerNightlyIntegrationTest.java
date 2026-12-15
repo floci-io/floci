@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshift;
 
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -10,7 +11,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
@@ -220,7 +220,7 @@ class RedshiftCatalogSeedDockerNightlyIntegrationTest {
         }
 
         String cloneDbUrl = "jdbc:postgresql://127.0.0.1:" + cluster.getEndpoint().getPort() + "/test_clone_db";
-        try (Connection cloneConn = DriverManager.getConnection(cloneDbUrl, "admin", "Secret123");
+        try (Connection cloneConn = JdbcConnections.open(cloneDbUrl, "admin", "Secret123");
              Statement cloneStmt = cloneConn.createStatement()) {
             try (ResultSet rs = cloneStmt.executeQuery("SELECT count(*) FROM pg_table_def")) {
                 assertTrue(rs.next(), "cloned database must have pg_table_def from template1");

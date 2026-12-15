@@ -1,14 +1,11 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.dashboards.CloudWatchDashboardsService;
 import io.floci.aws.services.cloudwatch.metricstreams.CloudWatchMetricStreamsService;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -16,6 +13,10 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -39,7 +40,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CloudWatchMetricsJsonHandlerTest {
 
     private static final String REGION = "us-east-1";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     // Fixed reference point — avoids wall-clock non-determinism.
     private static final Instant EPOCH_NOW = Instant.parse("2025-06-16T12:00:00Z");
@@ -110,7 +111,7 @@ class CloudWatchMetricsJsonHandlerTest {
         );
         CloudWatchMetricStreamsService metricStreamsService = new CloudWatchMetricStreamsService(
                 new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"));
-        handler = new CloudWatchMetricsJsonHandler(service, dashboardsService, metricStreamsService, MAPPER);
+        handler = new CloudWatchMetricsJsonHandler(service, dashboardsService, metricStreamsService, MAPPER, null, null);
     }
 
     /**
@@ -255,7 +256,7 @@ class CloudWatchMetricsJsonHandlerTest {
         listReq.put("Namespace", "Mixed");
         ObjectNode listed = (ObjectNode) handler.handle("ListMetrics", listReq, REGION).getEntity();
         List<String> names = new ArrayList<>();
-        listed.get("Metrics").forEach(m -> names.add(m.get("MetricName").asText()));
+        listed.get("Metrics").forEach(m -> names.add(m.get("MetricName").asString()));
         assertEquals(List.of("FirstEntity", "SecondEntity", "TopLevel"), names.stream().sorted().toList());
     }
 
@@ -310,7 +311,7 @@ class CloudWatchMetricsJsonHandlerTest {
         listReq.put("Namespace", namespace);
         ObjectNode listed = (ObjectNode) handler.handle("ListMetrics", listReq, REGION).getEntity();
         List<String> names = new ArrayList<>();
-        listed.get("Metrics").forEach(m -> names.add(m.get("MetricName").asText()));
+        listed.get("Metrics").forEach(m -> names.add(m.get("MetricName").asString()));
         return names;
     }
 
@@ -345,29 +346,29 @@ class CloudWatchMetricsJsonHandlerTest {
         Response getResp = handler.handle("DescribeAlarms", getAlarmReq, REGION);
         assertEquals(200, getResp.getStatus());
         ObjectNode alarmData = (ObjectNode) ((ObjectNode) getResp.getEntity()).get("MetricAlarms").get(0);
-        assertEquals("ALARM", alarmData.get("StateValue").asText());
-        assertEquals("Test reason", alarmData.get("StateReason").asText());
-        assertEquals("{\"k\":\"v\"}", alarmData.get("StateReasonData").asText());
+        assertEquals("ALARM", alarmData.get("StateValue").asString());
+        assertEquals("Test reason", alarmData.get("StateReason").asString());
+        assertEquals("{\"k\":\"v\"}", alarmData.get("StateReasonData").asString());
         assertTrue(alarmData.path("AlarmActions").isArray());
-        assertEquals("alarm-action", alarmData.path("AlarmActions").get(0).asText());
+        assertEquals("alarm-action", alarmData.path("AlarmActions").get(0).asString());
         assertTrue(alarmData.path("OKActions").isArray());
-        assertEquals("ok-action", alarmData.path("OKActions").get(0).asText());
+        assertEquals("ok-action", alarmData.path("OKActions").get(0).asString());
         assertTrue(alarmData.path("InsufficientDataActions").isArray());
-        assertEquals("insufficient-action", alarmData.path("InsufficientDataActions").get(0).asText());
+        assertEquals("insufficient-action", alarmData.path("InsufficientDataActions").get(0).asString());
         assertTrue(alarmData.path("StateUpdatedTimestamp").asLong() > 0);
         assertTrue(alarmData.path("Dimensions").isArray());
         JsonNode dimensionPeriod = alarmData.path("Dimensions").get(0);
-        assertEquals("period", dimensionPeriod.get("Name").asText());
-        assertEquals("60", dimensionPeriod.get("Value").asText());
+        assertEquals("period", dimensionPeriod.get("Name").asString());
+        assertEquals("60", dimensionPeriod.get("Value").asString());
         JsonNode dimensionCount = alarmData.path("Dimensions").get(1);
-        assertEquals("count", dimensionCount.get("Name").asText());
-        assertEquals("2", dimensionCount.get("Value").asText());
+        assertEquals("count", dimensionCount.get("Name").asString());
+        assertEquals("2", dimensionCount.get("Value").asString());
     }
 
     private JsonNode describeFirstAlarm(ObjectNode putAlarmReq) {
         assertEquals(200, handler.handle("PutMetricAlarm", putAlarmReq, REGION).getStatus());
         ObjectNode describeReq = MAPPER.createObjectNode();
-        describeReq.putArray("AlarmNames").add(putAlarmReq.get("AlarmName").asText());
+        describeReq.putArray("AlarmNames").add(putAlarmReq.get("AlarmName").asString());
         Response describeResp = handler.handle("DescribeAlarms", describeReq, REGION);
         assertEquals(200, describeResp.getStatus());
         return ((ObjectNode) describeResp.getEntity()).get("MetricAlarms").get(0);
@@ -402,7 +403,8 @@ class CloudWatchMetricsJsonHandlerTest {
         AwsException refused = assertThrows(AwsException.class,
                 () -> handler.handle("PutMetricAlarm", request, REGION));
 
-        assertEquals("InvalidParameterCombinationException", refused.jsonType());
+        assertEquals("ValidationError", refused.jsonType());
+        assertEquals("EvaluationCriteria is required when EvaluationInterval is specified", refused.getMessage());
     }
 
     private static ObjectNode alarmRequest(String name) {
@@ -430,8 +432,8 @@ class CloudWatchMetricsJsonHandlerTest {
         JsonNode alarm = describeFirstAlarm(req);
 
         assertEquals(2, alarm.get("DatapointsToAlarm").asInt());
-        assertEquals("breaching", alarm.get("TreatMissingData").asText());
-        assertEquals("Count", alarm.get("Unit").asText());
+        assertEquals("breaching", alarm.get("TreatMissingData").asString());
+        assertEquals("Count", alarm.get("Unit").asString());
     }
 
     @Test
@@ -441,7 +443,7 @@ class CloudWatchMetricsJsonHandlerTest {
 
         JsonNode alarm = describeFirstAlarm(req);
 
-        assertEquals("p99", alarm.get("ExtendedStatistic").asText());
+        assertEquals("p99", alarm.get("ExtendedStatistic").asString());
         assertFalse(alarm.has("Statistic"));
 
         ObjectNode updatedReq = alarmRequest("P99Alarm");
@@ -449,7 +451,7 @@ class CloudWatchMetricsJsonHandlerTest {
 
         JsonNode updatedAlarm = describeFirstAlarm(updatedReq);
 
-        assertEquals("Average", updatedAlarm.get("Statistic").asText());
+        assertEquals("Average", updatedAlarm.get("Statistic").asString());
         assertFalse(updatedAlarm.has("ExtendedStatistic"));
     }
 
@@ -550,13 +552,13 @@ class CloudWatchMetricsJsonHandlerTest {
                 EPOCH_NOW.minusSeconds(10), EPOCH_NOW.plusSeconds(10), 60, "Count");
         assertEquals(1, count.get("Datapoints").size());
         assertEquals(10.0, count.get("Datapoints").get(0).get("Sum").asDouble());
-        assertEquals("Count", count.get("Datapoints").get(0).get("Unit").asText());
+        assertEquals("Count", count.get("Datapoints").get(0).get("Unit").asString());
 
         ObjectNode bytes = getStats("NS", "M", "type", "current",
                 EPOCH_NOW.minusSeconds(10), EPOCH_NOW.plusSeconds(10), 60, "Bytes");
         assertEquals(1, bytes.get("Datapoints").size());
         assertEquals(20.0, bytes.get("Datapoints").get(0).get("Sum").asDouble());
-        assertEquals("Bytes", bytes.get("Datapoints").get(0).get("Unit").asText());
+        assertEquals("Bytes", bytes.get("Datapoints").get(0).get("Unit").asString());
 
         ObjectNode noMatch = getStats("NS", "M", "type", "current",
                 EPOCH_NOW.minusSeconds(10), EPOCH_NOW.plusSeconds(10), 60, "Percent");
@@ -625,22 +627,22 @@ class CloudWatchMetricsJsonHandlerTest {
         assertEquals(2, items.size());
         JsonNode newest = items.get(0);
         List<String> fields = new ArrayList<>();
-        newest.fieldNames().forEachRemaining(fields::add);
+        newest.propertyNames().iterator().forEachRemaining(fields::add);
         assertEquals(List.of("AlarmName", "AlarmType", "HistoryData", "HistoryItemType", "HistorySummary", "Timestamp"),
                 fields);
-        assertEquals("json-history", newest.get("AlarmName").asText());
-        assertEquals("MetricAlarm", newest.get("AlarmType").asText());
-        assertEquals("StateUpdate", newest.get("HistoryItemType").asText());
-        assertEquals("Alarm updated from ALARM to OK", newest.get("HistorySummary").asText());
-        assertTrue(newest.get("HistoryData").asText().startsWith("{\"version\":\"1.0\",\"oldState\""));
+        assertEquals("json-history", newest.get("AlarmName").asString());
+        assertEquals("MetricAlarm", newest.get("AlarmType").asString());
+        assertEquals("StateUpdate", newest.get("HistoryItemType").asString());
+        assertEquals("Alarm updated from ALARM to OK", newest.get("HistorySummary").asString());
+        assertTrue(newest.get("HistoryData").asString().startsWith("{\"version\":\"1.0\",\"oldState\""));
         assertTrue(newest.get("Timestamp").isDouble());
         assertTrue(Math.abs(newest.get("Timestamp").asDouble() - Instant.now().getEpochSecond()) < 60);
-        assertTrue(body.get("NextToken").isTextual());
+        assertTrue(body.get("NextToken").isString());
 
-        request.put("NextToken", body.get("NextToken").asText());
+        request.put("NextToken", body.get("NextToken").asString());
         ObjectNode last = (ObjectNode) handler.handle("DescribeAlarmHistory", request, REGION).getEntity();
         assertEquals("Alarm updated from INSUFFICIENT_DATA to OK",
-                last.get("AlarmHistoryItems").get(0).get("HistorySummary").asText());
+                last.get("AlarmHistoryItems").get(0).get("HistorySummary").asString());
         assertFalse(last.has("NextToken"));
 
         ObjectNode future = MAPPER.createObjectNode().put("AlarmName", "json-history")

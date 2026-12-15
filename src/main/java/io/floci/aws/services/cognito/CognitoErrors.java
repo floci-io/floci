@@ -23,6 +23,17 @@ final class CognitoErrors {
     private CognitoErrors() {
     }
 
+    /** A wrong password, or a user that does not exist where saying so would reveal it. */
+    static AwsException incorrectCredentials() {
+        return new AwsException("NotAuthorizedException", INCORRECT_CREDENTIALS, 400);
+    }
+
+    /** A threat-protection operation on a pool without threat protection (Plus tier, AUDIT or ENFORCED). */
+    static AwsException threatProtectionNotEnabled() {
+        return new AwsException("UserPoolAddOnNotEnabledException", "This is an add on feature. Please update "
+                + "AdvancedSecurityMode for your user pool to access this API.", 400);
+    }
+
     /** An unknown user: the same sentence whichever pool and username were asked for. */
     static AwsException userNotFound() {
         return new AwsException("UserNotFoundException", "User does not exist.", 400);

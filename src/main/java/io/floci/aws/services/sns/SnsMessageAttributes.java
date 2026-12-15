@@ -1,8 +1,9 @@
 package io.floci.aws.services.sns;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
+import tools.jackson.databind.JsonNode;
 
 import java.util.Base64;
 import java.util.HashMap;
@@ -17,25 +18,27 @@ public final class SnsMessageAttributes {
         if (!attrsNode.isObject()) {
             return attributes;
         }
-        attrsNode.fields().forEachRemaining(entry -> {
+        attrsNode.properties().iterator().forEachRemaining(entry -> {
             JsonNode valueNode = entry.getValue();
-            String binaryValueBase64 = valueNode.path("BinaryValue").asText(null);
-            String defaultDataType = binaryValueBase64 != null ? "Binary" : "String";
-            String dataType = valueNode.path("DataType").asText(defaultDataType);
-            if (binaryValueBase64 != null) {
-                byte[] binaryValue;
-                try {
-                    binaryValue = Base64.getDecoder().decode(binaryValueBase64);
-                } catch (IllegalArgumentException e) {
-                    throw new AwsException("InvalidParameterValue",
-                            "Invalid binary value for message attribute '" + entry.getKey() + "': not valid base64.", 400);
-                }
-                attributes.put(entry.getKey(), new MessageAttributeValue(binaryValue, dataType));
-            } else {
-                String stringValue = valueNode.path("StringValue").asText();
-                attributes.put(entry.getKey(), new MessageAttributeValue(stringValue, dataType));
-            }
+            attributes.put(entry.getKey(), of(
+                    JsonNodes.asText(valueNode.path("DataType"), null),
+                    JsonNodes.asText(valueNode.path("StringValue"), null),
+                    JsonNodes.asText(valueNode.path("BinaryValue"), null)));
         });
         return attributes;
+    }
+
+    static MessageAttributeValue of(String dataType, String stringValue, String binaryValueBase64) {
+        MessageAttributeValue value = new MessageAttributeValue();
+        value.setDataType(dataType);
+        value.setStringValue(stringValue);
+        if (binaryValueBase64 != null) {
+            try {
+                value.setBinaryValue(Base64.getMimeDecoder().decode(binaryValueBase64));
+            } catch (IllegalArgumentException e) {
+                throw new AwsException("MalformedInput", "Invalid Base64 encoding", 400);
+            }
+        }
+        return value;
     }
 }

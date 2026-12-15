@@ -1,9 +1,9 @@
 package io.floci.aws.services.paymentcryptography;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -20,10 +20,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class PaymentCryptographyMembersTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
-    void aMemberThatIsNullIsAMemberTheRequestDoesNotCarry() throws JsonProcessingException {
+    void aMemberThatIsNullIsAMemberTheRequestDoesNotCarry() {
         // The request carries the member as a null, which is the member it does not carry,
         // and not a member that carries the text "null".
         JsonNode request = mapper.readTree("""
@@ -36,7 +36,7 @@ class PaymentCryptographyMembersTest {
     }
 
     @Test
-    void aBooleanIsABooleanAndNotItsText() throws JsonProcessingException {
+    void aBooleanIsABooleanAndNotItsText() {
         JsonNode request = mapper.readTree("""
                 {"Enabled": true}""");
 
@@ -46,7 +46,7 @@ class PaymentCryptographyMembersTest {
     }
 
     @Test
-    void aNumberIsItsText() throws JsonProcessingException {
+    void aNumberIsItsText() {
         JsonNode request = mapper.readTree("""
                 {"KeySerialNumber": 42}""");
 
@@ -56,7 +56,7 @@ class PaymentCryptographyMembersTest {
     }
 
     @Test
-    void anObjectIsAMapOfItsOwn() throws JsonProcessingException {
+    void anObjectIsAMapOfItsOwn() {
         JsonNode request = mapper.readTree("""
                 {"DerivationData": {"SharedInformation": "0011"}}""");
 
@@ -66,7 +66,7 @@ class PaymentCryptographyMembersTest {
     }
 
     @Test
-    void aListIsAListOfItsOwn() throws JsonProcessingException {
+    void aListIsAListOfItsOwn() {
         JsonNode request = mapper.readTree("""
                 {"ReplicationRegions": ["us-east-1", "eu-west-1"]}""");
 

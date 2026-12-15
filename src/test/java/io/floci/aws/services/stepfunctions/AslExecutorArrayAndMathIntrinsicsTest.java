@@ -1,12 +1,13 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.HistoryEvent;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -30,7 +31,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class AslExecutorArrayAndMathIntrinsicsTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private AslExecutor executor;
 
     @BeforeEach
@@ -337,6 +338,28 @@ class AslExecutorArrayAndMathIntrinsicsTest {
         assertIntrinsicFailure(obj(), "States.MathRandom(1)");
         assertIntrinsicFailure(obj(), "States.MathRandom(1, 9, 2, 3)");
         assertIntrinsicFailure(obj(), "States.MathRandom(1, 9,)");
+    }
+
+    @Test
+    void mathAddRoundsNonIntegerArguments() throws Exception {
+        // AWS rounds a non-integer argument to the nearest integer before adding, as it does for
+        // States.MathRandom: 1.6 -> 2 and -2.7 -> -3, where truncation would give 1 and -2.
+        assertEquals(3, executor.resolvePath("States.MathAdd($.a, 1)", json("{\"a\":1.6}")).asLong());
+        assertEquals(-4, executor.resolvePath("States.MathAdd($.a, -1)", json("{\"a\":-2.7}")).asLong());
+        assertEquals(5, executor.resolvePath("States.MathAdd(2.6, 2.4)", obj()).asLong());
+    }
+
+    @Test
+    void mathAddNonNumericArgumentIsRuntimeError() throws Exception {
+        // AWS reports States.Runtime here, not the catchable States.IntrinsicFailure.
+        JsonNode root = json("{\"b\":true,\"arr\":[1],\"n\":null}");
+        for (String expr : List.of("States.MathAdd('1', 2)", "States.MathAdd(1, $.b)",
+                "States.MathAdd($.arr, 1)", "States.MathAdd(1, $.n)")) {
+            AslExecutor.FailStateException ex = assertThrows(AslExecutor.FailStateException.class,
+                    () -> executor.resolvePath(expr, root), expr);
+            assertEquals("States.Runtime", ex.error, expr);
+            assertEquals("Invalid arguments in States.MathAdd", ex.cause, expr);
+        }
     }
 
     // ---------- E. Missing-path arguments still fail with States.Runtime ----------

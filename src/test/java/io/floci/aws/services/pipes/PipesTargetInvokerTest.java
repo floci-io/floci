@@ -1,10 +1,8 @@
 package io.floci.aws.services.pipes;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceRegistry;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.kinesis.KinesisService;
@@ -26,6 +24,9 @@ import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -43,7 +44,7 @@ import static org.mockito.Mockito.*;
 @ResourceLock(ParallelLocks.PORTS)
 class PipesTargetInvokerTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String FIFO_ARN = "arn:aws:sqs:us-east-1:000000000000:target.fifo";
     private static final String STREAM_ARN = "arn:aws:kinesis:eu-west-1:111111111111:stream/target-stream";
     private static final String BUS_ARN = "arn:aws:events:us-east-1:000000000000:event-bus/orders-bus";
@@ -460,6 +461,25 @@ class PipesTargetInvokerTest {
     }
 
     @Test
+    void invoke_surfacesAThrottledTargetFunctionAsAFailure() {
+        Pipe pipe = createPipe("arn:aws:lambda:us-east-1:000000000000:function:my-fn", null);
+        doThrow(new AwsException("TooManyRequestsException", "Rate Exceeded.", 429)).when(lambdaService)
+                .invoke(anyString(), anyString(), any(byte[].class), any(InvocationType.class));
+
+        AwsException thrown = assertThrows(AwsException.class, () -> invoker.invoke(pipe, "{}", "us-east-1"));
+        assertEquals("TooManyRequestsException", thrown.getErrorCode());
+    }
+
+    @Test
+    void publishDeadLetter_publishesTheMessageWithoutASubjectOrAttributes() {
+        String topic = "arn:aws:sns:eu-west-1:000000000000:pipe-dlq-topic";
+
+        invoker.publishDeadLetter(topic, "{\"version\":\"1.0\"}", "us-east-1");
+
+        verify(snsService).publish(topic, null, "{\"version\":\"1.0\"}", null, "eu-west-1");
+    }
+
+    @Test
     void inputTemplate_objectValuePreservedAsJson() {
         String region = "us-east-1";
         ObjectNode tp = MAPPER.createObjectNode();
@@ -630,7 +650,7 @@ class PipesTargetInvokerTest {
         String result = invoker.applyInputTemplate("{\"messageId\": \"<$.messageId>\"}",
                 "{\"messageId\": \"abc-123\"}");
 
-        assertEquals("abc-123", MAPPER.readTree(result).path("messageId").asText());
+        assertEquals("abc-123", MAPPER.readTree(result).path("messageId").asString());
     }
 
     @Test
@@ -638,7 +658,7 @@ class PipesTargetInvokerTest {
         String result = invoker.applyInputTemplate("{\"taskType\": <$.body.missing>}",
                 "{\"body\": \"{\\\"taskType\\\":\\\"x\\\"}\"}");
 
-        assertEquals("", MAPPER.readTree(result).path("taskType").asText());
+        assertEquals("", MAPPER.readTree(result).path("taskType").asString());
     }
 
     @Test
@@ -648,7 +668,7 @@ class PipesTargetInvokerTest {
 
         JsonNode body = MAPPER.readTree(result).path("body");
         assertTrue(body.isObject());
-        assertEquals("x", body.path("taskType").asText());
+        assertEquals("x", body.path("taskType").asString());
     }
 
     @Test
@@ -657,7 +677,7 @@ class PipesTargetInvokerTest {
         String result = invoker.applyInputTemplate("{\"t\": <aws.pipes.event.ingestion-time>}", "{}");
         Instant after = Instant.now().plusSeconds(1);
 
-        Instant ingestionTime = Instant.parse(MAPPER.readTree(result).path("t").asText());
+        Instant ingestionTime = Instant.parse(MAPPER.readTree(result).path("t").asString());
         assertFalse(ingestionTime.isBefore(before));
         assertFalse(ingestionTime.isAfter(after));
     }
@@ -668,8 +688,8 @@ class PipesTargetInvokerTest {
                 "{\"messageAttributes\":{\"traceId\":{\"stringValue\":\"{\\\"nested\\\":true}\"}}}");
 
         JsonNode value = MAPPER.readTree(result);
-        assertTrue(value.isTextual());
-        assertEquals("{\"nested\":true}", value.asText());
+        assertTrue(value.isString());
+        assertEquals("{\"nested\":true}", value.asString());
     }
 
     @Test
@@ -682,8 +702,8 @@ class PipesTargetInvokerTest {
                 payload.toString());
 
         JsonNode value = MAPPER.readTree(result);
-        assertTrue(value.isTextual());
-        assertEquals("{\"role\":\"admin\"}", value.asText());
+        assertTrue(value.isString());
+        assertEquals("{\"role\":\"admin\"}", value.asString());
     }
 
     @Test
@@ -695,8 +715,8 @@ class PipesTargetInvokerTest {
         String result = invoker.extractJsonPath("$.body.key", payload.toString());
 
         JsonNode value = MAPPER.readTree(result);
-        assertTrue(value.isTextual());
-        assertEquals("{\"id\":1}", value.asText());
+        assertTrue(value.isString());
+        assertEquals("{\"id\":1}", value.asString());
     }
 
     @Test
@@ -706,7 +726,7 @@ class PipesTargetInvokerTest {
                         + "\"second\": <aws.pipes.event.ingestion-time>}", "{}");
 
         JsonNode document = MAPPER.readTree(result);
-        assertEquals(document.path("first").asText(), document.path("second").asText());
+        assertEquals(document.path("first").asString(), document.path("second").asString());
     }
 
     // ──────────────────────────── nested JSON string resolution ────────────────────────────

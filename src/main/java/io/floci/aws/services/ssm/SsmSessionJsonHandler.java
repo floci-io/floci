@@ -1,9 +1,5 @@
 package io.floci.aws.services.ssm;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
@@ -15,6 +11,10 @@ import io.floci.aws.services.ssm.session.SsmSessionService.SessionFilter;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.util.ArrayList;
@@ -180,10 +180,10 @@ class SsmSessionJsonHandler {
     }
 
     private static String readText(JsonNode node) {
-        if (!node.isTextual()) {
+        if (!node.isString()) {
             throw serializationException(node, "a String");
         }
-        return node.textValue();
+        return node.stringValue(null);
     }
 
     private static void validateLength(String path, String value, int min, int max) {

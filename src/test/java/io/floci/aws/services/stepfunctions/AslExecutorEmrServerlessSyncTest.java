@@ -1,9 +1,7 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.emrserverless.EmrServerlessAppUis;
 import io.floci.aws.services.emrserverless.EmrServerlessController;
 import io.floci.aws.services.emrserverless.EmrServerlessJobRunService;
@@ -16,6 +14,8 @@ import io.floci.aws.services.stepfunctions.model.HistoryEvent;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -55,7 +55,7 @@ class AslExecutorEmrServerlessSyncTest {
             {"ApplicationId": "00syncapp0000001"}
             """;
 
-    private final ObjectMapper objectMapper = new ObjectMapper().registerModule(new JavaTimeModule());
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final AtomicLong testNanos = new AtomicLong();
     private EmrServerlessService applications;
     private EmrServerlessJobRunService jobRuns;
@@ -122,11 +122,11 @@ class AslExecutorEmrServerlessSyncTest {
         assertEquals("FAILED", execution.getStatus());
         assertEquals("States.TaskFailed", execution.getError());
         JsonNode run = objectMapper.readTree(execution.getCause()).path("JobRun");
-        assertEquals("FAILED", run.path("State").asText());
-        assertEquals(failed.getStateDetails(), run.path("StateDetails").asText());
-        assertEquals("data", run.path("Tags").path("team").asText());
+        assertEquals("FAILED", run.path("State").asString());
+        assertEquals(failed.getStateDetails(), run.path("StateDetails").asString());
+        assertEquals("data", run.path("Tags").path("team").asString());
         assertEquals("4g", run.path("ConfigurationOverrides").path("ApplicationConfiguration").path(0)
-                .path("Properties").path("spark.executor.memory").asText());
+                .path("Properties").path("spark.executor.memory").asString());
         verify(jobRuns, never()).cancelJobRun(anyString(), anyString(), any());
     }
 
@@ -188,7 +188,7 @@ class AslExecutorEmrServerlessSyncTest {
                 "{\"ApplicationId\": \"" + APPLICATION_ID + "\", \"JobRunId\": \"" + JOB_RUN_ID + "\"}");
 
         assertEquals("States.TaskFailed", execution.getError());
-        assertEquals("SUCCESS", objectMapper.readTree(execution.getCause()).path("JobRun").path("State").asText());
+        assertEquals("SUCCESS", objectMapper.readTree(execution.getCause()).path("JobRun").path("State").asString());
     }
 
     @Test
@@ -242,7 +242,7 @@ class AslExecutorEmrServerlessSyncTest {
 
         assertEquals("States.TaskFailed", execution.getError());
         JsonNode application = objectMapper.readTree(execution.getCause()).path("Application");
-        assertEquals("TERMINATED", application.path("State").asText());
+        assertEquals("TERMINATED", application.path("State").asString());
         assertFalse(application.has("ClientToken") || application.has("clientToken"), execution.getCause());
     }
 

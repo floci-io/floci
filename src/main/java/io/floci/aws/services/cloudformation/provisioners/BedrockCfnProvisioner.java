@@ -1,17 +1,18 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.bedrock.BedrockService;
 import io.floci.aws.services.bedrock.BedrockTagValidator;
 import io.floci.aws.services.bedrock.model.ApplicationInferenceProfile;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -29,7 +30,7 @@ public class BedrockCfnProvisioner implements CfnResourceProvisioner {
     private static final String NOT_FOUND = "ResourceNotFoundException";
     private static final String PRIOR_TAGS = "__FlociBedrockProfilePriorTags";
     private static final String MANAGED_TAG_KEYS = "__FlociBedrockProfileManagedTagKeys";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final BedrockService bedrockService;
 
@@ -108,7 +109,7 @@ public class BedrockCfnProvisioner implements CfnResourceProvisioner {
                 TYPE + " Tags");
         Map<String, String> tags = new LinkedHashMap<>();
         for (JsonNode tag : resolved) {
-            tags.put(tag.path("Key").textValue(), tag.path("Value").textValue());
+            tags.put(tag.path("Key").stringValue(null), tag.path("Value").stringValue(null));
         }
         return tags;
     }
@@ -178,13 +179,13 @@ public class BedrockCfnProvisioner implements CfnResourceProvisioner {
             }
             Set<String> result = new HashSet<>();
             for (JsonNode key : keys) {
-                if (!key.isTextual()) {
+                if (!key.isString()) {
                     throw new IllegalArgumentException("managed tag key is not a string");
                 }
-                result.add(key.textValue());
+                result.add(key.stringValue(null));
             }
             return result;
-        } catch (JsonProcessingException | IllegalArgumentException e) {
+        } catch (JacksonException | IllegalArgumentException e) {
             throw new AwsException("InternalFailure", "Invalid Bedrock profile managed-tag metadata: "
                     + e.getMessage(), 500);
         }
@@ -197,7 +198,7 @@ public class BedrockCfnProvisioner implements CfnResourceProvisioner {
         }
         try {
             resource.getAttributes().put(MANAGED_TAG_KEYS, MAPPER.writeValueAsString(new TreeSet<>(keys)));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InternalFailure", "Failed to store Bedrock profile managed-tag metadata: "
                     + e.getMessage(), 500);
         }

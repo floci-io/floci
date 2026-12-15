@@ -1,7 +1,6 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -21,6 +20,8 @@ import org.eclipse.paho.mqttv5.client.MqttConnectionOptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -60,7 +61,7 @@ class IotCustomAuthorizerIntegrationTest {
 
     private static final String FUNCTION_ARN = "arn:aws:lambda:us-east-1:000000000000:function:it-custom-auth";
     private static final String NAME_PARAM = "x-amz-customauthorizer-name=";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @ConfigProperty(name = "quarkus.http.test-port", defaultValue = "0")
     int testHttpPort;
@@ -84,10 +85,10 @@ class IotCustomAuthorizerIntegrationTest {
                     JsonNode event = MAPPER.readTree((byte[]) invocation.getArgument(1));
                     events.add(event);
                     JsonNode mqtt = event.path("protocolData").path("mqtt");
-                    String secret = new String(Base64.getDecoder().decode(mqtt.path("password").asText("")),
+                    String secret = new String(Base64.getDecoder().decode(mqtt.path("password").asString("")),
                             StandardCharsets.UTF_8);
                     String answer = switch (secret) {
-                        case "allow" -> allow(mqtt.path("clientId").asText());
+                        case "allow" -> allow(mqtt.path("clientId").asString());
                         case "garbage" -> "{\"foo\": 1}";
                         default -> "{\"isAuthenticated\": false, \"principalId\": \"itprincipal\", \"policyDocuments\": []}";
                     };
@@ -159,12 +160,12 @@ class IotCustomAuthorizerIntegrationTest {
         JsonNode event = takeEvent();
         assertEquals(List.of("http", "mqtt"), protocols(event));
         JsonNode headers = event.path("protocolData").path("http").path("headers");
-        headers.fieldNames().forEachRemaining(name -> assertEquals(name.toLowerCase(Locale.ROOT), name, "header names are lower-cased"));
-        assertTrue(headers.path("sec-websocket-protocol").asText().contains("mqtt"), headers.toString());
-        assertEquals("", event.path("protocolData").path("http").path("queryString").asText(null));
-        assertEquals(username, event.path("protocolData").path("mqtt").path("username").asText());
-        assertEquals(base64("allow"), event.path("protocolData").path("mqtt").path("password").asText());
-        assertEquals(clientId, event.path("protocolData").path("mqtt").path("clientId").asText());
+        headers.propertyNames().iterator().forEachRemaining(name -> assertEquals(name.toLowerCase(Locale.ROOT), name, "header names are lower-cased"));
+        assertTrue(headers.path("sec-websocket-protocol").asString().contains("mqtt"), headers.toString());
+        assertEquals("", event.path("protocolData").path("http").path("queryString").asString(null));
+        assertEquals(username, event.path("protocolData").path("mqtt").path("username").asString());
+        assertEquals(base64("allow"), event.path("protocolData").path("mqtt").path("password").asString());
+        assertEquals(clientId, event.path("protocolData").path("mqtt").path("clientId").asString());
         assertFalse(event.path("signatureVerified").asBoolean(true));
     }
 
@@ -210,8 +211,8 @@ class IotCustomAuthorizerIntegrationTest {
         client.close();
 
         JsonNode event = takeEvent();
-        assertEquals(NAME_PARAM + authorizer, event.path("protocolData").path("http").path("queryString").asText());
-        assertEquals(clientId, event.path("protocolData").path("mqtt").path("username").asText());
+        assertEquals(NAME_PARAM + authorizer, event.path("protocolData").path("http").path("queryString").asString());
+        assertEquals(clientId, event.path("protocolData").path("mqtt").path("username").asString());
     }
 
     @Test
@@ -231,7 +232,7 @@ class IotCustomAuthorizerIntegrationTest {
         connectV3(ws(""), clientId, clientId, "allow", Map.of("X-Amz-CustomAuthorizer-Name", authorizer)).disconnect();
 
         assertEquals(authorizer, takeEvent().path("protocolData").path("http").path("headers")
-                .path("x-amz-customauthorizer-name").asText());
+                .path("x-amz-customauthorizer-name").asString());
     }
 
     @Test
@@ -243,9 +244,9 @@ class IotCustomAuthorizerIntegrationTest {
 
         JsonNode event = takeEvent();
         assertEquals(List.of("tls", "http", "mqtt"), protocols(event));
-        assertEquals("localhost", event.path("protocolData").path("tls").path("serverName").asText());
+        assertEquals("localhost", event.path("protocolData").path("tls").path("serverName").asString());
         List<String> keys = new ArrayList<>();
-        event.path("protocolData").fieldNames().forEachRemaining(keys::add);
+        event.path("protocolData").propertyNames().iterator().forEachRemaining(keys::add);
         assertEquals(List.of("tls", "mqtt", "http"), keys);
     }
 
@@ -273,9 +274,9 @@ class IotCustomAuthorizerIntegrationTest {
         JsonNode protocolData = event.path("protocolData");
         assertFalse(protocolData.has("http"), protocolData.toString());
         assertFalse(protocolData.has("tls"), protocolData.toString());
-        assertEquals(username, protocolData.path("mqtt").path("username").asText());
-        assertEquals(base64("allow"), protocolData.path("mqtt").path("password").asText());
-        assertEquals(clientId, protocolData.path("mqtt").path("clientId").asText());
+        assertEquals(username, protocolData.path("mqtt").path("username").asString());
+        assertEquals(base64("allow"), protocolData.path("mqtt").path("password").asString());
+        assertEquals(clientId, protocolData.path("mqtt").path("clientId").asString());
     }
 
     @Test
@@ -286,7 +287,7 @@ class IotCustomAuthorizerIntegrationTest {
                 () -> connectV5(tcp(), clientId, clientId + "?" + NAME_PARAM + authorizer, "deny"));
 
         assertEquals(135, refused.getReasonCode());
-        assertEquals(base64("deny"), takeEvent().path("protocolData").path("mqtt").path("password").asText());
+        assertEquals(base64("deny"), takeEvent().path("protocolData").path("mqtt").path("password").asString());
     }
 
     @Test
@@ -359,8 +360,8 @@ class IotCustomAuthorizerIntegrationTest {
         connectV3(ws(""), clientId, clientId, "allow", Map.of()).disconnect();
 
         JsonNode event = takeEvent();
-        assertEquals(clientId, event.path("protocolData").path("mqtt").path("username").asText());
-        assertEquals(base64("allow"), event.path("protocolData").path("mqtt").path("password").asText());
+        assertEquals(clientId, event.path("protocolData").path("mqtt").path("username").asString());
+        assertEquals(base64("allow"), event.path("protocolData").path("mqtt").path("password").asString());
     }
 
     @Test
@@ -453,7 +454,7 @@ class IotCustomAuthorizerIntegrationTest {
 
     private static List<String> protocols(JsonNode event) {
         List<String> protocols = new ArrayList<>();
-        event.path("protocols").forEach(protocol -> protocols.add(protocol.asText()));
+        event.path("protocols").forEach(protocol -> protocols.add(protocol.asString()));
         return protocols;
     }
 

@@ -22,7 +22,7 @@ import java.util.UUID;
  * Starts and stops one pypiserver container per CodeArtifact repository backing the {@code pypi}
  * format, the same per-repository shape as Verdaccio (npm) rather than Reposilite's one shared
  * instance. The HTTP protocol lives in {@link PypiserverSidecarClient}. Implements
- * {@link ContainerTeardown} so reset, nuke, and shutdown stop every container this manager started.
+ * {@link ContainerTeardown} so reset and shutdown stop every container this manager started.
  *
  * <p>Each container is configured with authentication disabled (real CodeArtifact authorization
  * happens once at Floci's proxy layer, {@code CodeArtifactPypiController}, before a request ever

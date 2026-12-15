@@ -1,19 +1,20 @@
 package io.floci.aws.services.sns;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.sns.model.Subscription;
 import io.floci.aws.services.sns.model.Topic;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.SqsServiceFactory;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -61,12 +62,12 @@ class SnsSqsSubscriptionDlqIntegrationTest {
         assertNotNull(publishMessageId);
         List<Message> deadLetterMessages = sqsService.receiveMessage(dlqUrl, 1, 30, 0, REGION);
         assertEquals(1, deadLetterMessages.size());
-        JsonNode envelope = new ObjectMapper().readTree(deadLetterMessages.getFirst().getBody());
-        assertEquals("Notification", envelope.path("Type").asText());
-        assertEquals(publishMessageId, envelope.path("MessageId").asText());
-        assertEquals(topic.getTopicArn(), envelope.path("TopicArn").asText());
-        assertEquals("synthetic-payload", envelope.path("Message").asText());
-        assertEquals("synthetic-subject", envelope.path("Subject").asText());
+        JsonNode envelope = JacksonConfig.jsonMapper().readTree(deadLetterMessages.getFirst().getBody());
+        assertEquals("Notification", envelope.path("Type").asString());
+        assertEquals(publishMessageId, envelope.path("MessageId").asString());
+        assertEquals(topic.getTopicArn(), envelope.path("TopicArn").asString());
+        assertEquals("synthetic-payload", envelope.path("Message").asString());
+        assertEquals("synthetic-subject", envelope.path("Subject").asString());
         assertTrue(sqsService.receiveMessage(dlqUrl, 1, 30, 0, REGION).isEmpty(),
                 "The notification should appear only once in the subscription DLQ");
     }
@@ -90,10 +91,10 @@ class SnsSqsSubscriptionDlqIntegrationTest {
         List<Message> deadLetterMessages = sqsService.receiveMessage(dlqUrl, 1, 30, 0, REGION);
         assertEquals(1, deadLetterMessages.size());
         Message deadLetter = deadLetterMessages.getFirst();
-        JsonNode envelope = new ObjectMapper().readTree(deadLetter.getBody());
+        JsonNode envelope = JacksonConfig.jsonMapper().readTree(deadLetter.getBody());
         assertEquals(publishMessageId, deadLetter.getMessageGroupId());
         assertNotNull(deadLetter.getMessageDeduplicationId());
-        assertEquals(publishMessageId, envelope.path("MessageId").asText());
+        assertEquals(publishMessageId, envelope.path("MessageId").asString());
     }
 
     @Test
@@ -119,9 +120,9 @@ class SnsSqsSubscriptionDlqIntegrationTest {
         assertEquals(publishMessageId, deadLetters.get(1).getMessageGroupId());
         assertNotEquals(deadLetters.get(0).getMessageDeduplicationId(),
                 deadLetters.get(1).getMessageDeduplicationId());
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         for (Message deadLetter : deadLetters) {
-            assertEquals(publishMessageId, mapper.readTree(deadLetter.getBody()).path("MessageId").asText());
+            assertEquals(publishMessageId, mapper.readTree(deadLetter.getBody()).path("MessageId").asString());
         }
     }
 }

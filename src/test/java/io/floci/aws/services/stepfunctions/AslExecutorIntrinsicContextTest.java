@@ -1,9 +1,10 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -19,7 +20,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  */
 class AslExecutorIntrinsicContextTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     /** Only ObjectMapper is exercised by the path/intrinsic resolution methods under test. */
     private AslExecutor newExecutor() {
@@ -50,7 +51,7 @@ class AslExecutorIntrinsicContextTest {
         JsonNode resolved = executor.resolveParameters(parameters, input, context);
 
         assertEquals("/mnt/efs/SYS1/v3/SOLUTION_A/provisioner",
-                resolved.path("provisionerFolder").asText());
+                resolved.path("provisionerFolder").asString());
     }
 
     @Test
@@ -64,7 +65,7 @@ class AslExecutorIntrinsicContextTest {
         JsonNode result = executor.resolvePath(
                 "States.Format('id={}', $$.Map.Item.Value.solutionId)", input, context);
 
-        assertEquals("id=SOLUTION_B", result.asText());
+        assertEquals("id=SOLUTION_B", result.asString());
     }
 
     @Test
@@ -77,7 +78,7 @@ class AslExecutorIntrinsicContextTest {
         // States.JsonToString($$) serializes the whole Context Object.
         JsonNode result = executor.resolvePath("States.JsonToString($$)", input, context);
 
-        assertEquals("{\"token\":\"abc\"}", result.asText());
+        assertEquals("{\"token\":\"abc\"}", result.asString());
     }
 
     @Test
@@ -89,7 +90,7 @@ class AslExecutorIntrinsicContextTest {
 
         JsonNode result = executor.resolvePath("States.Format('{}-{}', $.a, $.b)", input, context);
 
-        assertEquals("X-Y", result.asText());
+        assertEquals("X-Y", result.asString());
     }
 
     @Test
@@ -104,8 +105,8 @@ class AslExecutorIntrinsicContextTest {
         // AWS the Context Object always exists); see resolveIntrinsicArg. It only holds until
         // context is threaded into the remaining resolvePath callers, at which point this
         // assertion should be updated rather than treated as a contract.
-        assertEquals("widget", executor.resolvePath("States.Format('{}', $.name)", input).asText());
+        assertEquals("widget", executor.resolvePath("States.Format('{}', $.name)", input).asString());
         assertEquals("null", executor.resolvePath(
-                "States.Format('{}', $$.Map.Item.Value.solutionId)", input).asText());
+                "States.Format('{}', $$.Map.Item.Value.solutionId)", input).asString());
     }
 }

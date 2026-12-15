@@ -1,12 +1,13 @@
 package io.floci.aws.services.route53resolver;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -31,7 +32,7 @@ class Route53ResolverTaggingStorageTest {
     private static final String ARN =
             "arn:aws:route53resolver:us-east-1:" + OWNER + ":resolver-endpoint/" + ID;
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     private Route53ResolverService service(InMemoryStorage<String, ObjectNode> endpointDelegate,
                                            InMemoryStorage<String, ObjectNode> tagStore) {
@@ -77,7 +78,7 @@ class Route53ResolverTaggingStorageTest {
         // Its real owner can still tag it, which migrates it into the owner's partition.
         service.tagResource(ARN, tags("k", "v"), REGION, OWNER);
         assertEquals("v", service.listTagsForResource(ARN, null, null, REGION, OWNER)
-                .path("Tags").path(0).path("Value").asText());
+                .path("Tags").path(0).path("Value").asString());
         assertTrue(delegate.get(OWNER + "/" + ID).isPresent());
         assertFalse(delegate.get(ID).isPresent());
     }

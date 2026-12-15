@@ -8,6 +8,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
 import static io.floci.aws.services.autoscaling.AutoScalingXmlAssertions.assertModeledNamespace;
+import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.*;
@@ -63,7 +64,11 @@ class AutoScalingIntegrationTest {
                 .statusCode(200)
                 .body(containsString("my-lc"))
                 .body(containsString("ami-12345678"))
-                .body(containsString("t3.micro"));
+                .body(containsString("t3.micro"))
+                // AWS gives a launch configuration an id it mints before its name.
+                .body(matchesPattern("(?s).*<LaunchConfigurationARN>arn:aws:autoscaling:us-east-1:000000000000:"
+                        + "launchConfiguration:" + UUID_PATTERN + ":"
+                        + "launchConfigurationName/my-lc</LaunchConfigurationARN>.*"));
     }
 
     // AWS always returns InstanceMonitoring and BlockDeviceMappings from

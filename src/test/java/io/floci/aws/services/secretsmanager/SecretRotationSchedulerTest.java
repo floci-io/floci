@@ -1,12 +1,15 @@
 package io.floci.aws.services.secretsmanager;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.lambda.LambdaService;
+import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.secretsmanager.model.Secret;
+import io.floci.aws.testing.TestTime;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -25,8 +28,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 /**
  * Covers the background sweep that makes a rotation schedule actually fire. Rotation itself runs
@@ -46,7 +53,7 @@ class SecretRotationSchedulerTest {
     @BeforeEach
     void setUp() {
         service = new SecretsManagerService(new InMemoryStorage<>(), 30,
-                new RegionResolver(REGION, "000000000000"), lambda, new ObjectMapper());
+                new RegionResolver(REGION, "000000000000"), lambda, JacksonConfig.jsonMapper());
         scheduler = new SecretRotationScheduler(service);
     }
 
@@ -154,6 +161,66 @@ class SecretRotationSchedulerTest {
     }
 
     @Test
+    void scheduledWorkerRotatesAnOverdueSecret() {
+        TestTime time = TestTime.create();
+        Duration tick = Duration.ofSeconds(1);
+        when(lambda.invoke(anyString(), anyString(), any(), any())).thenReturn(new InvokeResult());
+
+        SecretRotationScheduler worker = scheduledWorker(service, time, tick);
+        try {
+            enableRotation("scheduled", new Secret.RotationRules(null, null, "rate(4 hours)"));
+            makeDue("scheduled");
+            assertNull(service.describeSecret("scheduled", REGION).getLastRotatedDate());
+
+            worker.onStart(null);
+            time.advance(tick);
+
+            assertTrue(service.describeSecret("scheduled", REGION).getNextRotationDate().isAfter(Instant.now()));
+            await().atMost(Duration.ofSeconds(10)).untilAsserted(() ->
+                    assertNotNull(service.describeSecret("scheduled", REGION).getLastRotatedDate()));
+        } finally {
+            worker.onStop(null);
+            service.shutdown();
+        }
+    }
+
+    @Test
+    void scheduledWorkerRotatesAnOverdueSecretAfterAFailedScan() {
+        TestTime time = TestTime.create();
+        Duration tick = Duration.ofSeconds(1);
+        service = spy(service);
+        doThrow(new IllegalStateException("temporary listing failure")).doCallRealMethod()
+                .when(service).listAllSecrets();
+        when(lambda.invoke(anyString(), anyString(), any(), any())).thenReturn(new InvokeResult());
+
+        SecretRotationScheduler worker = scheduledWorker(service, time, tick);
+        try {
+            enableRotation("retry", new Secret.RotationRules(null, null, "rate(4 hours)"));
+            makeDue("retry");
+            Instant overdue = service.describeSecret("retry", REGION).getNextRotationDate();
+            worker.onStart(null);
+
+            time.advance(tick);
+            verify(service).listAllSecrets();
+            assertEquals(overdue, service.describeSecret("retry", REGION).getNextRotationDate());
+
+            time.advance(tick);
+            assertTrue(service.describeSecret("retry", REGION).getNextRotationDate().isAfter(Instant.now()));
+        } finally {
+            worker.onStop(null);
+            service.shutdown();
+        }
+    }
+
+    private static SecretRotationScheduler scheduledWorker(SecretsManagerService service, TestTime time, Duration tick) {
+        EmulatorConfig config = mock(EmulatorConfig.class, RETURNS_DEEP_STUBS);
+        when(config.services().secretsmanager().enabled()).thenReturn(true);
+        when(config.services().secretsmanager().scheduledRotationEnabled()).thenReturn(true);
+        when(config.services().secretsmanager().rotationTickSeconds()).thenReturn(tick.toSeconds());
+        return new SecretRotationScheduler(service, config, time.scheduler());
+    }
+
+    @Test
     void tickLeavesASecretThatIsNotDueYet() {
         enableRotation("not-due", new Secret.RotationRules(14, null, null));
         Instant before = service.describeSecret("not-due", REGION).getNextRotationDate();
@@ -222,7 +289,7 @@ class SecretRotationSchedulerTest {
                 AccountAwareStorageBackend.inMemory("000000000000");
         LambdaService foreignLambda = mock(LambdaService.class);
         SecretsManagerService accountAware = new SecretsManagerService(store, 30,
-                new RegionResolver(REGION, "000000000000"), foreignLambda, new ObjectMapper());
+                new RegionResolver(REGION, "000000000000"), foreignLambda, JacksonConfig.jsonMapper());
         SecretRotationScheduler sweep = new SecretRotationScheduler(accountAware);
 
         accountAware.createSecret("foreign", "v1", null, null, null, null, REGION);

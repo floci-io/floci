@@ -1,7 +1,6 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cognito.CognitoService;
 import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.services.cognito.model.UserPoolClient;
@@ -11,6 +10,8 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -25,7 +26,7 @@ class ApiGatewayCognitoAuthorizerIntegrationTest {
 
     @Inject CognitoService cognitoService;
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Test
     @SuppressWarnings("unchecked")
@@ -92,15 +93,17 @@ class ApiGatewayCognitoAuthorizerIntegrationTest {
             given().header("X-Id-Token", "Bearer " + accessToken)
                     .when().get(base + "open").then().statusCode(200);
 
+            given().header("X-Id-Token", "Bearer " + accessToken)
+                    .when().get(base + "unscoped").then().statusCode(401);
             String securedResponse = given().header("X-Id-Token", "Bearer " + accessToken)
                     .when().get(base + "secured").then().statusCode(200).extract().asString();
             String unscopedResponse = given().header("X-Id-Token", "Bearer " + idToken)
                     .when().get(base + "unscoped").then().statusCode(200).extract().asString();
             JsonNode accessClaims = MAPPER.readTree(securedResponse);
             JsonNode idClaims = MAPPER.readTree(unscopedResponse);
-            assertEquals("access", accessClaims.path("tokenUse").asText());
-            assertEquals("id", idClaims.path("tokenUse").asText());
-            assertEquals(accessClaims.path("sub").asText(), idClaims.path("sub").asText());
+            assertEquals("access", accessClaims.path("tokenUse").asString());
+            assertEquals("id", idClaims.path("tokenUse").asString());
+            assertEquals(accessClaims.path("sub").asString(), idClaims.path("sub").asString());
 
             cognitoService.globalSignOut(accessToken);
             given().header("X-Id-Token", "Bearer " + accessToken)
@@ -130,7 +133,7 @@ class ApiGatewayCognitoAuthorizerIntegrationTest {
             given().contentType(ContentType.JSON).body(Map.of("stageName", "test"))
                     .post("/restapis/" + apiId + "/deployments").then().statusCode(201);
             String securedPath = "/execute-api/" + apiId + "/test/secured";
-            given().header("X-Id-Token", "Bearer " + accessToken)
+            given().header("X-Id-Token", "Bearer " + idToken)
                     .get(securedPath).then().statusCode(200);
 
             cognitoService.deleteUser(accessToken);
@@ -149,7 +152,7 @@ class ApiGatewayCognitoAuthorizerIntegrationTest {
     void mergingPartialCognitoAuthorizerKeepsRetainedMethodAuthorized(String providerArnsField)
             throws Exception {
         UserPool pool = cognitoService.createUserPool(Map.of("PoolName", "merge-pool"), "us-east-1");
-        String accessToken = (String) issueTokens(pool).get("AccessToken");
+        String idToken = (String) issueTokens(pool).get("IdToken");
         String apiId = given().contentType(ContentType.JSON)
                 .body(Map.of("name", "cognito-merge-test"))
                 .post("/restapis").then().statusCode(201).extract().path("id");
@@ -162,7 +165,7 @@ class ApiGatewayCognitoAuthorizerIntegrationTest {
             given().contentType(ContentType.JSON).body(Map.of("stageName", "before"))
                     .post("/restapis/" + apiId + "/deployments").then().statusCode(201);
             String beforePath = "/execute-api/" + apiId + "/before/secured";
-            given().header("X-Id-Token", "Bearer " + accessToken)
+            given().header("X-Id-Token", "Bearer " + idToken)
                     .get(beforePath).then().statusCode(200);
 
             given().contentType(ContentType.JSON).queryParam("mode", "merge")
@@ -174,7 +177,7 @@ class ApiGatewayCognitoAuthorizerIntegrationTest {
             String actualAuthorizerId = given().get("/restapis/" + apiId + "/authorizers/" + authorizerId)
                     .then().statusCode(200).extract().path("id");
             assertEquals(authorizerId, actualAuthorizerId);
-            given().header("X-Id-Token", "Bearer " + accessToken)
+            given().header("X-Id-Token", "Bearer " + idToken)
                     .get("/execute-api/" + apiId + "/after/secured").then().statusCode(200);
             List<String> retainedArns = given().get("/restapis/" + apiId + "/authorizers/" + authorizerId)
                     .then().statusCode(200).extract().path("providerARNs");
@@ -188,8 +191,8 @@ class ApiGatewayCognitoAuthorizerIntegrationTest {
     void explicitCognitoPoolListsReplacePriorPools() throws Exception {
         UserPool oldPool = cognitoService.createUserPool(Map.of("PoolName", "old-merge-pool"), "us-east-1");
         UserPool newPool = cognitoService.createUserPool(Map.of("PoolName", "new-merge-pool"), "us-east-1");
-        String oldToken = (String) issueTokens(oldPool).get("AccessToken");
-        String newToken = (String) issueTokens(newPool).get("AccessToken");
+        String oldToken = (String) issueTokens(oldPool).get("IdToken");
+        String newToken = (String) issueTokens(newPool).get("IdToken");
         String apiId = given().contentType(ContentType.JSON)
                 .body(Map.of("name", "cognito-pool-replacement-test"))
                 .post("/restapis").then().statusCode(201).extract().path("id");

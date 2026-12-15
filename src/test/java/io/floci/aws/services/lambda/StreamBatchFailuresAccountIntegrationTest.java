@@ -49,7 +49,7 @@ class StreamBatchFailuresAccountIntegrationTest {
                 StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED);
 
         assertEquals("RetryAttemptsExhausted",
-                queue.awaitJson(DELIVERY_TIMEOUT).at("/requestContext/condition").asText());
+                queue.awaitJson(DELIVERY_TIMEOUT).at("/requestContext/condition").asString());
     }
 
     @Test
@@ -64,7 +64,7 @@ class StreamBatchFailuresAccountIntegrationTest {
                 StreamBatchFailures.RETRY_ATTEMPTS_EXHAUSTED);
 
         assertEquals("RetryAttemptsExhausted",
-                queue.awaitJson(DELIVERY_TIMEOUT).at("/requestContext/condition").asText());
+                queue.awaitJson(DELIVERY_TIMEOUT).at("/requestContext/condition").asString());
     }
 
     private static EventSourceMapping mappingTo(String destinationArn) {

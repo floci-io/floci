@@ -1,7 +1,6 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -13,6 +12,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -37,7 +38,7 @@ import static org.mockito.Mockito.when;
 
 @QuarkusTest
 class CognitoSignUpTriggerIntegrationTest {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @InjectMock
     LambdaService lambdaService;
@@ -56,29 +57,29 @@ class CognitoSignUpTriggerIntegrationTest {
         String function = "arn:aws:lambda:us-east-1:000000000000:function:custom-message-" + id;
         String poolId = cognitoJson("CreateUserPool", MAPPER.writeValueAsString(Map.of(
                 "PoolName", "signup-message-trigger-" + id, "AutoVerifiedAttributes", List.of("email"),
-                "LambdaConfig", Map.of("CustomMessage", function)))).path("UserPool").path("Id").asText();
+                "LambdaConfig", Map.of("CustomMessage", function)))).path("UserPool").path("Id").asString();
         ExecutorService callbackExecutor = Executors.newSingleThreadExecutor();
         AtomicReference<Throwable> callbackFailure = new AtomicReference<>();
         try {
             String clientId = cognitoJson("CreateUserPoolClient", MAPPER.writeValueAsString(Map.of(
                     "UserPoolId", poolId, "ClientName", "app")))
-                    .path("UserPoolClient").path("ClientId").asText();
+                    .path("UserPoolClient").path("ClientId").asString();
             when(lambdaService.invoke(anyString(), eq(function), any(byte[].class),
                     eq(InvocationType.RequestResponse))).thenAnswer(invocation -> {
                         Future<?> callback = null;
                         try {
                             JsonNode event = MAPPER.readTree((byte[]) invocation.getArgument(2));
-                            if (!"CustomMessage_SignUp".equals(event.path("triggerSource").asText())) {
+                            if (!"CustomMessage_SignUp".equals(event.path("triggerSource").asString())) {
                                 assertEquals("CustomMessage_UpdateUserAttribute",
-                                        event.path("triggerSource").asText());
+                                        event.path("triggerSource").asString());
                                 assertEquals("CLIENT_ID_NOT_APPLICABLE",
-                                        event.path("callerContext").path("clientId").asText());
+                                        event.path("callerContext").path("clientId").asString());
                                 assertEquals("admin", event.path("request").path("clientMetadata")
-                                        .path("source").asText());
+                                        .path("source").asString());
                                 return response(Map.of());
                             }
-                            assertEquals(username, event.path("userName").asText());
-                            assertEquals(email, event.path("request").path("userAttributes").path("email").asText());
+                            assertEquals(username, event.path("userName").asString());
+                            assertEquals(email, event.path("request").path("userAttributes").path("email").asString());
                             callback = callbackExecutor.submit(() -> {
                                 String userRequest = MAPPER.writeValueAsString(Map.of(
                                         "UserPoolId", poolId, "Username", username));
@@ -142,13 +143,13 @@ class CognitoSignUpTriggerIntegrationTest {
                 : Map.of("PostConfirmation", postFunction);
         String poolId = cognitoJson("CreateUserPool", MAPPER.writeValueAsString(Map.of(
                 "PoolName", "signup-trigger-" + id, "AutoVerifiedAttributes", List.of("email"),
-                "LambdaConfig", triggers))).path("UserPool").path("Id").asText();
+                "LambdaConfig", triggers))).path("UserPool").path("Id").asString();
         ExecutorService callbackExecutor = Executors.newSingleThreadExecutor();
         AtomicReference<Throwable> callbackFailure = new AtomicReference<>();
         try {
             String clientId = cognitoJson("CreateUserPoolClient", MAPPER.writeValueAsString(Map.of(
                     "UserPoolId", poolId, "ClientName", "app")))
-                    .path("UserPoolClient").path("ClientId").asText();
+                    .path("UserPoolClient").path("ClientId").asString();
             cognitoAction("CreateGroup", MAPPER.writeValueAsString(Map.of(
                     "UserPoolId", poolId, "GroupName", groupName))).then().statusCode(200);
             if (autoConfirm) {
@@ -161,12 +162,12 @@ class CognitoSignUpTriggerIntegrationTest {
                         Future<Integer> callback = null;
                         try {
                             JsonNode event = MAPPER.readTree((byte[]) invocation.getArgument(2));
-                            assertEquals("PostConfirmation_ConfirmSignUp", event.path("triggerSource").asText());
-                            assertEquals(username, event.path("userName").asText());
-                            assertEquals(poolId, event.path("userPoolId").asText());
+                            assertEquals("PostConfirmation_ConfirmSignUp", event.path("triggerSource").asString());
+                            assertEquals(username, event.path("userName").asString());
+                            assertEquals(poolId, event.path("userPoolId").asString());
                             if (!autoConfirm) {
                                 assertEquals("http-confirm", event.path("request").path("clientMetadata")
-                                        .path("source").asText());
+                                        .path("source").asString());
                             }
                             callback = callbackExecutor.submit(() -> cognitoAction("AdminAddUserToGroup",
                                     MAPPER.writeValueAsString(Map.of("UserPoolId", poolId,
@@ -191,7 +192,7 @@ class CognitoSignUpTriggerIntegrationTest {
             if (!autoConfirm) {
                 JsonNode messages = SesMailbox.messagesTo(email);
                 assertEquals(1, messages.size());
-                String code = CognitoCodes.sixDigitCode(messages.get(0).path("Body").path("text_part").asText());
+                String code = CognitoCodes.sixDigitCode(messages.get(0).path("Body").path("text_part").asString());
                 cognitoAction("ConfirmSignUp", MAPPER.writeValueAsString(Map.of("ClientId", clientId,
                         "Username", username, "ConfirmationCode", code,
                         "ClientMetadata", Map.of("source", "http-confirm")))).then().statusCode(200);

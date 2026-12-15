@@ -24,11 +24,13 @@ Floci implements the CodeDeploy API — stored-state management for applications
 | `ListApplications` | Lists application names with `nextToken` continuation |
 | `BatchGetApplications` | Returns info for multiple applications |
 
-`ListApplications` returns names in stable name order with opaque `nextToken`
+`ListApplications`, `ListDeploymentGroups`, `ListDeploymentConfigs`,
+`ListDeployments` and `ListOnPremisesInstances` return results in stable order with opaque `nextToken`
 continuation. Floci uses 100 names per page as an emulator choice; the AWS API
 does not expose a page-size input or document a fixed page size. Continue with
 the returned token until it is absent. Empty and final pages omit `nextToken`.
-Tokens are bound to this action, the caller account, and the request region;
+Tokens are bound to the action, the caller account, the request region, and
+the request filters;
 malformed tokens return `InvalidNextTokenException` (HTTP 400). Omitted, null,
 and empty tokens start at the first page. This change preserves the service's
 existing application storage and region visibility.
@@ -41,8 +43,20 @@ existing application storage and region visibility.
 | `GetDeploymentGroup` | Returns group metadata |
 | `UpdateDeploymentGroup` | Partial update; supports rename via `newDeploymentGroupName` |
 | `DeleteDeploymentGroup` | Returns `hooksNotCleanedUp: []` |
-| `ListDeploymentGroups` | Returns all group names for an application |
+| `ListDeploymentGroups` | Returns the group names of an application with `nextToken` continuation |
 | `BatchGetDeploymentGroups` | Returns info for multiple groups |
+
+`GetDeploymentGroup` and `BatchGetDeploymentGroups` include the application’s compute platform in each group’s `computePlatform` field.
+
+CloudFormation provisions `AWS::CodeDeploy::DeploymentGroup` through
+`CreateDeploymentGroup`. `Ref` returns the group name. A change to
+`ApplicationName` or `DeploymentGroupName` replaces the group: an unnamed group
+gets a new generated name, while a group with an explicit `DeploymentGroupName`
+needs a new name for the update to succeed, as on AWS. Any other change
+rewrites the group's configuration in place, and a property the template drops
+is cleared. Tags added outside the stack are kept. A failed stack update
+restores the previous configuration and tags. `Deployment` and `Ec2DeploymentOptions` are accepted
+and ignored: the stack does not run a first deployment.
 
 ### Deployment Configs
 
@@ -51,7 +65,20 @@ existing application storage and region visibility.
 | `CreateDeploymentConfig` | Creates a custom config; names starting with `CodeDeployDefault.` are rejected |
 | `GetDeploymentConfig` | Returns config including built-ins |
 | `DeleteDeploymentConfig` | Custom configs only; built-ins cannot be deleted |
-| `ListDeploymentConfigs` | Returns all configs including all 17 pre-seeded built-ins |
+| `ListDeploymentConfigs` | Returns configs including all 17 pre-seeded built-ins, with `nextToken` continuation |
+
+CloudFormation provisions `AWS::CodeDeploy::DeploymentConfig` through these
+APIs. `Ref` returns the configuration name. The resource supports
+`ComputePlatform`, `MinimumHealthyHosts`, `TrafficRoutingConfig`, and
+`ZonalConfig`, including per-zone host counts and monitoring durations.
+
+CodeDeploy accepts canary and linear steps from 1 through 99 percent.
+CloudFormation uses the same replacement decision in the change set and the
+stack update. An unchanged resource keeps its name and identity. A change
+to a create-only property replaces an unnamed configuration, while a configuration
+with an explicit `DeploymentConfigName` requires a new name. Stack rollback
+restores the previous configuration and removes the attempted replacement.
+Stack deletion removes the owned configuration.
 
 ### Deployment Execution
 
@@ -61,7 +88,7 @@ existing application storage and region visibility.
 | `GetDeployment` | Returns current deployment state; poll `status` until `Succeeded`, `Failed`, or `Stopped` |
 | `StopDeployment` | Signals an in-progress deployment to stop; transitions to `Stopped` |
 | `ContinueDeployment` | Accepted (no-op for fully automated deployments) |
-| `ListDeployments` | Returns deployment IDs filtered by application, group, or status |
+| `ListDeployments` | Returns deployment IDs filtered by application, group, status, or creation time range, with `nextToken` continuation |
 | `BatchGetDeployments` | Returns info for multiple deployments |
 | `ListDeploymentTargets` | Returns target IDs for a deployment |
 | `BatchGetDeploymentTargets` | Returns target details including lifecycle event status |
@@ -83,7 +110,7 @@ existing application storage and region visibility.
 | `DeregisterOnPremisesInstance` | Marks an instance as `Deregistered` while retaining its registration record |
 | `GetOnPremisesInstance` | Returns registration information for one instance |
 | `BatchGetOnPremisesInstances` | Returns registration information for named instances |
-| `ListOnPremisesInstances` | Lists registered names, optionally filtered by status or tags |
+| `ListOnPremisesInstances` | Lists registered names, optionally filtered by status or tags, with `nextToken` continuation |
 | `AddTagsToOnPremisesInstances` | Adds or replaces tags by key on named instances |
 | `RemoveTagsFromOnPremisesInstances` | Removes matching tag keys from named instances |
 

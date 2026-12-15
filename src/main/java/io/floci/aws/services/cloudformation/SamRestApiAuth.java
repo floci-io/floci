@@ -1,10 +1,11 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Iterator;
@@ -39,7 +40,7 @@ final class SamRestApiAuth {
         }
         JsonNode version = document.path("openapi");
         JsonNode definitions = document.path("securityDefinitions");
-        if (version.isTextual() && OPENAPI_3.matcher(version.asText()).matches()
+        if (version.isString() && OPENAPI_3.matcher(JsonNodes.asText(version)).matches()
                 && SamTransformProcessor.isTruthy(definitions)) {
             if (!SamTransformProcessor.isTruthy(document.path("components"))) {
                 document.set("components", mapper.createObjectNode());
@@ -59,20 +60,20 @@ final class SamRestApiAuth {
         if (auth.isEmpty()) {
             return;
         }
-        auth.fieldNames().forEachRemaining(name -> {
+        auth.propertyNames().iterator().forEachRemaining(name -> {
             if (!SUPPORTED.contains(name)) {
                 throw invalid("Unsupported Auth property: " + name + ".");
             }
         });
         boolean iam = auth.has("DefaultAuthorizer");
-        if (iam && (!auth.path("DefaultAuthorizer").isTextual()
-                || !"AWS_IAM".equals(auth.path("DefaultAuthorizer").asText()))) {
+        if (iam && (!auth.path("DefaultAuthorizer").isString()
+                || !"AWS_IAM".equals(JsonNodes.asText(auth.path("DefaultAuthorizer"))))) {
             throw invalid("DefaultAuthorizer currently supports AWS_IAM only.");
         }
         if (auth.has("ApiKeyRequired") && !auth.path("ApiKeyRequired").isBoolean()) {
             throw invalid("ApiKeyRequired must be a boolean.");
         }
-        boolean keyRequired = auth.path("ApiKeyRequired").asBoolean(false);
+        boolean keyRequired = JsonNodes.asBoolean(auth.path("ApiKeyRequired"), false);
         if (!(body instanceof ObjectNode document) || !body.path("paths").isObject()) {
             throw invalid("Auth requires an inline DefinitionBody with a paths object.");
         }
@@ -90,8 +91,8 @@ final class SamRestApiAuth {
         if (document.has("swagger") && document.has("openapi")) {
             throw invalid("Auth requires a DefinitionBody that declares swagger or openapi, not both.");
         }
-        boolean swagger = "2.0".equals(body.path("swagger").asText());
-        if (!swagger && !body.path("openapi").asText().startsWith("3.0.")) {
+        boolean swagger = "2.0".equals(JsonNodes.asText(body.path("swagger")));
+        if (!swagger && !JsonNodes.asText(body.path("openapi")).startsWith("3.0.")) {
             throw invalid("Auth currently supports Swagger 2.0 and OpenAPI 3.0 only.");
         }
         ObjectNode definitions = swagger ? object(document, "securityDefinitions")
@@ -102,13 +103,13 @@ final class SamRestApiAuth {
         if (keyRequired) {
             addScheme(definitions, "api_key", false);
         }
-        Iterator<Map.Entry<String, JsonNode>> paths = document.path("paths").fields();
+        Iterator<Map.Entry<String, JsonNode>> paths = document.path("paths").properties().iterator();
         while (paths.hasNext()) {
             for (JsonNode path : branches(paths.next().getValue())) {
                 if (!path.isObject() || path.has("$ref")) {
                     throw invalid("Auth requires inline path objects.");
                 }
-                Iterator<Map.Entry<String, JsonNode>> methods = path.fields();
+                Iterator<Map.Entry<String, JsonNode>> methods = path.properties().iterator();
                 while (methods.hasNext()) {
                     Map.Entry<String, JsonNode> method = methods.next();
                     if (!METHODS.contains(method.getKey())) {
@@ -163,10 +164,10 @@ final class SamRestApiAuth {
     private void requireSamDocument(ObjectNode document) {
         JsonNode openapi = document.path("openapi");
         if (!SamTransformProcessor.isTruthy(document.path("swagger"))
-                && !(SamTransformProcessor.isTruthy(openapi) && OPENAPI_3.matcher(openapi.asText()).matches())) {
+                && !(SamTransformProcessor.isTruthy(openapi) && OPENAPI_3.matcher(JsonNodes.asText(openapi)).matches())) {
             throw invalid("Auth requires a Swagger or OpenAPI 3 DefinitionBody.");
         }
-        Iterator<JsonNode> paths = document.path("paths").elements();
+        Iterator<JsonNode> paths = document.path("paths").values().iterator();
         while (paths.hasNext()) {
             for (JsonNode path : conditionalContents(paths.next())) {
                 if (!path.isObject()) {
@@ -215,7 +216,7 @@ final class SamRestApiAuth {
     }
 
     private static boolean isNoValue(JsonNode node) {
-        return node.isObject() && node.size() == 1 && "AWS::NoValue".equals(node.path("Ref").asText());
+        return node.isObject() && node.size() == 1 && "AWS::NoValue".equals(JsonNodes.asText(node.path("Ref")));
     }
 
     private ArrayNode security(JsonNode value, ObjectNode definitions) {
@@ -229,20 +230,20 @@ final class SamRestApiAuth {
             if (!requirement.isObject()) {
                 throw invalid("Security requirements must be objects.");
             }
-            requirement.fields().forEachRemaining(entry -> {
+            requirement.properties().iterator().forEachRemaining(entry -> {
                 JsonNode scopes = entry.getValue();
                 JsonNode scheme = definitions.path(entry.getKey());
                 if (!scopes.isArray() || !scheme.isObject()) {
                     throw invalid("Security requirements must reference defined schemes with an array of scopes.");
                 }
                 for (JsonNode scope : scopes) {
-                    if (!scope.isTextual()) {
+                    if (!scope.isString()) {
                         throw invalid("Security requirement scopes must be strings.");
                     }
                 }
             });
         }
-        return value.deepCopy();
+        return (ArrayNode) value.deepCopy();
     }
 
     private boolean hasScheme(ArrayNode security, String name) {
@@ -273,11 +274,11 @@ final class SamRestApiAuth {
 
     private boolean isScheme(JsonNode scheme, boolean iam) {
         return !CloudFormationTemplateEngine.callsIntrinsic(scheme)
-                && "apiKey".equals(scheme.path("type").asText())
-                && "header".equals(scheme.path("in").asText())
-                && (iam ? "Authorization" : "x-api-key").equalsIgnoreCase(scheme.path("name").asText())
+                && "apiKey".equals(JsonNodes.asText(scheme.path("type")))
+                && "header".equals(JsonNodes.asText(scheme.path("in")))
+                && (iam ? "Authorization" : "x-api-key").equalsIgnoreCase(JsonNodes.asText(scheme.path("name")))
                 && !scheme.has("x-amazon-apigateway-authorizer")
-                && (iam ? "awsSigv4".equalsIgnoreCase(scheme.path("x-amazon-apigateway-authtype").asText())
+                && (iam ? "awsSigv4".equalsIgnoreCase(JsonNodes.asText(scheme.path("x-amazon-apigateway-authtype")))
                         : !scheme.has("x-amazon-apigateway-authtype"));
     }
 

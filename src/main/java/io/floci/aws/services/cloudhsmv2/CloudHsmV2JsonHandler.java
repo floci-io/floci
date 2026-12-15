@@ -1,14 +1,12 @@
 package io.floci.aws.services.cloudhsmv2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudhsmv2.model.Backup;
 import io.floci.aws.services.cloudhsmv2.model.BackupRetentionPolicy;
 import io.floci.aws.services.cloudhsmv2.model.Certificates;
@@ -18,6 +16,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -42,11 +44,13 @@ public class CloudHsmV2JsonHandler {
 
     private final CloudHsmV2Service service;
     private final ObjectMapper objectMapper;
+    private final RegionResolver regionResolver;
 
     @Inject
-    public CloudHsmV2JsonHandler(CloudHsmV2Service service, ObjectMapper objectMapper) {
+    public CloudHsmV2JsonHandler(CloudHsmV2Service service, ObjectMapper objectMapper, RegionResolver regionResolver) {
         this.service = service;
         this.objectMapper = objectMapper;
+        this.regionResolver = regionResolver;
     }
 
     public Response handle(String action, JsonNode request, String region) {
@@ -96,7 +100,7 @@ public class CloudHsmV2JsonHandler {
         BackupRetentionPolicy backupRetentionPolicy = null;
         if (!request.path("BackupRetentionPolicy").isMissingNode()) {
             JsonNode brpNode = request.path("BackupRetentionPolicy");
-            backupRetentionPolicy = new BackupRetentionPolicy(brpNode.path("Type").asText(null), brpNode.path("Value").asText(null));
+            backupRetentionPolicy = new BackupRetentionPolicy(JsonNodes.asText(brpNode.path("Type"), null), JsonNodes.asText(brpNode.path("Value"), null));
         }
 
         Cluster cluster = service.createCluster(hsmType, SubnetIds, sourceBackupId, tags, mode, networkType, backupRetentionPolicy, region);
@@ -350,7 +354,7 @@ public class CloudHsmV2JsonHandler {
         BackupRetentionPolicy backupRetentionPolicy = null;
         if (!request.path("BackupRetentionPolicy").isMissingNode()) {
             JsonNode brpNode = request.path("BackupRetentionPolicy");
-            backupRetentionPolicy = new BackupRetentionPolicy(brpNode.path("Type").asText(null), brpNode.path("Value").asText(null));
+            backupRetentionPolicy = new BackupRetentionPolicy(JsonNodes.asText(brpNode.path("Type"), null), JsonNodes.asText(brpNode.path("Value"), null));
         }
 
         Cluster cluster = service.modifyCluster(clusterId, hsmType, backupRetentionPolicy, region);
@@ -374,8 +378,8 @@ public class CloudHsmV2JsonHandler {
             neverExpires = parseStringList(filters.path("neverExpires"));
         }
 
-        Boolean shared = request.path("Shared").isMissingNode() ? null : request.path("Shared").asBoolean();
-        Boolean sortAscending = request.path("SortAscending").isMissingNode() ? null : request.path("SortAscending").asBoolean();
+        Boolean shared = request.path("Shared").isMissingNode() ? null : JsonNodes.asBoolean(request.path("Shared"), false);
+        Boolean sortAscending = request.path("SortAscending").isMissingNode() ? null : JsonNodes.asBoolean(request.path("SortAscending"), false);
 
         Collection<Backup> backups = service.describeBackups(backupIds, clusterIds, states, sourceBackupIds, neverExpires, shared, sortAscending, region);
 
@@ -473,7 +477,7 @@ public class CloudHsmV2JsonHandler {
     private ObjectNode backupNode(Backup backup, String region) {
         ObjectNode node = objectMapper.createObjectNode();
         node.put("BackupId", backup.getBackupId());
-        node.put("BackupArn", AwsArnUtils.Arn.of("cloudhsm", region, "000000000000",
+        node.put("BackupArn", AwsArnUtils.Arn.of("cloudhsm", region, regionResolver.getAccountId(),
                 "backup/" + backup.getBackupId()).toString());
         node.put("BackupState", backup.getBackupState());
         node.put("ClusterId", backup.getClusterId());
@@ -520,7 +524,7 @@ public class CloudHsmV2JsonHandler {
 
     private String text(JsonNode request, String field) {
         JsonNode node = request.path(field);
-        return node.isMissingNode() || node.isNull() ? null : node.asText(null);
+        return node.isMissingNode() || node.isNull() ? null : JsonNodes.asText(node, null);
     }
 
     private int parseMaxResults(JsonNode request, int maxAllowed) {
@@ -528,7 +532,7 @@ public class CloudHsmV2JsonHandler {
             return maxAllowed;
         }
         try {
-            int max = Integer.parseInt(request.path("MaxResults").asText());
+            int max = Integer.parseInt(JsonNodes.asText(request.path("MaxResults")));
             if (max <= 0 || max > maxAllowed) {
                 throw new AwsException("CloudHsmInvalidRequestException", "MaxResults must be between 1 and " + maxAllowed + ".", 400);
             }
@@ -560,7 +564,7 @@ public class CloudHsmV2JsonHandler {
         }
         List<String> list = new ArrayList<>();
         node.forEach(n -> {
-            String val = n.asText(null);
+            String val = JsonNodes.asText(n, null);
             if (val != null) {
                 list.add(val);
             }
@@ -573,10 +577,10 @@ public class CloudHsmV2JsonHandler {
             return null;
         }
         Map<String, String> map = new LinkedHashMap<>();
-        Iterator<Map.Entry<String, JsonNode>> fields = node.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = node.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> entry = fields.next();
-            map.put(entry.getKey(), entry.getValue().asText());
+            map.put(entry.getKey(), JsonNodes.asText(entry.getValue()));
         }
         return map.isEmpty() ? null : map;
     }
@@ -587,9 +591,9 @@ public class CloudHsmV2JsonHandler {
         }
         Map<String, String> tags = new LinkedHashMap<>();
         for (JsonNode tag : tagsNode) {
-            String key = tag.path("Key").asText(null);
+            String key = JsonNodes.asText(tag.path("Key"), null);
             if (key != null) {
-                tags.put(key, tag.path("Value").asText(null));
+                tags.put(key, JsonNodes.asText(tag.path("Value"), null));
             }
         }
         return tags.isEmpty() ? null : tags;

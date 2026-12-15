@@ -1,12 +1,11 @@
 package io.floci.aws.services.msk.model;
 
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.core.JsonToken;
-import com.fasterxml.jackson.databind.DeserializationContext;
-import com.fasterxml.jackson.databind.JsonDeserializer;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import tools.jackson.core.JsonParser;
+import tools.jackson.core.JsonToken;
+import tools.jackson.databind.DeserializationContext;
+import tools.jackson.databind.ValueDeserializer;
 
-import java.io.IOException;
 import java.math.BigDecimal;
 
 /**
@@ -32,10 +31,10 @@ import java.math.BigDecimal;
  * request body is still being read, before this service's AWS-shaped error handling ever runs.
  */
 @RegisterForReflection
-public class BrokerCountDeserializer extends JsonDeserializer<BrokerCount> {
+public class BrokerCountDeserializer extends ValueDeserializer<BrokerCount> {
 
     @Override
-    public BrokerCount deserialize(JsonParser p, DeserializationContext ctxt) throws IOException {
+    public BrokerCount deserialize(JsonParser p, DeserializationContext ctxt) {
         JsonToken token = p.currentToken();
         if (token == JsonToken.VALUE_NULL) {
             return null;

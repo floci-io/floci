@@ -22,14 +22,17 @@ import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerDetector;
+import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.DockerHostResolver;
+import io.floci.aws.core.common.docker.ExecInput;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.testing.ParallelLocks;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -39,12 +42,16 @@ import org.mockito.InOrder;
 import org.mockito.Mockito;
 
 import java.io.Closeable;
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -52,10 +59,17 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.logging.Handler;
+import java.util.logging.Level;
+import java.util.logging.LogRecord;
+import java.util.logging.Logger;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -112,7 +126,7 @@ class RdsContainerManagerTest {
         assertTrue(RdsContainerManager.buildContainerCmd(
                 DatabaseEngine.MARIADB, "mariadb:11").isEmpty());
         assertTrue(RdsContainerManager.buildContainerCmd(
-                DatabaseEngine.SQLSERVER, "mcr.microsoft.com/mssql/server:2022-latest").isEmpty());
+                DatabaseEngine.SQLSERVER, "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04").isEmpty());
     }
 
     @Test
@@ -191,7 +205,7 @@ class RdsContainerManagerTest {
         assertTrue(RdsContainerManager.buildContainerCmd(
                 DatabaseEngine.POSTGRES, "postgres:18", Map.of("max_connections", "500")).isEmpty());
         assertTrue(RdsContainerManager.buildContainerCmd(
-                DatabaseEngine.SQLSERVER, "mcr.microsoft.com/mssql/server:2022-latest",
+                DatabaseEngine.SQLSERVER, "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04",
                 Map.of("max_connections", "500")).isEmpty());
     }
 
@@ -266,7 +280,7 @@ class RdsContainerManagerTest {
     void sqlServerUsesPersistentDataDirectory() {
         assertEquals("/var/opt/mssql",
                 RdsContainerManager.engineDefaultDataPath(DatabaseEngine.SQLSERVER,
-                        "mcr.microsoft.com/mssql/server:2022-latest"));
+                        "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04"));
     }
 
     @Test
@@ -287,11 +301,11 @@ class RdsContainerManagerTest {
                 new RegionResolver("us-east-1", "000000000000"), mock(ServiceConfigAccess.class));
 
         manager.start("db1", "vol1", DatabaseEngine.SQLSERVER,
-                "mcr.microsoft.com/mssql/server:2022-latest", "sa", "Password123!", null);
+                "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04", "sa", "Password123!", null);
 
         ArgumentCaptor<ContainerSpec> spec = ArgumentCaptor.forClass(ContainerSpec.class);
         verify(lifecycleManager).create(spec.capture());
-        assertEquals("mcr.microsoft.com/mssql/server:2022-latest", spec.getValue().image());
+        assertEquals("mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04", spec.getValue().image());
         assertTrue(spec.getValue().env().contains("ACCEPT_EULA=Y"));
         assertTrue(spec.getValue().env().contains("MSSQL_SA_PASSWORD=Password123!"));
         assertEquals(1433, spec.getValue().portBindings().keySet().iterator().next());
@@ -358,10 +372,10 @@ class RdsContainerManagerTest {
     void postgresMasterInitSqlCreatesTheMasterAsAnOrdinaryRoleThatOwnsItsDatabases() {
         String sql = RdsContainerManager.postgresMasterInitSql("ad\"min", "it's", "appdb");
 
-        assertTrue(sql.startsWith("CREATE ROLE \"ad\"\"min\" WITH LOGIN PASSWORD 'it''s';\n"));
+        assertTrue(sql.startsWith("CREATE ROLE \"ad\"\"min\" WITH LOGIN PASSWORD E'it''s';\n"));
         assertTrue(sql.contains("ALTER ROLE \"ad\"\"min\" WITH LOGIN NOSUPERUSER INHERIT CREATEDB CREATEROLE"
                 + " NOREPLICATION NOBYPASSRLS VALID UNTIL 'infinity';"));
-        assertTrue(sql.contains("GRANT rds_superuser TO \"ad\"\"min\";"));
+        assertTrue(sql.contains("GRANT rds_superuser TO \"ad\"\"min\" WITH ADMIN OPTION;"));
         assertTrue(sql.contains("ALTER DATABASE postgres OWNER TO \"ad\"\"min\";"));
         assertTrue(sql.contains("ALTER DATABASE template1 OWNER TO \"ad\"\"min\";"));
         assertTrue(sql.endsWith("ALTER DATABASE \"appdb\" OWNER TO \"ad\"\"min\";\n"));
@@ -399,6 +413,224 @@ class RdsContainerManagerTest {
     }
 
     @Test
+    void restoreScriptInstallsTheDatabaseFunctionsInEachDatabaseTheDumpConnectsToBeforeItsSchema() throws Exception {
+        Files.writeString(tempDir.resolve("dump.sql"), """
+                CREATE ROLE other;
+                \\connect template1
+                SELECT 1;
+                \\connect -reuse-previous=on "dbname='app db'"
+                CREATE VIEW changes AS SELECT 1;
+                """);
+        writeStubPsql("""
+                while [ $# -gt 0 ]; do
+                  if [ "$1" = -f ]; then
+                    cp "$2" "$CAPTURE/replayed.sql"
+                    cp "$CAPTURE/database-functions.sql" "$CAPTURE/installed.sql"
+                  fi
+                  shift
+                done
+                """);
+
+        runStubbedScript(RdsContainerManager.postgresRestoreScript());
+
+        String install = "\\i " + tempDir + "/database-functions.sql\n";
+        assertEquals("CREATE ROLE other;\n\\connect template1\n" + install + "SELECT 1;\n"
+                        + "\\connect -reuse-previous=on \"dbname='app db'\"\n" + install
+                        + "CREATE VIEW changes AS SELECT 1;\n",
+                Files.readString(tempDir.resolve("replayed.sql")));
+        assertEquals(RdsContainerManager.postgresDatabaseFunctionsSql(),
+                Files.readString(tempDir.resolve("installed.sql")));
+    }
+
+    @Test
+    void databaseFunctionsScriptRunsTheSqlAsTheSuperuserInEveryDatabaseItListsWhateverItsName() throws Exception {
+        writeStubPsql("""
+                while [ $# -gt 0 ]; do
+                  case "$1" in
+                    -U) user=$2 ;;
+                    -o) out=$2 ;;
+                    -c) sql=$2 ;;
+                  esac
+                  shift
+                done
+                if [ -n "$out" ]; then
+                  printf 'postgres\\0odd\\nname \\0template1\\0' > "$out"
+                  exit 0
+                fi
+                printf '%s:%s\\0' "$user" "$PGDATABASE" >> "$CAPTURE/runs"
+                printf '%s' "$sql" > "$CAPTURE/sql"
+                """);
+
+        runStubbedScript(RdsContainerManager.postgresDatabaseFunctionsScript());
+
+        assertEquals("admin:postgres\0admin:odd\nname \0admin:template1\0",
+                Files.readString(tempDir.resolve("runs")));
+        assertEquals(RdsContainerManager.postgresDatabaseFunctionsSql().stripTrailing(),
+                Files.readString(tempDir.resolve("sql")));
+    }
+
+    @Test
+    void untrustedExtensionControlsScriptMarksOnlyTheListedControlsTrustedAndIsRepeatable() throws Exception {
+        Path extension = Files.createDirectories(tempDir.resolve("share/extension"));
+        Files.writeString(extension.resolve("dblink.control"), "comment = 'x'\nrelocatable = true");
+        Files.writeString(extension.resolve("dblink--1.1.control"), "trusted = false\nrelocatable = true\n");
+        Files.writeString(extension.resolve("dblink--1.2.control"), "relocatable = true\n");
+        Files.writeString(extension.resolve("pg_stat_statements.control"), "trusted = false\ntrusted = false\n");
+        Files.writeString(extension.resolve("file_fdw.control"), "comment = 'y'\n");
+        writeStubPsql("printf '160004\\n'\n");
+        writeStubPgConfig();
+
+        assertEquals(0, runControlsScript());
+        assertEquals(0, runControlsScript());
+
+        assertEquals("comment = 'x'\nrelocatable = true\ntrusted = true\n",
+                Files.readString(extension.resolve("dblink.control")));
+        assertEquals("trusted = true\nrelocatable = true\n", Files.readString(extension.resolve("dblink--1.1.control")));
+        assertEquals("relocatable = true\n", Files.readString(extension.resolve("dblink--1.2.control")));
+        assertEquals("trusted = true\n", Files.readString(extension.resolve("pg_stat_statements.control")));
+        assertEquals("comment = 'y'\n", Files.readString(extension.resolve("file_fdw.control")));
+        assertFalse(Files.exists(extension.resolve("vector.control")));
+        try (Stream<Path> files = Files.list(extension)) {
+            assertEquals(5, files.count());
+        }
+    }
+
+    @Test
+    void untrustedExtensionControlsScriptLeavesAServerBeforeVersion13Alone() throws Exception {
+        Path extension = Files.createDirectories(tempDir.resolve("share/extension"));
+        Files.writeString(extension.resolve("dblink.control"), "relocatable = true\n");
+        writeStubPsql("printf '120015\\n'\n");
+        writeStubPgConfig();
+
+        assertEquals(0, runControlsScript());
+
+        assertEquals("relocatable = true\n", Files.readString(extension.resolve("dblink.control")));
+    }
+
+    @Test
+    void untrustedExtensionControlsScriptFailsWherePgConfigFails() throws Exception {
+        Path extension = Files.createDirectories(tempDir.resolve("share/extension"));
+        Files.writeString(extension.resolve("dblink.control"), "relocatable = true\n");
+        writeStubPsql("printf '160004\\n'\n");
+        Files.writeString(tempDir.resolve("pg_config"), "#!/bin/sh\nexit 1\n");
+        assertTrue(tempDir.resolve("pg_config").toFile().setExecutable(true));
+
+        assertNotEquals(0, runControlsScript());
+        assertEquals("relocatable = true\n", Files.readString(extension.resolve("dblink.control")));
+    }
+
+    @Test
+    void untrustedExtensionControlsScriptFailsWhereTheExtensionDirectoryIsReadOnly() throws Exception {
+        Path extension = Files.createDirectories(tempDir.resolve("share/extension"));
+        Files.writeString(extension.resolve("dblink.control"), "relocatable = true\n");
+        writeStubPsql("printf '160004\\n'\n");
+        writeStubPgConfig();
+        assertTrue(extension.toFile().setWritable(false));
+        try {
+            Assumptions.assumeFalse(Files.isWritable(extension), "the runner ignores directory permissions");
+            assertNotEquals(0, runControlsScript());
+            assertEquals("relocatable = true\n", Files.readString(extension.resolve("dblink.control")));
+        } finally {
+            assertTrue(extension.toFile().setWritable(true));
+        }
+    }
+
+    @Test
+    void controlsFailureLeavesThemUntrustedWarnsAndRunsTheScriptOnce() {
+        RdsContainerManager manager = Mockito.spy(new RdsContainerManager(
+                mock(ContainerBuilder.class), mock(ContainerLifecycleManager.class),
+                mock(ContainerLogStreamer.class), mock(ContainerDetector.class), mock(EmulatorConfig.class),
+                new RegionResolver("us-east-1", "000000000000"), mock(ServiceConfigAccess.class)));
+        Mockito.doReturn(new ContainerExec.Result(127, "", "sh: pg_config: not found", false))
+                .when(manager).execInContainer(eq("container-id"), any(), ArgumentMatchers.anyInt());
+        List<String> warnings = new ArrayList<>();
+        Logger logger = Logger.getLogger(RdsContainerManager.class.getName());
+        Handler handler = new Handler() {
+            @Override
+            public void publish(LogRecord record) {
+                if (record.getLevel().intValue() >= Level.WARNING.intValue()) {
+                    warnings.add(record.getMessage() + " " + Arrays.toString(record.getParameters()));
+                }
+            }
+
+            @Override
+            public void flush() {
+            }
+
+            @Override
+            public void close() {
+            }
+        };
+        logger.addHandler(handler);
+        try {
+            assertDoesNotThrow(() -> manager.prepareUntrustedExtensionControls("floci-rds-db1", "container-id", "admin"));
+        } finally {
+            logger.removeHandler(handler);
+        }
+
+        verify(manager, times(1)).execInContainer(eq("container-id"), any(), ArgumentMatchers.anyInt());
+        assertEquals(1, warnings.size(), warnings.toString());
+        assertTrue(warnings.getFirst().contains("floci-rds-db1") && warnings.getFirst().contains("pg_config: not found"),
+                warnings.getFirst());
+    }
+
+    @Test
+    void controlsExecExceptionDoesNotFailTheStartEither() {
+        RdsContainerManager manager = Mockito.spy(new RdsContainerManager(
+                mock(ContainerBuilder.class), mock(ContainerLifecycleManager.class),
+                mock(ContainerLogStreamer.class), mock(ContainerDetector.class), mock(EmulatorConfig.class),
+                new RegionResolver("us-east-1", "000000000000"), mock(ServiceConfigAccess.class)));
+        Mockito.doThrow(new IllegalStateException("exec refused"))
+                .when(manager).execInContainer(eq("container-id"), any(), ArgumentMatchers.anyInt());
+
+        assertDoesNotThrow(() -> manager.prepareUntrustedExtensionControls("floci-rds-db1", "container-id", "admin"));
+
+        verify(manager, times(1)).execInContainer(eq("container-id"), any(), ArgumentMatchers.anyInt());
+    }
+
+    @Test
+    void extensionGuardNamesExactlyTheUntrustedExtensions() {
+        String sql = RdsContainerManager.postgresExtensionPrivilegeSql();
+
+        assertTrue(sql.contains("ANY ('{" + String.join(",", RdsContainerManager.UNTRUSTED_EXTENSIONS)
+                + "}'::name[])"));
+        assertFalse(sql.contains("@UNTRUSTED_EXTENSIONS@"));
+    }
+
+    private void writeStubPgConfig() throws IOException {
+        Path pgConfig = tempDir.resolve("pg_config");
+        Files.writeString(pgConfig, "#!/bin/sh\nprintf '%s\\n' \"" + tempDir + "/share\"\n");
+        assertTrue(pgConfig.toFile().setExecutable(true));
+    }
+
+    private int runControlsScript() throws Exception {
+        ProcessBuilder builder = new ProcessBuilder("sh", "-c",
+                RdsContainerManager.postgresUntrustedExtensionControlsScript(), "sh", "admin")
+                .redirectErrorStream(true);
+        builder.environment().put("PATH", tempDir + ":" + System.getenv("PATH"));
+        Process process = builder.start();
+        process.getInputStream().readAllBytes();
+        return process.waitFor();
+    }
+
+    private void writeStubPsql(String body) throws IOException {
+        Path psql = tempDir.resolve("psql");
+        Files.writeString(psql, "#!/bin/sh\n" + body + "exit 0\n");
+        assertTrue(psql.toFile().setExecutable(true));
+    }
+
+    /** Runs {@code script} as the superuser admin, its files under the temp directory and psql stubbed. */
+    private void runStubbedScript(String script) throws Exception {
+        ProcessBuilder builder = new ProcessBuilder("sh", "-c", script.replace("/tmp/", tempDir + "/"), "sh",
+                "admin").redirectErrorStream(true);
+        builder.environment().put("CAPTURE", tempDir.toString());
+        builder.environment().put("PATH", tempDir + ":" + System.getenv("PATH"));
+        Process process = builder.start();
+        String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        assertEquals(0, process.waitFor(), output);
+    }
+
+    @Test
     void mysqlMasterGrantSqlGrantsGlobalPrivilegesWithGrantOption() {
         String sql = RdsContainerManager.mysqlMasterGrantSql("admin");
 
@@ -417,27 +649,72 @@ class RdsContainerManagerTest {
 
     @Test
     void passwordRotationCommandRunsAsTheMasterUserWithTheOldPassword() {
-        String[] mysql = RdsContainerManager.passwordRotationCommand(
+        RdsContainerManager.ExecCommand mysql = RdsContainerManager.passwordRotationCommand(
                 DatabaseEngine.MYSQL, "admin", "old-pass", "new-pass");
-        assertEquals("mysql", mysql[0]);
-        assertEquals("-uadmin", mysql[1]);
-        assertEquals("-pold-pass", mysql[2]);
-        assertEquals("SET PASSWORD = 'new-pass';", mysql[4]);
+        assertEquals(List.of("mysql", "-uadmin"), client(mysql));
+        assertEquals(List.of("MYSQL_PWD=old-pass", ExecInput.environment("SET PASSWORD = 'new-pass';")),
+                mysql.env());
 
-        assertEquals("mariadb", RdsContainerManager.passwordRotationCommand(
-                DatabaseEngine.MARIADB, "admin", "old-pass", "new-pass")[0]);
+        assertEquals(List.of("mariadb", "-uadmin"), client(RdsContainerManager.passwordRotationCommand(
+                DatabaseEngine.MARIADB, "admin", "old-pass", "new-pass")));
 
         // PostgreSQL: local socket connections are trusted, so no old password appears at all.
-        String[] postgres = RdsContainerManager.passwordRotationCommand(
+        RdsContainerManager.ExecCommand postgres = RdsContainerManager.passwordRotationCommand(
                 DatabaseEngine.POSTGRES, "admin", "old-pass", "new-pass");
-        assertEquals("psql", postgres[0]);
-        assertEquals("ALTER ROLE \"admin\" WITH PASSWORD 'new-pass';", postgres[postgres.length - 1]);
+        assertEquals(List.of("psql", "-X", "-q", "-1", "-v", "ON_ERROR_STOP=1", "-U", "admin", "-d", "postgres",
+                "-f", "-"), client(postgres));
+        assertEquals(List.of(ExecInput.environment("ALTER ROLE \"admin\" WITH PASSWORD E'new-pass';")),
+                postgres.env());
 
-        String[] sqlServer = RdsContainerManager.passwordRotationCommand(
+        RdsContainerManager.ExecCommand sqlServer = RdsContainerManager.passwordRotationCommand(
                 DatabaseEngine.SQLSERVER, "admin", "old-pass", "new-pass");
-        assertEquals("admin", sqlServer[5]);
-        assertEquals("old-pass", sqlServer[7]);
-        assertTrue(sqlServer[9].contains("ALTER LOGIN [admin]"));
+        assertEquals(List.of("/opt/mssql-tools18/bin/sqlcmd", "-S", "127.0.0.1", "-C", "-U", "admin",
+                "-i", "/dev/stdin"), client(sqlServer));
+        assertEquals(List.of("SQLCMDPASSWORD=old-pass", ExecInput.environment(
+                "ALTER LOGIN [admin] WITH PASSWORD = N'new-pass' OLD_PASSWORD = N'old-pass';\nGO")),
+                sqlServer.env());
+    }
+
+    @Test
+    void aPostgresBackendsPasswordsStayOffEveryExecCommandLine() {
+        ExecCreateCmd execs = mock(ExecCreateCmd.class, RETURNS_SELF);
+        RdsContainerManager manager = managerOn(recordingDockerClient(execs, "rdsadmin\n"), 5432);
+
+        RdsContainerHandle handle = manager.start("db1", "vol1", DatabaseEngine.POSTGRES, "postgres:16-alpine",
+                "admin", "Master-Secret-1", "db");
+        manager.restorePostgresSnapshot("container-id", "admin", "-- dump\n");
+
+        String generated = handle.getPostgresSuperuser().password();
+        assertEquals("rdsadmin", handle.getPostgresSuperuser().user());
+        assertNoCommandLineNames(execs, generated, "Master-Secret-1");
+        assertEquals(2, execEnvironments(execs).stream().filter(env -> env.contains(generated)).count(),
+                "the start and the restore each set the generated password");
+    }
+
+    @Test
+    void aSqlServerMastersPasswordStaysOffEveryExecCommandLine() {
+        ExecCreateCmd execs = mock(ExecCreateCmd.class, RETURNS_SELF);
+        RdsContainerManager manager = managerOn(recordingDockerClient(execs, ""), 1433);
+
+        manager.start("db1", "vol1", DatabaseEngine.SQLSERVER,
+                "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04", "admin", "Master-Secret-1", null);
+
+        assertOnlyInTheEnvironment(execs, "Master-Secret-1");
+    }
+
+    @Test
+    void aRotationsPasswordsStayOffEveryExecCommandLine() {
+        for (DatabaseEngine engine : List.of(DatabaseEngine.POSTGRES, DatabaseEngine.MYSQL, DatabaseEngine.MARIADB,
+                DatabaseEngine.SQLSERVER)) {
+            ExecCreateCmd execs = mock(ExecCreateCmd.class, RETURNS_SELF);
+            RdsContainerManager manager = managerOn(recordingDockerClient(execs, ""), 5432);
+
+            manager.rotateMasterPassword("db1", "container-id", engine, "admin", "Old-Secret-1", "New-Secret-2");
+
+            List<String> secrets = engine == DatabaseEngine.POSTGRES
+                    ? List.of("New-Secret-2") : List.of("Old-Secret-1", "New-Secret-2");
+            assertOnlyInTheEnvironment(execs, secrets.toArray(String[]::new));
+        }
     }
 
     @Test
@@ -447,8 +724,11 @@ class RdsContainerManagerTest {
         // MariaDB only accepts the PASSWORD() form.
         assertEquals("SET PASSWORD = PASSWORD('a\\'b');",
                 RdsContainerManager.mysqlPasswordRotationSql(DatabaseEngine.MARIADB, "a'b"));
-        assertEquals("ALTER ROLE \"we\"\"ird\" WITH PASSWORD 'a''b';",
+        assertEquals("ALTER ROLE \"we\"\"ird\" WITH PASSWORD E'a''b';",
                 RdsContainerManager.postgresPasswordRotationSql("we\"ird", "a'b"));
+        // An escape string, so a backslash before the quote cannot end it with standard_conforming_strings off.
+        assertEquals("ALTER ROLE \"admin\" WITH PASSWORD E'a\\\\'';\\\\! id';",
+                RdsContainerManager.postgresPasswordRotationSql("admin", "a\\';\\! id"));
     }
 
     @Test
@@ -1826,6 +2106,103 @@ class RdsContainerManagerTest {
         when(inspectExec.exec()).thenReturn(inspected);
         when(dockerClient.inspectExecCmd(anyString())).thenReturn(inspectExec);
         return dockerClient;
+    }
+
+    /** A manager whose backend, {@code container-id}, listens on {@code port} and runs on {@code dockerClient}. */
+    private RdsContainerManager managerOn(DockerClient dockerClient, int port) {
+        EmulatorConfig config = config(tempDir.resolve("host-root"));
+        ContainerLifecycleManager lifecycleManager = mock(ContainerLifecycleManager.class);
+        stubStarts(lifecycleManager, new ContainerLifecycleManager.ContainerInfo(
+                "container-id", Map.of(port, new ContainerLifecycleManager.EndpointInfo("db1", port))));
+        when(lifecycleManager.getDockerClient()).thenReturn(dockerClient);
+        ContainerLogStreamer logStreamer = mock(ContainerLogStreamer.class);
+        lenient().when(logStreamer.generateLogStreamName(any())).thenReturn("log-stream");
+        return new RdsContainerManager(
+                new ContainerBuilder(config, mock(DockerHostResolver.class), mock(EmbeddedDnsServer.class)),
+                lifecycleManager, logStreamer, mock(ContainerDetector.class), config,
+                new RegionResolver("us-east-1", "000000000000"), mock(ServiceConfigAccess.class));
+    }
+
+    /**
+     * A Docker client on which every exec prints {@code stdout} and succeeds and every copy into a container is
+     * read in full, which leaves each exec it creates on {@code execs}.
+     */
+    private static DockerClient recordingDockerClient(ExecCreateCmd execs, String stdout) {
+        DockerClient dockerClient = mock(DockerClient.class);
+        ExecCreateCmdResponse created = mock(ExecCreateCmdResponse.class);
+        when(created.getId()).thenReturn("exec");
+        when(execs.exec()).thenReturn(created);
+        when(dockerClient.execCreateCmd(anyString())).thenReturn(execs);
+        ExecStartCmd startCmd = mock(ExecStartCmd.class);
+        when(startCmd.exec(any())).thenAnswer(invocation -> {
+            ResultCallback.Adapter<Frame> callback = invocation.getArgument(0);
+            if (!stdout.isEmpty()) {
+                callback.onNext(new Frame(StreamType.STDOUT, stdout.getBytes(StandardCharsets.UTF_8)));
+            }
+            callback.onComplete();
+            return callback;
+        });
+        when(dockerClient.execStartCmd(anyString())).thenReturn(startCmd);
+        InspectExecCmd inspectExec = mock(InspectExecCmd.class);
+        InspectExecResponse inspected = mock(InspectExecResponse.class);
+        when(inspected.getExitCodeLong()).thenReturn(0L);
+        when(inspectExec.exec()).thenReturn(inspected);
+        when(dockerClient.inspectExecCmd(anyString())).thenReturn(inspectExec);
+        CopyArchiveToContainerCmd copyCmd = mock(CopyArchiveToContainerCmd.class, RETURNS_SELF);
+        List<InputStream> archives = new ArrayList<>();
+        when(copyCmd.withTarInputStream(any())).thenAnswer(invocation -> {
+            archives.add(invocation.getArgument(0));
+            return copyCmd;
+        });
+        when(copyCmd.exec()).thenAnswer(invocation -> {
+            archives.getLast().transferTo(OutputStream.nullOutputStream());
+            return null;
+        });
+        when(dockerClient.copyArchiveToContainerCmd(any())).thenReturn(copyCmd);
+        return dockerClient;
+    }
+
+    /** No exec created on {@code execs} names any of {@code secrets} on its command line. */
+    private static void assertNoCommandLineNames(ExecCreateCmd execs, String... secrets) {
+        List<String> commandLines = execCommandLines(execs);
+        assertFalse(commandLines.isEmpty(), "no exec was created");
+        for (String secret : secrets) {
+            assertNotNull(secret);
+            for (String commandLine : commandLines) {
+                assertFalse(commandLine.contains(secret), commandLine);
+            }
+        }
+    }
+
+    /** As {@link #assertNoCommandLineNames}, each of {@code secrets} reaching an exec through its environment. */
+    private static void assertOnlyInTheEnvironment(ExecCreateCmd execs, String... secrets) {
+        assertNoCommandLineNames(execs, secrets);
+        List<String> environments = execEnvironments(execs);
+        for (String secret : secrets) {
+            assertTrue(environments.stream().anyMatch(environment -> environment.contains(secret)),
+                    secret + " reached no exec");
+        }
+    }
+
+    private static List<String> execCommandLines(ExecCreateCmd execs) {
+        return Mockito.mockingDetails(execs).getInvocations().stream()
+                .filter(invocation -> invocation.getMethod().getName().equals("withCmd"))
+                .map(invocation -> String.join(" ", (String[]) invocation.getRawArguments()[0]))
+                .toList();
+    }
+
+    private static List<String> execEnvironments(ExecCreateCmd execs) {
+        return Mockito.mockingDetails(execs).getInvocations().stream()
+                .filter(invocation -> invocation.getMethod().getName().equals("withEnv"))
+                .map(invocation -> String.join("\n", invocation.<List<String>>getArgument(0)))
+                .toList();
+    }
+
+    /** The client {@code command} pipes its input into, once it is checked to run through {@link ExecInput}. */
+    private static List<String> client(RdsContainerManager.ExecCommand command) {
+        List<String> cmd = List.of(command.cmd());
+        assertEquals(List.of(ExecInput.command()), cmd.subList(0, 4));
+        return cmd.subList(4, cmd.size());
     }
 
     /** {@code containerId} has stopped after writing {@code log}. */

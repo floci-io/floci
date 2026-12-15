@@ -1,10 +1,12 @@
 package io.floci.aws.services.networkfirewall;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsErrorResponse;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.Pagination;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
 
 @ApplicationScoped
 public class NetworkFirewallJsonHandler {
@@ -57,12 +59,19 @@ public class NetworkFirewallJsonHandler {
                     textOrNull(request, "ResourceArn"), request.get("Tags"), region));
             case "UntagResource" -> ok(service.untagResource(
                     textOrNull(request, "ResourceArn"), request.get("TagKeys"), region));
-            case "ListTagsForResource" -> ok(service.listTagsForResource(textOrNull(request, "ResourceArn"), region));
+            case "ListTagsForResource" -> ok(listTags(request, region));
             default -> Response.status(400)
                     .entity(new AwsErrorResponse("UnknownOperationException",
                             "Unknown operation: NetworkFirewall_20201112." + action))
                     .build();
         };
+    }
+
+    private JsonNode listTags(JsonNode request, String region) {
+        NetworkFirewallRequestShapes.checkListTagsForResource(request);
+        return service.listTagsForResource(textOrNull(request, "ResourceArn"),
+                Pagination.parseMaxResults(request, "MaxResults", "InvalidRequestException"),
+                Pagination.parseNextToken(request, "NextToken", "InvalidRequestException"), region);
     }
 
     private static Response ok(JsonNode entity) {
@@ -71,6 +80,6 @@ public class NetworkFirewallJsonHandler {
 
     private static String textOrNull(JsonNode request, String field) {
         JsonNode value = request == null ? null : request.get(field);
-        return value == null || value.isNull() ? null : value.asText();
+        return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 }

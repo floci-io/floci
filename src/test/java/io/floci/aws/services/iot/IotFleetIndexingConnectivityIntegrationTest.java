@@ -1,21 +1,32 @@
 package io.floci.aws.services.iot;
 
 import io.floci.aws.testing.S3EnforceAuthProfile;
+import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.common.mapper.TypeRef;
 import org.eclipse.microprofile.config.inject.ConfigProperty;
 import org.eclipse.paho.client.mqttv3.MqttClient;
 import org.eclipse.paho.client.mqttv3.MqttConnectOptions;
 import org.eclipse.paho.client.mqttv3.persist.MemoryPersistence;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.iot.IotClient;
+import software.amazon.awssdk.services.iot.model.GetThingConnectivityDataResponse;
 
+import java.net.URI;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
 
 import static io.restassured.RestAssured.given;
+import static org.awaitility.Awaitility.await;
 import static org.hamcrest.Matchers.contains;
+import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -30,6 +41,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestProfile(S3EnforceAuthProfile.class)
 class IotFleetIndexingConnectivityIntegrationTest {
 
+    @TestHTTPResource
+    URI endpoint;
+
     @ConfigProperty(name = "floci.services.iot.mqtt.port")
     int mqttPort;
     private static final String INDEXING = """
@@ -37,11 +51,22 @@ class IotFleetIndexingConnectivityIntegrationTest {
         """;
 
     @Test
+    void disabledConnectivityIndexReportsHowToEnableIt() {
+        String account = "AWS4-HMAC-SHA256 Credential=111100000013/20260215/us-east-1/iot/aws4_request, "
+                + "SignedHeaders=host, Signature=abc";
+        given().header("Authorization", account).contentType("application/json").body("{}")
+                .post("/things/index-disabled/connectivity-data").then().statusCode(400)
+                .body("message", equalTo("connectivity indexing has not been enabled on AWS_Things index. "
+                        + "Please update your indexing configuration and wait for the index to become active."));
+    }
+
+    @Test
     void searchReportsTheMqttSessionOfTheThingsClientId() throws Exception {
         String thingName = "fleet-connectivity-" + System.nanoTime();
         given().contentType("application/json").body(INDEXING).when().post("/indexing/config").then().statusCode(200);
         given().contentType("application/json").body("{}").when().post("/things/" + thingName).then().statusCode(200);
         assertEquals(Map.of("clientId", thingName, "connected", false, "timestamp", 0), connectivity(null, thingName));
+        assertEquals(Map.of("thingName", thingName, "connected", false), deviceConnectivity(thingName));
 
         MqttClient client = new MqttClient(brokerUri(), thingName, new MemoryPersistence());
         client.setTimeToWait(10_000);
@@ -50,6 +75,21 @@ class IotFleetIndexingConnectivityIntegrationTest {
         long afterConnect = System.currentTimeMillis();
         Map<String, Object> connected = connectivity(null, thingName);
         long connectedAt = ((Number) connected.get("timestamp")).longValue();
+        try (IotClient iot = IotClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
+                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create("test", "test")))
+                .build()) {
+            GetThingConnectivityDataResponse device = iot.getThingConnectivityData(r -> r.thingName(thingName)
+                    .includeSocketInformation(true));
+            assertNull(device.sourceIp());
+            assertNull(device.sourcePort());
+            assertNull(device.targetIp());
+            assertNull(device.targetPort());
+            assertNull(device.vpcEndpointId());
+            assertEquals(thingName, device.thingName());
+            assertTrue(device.connected());
+            assertEquals("NONE", device.disconnectReasonAsString());
+            assertEquals(Instant.ofEpochMilli(connectedAt), device.timestamp());
+        }
         assertTrue(connectedAt >= beforeConnect && connectedAt <= afterConnect, "connect timestamp " + connectedAt);
         assertEquals(Map.of("connected", true, "timestamp", connected.get("timestamp"), "keepAliveDuration", 30,
                 "cleanSession", true, "clientId", thingName), connected);
@@ -70,9 +110,14 @@ class IotFleetIndexingConnectivityIntegrationTest {
                 .when().post("/things/" + thingName).then().statusCode(200);
         assertEquals(Map.of("clientId", thingName, "connected", false, "timestamp", 0),
                 connectivity(otherAccount, thingName));
+        assertEquals(Map.of("thingName", thingName, "connected", false), given()
+                .header("Authorization", otherAccount).contentType("application/json").body("{}")
+                .post("/things/{name}/connectivity-data", thingName)
+                .then().statusCode(200).extract().as(new TypeRef<Map<String, Object>>() {}));
 
         client.disconnect();
         Map<String, Object> disconnected = awaitDisconnected(thingName);
+        assertEquals("CLIENT_INITIATED_DISCONNECT", deviceConnectivity(thingName).get("disconnectReason"));
         assertTrue(((Number) disconnected.get("timestamp")).longValue() >= connectedAt);
         assertEquals(Map.of("connected", false, "timestamp", disconnected.get("timestamp"),
                 "disconnectReason", "CLIENT_INITIATED_DISCONNECT", "keepAliveDuration", 30, "cleanSession", true,
@@ -110,6 +155,12 @@ class IotFleetIndexingConnectivityIntegrationTest {
         deleted.close(true);
     }
 
+    private static Map<String, Object> deviceConnectivity(String thingName) {
+        return given().contentType("application/json").body("{}")
+                .post("/things/{name}/connectivity-data", thingName)
+                .then().statusCode(200).extract().as(new TypeRef<Map<String, Object>>() {});
+    }
+
     private static Map<String, Object> connectivity(String authorization, String thingName) {
         return given()
             .headers(authorization == null ? Map.of() : Map.of("Authorization", authorization))
@@ -123,15 +174,10 @@ class IotFleetIndexingConnectivityIntegrationTest {
     }
 
     /** The broker learns of a disconnect on its event loop, a moment after the client returns. */
-    private static Map<String, Object> awaitDisconnected(String thingName) throws InterruptedException {
-        Instant deadline = Instant.now().plus(Duration.ofSeconds(5));
-        Map<String, Object> state = connectivity(null, thingName);
-        while (Boolean.TRUE.equals(state.get("connected")) && Instant.now().isBefore(deadline)) {
-            Thread.sleep(25);
-            state = connectivity(null, thingName);
-        }
-        assertEquals(false, state.get("connected"));
-        return state;
+    private static Map<String, Object> awaitDisconnected(String thingName) {
+        return await("the fleet index to report " + thingName + " disconnected")
+                .pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(25)).atMost(Duration.ofSeconds(5))
+                .until(() -> connectivity(null, thingName), state -> Boolean.FALSE.equals(state.get("connected")));
     }
 
     private static MqttConnectOptions options(int keepAliveSeconds, boolean cleanSession) {

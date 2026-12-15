@@ -1,8 +1,9 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.ec2.model.LaunchTemplateData;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -58,7 +59,7 @@ final class Ec2CfnMetadataOptions {
         options.setInstanceMetadataTags(member(block, INSTANCE_METADATA_TAGS));
         JsonNode hopLimit = block.path(HOP_LIMIT);
         if (hopLimit.isInt()) {
-            options.setHttpPutResponseHopLimit(hopLimit.intValue());
+            options.setHttpPutResponseHopLimit(JsonNodes.intValue(hopLimit));
         }
         return options;
     }
@@ -155,6 +156,6 @@ final class Ec2CfnMetadataOptions {
         if (value == null || value.isNull()) {
             return null;
         }
-        return value.asText();
+        return JsonNodes.asText(value);
     }
 }

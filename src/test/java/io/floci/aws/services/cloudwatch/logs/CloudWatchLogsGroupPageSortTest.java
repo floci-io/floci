@@ -1,13 +1,14 @@
 package io.floci.aws.services.cloudwatch.logs;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.cloudwatch.logs.model.LogGroup;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -45,7 +46,7 @@ class CloudWatchLogsGroupPageSortTest {
         CloudWatchLogsService service = new CloudWatchLogsService(groupStore,
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 10_000, resolver);
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         CloudWatchLogsHandler handler = new CloudWatchLogsHandler(service,
                 new CloudWatchLogsCrossAccountService(new InMemoryStorage<>(), new InMemoryStorage<>(), resolver, mapper),
                 new CloudWatchLogsMetricFilterService(service, mock(CloudWatchMetricsService.class), resolver), mapper);
@@ -55,8 +56,8 @@ class CloudWatchLogsGroupPageSortTest {
             try (Response response = handler.handle("DescribeLogGroups", mapper.createObjectNode(), "us-east-1")) {
                 ObjectNode entity = (ObjectNode) response.getEntity();
                 assertEquals(50, entity.path("logGroups").size());
-                assertEquals("group-000", entity.path("logGroups").get(0).path("logGroupName").asText());
-                assertEquals("group-049", entity.path("logGroups").get(49).path("logGroupName").asText());
+                assertEquals("group-000", entity.path("logGroups").get(0).path("logGroupName").asString());
+                assertEquals("group-049", entity.path("logGroups").get(49).path("logGroupName").asString());
                 assertTrue(entity.has("nextToken"));
             }
             measurements.add(nameReads.get());

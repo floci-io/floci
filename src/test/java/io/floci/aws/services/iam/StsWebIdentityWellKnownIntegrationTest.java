@@ -1,10 +1,11 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigInteger;
 import java.net.URI;
@@ -46,7 +47,7 @@ class StsWebIdentityWellKnownIntegrationTest {
     private static final String TOKEN =
             "GetWebIdentityTokenResponse.GetWebIdentityTokenResult.WebIdentityToken";
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** A request signed as {@code account} for {@code service}. */
     private static RequestSpecification signed(String account, String service) {
@@ -95,7 +96,7 @@ class StsWebIdentityWellKnownIntegrationTest {
 
     private static JsonNode keyById(JsonNode keySet, String kid) {
         for (JsonNode key : keySet.path("keys")) {
-            if (kid.equals(key.path("kid").asText())) {
+            if (kid.equals(key.path("kid").asString())) {
                 return key;
             }
         }
@@ -108,14 +109,14 @@ class StsWebIdentityWellKnownIntegrationTest {
 
     /** The verification key rebuilt from nothing but its JWK. */
     private static PublicKey fromJwk(JsonNode jwk) throws Exception {
-        if ("RSA".equals(jwk.path("kty").asText())) {
+        if ("RSA".equals(jwk.path("kty").asString())) {
             return KeyFactory.getInstance("RSA").generatePublic(new RSAPublicKeySpec(
-                    unsigned(jwk.path("n").asText()), unsigned(jwk.path("e").asText())));
+                    unsigned(jwk.path("n").asString()), unsigned(jwk.path("e").asString())));
         }
-        assertEquals("P-384", jwk.path("crv").asText());
+        assertEquals("P-384", jwk.path("crv").asString());
         AlgorithmParameters parameters = AlgorithmParameters.getInstance("EC");
         parameters.init(new ECGenParameterSpec("secp384r1"));
-        ECPoint point = new ECPoint(unsigned(jwk.path("x").asText()), unsigned(jwk.path("y").asText()));
+        ECPoint point = new ECPoint(unsigned(jwk.path("x").asString()), unsigned(jwk.path("y").asString()));
         return KeyFactory.getInstance("EC").generatePublic(
                 new ECPublicKeySpec(point, parameters.getParameterSpec(ECParameterSpec.class)));
     }
@@ -123,8 +124,8 @@ class StsWebIdentityWellKnownIntegrationTest {
     /** Verifies {@code token} the way a relying party does: by its {@code kid}, from the key set. */
     private static void assertVerifies(String token, JsonNode keySet) throws Exception {
         JsonNode header = jwt(token, 0);
-        JsonNode jwk = keyById(keySet, header.path("kid").asText());
-        String signatureAlgorithm = switch (header.path("alg").asText()) {
+        JsonNode jwk = keyById(keySet, header.path("kid").asString());
+        String signatureAlgorithm = switch (header.path("alg").asString()) {
             case "RS256" -> "SHA256withRSA";
             case "ES384" -> "SHA384withECDSAinP1363Format";
             default -> throw new AssertionError("unexpected alg " + header);
@@ -134,7 +135,7 @@ class StsWebIdentityWellKnownIntegrationTest {
         verifier.initVerify(fromJwk(jwk));
         verifier.update((parts[0] + "." + parts[1]).getBytes(StandardCharsets.US_ASCII));
         assertTrue(verifier.verify(Base64.getUrlDecoder().decode(parts[2])),
-                header.path("alg").asText() + " token does not verify against its published key");
+                header.path("alg").asString() + " token does not verify against its published key");
     }
 
     /**
@@ -145,7 +146,7 @@ class StsWebIdentityWellKnownIntegrationTest {
     void theDiscoveryDocumentNamesTheTokensIssuerAndAKeySetFlociServes() throws Exception {
         String issuer = enabledIssuer("555555555551");
         String token = token("555555555551", "RS256");
-        assertEquals(issuer, jwt(token, 1).path("iss").asText());
+        assertEquals(issuer, jwt(token, 1).path("iss").asString());
 
         String jwksUri = given().when().get(base(issuer) + "openid-configuration")
                 .then().statusCode(200)
@@ -171,15 +172,15 @@ class StsWebIdentityWellKnownIntegrationTest {
         assertVerifies(rs256, keySet);
         assertVerifies(es384, keySet);
 
-        JsonNode ec = keyById(keySet, jwt(es384, 0).path("kid").asText());
-        assertEquals("EC", ec.path("kty").asText());
-        assertEquals("ES384", ec.path("alg").asText());
-        assertEquals("sig", ec.path("use").asText());
-        assertEquals(48, Base64.getUrlDecoder().decode(ec.path("x").asText()).length);
-        assertEquals(48, Base64.getUrlDecoder().decode(ec.path("y").asText()).length);
-        JsonNode rsa = keyById(keySet, jwt(rs256, 0).path("kid").asText());
-        assertEquals("RSA", rsa.path("kty").asText());
-        assertEquals("sig", rsa.path("use").asText());
+        JsonNode ec = keyById(keySet, jwt(es384, 0).path("kid").asString());
+        assertEquals("EC", ec.path("kty").asString());
+        assertEquals("ES384", ec.path("alg").asString());
+        assertEquals("sig", ec.path("use").asString());
+        assertEquals(48, Base64.getUrlDecoder().decode(ec.path("x").asString()).length);
+        assertEquals(48, Base64.getUrlDecoder().decode(ec.path("y").asString()).length);
+        JsonNode rsa = keyById(keySet, jwt(rs256, 0).path("kid").asString());
+        assertEquals("RSA", rsa.path("kty").asString());
+        assertEquals("sig", rsa.path("use").asString());
     }
 
     /**
@@ -205,10 +206,10 @@ class StsWebIdentityWellKnownIntegrationTest {
         assertNotEquals(first, second);
 
         String token = token("555555555554", "RS256");
-        String kid = jwt(token, 0).path("kid").asText();
+        String kid = jwt(token, 0).path("kid").asString();
         assertVerifies(token, keySet(first));
         for (JsonNode key : keySet(second).path("keys")) {
-            assertNotEquals(kid, key.path("kid").asText(), "the other account publishes this key");
+            assertNotEquals(kid, key.path("kid").asString(), "the other account publishes this key");
         }
     }
 

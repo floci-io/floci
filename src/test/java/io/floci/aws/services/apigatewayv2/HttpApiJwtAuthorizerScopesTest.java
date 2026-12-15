@@ -1,9 +1,8 @@
 package io.floci.aws.services.apigatewayv2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import org.junit.jupiter.api.AfterAll;
@@ -12,6 +11,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayOutputStream;
 import java.math.BigInteger;
@@ -57,7 +58,7 @@ import static org.junit.jupiter.api.Assertions.*;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class HttpApiJwtAuthorizerScopesTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String BACKEND_FN = "httpv2-jwt-scopes-backend-fn";
     private static final String AUDIENCE = "test-client";
     private static final String KEY_ID = "scopes-test-key-1";
@@ -212,8 +213,8 @@ class HttpApiJwtAuthorizerScopesTest {
         JsonNode jwt = MAPPER.readTree(body).path("authorizer").path("jwt");
         assertTrue(jwt.get("scopes").isNull(),
                 "route without authorizationScopes must render scopes: null even for a scoped token");
-        assertEquals("read write", jwt.path("claims").get("scope").asText());
-        assertEquals("[admin poweruser]", jwt.path("claims").get("cognito:groups").asText());
+        assertEquals("read write", jwt.path("claims").get("scope").asString());
+        assertEquals("[admin poweruser]", jwt.path("claims").get("cognito:groups").asString());
     }
 
     @Test
@@ -231,8 +232,8 @@ class HttpApiJwtAuthorizerScopesTest {
         assertTrue(scopes.isArray());
         assertEquals(2, scopes.size(),
                 "the token's full scope list is surfaced, not the intersection with the route's scopes");
-        assertEquals("read", scopes.get(0).asText());
-        assertEquals("write", scopes.get(1).asText());
+        assertEquals("read", scopes.get(0).asString());
+        assertEquals("write", scopes.get(1).asString());
     }
 
     @Test

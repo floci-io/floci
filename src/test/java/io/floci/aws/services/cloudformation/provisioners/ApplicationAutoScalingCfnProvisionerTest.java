@@ -1,10 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.applicationautoscaling.ApplicationAutoScalingService;
 import io.floci.aws.services.applicationautoscaling.model.ScalingPolicy;
 import io.floci.aws.services.applicationautoscaling.model.SuspendedState;
@@ -13,6 +11,10 @@ import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -39,7 +41,7 @@ class ApplicationAutoScalingCfnProvisionerTest {
     private static final String TARGET_ID = "service/my-cluster/my-service|ecs:service:DesiredCount|ecs";
 
     private final ApplicationAutoScalingService service = mock(ApplicationAutoScalingService.class);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final ApplicationAutoScalingCfnProvisioner provisioner =
             new ApplicationAutoScalingCfnProvisioner(service, mapper);
 
@@ -50,7 +52,7 @@ class ApplicationAutoScalingCfnProvisionerTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = resolveNode(inv.getArgument(0));
-            return node == null || node.isNull() ? null : node.asText();
+            return node == null || node.isNull() ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> resolveNode(inv.getArgument(0)));
         return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack");
@@ -64,10 +66,10 @@ class ApplicationAutoScalingCfnProvisionerTest {
         if (node.isObject()) {
             JsonNode ref = node.get("Ref");
             if (ref != null && node.size() == 1) {
-                return mapper.getNodeFactory().textNode(REFS.getOrDefault(ref.asText(), ""));
+                return mapper.getNodeFactory().textNode(REFS.getOrDefault(ref.asString(), ""));
             }
             ObjectNode out = mapper.createObjectNode();
-            node.fields().forEachRemaining(e -> out.set(e.getKey(), resolveNode(e.getValue())));
+            node.properties().iterator().forEachRemaining(e -> out.set(e.getKey(), resolveNode(e.getValue())));
             return out;
         }
         if (node.isArray()) {

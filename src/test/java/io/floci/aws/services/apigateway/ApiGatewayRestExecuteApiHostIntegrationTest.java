@@ -1,8 +1,6 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.apigatewayv2.ApiGatewayV2Service;
 import io.floci.aws.services.apigatewayv2.model.Api;
@@ -17,6 +15,9 @@ import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -30,7 +31,7 @@ import static org.hamcrest.Matchers.equalTo;
 @TestProfile(ConfiguredHostnameProfile.class)
 class ApiGatewayRestExecuteApiHostIntegrationTest {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     @Inject
     ApiGatewayV2Service v2Service;
@@ -463,8 +464,8 @@ class ApiGatewayRestExecuteApiHostIntegrationTest {
                 .then().statusCode(200)
                 .extract().asString();
         for (JsonNode resource : JSON.readTree(resources).path("item")) {
-            if (path.equals(resource.path("path").asText())) {
-                return resource.path("id").asText();
+            if (path.equals(resource.path("path").asString())) {
+                return resource.path("id").asString();
             }
         }
         throw new AssertionError("Imported resource was not found: " + path);

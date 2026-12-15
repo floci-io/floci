@@ -120,7 +120,7 @@ class BackupPaginationIntegrationTest {
         createVault(vault);
         startThreeJobs(vault);
 
-        pageThrough("/backup-jobs/", Map.of("byBackupVaultName", vault, "maxResults", 1),
+        pageThrough("/backup-jobs/", Map.of("backupVaultName", vault, "maxResults", 1),
                 "BackupJobs.BackupJobId", "each page must hold exactly one job");
     }
 

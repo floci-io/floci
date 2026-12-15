@@ -131,8 +131,10 @@ floci:
     log-max-size: "10m"                      # Max size per container log file before rotation
     log-max-file: "3"                        # Number of rotated log files to retain
     docker-host: unix:///var/run/docker.sock # Docker daemon socket (shared by Lambda, RDS, ElastiCache)
+    # host-override: floci                   # Address containers use to reach Floci instead of the detected one (legacy: floci.services.lambda.docker-host-override)
     max-connections: 1024                    # Docker client connection pool for short calls
     streaming-max-connections: 3072          # Separate pool for streams; each live Lambda container holds 2, plus 1 per extension
+    connect-timeout: 30s                     # Duration opening a connection to the daemon may take, for every pool (e.g. 30s, 500ms)
     pool-gauge-interval-seconds: 60          # Log Docker pool use every N seconds while a pool is busy; 0 = off
     breaker-failure-threshold: 3             # Consecutive Docker call attempts (each retry counts) failing at the transport before Floci pings the daemon and fails calls fast if it is gone; 0 = off
     breaker-probe-interval-seconds: 5        # Seconds between pings while the daemon is unreachable
@@ -163,6 +165,8 @@ floci:
       default-presign-expiry-seconds: 3600
       lifecycle-sweep-enabled: true            # Apply bucket lifecycle expiration rules in the background
       lifecycle-sweep-interval-seconds: 60     # Seconds between lifecycle sweeps
+      server-access-logs-enabled: true         # Deliver server access logs for buckets with logging configured
+      server-access-logs-flush-interval-seconds: 60  # Seconds between server access log deliveries
 
     dynamodb:
       enabled: true
@@ -179,6 +183,7 @@ floci:
       enabled: true
       ephemeral: false                        # true = remove container after each invocation
       docker-flags: ""                        # Extra Docker create flags for Lambda containers
+      scale-cpu-with-memory: false             # Set Lambda Docker CPU quota from function memory
       ecr-base-uri: public.ecr.aws            # Registry for Lambda runtime images (legacy: floci.ecr-base-uri / FLOCI_ECR_BASE_URI)
       runtime-images:                         # Optional per-runtime image references
         "python3.12": "registry.example/lambda-python:3.12"
@@ -199,9 +204,8 @@ floci:
       unreserved-concurrency-min: 100         # Minimum unreserved capacity PutFunctionConcurrency must leave
       hot-reload:
         enabled: false                        # true = enable bind-mount hot-reload via S3Bucket=hot-reload
-        # allowed-paths:                      # Optional allowlist of host paths that may be bind-mounted
+        # allowed-paths:                      # Required with enabled: true; host paths that may be bind-mounted
         #   - /home/user/projects
-        #   - /tmp
       reactive-s3-sync:
         enabled: true                         # Re-deploy a function when the S3 object it was deployed from is overwritten
         async: false                          # true = re-deploy in the background so the upload does not wait
@@ -239,6 +243,7 @@ floci:
       default-image: "valkey/valkey:8"
       shell-less-backend: false               # true = image has no shell or CLI: flags as container arguments, snapshots via SAVE over RESP + Docker archive API
       shell-less-backend-dbfilename: dump.rdb # snapshot file the server loads at startup; a restore places the snapshot under it
+      otel-metrics-enabled: false             # true = emit Valkey replication groups' OpenTelemetry metrics to CloudWatch
 
     rds:
       enabled: true
@@ -251,7 +256,7 @@ floci:
       # default-postgres-image: "registry.example.com/postgres:16-alpine"
       # default-mysql-image: "registry.example.com/mysql:8.0"
       # default-mariadb-image: "registry.example.com/mariadb:11"
-      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-latest"
+      default-sql-server-image: "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04"
 
     rds-data:
       enabled: true
@@ -317,6 +322,10 @@ floci:
       proxy-base-port: 9400
       proxy-max-port: 9499
       keep-running-on-shutdown: false         # leave containers running after Floci stops
+      fine-grained-access-control:
+        enabled: false                        # true = Security plugin in domains with fine-grained access control
+        proxy-base-port: 9500                 # SigV4 fronts of those domains, served by Floci
+        proxy-max-port: 9599
       # docker network is inherited from floci.services.docker-network
 
     ec2:
@@ -374,7 +383,7 @@ All keys in this table are declared on `EmulatorConfig` and accept environment v
 |----------------------------------------------------|------------------|---------------------------------------------------------------|
 | `FLOCI_PROTOCOLS_MAX_REQUEST_SIZE`                 | `2048`           | Max HTTP request body size in MB (legacy: `FLOCI_MAX_REQUEST_SIZE`) |
 | `FLOCI_DEFAULT_REGION`                             | `us-east-1`      | Default AWS region used in ARNs and response URLs             |
-| `FLOCI_DEFAULT_AVAILABILITY_ZONE`                  | `us-east-1a`     | Default AZ reported by EC2, RDS, and other AZ-aware services  |
+| `FLOCI_DEFAULT_AVAILABILITY_ZONE`                  | `us-east-1a`     | Default AZ of `FLOCI_DEFAULT_REGION`, reported by RDS, Neptune, DocumentDB and the EC2 instance metadata for a resource with no zone; other regions default to their first zone |
 | `FLOCI_DEFAULT_ACCOUNT_ID`                         | `000000000000`   | Default AWS account ID used in ARNs                           |
 | `FLOCI_SERVICES_LAMBDA_ECR_BASE_URI`               | `public.ecr.aws` | Registry used when pulling Lambda runtime images (legacy: `FLOCI_ECR_BASE_URI`) |
 | `FLOCI_SERVICES_LAMBDA_RUNTIME_IMAGES__PYTHON3_12__` | *(unset)* | Image reference for `python3.12`; double underscores quote the dotted runtime key |
@@ -410,7 +419,7 @@ All keys in this table are declared on `EmulatorConfig` and accept environment v
 | `FLOCI_SERVICES_LAMBDA_HONOUR_ARCHITECTURES`       | `false`          | Select the declared Lambda architecture for Docker image pulls and containers |
 | `FLOCI_SERVICES_LAMBDA_ZIP_MAX_ENTRIES`            | `100000`         | Maximum number of entries accepted in a Lambda ZIP archive |
 | `FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ENABLED`         | `false`          | Enable bind-mount hot-reload mode (`S3Bucket=hot-reload`)     |
-| `FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ALLOWED_PATHS`   | *(unset)*        | Comma-separated list of host paths allowed as bind-mount roots; unset = any absolute path |
+| `FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ALLOWED_PATHS`   | *(unset)*        | Comma-separated list of host paths allowed as bind-mount roots; required with hot-reload on, unset = every path refused |
 
 Enable `FLOCI_SERVICES_LAMBDA_HONOUR_ARCHITECTURES` only when the Docker host can run the
 function architecture. Foreign architectures require Docker Desktop support or host emulation
@@ -422,6 +431,8 @@ Per-queue SQS redrive policy (`maxReceiveCount`) is configured at queue creation
 `FLOCI_DEFAULT_AVAILABILITY_ZONE` is declared in `EmulatorConfig` but not in the shipped `application.yml`, so it falls through to the `@WithDefault` value above when unset.
 
 The flat keys `floci.max-request-size` / `FLOCI_MAX_REQUEST_SIZE` and `floci.ecr-base-uri` / `FLOCI_ECR_BASE_URI` moved into sub-structures in 2.x (`floci.protocols.max-request-size` and `floci.services.lambda.ecr-base-uri`). The old names still resolve — a `FlociConfigRelocationsInterceptor` maps them onto the new keys — so existing configs and env vars keep working.
+
+`floci.services.lambda.docker-host-override` / `FLOCI_SERVICES_LAMBDA_DOCKER_HOST_OVERRIDE` moved to `floci.docker.host-override` / `FLOCI_DOCKER_HOST_OVERRIDE`, since every container Floci starts uses it, not only Lambda's. The old key is still read when the new one is unset, with a deprecation warning logged once; when both are set, the new key wins.
 
 ## Disabling Services
 

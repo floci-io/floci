@@ -1,10 +1,11 @@
 package io.floci.aws.services.textract;
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsErrorResponse;
+import io.floci.aws.core.common.JsonNodes;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 /**
  * JSON 1.1 handler for Amazon Textract API operations.
  * Dispatches X-Amz-Target: Textract.* actions to {@link TextractService}.
@@ -47,7 +48,7 @@ public class TextractJsonHandler {
     }
     private String getStringField(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
-        return (value != null && !value.isNull()) ? value.asText() : null;
+        return (value != null && !value.isNull()) ? JsonNodes.asText(value) : null;
     }
     /**
      * Extracts an optional "Bucket/Name" mock-response lookup key from an S3Object-backed
@@ -64,9 +65,9 @@ public class TextractJsonHandler {
         }
         JsonNode bucket = s3Object.get("Bucket");
         JsonNode name = s3Object.get("Name");
-        if (bucket == null || !bucket.isTextual() || name == null || !name.isTextual()) {
+        if (bucket == null || !bucket.isString() || name == null || !name.isString()) {
             return null;
         }
-        return bucket.asText() + "/" + name.asText();
+        return JsonNodes.asText(bucket) + "/" + JsonNodes.asText(name);
     }
 }

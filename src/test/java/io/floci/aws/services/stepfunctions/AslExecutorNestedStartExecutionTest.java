@@ -1,8 +1,8 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.HistoryEvent;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
@@ -12,6 +12,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -23,7 +24,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.RETURNS_DEEP_STUBS;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -44,7 +44,7 @@ import static org.mockito.Mockito.when;
  */
 class AslExecutorNestedStartExecutionTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private AslExecutor executor;
     private StepFunctionsService childSfn;
     private List<HistoryEvent> history;
@@ -137,8 +137,8 @@ class AslExecutorNestedStartExecutionTest {
         String[] captured = captureChildStart(
                 parent("{\"StateMachineArn\":\"" + CHILD_ARN + "\",\"Input.$\":\"$.s\"}"),
                 "{\"s\":\"hello\"}");
-        assertTrue(mapper.readTree(captured[1]).isTextual(), "a plain string Input must not be turned into an object");
-        assertEquals("hello", mapper.readTree(captured[1]).asText());
+        assertTrue(mapper.readTree(captured[1]).isString(), "a plain string Input must not be turned into an object");
+        assertEquals("hello", mapper.readTree(captured[1]).asString());
     }
 
     @Test
@@ -295,7 +295,7 @@ class AslExecutorNestedStartExecutionTest {
         Execution exec = runParent(parentMode(".sync:2"), "{}");
 
         List<String> keys = new ArrayList<>();
-        mapper.readTree(exec.getOutput()).fieldNames().forEachRemaining(keys::add);
+        mapper.readTree(exec.getOutput()).propertyNames().iterator().forEachRemaining(keys::add);
         assertEquals(List.of("ExecutionArn", "Input", "InputDetails", "Name", "Output", "OutputDetails",
                 "RedriveCount", "RedriveStatus", "RedriveStatusReason", "StartDate", "StateMachineAliasArn",
                 "StateMachineArn", "StateMachineVersionArn", "Status", "StopDate"), keys);
@@ -363,10 +363,10 @@ class AslExecutorNestedStartExecutionTest {
         assertEquals("The execution reached the maximum number of history events (25000).", exec.getCause());
         assertEquals("TaskStarted", history.get(24_998).getType());
         assertFalse(types().contains("TaskSubmitted"), "the event that hit the limit is not recorded");
-        verify(childSfn).stopExecution(eq("arn:aws:states:us-east-1:000000000000:execution:child:e1"),
+        verify(childSfn).stopChildExecution(eq("arn:aws:states:us-east-1:000000000000:execution:child:e1"),
                 eq("The Task state in AWS Step Functions execution "
                         + "[arn:aws:states:us-east-1:000000000000:execution:parent:pe]"
-                        + " which was managing this resource was aborted"), isNull());
+                        + " which was managing this resource was aborted"));
     }
 
     @Test

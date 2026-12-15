@@ -1,6 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -12,6 +12,7 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -43,7 +44,7 @@ class CloudMapCfnIntegrationTest {
     private static final String CLOUD_MAP_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260905/us-east-1/servicediscovery/aws4_request";
     private static final String CLOUD_MAP_TARGET = "Route53AutoNaming_v20170314.";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String STACK = "cloudmap-cfn-it";
     private static final String NAMESPACE_NAME =
             "cfn-" + UUID.randomUUID().toString().replace("-", "").substring(0, 8) + ".internal";
@@ -142,7 +143,7 @@ class CloudMapCfnIntegrationTest {
         String hostedZoneId = MAPPER.readTree(cloudMap("GetNamespace", "{\"Id\":\"" + namespaceId + "\"}")
                 .then().statusCode(200)
                 .extract().asString())
-            .path("Namespace").path("Properties").path("DnsProperties").path("HostedZoneId").asText(null);
+            .path("Namespace").path("Properties").path("DnsProperties").path("HostedZoneId").asString(null);
         // A bare Route 53 zone id (no /hostedzone/ prefix); AWS ids vary in length, so none is pinned.
         assertThat(hostedZoneId, matchesPattern("Z[A-Z0-9]+"));
         assertEquals(hostedZoneId, outputValue(outputs, "NsHz"));

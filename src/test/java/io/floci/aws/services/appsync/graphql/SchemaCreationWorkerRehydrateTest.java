@@ -1,7 +1,7 @@
 package io.floci.aws.services.appsync.graphql;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.appsync.model.SchemaCreationStatus;
 import org.junit.jupiter.api.BeforeEach;
@@ -38,7 +38,7 @@ class SchemaCreationWorkerRehydrateTest {
     void setUp() {
         schemaRegistry = new SchemaRegistry();
         worker = new SchemaCreationWorker(
-                schemaRegistry, schemaCompiler, schemaStatusStore, schemaStore, config, new ObjectMapper());
+                schemaRegistry, schemaCompiler, schemaStatusStore, schemaStore, config, JacksonConfig.jsonMapper());
     }
 
     @Test

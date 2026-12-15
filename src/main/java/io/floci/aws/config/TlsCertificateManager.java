@@ -1,11 +1,11 @@
 package io.floci.aws.config;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.DomainNames;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Pem;
 import io.floci.aws.core.common.Resettable;
-import io.floci.aws.services.acm.CertificateGenerator;
-import io.floci.aws.services.acm.model.KeyAlgorithm;
+import io.floci.aws.core.common.tls.TlsCertificateGenerator;
+import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import io.quarkus.tls.CertificateUpdatedEvent;
 import io.quarkus.tls.TlsConfiguration;
 import io.quarkus.tls.TlsConfigurationRegistry;
@@ -14,6 +14,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.event.Event;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.URI;
@@ -49,7 +50,7 @@ import java.util.regex.Pattern;
 public class TlsCertificateManager implements Resettable {
 
     private static final Logger LOG = Logger.getLogger(TlsCertificateManager.class);
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
     private static final List<String> BUILTIN_SUFFIXES = List.of("localhost", "localhost.floci.io", "localhost.localstack.cloud");
     private static final String LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
     /** RFC 1123 labels, optionally one leading wildcard label (RFC 6125 section 6.4.3). */
@@ -64,14 +65,14 @@ public class TlsCertificateManager implements Resettable {
     private final FlociCertificateAuthority ca;
     private final TlsConfigurationRegistry registry;
     private final Event<CertificateUpdatedEvent> certificateUpdated;
-    private final CertificateGenerator generator = new CertificateGenerator();
+    private final TlsCertificateGenerator generator = new TlsCertificateGenerator();
     private final Object lock = new Object();
 
     private Set<String> knownHostnames = Set.of();
     private List<String> configuredHostnames = List.of();
     private Set<String> learnedHostnames = new LinkedHashSet<>();
     private KeyPair keyPair;
-    private KeyAlgorithm keyAlgorithm;
+    private TlsKeyAlgorithm keyAlgorithm;
     private boolean loaded;
     /** True between a successful file write and a successful listener swap. */
     private boolean listenerBehindFiles;
@@ -122,7 +123,7 @@ public class TlsCertificateManager implements Resettable {
      * Whether the certificate Floci serves names {@code host}, exactly or under a one-label
      * wildcard, so a client that verifies the name accepts it: the managed leaf with every name it
      * learned, or a user-provided certificate as it is on disk. False with TLS off, for a host it
-     * does not name, such as an IP from {@code docker-host-override} or the container-IP fallback,
+     * does not name, such as an IP from {@code docker.host-override} or the container-IP fallback,
      * and when the certificate cannot be read.
      */
     public boolean serves(String host) {
@@ -193,7 +194,7 @@ public class TlsCertificateManager implements Resettable {
         try {
             X509Certificate cert = Pem.parseCertificate(Files.readString(certFile));
             keyPair = new KeyPair(cert.getPublicKey(), Pem.parsePrivateKey(Files.readString(keyFile)));
-            keyAlgorithm = generator.detectKeyAlgorithm(cert.getPublicKey());
+            keyAlgorithm = generator.keyAlgorithmOf(cert.getPublicKey());
             Set<String> sans = sansOf(cert);
 
             Path metadataFile = dir.resolve(METADATA_NAME);
@@ -229,7 +230,7 @@ public class TlsCertificateManager implements Resettable {
                 sans.add(name);
             }
         }
-        CertificateGenerator.GeneratedCertificate issued = ca.issueServerCertificate("localhost", sans, keyAlgorithm, keyPair);
+        TlsCertificateGenerator.GeneratedCertificate issued = ca.issueServerCertificate("localhost", sans, keyAlgorithm, keyPair);
 
         Path dir = tlsDir();
         CertificateMetadata metadata = CertificateMetadata.create(configuredHostnames, FlociVersion.current());

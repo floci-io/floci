@@ -13,6 +13,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.ExecInput;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.redshift.model.Cluster;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -377,15 +378,15 @@ public class RedshiftContainerManager {
         RedshiftContainerHandle handle = requireHandle(accountId, clusterIdentifier);
         String effectiveUser = userOrDefault(username);
         // Validate effectiveUser against safe SQL identifier pattern to prevent SQL injection.
-        // psql -c sends the query string to Postgres, which allows multiple ;-separated statements,
-        // so even argv-escaping doesn't protect against a username like "postgres; DROP TABLE ..."
+        // psql runs every ;-separated statement of the script it reads, so a username like
+        // "postgres; DROP TABLE ..." would run its own.
         if (!effectiveUser.matches("^[A-Za-z_][A-Za-z0-9_]*$")) {
             throw new AwsException("InvalidParameterValue", "Username must be a valid SQL identifier", 400);
         }
         // AWS ModifyCluster rejects ', ", \, / and @ in MasterUserPassword and enforces an
         // 8-64 length plus at least one uppercase, one lowercase and one digit, and we enforce
         // the same set for parity. The single-quote rejection is doubly load-bearing: the
-        // password is spliced into a psql -c SQL literal here, so ' would also break that
+        // password is spliced into a SQL literal here, so ' would also break that
         // literal, but it is AWS-correct regardless, so do not "fix" it away by escaping.
         if (newPassword != null) {
             for (char forbidden : new char[]{'\'', '"', '\\', '/', '@'}) {
@@ -404,10 +405,14 @@ public class RedshiftContainerManager {
                         "MasterUserPassword must contain at least one uppercase letter, one lowercase letter and one number", 400);
             }
         }
-        String sql = "ALTER USER " + effectiveUser + " PASSWORD '" + newPassword + "'";
-        String[] cmd = new String[]{"psql", "-U", effectiveUser, "-d", databaseName, "-c", sql};
+        // The statement reaches psql through the exec's environment, which Docker does not record,
+        // unlike the exec's command line.
+        String sql = "ALTER USER " + effectiveUser + " PASSWORD '" + newPassword + "';";
+        String[] cmd = ExecInput.command("psql", "-X", "-q", "-v", "ON_ERROR_STOP=1",
+                "-U", effectiveUser, "-d", databaseName, "-f", "-");
         try {
-            ContainerExec.Result result = execInContainer(handle.getContainerId(), cmd, 15);
+            ContainerExec.Result result = execInContainer(handle.getContainerId(), cmd,
+                    List.of(ExecInput.environment(sql)), 15);
             if (result.exitCode() != 0) {
                 // Deliberately omit result.stderr() from the log and the exception: psql echoes
                 // the failing ALTER USER statement, which contains the password literal.
@@ -555,7 +560,12 @@ public class RedshiftContainerManager {
     }
 
     private ContainerExec.Result execInContainer(String containerId, String[] cmd, int timeoutSeconds) {
-        return ContainerExec.run(lifecycleManager.getDockerClient(), containerId, cmd, timeoutSeconds);
+        return execInContainer(containerId, cmd, List.of(), timeoutSeconds);
+    }
+
+    private ContainerExec.Result execInContainer(String containerId, String[] cmd, List<String> env,
+                                                 int timeoutSeconds) {
+        return ContainerExec.run(lifecycleManager.getDockerClient(), containerId, cmd, env, timeoutSeconds);
     }
 
     private void waitForReady(String containerName, String containerId, String username, String dbName) {

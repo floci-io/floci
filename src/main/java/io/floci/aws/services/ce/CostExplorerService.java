@@ -1,10 +1,7 @@
 package io.floci.aws.services.ce;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.ResourceUsageEnumerator;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.UsageLine;
@@ -12,6 +9,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -81,7 +82,7 @@ public class CostExplorerService {
     private ObjectNode runCostAndUsage(JsonNode request, String defaultRegion) {
         TimeWindow window = parseTimeWindow(request);
         TimeBucketing.Granularity granularity = TimeBucketing.parseGranularity(
-                request.path("Granularity").asText(null));
+                JsonNodes.asText(request.path("Granularity"), null));
         Set<String> metrics = GroupAggregator.parseMetrics(request.path("Metrics"));
         if (metrics.isEmpty()) {
             throw SmithyValidationErrors.validationException(
@@ -135,12 +136,12 @@ public class CostExplorerService {
 
     public ObjectNode getDimensionValues(JsonNode request, String defaultRegion) {
         TimeWindow window = parseTimeWindow(request);
-        String dimension = request.path("Dimension").asText(null);
+        String dimension = JsonNodes.asText(request.path("Dimension"), null);
         if (dimension == null || dimension.isEmpty()) {
             throw SmithyValidationErrors.validationException(
                     "Value at 'Dimension' failed to satisfy constraint: Member must not be null.");
         }
-        String search = request.path("SearchString").asText(null);
+        String search = JsonNodes.asText(request.path("SearchString"), null);
         JsonNode filter = request.has("Filter") ? request.get("Filter") : null;
 
         Set<String> values = new TreeSet<>();
@@ -167,8 +168,8 @@ public class CostExplorerService {
 
     public ObjectNode getTags(JsonNode request, String defaultRegion) {
         TimeWindow window = parseTimeWindow(request);
-        String tagKey = request.path("TagKey").asText(null);
-        String search = request.path("SearchString").asText(null);
+        String tagKey = JsonNodes.asText(request.path("TagKey"), null);
+        String search = JsonNodes.asText(request.path("SearchString"), null);
         JsonNode filter = request.has("Filter") ? request.get("Filter") : null;
 
         Set<String> values = new TreeSet<>();
@@ -283,8 +284,8 @@ public class CostExplorerService {
             throw SmithyValidationErrors.validationException(
                     "Value at 'TimePeriod' failed to satisfy constraint: Member must not be null.");
         }
-        Instant start = TimeBucketing.parseDate(tp.path("Start").asText(null), "TimePeriod.Start");
-        Instant end = TimeBucketing.parseDate(tp.path("End").asText(null), "TimePeriod.End");
+        Instant start = TimeBucketing.parseDate(JsonNodes.asText(tp.path("Start"), null), "TimePeriod.Start");
+        Instant end = TimeBucketing.parseDate(JsonNodes.asText(tp.path("End"), null), "TimePeriod.End");
         return new TimeWindow(start, end);
     }
 

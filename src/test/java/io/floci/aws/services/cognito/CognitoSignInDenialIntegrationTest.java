@@ -1,6 +1,6 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -10,6 +10,7 @@ import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.Map;
 
@@ -31,7 +32,7 @@ class CognitoSignInDenialIntegrationTest {
 
     private static final String PASSWORD = "Perm1234!";
     private static final String PRE_AUTHENTICATION_ARN = "arn:aws:lambda:::pre-authentication";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @InjectMock
     LambdaService lambdaService;
@@ -79,11 +80,11 @@ class CognitoSignInDenialIntegrationTest {
     private static Pool newPool(Map<String, String> lambdaConfig) throws Exception {
         String poolId = cognitoJson("CreateUserPool", """
                 {"PoolName":"SignInDenialPool","LambdaConfig":%s}
-                """.formatted(MAPPER.writeValueAsString(lambdaConfig))).path("UserPool").path("Id").asText();
+                """.formatted(MAPPER.writeValueAsString(lambdaConfig))).path("UserPool").path("Id").asString();
         String clientId = cognitoJson("CreateUserPoolClient", """
                 {"UserPoolId":"%s","ClientName":"app",
                  "ExplicitAuthFlows":["ALLOW_USER_PASSWORD_AUTH","ALLOW_ADMIN_USER_PASSWORD_AUTH","ALLOW_REFRESH_TOKEN_AUTH"]}
-                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asText();
+                """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
         String username = "user-" + System.nanoTime();
         cognitoAction("AdminCreateUser", """
                 {"UserPoolId":"%s","Username":"%s","UserAttributes":[{"Name":"email","Value":"%s@example.com"}]}

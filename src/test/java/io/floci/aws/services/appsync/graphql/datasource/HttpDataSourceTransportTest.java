@@ -1,15 +1,14 @@
 package io.floci.aws.services.appsync.graphql.datasource;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
 import com.sun.net.httpserver.HttpsConfigurator;
 import com.sun.net.httpserver.HttpsServer;
 import io.floci.aws.config.FlociCertificateAuthority;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.Pem;
+import io.floci.aws.core.common.tls.TlsKeyAlgorithm;
 import io.floci.aws.services.acm.CertificateGenerator;
-import io.floci.aws.services.acm.model.KeyAlgorithm;
 import io.floci.aws.services.appsync.model.DataSource;
 import io.floci.aws.testing.ParallelLocks;
 import io.floci.aws.testing.TlsTrust;
@@ -21,6 +20,8 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import javax.net.ssl.SSLContext;
 import java.net.InetAddress;
@@ -46,7 +47,7 @@ import static org.mockito.Mockito.when;
 @ResourceLock(ParallelLocks.PORTS)
 class HttpDataSourceTransportTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final AtomicInteger calls = new AtomicInteger();
     private HttpServer server;
     private HttpDataSourceTransport transport;
@@ -135,10 +136,10 @@ class HttpDataSourceTransportTest {
         assertTrue(((Map<?, ?>) result.get("headers")).keySet().stream()
                 .anyMatch(key -> key.toString().equalsIgnoreCase("X-Result")));
         JsonNode body = mapper.readTree((String) result.get("body"));
-        assertEquals("POST", body.path("method").asText());
-        assertEquals("/echo?q=a%2Bb%20%26", body.path("uri").asText());
-        assertEquals("hello ü", body.path("body").asText());
-        assertEquals("Bearer external-only", body.path("authorization").asText());
+        assertEquals("POST", body.path("method").asString());
+        assertEquals("/echo?q=a%2Bb%20%26", body.path("uri").asString());
+        assertEquals("hello ü", body.path("body").asString());
+        assertEquals("Bearer external-only", body.path("authorization").asString());
     }
 
     @Test
@@ -187,7 +188,7 @@ class HttpDataSourceTransportTest {
     void doesNotKeepCookiesAcrossResolverCalls() throws Exception {
         transport.send(request("/one", "GET", Map.of()));
         Map<String, Object> next = transport.send(request("/two", "GET", Map.of()));
-        assertEquals("null", mapper.readTree((String) next.get("body")).path("cookie").asText());
+        assertEquals("null", mapper.readTree((String) next.get("body")).path("cookie").asString());
     }
 
     @Test
@@ -266,7 +267,7 @@ class HttpDataSourceTransportTest {
     void httpsPreservesCertificateAndHostnameVerification(@TempDir Path tlsDirectory) throws Exception {
         FlociCertificateAuthority ca = FlociCertificateAuthority.loadOrCreate(tlsDirectory);
         CertificateGenerator.GeneratedCertificate leaf = ca.issueServerCertificate(
-                "public.example", List.of("public.example"), KeyAlgorithm.RSA_2048, null);
+                "public.example", List.of("public.example"), TlsKeyAlgorithm.RSA_2048, null);
         SSLContext serverContext = ca.serverSslContext(Pem.parseCertificate(leaf.certificatePem()),
                 Pem.parsePrivateKey(leaf.privateKeyPem()));
         HttpsServer https = HttpsServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);

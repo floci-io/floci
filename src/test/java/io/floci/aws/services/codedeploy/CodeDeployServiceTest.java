@@ -1,11 +1,11 @@
 package io.floci.aws.services.codedeploy;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.codedeploy.model.Deployment;
+import io.floci.aws.services.codedeploy.model.DeploymentGroup;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.Reservation;
@@ -19,6 +19,8 @@ import io.floci.aws.services.ssm.SsmCommandService;
 import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -33,6 +35,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -50,7 +53,7 @@ class CodeDeployServiceTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT_ID = "000000000000";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/CodeDeployRole";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     private LambdaService lambdaService;
     private SsmCommandService ssmCommandService;
@@ -71,7 +74,7 @@ class CodeDeployServiceTest {
 
     private CodeDeployService newService(Duration hookCallbackTimeout, Clock clock) {
         CodeDeployService svc = new CodeDeployService(lambdaService, mock(EcsService.class),
-                mock(ElbV2Service.class), ssmCommandService, ec2Service, new ObjectMapper(),
+                mock(ElbV2Service.class), ssmCommandService, ec2Service, JacksonConfig.jsonMapper(),
                 new RegionResolver(REGION, ACCOUNT_ID), null, hookCallbackTimeout, clock);
         svc.initializeStorage();
         return svc;
@@ -86,6 +89,30 @@ class CodeDeployServiceTest {
         assertEquals(created, target.createApplication(REGION, "clock-app", "Server", null).getCreateTime());
         assertEquals(created, target.createDeploymentConfig(REGION, "clock-config",
                 Map.of("type", "HOST_COUNT", "value", 1), "Server", null, null).getCreateTime());
+    }
+
+    @Test
+    void listDeploymentsBoundsTheCreationTimeOnEitherSide() {
+        MutableClock clock = new MutableClock();
+        CodeDeployService clocked = newService(Duration.ofHours(1), clock);
+        clocked.createApplication(REGION, "range-app", "Server", null);
+        clocked.createDeploymentGroup(REGION, "range-app", "group", null, ROLE_ARN, null, null);
+        Map<String, Object> revision = Map.of("appSpecContent", Map.of("content", "os: linux"));
+        Instant firstWindow = clock.instant();
+        String first = clocked.createDeployment(REGION, "range-app", "group", null, revision, null);
+        clock.advance(Duration.ofHours(2));
+        Instant secondWindow = clock.instant();
+        String second = clocked.createDeployment(REGION, "range-app", "group", null, revision, null);
+        Instant between = firstWindow.plus(Duration.ofHours(1));
+
+        assertEquals(List.of(first), clocked.listDeployments(REGION, "range-app", "group", List.of(),
+                firstWindow.minusSeconds(60), between));
+        assertEquals(List.of(second), clocked.listDeployments(REGION, "range-app", "group", List.of(),
+                between, null));
+        assertEquals(List.of(first), clocked.listDeployments(REGION, "range-app", "group", List.of(),
+                null, between));
+        assertEquals(Set.of(first, second), Set.copyOf(clocked.listDeployments(REGION, "range-app", "group",
+                List.of(), null, secondWindow.plusSeconds(60))));
     }
 
     @Test
@@ -111,6 +138,35 @@ class CodeDeployServiceTest {
 
         assertEquals(List.of(), service.listDeploymentGroups(REGION, "grouped-app"));
         assertEquals(List.of(), service.listTagsForResource(groupArn));
+    }
+
+    @Test
+    void replacingDeploymentGroupSettingsClearsWhatTheNewSettingsLeaveOut() {
+        service.createApplication(REGION, "replaced-app", "Server", null);
+        String id = service.createDeploymentGroup(REGION, "replaced-app", "group", "CodeDeployDefault.AllAtOnce",
+                ROLE_ARN, Map.of("ec2TagFilters", List.of(Map.of("Key", "role", "Type", "KEY_ONLY")),
+                        "autoRollbackConfiguration", Map.of("enabled", true),
+                        "terminationHookEnabled", true), null).getDeploymentGroupId();
+
+        DeploymentGroup group = service.replaceDeploymentGroupSettings(REGION, "replaced-app", "group", null,
+                "arn:aws:iam::000000000000:role/other", Map.of("deploymentStyle", Map.of("deploymentType", "IN_PLACE")));
+
+        assertEquals(id, group.getDeploymentGroupId());
+        assertEquals("CodeDeployDefault.OneAtATime", group.getDeploymentConfigName());
+        assertEquals("arn:aws:iam::000000000000:role/other", group.getServiceRoleArn());
+        assertEquals(Map.of("deploymentType", "IN_PLACE"), group.getDeploymentStyle());
+        assertNull(group.getEc2TagFilters());
+        assertNull(group.getAutoRollbackConfiguration());
+        assertNull(group.getTerminationHookEnabled());
+    }
+
+    @Test
+    void deploymentGroupAutoScalingGroupNamesReadBackAsObjects() {
+        service.createApplication(REGION, "asg-app", "Server", null);
+        DeploymentGroup group = service.createDeploymentGroup(REGION, "asg-app", "group", null, ROLE_ARN,
+                Map.of("autoScalingGroups", List.of("web-asg")), null);
+
+        assertEquals(List.of(Map.of("name", "web-asg")), group.getAutoScalingGroups());
     }
 
     @Test
@@ -616,7 +672,7 @@ class CodeDeployServiceTest {
     private static String executionIdFrom(byte[] payload) {
         try {
             JsonNode node = JSON.readTree(payload);
-            return node.get("LifecycleEventHookExecutionId").asText();
+            return node.get("LifecycleEventHookExecutionId").asString();
         } catch (Exception e) {
             throw new IllegalStateException("Could not parse hook payload", e);
         }

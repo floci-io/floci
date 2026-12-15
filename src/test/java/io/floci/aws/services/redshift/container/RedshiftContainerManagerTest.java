@@ -21,6 +21,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
+import io.floci.aws.core.common.docker.ExecInput;
 import io.floci.aws.services.redshift.model.Cluster;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream;
@@ -591,6 +592,16 @@ class RedshiftContainerManagerTest {
         manager.alterUserPassword(ACCOUNT_ID, "test-cluster", "admin", "NewSecret1");
 
         verify(dockerClient, Mockito.times(4)).execCreateCmd("cont-123");
+        // The statement reaches psql through the exec's environment: Docker records an exec's command line.
+        List<List<String>> commandLines = Mockito.mockingDetails(createCmd).getInvocations().stream()
+                .filter(invocation -> invocation.getMethod().getName().equals("withCmd"))
+                .map(invocation -> List.of((String[]) invocation.getRawArguments()[0]))
+                .toList();
+        assertTrue(commandLines.stream().flatMap(List::stream).noneMatch(part -> part.contains("NewSecret1")),
+                commandLines.toString());
+        assertEquals(List.of(ExecInput.command("psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "admin",
+                "-d", "dev", "-f", "-")), commandLines.getLast());
+        verify(createCmd).withEnv(List.of(ExecInput.environment("ALTER USER admin PASSWORD 'NewSecret1';")));
     }
 
     @Test

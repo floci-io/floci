@@ -30,7 +30,7 @@ class CognitoEmailCaseIntegrationTest {
                   "UsernameAttributes": ["email"],
                   "UsernameConfiguration": { "CaseSensitive": false }
                 }
-                """.formatted(UUID.randomUUID())).path("UserPool").path("Id").asText();
+                """.formatted(UUID.randomUUID())).path("UserPool").path("Id").asString();
         try {
             String clientId = cognitoJson("CreateUserPoolClient", """
                     {
@@ -38,7 +38,7 @@ class CognitoEmailCaseIntegrationTest {
                       "ClientName": "email-case-client",
                       "ExplicitAuthFlows": ["ALLOW_USER_PASSWORD_AUTH"]
                     }
-                    """.formatted(poolId)).path("UserPoolClient").path("ClientId").asText();
+                    """.formatted(poolId)).path("UserPoolClient").path("ClientId").asString();
             String username = cognitoJson("AdminCreateUser", """
                     {
                       "UserPoolId": "%s",
@@ -50,7 +50,7 @@ class CognitoEmailCaseIntegrationTest {
                         { "Name": "email_verified", "Value": "true" }
                       ]
                     }
-                    """.formatted(poolId)).path("User").path("Username").asText();
+                    """.formatted(poolId)).path("User").path("Username").asString();
             cognitoAction("AdminSetUserPassword", """
                     {
                       "UserPoolId": "%s",

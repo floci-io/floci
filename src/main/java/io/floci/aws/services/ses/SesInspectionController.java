@@ -1,8 +1,6 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.services.ses.model.SentAttachment;
 import io.floci.aws.services.ses.model.SentEmail;
 import jakarta.inject.Inject;
@@ -13,6 +11,9 @@ import jakarta.ws.rs.Produces;
 import jakarta.ws.rs.QueryParam;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 
@@ -23,7 +24,7 @@ import java.util.List;
  * removes the message named by {@code id}, or every message without it.
  */
 @Path("/_aws/ses")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 public class SesInspectionController {
 
     private final SesSentEmailService sentEmailService;

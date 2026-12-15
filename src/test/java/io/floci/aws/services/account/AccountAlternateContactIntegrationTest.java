@@ -1,11 +1,11 @@
 package io.floci.aws.services.account;
 
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.ObjectNode;
 
 import static io.floci.aws.services.account.AlternateContactRequests.alternateContactRequest;
 import static io.restassured.RestAssured.given;

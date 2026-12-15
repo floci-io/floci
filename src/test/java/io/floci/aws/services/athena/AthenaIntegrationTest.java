@@ -1,8 +1,11 @@
 package io.floci.aws.services.athena;
 
+import io.floci.aws.testing.GlueRequests;
+import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.*;
+import org.junit.jupiter.api.extension.RegisterExtension;
 
 import java.util.Map;
 
@@ -17,6 +20,9 @@ class AthenaIntegrationTest {
     private static final String CONTENT_TYPE = "application/x-amz-json-1.1";
 
     private static String queryExecutionId;
+
+    @RegisterExtension
+    final PartitionCleanup cleanup = new PartitionCleanup();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -145,6 +151,9 @@ class AthenaIntegrationTest {
         .then()
             .statusCode(200);
 
+        cleanup.register(() -> GlueRequests.call("DeleteDatabase", "000000000000", "us-east-1",
+                "{\"Name\":\"analytics_test\"}").statusCode(200));
+
         given()
             .header("X-Amz-Target", "AWSGlue.CreateTable")
             .contentType(CONTENT_TYPE)
@@ -168,6 +177,9 @@ class AthenaIntegrationTest {
             .post("/")
         .then()
             .statusCode(200);
+
+        cleanup.register(() -> GlueRequests.call("DeleteTable", "000000000000", "us-east-1",
+                "{\"DatabaseName\":\"analytics_test\",\"Name\":\"orders\"}").statusCode(200));
 
         given()
             .header("X-Amz-Target", "AmazonAthena.ListDatabases")
@@ -206,6 +218,9 @@ class AthenaIntegrationTest {
                 .then()
                 .statusCode(200);
 
+        cleanup.register(() -> GlueRequests.call("DeleteDatabase", "000000000000", "us-east-1",
+                "{\"Name\":\"analytics_test2\"}").statusCode(200));
+
         given()
                 .header("X-Amz-Target", "AWSGlue.CreateTable")
                 .contentType(CONTENT_TYPE)
@@ -232,6 +247,9 @@ class AthenaIntegrationTest {
                 .post("/")
                 .then()
                 .statusCode(200);
+
+        cleanup.register(() -> GlueRequests.call("DeleteTable", "000000000000", "us-east-1",
+                "{\"DatabaseName\":\"analytics_test2\",\"Name\":\"orders\"}").statusCode(200));
 
         given()
                 .header("X-Amz-Target", "AmazonAthena.ListDatabases")
@@ -348,6 +366,9 @@ class AthenaIntegrationTest {
                 .then()
                 .statusCode(200);
 
+        cleanup.register(() -> GlueRequests.call("DeleteDatabase", "000000000000", "us-east-1",
+                "{\"Name\":\"ts-format-test\"}").statusCode(200));
+
         given()
                 .header("X-Amz-Target", "AWSGlue.CreateTable")
                 .contentType(CONTENT_TYPE)
@@ -368,6 +389,9 @@ class AthenaIntegrationTest {
                 .post("/")
                 .then()
                 .statusCode(200);
+
+        cleanup.register(() -> GlueRequests.call("DeleteTable", "000000000000", "us-east-1",
+                "{\"DatabaseName\":\"ts-format-test\",\"Name\":\"events\"}").statusCode(200));
 
         given()
                 .header("X-Amz-Target", "AmazonAthena.GetTableMetadata")
@@ -443,6 +467,9 @@ class AthenaIntegrationTest {
             .body("QueryExecution.Status.State", equalTo("SUCCEEDED"))
             .body("QueryExecution.StatementType", equalTo("DDL"))
             .body("QueryExecution.ResultConfiguration", nullValue());
+
+        cleanup.register(() -> GlueRequests.call("DeleteDatabase", "000000000000", "us-east-1",
+                "{\"Name\":\"workspace_dev_test\"}").statusCode(200));
 
         given()
             .header("X-Amz-Target", "AWSGlue.GetDatabase")

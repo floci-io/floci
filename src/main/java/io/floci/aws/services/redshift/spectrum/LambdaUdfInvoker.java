@@ -1,16 +1,11 @@
 package io.floci.aws.services.redshift.spectrum;
 
-import com.fasterxml.jackson.databind.DeserializationFeature;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.cfg.JsonNodeFeature;
-import com.fasterxml.jackson.databind.json.JsonMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.LambdaFunctionErrors;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
@@ -21,8 +16,15 @@ import io.floci.aws.services.lambda.model.InvokeResult;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.cfg.JsonNodeFeature;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.util.ArrayList;
@@ -57,7 +59,7 @@ public class LambdaUdfInvoker {
     private static final long FIRST_RETRY_DELAY_MILLIS = 50;
     private static final long MAX_RETRY_DELAY_MILLIS = 1_000;
     // floats stay exact: a numeric result read as a double would lose digits, and stripping zeroes loses scale
-    private static final ObjectMapper JSON = JsonMapper.builder()
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapperBuilder()
             .enable(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS)
             .disable(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES)
             .build();
@@ -223,15 +225,15 @@ public class LambdaUdfInvoker {
         try {
             JsonNode response = JSON.readTree(payload == null ? new byte[0] : payload);
             // Lambda handlers following the AWS Python docs often return json.dumps(body), which arrives as a JSON string
-            if (response != null && response.isTextual()) {
-                response = JSON.readTree(response.textValue());
+            if (response != null && response.isString()) {
+                response = JSON.readTree(response.stringValue(null));
             }
             if (response == null || !response.isObject()) {
                 throw new SpectrumSqlException(FUNCTION_ERROR, "The Lambda function " + function.lambdaFunction()
                         + " did not return a JSON object");
             }
             return response;
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new SpectrumSqlException(FUNCTION_ERROR, "The Lambda function " + function.lambdaFunction()
                     + " returned a response that is not JSON: " + e.getMessage());
         }
@@ -241,7 +243,7 @@ public class LambdaUdfInvoker {
         if (!response.path("success").isBoolean() || !response.path("success").booleanValue()) {
             JsonNode message = response.get("error_msg");
             throw new SpectrumSqlException(FUNCTION_ERROR, "The Lambda function " + function.lambdaFunction()
-                    + " reported a failure: " + (message != null && message.isTextual() ? message.textValue()
+                    + " reported a failure: " + (message != null && message.isString() ? message.stringValue(null)
                             : "no error_msg"));
         }
         JsonNode results = response.get("results");
@@ -250,7 +252,7 @@ public class LambdaUdfInvoker {
                     + " returned no results array");
         }
         if (results.size() != expected || !response.path("num_records").isIntegralNumber()
-                || response.path("num_records").asLong(-1) != expected) {
+                || JsonNodes.asLong(response.path("num_records"), -1) != expected) {
             throw new SpectrumSqlException(FUNCTION_ERROR, "The Lambda function " + function.lambdaFunction()
                     + " returned " + results.size() + " results (num_records " + response.path("num_records")
                     + ") for " + expected + " records");
@@ -264,19 +266,8 @@ public class LambdaUdfInvoker {
 
     /** The message of a Lambda function error, which the runtime reports as a JSON object of errorMessage. */
     private static String functionErrorMessage(InvokeResult result) {
-        byte[] payload = result.getPayload();
-        if (payload != null && payload.length > 0) {
-            try {
-                JsonNode body = JSON.readTree(payload);
-                JsonNode message = body == null ? null : body.get("errorMessage");
-                if (message != null && message.isTextual()) {
-                    return message.textValue();
-                }
-            } catch (IOException expected) {
-                // the body of a function error is whatever the runtime wrote; the error type below still says why
-            }
-        }
-        return result.getFunctionError();
+        String message = LambdaFunctionErrors.errorMessage(JSON.reader(), result.getPayload());
+        return message != null ? message : result.getFunctionError();
     }
 
     /** A bare function name is one of the cluster's account in the cluster's Region, as Lambda resolves it. */

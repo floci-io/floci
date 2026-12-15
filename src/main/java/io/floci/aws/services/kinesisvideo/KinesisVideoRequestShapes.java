@@ -1,8 +1,8 @@
 package io.floci.aws.services.kinesisvideo;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestConstraintCheck;
+import tools.jackson.databind.JsonNode;
 
 import java.util.List;
 

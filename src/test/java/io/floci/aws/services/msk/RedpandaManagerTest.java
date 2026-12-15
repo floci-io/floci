@@ -1,10 +1,10 @@
 package io.floci.aws.services.msk;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -32,6 +32,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
@@ -92,7 +93,7 @@ class RedpandaManagerTest {
         lenient().when(config.services()).thenReturn(services);
         lenient().when(services.msk()).thenReturn(msk);
         lenient().when(services.dockerNetwork()).thenReturn(Optional.empty());
-        lenient().when(msk.defaultImage()).thenReturn("redpandadata/redpanda:latest");
+        lenient().when(msk.defaultImage()).thenReturn("redpandadata/redpanda:v26.3.1");
         lenient().when(msk.kafkaHostPortBase()).thenReturn(9300);
         lenient().when(msk.kafkaHostPortMax()).thenReturn(9399);
         lenient().when(config.docker()).thenReturn(docker);
@@ -107,7 +108,7 @@ class RedpandaManagerTest {
 
         ContainerBuilder containerBuilder = new ContainerBuilder(config, dockerHostResolver, embeddedDnsServer);
         manager = new RedpandaManager(containerBuilder, lifecycleManager, logStreamer, containerDetector,
-                config, regionResolver, portAllocator, new ObjectMapper());
+                config, regionResolver, portAllocator, JacksonConfig.jsonMapper());
 
         lenient().when(logStreamer.generateLogStreamName(any())).thenReturn("log-stream");
         lenient().when(regionResolver.getDefaultRegion()).thenReturn("us-east-1");
@@ -221,7 +222,7 @@ class RedpandaManagerTest {
 
         assertEquals("POST", method.get());
         assertEquals(Map.of("username", "alice", "password", "password", "algorithm", "SCRAM-SHA-512"),
-                new ObjectMapper().readValue(body.get(), Map.class));
+                JacksonConfig.jsonMapper().readValue(body.get(), Map.class));
     }
 
     @Test
@@ -248,7 +249,7 @@ class RedpandaManagerTest {
 
         assertEquals("/v1/security/users/alice%20%2F%2B", updatePath.get());
         assertEquals("PUT", updateMethod.get());
-        assertEquals("new-password", new ObjectMapper().readTree(updateBody.get()).get("password").textValue());
+        assertEquals("new-password", JacksonConfig.jsonMapper().readTree(updateBody.get()).get("password").stringValue());
     }
 
     @Test
@@ -435,6 +436,31 @@ class RedpandaManagerTest {
         assertEquals(Integer.valueOf(54321), spec.portBindings().get(KAFKA_PORT));
     }
 
+    // Catches: a broker published on one specific address advertising localhost, where its port does not answer,
+    // so a client that bootstrapped fine is sent somewhere it cannot connect.
+    @Test
+    void aBrokerPublishedOnOneAddressAdvertisesThatAddress() {
+        when(lifecycleManager.defaultPublishedHostIp()).thenReturn("192.168.1.20");
+        when(portAllocator.allocate(9300, 9399)).thenReturn(54321).thenReturn(9301);
+        ArgumentCaptor<ContainerSpec> specCaptor = ArgumentCaptor.forClass(ContainerSpec.class);
+
+        when(containerDetector.isRunningInContainer()).thenReturn(false);
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("native",
+                Map.of(KAFKA_PORT, new EndpointInfo("192.168.1.20", 54321))));
+        manager.startContainer(newCluster());
+        when(containerDetector.isRunningInContainer()).thenReturn(true);
+        when(lifecycleManager.createAndStart(any())).thenReturn(new ContainerInfo("in-container",
+                Map.of(KAFKA_PORT, new EndpointInfo("172.18.0.5", KAFKA_PORT))));
+        manager.startContainer(newCluster());
+
+        verify(lifecycleManager, times(2)).createAndStart(specCaptor.capture());
+        List<String> nativeCmd = specCaptor.getAllValues().get(0).cmd();
+        List<String> containerCmd = specCaptor.getAllValues().get(1).cmd();
+        assertEquals("192.168.1.20:54321", nativeCmd.get(nativeCmd.indexOf("--advertise-kafka-addr") + 1));
+        assertEquals("internal://floci-aws-msk-abc123:9092,host://192.168.1.20:9301",
+                containerCmd.get(containerCmd.indexOf("--advertise-kafka-addr") + 1));
+    }
+
     @Test
     void containerModeAdvertisesContainerNameOnInternalListenerAndHostPortOnHostListener() {
         when(containerDetector.isRunningInContainer()).thenReturn(true);
@@ -557,12 +583,12 @@ class RedpandaManagerTest {
     @Test
     void tryStartContainerPropagatesFailuresWhileTheDaemonIsReachable() {
         when(lifecycleManager.createAndStart(any()))
-                .thenThrow(new RuntimeException("no such image: redpandadata/redpanda:latest"));
+                .thenThrow(new RuntimeException("no such image: redpandadata/redpanda:v26.3.1"));
         when(lifecycleManager.isDockerReachable()).thenReturn(true);
 
         RuntimeException failure = assertThrows(RuntimeException.class,
                 () -> manager.tryStartContainer(newCluster()));
-        assertEquals("no such image: redpandadata/redpanda:latest", failure.getMessage());
+        assertEquals("no such image: redpandadata/redpanda:v26.3.1", failure.getMessage());
     }
 
     @Test

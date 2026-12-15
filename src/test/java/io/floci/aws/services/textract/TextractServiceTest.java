@@ -1,10 +1,10 @@
 package io.floci.aws.services.textract;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AiMockConfigLoader;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -29,13 +29,13 @@ class TextractServiceTest {
         ObjectNode second = (ObjectNode) service.getDocumentTextDetection(jobId).getEntity();
 
         assertEquals(first, second);
-        assertEquals("SUCCEEDED", second.get("JobStatus").asText());
+        assertEquals("SUCCEEDED", second.get("JobStatus").asString());
     }
 
     @Test
     void getBeforeExpiryStillReturnsTheResult() {
         MutableClock clock = new MutableClock(START);
-        TextractService service = new TextractService(new ObjectMapper(), mock(AiMockConfigLoader.class), clock);
+        TextractService service = new TextractService(JacksonConfig.jsonMapper(), mock(AiMockConfigLoader.class), clock);
         String jobId = startJob(service, "DOCUMENT_ANALYSIS");
 
         clock.advance(TextractService.RESULT_RETENTION.minusSeconds(1));
@@ -46,7 +46,7 @@ class TextractServiceTest {
     @Test
     void expiredJobReadsAsInvalid() {
         MutableClock clock = new MutableClock(START);
-        TextractService service = new TextractService(new ObjectMapper(), mock(AiMockConfigLoader.class), clock);
+        TextractService service = new TextractService(JacksonConfig.jsonMapper(), mock(AiMockConfigLoader.class), clock);
         String jobId = startJob(service, "TEXT_DETECTION");
 
         clock.advance(TextractService.RESULT_RETENTION.plusSeconds(1));
@@ -61,11 +61,11 @@ class TextractServiceTest {
         ObjectNode response = jobType.equals("DOCUMENT_ANALYSIS")
                 ? (ObjectNode) service.startDocumentAnalysis().getEntity()
                 : (ObjectNode) service.startDocumentTextDetection().getEntity();
-        return response.get("JobId").asText();
+        return response.get("JobId").asString();
     }
 
     private static TextractService serviceAt(Instant instant) {
-        return new TextractService(new ObjectMapper(), mock(AiMockConfigLoader.class), new MutableClock(instant));
+        return new TextractService(JacksonConfig.jsonMapper(), mock(AiMockConfigLoader.class), new MutableClock(instant));
     }
 
     private static final class MutableClock extends Clock {

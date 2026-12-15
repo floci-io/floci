@@ -1,7 +1,7 @@
 package io.floci.aws.services.redshift.spectrum;
 
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 import java.math.BigDecimal;
 
@@ -30,16 +30,16 @@ class ExternalFunctionValuesTest {
 
     @Test
     void anInfiniteFloatTravelsAsItsPostgresText() {
-        assertThat(ExternalFunctionValues.toJson("real", "Infinity").textValue(), equalTo("Infinity"));
+        assertThat(ExternalFunctionValues.toJson("real", "Infinity").stringValue(), equalTo("Infinity"));
     }
 
     @Test
     void booleanCharacterDateAndTimestampValuesMapToTheirJsonTypes() {
         assertThat(ExternalFunctionValues.toJson("boolean", "t").booleanValue(), is(true));
         assertThat(ExternalFunctionValues.toJson("boolean", "false").booleanValue(), is(false));
-        assertThat(ExternalFunctionValues.toJson("varchar(20)", "abc").textValue(), equalTo("abc"));
-        assertThat(ExternalFunctionValues.toJson("date", "2026-11-23").textValue(), equalTo("2026-11-23"));
-        assertThat(ExternalFunctionValues.toJson("timestamp", "2026-11-23 10:15:00").textValue(),
+        assertThat(ExternalFunctionValues.toJson("varchar(20)", "abc").stringValue(), equalTo("abc"));
+        assertThat(ExternalFunctionValues.toJson("date", "2026-11-23").stringValue(), equalTo("2026-11-23"));
+        assertThat(ExternalFunctionValues.toJson("timestamp", "2026-11-23 10:15:00").stringValue(),
                 equalTo("2026-11-23 10:15:00"));
     }
 
@@ -79,7 +79,7 @@ class ExternalFunctionValuesTest {
 
     @Test
     void aNumericNanRoundTripsAsItsText() {
-        assertThat(ExternalFunctionValues.toJson("numeric", "NaN").textValue(), equalTo("NaN"));
+        assertThat(ExternalFunctionValues.toJson("numeric", "NaN").stringValue(), equalTo("NaN"));
         assertThat(ExternalFunctionValues.fromJson("numeric", JSON.textNode("NaN")), equalTo("NaN"));
         assertThat(ExternalFunctionValues.fromJson("numeric(10,2)", JSON.textNode("nan")), equalTo("NaN"));
         assertThrows(SpectrumSqlException.class,

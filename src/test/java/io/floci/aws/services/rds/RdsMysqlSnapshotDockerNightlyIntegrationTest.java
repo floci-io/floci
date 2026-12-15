@@ -1,5 +1,6 @@
 package io.floci.aws.services.rds;
 
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Tag;
@@ -8,7 +9,6 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -165,6 +165,6 @@ class RdsMysqlSnapshotDockerNightlyIntegrationTest {
         properties.setProperty("allowPublicKeyRetrieval", "true");
         properties.setProperty("connectTimeout", "10000");
         properties.setProperty("socketTimeout", "10000");
-        return DriverManager.getConnection("jdbc:mysql://127.0.0.1:" + port + "/", properties);
+        return JdbcConnections.open("jdbc:mysql://127.0.0.1:" + port + "/", properties);
     }
 }

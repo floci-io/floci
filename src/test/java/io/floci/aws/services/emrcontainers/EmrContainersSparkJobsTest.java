@@ -1,9 +1,10 @@
 package io.floci.aws.services.emrcontainers;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.emrserverless.SparkJobRunner;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.List;
@@ -21,7 +22,7 @@ class EmrContainersSparkJobsTest {
     private static final String APPLICATION = "spark-0123456789abcdef0123456789abcdef";
     private static final String DRIVER = "spark-run1-driver";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ObjectNode run(String jobDriver, String configurationOverrides) throws Exception {
         ObjectNode run = (ObjectNode) mapper.readTree("""

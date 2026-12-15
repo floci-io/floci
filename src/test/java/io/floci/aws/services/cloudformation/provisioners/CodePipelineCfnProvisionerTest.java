@@ -1,8 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -13,6 +11,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 
@@ -31,7 +32,7 @@ import static org.mockito.Mockito.when;
 class CodePipelineCfnProvisionerTest {
 
     private final CodePipelineService service = mock(CodePipelineService.class);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final CodePipelineCfnProvisioner provisioner =
             new CodePipelineCfnProvisioner(service, mock(RegionResolver.class), mapper);
 
@@ -79,15 +80,15 @@ class CodePipelineCfnProvisionerTest {
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).handle(eq("CreatePipeline"), request.capture(), eq("us-east-1"), eq("000000000000"));
         JsonNode declaration = request.getValue().path("pipeline");
-        assertEquals("the-pipeline", declaration.path("name").asText());
-        assertEquals("arn:aws:iam::000000000000:role/cp", declaration.path("roleArn").asText());
-        assertEquals("S3", declaration.path("artifactStore").path("type").asText());
+        assertEquals("the-pipeline", declaration.path("name").asString());
+        assertEquals("arn:aws:iam::000000000000:role/cp", declaration.path("roleArn").asString());
+        assertEquals("S3", declaration.path("artifactStore").path("type").asString());
         JsonNode action = declaration.path("stages").get(0).path("actions").get(0);
-        assertEquals("Approval", action.path("actionTypeId").path("category").asText());
+        assertEquals("Approval", action.path("actionTypeId").path("category").asString());
         // Configuration keys are provider-defined strings the executors match verbatim —
         // they must survive the PascalCase→camelCase transform untouched.
-        assertEquals("installer-build", action.path("configuration").path("ProjectName").asText());
-        assertEquals("awslabs", action.path("configuration").path("Owner").asText());
+        assertEquals("installer-build", action.path("configuration").path("ProjectName").asString());
+        assertEquals("awslabs", action.path("configuration").path("Owner").asString());
 
         assertEquals("the-pipeline", r.getPhysicalId());
         assertEquals("1", r.getAttributes().get("Version"));
@@ -133,8 +134,8 @@ class CodePipelineCfnProvisionerTest {
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).handle(eq("DisableStageTransition"), request.capture(), any(), any());
-        assertEquals("Gate", request.getValue().path("stageName").asText());
-        assertEquals("hold", request.getValue().path("reason").asText());
+        assertEquals("Gate", request.getValue().path("stageName").asString());
+        assertEquals("hold", request.getValue().path("reason").asString());
     }
 
     @Test
@@ -186,9 +187,9 @@ class CodePipelineCfnProvisionerTest {
         verify(service).handle(eq("CreateCustomActionType"), any(), eq("us-east-1"), eq("000000000000"));
         ArgumentCaptor<JsonNode> deleteRequest = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).handle(eq("DeleteCustomActionType"), deleteRequest.capture(), any(), any());
-        assertEquals("Build", deleteRequest.getValue().path("category").asText());
-        assertEquals("MyBuilder", deleteRequest.getValue().path("provider").asText());
-        assertEquals("2", deleteRequest.getValue().path("version").asText());
+        assertEquals("Build", deleteRequest.getValue().path("category").asString());
+        assertEquals("MyBuilder", deleteRequest.getValue().path("provider").asString());
+        assertEquals("2", deleteRequest.getValue().path("version").asString());
         assertEquals("Build|Custom|MyBuilder|3", r.getPhysicalId());
     }
 
@@ -209,7 +210,7 @@ class CodePipelineCfnProvisionerTest {
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).handle(eq("EnableStageTransition"), request.capture(), eq("us-east-1"), eq("000000000000"));
-        assertEquals("Gate", request.getValue().path("stageName").asText());
+        assertEquals("Gate", request.getValue().path("stageName").asString());
     }
 
     @Test
@@ -272,7 +273,7 @@ class CodePipelineCfnProvisionerTest {
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).handle(eq("EnableStageTransition"), request.capture(), eq("us-east-1"), eq("000000000000"));
-        assertEquals("Gate", request.getValue().path("stageName").asText());
+        assertEquals("Gate", request.getValue().path("stageName").asString());
     }
 
     @Test
@@ -294,11 +295,11 @@ class CodePipelineCfnProvisionerTest {
 
         ArgumentCaptor<JsonNode> deleteRequest = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).handle(eq("DeletePipeline"), deleteRequest.capture(), any(), any());
-        assertEquals("new-name", deleteRequest.getValue().path("name").asText());
+        assertEquals("new-name", deleteRequest.getValue().path("name").asString());
         // The old pipeline must survive an aborted replacement -- it's still the resource
         // CloudFormation will keep tracking after reverting this failed update.
         verify(service, never()).handle(eq("DeletePipeline"),
-                argThat(n -> "old-name".equals(n.path("name").asText())), any(), any());
+                argThat(n -> "old-name".equals(n.path("name").asString())), any(), any());
     }
 
     @Test
@@ -314,10 +315,10 @@ class CodePipelineCfnProvisionerTest {
         verify(service, never()).handle(eq("UpdatePipeline"), any(), any(), any());
         ArgumentCaptor<JsonNode> createRequest = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).handle(eq("CreatePipeline"), createRequest.capture(), any(), any());
-        assertEquals("new-name", createRequest.getValue().path("pipeline").path("name").asText());
+        assertEquals("new-name", createRequest.getValue().path("pipeline").path("name").asString());
         ArgumentCaptor<JsonNode> deleteRequest = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).handle(eq("DeletePipeline"), deleteRequest.capture(), any(), any());
-        assertEquals("old-name", deleteRequest.getValue().path("name").asText());
+        assertEquals("old-name", deleteRequest.getValue().path("name").asString());
         assertEquals("new-name", r.getPhysicalId());
     }
 
@@ -337,7 +338,7 @@ class CodePipelineCfnProvisionerTest {
 
         ArgumentCaptor<JsonNode> deleteRequest = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).handle(eq("DeleteWebhook"), deleteRequest.capture(), any(), any());
-        assertEquals("old-hook", deleteRequest.getValue().path("name").asText());
+        assertEquals("old-hook", deleteRequest.getValue().path("name").asString());
         assertEquals("new-hook", r.getPhysicalId());
     }
 }

@@ -1,13 +1,14 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -16,7 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class ApiGatewayOpenApiAwsVariablesIntegrationTest {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String URI =
             "arn:${AWS::Partition}:apigateway:${AWS::Region}:states:action/StartExecution";
     private static final String CREDENTIALS =
@@ -57,9 +58,9 @@ class ApiGatewayOpenApiAwsVariablesIntegrationTest {
                 .extract().asString();
         JsonNode imported = JSON.readTree(integration);
         assertEquals("arn:aws:apigateway:us-east-1:states:action/StartExecution",
-                imported.path("uri").asText());
+                imported.path("uri").asString());
         assertEquals("arn:aws:iam::000000000000:role/example-role",
-                imported.path("credentials").asText());
+                imported.path("credentials").asString());
 
         given()
                 .contentType(ContentType.JSON)
@@ -72,7 +73,7 @@ class ApiGatewayOpenApiAwsVariablesIntegrationTest {
                 .when().post("/execute-api/" + apiId + "/test/start")
                 .then().statusCode(200)
                 .extract().asString();
-        assertTrue(JSON.readTree(response).path("executionArn").asText().contains("apigw-variables-test"));
+        assertTrue(JSON.readTree(response).path("executionArn").asString().contains("apigw-variables-test"));
     }
 
     @Test
@@ -104,11 +105,11 @@ class ApiGatewayOpenApiAwsVariablesIntegrationTest {
                 .extract().asString();
         JsonNode imported = JSON.readTree(integration);
         assertEquals("arn:aws-us-gov:apigateway:us-gov-west-1:states:action/StartExecution",
-                imported.path("uri").asText());
+                imported.path("uri").asString());
         assertEquals("arn:aws-us-gov:iam::000000000001:role/example-role",
-                imported.path("credentials").asText());
+                imported.path("credentials").asString());
         assertEquals("{\"region\":\"us-gov-west-1\"}", imported.path("requestTemplates")
-                .path("application/json").asText());
+                .path("application/json").asString());
     }
 
     @Test
@@ -142,9 +143,9 @@ class ApiGatewayOpenApiAwsVariablesIntegrationTest {
                 .extract().asString();
         JsonNode imported = JSON.readTree(importedIntegration);
         assertEquals("{\"region\":\"us-east-1\"}", imported.path("requestTemplates")
-                .path("application/json").asText());
+                .path("application/json").asString());
         assertEquals("'us-east-1'", imported.path("requestParameters")
-                .path("integration.request.header.X-Region").asText());
+                .path("integration.request.header.X-Region").asString());
 
         String importedResponse = given()
                 .when().get("/restapis/" + apiId + "/resources/" + resourceId
@@ -152,14 +153,14 @@ class ApiGatewayOpenApiAwsVariablesIntegrationTest {
                 .then().statusCode(200)
                 .extract().asString();
         assertEquals("{\"account\":\"000000000000\"}", JSON.readTree(importedResponse)
-                .path("responseTemplates").path("application/json").asText());
+                .path("responseTemplates").path("application/json").asString());
 
         String gatewayResponse = given()
                 .when().get("/restapis/" + apiId + "/gatewayresponses/UNAUTHORIZED")
                 .then().statusCode(200)
                 .extract().asString();
         assertEquals("{\"partition\":\"aws\"}", JSON.readTree(gatewayResponse)
-                .path("responseTemplates").path("application/json").asText());
+                .path("responseTemplates").path("application/json").asString());
     }
 
     @Test
@@ -182,14 +183,14 @@ class ApiGatewayOpenApiAwsVariablesIntegrationTest {
         JsonNode items = JSON.readTree(given().when().get("/restapis/" + apiId + "/authorizers")
                 .then().statusCode(200).extract().asString()).path("item");
         assertEquals("arn:aws:cognito-idp:us-east-1:000000000000:userpool/us-east-1_TEST",
-                findByName(items, "CognitoAuth").path("providerARNs").path(0).asText());
+                findByName(items, "CognitoAuth").path("providerARNs").path(0).asString());
         assertEquals("arn:aws:apigateway:us-east-1:lambda:path/2015-03-31/functions/arn:aws:lambda:us-east-1:000000000000:function:auth/invocations",
-                findByName(items, "LambdaAuth").path("authorizerUri").asText());
+                findByName(items, "LambdaAuth").path("authorizerUri").asString());
     }
 
     private static JsonNode findByName(JsonNode items, String name) {
         for (JsonNode item : items) {
-            if (name.equals(item.path("name").asText())) {
+            if (name.equals(item.path("name").asString())) {
                 return item;
             }
         }
@@ -204,8 +205,8 @@ class ApiGatewayOpenApiAwsVariablesIntegrationTest {
                         .when().get("/restapis/" + apiId + "/resources")
                         .then().statusCode(200).extract().asString();
         for (JsonNode resource : JSON.readTree(resources).path("item")) {
-            if ("/start".equals(resource.path("path").asText())) {
-                return resource.path("id").asText();
+            if ("/start".equals(resource.path("path").asString())) {
+                return resource.path("id").asString();
             }
         }
         throw new AssertionError("Imported /start resource was not found");

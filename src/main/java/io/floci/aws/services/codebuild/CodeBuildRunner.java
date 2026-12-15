@@ -9,6 +9,7 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ContainerTeardown;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.FileTrees;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.EmbeddedDnsServer;
 import io.floci.aws.core.common.docker.ContainerBuilder;
@@ -50,6 +51,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.nio.file.PathMatcher;
 import java.util.ArrayList;
@@ -62,6 +64,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -242,20 +245,22 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
 
             String logGroup = "/aws/codebuild/" + project.getName();
             String logStream = logStreamer.generateLogStreamName(buildId.replace(":", "/"));
+            // The build runs on a thread of its own after StartBuild returned, where no request names an account, so
+            // its log group and stream are put in the project's account explicitly rather than the default one.
+            String accountId = accountOf(project);
 
             String image = build.getEnvironment() != null && build.getEnvironment().getImage() != null
                     ? build.getEnvironment().getImage()
                     : project.getEnvironment().getImage();
 
-            boolean privileged = (project.getEnvironment() != null
-                    && Boolean.TRUE.equals(project.getEnvironment().getPrivilegedMode()))
-                    || (build.getEnvironment() != null
-                    && Boolean.TRUE.equals(build.getEnvironment().getPrivilegedMode()));
+            // The build's environment was fixed and checked at StartBuild; the project may have changed since.
+            boolean privileged = build.getEnvironment() != null
+                    && Boolean.TRUE.equals(build.getEnvironment().getPrivilegedMode());
 
             Map<String, Object> logsMap = new HashMap<>();
             logsMap.put("groupName", logGroup);
             logsMap.put("streamName", logStream);
-            logsMap.put("cloudWatchLogsArn", AwsArnUtils.Arn.of("logs", region, regionResolver.getAccountId(), "log-group:" + logGroup + ":log-stream:" + logStream).toString());
+            logsMap.put("cloudWatchLogsArn", AwsArnUtils.Arn.of("logs", region, accountId, "log-group:" + logGroup + ":log-stream:" + logStream).toString());
             build.setLogs(logsMap);
 
             List<String> envList = buildEnvList(region, build, project, buildspec, logStream, credentials.env());
@@ -285,7 +290,13 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             runningContainers.put(executionId, containerId);
             joinVpcNetwork(region, build, containerId);
 
-            logHandle = logStreamer.attach(containerId, logGroup, logStream, region, "codebuild:" + buildId);
+            logHandle = logStreamer.attachForAccount(accountId, containerId, logGroup, logStream, region,
+                    "codebuild:" + buildId);
+            // The container's own log is its idle main process; the buildspec commands run as execs, whose output
+            // reaches the build's stream only through a callback of their own, one per phase.
+            Supplier<ResultCallback.Adapter<Frame>> phaseLog =
+                    () -> logStreamer.execLineCallbackForAccount(accountId, logGroup, logStream, region,
+                            "codebuild:" + buildId);
 
             String containerSrcDir = "/codebuild/output/src/src";
             int timeoutMinutes = build.getTimeoutInMinutes() != null ? build.getTimeoutInMinutes() : 60;
@@ -297,7 +308,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             // exists) so the source copy, the phase execs that chdir into it, and the final
             // artifact copy can never race against container startup.
             PhaseResult workDirResult = runPhase(containerId, "/", envList,
-                    List.of("mkdir -p " + containerSrcDir), timeoutMinutes, stopFlag);
+                    List.of("mkdir -p " + containerSrcDir), timeoutMinutes, stopFlag, null);
             if (workDirResult.stopped()) { finishStopped(build); return; }
             if (workDirResult.failed()) {
                 throw new IllegalStateException("Could not create build working directory "
@@ -318,7 +329,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             beginPhase(build, "INSTALL");
             build.setCurrentPhase("INSTALL");
             PhaseResult installResult = runPhase(containerId, containerSrcDir, envList,
-                    buildspec.installCommands(), timeoutMinutes, stopFlag);
+                    buildspec.installCommands(), timeoutMinutes, stopFlag, phaseLog.get());
             if (installResult.stopped()) { finishStopped(build); return; }
             if (installResult.failed()) {
                 completePhaseWithError(build, "INSTALL", "FAILED", installResult.errorMessage());
@@ -333,7 +344,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
                 beginPhase(build, "PRE_BUILD");
                 build.setCurrentPhase("PRE_BUILD");
                 PhaseResult preBuildResult = runPhase(containerId, containerSrcDir, envList,
-                        buildspec.preBuildCommands(), timeoutMinutes, stopFlag);
+                        buildspec.preBuildCommands(), timeoutMinutes, stopFlag, phaseLog.get());
                 if (preBuildResult.stopped()) { finishStopped(build); return; }
                 if (preBuildResult.failed()) {
                     completePhaseWithError(build, "PRE_BUILD", "FAILED", preBuildResult.errorMessage());
@@ -351,7 +362,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
                 beginPhase(build, "BUILD");
                 build.setCurrentPhase("BUILD");
                 PhaseResult buildResult = runPhase(containerId, containerSrcDir, envList,
-                        buildspec.buildCommands(), timeoutMinutes, stopFlag);
+                        buildspec.buildCommands(), timeoutMinutes, stopFlag, phaseLog.get());
                 if (buildResult.stopped()) { finishStopped(build); return; }
                 if (buildResult.failed()) {
                     completePhaseWithError(build, "BUILD", "FAILED", buildResult.errorMessage());
@@ -368,7 +379,7 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             beginPhase(build, "POST_BUILD");
             build.setCurrentPhase("POST_BUILD");
             PhaseResult postBuildResult = runPhase(containerId, containerSrcDir, envList,
-                    buildspec.postBuildCommands(), timeoutMinutes, stopFlag);
+                    buildspec.postBuildCommands(), timeoutMinutes, stopFlag, phaseLog.get());
             if (postBuildResult.stopped()) { finishStopped(build); return; }
             if (postBuildResult.failed()) {
                 completePhaseWithError(build, "POST_BUILD", "FAILED", postBuildResult.errorMessage());
@@ -378,18 +389,9 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             }
 
             // UPLOAD_ARTIFACTS
-            beginPhase(build, "UPLOAD_ARTIFACTS");
-            build.setCurrentPhase("UPLOAD_ARTIFACTS");
-            try {
-                // Pull the working directory out of the container into the local workspace,
-                // then upload matching files to S3. This works regardless of whether Floci
-                // itself is running inside a container.
-                copyArtifactsFromContainer(containerId, containerSrcDir, workspace);
-                uploadArtifacts(region, build, project, buildspec.artifacts(), workspace);
-                completePhase(build, "UPLOAD_ARTIFACTS", "SUCCEEDED");
-            } catch (Exception e) {
-                LOG.warnv("Artifact upload failed for build {0}: {1}", buildId, e.getMessage());
-                completePhaseWithError(build, "UPLOAD_ARTIFACTS", "FAILED", e.getMessage());
+            if (uploadArtifactsPhase(region, build, project, buildspec.artifacts(), containerId, containerSrcDir,
+                    workspace)) {
+                buildFailed = true;
             }
 
             // FINALIZING
@@ -715,8 +717,25 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
         return tar;
     }
 
-    PhaseResult runPhase(String containerId, String workDir, List<String> env,
-                                 List<String> commands, int timeoutMinutes, AtomicBoolean stopFlag) {
+    /**
+     * Runs a phase's commands as one exec. Its output goes to {@code phaseLog}, which is completed once whatever way
+     * the phase ends so it sends on a last line without a newline, and its tail to the failure message. A null
+     * {@code phaseLog} is for Floci's own commands, whose output is no part of the build log.
+     */
+    PhaseResult runPhase(String containerId, String workDir, List<String> env, List<String> commands,
+                         int timeoutMinutes, AtomicBoolean stopFlag, ResultCallback.Adapter<Frame> phaseLog) {
+        try {
+            return runPhaseCommands(containerId, workDir, env, commands, timeoutMinutes, stopFlag, phaseLog);
+        } finally {
+            if (phaseLog != null) {
+                phaseLog.onComplete();
+            }
+        }
+    }
+
+    private PhaseResult runPhaseCommands(String containerId, String workDir, List<String> env, List<String> commands,
+                                         int timeoutMinutes, AtomicBoolean stopFlag,
+                                         ResultCallback.Adapter<Frame> phaseLog) {
         if (commands.isEmpty()) {
             return PhaseResult.ofSuccess();
         }
@@ -746,6 +765,9 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
                 public void onNext(Frame frame) {
                     if (frame.getPayload() != null) {
                         outputCapture.write(frame.getPayload());
+                        if (phaseLog != null) {
+                            phaseLog.onNext(frame);
+                        }
                     }
                 }
                 @Override
@@ -798,8 +820,34 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
         }
     }
 
-    private void uploadArtifacts(String region, Build build, Project project,
-                                 ParsedArtifacts artifacts, Path workspace) throws IOException {
+    /**
+     * Runs the UPLOAD_ARTIFACTS phase: pulls the container's working directory into the local workspace, then
+     * uploads the files the buildspec names. This works regardless of whether Floci itself runs in a container.
+     * Returns whether the phase failed the build: an artifact path outside the source directory does, while any
+     * other failure only marks the phase.
+     */
+    boolean uploadArtifactsPhase(String region, Build build, Project project, ParsedArtifacts artifacts,
+                                 String containerId, String containerSrcDir, Path workspace) {
+        beginPhase(build, "UPLOAD_ARTIFACTS");
+        build.setCurrentPhase("UPLOAD_ARTIFACTS");
+        try {
+            copyArtifactsFromContainer(containerId, containerSrcDir, workspace);
+            uploadArtifacts(region, build, project, artifacts, workspace);
+            completePhase(build, "UPLOAD_ARTIFACTS", "SUCCEEDED");
+            return false;
+        } catch (InvalidArtifactPathException e) {
+            LOG.warnv("Artifact upload refused for build {0}: {1}", build.getId(), e.getMessage());
+            completePhaseWithError(build, "UPLOAD_ARTIFACTS", "FAILED", "CLIENT_ERROR", e.getMessage());
+            return true;
+        } catch (Exception e) {
+            LOG.warnv("Artifact upload failed for build {0}: {1}", build.getId(), e.getMessage());
+            completePhaseWithError(build, "UPLOAD_ARTIFACTS", "FAILED", e.getMessage());
+            return false;
+        }
+    }
+
+    void uploadArtifacts(String region, Build build, Project project,
+                         ParsedArtifacts artifacts, Path workspace) throws IOException {
         String type = artifacts.type();
         if ("NO_ARTIFACTS".equals(type) && project.getArtifacts() != null) {
             type = project.getArtifacts().getType();
@@ -827,15 +875,17 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
             return;
         }
 
-        Path baseDir = workspace;
-        if (artifacts.baseDirectory() != null) {
-            baseDir = workspace.resolve(artifacts.baseDirectory());
-        }
+        // The buildspec reference has base-directory relative to the original build location, and files relative
+        // to it or the base directory, so neither may reach a file of Floci's own outside the copied source.
+        Path root = workspace.toRealPath();
+        Path baseDir = artifacts.baseDirectory() != null
+                ? resolveArtifactPath(root, root, artifacts.baseDirectory())
+                : root;
 
-        List<Path> matchedFiles = collectFiles(baseDir, filePatterns);
+        List<Path> matchedFiles = collectFiles(root, baseDir, artifacts.baseDirectory(), filePatterns);
         if (matchedFiles.isEmpty()) {
-            LOG.warnv("No artifact files matched patterns {0} in {1} for build {2}",
-                    filePatterns, baseDir, build.getId());
+            LOG.warnv("No artifact files matched patterns {0} in base directory {1} for build {2}",
+                    filePatterns, artifacts.baseDirectory(), build.getId());
             return;
         }
 
@@ -863,25 +913,35 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
         }
     }
 
-    private List<Path> collectFiles(Path baseDir, List<String> patterns) throws IOException {
+    private List<Path> collectFiles(Path root, Path baseDir, String baseDirectory, List<String> patterns)
+            throws IOException {
+        // Every entry is checked before anything is looked up, so one naming a path outside the source fails
+        // whether or not the base directory exists or anything matches.
+        for (String pattern : patterns) {
+            if (isGlob(pattern)) {
+                requireGlobInsideSource(root, baseDir, pattern);
+            } else {
+                resolveArtifactPath(root, baseDir, pattern);
+            }
+        }
         List<Path> result = new ArrayList<>();
         if (!Files.exists(baseDir)) {
-            LOG.warnv("Artifact base directory does not exist: {0}", baseDir);
+            LOG.warnv("Artifact base directory does not exist: {0}", baseDirectory);
             return result;
         }
+        requireInsideSource(root, baseDir, baseDirectory);
         for (String pattern : patterns) {
             if ("**/*".equals(pattern) || "**".equals(pattern)) {
                 try (Stream<Path> stream = Files.walk(baseDir)) {
                     stream.filter(Files::isRegularFile).forEach(result::add);
                 }
-            } else if (!pattern.contains("*") && !pattern.contains("?")
-                    && !pattern.contains("{") && !pattern.contains("[")) {
-                // Plain filename — resolve directly instead of using PathMatcher
-                Path direct = baseDir.resolve(pattern);
+            } else if (!isGlob(pattern)) {
+                // Plain filename: resolve directly instead of using PathMatcher.
+                Path direct = resolveArtifactPath(root, baseDir, pattern);
                 if (Files.isRegularFile(direct)) {
                     result.add(direct);
                 } else {
-                    LOG.warnv("Artifact file not found: {0}", direct);
+                    LOG.warnv("Artifact file not found: {0}", pattern);
                 }
             } else {
                 PathMatcher matcher = baseDir.getFileSystem().getPathMatcher("glob:" + pattern);
@@ -892,7 +952,73 @@ public class CodeBuildRunner implements ContainerTeardown, VpcDependencyProvider
                 }
             }
         }
+        // A walk does not descend into a linked directory, but a matched file can itself be a link.
+        for (Path file : result) {
+            requireInsideSource(root, file, baseDir.relativize(file).toString());
+        }
         return result;
+    }
+
+    /**
+     * Resolves a buildspec artifact path against {@code base}. An absolute path, or one that normalizes to
+     * somewhere outside {@code root}, the copied source directory, is refused.
+     */
+    static Path resolveArtifactPath(Path root, Path base, String entry) {
+        Path path;
+        try {
+            path = root.getFileSystem().getPath(entry);
+        } catch (InvalidPathException e) {
+            throw new InvalidArtifactPathException("Artifact path " + entry + " is not a valid path");
+        }
+        Path resolved = base.resolve(path).normalize();
+        if (path.isAbsolute() || !resolved.startsWith(root)) {
+            throw outsideSource(entry);
+        }
+        return resolved;
+    }
+
+    private static boolean isGlob(String pattern) {
+        return pattern.contains("*") || pattern.contains("?") || pattern.contains("{") || pattern.contains("[");
+    }
+
+    /**
+     * Refuses a glob that is absolute or climbs out of {@code root}. A glob is matched against paths relative to
+     * {@code base}, so such a glob could only ever match nothing, and the build would succeed without the
+     * artifacts it names. A {@code **} segment can stand for no directory at all, so it counts for none.
+     */
+    static void requireGlobInsideSource(Path root, Path base, String pattern) {
+        if (pattern.startsWith("/")) {
+            throw outsideSource(pattern);
+        }
+        int depth = base.equals(root) ? 0 : root.relativize(base).getNameCount();
+        for (String segment : pattern.split("/")) {
+            if ("..".equals(segment)) {
+                depth--;
+                if (depth < 0) {
+                    throw outsideSource(pattern);
+                }
+            } else if (!segment.isEmpty() && !".".equals(segment) && !segment.contains("**")) {
+                depth++;
+            }
+        }
+    }
+
+    /** Refuses a path whose real location, links followed, is outside {@code root}. */
+    private static void requireInsideSource(Path root, Path path, String entry) throws IOException {
+        if (!path.toRealPath().startsWith(root)) {
+            throw outsideSource(entry);
+        }
+    }
+
+    private static InvalidArtifactPathException outsideSource(String entry) {
+        return new InvalidArtifactPathException("Artifact path " + entry + " is outside the build's source directory");
+    }
+
+    /** A buildspec artifact path that cannot be read from the build's source directory: the caller's error. */
+    static final class InvalidArtifactPathException extends RuntimeException {
+        InvalidArtifactPathException(String message) {
+            super(message);
+        }
     }
 
     private byte[] zipFiles(Path baseDir, List<Path> files, boolean discardPaths) throws IOException {

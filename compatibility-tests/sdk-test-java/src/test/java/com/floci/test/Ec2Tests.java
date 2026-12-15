@@ -1,7 +1,6 @@
 package com.floci.test;
 
 import org.junit.jupiter.api.*;
-import software.amazon.awssdk.regions.RegionMetadata;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.*;
 import software.amazon.awssdk.services.ec2.model.Tag;
@@ -1036,9 +1035,7 @@ class Ec2Tests {
     }
 
     private static String reversedDnsSuffix() {
-        RegionMetadata metadata = TestFixtures.region().metadata();
-        List<String> labels = new ArrayList<>(List.of(
-                (metadata == null ? "amazonaws.com" : metadata.partition().dnsSuffix()).split("\\.")));
+        List<String> labels = new ArrayList<>(List.of(TestFixtures.dnsSuffix().split("\\.")));
         Collections.reverse(labels);
         return String.join(".", labels);
     }

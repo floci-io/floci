@@ -1,10 +1,12 @@
 package io.floci.aws.services.kms;
 
+import io.floci.aws.core.common.ElapsedConditionKeys;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ExtractableResponse;
 import io.restassured.response.Response;
 import io.restassured.response.ValidatableResponse;
+import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -16,6 +18,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -24,12 +27,13 @@ import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 
 /**
  * DryRun on the KMS calls that take it is answered with DryRunOperationException once the request has passed
  * the checks the call makes: CreateGrant, RetireGrant and RevokeGrant change no grant, and the cryptographic
- * calls return no result. A dry run the call would refuse keeps the call's error, and a DryRun value KMS's
- * JSON deserializer does not read as a boolean is refused as it refuses one.
+ * calls return no result and record no use of a key. A dry run the call would refuse keeps the call's error, and a
+ * DryRun value KMS's JSON deserializer does not read as a boolean is refused as it refuses one.
  */
 @QuarkusTest
 class KmsDryRunIntegrationTest {
@@ -42,6 +46,9 @@ class KmsDryRunIntegrationTest {
 
     /** The fixture's values by the names the request bodies give them in braces, such as {key}. */
     private final Map<String, String> values = new HashMap<>();
+
+    @Inject
+    KmsService kms;
 
     @BeforeAll
     static void configureRestAssured() {
@@ -100,6 +107,7 @@ class KmsDryRunIntegrationTest {
     @MethodSource("acceptedRequests")
     void aDryRunIsAnsweredWithDryRunOperationExceptionAndChangesNothing(String action, String body) {
         String before = grants();
+        Map<String, Map<String, String>> used = usage();
 
         call(action, withDryRun(body, "true"))
                 .statusCode(400)
@@ -107,6 +115,42 @@ class KmsDryRunIntegrationTest {
                 .body("message", equalTo("The request would have succeeded, but the DryRun option is set."));
 
         assertEquals(before, grants());
+        assertEquals(used, usage());
+    }
+
+    /**
+     * The call itself records its use as the last one of the key its result names, where the KMS developer guide
+     * lists it among the cryptographic operations it tracks; the grant calls record none. Each key's last use is
+     * another operation before the call, so the call's own is the one it writes.
+     */
+    @ParameterizedTest
+    @MethodSource("acceptedRequests")
+    void theCallRecordsItsUseOnTheKeyItsResultNames(String action, String body) {
+        usedLastBy("Decrypt".equals(action) ? "Encrypt" : "Decrypt");
+        Map<String, Map<String, String>> used = usage();
+
+        ValidatableResponse response = call(action, body).statusCode(200);
+
+        if (ElapsedConditionKeys.recordedResources("kms:" + action).isEmpty()) {
+            assertEquals(used, usage());
+        } else {
+            String key = response.extract().path("KeyId");
+            assertEquals(action, kms.keyRecord(key).get("KeyLastUsage.Operation"));
+            assertNotNull(kms.keyRecord(key).get("KeyLastUsage.Timestamp"));
+        }
+    }
+
+    /** ReEncrypt uses two keys, and records its use on both, as the guide says. */
+    @Test
+    void aReEncryptRecordsItsUseOnBothOfItsKeys() {
+        values.put("destinationKey", createKey("{}"));
+        usedLastBy("Decrypt");
+
+        call("ReEncrypt", "{'CiphertextBlob': '{ciphertext}', 'DestinationKeyId': '{destinationKey}'}")
+                .statusCode(200);
+
+        assertEquals("ReEncrypt", kms.keyRecord(arn("key")).get("KeyLastUsage.Operation"));
+        assertEquals("ReEncrypt", kms.keyRecord(arn("destinationKey")).get("KeyLastUsage.Operation"));
     }
 
     @ParameterizedTest
@@ -207,6 +251,26 @@ class KmsDryRunIntegrationTest {
 
     private String grants() {
         return call("ListGrants", "{'KeyId': '{key}'}").statusCode(200).extract().asString();
+    }
+
+    /** The record of the use of each of the fixture's keys, by the fixture's name for it. */
+    /** Records {@code operation} as the last use of every key the requests name. */
+    private void usedLastBy(String operation) {
+        for (String key : List.of("key", "macKey", "signingKey")) {
+            kms.recordUse(operation, arn(key));
+        }
+    }
+
+    private Map<String, Map<String, String>> usage() {
+        Map<String, Map<String, String>> records = new LinkedHashMap<>();
+        for (String key : List.of("key", "macKey", "signingKey")) {
+            records.put(key, kms.keyRecord(arn(key)));
+        }
+        return records;
+    }
+
+    private String arn(String key) {
+        return result("DescribeKey", "{'KeyId': '{" + key + "}'}", "KeyMetadata.Arn");
     }
 
     private String createKey(String body) {

@@ -1,14 +1,15 @@
 package io.floci.aws.services.emrserverless;
 
-import com.fasterxml.jackson.databind.BeanDescription;
-import com.fasterxml.jackson.databind.JavaType;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.introspect.BeanPropertyDefinition;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestShapeModel;
 import io.floci.aws.services.emrserverless.model.CreateApplicationRequest;
 import io.floci.aws.services.emrserverless.model.StartJobRunRequest;
 import io.floci.aws.services.emrserverless.model.UpdateApplicationRequest;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.BeanDescription;
+import tools.jackson.databind.JavaType;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.introspect.BeanPropertyDefinition;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -25,7 +26,7 @@ class EmrServerlessRequestModelTest {
 
     private static final RequestShapeModel SHAPES =
             RequestShapeModel.load("aws/emr-serverless-shapes.json", "EMR Serverless shapes");
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Test
     void theRequestClassesTakeEveryMemberOfTheModel() {
@@ -56,7 +57,7 @@ class EmrServerlessRequestModelTest {
                 if (type.isContainerType() || type.getRawClass() == Object.class) {
                     return;
                 }
-                BeanDescription bean = MAPPER.getDeserializationConfig().introspect(type);
+                BeanDescription bean = MAPPER._deserializationContext().introspectBeanDescription(type);
                 if (bean.findAnySetterAccessor() != null) {
                     return;
                 }

@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
@@ -8,7 +7,6 @@ import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.storage.RegionScopedStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudformation.model.ChangeSet;
 import io.floci.aws.services.cloudformation.model.Stack;
@@ -22,10 +20,12 @@ import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.Organization;
 import io.floci.aws.services.organizations.model.OrganizationAccount;
 import io.floci.aws.services.organizations.model.OrganizationalUnit;
+import io.floci.core.storage.StorageBackend;
 import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -256,10 +256,16 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
                 .orElse(Map.of());
     }
 
-    /** The StackSet's permission model, which says whether an update naming no administration role passes the default one. */
+    /**
+     * The permission model of the StackSet a CloudFormation operation names, the one resource of CloudFormation's
+     * holding one, which says whether an update naming no administration role passes the default one.
+     */
     @Override
-    public Optional<String> stackSetPermissionModel(String stackSetName) {
-        return stackSets.get(stackSetName).map(StackSet::getPermissionModel);
+    public Optional<String> held(String operation, String resource, String member, String region) {
+        if (!operation.startsWith("cloudformation:") || !"PermissionModel".equals(member)) {
+            return Optional.empty();
+        }
+        return stackSets.get(resource).map(StackSet::getPermissionModel);
     }
 
     public List<StackSet> listStackSets() {
@@ -377,11 +383,19 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         }
     }
 
+    /**
+     * Deletes an empty stack set with the deployment targets and operations stored under its name, so a stack set
+     * created again with the same name, which gets a new {@code StackSetId}, starts with neither.
+     */
     public synchronized void deleteStackSet(String name) {
         getStackSetOrThrow(name);
         if (!listStackInstances(name, null, null).isEmpty()) {
             throw new AwsException("StackSetNotEmptyException",
                     "StackSet is not empty. Delete all stack instances first.", 409);
+        }
+        deleteAutoDeploymentTargets(name);
+        for (StackSetOperation operation : listStackSetOperations(name)) {
+            operations.delete(name + ":" + operation.getOperationId());
         }
         stackSets.delete(name);
         LOG.infov("Deleted StackSet: {0}", name);
@@ -411,9 +425,6 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
         }
         for (StackInstance instance : listStackInstances(name, null, null)) {
             removeInstance(stackSet, instance, false);
-        }
-        if (listStackInstances(name, null, null).isEmpty()) {
-            deleteAutoDeploymentTargets(name);
         }
         deleteStackSet(name);
     }
@@ -761,11 +772,31 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
             removeInstance(stackSet, inst, retainStacks);
             results.add(inst);
         }
-        String operationStatus = deriveOperationStatus(results);
-        if ("SUCCEEDED".equals(operationStatus) && !requestedDeploymentTargets.isEmpty()) {
-            removeDeploymentTargetRegions(name, requestedDeploymentTargets, requestedRegions);
+        return finishDeleteStackInstances(stackSet, requestedDeploymentTargets, requestedRegions,
+                deriveOperationStatus(results));
+    }
+
+    /**
+     * Writes what an instance delete leaves under the stack set's name: the Regions it took from the deployment
+     * targets and its operation. The instance removals before it wait for stack deletes, which can provision a nested
+     * stack set on another thread, so they hold no lock, and a {@code DeleteStackSet} can run once the last instance
+     * is gone. These writes therefore take the lock {@link #deleteStackSet} holds and are left out when the stack set
+     * the delete started on is gone, so nothing outlives it or reaches a stack set created again under the name.
+     */
+    private synchronized StackSetOperation finishDeleteStackInstances(StackSet stackSet, Set<String> deploymentTargets,
+                                                                      Set<String> regions, String status) {
+        String name = stackSet.getStackSetName();
+        boolean stackSetRemains = stackSets.get(name)
+                .map(StackSet::getStackSetId)
+                .filter(stackSetId -> stackSetId.equals(stackSet.getStackSetId()))
+                .isPresent();
+        if (!stackSetRemains) {
+            return newOperation(name, "DELETE", status);
         }
-        return recordOperation(name, "DELETE", operationStatus);
+        if ("SUCCEEDED".equals(status) && !deploymentTargets.isEmpty()) {
+            removeDeploymentTargetRegions(name, deploymentTargets, regions);
+        }
+        return recordOperation(name, "DELETE", status);
     }
 
     public List<StackSetOperation> listStackSetOperations(String name) {
@@ -994,10 +1025,15 @@ public class StackSetService implements PassedRoleLookup, AccountPlacementListen
     }
 
     private StackSetOperation recordOperation(String stackSetName, String action, String status) {
+        StackSetOperation op = newOperation(stackSetName, action, status);
+        operations.put(stackSetName + ":" + op.getOperationId(), op);
+        return op;
+    }
+
+    private static StackSetOperation newOperation(String stackSetName, String action, String status) {
         StackSetOperation op = new StackSetOperation(UUID.randomUUID().toString(), stackSetName, action);
         op.setStatus(status);
         op.setEndTimestamp(Instant.now());
-        operations.put(stackSetName + ":" + op.getOperationId(), op);
         return op;
     }
 

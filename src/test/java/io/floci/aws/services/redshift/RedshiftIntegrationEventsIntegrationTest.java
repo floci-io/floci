@@ -1,7 +1,5 @@
 package io.floci.aws.services.redshift;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.eventbridge.model.RuleState;
@@ -13,6 +11,8 @@ import io.floci.aws.services.sqs.model.Message;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -67,11 +67,11 @@ class RedshiftIntegrationEventsIntegrationTest {
                 delivered.set(mapper.readTree(messages.getFirst().getBody()));
                 return true;
             });
-            assertEquals("aws.redshift", delivered.get().path("source").asText());
-            assertEquals("Redshift Integration Monitoring", delivered.get().path("detail-type").asText());
-            assertEquals(ACCOUNT, delivered.get().path("account").asText());
-            assertEquals(integration.getIntegrationArn(), delivered.get().path("resources").get(0).asText());
-            assertEquals("REDSHIFT-INTEGRATION-EVENT-0000", delivered.get().path("detail").path("eventId").asText());
+            assertEquals("aws.redshift", delivered.get().path("source").asString());
+            assertEquals("Redshift Integration Monitoring", delivered.get().path("detail-type").asString());
+            assertEquals(ACCOUNT, delivered.get().path("account").asString());
+            assertEquals(integration.getIntegrationArn(), delivered.get().path("resources").get(0).asString());
+            assertEquals("REDSHIFT-INTEGRATION-EVENT-0000", delivered.get().path("detail").path("eventId").asString());
             assertTrue(RequestScopes.callAs(OTHER_ACCOUNT, REGION,
                     () -> sqs.receiveMessage(otherQueue, 1, 30, 0, REGION)).isEmpty());
         } finally {

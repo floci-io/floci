@@ -1,6 +1,7 @@
 package io.floci.aws.services.marketplace.model;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import io.floci.aws.core.common.JsonNodes;
+import tools.jackson.databind.JsonNode;
 
 /** Read-only entitlement record returned by the AWS Marketplace Entitlement Service. */
 public record MarketplaceEntitlementRecord(
@@ -24,10 +25,10 @@ public record MarketplaceEntitlementRecord(
                 text(node, "CustomerAWSAccountId"),
                 text(node, "LicenseArn"),
                 node.get("Value"),
-                node.hasNonNull("ExpirationDate") ? node.path("ExpirationDate").asDouble() : null);
+                node.hasNonNull("ExpirationDate") ? JsonNodes.asDouble(node.path("ExpirationDate"), 0.0) : null);
     }
 
     private static String text(JsonNode node, String field) {
-        return node.hasNonNull(field) ? node.path(field).asText() : null;
+        return node.hasNonNull(field) ? JsonNodes.asText(node.path(field)) : null;
     }
 }

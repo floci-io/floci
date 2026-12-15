@@ -1,11 +1,18 @@
 package io.floci.aws.services.marketplace;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
@@ -13,19 +20,86 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class MarketplaceServiceTest {
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
+    private final InMemoryStorage<String, JsonNode> entityEntries = new InMemoryStorage<>();
+    private final InMemoryStorage<String, JsonNode> tagEntries = new InMemoryStorage<>();
     private MarketplaceService service;
 
     @BeforeEach
     void setUp() {
         service = new MarketplaceService(
                 mapper,
+                new AccountAwareStorageBackend<>(entityEntries, null, "000000000000"),
                 AccountAwareStorageBackend.inMemory("000000000000"),
                 AccountAwareStorageBackend.inMemory("000000000000"),
-                AccountAwareStorageBackend.inMemory("000000000000"),
-                AccountAwareStorageBackend.inMemory("000000000000"),
+                new AccountAwareStorageBackend<>(tagEntries, null, "000000000000"),
                 AccountAwareStorageBackend.inMemory("000000000000"),
                 null);
+    }
+
+    /**
+     * IAM reads the tags the catalog keeps on a change set or an entity by its ARN, in place in the ARN's account, a
+     * pre-multi-account entry included and left where it is; nothing for another account or another service.
+     */
+    @Test
+    void iamReadsTheTagsOfTheChangeSetOrEntityAnArnNamesInPlace() throws Exception {
+        JsonNode started = service.startChangeSet(mapper.readTree("""
+                {"Catalog":"AWSMarketplace","ChangeSet":[{"ChangeType":"CreateProduct",
+                "Entity":{"Type":"SaaSProduct@1.0","Identifier":"@1"},"DetailsDocument":{}}],
+                "ChangeSetTags":[{"Key":"team","Value":"data"}]}
+                """), "us-east-1");
+        String changeSet = JsonNodes.asText(started.path("ChangeSetArn"));
+        JsonNode described = service.describeChangeSet("AWSMarketplace", JsonNodes.asText(started.path("ChangeSetId")),
+                "us-east-1");
+        String entity = JsonNodes.asText(described.path("ChangeSet").get(0).path("EntityArn"));
+        service.catalogTagResource(mapper.readTree("{\"ResourceArn\":\"" + entity
+                + "\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"web\"}]}"), "us-east-1");
+
+        assertEquals(Map.of("team", "data"), service.storedTags(changeSet));
+        assertEquals(Map.of("team", "web"), service.storedTags(entity));
+
+        String stored = tagEntries.keys().stream().filter(key -> key.endsWith(changeSet)).findFirst().orElseThrow();
+        tagEntries.put(changeSet, tagEntries.get(stored).orElseThrow());
+        tagEntries.delete(stored);
+        Set<String> before = Set.copyOf(tagEntries.keys());
+        assertEquals(Map.of("team", "data"), service.storedTags(changeSet));
+        assertEquals(before, Set.copyOf(tagEntries.keys()));
+
+        assertEquals(Map.of(), service.storedTags(changeSet.replace("000000000000", "111111111111")));
+        assertEquals(Map.of(), service.storedTags(changeSet.replace(":aws-marketplace:", ":sqs:")));
+    }
+
+    /**
+     * IAM reads the entity an ARN with its entity type open names, by its catalog and id, as the ARN the catalog minted
+     * it with, in place in the ARN's account, a pre-multi-account entry included and left where it is; nothing for an
+     * ARN naming its type, another account, another service or an id the account has no entity of.
+     */
+    @Test
+    void iamReadsTheEntityAnArnWithItsTypeOpenNamesInPlace() throws Exception {
+        JsonNode started = service.startChangeSet(mapper.readTree("""
+                {"Catalog":"AWSMarketplace","ChangeSet":[{"ChangeType":"CreateProduct",
+                "Entity":{"Type":"SaaSProduct@1.0","Identifier":"@1"},"DetailsDocument":{}}]}
+                """), "us-east-1");
+        JsonNode described = service.describeChangeSet("AWSMarketplace", JsonNodes.asText(started.path("ChangeSetId")),
+                "us-east-1");
+        String entity = JsonNodes.asText(described.path("ChangeSet").get(0).path("EntityArn"));
+        String id = entity.substring(entity.lastIndexOf('/') + 1);
+        service.describeEntity("AWSMarketplace", id, "us-east-1");
+        String open = "arn:aws:aws-marketplace:us-east-1:000000000000:AWSMarketplace/*/" + id;
+
+        assertEquals(Optional.of(entity), service.storedEntityArn(open));
+
+        String stored = entityEntries.keys().stream().filter(key -> key.endsWith(id)).findFirst().orElseThrow();
+        entityEntries.put(id, entityEntries.get(stored).orElseThrow());
+        entityEntries.delete(stored);
+        Set<String> before = Set.copyOf(entityEntries.keys());
+        assertEquals(Optional.of(entity), service.storedEntityArn(open));
+        assertEquals(before, Set.copyOf(entityEntries.keys()));
+
+        assertEquals(Optional.empty(), service.storedEntityArn(entity));
+        assertEquals(Optional.empty(), service.storedEntityArn(open.replace("000000000000", "111111111111")));
+        assertEquals(Optional.empty(), service.storedEntityArn(open.replace(":aws-marketplace:", ":sqs:")));
+        assertEquals(Optional.empty(), service.storedEntityArn(open.replace(id, "prod-none")));
     }
 
     @Test
@@ -51,8 +125,8 @@ class MarketplaceServiceTest {
                 "ChangeSet":[{"ChangeType":"CreateProduct","Entity":{"Type":"SaaSProduct@1.0","Identifier":"@1"},
                 "DetailsDocument":{"ProductTitle":"different"}}]}
                 """);
-        String firstId = service.startChangeSet(first, "us-east-1").path("ChangeSetId").asText();
-        assertEquals(firstId, service.startChangeSet(first, "us-east-1").path("ChangeSetId").asText());
+        String firstId = service.startChangeSet(first, "us-east-1").path("ChangeSetId").asString();
+        assertEquals(firstId, service.startChangeSet(first, "us-east-1").path("ChangeSetId").asString());
         assertThrows(AwsException.class, () -> service.startChangeSet(different, "us-east-1"));
     }
 
@@ -66,7 +140,7 @@ class MarketplaceServiceTest {
                 """.formatted(first));
         JsonNode response = service.listEntities(filtered, "us-east-1");
         assertEquals(1, response.path("EntitySummaryList").size());
-        assertEquals(first, response.path("EntitySummaryList").get(0).path("EntityId").asText());
+        assertEquals(first, response.path("EntitySummaryList").get(0).path("EntityId").asString());
         assertNotEquals(first, second);
     }
 
@@ -78,7 +152,7 @@ class MarketplaceServiceTest {
                 """);
         JsonNode response = service.listChangeSets(request, "us-east-1");
         assertTrue(response.path("ChangeSetSummaryList").size() >= 1);
-        assertEquals("SUCCEEDED", response.path("ChangeSetSummaryList").get(0).path("Status").asText());
+        assertEquals("SUCCEEDED", response.path("ChangeSetSummaryList").get(0).path("Status").asString());
     }
 
     @Test
@@ -95,8 +169,8 @@ class MarketplaceServiceTest {
                 "Entity":{"Type":"SaaSProduct@1.0","Identifier":"@1"},
                 "DetailsDocument":{"ProductTitle":"%s"}}]}
                 """.formatted(title));
-        String changeSetId = service.startChangeSet(request, "us-east-1").path("ChangeSetId").asText();
+        String changeSetId = service.startChangeSet(request, "us-east-1").path("ChangeSetId").asString();
         return service.describeChangeSet("AWSMarketplace", changeSetId, "us-east-1")
-                .path("ChangeSet").get(0).path("Entity").path("Identifier").asText();
+                .path("ChangeSet").get(0).path("Entity").path("Identifier").asString();
     }
 }

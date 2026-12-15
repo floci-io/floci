@@ -8,19 +8,23 @@ import java.nio.charset.StandardCharsets;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.BiFunction;
 
 /** Stores the bindings of one kind of external schema, keyed by cluster, database and schema name. */
 abstract class SchemaBindingRegistry<B extends SchemaBinding> implements Resettable {
     private static final char SEPARATOR = '|';
     private final AccountAwareStorageBackend<B> bindings;
+    private final BiFunction<B, String, B> withDatabaseName;
 
     /** Lets CDI proxy the application-scoped subclasses; the proxy never reads the field. */
     SchemaBindingRegistry() {
         this.bindings = null;
+        this.withDatabaseName = null;
     }
 
-    SchemaBindingRegistry(AccountAwareStorageBackend<B> bindings) {
+    SchemaBindingRegistry(AccountAwareStorageBackend<B> bindings, BiFunction<B, String, B> withDatabaseName) {
         this.bindings = bindings;
+        this.withDatabaseName = withDatabaseName;
     }
 
     public synchronized void bind(B binding) {
@@ -51,6 +55,46 @@ abstract class SchemaBindingRegistry<B extends SchemaBinding> implements Resetta
     public synchronized void unbind(String accountId, String clusterKey, String databaseName, String schemaName) {
         bindings.deleteForAccount(accountId, key(clusterKey, databaseName, schemaName));
         bindings.flush();
+    }
+
+    /** Moves every binding of a renamed database to its new name, so connections to it find them. */
+    public synchronized void renameDatabase(String accountId, String clusterKey, String from, String to) {
+        renameDatabase(accountId, clusterKey, from, to, List.of());
+    }
+
+    /**
+     * Moves every binding of {@code from} to {@code to} and removes only those {@code staleAtTarget} entries that
+     * were still unchanged at {@code to}, so a concurrent creation in {@code to} after the rename is preserved.
+     */
+    public synchronized void renameDatabase(String accountId, String clusterKey, String from, String to,
+                                            List<B> staleAtTarget) {
+        if (from.equals(to)) {
+            return;
+        }
+        List<B> existing = list(accountId, clusterKey, from);
+        List<B> stale = staleAtTarget == null ? List.of() : staleAtTarget;
+        if (existing.isEmpty() && stale.isEmpty()) {
+            return;
+        }
+        boolean changed = false;
+        for (B entry : stale) {
+            String targetKey = key(clusterKey, to, entry.bindingName());
+            Optional<B> current = bindings.getForAccount(accountId, targetKey);
+            if (current.isPresent() && current.get().equals(entry)) {
+                bindings.deleteForAccount(accountId, targetKey);
+                changed = true;
+            }
+        }
+        for (B binding : existing) {
+            B moved = withDatabaseName.apply(binding, to);
+            bindings.putForAccount(moved.accountId(),
+                    key(moved.clusterKey(), moved.databaseName(), moved.bindingName()), moved);
+            bindings.deleteForAccount(accountId, key(clusterKey, from, binding.bindingName()));
+            changed = true;
+        }
+        if (changed) {
+            bindings.flush();
+        }
     }
 
     public synchronized void removeCluster(String accountId, String clusterKey) {

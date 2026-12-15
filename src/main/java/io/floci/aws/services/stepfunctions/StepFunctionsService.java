@@ -1,16 +1,12 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -21,8 +17,9 @@ import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
 import io.floci.aws.core.resource.SupportedResourceType;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.kms.KmsService;
+import io.floci.aws.services.stepfunctions.StepFunctionsKeyAuthorizer.RoleUse;
 import io.floci.aws.services.stepfunctions.model.Activity;
 import io.floci.aws.services.stepfunctions.model.ActivityTask;
 import io.floci.aws.services.stepfunctions.model.Execution;
@@ -33,9 +30,15 @@ import io.floci.aws.services.stepfunctions.model.RoutingConfiguration;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import io.floci.aws.services.stepfunctions.model.StateMachineAlias;
 import io.floci.aws.services.stepfunctions.model.StateMachineVersion;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -51,6 +54,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
 import java.util.function.IntConsumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -61,6 +65,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
     private static final Logger LOG = Logger.getLogger(StepFunctionsService.class);
     private static final int HISTORY_PERSIST_CHECKPOINT = 100;
+    private static final int DEFAULT_DATA_KEY_REUSE_SECONDS = 300;
     private static final Duration LIST_EXECUTIONS_TOKEN_LIFETIME = Duration.ofHours(24);
 
     private final StorageBackend<String, StateMachine> stateMachineStore;
@@ -71,7 +76,9 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     private final StorageBackend<String, MapRun> mapRunStore;
     private final Map<String, ExecutionHistory> historyCache = new ConcurrentHashMap<>();
     private final Map<String, BlockingQueue<ActivityTask>> activityQueues = new ConcurrentHashMap<>();
+    private final Map<String, QueuedActivityTask> queuedActivityTasks = new HashMap<>();
     private final Map<String, PendingTask> pendingTaskTokens = new ConcurrentHashMap<>();
+    private final Map<String, Set<String>> pendingTokensByExecution = new HashMap<>();
     private int tokenResetsInProgress;
     // Only recent closures are classified as TaskTimedOut: five minutes, at most 1,024 tokens.
     // Evicted/older tokens remain InvalidToken. No task payloads are retained.
@@ -79,10 +86,17 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     private static final long CLOSED_TOKEN_RETENTION_NANOS = TimeUnit.MINUTES.toNanos(5);
     private static final int MAX_CLOSED_TOKENS = 1024;
 
-    private record PendingTask(String accountId, String resourceArn,
-                               CompletableFuture<JsonNode> future, TaskResult result) {}
+    private record PendingTask(String accountId, String resourceArn, String executionArn,
+                               CompletableFuture<JsonNode> future, CompletableFuture<Long> activityPickup,
+                               TaskResult result) {
+        PendingTask withResult(TaskResult newResult) {
+            return new PendingTask(accountId, resourceArn, executionArn, future, activityPickup, newResult);
+        }
+    }
 
-    record TaskResult(JsonNode output, AslExecutor.FailStateException failure) {
+    private record QueuedActivityTask(BlockingQueue<ActivityTask> queue, ActivityTask task) {}
+
+    record TaskResult(JsonNode output, RuntimeException failure) {
         JsonNode get() {
             if (failure != null) {
                 throw failure;
@@ -100,6 +114,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     }
 
     record TokenWait(TokenTimeout timeout, TaskResult result) {}
+    /** What checks the key of a call no API request makes: nothing. */
+    private static final Consumer<EncryptionKey> UNCHECKED_KEY = key -> { };
     private record ClosedTask(String accountId, String resourceArn, long closedAtNanos) {}
     // When each pending token last showed progress, so a Task's HeartbeatSeconds can bound the gap
     // between heartbeats instead of the whole wait.
@@ -112,8 +128,11 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     private final ObjectMapper objectMapper;
     private final SfnMockLoader mockLoader;
     private final StepFunctionsEventPublisher eventPublisher;
+    private final KmsService kmsService;
+    private final StepFunctionsKeyAuthorizer keyAuthorizer;
     private final Clock clock;
     private final SignedMarkers listExecutionTokens = new SignedMarkers();
+    private final SignedMarkers listVersionTokens = new SignedMarkers();
 
     // Fields that are valid only in JSONPath mode. Validated against real AWS:
     // creating a JSONata state machine with any of these fields returns SCHEMA_VALIDATION_FAILED.
@@ -177,16 +196,18 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
     public StepFunctionsService(StorageFactory storageFactory, RegionResolver regionResolver,
                                 AslExecutor aslExecutor, ObjectMapper objectMapper,
-                                SfnMockLoader mockLoader, StepFunctionsEventPublisher eventPublisher) {
-        this(storageFactory, regionResolver, aslExecutor, objectMapper, mockLoader, eventPublisher,
-                Clock.systemUTC());
+                                SfnMockLoader mockLoader, StepFunctionsEventPublisher eventPublisher,
+                                KmsService kmsService, StepFunctionsKeyAuthorizer keyAuthorizer) {
+        this(storageFactory, regionResolver, aslExecutor, objectMapper, mockLoader, eventPublisher, kmsService,
+                keyAuthorizer, Clock.systemUTC());
     }
 
     @Inject
     public StepFunctionsService(StorageFactory storageFactory, RegionResolver regionResolver,
                                 AslExecutor aslExecutor, ObjectMapper objectMapper,
                                 SfnMockLoader mockLoader, StepFunctionsEventPublisher eventPublisher,
-                                Clock clock) {
+                                KmsService kmsService, StepFunctionsKeyAuthorizer keyAuthorizer,
+                         Clock clock) {
         this.stateMachineStore = storageFactory.create("stepfunctions", "sfn-state-machines.json",
                 new TypeReference<Map<String, StateMachine>>() {});
         this.executionStore = storageFactory.create("stepfunctions", "sfn-executions.json",
@@ -205,6 +226,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         this.objectMapper = objectMapper;
         this.mockLoader = mockLoader;
         this.eventPublisher = eventPublisher;
+        this.kmsService = kmsService;
+        this.keyAuthorizer = keyAuthorizer;
         this.clock = clock;
     }
 
@@ -213,14 +236,16 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             aslExecutor.clearNestedExecutionWaits();
         }
         historyCache.clear();
-        activityQueues.clear();
         Map<String, PendingTask> pending;
         synchronized (this) {
             tokenResetsInProgress++;
+            activityQueues.clear();
+            queuedActivityTasks.clear();
             pendingTaskTokens.replaceAll((token, task) -> task.result() != null ? task
-                    : new PendingTask(task.accountId(), task.resourceArn(), task.future(), new TaskResult(null,
+                    : task.withResult(new TaskResult(null,
                             new AslExecutor.FailStateException("States.TaskFailed", "StepFunctionsService cleared"))));
             pending = new HashMap<>(pendingTaskTokens);
+            pendingTokensByExecution.clear();
             closedTaskTokens.clear();
             taskHeartbeatNanos.clear();
         }
@@ -292,10 +317,15 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 false,
                 null,
                 null,
-                false).stateMachine();
+                false,
+                keyUsable("CreateStateMachine")).stateMachine();
     }
 
-    public CreateStateMachineResult createStateMachine(
+    /**
+     * Creates a state machine for a request, whose caller {@code keyCheck} checks on the customer managed key it is
+     * encrypted with, where it has one, before anything is created.
+     */
+    CreateStateMachineResult createStateMachine(
             String name,
             String definition,
             String roleArn,
@@ -306,7 +336,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             JsonNode tracingConfiguration,
             JsonNode encryptionConfiguration,
             boolean publish,
-            String versionDescription) {
+            String versionDescription,
+            Consumer<EncryptionKey> keyCheck) {
         return createStateMachineInternal(
                 name,
                 definition,
@@ -320,7 +351,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 publish,
                 versionDescription,
                 null,
-                true);
+                true,
+                keyCheck);
     }
 
     public StateMachine createStateMachineWithRevisionId(
@@ -350,10 +382,12 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 false,
                 null,
                 revisionId,
-                false).stateMachine();
+                false,
+                keyUsable("CreateStateMachine")).stateMachine();
     }
 
-    private synchronized CreateStateMachineResult createStateMachineInternal(
+    /** The key is resolved and checked before the lock is taken, which callback tokens and activity queues share. */
+    private CreateStateMachineResult createStateMachineInternal(
             String name,
             String definition,
             String roleArn,
@@ -366,7 +400,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             boolean publish,
             String versionDescription,
             String initialRevisionId,
-            boolean allowIdempotentCreate) {
+            boolean allowIdempotentCreate,
+            Consumer<EncryptionKey> keyCheck) {
         validateStateMachineName(name);
         validateDefinition(definition);
         validateRoleArn(roleArn);
@@ -380,8 +415,28 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         JsonNode effectiveTracingConfiguration = tracingConfiguration != null
                 ? copyNode(tracingConfiguration) : defaultTracingConfiguration();
         JsonNode effectiveEncryptionConfiguration = encryptionConfiguration != null
-                ? copyNode(encryptionConfiguration) : defaultEncryptionConfiguration();
+                ? withKeyArn(encryptionConfiguration, region) : defaultEncryptionConfiguration();
         String arn = regionResolver.buildArn("states", region, "stateMachine:" + name);
+        EncryptionKey.of(effectiveEncryptionConfiguration, arn).ifPresent(keyCheck);
+        return storeNewStateMachine(arn, name, definition, roleArn, effectiveType, tags,
+                effectiveLoggingConfiguration, effectiveTracingConfiguration, effectiveEncryptionConfiguration,
+                publish, versionDescription, initialRevisionId, allowIdempotentCreate);
+    }
+
+    private synchronized CreateStateMachineResult storeNewStateMachine(
+            String arn,
+            String name,
+            String definition,
+            String roleArn,
+            String effectiveType,
+            Map<String, String> tags,
+            JsonNode effectiveLoggingConfiguration,
+            JsonNode effectiveTracingConfiguration,
+            JsonNode effectiveEncryptionConfiguration,
+            boolean publish,
+            String versionDescription,
+            String initialRevisionId,
+            boolean allowIdempotentCreate) {
         Optional<StateMachine> existing = stateMachineStore.get(arn);
         if (existing.isPresent()) {
             StateMachine stateMachine = existing.get();
@@ -454,8 +509,18 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     public record UpdateStateMachineResult(StateMachine stateMachine, StateMachineVersion version) {
     }
 
-    public synchronized UpdateStateMachineResult updateStateMachine(
-            String arn, UpdateStateMachineRequest request) {
+    public UpdateStateMachineResult updateStateMachine(String arn, UpdateStateMachineRequest request) {
+        return updateStateMachine(arn, request, keyUsable("UpdateStateMachine"));
+    }
+
+    /**
+     * Updates a state machine for a request, whose caller {@code keyCheck} checks on the customer managed key the
+     * update leaves it encrypted with, the one it has where the request names none, before anything is changed. The
+     * check runs outside the lock, which callback tokens and activity queues share, and again where another update has
+     * changed the key meanwhile.
+     */
+    UpdateStateMachineResult updateStateMachine(
+            String arn, UpdateStateMachineRequest request, Consumer<EncryptionKey> keyCheck) {
         validateUpdateStateMachineArn(arn);
         if (request.definition() == null && request.roleArn() == null) {
             throw new AwsException("MissingRequiredParameter",
@@ -478,10 +543,35 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         }
         validateVersionDescription(request.publish(), request.versionDescription());
 
-        StateMachine current = stateMachineStore.get(arn)
+        JsonNode encryptionConfiguration = request.encryptionConfigurationProvided()
+                ? withKeyArn(request.encryptionConfiguration(), AwsArnUtils.parse(arn).region()) : null;
+        Optional<UpdateStateMachineResult> result;
+        do {
+            StateMachine current = storedStateMachine(arn);
+            EncryptionKey key = EncryptionKey.of(encryptionConfiguration != null
+                    ? encryptionConfiguration : current.getEncryptionConfiguration(), arn).orElse(null);
+            if (key != null) {
+                keyCheck.accept(key);
+            }
+            result = applyUpdate(arn, request, encryptionConfiguration, key);
+        } while (result.isEmpty());
+        return result.get();
+    }
+
+    private StateMachine storedStateMachine(String arn) {
+        return stateMachineStore.get(arn)
                 .orElseThrow(() -> new AwsException(
                         "StateMachineDoesNotExist", "State machine does not exist: " + arn, 400));
-        StateMachine updated = copyStateMachine(current);
+    }
+
+    /**
+     * Stores an update; empty, with nothing changed, when it would leave another customer managed key than
+     * {@code checkedKey}, null for none.
+     */
+    private synchronized Optional<UpdateStateMachineResult> applyUpdate(
+            String arn, UpdateStateMachineRequest request, JsonNode encryptionConfiguration,
+            EncryptionKey checkedKey) {
+        StateMachine updated = copyStateMachine(storedStateMachine(arn));
 
         if (request.definition() != null) {
             updated.setDefinition(request.definition());
@@ -495,8 +585,11 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         if (request.tracingConfigurationProvided()) {
             updated.setTracingConfiguration(copyNode(request.tracingConfiguration()));
         }
-        if (request.encryptionConfigurationProvided()) {
-            updated.setEncryptionConfiguration(copyNode(request.encryptionConfiguration()));
+        if (encryptionConfiguration != null) {
+            updated.setEncryptionConfiguration(encryptionConfiguration);
+        }
+        if (!Objects.equals(EncryptionKey.of(updated.getEncryptionConfiguration(), arn).orElse(null), checkedKey)) {
+            return Optional.empty();
         }
 
         updated.setRevisionId(UUID.randomUUID().toString());
@@ -506,7 +599,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 : null;
         stateMachineStore.put(arn, updated);
         LOG.infov("Updated State Machine: {0}", arn);
-        return new UpdateStateMachineResult(copyStateMachine(updated), version);
+        return Optional.of(new UpdateStateMachineResult(copyStateMachine(updated), version));
     }
 
     public StateMachine describeStateMachine(String arn) {
@@ -604,6 +697,22 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         StateMachineVersion version = addVersion(updated, description);
         stateMachineStore.put(stateMachineArn, updated);
         return version;
+    }
+
+    public PaginatedResult<StateMachineVersion> listStateMachineVersions(
+            String stateMachineArn, Integer maxResults, String nextToken) {
+        int pageSize = StepFunctionsPaging.pageSize(maxResults, nextToken);
+        return Pagination.slice(listStateMachineVersions(stateMachineArn),
+                StepFunctionsService::versionPaginationCursor, pageSize, nextToken,
+                listVersionTokens, "states:versions:" + stateMachineArn,
+                token -> new AwsException("InvalidToken", "Invalid nextToken.", 400));
+    }
+
+    private static String versionPaginationCursor(StateMachineVersion version) {
+        // Pagination sorts cursors ascending; invert both keys to keep the newest-first order.
+        long creationMillis = (long) (version.getCreationDate() * 1000);
+        return String.format(Locale.ROOT, "%020d:%010d",
+                Long.MAX_VALUE - creationMillis, Integer.MAX_VALUE - version.getVersion());
     }
 
     public List<StateMachineVersion> listStateMachineVersions(String stateMachineArn) {
@@ -830,22 +939,21 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                         "express:" + sm.getName() + ":" + execName + ":" + UUID.randomUUID())
                 : regionResolver.buildArn("states", region, "execution:" + sm.getName() + ":" + execName);
 
+        // A repeated start encrypts nothing anew, so it is answered whatever its role may do by now.
+        Optional<Execution> repeated = express ? Optional.empty() : repeatedStart(sm, arn, input);
+        if (repeated.isPresent()) {
+            return repeated.get();
+        }
+        DataKeyRenewal dataKey = dataKeyRenewal(sm,
+                express ? RoleUse.ASYNCHRONOUS_EXPRESS : RoleUse.STANDARD, "StartExecution");
+        dataKey.request().run();
+
         Execution exec;
         ExecutionHistory history;
         synchronized (executionStartLock) {
-            Optional<Execution> existing = express ? Optional.empty() : executionStore.get(arn);
-            if (existing.isPresent()) {
-                Execution prior = existing.get();
-                // AWS idempotency (STANDARD only): the same name + same input while the original is still
-                // RUNNING returns the original execution as a success; a different input, or a closed
-                // execution with that name, is a conflict. An EXPRESS start never reaches this branch:
-                // its names are reusable and each start got its own ARN above.
-                if ("STANDARD".equals(sm.getType())
-                        && "RUNNING".equals(prior.getStatus())
-                        && Objects.equals(prior.getInput(), input)) {
-                    return prior;
-                }
-                throw new AwsException("ExecutionAlreadyExists", "Execution already exists: " + arn, 400);
+            repeated = express ? Optional.empty() : repeatedStart(sm, arn, input);
+            if (repeated.isPresent()) {
+                return repeated.get();
             }
 
             exec = new Execution();
@@ -853,6 +961,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             exec.setStateMachineArn(resolved.baseArn());
             exec.setStateMachineVersionArn(resolved.versionArn());
             exec.setStateMachineAliasArn(resolved.aliasArn());
+            exec.setStartedConfiguration(startedConfiguration(sm));
             exec.setName(execName);
             exec.setInput(input);
             exec.setStatus("RUNNING");
@@ -876,24 +985,60 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
         LOG.infov("Started execution: {0}", arn);
         if (!express) {
-            eventPublisher.emitStatusChange(exec);
+            emitStatusChange(exec);
         }
 
         // The executor appends to this same history, so the cache entry put above is already the
         // finished history by the time this runs. The worker also lands here after StopExecution
         // aborted it; that ABORTED event is StopExecution's to emit, so it is not emitted twice.
-        aslExecutor.executeAsync(sm, exec, history, mockedTestCase, (updatedExec, updatedHistory) -> {
+        aslExecutor.executeAsync(sm, exec, history, mockedTestCase, dataKey, (updatedExec, updatedHistory) -> {
             executionStore.put(updatedExec.getExecutionArn(), updatedExec);
             LOG.infov("Execution {0} completed with status {1}", updatedExec.getExecutionArn(), updatedExec.getStatus());
             if (!express && !"ABORTED".equals(updatedExec.getStatus())) {
-                eventPublisher.emitStatusChange(updatedExec);
+                emitStatusChange(updatedExec);
             }
         });
 
         return exec;
     }
 
-    public Execution startSyncExecution(String stateMachineArn, String name, String input, String region) {
+    /**
+     * The execution a start under a name already taken returns. AWS idempotency (STANDARD only): the same name and
+     * input while the original is still RUNNING returns the original execution as a success; a different input, or a
+     * closed execution with that name, is a conflict. An EXPRESS start has no such name: its names are reusable and
+     * each start gets its own ARN.
+     */
+    private Optional<Execution> repeatedStart(StateMachine stateMachine, String arn, String input) {
+        Optional<Execution> existing = executionStore.get(arn);
+        if (existing.isEmpty()) {
+            return existing;
+        }
+        Execution prior = existing.get();
+        if ("STANDARD".equals(stateMachine.getType())
+                && "RUNNING".equals(prior.getStatus())
+                && Objects.equals(prior.getInput(), input)) {
+            return existing;
+        }
+        throw new AwsException("ExecutionAlreadyExists", "Execution already exists: " + arn, 400);
+    }
+
+    /**
+     * Runs an express state machine for {@code request}, which a task of another execution makes as the role
+     * {@code roleArn}: the role needs what the operation's caller needs on the state machine's customer managed key.
+     */
+    Execution startSyncExecutionAsRole(String stateMachineArn, String name, String input, String region,
+                                       JsonNode request, String roleArn) {
+        return startSyncExecution(stateMachineArn, name, input, region,
+                key -> keyAuthorizer.authorizeCallingRole("StartSyncExecution", request, roleArn, key));
+    }
+
+    /**
+     * Runs an express state machine for a request, whose caller {@code keyCheck} checks on the customer managed key
+     * of the state machine or version it runs, an alias's being the one this call is routed to, before it runs, and
+     * then its execution role.
+     */
+    Execution startSyncExecution(String stateMachineArn, String name, String input, String region,
+                                 Consumer<EncryptionKey> keyCheck) {
         TestCaseSelection selection = splitTestCaseSuffix(stateMachineArn);
         if (selection.testCaseName() != null) {
             // Matches Step Functions Local, which rejects a test case suffix here.
@@ -909,6 +1054,9 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             throw new AwsException("StateMachineTypeNotSupported",
                     "StartSyncExecution is only supported for EXPRESS state machines", 400);
         }
+        DataKeyRenewal dataKey = dataKeyRenewal(sm, RoleUse.SYNCHRONOUS_EXPRESS, "StartSyncExecution");
+        encryptionKey(sm).ifPresent(keyCheck);
+        dataKey.request().run();
 
         String execName = (name != null && !name.isBlank()) ? name : UUID.randomUUID().toString();
         // Real AWS express execution ARN format: express:<smName>:<startDate>:<execName>
@@ -938,7 +1086,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                                      "inputDetails", Map.of("truncated", false)));
         history.add(startEvent);
 
-        aslExecutor.executeSync(sm, exec, history, (updatedExec, updatedHistory) -> {
+        aslExecutor.executeSync(sm, exec, history, null, dataKey, (updatedExec, updatedHistory) -> {
             LOG.infov("Sync execution {0} completed with status {1}", updatedExec.getExecutionArn(), updatedExec.getStatus());
         });
 
@@ -1026,7 +1174,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         if (node.isObject()) {
             JsonNode states = node.get("States");
             if (states != null && states.isObject()) {
-                states.fieldNames().forEachRemaining(names::add);
+                states.propertyNames().iterator().forEachRemaining(names::add);
             }
             node.forEach(child -> collectStateNames(child, names));
         } else if (node.isArray()) {
@@ -1037,6 +1185,129 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     public Execution describeExecution(String arn) {
         return executionStore.get(arn)
                 .orElseThrow(() -> new AwsException("ExecutionDoesNotExist", "Execution does not exist", 400));
+    }
+
+    /**
+     * The state machine an execution ran: its definition, role and settings as they were when the
+     * execution started, under the unqualified state machine ARN. An execution recorded before Floci
+     * kept that snapshot is answered from the version it ran, or the state machine as it is now.
+     */
+    public StateMachine describeStateMachineForExecution(String executionArn) {
+        Execution execution = describeExecution(executionArn);
+        StateMachine described = executionConfiguration(execution)
+                .map(this::startedConfiguration)
+                .orElseThrow(() -> new AwsException("ExecutionDoesNotExist", "Execution does not exist", 400));
+        described.setStateMachineArn(execution.getStateMachineArn());
+        return described;
+    }
+
+    /**
+     * The state machine {@code execution} ran ({@link #describeStateMachineForExecution}); empty for an execution
+     * recorded before Floci kept it whose state machine or version is gone.
+     */
+    private Optional<StateMachine> executionConfiguration(Execution execution) {
+        if (execution.getStartedConfiguration() != null) {
+            return Optional.of(execution.getStartedConfiguration());
+        }
+        String recorded = execution.getStateMachineVersionArn() != null
+                ? execution.getStateMachineVersionArn() : execution.getStateMachineArn();
+        try {
+            return Optional.of(describeStateMachine(recorded));
+        } catch (AwsException e) {
+            if (!"StateMachineDoesNotExist".equals(e.getErrorCode())) {
+                throw e;
+            }
+            return Optional.empty();
+        }
+    }
+
+    /**
+     * The check of a request with no caller to decide, such as one CloudFormation makes: the key alone, which KMS
+     * refuses whoever asks ({@link StepFunctionsKeyAuthorizer#requireUsable}).
+     */
+    private Consumer<EncryptionKey> keyUsable(String operation) {
+        return key -> keyAuthorizer.requireUsable(operation, key);
+    }
+
+    /**
+     * The customer managed key {@code stateMachine}'s data is encrypted with. A version's is bound to the ARN of the
+     * state machine it was published from: PublishStateMachineVersion is none of the APIs the guide gives a KMS
+     * permission, so publishing encrypts nothing anew, and data is decrypted with the context it was encrypted with.
+     */
+    Optional<EncryptionKey> encryptionKey(StateMachine stateMachine) {
+        String arn = stateMachine.getStateMachineArn();
+        QualifiedStateMachineArn qualifiedArn = parseQualifiedStateMachineArn(arn);
+        return EncryptionKey.of(stateMachine.getEncryptionConfiguration(),
+                qualifiedArn == null ? arn : qualifiedArn.baseArn());
+    }
+
+    /**
+     * The data key an execution of {@code stateMachine} asks KMS for as {@code use}: first as its start,
+     * {@code operation}, then again each time the key's reuse period has passed. Each request checks the role and the
+     * key the execution started with, whatever the state machine is updated to meanwhile.
+     */
+    private DataKeyRenewal dataKeyRenewal(StateMachine stateMachine, RoleUse use, String operation) {
+        String roleArn = stateMachine.getRoleArn();
+        return encryptionKey(stateMachine).map(key -> new DataKeyRenewal(
+                dataKeyReusePeriod(stateMachine.getEncryptionConfiguration()),
+                () -> requireRoleUse(roleArn, use, key, operation))).orElse(DataKeyRenewal.NONE);
+    }
+
+    /**
+     * Checks the execution role {@code roleArn} for what {@code use} needs on {@code key}, then that KMS uses the key,
+     * refusing {@code operation} otherwise.
+     */
+    private void requireRoleUse(String roleArn, RoleUse use, EncryptionKey key, String operation) {
+        keyAuthorizer.authorizeRole(roleArn, use, key);
+        keyAuthorizer.requireUsable(operation, key);
+    }
+
+    /**
+     * The {@code kmsDataKeyReusePeriodSeconds} of {@code configuration}. The guide: "The value can range from 60-900
+     * seconds. Default is 300 seconds."
+     */
+    private static Duration dataKeyReusePeriod(JsonNode configuration) {
+        return Duration.ofSeconds(JsonNodes.asInt(configuration.path("kmsDataKeyReusePeriodSeconds"),
+                DEFAULT_DATA_KEY_REUSE_SECONDS));
+    }
+
+    /** The customer managed key {@code execution}'s data is encrypted with: its state machine's when it started. */
+    Optional<EncryptionKey> encryptionKey(Execution execution) {
+        return executionConfiguration(execution).flatMap(ran ->
+                EncryptionKey.of(ran.getEncryptionConfiguration(), execution.getStateMachineArn()));
+    }
+
+    /**
+     * {@code configuration} naming its customer managed key by the key's ARN, which AWS stores and describes whichever
+     * way a request names the key. An alias pointed at another key later so leaves the data on the key it was
+     * encrypted with. A key KMS holds nothing under stays as it is named.
+     */
+    public JsonNode withKeyArn(JsonNode configuration, String region) {
+        JsonNode stored = copyNode(configuration);
+        EncryptionKey.keyId(stored)
+                .flatMap(keyId -> kmsService.findKeyArnOfAccount(keyId, regionResolver.getAccountId(), region))
+                .ifPresent(keyArn -> ((ObjectNode) stored).put("kmsKeyId", keyArn));
+        return stored;
+    }
+
+    /**
+     * What an execution keeps of the state machine it starts on. A machine never updated reports its
+     * creation date as the update date.
+     */
+    private StateMachine startedConfiguration(StateMachine stateMachine) {
+        StateMachine started = new StateMachine();
+        started.setName(stateMachine.getName());
+        started.setDefinition(stateMachine.getDefinition());
+        started.setRoleArn(stateMachine.getRoleArn());
+        started.setType(stateMachine.getType());
+        started.setCreationDate(stateMachine.getCreationDate());
+        started.setUpdateDate(stateMachine.getUpdateDate() != null
+                ? stateMachine.getUpdateDate() : stateMachine.getCreationDate());
+        started.setRevisionId(stateMachine.getRevisionId());
+        started.setLoggingConfiguration(copyNode(stateMachine.getLoggingConfiguration()));
+        started.setTracingConfiguration(copyNode(stateMachine.getTracingConfiguration()));
+        started.setEncryptionConfiguration(copyNode(stateMachine.getEncryptionConfiguration()));
+        return started;
     }
 
     public List<Execution> listExecutions(String stateMachineArn) {
@@ -1085,17 +1356,63 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
      * Aborts a running execution. The caller's {@code error} and {@code cause} land on the
      * Execution itself, not only on the history event, so DescribeExecution reports them.
      * {@link #markAborted} carries the terminal write and the reasons it is made under the
-     * Execution's own monitor.
+     * Execution's own monitor. An error or cause written on a running execution is encrypted with its customer
+     * managed key, which KMS must then use ({@link StepFunctionsKeyAuthorizer#requireUsable}); a stop carrying neither,
+     * or one of an execution that has ended, writes nothing and uses none.
      */
     public void stopExecution(String arn, String cause, String error) {
+        stopExecution(arn, cause, error, keyUsable("StopExecution"));
+    }
+
+    /**
+     * Ends the child of a {@code .sync} task whose parent ended first, as Step Functions itself does, with no caller
+     * whose request needs the key: a child whose key KMS refuses ends all the same, as the guide has "any related
+     * running executions" of a disabled key fail.
+     */
+    void stopChildExecution(String arn, String cause) {
+        stopExecution(arn, cause, null, UNCHECKED_KEY);
+    }
+
+    private void stopExecution(String arn, String cause, String error, Consumer<EncryptionKey> keyCheck) {
         Execution exec = describeExecution(arn);
+        if (carriesData(cause, error) && running(exec)) {
+            encryptionKey(exec).ifPresent(keyCheck);
+        }
         if (!markAborted(arn, exec, error, cause)) {
             return;
         }
         executionStore.put(arn, exec);
-        if (StepFunctionsEventPublisher.isStandard(exec)) {
-            eventPublisher.emitStatusChange(exec);
+        List<PendingTask> stoppedTasks = new ArrayList<>();
+        List<QueuedActivityTask> queuedTasks = new ArrayList<>();
+        synchronized (this) {
+            Set<String> tokens = pendingTokensByExecution.remove(arn);
+            if (tokens != null) {
+                for (String token : tokens) {
+                    PendingTask task = pendingTaskTokens.get(token);
+                    if (task == null || !arn.equals(task.executionArn()) || task.result() != null) {
+                        continue;
+                    }
+                    PendingTask stopped = task.withResult(
+                            new TaskResult(null, new AslExecutor.ExecutionAbortedException()));
+                    pendingTaskTokens.put(token, stopped);
+                    stoppedTasks.add(stopped);
+                    QueuedActivityTask queued = queuedActivityTasks.remove(token);
+                    if (queued != null) {
+                        queuedTasks.add(queued);
+                    }
+                }
+            }
         }
+        queuedTasks.forEach(this::removeRetiredActivityTask);
+        stoppedTasks.forEach(task -> task.result().complete(task.future()));
+        if (StepFunctionsEventPublisher.isStandard(exec)) {
+            emitStatusChange(exec);
+        }
+    }
+
+    /** The execution's status change event, without its data when a customer managed key encrypts it. */
+    private void emitStatusChange(Execution execution) {
+        eventPublisher.emitStatusChange(execution, encryptionKey(execution).isPresent());
     }
 
     /**
@@ -1143,6 +1460,12 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
      * is inside left to record, and those events belong to an execution the caller has already been
      * told is finished.
      */
+    private static boolean running(Execution execution) {
+        synchronized (execution) {
+            return "RUNNING".equals(execution.getStatus());
+        }
+    }
+
     private boolean markAborted(String arn, Execution exec, String error, String cause) {
         synchronized (exec) {
             if (!"RUNNING".equals(exec.getStatus())) {
@@ -1241,17 +1564,39 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     // ──────────────────────────── Activities ────────────────────────────
 
     public Activity createActivity(String name, String region, Map<String, String> tags) {
+        return createActivity(name, region, tags, null, keyUsable("CreateActivity"));
+    }
+
+    /**
+     * Creates an activity for a request, whose caller {@code keyCheck} checks on the customer managed key it is
+     * encrypted with, where it has one, before anything is created.
+     */
+    Activity createActivity(String name, String region, Map<String, String> tags, JsonNode encryptionConfiguration,
+                            Consumer<EncryptionKey> keyCheck) {
         String arn = regionResolver.buildArn("states", region, "activity:" + name);
-        if (activityStore.get(arn).isPresent()) {
-            throw new AwsException("ActivityAlreadyExists", "Activity already exists: " + arn, 400);
+        JsonNode storedEncryptionConfiguration = null;
+        if (encryptionConfiguration != null) {
+            validateEncryptionConfiguration(encryptionConfiguration);
+            storedEncryptionConfiguration = withKeyArn(encryptionConfiguration, region);
+            EncryptionKey.of(storedEncryptionConfiguration, arn).ifPresent(keyCheck);
         }
         Activity activity = new Activity();
         activity.setActivityArn(arn);
         activity.setName(name);
+        activity.setEncryptionConfiguration(storedEncryptionConfiguration);
         if (tags != null && !tags.isEmpty()) {
             activity.getTags().putAll(tags);
         }
-        activityStore.put(arn, activity);
+        synchronized (this) {
+            if (activityStore.get(arn).isPresent()) {
+                throw new AwsException("ActivityAlreadyExists", "Activity already exists: " + arn, 400);
+            }
+            if (EncryptionKey.of(storedEncryptionConfiguration, arn).isPresent()) {
+                // Tasks scheduled while no activity had the ARN were checked on no key, so its workers get none of them.
+                removeActivityQueue(arn);
+            }
+            activityStore.put(arn, activity);
+        }
         LOG.infov("Created activity: {0}", arn);
         return activity;
     }
@@ -1273,8 +1618,19 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     }
 
     public void deleteActivity(String arn) {
-        activityStore.delete(arn);
-        activityQueues.remove(arn);
+        // With the queue, so an activity made again under the ARN never takes over the one a worker is polling.
+        synchronized (this) {
+            activityStore.delete(arn);
+            removeActivityQueue(arn);
+        }
+    }
+
+    /** Drops the tasks queued under an activity's ARN; the caller holds the lock. */
+    private void removeActivityQueue(String activityArn) {
+        BlockingQueue<ActivityTask> removed = activityQueues.remove(activityArn);
+        if (removed != null) {
+            queuedActivityTasks.entrySet().removeIf(entry -> entry.getValue().queue() == removed);
+        }
     }
 
     /**
@@ -1282,37 +1638,166 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
      * Returns null if no task arrives within the timeout.
      */
     public ActivityTask getActivityTask(String activityArn, String workerName) {
-        describeActivity(activityArn); // validate exists
-        BlockingQueue<ActivityTask> queue = activityQueues.computeIfAbsent(activityArn,
-                k -> new LinkedBlockingQueue<>());
+        return getActivityTask(activityArn, workerName, UNCHECKED_KEY);
+    }
+
+    /**
+     * As {@link #getActivityTask(String, String)} for a request, whose caller {@code keyCheck} checks on the customer
+     * managed key of the activity whose queue it polls, before it polls: a worker refused the key takes no task, and
+     * one polling an activity deleted and made again since gets none of the new one's.
+     */
+    ActivityTask getActivityTask(String activityArn, String workerName, Consumer<EncryptionKey> keyCheck) {
+        Activity activity;
+        BlockingQueue<ActivityTask> queue;
+        synchronized (this) {
+            activity = describeActivity(activityArn);
+            queue = activityQueues.computeIfAbsent(activityArn, k -> new LinkedBlockingQueue<>());
+        }
+        EncryptionKey.of(activity.getEncryptionConfiguration(), activityArn).ifPresent(keyCheck);
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
         try {
-            return queue.poll(60, TimeUnit.SECONDS);
+            while (true) {
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) {
+                    return null;
+                }
+                ActivityTask task = queue.poll(remaining, TimeUnit.NANOSECONDS);
+                if (task == null) {
+                    return null;
+                }
+                synchronized (this) {
+                    QueuedActivityTask queued = queuedActivityTasks.get(task.getTaskToken());
+                    if (queued == null || queued.task() != task) {
+                        continue;
+                    }
+                    queuedActivityTasks.remove(task.getTaskToken());
+                    PendingTask pending = pendingTaskTokens.get(task.getTaskToken());
+                    if (pending != null && pending.result() == null && activityArn.equals(pending.resourceArn())
+                            && executionStillRunning(pending.accountId(), pending.executionArn())) {
+                        long pickedUpAt = System.nanoTime();
+                        taskHeartbeatNanos.put(task.getTaskToken(), pickedUpAt);
+                        pending.activityPickup().complete(pickedUpAt);
+                        return task;
+                    }
+                }
+            }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return null;
         }
     }
 
+    private boolean executionStillRunning(String accountId, String executionArn) {
+        if (executionArn == null || executionStore == null) {
+            return true;
+        }
+        Optional<Execution> execution = AccountAwareStorageBackend.getInAccount(executionStore,
+                accountId, executionArn);
+        if (execution.isEmpty()) {
+            return false;
+        }
+        synchronized (execution.get()) {
+            return "RUNNING".equals(execution.get().getStatus());
+        }
+    }
+
     public void enqueueActivityTask(String activityArn, String taskToken, String input) {
-        BlockingQueue<ActivityTask> queue = activityQueues.computeIfAbsent(activityArn,
-                k -> new LinkedBlockingQueue<>());
-        queue.add(new ActivityTask(taskToken, input));
+        enqueueActivityTask(activityArn, taskToken, input, UNCHECKED_KEY);
+    }
+
+    /**
+     * Schedules a task of an execution run as {@code roleArn} for the activity's workers, once the role and KMS are
+     * checked on the customer managed key the activity is encrypted with.
+     *
+     * @throws AwsException {@code KmsAccessDeniedException} when the role may not use the key, and
+     *         {@code KmsInvalidStateException} when KMS does not use it; nothing is scheduled
+     */
+    void enqueueActivityTask(String activityArn, String taskToken, String input, String roleArn) {
+        enqueueActivityTask(activityArn, taskToken, input,
+                key -> requireRoleUse(roleArn, RoleUse.ACTIVITY_TASK, key, "ScheduleActivityTask"));
+    }
+
+    /** The check runs outside the lock, and again where the activity was made again under another key meanwhile. */
+    private void enqueueActivityTask(String activityArn, String taskToken, String input,
+                                     Consumer<EncryptionKey> keyCheck) {
+        EncryptionKey checked;
+        do {
+            checked = activityKey(activityArn);
+            if (checked != null) {
+                keyCheck.accept(checked);
+            }
+        } while (!enqueueActivityTaskUnder(checked, activityArn, taskToken, input));
+    }
+
+    /** The customer managed key the activity's data is encrypted with; null for none. */
+    private EncryptionKey activityKey(String activityArn) {
+        return activityStore.get(activityArn)
+                .flatMap(activity -> EncryptionKey.of(activity.getEncryptionConfiguration(), activityArn))
+                .orElse(null);
+    }
+
+    /** Queues a task unless its token is settled or queued; false, queuing nothing, when the key is no longer this. */
+    private boolean enqueueActivityTaskUnder(EncryptionKey checkedKey, String activityArn, String taskToken,
+                                             String input) {
+        synchronized (this) {
+            if (!Objects.equals(activityKey(activityArn), checkedKey)) {
+                return false;
+            }
+            PendingTask pending = pendingTaskTokens.get(taskToken);
+            if (pending == null || pending.result() != null || !activityArn.equals(pending.resourceArn())) {
+                return true;
+            }
+            if (queuedActivityTasks.containsKey(taskToken)) {
+                return true;
+            }
+            BlockingQueue<ActivityTask> queue = activityQueues.computeIfAbsent(activityArn,
+                    k -> new LinkedBlockingQueue<>());
+            ActivityTask task = new ActivityTask(taskToken, input);
+            queue.add(task);
+            queuedActivityTasks.put(taskToken, new QueuedActivityTask(queue, task));
+            return true;
+        }
     }
 
     public CompletableFuture<JsonNode> registerPendingToken(String token, String accountId, String resourceArn) {
+        return registerPendingToken(token, accountId, resourceArn, null);
+    }
+
+    public CompletableFuture<JsonNode> registerPendingToken(String token, String accountId,
+                                                            String resourceArn, String executionArn) {
         Objects.requireNonNull(accountId);
         QualifiedStateMachineArn qualified = parseQualifiedStateMachineArn(Objects.requireNonNull(resourceArn));
         String authorizationArn = qualified == null ? resourceArn : qualified.baseArn();
         CompletableFuture<JsonNode> future = new CompletableFuture<>();
+        CompletableFuture<Long> activityPickup = AwsArnUtils.isArnFor(authorizationArn, "states")
+                && AwsArnUtils.parse(authorizationArn).resource().startsWith("activity:")
+                ? new CompletableFuture<>() : null;
         synchronized (this) {
             if (tokenResetsInProgress == 0) {
-                pendingTaskTokens.put(token, new PendingTask(accountId, authorizationArn, future, null));
+                if (!executionStillRunning(accountId, executionArn)) {
+                    future.completeExceptionally(new AslExecutor.ExecutionAbortedException());
+                    return future;
+                }
+                PendingTask previous = pendingTaskTokens.put(token,
+                        new PendingTask(accountId, authorizationArn, executionArn, future, activityPickup, null));
+                unindexPendingToken(token, previous);
+                if (executionArn != null) {
+                    pendingTokensByExecution.computeIfAbsent(executionArn, key -> new HashSet<>()).add(token);
+                }
                 taskHeartbeatNanos.put(token, System.nanoTime());
                 return future;
             }
         }
         future.completeExceptionally(new AslExecutor.FailStateException("States.TaskFailed", "StepFunctionsService cleared"));
         return future;
+    }
+
+    /** Completed when GetActivityTask selects this token for a worker. */
+    CompletableFuture<Long> activityPickup(String token) {
+        synchronized (this) {
+            PendingTask pending = pendingTaskTokens.get(token);
+            return pending != null ? pending.activityPickup() : null;
+        }
     }
 
     @Override
@@ -1359,9 +1844,9 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     }
 
     /**
-     * When the token last showed progress: the moment its task was scheduled, then every
-     * SendTaskHeartbeat that named it. A token that is no longer pending reads as having just
-     * reported, so a task whose result already arrived is never failed on a heartbeat gap.
+     * When the token last showed progress: registration for a callback task, pickup for an
+     * Activity task, then every SendTaskHeartbeat. A closed token reads as having just reported,
+     * so a result already claimed is never failed on a heartbeat gap.
      */
     public long lastTaskHeartbeatNanos(String taskToken) {
         Long reportedAt = taskToken != null ? taskHeartbeatNanos.get(taskToken) : null;
@@ -1371,38 +1856,76 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     enum TokenTimeout { NONE, CLAIMED, EXECUTION, TASK, HEARTBEAT }
 
     /** Selects an expired clock and closes its token under the callback and heartbeat lock. */
-    synchronized TokenWait expirePendingToken(String taskToken, long now, long executionDeadlineNanos,
-                                                 long timeoutDeadlineNanos, int heartbeatSeconds) {
-        PendingTask pending = pendingTaskTokens.get(taskToken);
-        if (pending == null) {
-            return new TokenWait(TokenTimeout.TASK, null);
-        }
-        if (pending.result() != null) {
-            return new TokenWait(TokenTimeout.CLAIMED, pending.result());
-        }
+    TokenWait expirePendingToken(String taskToken, long now, long executionDeadlineNanos,
+                                long timeoutDeadlineNanos, int heartbeatSeconds) {
         TokenTimeout expired;
-        if (now >= executionDeadlineNanos) {
-            expired = TokenTimeout.EXECUTION;
-        } else if (now >= timeoutDeadlineNanos) {
-            expired = TokenTimeout.TASK;
-        } else if (heartbeatSeconds > 0 && now >= lastTaskHeartbeatNanos(taskToken)
-                + TimeUnit.SECONDS.toNanos(heartbeatSeconds)) {
-            expired = TokenTimeout.HEARTBEAT;
-        } else {
-            return new TokenWait(TokenTimeout.NONE, null);
+        QueuedActivityTask queued;
+        synchronized (this) {
+            PendingTask pending = pendingTaskTokens.get(taskToken);
+            if (pending == null) {
+                return new TokenWait(TokenTimeout.TASK, null);
+            }
+            if (pending.result() != null) {
+                return new TokenWait(TokenTimeout.CLAIMED, pending.result());
+            }
+            if (now >= executionDeadlineNanos) {
+                expired = TokenTimeout.EXECUTION;
+            } else if ((pending.activityPickup() == null || pending.activityPickup().isDone())
+                    && now >= timeoutDeadlineNanos) {
+                expired = TokenTimeout.TASK;
+            } else if (heartbeatSeconds > 0
+                    && (pending.activityPickup() == null || pending.activityPickup().isDone())
+                    && now >= lastTaskHeartbeatNanos(taskToken)
+                    + TimeUnit.SECONDS.toNanos(heartbeatSeconds)) {
+                expired = TokenTimeout.HEARTBEAT;
+            } else {
+                return new TokenWait(TokenTimeout.NONE, null);
+            }
+            queued = retirePendingTokenLocked(taskToken);
         }
-        discardPendingToken(taskToken);
+        removeRetiredActivityTask(queued);
         return new TokenWait(expired, null);
     }
 
     /** Retires a token when its task stops waiting, including timeout and resource failure. */
-    public synchronized void discardPendingToken(String taskToken) {
-        if (taskToken != null) {
-            PendingTask pending = pendingTaskTokens.remove(taskToken);
-            taskHeartbeatNanos.remove(taskToken);
-            if (pending != null) {
-                rememberClosed(taskToken, pending);
+    public void discardPendingToken(String taskToken) {
+        QueuedActivityTask queued;
+        synchronized (this) {
+            queued = retirePendingTokenLocked(taskToken);
+        }
+        removeRetiredActivityTask(queued);
+    }
+
+    private QueuedActivityTask retirePendingTokenLocked(String taskToken) {
+        if (taskToken == null) {
+            return null;
+        }
+        PendingTask pending = pendingTaskTokens.remove(taskToken);
+        unindexPendingToken(taskToken, pending);
+        taskHeartbeatNanos.remove(taskToken);
+        QueuedActivityTask queued = queuedActivityTasks.remove(taskToken);
+        if (pending != null) {
+            rememberClosed(taskToken, pending);
+        }
+        return queued;
+    }
+
+    private void unindexPendingToken(String token, PendingTask pending) {
+        if (pending == null || pending.executionArn() == null) {
+            return;
+        }
+        Set<String> tokens = pendingTokensByExecution.get(pending.executionArn());
+        if (tokens != null) {
+            tokens.remove(token);
+            if (tokens.isEmpty()) {
+                pendingTokensByExecution.remove(pending.executionArn());
             }
+        }
+    }
+
+    private void removeRetiredActivityTask(QueuedActivityTask queued) {
+        if (queued != null) {
+            queued.queue().remove(queued.task());
         }
     }
 
@@ -1421,7 +1944,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         PendingTask pending = token == null ? null : pendingTaskTokens.get(token);
         if (pending != null) {
             requireTokenScope(pending.accountId(), pending.resourceArn(), accountId, regionResolver.getRegion());
-            if (pending.result() != null) {
+            if (pending.result() != null
+                    || !executionStillRunning(pending.accountId(), pending.executionArn())) {
                 throw new AwsException("TaskTimedOut", "The associated task has already been closed.", 400);
             }
             return pending;
@@ -1450,8 +1974,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     CompletableFuture<JsonNode> claimPendingTask(String token, TaskResult result) {
         synchronized (this) {
             PendingTask pending = requirePendingTask(token);
-            pendingTaskTokens.put(token, new PendingTask(pending.accountId(), pending.resourceArn(),
-                    pending.future(), result));
+            pendingTaskTokens.put(token, pending.withResult(result));
+            unindexPendingToken(token, pending);
             taskHeartbeatNanos.remove(token);
             rememberClosed(token, pending);
             return pending.future();
@@ -1461,28 +1985,58 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     /** Claims an owned callback exactly once; completion runs outside the token lock. */
     public boolean sendTaskSuccess(String taskToken, String output) {
         JsonNode result;
+        PendingTask pending;
         synchronized (this) {
-            requirePendingTask(taskToken);
+            pending = requirePendingTask(taskToken);
         }
         try {
             result = objectMapper.readTree(output);
-        } catch (JsonProcessingException | IllegalArgumentException e) {
+        } catch (JacksonException | IllegalArgumentException e) {
             throw new AwsException("InvalidOutput", "Output is not valid JSON.", 400);
         }
         if (result == null || result.isMissingNode()) {
             throw new AwsException("InvalidOutput", "Output is not valid JSON.", 400);
         }
+        requireUsableKey(pending, "SendTaskSuccess");
         TaskResult completion = new TaskResult(result, null);
         CompletableFuture<JsonNode> future = claimPendingTask(taskToken, completion);
         completion.complete(future);
         return true;
     }
 
+    /**
+     * Fails a task. An error or cause is encrypted with the execution's customer managed key, which KMS must then use;
+     * a failure carrying neither, or an empty cause, uses none.
+     */
     public boolean sendTaskFailure(String taskToken, String cause, String error) {
+        if (carriesData(cause, error)) {
+            PendingTask pending;
+            synchronized (this) {
+                pending = requirePendingTask(taskToken);
+            }
+            requireUsableKey(pending, "SendTaskFailure");
+        }
         TaskResult completion = new TaskResult(null, new AslExecutor.FailStateException(error, cause));
         CompletableFuture<JsonNode> future = claimPendingTask(taskToken, completion);
         completion.complete(future);
         return true;
+    }
+
+    private static boolean carriesData(String cause, String error) {
+        return error != null || (cause != null && !cause.isEmpty());
+    }
+
+    /**
+     * Refuses {@code operation}, which writes a task's result into the history of the execution {@code pending} belongs
+     * to, when KMS refuses that execution's customer managed key: the history "will be encrypted with the key applied
+     * to the State Machine".
+     */
+    private void requireUsableKey(PendingTask pending, String operation) {
+        if (pending.executionArn() == null || executionStore == null) {
+            return;
+        }
+        AccountAwareStorageBackend.getInAccount(executionStore, pending.accountId(), pending.executionArn())
+                .flatMap(this::encryptionKey).ifPresent(key -> keyAuthorizer.requireUsable(operation, key));
     }
 
     /** A foreign, closed or unknown token cannot refresh a task's heartbeat. */
@@ -1702,7 +2256,11 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                 && Objects.equals(existing.getType(), type)
                 && Objects.equals(existing.getLoggingConfiguration(), loggingConfiguration)
                 && Objects.equals(existing.getTracingConfiguration(), tracingConfiguration)
-                && Objects.equals(existing.getEncryptionConfiguration(), encryptionConfiguration)
+                // One stored by an earlier version may name its key by its id or an alias.
+                && Objects.equals(
+                        withKeyArn(existing.getEncryptionConfiguration(),
+                                AwsArnUtils.parse(existing.getStateMachineArn()).region()),
+                        encryptionConfiguration)
                 && (existing.getCreationVersionArn() != null) == publish
                 && Objects.equals(
                         existing.getCreationVersionDescription(),
@@ -2303,7 +2861,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         }
 
         JsonNode levelNode = configuration.get("level");
-        String level = levelNode == null ? "OFF" : levelNode.asText(null);
+        String level = levelNode == null ? "OFF" : JsonNodes.asText(levelNode, null);
         if (level == null || !Set.of("ALL", "ERROR", "FATAL", "OFF").contains(level)) {
             throw new AwsException("InvalidLoggingConfiguration",
                     "loggingConfiguration.level must be ALL, ERROR, FATAL, or OFF.", 400);
@@ -2325,8 +2883,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         }
         if (destinations != null) {
             for (JsonNode destination : destinations) {
-                String logGroupArn = destination.path("cloudWatchLogsLogGroup")
-                        .path("logGroupArn").asText(null);
+                String logGroupArn = JsonNodes.asText(destination.path("cloudWatchLogsLogGroup")
+                        .path("logGroupArn"), null);
                 if (logGroupArn == null || logGroupArn.isBlank()) {
                     throw new AwsException("InvalidLoggingConfiguration",
                             "Each logging destination must include a CloudWatch Logs logGroupArn.", 400);
@@ -2353,7 +2911,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                     "encryptionConfiguration must be an object.", 400);
         }
         JsonNode typeNode = configuration.get("type");
-        String type = typeNode != null && typeNode.isTextual() ? typeNode.asText() : null;
+        String type = typeNode != null && typeNode.isString() ? JsonNodes.asText(typeNode) : null;
         if (!"AWS_OWNED_KEY".equals(type) && !"CUSTOMER_MANAGED_KMS_KEY".equals(type)) {
             throw new AwsException("InvalidEncryptionConfiguration",
                     "encryptionConfiguration.type must be AWS_OWNED_KEY or CUSTOMER_MANAGED_KMS_KEY.", 400);
@@ -2361,7 +2919,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
         JsonNode keyId = configuration.get("kmsKeyId");
         if (keyId != null
-                && (!keyId.isTextual() || keyId.asText().isBlank() || keyId.asText().length() > 2048)) {
+                && (!keyId.isString() || JsonNodes.asText(keyId).isBlank() || JsonNodes.asText(keyId).length() > 2048)) {
             throw new AwsException("InvalidEncryptionConfiguration",
                     "encryptionConfiguration.kmsKeyId must contain between 1 and 2048 characters.", 400);
         }
@@ -2373,8 +2931,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         JsonNode reusePeriod = configuration.get("kmsDataKeyReusePeriodSeconds");
         if (reusePeriod != null
                 && (!reusePeriod.isIntegralNumber()
-                || reusePeriod.asInt() < 60
-                || reusePeriod.asInt() > 900)) {
+                || JsonNodes.asInt(reusePeriod, 0) < 60
+                || JsonNodes.asInt(reusePeriod, 0) > 900)) {
             throw new AwsException("InvalidEncryptionConfiguration",
                     "encryptionConfiguration.kmsDataKeyReusePeriodSeconds must be between 60 and 900.", 400);
         }
@@ -2441,8 +2999,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         }
 
         JsonNode startAtNode = def.get("StartAt");
-        String startAt = startAtNode != null && startAtNode.isTextual()
-                ? startAtNode.asText()
+        String startAt = startAtNode != null && startAtNode.isString()
+                ? JsonNodes.asText(startAtNode)
                 : null;
         if (startAt == null || startAt.isBlank()) {
             errors.add("The field 'StartAt' is required and must be a non-empty string");
@@ -2459,9 +3017,9 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         boolean topLevelJsonata = resolvesToJsonata(def, false);
 
         Set<String> topLevelStateNames = new HashSet<>();
-        states.fieldNames().forEachRemaining(topLevelStateNames::add);
+        states.propertyNames().iterator().forEachRemaining(topLevelStateNames::add);
 
-        Iterator<Map.Entry<String, JsonNode>> fields = states.fields();
+        Iterator<Map.Entry<String, JsonNode>> fields = states.properties().iterator();
         while (fields.hasNext()) {
             Map.Entry<String, JsonNode> entry = fields.next();
             validateState("/States/" + entry.getKey(), entry.getValue(), topLevelJsonata,
@@ -2484,8 +3042,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             if (!state.isObject()) {
                 continue;
             }
-            String type = state.path("Type").asText(null);
-            if ("Succeed".equals(type) || "Fail".equals(type) || state.path("End").asBoolean(false)) {
+            String type = JsonNodes.asText(state.path("Type"), null);
+            if ("Succeed".equals(type) || "Fail".equals(type) || JsonNodes.asBoolean(state.path("End"), false)) {
                 return true;
             }
         }
@@ -2516,7 +3074,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         } else if (startAt != null && !startAt.isBlank()) {
             errors.add(DANGLING_TARGET_MARKER + startAt + MARKER_PAYLOAD_SEPARATOR + startAtLocation);
         }
-        states.fieldNames().forEachRemaining(name -> {
+        states.propertyNames().iterator().forEachRemaining(name -> {
             if (!reachable.contains(name)) {
                 errors.add(UNREACHABLE_STATE_MARKER + name + MARKER_PAYLOAD_SEPARATOR + containerPath + "/" + name);
             }
@@ -2537,8 +3095,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     }
 
     private static void addIfTextual(JsonNode node, String field, List<String> targets) {
-        if (node.path(field).isTextual()) {
-            targets.add(node.path(field).asText());
+        if (node.path(field).isString()) {
+            targets.add(JsonNodes.asText(node.path(field)));
         }
     }
 
@@ -2567,8 +3125,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     private static void validateTarget(JsonNode node, String field, String location,
                                        Set<String> siblingStateNames, List<String> errors) {
         JsonNode value = node.path(field);
-        if (value.isTextual() && !siblingStateNames.contains(value.asText())) {
-            errors.add(DANGLING_TARGET_MARKER + value.asText() + MARKER_PAYLOAD_SEPARATOR + location);
+        if (value.isString() && !siblingStateNames.contains(JsonNodes.asText(value))) {
+            errors.add(DANGLING_TARGET_MARKER + JsonNodes.asText(value) + MARKER_PAYLOAD_SEPARATOR + location);
         }
     }
 
@@ -2619,7 +3177,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
     /** The exact string that is the one way to ask for JSONPath, and the one trigger of the downgrade. */
     private static boolean declaresJsonPath(JsonNode owner) {
-        return "JSONPath".equals(owner.path("QueryLanguage").asText(null));
+        return "JSONPath".equals(JsonNodes.asText(owner.path("QueryLanguage"), null));
     }
 
     /**
@@ -2634,12 +3192,12 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         if (declared.isMissingNode()) {
             return;
         }
-        if (!declared.isTextual()) {
+        if (!declared.isString()) {
             errors.add(EXPLICIT_LOCATION_MARKER + "Expected value of type [STRING]"
                     + MARKER_PAYLOAD_SEPARATOR + location);
             return;
         }
-        if (!QUERY_LANGUAGES.contains(declared.asText())) {
+        if (!QUERY_LANGUAGES.contains(JsonNodes.asText(declared))) {
             errors.add(EXPLICIT_LOCATION_MARKER + "Value should be one of the following: "
                     + "[JSONPath, JSONata]" + MARKER_PAYLOAD_SEPARATOR + location);
         }
@@ -2651,15 +3209,15 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             errors.add("State must be an object at " + statePath);
             return;
         }
-        String stateType = stateDef.path("Type").asText(null);
+        String stateType = JsonNodes.asText(stateDef.path("Type"), null);
         if (stateType == null || !STATE_TYPES.contains(stateType)) {
             errors.add("State must declare a valid field 'Type' at " + statePath);
             return;
         }
         boolean terminalType = "Succeed".equals(stateType) || "Fail".equals(stateType);
         boolean choiceType = "Choice".equals(stateType);
-        boolean hasTerminalTransition = stateDef.path("End").asBoolean(false)
-                || stateDef.path("Next").isTextual();
+        boolean hasTerminalTransition = JsonNodes.asBoolean(stateDef.path("End"), false)
+                || stateDef.path("Next").isString();
         if (!terminalType && !choiceType && !hasTerminalTransition) {
             errors.add("State must declare either 'Next' or 'End' at " + statePath);
         }
@@ -2738,7 +3296,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
     private static void validateApiGatewayHeaders(String statePath, JsonNode stateDef,
                                                   boolean jsonata, List<String> errors) {
-        if (StatesIntegration.parse(stateDef.path("Resource").asText(null))
+        if (StatesIntegration.parse(JsonNodes.asText(stateDef.path("Resource"), null))
                 .filter(integration -> integration.isAnySuffix("apigateway", "invoke")).isEmpty()) {
             return;
         }
@@ -2748,7 +3306,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             return;
         }
         List<String> unsupported = new ArrayList<>();
-        headers.fieldNames().forEachRemaining(name -> {
+        headers.propertyNames().iterator().forEachRemaining(name -> {
             String lower = name.toLowerCase(Locale.ROOT);
             if (ApiGatewayTaskInvoker.isReservedDefinitionHeader(lower)) {
                 unsupported.add(lower);
@@ -2782,7 +3340,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     private static void collectTopLevelReferences(String path, JsonNode node, JsonataScope scope,
                                                   List<String> errors) {
         if (node.isObject()) {
-            node.fields().forEachRemaining(field -> {
+            node.properties().iterator().forEachRemaining(field -> {
                 if (scope.parsesAsJsonata(field.getKey())) {
                     collectTopLevelReferences(path + "/" + field.getKey(), field.getValue(),
                             scope.enter(field.getKey()), errors);
@@ -2796,11 +3354,11 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             }
             return;
         }
-        if (!node.isTextual() || !JsonataEvaluator.isExpression(node.asText())) {
+        if (!node.isString() || !JsonataEvaluator.isExpression(JsonNodes.asText(node))) {
             return;
         }
         JsonataTopLevelReferences.Analysis analysis =
-                JsonataTopLevelReferences.analyze(JsonataEvaluator.unwrap(node.asText()));
+                JsonataTopLevelReferences.analyze(JsonataEvaluator.unwrap(JsonNodes.asText(node)));
         if (analysis.parseError() != null) {
             errors.add(INVALID_JSONATA_MARKER + analysis.parseError() + MARKER_PAYLOAD_SEPARATOR + path);
             return;
@@ -2893,13 +3451,13 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     private static void validatePayloadTemplate(String statePath, String templatePath, JsonNode template,
                                                 List<String> errors) {
         if (template.isObject()) {
-            Iterator<Map.Entry<String, JsonNode>> fields = template.fields();
+            Iterator<Map.Entry<String, JsonNode>> fields = template.properties().iterator();
             while (fields.hasNext()) {
                 Map.Entry<String, JsonNode> entry = fields.next();
                 String key = entry.getKey();
                 JsonNode value = entry.getValue();
-                if (key.endsWith(".$") && value.isTextual()
-                        && !isValidPayloadTemplateValue(value.asText())) {
+                if (key.endsWith(".$") && value.isString()
+                        && !isValidPayloadTemplateValue(JsonNodes.asText(value))) {
                     errors.add(EXPLICIT_LOCATION_MARKER + "The value for the field '" + key
                             + "' must be a valid JSONPath or a valid intrinsic function call"
                             + MARKER_PAYLOAD_SEPARATOR + statePath + "/" + templatePath);
@@ -2977,12 +3535,12 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         }
         String statesPath = subWorkflowPath + "/States";
         Set<String> stateNames = new HashSet<>();
-        states.fieldNames().forEachRemaining(stateNames::add);
-        states.fields().forEachRemaining(entry -> validateState(
+        states.propertyNames().iterator().forEachRemaining(stateNames::add);
+        states.properties().iterator().forEachRemaining(entry -> validateState(
                 statesPath + "/" + entry.getKey(), entry.getValue(), inheritedJsonata, stateNames, errors));
         // Unlike the top level, MISSING_END_STATE does not apply here: ItemProcessor and Branches
         // are always walked for reachability regardless of whether they have a terminal state.
-        validateReachability(statesPath, states, subWorkflow.path("StartAt").asText(null),
+        validateReachability(statesPath, states, JsonNodes.asText(subWorkflow.path("StartAt"), null),
                 subWorkflowPath + "/StartAt", errors);
     }
 
@@ -3011,7 +3569,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     private static void validateFailPathFieldIsString(String statePath, JsonNode stateDef, String field,
                                                        List<String> errors) {
         JsonNode value = stateDef.get(field);
-        if (value != null && !value.isTextual()) {
+        if (value != null && !value.isString()) {
             errors.add(EXPLICIT_LOCATION_MARKER + "Expected value of type [STRING]"
                     + MARKER_PAYLOAD_SEPARATOR + statePath + "/" + field);
         }
@@ -3026,8 +3584,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
         if (stateDef.has("MaxConcurrency")) {
             JsonNode value = stateDef.get("MaxConcurrency");
-            boolean expression = jsonata && value.isTextual()
-                    && JsonataEvaluator.isExpression(value.asText());
+            boolean expression = jsonata && value.isString()
+                    && JsonataEvaluator.isExpression(JsonNodes.asText(value));
             if (!value.isIntegralNumber() && !expression) {
                 errors.add("The field 'MaxConcurrency' must be a non-negative integer"
                         + (jsonata ? " or a JSONata expression" : "")
@@ -3040,7 +3598,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
         if (!jsonata && stateDef.has("MaxConcurrencyPath")) {
             JsonNode path = stateDef.get("MaxConcurrencyPath");
-            String pathValue = path.isTextual() ? path.asText() : null;
+            String pathValue = path.isString() ? JsonNodes.asText(path) : null;
             if (!isReferencePath(pathValue)) {
                 errors.add("The field 'MaxConcurrencyPath' must be a JSONPath reference path"
                         + " at " + statePath);
@@ -3088,19 +3646,19 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
         if (hasLiteral) {
             JsonNode value = container.get(literalField);
-            boolean expression = jsonata && value.isTextual()
-                    && JsonataEvaluator.isExpression(value.asText());
+            boolean expression = jsonata && value.isString()
+                    && JsonataEvaluator.isExpression(JsonNodes.asText(value));
             boolean numeric = decimal ? value.isNumber() : value.isIntegralNumber();
             if (!numeric && !expression) {
                 errors.add(EXPLICIT_LOCATION_MARKER + "Expected value of type ["
                         + (decimal ? "NUMBER" : "INTEGER") + "]"
                         + MARKER_PAYLOAD_SEPARATOR + containerPath + "/" + literalField);
-            } else if (numeric && value.decimalValue().signum() < 0) {
+            } else if (numeric && JsonNodes.decimalValue(value).signum() < 0) {
                 errors.add(EXPLICIT_LOCATION_MARKER + "Minimum value is "
                         + (decimal ? "0.0" : "0") + MARKER_PAYLOAD_SEPARATOR
                         + containerPath + "/" + literalField);
             } else if (numeric && maximum != null
-                    && value.decimalValue().compareTo(BigDecimal.valueOf(maximum)) > 0) {
+                    && JsonNodes.decimalValue(value).compareTo(BigDecimal.valueOf(maximum)) > 0) {
                 errors.add(EXPLICIT_LOCATION_MARKER + "Maximum value is " + maximum
                         + MARKER_PAYLOAD_SEPARATOR + containerPath + "/" + literalField);
             }
@@ -3108,7 +3666,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
 
         if (!jsonata && hasPath) {
             JsonNode value = container.get(pathField);
-            if (!value.isTextual() || !isReferencePath(value.asText())) {
+            if (!value.isString() || !isReferencePath(JsonNodes.asText(value))) {
                 errors.add(EXPLICIT_LOCATION_MARKER + "Value is not a Reference Path"
                         + MARKER_PAYLOAD_SEPARATOR + containerPath + "/" + pathField);
             }
@@ -3202,20 +3760,20 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
     private void validateItemReader(String statePath, JsonNode stateDef, boolean jsonata,
                                     List<String> errors) {
         JsonNode itemReader = stateDef.get("ItemReader");
-        itemReader.fieldNames().forEachRemaining(field -> {
+        itemReader.propertyNames().iterator().forEachRemaining(field -> {
             if (!ITEM_READER_FIELDS.contains(field)) {
                 errors.add(EXPLICIT_LOCATION_MARKER + "Field '" + field + "' is not supported"
                         + MARKER_PAYLOAD_SEPARATOR + statePath + "/ItemReader");
             }
         });
-        String resource = itemReader.path("Resource").asText(null);
+        String resource = JsonNodes.asText(itemReader.path("Resource"), null);
         if (resource != null && !isItemReaderResource(resource)) {
             errors.add("The field 'Resource' does not match any of the allowed values. Examples: "
                     + "[arn:<partition>:states:::s3:getObject, arn:<partition>:states:::s3:listObjectsV2]"
                     + " at " + statePath + "/ItemReader/Resource");
         }
 
-        String inputType = itemReader.path("ReaderConfig").path("InputType").asText(null);
+        String inputType = JsonNodes.asText(itemReader.path("ReaderConfig").path("InputType"), null);
         if (inputType != null && !ITEM_READER_INPUT_TYPES.contains(inputType)) {
             errors.add("The field 'InputType' should have one of these values: "
                     + "[MANIFEST, JSON, CSV, JSONL, PARQUET]"
@@ -3248,8 +3806,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         boolean hasConfig = writer.has("WriterConfig") && writer.get("WriterConfig").isObject();
         boolean hasResource = writer.has("Resource");
         boolean destinationIsExpression = jsonata
-                && writer.path(destinationField).isTextual()
-                && JsonataEvaluator.isExpression(writer.path(destinationField).asText());
+                && writer.path(destinationField).isString()
+                && JsonataEvaluator.isExpression(JsonNodes.asText(writer.path(destinationField)));
         boolean hasDestination = writer.has(destinationField)
                 && (writer.get(destinationField).isObject() || destinationIsExpression);
 
@@ -3265,8 +3823,8 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                     + destinationField + ", or all three fields at " + statePath);
         }
 
-        if (hasResource && (!writer.get("Resource").isTextual()
-                || !isResultWriterResource(writer.get("Resource").asText()))) {
+        if (hasResource && (!writer.get("Resource").isString()
+                || !isResultWriterResource(JsonNodes.asText(writer.get("Resource"))))) {
             errors.add("The field 'Resource' does not match the allowed value "
                     + "arn:<partition>:states:::s3:putObject at " + writerPath);
         }
@@ -3277,20 +3835,20 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
                     || (!jsonata && destination.hasNonNull("Bucket.$"));
             if (!hasBucket) {
                 errors.add("The field 'Bucket' is required at " + writerPath + "/" + destinationField);
-            } else if (destination.has("Bucket") && !destination.get("Bucket").isTextual()) {
+            } else if (destination.has("Bucket") && !destination.get("Bucket").isString()) {
                 errors.add("The field 'Bucket' must be a string at "
                         + writerPath + "/" + destinationField + "/Bucket");
             } else if (!jsonata && destination.has("Bucket.$")
-                    && !destination.get("Bucket.$").isTextual()) {
+                    && !destination.get("Bucket.$").isString()) {
                 errors.add("The field 'Bucket.$' must be a string at "
                         + writerPath + "/" + destinationField + "/Bucket.$");
             }
-            if (destination.has("Prefix") && !destination.get("Prefix").isTextual()) {
+            if (destination.has("Prefix") && !destination.get("Prefix").isString()) {
                 errors.add("The field 'Prefix' must be a string at "
                         + writerPath + "/" + destinationField + "/Prefix");
             }
             if (!jsonata && destination.has("Prefix.$")
-                    && !destination.get("Prefix.$").isTextual()) {
+                    && !destination.get("Prefix.$").isString()) {
                 errors.add("The field 'Prefix.$' must be a string at "
                         + writerPath + "/" + destinationField + "/Prefix.$");
             }
@@ -3300,17 +3858,17 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             JsonNode config = writer.get("WriterConfig");
             JsonNode transformationNode = config.get("Transformation");
             JsonNode outputTypeNode = config.get("OutputType");
-            if (transformationNode == null || !transformationNode.isTextual()
-                    || outputTypeNode == null || !outputTypeNode.isTextual()) {
+            if (transformationNode == null || !transformationNode.isString()
+                    || outputTypeNode == null || !outputTypeNode.isString()) {
                 errors.add("The field 'WriterConfig' must specify string Transformation and OutputType at "
                         + writerPath + "/WriterConfig");
             } else {
-                String transformation = transformationNode.asText();
+                String transformation = JsonNodes.asText(transformationNode);
                 if (!RESULT_WRITER_TRANSFORMATIONS.contains(transformation)) {
                     errors.add("The field 'Transformation' should have one of these values: "
                             + RESULT_WRITER_TRANSFORMATIONS + " at " + writerPath + "/WriterConfig");
                 }
-                String outputType = outputTypeNode.asText();
+                String outputType = JsonNodes.asText(outputTypeNode);
                 if (!RESULT_WRITER_OUTPUT_TYPES.contains(outputType)) {
                     errors.add("The field 'OutputType' should have one of these values: "
                             + RESULT_WRITER_OUTPUT_TYPES + " at " + writerPath + "/WriterConfig");

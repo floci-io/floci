@@ -1,11 +1,7 @@
 package io.floci.aws.services.athena;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.floci.duck.FlociDuckClient;
@@ -19,6 +15,12 @@ import io.floci.aws.services.glue.model.Table;
 import io.floci.aws.services.s3.S3Service;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -34,6 +36,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -45,6 +48,8 @@ import java.util.regex.Pattern;
  */
 @ApplicationScoped
 public class AthenaIcebergStatements {
+
+    private static final Logger LOG = Logger.getLogger(AthenaIcebergStatements.class);
 
     /** The name the query engine attaches Glue's Iceberg REST catalog under. */
     static final String CATALOG_ALIAS = "glue_iceberg";
@@ -218,8 +223,10 @@ public class AthenaIcebergStatements {
      * The query engine's attachments of the S3 Tables catalogs a query reads or writes: its context catalog, when that
      * is one, and every {@code "s3tablescatalog/<bucket>"} it names. Each is attached under its own name, through Glue's
      * Iceberg REST endpoint with the warehouse {@code <account>:s3tablescatalog/<bucket>}, so the query runs as written;
-     * with a context catalog whose namespace exists, the search path resolves unqualified names in it. The token goes
-     * once the query ends.
+     * with a context catalog whose namespace exists, the search path resolves unqualified names in it. A query that
+     * reads {@code information_schema.columns} also describes every table of those catalogs first: the engine knows
+     * the columns of an Iceberg table only once a statement has bound it, and lists a placeholder column until then.
+     * The token goes once the query ends.
      */
     record S3TablesAttachment(String attachSql, String searchPathSql, String token) {
     }
@@ -232,7 +239,8 @@ public class AthenaIcebergStatements {
             buckets.add(contextBucket);
         }
         // A catalog only a comment or a string literal holds is no reference.
-        for (List<String> name : GlueViewDdlBuilder.references(query)) {
+        List<List<String>> references = GlueViewDdlBuilder.references(query);
+        for (List<String> name : references) {
             String bucket = name.size() > 1 ? s3TablesBucket(name.getFirst()) : null;
             if (bucket != null) {
                 buckets.add(bucket);
@@ -241,6 +249,7 @@ public class AthenaIcebergStatements {
         if (buckets.isEmpty()) {
             return null;
         }
+        boolean listsColumns = listsColumns(references);
         String accountId = regionResolver.getAccountId();
         String token = tokens.mint(accountId, regionResolver.getRegion(), TOKEN_LIFETIME);
         StringBuilder attachSql = new StringBuilder("INSTALL iceberg; LOAD iceberg;\n");
@@ -248,10 +257,66 @@ public class AthenaIcebergStatements {
             attachSql.append(attach(accountId + ":" + S3_TABLES_CATALOG_NAME + "/" + bucket,
                     GlueViewDdlBuilder.quote(S3_TABLES_CATALOG_NAME + "/" + bucket), token));
         }
+        if (listsColumns) {
+            for (String bucket : buckets) {
+                attachSql.append(describeTables(bucket));
+            }
+        }
         String searchPath = contextBucket == null || !hasNamespace(contextBucket, contextDatabase) ? ""
                 : "SET search_path = " + literal(GlueViewDdlBuilder.quote(S3_TABLES_CATALOG_NAME + "/" + contextBucket)
                 + "." + GlueViewDdlBuilder.quote(contextDatabase) + ",memory.main") + ";\n";
         return new S3TablesAttachment(attachSql.toString(), searchPath, token);
+    }
+
+    /** Whether a query reads {@code information_schema.columns}, of the context catalog or of one it names. */
+    private static boolean listsColumns(List<List<String>> references) {
+        for (List<String> name : references) {
+            int schema = name.indexOf("information_schema");
+            if (schema >= 0 && schema + 1 < name.size() && name.get(schema + 1).equals("columns")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A {@code DESCRIBE} of every table of the table bucket, which has the engine load each table's columns. The
+     * engine stops at the first statement that fails, so only a table the catalog loads here is described: a bucket
+     * or namespace the catalog cannot list, or a table whose metadata it cannot read, gets none, and the engine
+     * answers for it as it does any other query.
+     */
+    private String describeTables(String bucket) {
+        String restCatalog = restCatalog(bucket);
+        StringBuilder describes = new StringBuilder();
+        for (String namespace : listed(bucket, () -> catalog.listNamespaces(restCatalog, null).path("namespaces"))) {
+            for (String table : listed(bucket, () -> catalog.listTables(restCatalog, namespace).path("identifiers"))) {
+                try {
+                    catalog.loadTable(restCatalog, namespace, table, null);
+                } catch (IcebergRestException e) {
+                    LOG.debugv("Not describing table {0}.{1} of table bucket {2}: {3}", namespace, table, bucket,
+                            e.getMessage());
+                    continue;
+                }
+                describes.append("DESCRIBE ")
+                        .append(GlueViewDdlBuilder.quote(S3_TABLES_CATALOG_NAME + "/" + bucket)).append('.')
+                        .append(GlueViewDdlBuilder.quote(namespace)).append('.')
+                        .append(GlueViewDdlBuilder.quote(table)).append(";\n");
+            }
+        }
+        return describes.toString();
+    }
+
+    /** The names of a catalog listing, namespaces or table identifiers, or none when the catalog refuses it. */
+    private static List<String> listed(String bucket, Supplier<JsonNode> listing) {
+        List<String> names = new ArrayList<>();
+        try {
+            for (JsonNode entry : listing.get()) {
+                names.add(JsonNodes.asText(entry.isArray() ? entry.path(0) : entry.path("name")));
+            }
+        } catch (IcebergRestException e) {
+            LOG.debugv("Not describing tables of table bucket {0}: {1}", bucket, e.getMessage());
+        }
+        return names;
     }
 
     /**
@@ -435,7 +500,7 @@ public class AthenaIcebergStatements {
         Set<Long> retained = retainedSnapshots(metadata, cutoff, minSnapshots);
         List<Long> expired = new ArrayList<>();
         for (JsonNode snapshot : metadata.path("snapshots")) {
-            long id = snapshot.path("snapshot-id").asLong();
+            long id = JsonNodes.asLong(snapshot.path("snapshot-id"), 0L);
             if (!retained.contains(id)) {
                 expired.add(id);
             }
@@ -450,7 +515,7 @@ public class AthenaIcebergStatements {
             return;
         }
         try {
-            removeUnreferencedFiles(loaded.path("metadata-location").asText(), metadata, cutoff, metadataFilesToKeep);
+            removeUnreferencedFiles(JsonNodes.asText(loaded.path("metadata-location")), metadata, cutoff, metadataFilesToKeep);
         } finally {
             sweep.unlock();
         }
@@ -464,34 +529,34 @@ public class AthenaIcebergStatements {
     static Set<Long> retainedSnapshots(JsonNode metadata, long cutoff, long minSnapshots) {
         Map<Long, JsonNode> snapshots = new HashMap<>();
         for (JsonNode snapshot : metadata.path("snapshots")) {
-            snapshots.put(snapshot.path("snapshot-id").asLong(), snapshot);
+            snapshots.put(JsonNodes.asLong(snapshot.path("snapshot-id"), 0L), snapshot);
         }
         Map<String, JsonNode> refs = new HashMap<>();
         metadata.path("refs").properties().forEach(entry -> refs.put(entry.getKey(), entry.getValue()));
         if (refs.isEmpty() && metadata.hasNonNull("current-snapshot-id")
-                && metadata.path("current-snapshot-id").asLong() != -1) {
+                && JsonNodes.asLong(metadata.path("current-snapshot-id"), 0L) != -1) {
             refs.put("main", JsonNodeFactory.instance.objectNode()
-                    .put("snapshot-id", metadata.path("current-snapshot-id").asLong()).put("type", "branch"));
+                    .put("snapshot-id", JsonNodes.asLong(metadata.path("current-snapshot-id"), 0L)).put("type", "branch"));
         }
         Set<Long> retained = new HashSet<>();
         for (JsonNode ref : refs.values()) {
-            long head = ref.path("snapshot-id").asLong();
-            if ("tag".equals(ref.path("type").asText())) {
+            long head = JsonNodes.asLong(ref.path("snapshot-id"), 0L);
+            if ("tag".equals(JsonNodes.asText(ref.path("type")))) {
                 retained.add(head);
                 continue;
             }
             JsonNode snapshot = snapshots.get(head);
             for (long kept = 0; snapshot != null; kept++) {
-                if (kept >= minSnapshots && snapshot.path("timestamp-ms").asLong() < cutoff) {
+                if (kept >= minSnapshots && JsonNodes.asLong(snapshot.path("timestamp-ms"), 0L) < cutoff) {
                     break;
                 }
-                retained.add(snapshot.path("snapshot-id").asLong());
+                retained.add(JsonNodes.asLong(snapshot.path("snapshot-id"), 0L));
                 snapshot = snapshot.hasNonNull("parent-snapshot-id")
-                        ? snapshots.get(snapshot.path("parent-snapshot-id").asLong()) : null;
+                        ? snapshots.get(JsonNodes.asLong(snapshot.path("parent-snapshot-id"), 0L)) : null;
             }
         }
         snapshots.forEach((id, snapshot) -> {
-            if (snapshot.path("timestamp-ms").asLong() >= cutoff) {
+            if (JsonNodes.asLong(snapshot.path("timestamp-ms"), 0L) >= cutoff) {
                 retained.add(id);
             }
         });
@@ -501,11 +566,11 @@ public class AthenaIcebergStatements {
     private ObjectNode commitExpiry(String database, String table, JsonNode metadata, List<Long> expired) {
         ObjectNode commit = mapper.createObjectNode();
         ArrayNode requirements = commit.putArray("requirements");
-        requirements.addObject().put("type", "assert-table-uuid").put("uuid", metadata.path("table-uuid").asText());
+        requirements.addObject().put("type", "assert-table-uuid").put("uuid", JsonNodes.asText(metadata.path("table-uuid")));
         ObjectNode main = requirements.addObject().put("type", "assert-ref-snapshot-id").put("ref", "main");
         JsonNode mainRef = metadata.path("refs").path("main");
         if (mainRef.hasNonNull("snapshot-id")) {
-            main.put("snapshot-id", mainRef.path("snapshot-id").asLong());
+            main.put("snapshot-id", JsonNodes.asLong(mainRef.path("snapshot-id"), 0L));
         } else {
             main.putNull("snapshot-id");
         }
@@ -527,7 +592,7 @@ public class AthenaIcebergStatements {
      */
     private void removeUnreferencedFiles(String metadataLocation, JsonNode metadata, long cutoff,
                                          long metadataFilesToKeep) {
-        TableLocation location = TableLocation.of(metadata.path("location").asText());
+        TableLocation location = TableLocation.of(JsonNodes.asText(metadata.path("location")));
         if (location == null || location.prefix().isEmpty() || !location.ownedBy(s3, regionResolver.getAccountId())) {
             // Athena's VACUUM expects a table in a folder, not at a bucket's root, and deletes as the caller.
             return;
@@ -535,7 +600,7 @@ public class AthenaIcebergStatements {
         Set<String> referenced = new HashSet<>();
         addS3Uri(referenced, metadataLocation);
         List<String> previousMetadata = new ArrayList<>();
-        metadata.path("metadata-log").forEach(entry -> previousMetadata.add(entry.path("metadata-file").asText()));
+        metadata.path("metadata-log").forEach(entry -> previousMetadata.add(JsonNodes.asText(entry.path("metadata-file"))));
         Set<String> expiredMetadata = new HashSet<>();
         for (int i = 0; i < previousMetadata.size(); i++) {
             addS3Uri(i >= previousMetadata.size() - metadataFilesToKeep ? referenced : expiredMetadata,
@@ -543,12 +608,12 @@ public class AthenaIcebergStatements {
         }
         List<Long> snapshotIds = new ArrayList<>();
         for (JsonNode snapshot : metadata.path("snapshots")) {
-            snapshotIds.add(snapshot.path("snapshot-id").asLong());
-            addS3Uri(referenced, snapshot.path("manifest-list").asText(null));
+            snapshotIds.add(JsonNodes.asLong(snapshot.path("snapshot-id"), 0L));
+            addS3Uri(referenced, JsonNodes.asText(snapshot.path("manifest-list"), null));
         }
         // Table and partition statistics files (Puffin and the like) the metadata still lists.
         for (String statistics : List.of("statistics", "partition-statistics")) {
-            metadata.path(statistics).forEach(file -> addS3Uri(referenced, file.path("statistics-path").asText(null)));
+            metadata.path(statistics).forEach(file -> addS3Uri(referenced, JsonNodes.asText(file.path("statistics-path"), null)));
         }
         referenced.addAll(filesOf(metadataLocation, snapshotIds));
         Instant before = Instant.ofEpochMilli(cutoff);
@@ -616,17 +681,17 @@ public class AthenaIcebergStatements {
 
     private static long longProperty(JsonNode properties, String name, long fallback) {
         JsonNode value = properties.get(name);
-        if (value == null || value.asText().isBlank()) {
+        if (value == null || JsonNodes.asText(value).isBlank()) {
             return fallback;
         }
         try {
-            long parsed = Long.parseLong(value.asText().trim());
+            long parsed = Long.parseLong(JsonNodes.asText(value).trim());
             if (parsed <= 0) {
-                throw invalid("Table property " + name + " must be a positive number: " + value.asText());
+                throw invalid("Table property " + name + " must be a positive number: " + JsonNodes.asText(value));
             }
             return parsed;
         } catch (NumberFormatException e) {
-            throw invalid("Table property " + name + " must be a positive number: " + value.asText());
+            throw invalid("Table property " + name + " must be a positive number: " + JsonNodes.asText(value));
         }
     }
 

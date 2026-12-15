@@ -1,7 +1,7 @@
 package io.floci.aws.services.appsync;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.appsync.model.ChannelNamespace;
 import io.floci.aws.services.appsync.model.GraphqlApi;
 import io.floci.aws.testing.ParallelLocks;
@@ -14,6 +14,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.appsync.AppSyncClient;
 import software.amazon.awssdk.services.appsync.model.CreateChannelNamespaceResponse;
 import software.amazon.awssdk.services.appsync.model.UpdateChannelNamespaceResponse;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -35,7 +36,7 @@ class AppSyncChannelNamespaceTimestampSdkTest {
         GraphqlApi api = service.createGraphqlApi(
                 Map.of("name", "namespace-clock", "authenticationType", "API_KEY"), "us-east-1");
         ChannelNamespace created = service.createChannelNamespace(api.getApiId(), Map.of("name", "messages"));
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         AtomicReference<byte[]> response = new AtomicReference<>(
                 mapper.writeValueAsBytes(Map.of("channelNamespace", created)));
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);

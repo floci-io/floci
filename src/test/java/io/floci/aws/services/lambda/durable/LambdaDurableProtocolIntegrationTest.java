@@ -1,7 +1,6 @@
 package io.floci.aws.services.lambda.durable;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.durable.DurableFunctionInvoker.DurableInvocationResult;
 import io.floci.aws.services.lambda.durable.ScriptedDurableFunctionInvoker.Invocation;
 import io.floci.aws.testing.S3EnforceAuthProfile;
@@ -11,6 +10,8 @@ import io.restassured.response.Response;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -44,7 +45,7 @@ class LambdaDurableProtocolIntegrationTest {
     private static final String LAMBDA = "/2015-03-31";
     private static final String DURABLE = "/2025-12-01";
     private static final String FUNCTION = "protocol-durable-fn";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Inject
     ScriptedDurableFunctionInvoker invoker;
@@ -82,7 +83,7 @@ class LambdaDurableProtocolIntegrationTest {
                 .post(LAMBDA + "/functions/" + FUNCTION + ":$LATEST/invocations"));
 
         Invocation invocation = invoker.awaitInvocation(Duration.ofSeconds(30));
-        String arn = MAPPER.readTree(invocation.payload()).get("DurableExecutionArn").asText();
+        String arn = MAPPER.readTree(invocation.payload()).get("DurableExecutionArn").asString();
         assertEquals(traceHeader, invocation.traceId());
 
         given()
@@ -107,8 +108,8 @@ class LambdaDurableProtocolIntegrationTest {
         Invocation invocation = invoker.awaitInvocation(Duration.ofSeconds(30));
         assertTrue(invocation.logTail());
         JsonNode event = MAPPER.readTree(invocation.payload());
-        String arn = event.get("DurableExecutionArn").asText();
-        checkpoint(arn, event.get("CheckpointToken").asText(), """
+        String arn = event.get("DurableExecutionArn").asString();
+        checkpoint(arn, event.get("CheckpointToken").asString(), """
                 {"Id": "x", "Type": "EXECUTION", "Action": "SUCCEED", "Payload": "\\"done\\""}
                 """);
         assertTrue(executions.awaitCompletion(arn).isDone());
@@ -146,7 +147,7 @@ class LambdaDurableProtocolIntegrationTest {
                                  "Action": "START", "ChainedInvokeOptions": {"FunctionName": "%s:$LATEST",
                                  "XAmznTraceId": "%s"}}]
                 }
-                """.formatted(event.get("CheckpointToken").asText(), FUNCTION, traceHeader))
+                """.formatted(event.get("CheckpointToken").asString(), FUNCTION, traceHeader))
         .when()
             .post(DURABLE + "/durable-executions/" + arn + "/checkpoint")
         .then()
@@ -154,7 +155,7 @@ class LambdaDurableProtocolIntegrationTest {
         parent.response().complete(handlerResponse("{\"Status\": \"PENDING\"}"));
 
         Invocation child = invoker.awaitInvocation(Duration.ofSeconds(30));
-        String childArn = MAPPER.readTree(child.payload()).get("DurableExecutionArn").asText();
+        String childArn = MAPPER.readTree(child.payload()).get("DurableExecutionArn").asString();
         assertNotEquals(arn, childArn);
         assertEquals(traceHeader, child.traceId());
         given()
@@ -167,7 +168,7 @@ class LambdaDurableProtocolIntegrationTest {
         child.response().complete(handlerResponse("{\"Status\": \"SUCCEEDED\", \"Result\": \"{}\"}"));
 
         Invocation resumed = invoker.awaitInvocation(Duration.ofSeconds(30));
-        assertEquals(arn, MAPPER.readTree(resumed.payload()).get("DurableExecutionArn").asText());
+        assertEquals(arn, MAPPER.readTree(resumed.payload()).get("DurableExecutionArn").asString());
         resumed.response().complete(handlerResponse("{\"Status\": \"SUCCEEDED\", \"Result\": \"{}\"}"));
     }
 
@@ -180,10 +181,10 @@ class LambdaDurableProtocolIntegrationTest {
 
         Invocation invocation = invoker.awaitInvocation(Duration.ofSeconds(30));
         JsonNode event = MAPPER.readTree(invocation.payload());
-        String arn = event.get("DurableExecutionArn").asText();
-        String token = event.get("CheckpointToken").asText();
+        String arn = event.get("DurableExecutionArn").asString();
+        String token = event.get("CheckpointToken").asString();
         assertEquals("{\"order\": 1}", event.at("/InitialExecutionState/Operations/0/ExecutionDetails/InputPayload")
-                .asText());
+                .asString());
 
         Response checkpoint = given()
             .urlEncodingEnabled(false)
@@ -320,8 +321,8 @@ class LambdaDurableProtocolIntegrationTest {
 
         Invocation invocation = invoker.awaitInvocation(Duration.ofSeconds(30));
         JsonNode event = MAPPER.readTree(invocation.payload());
-        String arn = event.get("DurableExecutionArn").asText();
-        String token = checkpoint(arn, event.get("CheckpointToken").asText(), """
+        String arn = event.get("DurableExecutionArn").asString();
+        String token = checkpoint(arn, event.get("CheckpointToken").asString(), """
                 {"Id": "s1", "Type": "STEP", "SubType": "Step", "Action": "START"},
                 {"Id": "c1", "Type": "CONTEXT", "SubType": "RunInChildContext", "Action": "START"}
                 """);
@@ -365,8 +366,8 @@ class LambdaDurableProtocolIntegrationTest {
 
         Invocation invocation = invoker.awaitInvocation(Duration.ofSeconds(30));
         JsonNode event = MAPPER.readTree(invocation.payload());
-        String arn = event.get("DurableExecutionArn").asText();
-        String token = checkpoint(arn, event.get("CheckpointToken").asText(), """
+        String arn = event.get("DurableExecutionArn").asString();
+        String token = checkpoint(arn, event.get("CheckpointToken").asString(), """
                 {"Id": "c1", "Type": "CONTEXT", "SubType": "RunInChildContext", "Action": "START"},
                 {"Id": "s1", "ParentId": "c1", "Type": "STEP", "SubType": "Step", "Action": "START"}
                 """);
@@ -381,7 +382,7 @@ class LambdaDurableProtocolIntegrationTest {
         .then()
             .statusCode(200)
             .body("Operations.Id", equalTo(List.of(event.get("InitialExecutionState").get("Operations").get(0)
-                    .get("Id").asText(), "c1")))
+                    .get("Id").asString(), "c1")))
             .body("Operations[1].ContextDetails.ReplayChildren", equalTo(false));
 
         checkpoint(arn, token, """
@@ -404,7 +405,7 @@ class LambdaDurableProtocolIntegrationTest {
 
         Invocation invocation = invoker.awaitInvocation(Duration.ofSeconds(30));
         JsonNode event = MAPPER.readTree(invocation.payload());
-        assertEquals(arn, event.get("DurableExecutionArn").asText());
+        assertEquals(arn, event.get("DurableExecutionArn").asString());
         given()
             .urlEncodingEnabled(false)
             .contentType("application/json")
@@ -414,7 +415,7 @@ class LambdaDurableProtocolIntegrationTest {
                     "Updates": [{"Id": "w1", "Type": "WAIT", "SubType": "Wait", "Action": "START",
                                  "WaitOptions": {"WaitSeconds": 600}}]
                 }
-                """.formatted(event.get("CheckpointToken").asText()))
+                """.formatted(event.get("CheckpointToken").asString()))
         .when()
             .post(DURABLE + "/durable-executions/" + arn + "/checkpoint")
         .then()
@@ -517,7 +518,7 @@ class LambdaDurableProtocolIntegrationTest {
 
         Invocation invocation = invoker.awaitInvocation(Duration.ofSeconds(30));
         JsonNode event = MAPPER.readTree(invocation.payload());
-        String arn = event.get("DurableExecutionArn").asText();
+        String arn = event.get("DurableExecutionArn").asString();
         String token = given()
             .urlEncodingEnabled(false)
             .contentType("application/json")
@@ -526,7 +527,7 @@ class LambdaDurableProtocolIntegrationTest {
                     "CheckpointToken": "%s",
                     "Updates": [{"Id": "s1", "Type": "STEP", "SubType": "Step", "Action": "START"}]
                 }
-                """.formatted(event.get("CheckpointToken").asText()))
+                """.formatted(event.get("CheckpointToken").asString()))
             .post(DURABLE + "/durable-executions/" + arn + "/checkpoint")
         .then()
             .statusCode(200)
@@ -561,7 +562,7 @@ class LambdaDurableProtocolIntegrationTest {
                                  "Action": "START",
                                  "CallbackOptions": {"TimeoutSeconds": 300, "HeartbeatTimeoutSeconds": 120}}]
                 }
-                """.formatted(event.get("CheckpointToken").asText()))
+                """.formatted(event.get("CheckpointToken").asString()))
             .post(DURABLE + "/durable-executions/" + arn + "/checkpoint");
         started.then()
             .statusCode(200)
@@ -629,9 +630,9 @@ class LambdaDurableProtocolIntegrationTest {
         Invocation second = invoker.awaitInvocation(Duration.ofSeconds(30));
         JsonNode resumed = MAPPER.readTree(second.payload());
         JsonNode callback = resumed.at("/InitialExecutionState/Operations/1");
-        assertEquals("SUCCEEDED", callback.get("Status").asText());
-        assertEquals(callbackId, callback.at("/CallbackDetails/CallbackId").asText());
-        assertEquals("{\"approved\":true}", callback.at("/CallbackDetails/Result").asText());
+        assertEquals("SUCCEEDED", callback.get("Status").asString());
+        assertEquals(callbackId, callback.at("/CallbackDetails/CallbackId").asString());
+        assertEquals("{\"approved\":true}", callback.at("/CallbackDetails/Result").asString());
         second.response().complete(handlerResponse("{\"Status\": \"SUCCEEDED\", \"Result\": \"\\\"ok\\\"\"}"));
 
         given()
@@ -689,7 +690,7 @@ class LambdaDurableProtocolIntegrationTest {
                     "Updates": [{"Id": "i1", "Name": "greet", "Type": "CHAINED_INVOKE", "SubType": "ChainedInvoke",
                                  "Action": "START", "ChainedInvokeOptions": {"FunctionName": "%s"}}]
                 }
-                """.formatted(event.get("CheckpointToken").asText(), FUNCTION))
+                """.formatted(event.get("CheckpointToken").asString(), FUNCTION))
         .when()
             .post(DURABLE + "/durable-executions/" + arn + "/checkpoint")
         .then()

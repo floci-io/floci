@@ -1,8 +1,9 @@
 package io.floci.aws.services.lambdaweb;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.JacksonConfig;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -10,6 +11,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -21,8 +23,14 @@ import java.util.UUID;
 final class LambdaWebPlatformLog {
 
     static final String INIT_TYPE = "native-http";
-    private static final String RUNTIME_VERSION = "nodejs.web24.v30";
-    private static final ObjectMapper JSON = new ObjectMapper();
+    /**
+     * The runtime version AWS names in {@code platform.initStart}, per runtime, as a Web Function
+     * environment of that runtime reported it on AWS. AWS publishes no list of these values.
+     */
+    private static final Map<String, String> RUNTIME_VERSIONS = Map.of(
+            "nodejs24.x", "nodejs.web24.v30",
+            "nodejs26.x", "nodejs.web26.v8");
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final long MIB = 1024 * 1024;
     private static final DateTimeFormatter CONSOLE_TIME =
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
@@ -69,14 +77,23 @@ final class LambdaWebPlatformLog {
     synchronized void initStart() {
         initStarted = System.nanoTime();
         ObjectNode record = JSON.createObjectNode();
-        record.put("runtimeVersion", runtime + ":" + RUNTIME_VERSION);
+        String runtimeVersion = runtimeVersion(runtime);
+        record.put("runtimeVersion", runtime + ":" + runtimeVersion);
         record.put("runtimeVersionArn", AwsArnUtils.Arn.of("lambda", region, "",
-                "runtime/" + runtime + "/version/" + RUNTIME_VERSION).toString());
+                "runtime/" + runtime + "/version/" + runtimeVersion).toString());
         record.put("functionName", functionName);
         record.put("revisionId", revisionId);
         record.put("instanceId", instanceId);
         record.put("initializationType", INIT_TYPE);
         sink.platform(Instant.now(), "INFO", "platform.initStart", record);
+    }
+
+    static String runtimeVersion(String runtime) {
+        String runtimeVersion = RUNTIME_VERSIONS.get(runtime);
+        if (runtimeVersion == null) {
+            throw new IllegalArgumentException("No runtime version is known for " + runtime);
+        }
+        return runtimeVersion;
     }
 
     /** {@code errorType} is null when the app listens. */

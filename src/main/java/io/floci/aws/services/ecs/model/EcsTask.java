@@ -35,7 +35,7 @@ public class EcsTask {
     /** The owning service's deploymentId when this task was launched; null for RunTask/StartTask and legacy tasks. */
     private String deploymentId;
     private String stoppedReason;
-    private List<Container> containers;
+    private volatile List<Container> containers;
     private String containerInstanceArn;
     private boolean protectionEnabled;
     private Instant protectedUntil;

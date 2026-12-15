@@ -1,9 +1,9 @@
 package io.floci.aws.services.rdsdata;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.rds.container.RdsBackendGate;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
@@ -16,9 +16,10 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.invocation.InvocationOnMock;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -47,7 +48,7 @@ class RdsDataTransactionConcurrencyTest {
     private static final String BLOCKED_QUERY = "select 1";
     private static final String BLOCKED_BATCH = "insert into items(id) values (1)";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final CountDownLatch started = new CountDownLatch(1);
     private final CountDownLatch release = new CountDownLatch(1);
     private final ManualClock clock = new ManualClock(Instant.EPOCH);
@@ -58,7 +59,7 @@ class RdsDataTransactionConcurrencyTest {
     void setUp() throws Exception {
         Driver.load();
         jdbcUrl = "jdbc:h2:mem:busy_" + UUID.randomUUID() + ";MODE=PostgreSQL;DB_CLOSE_DELAY=-1";
-        try (Connection connection = DriverManager.getConnection(jdbcUrl, "sa", "");
+        try (Connection connection = JdbcConnections.open(jdbcUrl, "sa", "");
              Statement statement = connection.createStatement()) {
             statement.execute("create table items(id integer)");
         }
@@ -184,7 +185,7 @@ class RdsDataTransactionConcurrencyTest {
     }
 
     private Connection connection() throws SQLException {
-        Connection connection = spy(DriverManager.getConnection(jdbcUrl, "sa", ""));
+        Connection connection = spy(JdbcConnections.open(jdbcUrl, "sa", ""));
         doAnswer(invocation -> {
             PreparedStatement statement = spy((PreparedStatement) invocation.callRealMethod());
             String sql = invocation.getArgument(0);
@@ -207,7 +208,7 @@ class RdsDataTransactionConcurrencyTest {
     }
 
     private String begin() {
-        return service.beginTransaction(request(null, null), REGION).path("transactionId").asText();
+        return service.beginTransaction(request(null, null), REGION).path("transactionId").asString();
     }
 
     private int query(String tx) {

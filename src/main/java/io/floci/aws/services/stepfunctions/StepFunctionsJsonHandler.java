@@ -1,13 +1,11 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.IamEnforcementFilter;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.SignedMarkers;
@@ -24,6 +22,10 @@ import io.floci.aws.services.stepfunctions.model.StateMachineVersion;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -33,6 +35,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Consumer;
 
 @ApplicationScoped
 public class StepFunctionsJsonHandler {
@@ -43,21 +46,46 @@ public class StepFunctionsJsonHandler {
     private final StepFunctionsService service;
     private final ObjectMapper objectMapper;
     private final Clock clock;
+    private final StepFunctionsKeyAuthorizer keyAuthorizer;
     private final SignedMarkers historyTokens = new SignedMarkers();
     private final SignedMarkers listTokens = new SignedMarkers();
 
     @Inject
-    public StepFunctionsJsonHandler(StepFunctionsService service, ObjectMapper objectMapper, Clock clock) {
+    public StepFunctionsJsonHandler(StepFunctionsService service, ObjectMapper objectMapper, Clock clock,
+                                    StepFunctionsKeyAuthorizer keyAuthorizer) {
         this.service = service;
         this.objectMapper = objectMapper;
         this.clock = clock;
+        this.keyAuthorizer = keyAuthorizer;
     }
 
     public Response handle(String action, JsonNode request, String region) {
+        return handle(action, request, region, (String) null);
+    }
+
+    /**
+     * @param authorization the caller's credential as {@link IamEnforcementFilter#requestAuthorization} reads it, whose
+     *                      access to the customer managed key of a state machine, execution or activity is checked
+     *                      where the operation reads or writes its data; null for a call no credential signs
+     */
+    public Response handle(String action, JsonNode request, String region, String authorization) {
+        return handle(action, request, region, key -> keyAuthorizer.authorize(action, request, authorization, key));
+    }
+
+    /**
+     * As {@link #handle(String, JsonNode, String, String)}, for an operation another service calls as the role
+     * {@code roleArn}, whose access to the key is checked in place of a signer's.
+     */
+    public Response handleAsRole(String action, JsonNode request, String region, String roleArn) {
+        return handle(action, request, region,
+                key -> keyAuthorizer.authorizeCallingRole(action, request, roleArn, key));
+    }
+
+    private Response handle(String action, JsonNode request, String region, Consumer<EncryptionKey> keyCheck) {
         return switch (action) {
-            case "CreateStateMachine" -> handleCreateStateMachine(request, region);
-            case "UpdateStateMachine" -> handleUpdateStateMachine(request);
-            case "DescribeStateMachine" -> handleDescribeStateMachine(request);
+            case "CreateStateMachine" -> handleCreateStateMachine(request, region, keyCheck);
+            case "UpdateStateMachine" -> handleUpdateStateMachine(request, keyCheck);
+            case "DescribeStateMachine" -> handleDescribeStateMachine(request, keyCheck);
             case "ListStateMachines" -> handleListStateMachines(request, region);
             case "DeleteStateMachine" -> handleDeleteStateMachine(request);
             case "PublishStateMachineVersion" -> handlePublishStateMachineVersion(request);
@@ -70,20 +98,21 @@ public class StepFunctionsJsonHandler {
             case "DeleteStateMachineAlias" -> handleDeleteStateMachineAlias(request);
             case "ValidateStateMachineDefinition" -> handleValidateStateMachineDefinition(request);
             case "StartExecution" -> handleStartExecution(request, region);
-            case "StartSyncExecution" -> handleStartSyncExecution(request, region);
-            case "DescribeExecution" -> handleDescribeExecution(request);
+            case "StartSyncExecution" -> handleStartSyncExecution(request, region, keyCheck);
+            case "DescribeExecution" -> handleDescribeExecution(request, keyCheck);
+            case "DescribeStateMachineForExecution" -> handleDescribeStateMachineForExecution(request, keyCheck);
             case "ListExecutions" -> handleListExecutions(request);
             case "StopExecution" -> handleStopExecution(request);
-            case "GetExecutionHistory" -> handleGetExecutionHistory(request);
+            case "GetExecutionHistory" -> handleGetExecutionHistory(request, keyCheck);
             case "DescribeMapRun" -> handleDescribeMapRun(request);
             case "SendTaskSuccess" -> handleSendTaskSuccess(request);
             case "SendTaskFailure" -> handleSendTaskFailure(request);
             case "SendTaskHeartbeat" -> handleSendTaskHeartbeat(request);
-            case "CreateActivity" -> handleCreateActivity(request, region);
+            case "CreateActivity" -> handleCreateActivity(request, region, keyCheck);
             case "DeleteActivity" -> handleDeleteActivity(request);
             case "DescribeActivity" -> handleDescribeActivity(request);
             case "ListActivities" -> handleListActivities(request, region);
-            case "GetActivityTask" -> handleGetActivityTask(request);
+            case "GetActivityTask" -> handleGetActivityTask(request, keyCheck);
             case "ListTagsForResource" -> handleListTagsForResource(request);
             case "TagResource" -> handleTagResource(request);
             case "UntagResource" -> handleUntagResource(request);
@@ -93,7 +122,7 @@ public class StepFunctionsJsonHandler {
         };
     }
 
-    private Response handleCreateStateMachine(JsonNode request, String region) {
+    private Response handleCreateStateMachine(JsonNode request, String region, Consumer<EncryptionKey> keyCheck) {
         boolean publish = parseOptionalBoolean(request, "publish", false);
         StepFunctionsService.CreateStateMachineResult result = service.createStateMachine(
                 requiredText(request, "name"),
@@ -106,7 +135,8 @@ public class StepFunctionsJsonHandler {
                 request.get("tracingConfiguration"),
                 request.get("encryptionConfiguration"),
                 publish,
-                optionalText(request, "versionDescription")
+                optionalText(request, "versionDescription"),
+                keyCheck
         );
         StateMachine sm = result.stateMachine();
         ObjectNode response = objectMapper.createObjectNode();
@@ -122,7 +152,7 @@ public class StepFunctionsJsonHandler {
         return Response.ok(response).build();
     }
 
-    private Response handleUpdateStateMachine(JsonNode request) {
+    private Response handleUpdateStateMachine(JsonNode request, Consumer<EncryptionKey> keyCheck) {
         String stateMachineArn = requiredText(request, "stateMachineArn");
         String definition = optionalText(request, "definition");
         String roleArn = optionalText(request, "roleArn");
@@ -141,7 +171,8 @@ public class StepFunctionsJsonHandler {
                         request.get("tracingConfiguration"), request.has("tracingConfiguration"),
                         request.get("encryptionConfiguration"), request.has("encryptionConfiguration"),
                         publish,
-                        optionalText(request, "versionDescription")));
+                        optionalText(request, "versionDescription")),
+                keyCheck);
         StateMachine sm = result.stateMachine();
         ObjectNode response = objectMapper.createObjectNode();
         response.put("updateDate", sm.getUpdateDate());
@@ -166,19 +197,25 @@ public class StepFunctionsJsonHandler {
     }
 
     private Response handleListStateMachineVersions(JsonNode request) {
-        List<StateMachineVersion> versions = service.listStateMachineVersions(request.path("stateMachineArn").asText());
+        Integer maxResults = parseOptionalInt(request, "maxResults");
+        String nextToken = optionalText(request, "nextToken");
+        PaginatedResult<StateMachineVersion> page = service.listStateMachineVersions(
+                JsonNodes.asText(request.path("stateMachineArn")), maxResults, nextToken);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode array = response.putArray("stateMachineVersions");
-        for (StateMachineVersion v : versions) {
+        for (StateMachineVersion v : page.items()) {
             ObjectNode item = array.addObject();
             item.put("stateMachineVersionArn", v.getStateMachineVersionArn());
             item.put("creationDate", v.getCreationDate());
+        }
+        if (page.nextToken() != null) {
+            response.put("nextToken", page.nextToken());
         }
         return Response.ok(response).build();
     }
 
     private Response handleDeleteStateMachineVersion(JsonNode request) {
-        service.deleteStateMachineVersion(request.path("stateMachineVersionArn").asText());
+        service.deleteStateMachineVersion(JsonNodes.asText(request.path("stateMachineVersionArn")));
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
@@ -201,7 +238,7 @@ public class StepFunctionsJsonHandler {
 
     private Response handleListStateMachineAliases(JsonNode request) {
         Integer maxResults = request.hasNonNull("maxResults")
-                ? request.path("maxResults").asInt() : null;
+                ? JsonNodes.asInt(request.path("maxResults"), 0) : null;
         PaginatedResult<StateMachineAlias> page = service.listStateMachineAliases(
                 requiredText(request, "stateMachineArn"),
                 maxResults,
@@ -253,7 +290,37 @@ public class StepFunctionsJsonHandler {
         return response;
     }
 
-    private Response handleDescribeStateMachine(JsonNode request) {
+    private Response handleDescribeStateMachine(JsonNode request, Consumer<EncryptionKey> keyCheck) {
+        boolean metadataOnly = metadataOnly(request);
+        StateMachine sm = service.describeStateMachine(
+                requiredText(request, "stateMachineArn"));
+        service.encryptionKey(sm).ifPresent(keyCheck);
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("stateMachineArn", sm.getStateMachineArn());
+        response.put("name", sm.getName());
+        response.put("type", sm.getType());
+        response.put("status", sm.getStatus());
+        response.put("creationDate", sm.getCreationDate());
+        if (sm.getDescription() != null) {
+            response.put("description", sm.getDescription());
+        }
+        putConfiguration(response, sm, metadataOnly);
+        return Response.ok(response).build();
+    }
+
+    private Response handleDescribeStateMachineForExecution(JsonNode request, Consumer<EncryptionKey> keyCheck) {
+        boolean metadataOnly = metadataOnly(request);
+        StateMachine sm = service.describeStateMachineForExecution(requiredText(request, "executionArn"));
+        service.encryptionKey(sm).ifPresent(keyCheck);
+        ObjectNode response = objectMapper.createObjectNode();
+        response.put("stateMachineArn", sm.getStateMachineArn());
+        response.put("name", sm.getName());
+        response.put("updateDate", sm.getUpdateDate());
+        putConfiguration(response, sm, metadataOnly);
+        return Response.ok(response).build();
+    }
+
+    static boolean metadataOnly(JsonNode request) {
         String includedData = optionalText(request, "includedData");
         if (includedData != null
                 && !"ALL_DATA".equals(includedData)
@@ -262,20 +329,13 @@ public class StepFunctionsJsonHandler {
                     "ValidationException",
                     "includedData must be ALL_DATA or METADATA_ONLY.", 400);
         }
-        boolean metadataOnly = "METADATA_ONLY".equals(includedData);
-        StateMachine sm = service.describeStateMachine(
-                requiredText(request, "stateMachineArn"));
-        ObjectNode response = objectMapper.createObjectNode();
-        response.put("stateMachineArn", sm.getStateMachineArn());
-        response.put("name", sm.getName());
+        return "METADATA_ONLY".equals(includedData);
+    }
+
+    /** The definition, role and settings DescribeStateMachine and DescribeStateMachineForExecution share. */
+    private static void putConfiguration(ObjectNode response, StateMachine sm, boolean metadataOnly) {
         response.put("definition", metadataOnly ? "{}" : sm.getDefinition());
         response.put("roleArn", sm.getRoleArn());
-        response.put("type", sm.getType());
-        response.put("status", sm.getStatus());
-        response.put("creationDate", sm.getCreationDate());
-        if (sm.getDescription() != null) {
-            response.put("description", sm.getDescription());
-        }
         if (sm.getLoggingConfiguration() != null) {
             response.set("loggingConfiguration", sm.getLoggingConfiguration());
         }
@@ -288,7 +348,6 @@ public class StepFunctionsJsonHandler {
         if (sm.getRevisionId() != null) {
             response.put("revisionId", sm.getRevisionId());
         }
-        return Response.ok(response).build();
     }
 
     private Response handleListStateMachines(JsonNode request, String region) {
@@ -334,14 +393,14 @@ public class StepFunctionsJsonHandler {
     }
 
     private Response handleDeleteStateMachine(JsonNode request) {
-        service.deleteStateMachine(request.path("stateMachineArn").asText());
+        service.deleteStateMachine(JsonNodes.asText(request.path("stateMachineArn")));
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleValidateStateMachineDefinition(JsonNode request) {
-        String definition = request.path("definition").asText(null);
-        String type = request.path("type").asText(null);
-        String severity = request.path("severity").asText(null);
+        String definition = JsonNodes.asText(request.path("definition"), null);
+        String type = JsonNodes.asText(request.path("type"), null);
+        String severity = JsonNodes.asText(request.path("severity"), null);
         Integer maxResults = parseOptionalInt(request, "maxResults");
 
         StepFunctionsService.ValidationResult result =
@@ -366,9 +425,9 @@ public class StepFunctionsJsonHandler {
 
     private Response handleStartExecution(JsonNode request, String region) {
         Execution exec = service.startExecution(
-                request.path("stateMachineArn").asText(),
-                request.path("name").asText(null),
-                request.path("input").asText(null),
+                JsonNodes.asText(request.path("stateMachineArn")),
+                JsonNodes.asText(request.path("name"), null),
+                JsonNodes.asText(request.path("input"), null),
                 region
         );
         ObjectNode response = objectMapper.createObjectNode();
@@ -377,35 +436,31 @@ public class StepFunctionsJsonHandler {
         return Response.ok(response).build();
     }
 
-    private Response handleStartSyncExecution(JsonNode request, String region) {
+    private Response handleStartSyncExecution(JsonNode request, String region, Consumer<EncryptionKey> keyCheck) {
+        boolean metadataOnly = metadataOnly(request);
         Execution exec = service.startSyncExecution(
-                request.path("stateMachineArn").asText(),
-                request.path("name").asText(null),
-                request.path("input").asText(null),
-                region
+                JsonNodes.asText(request.path("stateMachineArn")),
+                JsonNodes.asText(request.path("name"), null),
+                JsonNodes.asText(request.path("input"), null),
+                region,
+                keyCheck
         );
-        ObjectNode response = objectMapper.createObjectNode();
-        response.put("executionArn", exec.getExecutionArn());
-        response.put("stateMachineArn", exec.getStateMachineArn());
-        if (exec.getStateMachineVersionArn() != null) {
-            response.put("stateMachineVersionArn", exec.getStateMachineVersionArn());
-        }
-        if (exec.getStateMachineAliasArn() != null) {
-            response.put("stateMachineAliasArn", exec.getStateMachineAliasArn());
-        }
-        response.put("name", exec.getName());
-        response.put("status", exec.getStatus());
-        response.put("startDate", exec.getStartDate());
-        if (exec.getStopDate() != null) response.put("stopDate", exec.getStopDate());
-        if (exec.getInput() != null) response.put("input", exec.getInput());
-        if (exec.getOutput() != null) response.put("output", exec.getOutput());
-        if (exec.getError() != null) response.put("error", exec.getError());
-        if (exec.getCause() != null) response.put("cause", exec.getCause());
-        return Response.ok(response).build();
+        return Response.ok(executionResponse(exec, metadataOnly)).build();
     }
 
-    private Response handleDescribeExecution(JsonNode request) {
-        Execution exec = service.describeExecution(request.path("executionArn").asText());
+    private Response handleDescribeExecution(JsonNode request, Consumer<EncryptionKey> keyCheck) {
+        boolean metadataOnly = metadataOnly(request);
+        Execution exec = service.describeExecution(JsonNodes.asText(request.path("executionArn")));
+        service.encryptionKey(exec).ifPresent(keyCheck);
+        return Response.ok(executionResponse(exec, metadataOnly)).build();
+    }
+
+    /**
+     * The execution DescribeExecution and StartSyncExecution answer with. {@code METADATA_ONLY} leaves out its data,
+     * which botocore marks sensitive and Step Functions stores encrypted: its input and output, and the error and
+     * cause it ended with.
+     */
+    private ObjectNode executionResponse(Execution exec, boolean metadataOnly) {
         ObjectNode response = objectMapper.createObjectNode();
         response.put("executionArn", exec.getExecutionArn());
         response.put("stateMachineArn", exec.getStateMachineArn());
@@ -418,12 +473,25 @@ public class StepFunctionsJsonHandler {
         response.put("name", exec.getName());
         response.put("status", exec.getStatus());
         response.put("startDate", exec.getStartDate());
-        if (exec.getStopDate() != null) response.put("stopDate", exec.getStopDate());
-        if (exec.getInput() != null) response.put("input", exec.getInput());
-        if (exec.getOutput() != null) response.put("output", exec.getOutput());
-        if (exec.getError() != null) response.put("error", exec.getError());
-        if (exec.getCause() != null) response.put("cause", exec.getCause());
-        return Response.ok(response).build();
+        if (exec.getStopDate() != null) {
+            response.put("stopDate", exec.getStopDate());
+        }
+        if (metadataOnly) {
+            return response;
+        }
+        if (exec.getInput() != null) {
+            response.put("input", exec.getInput());
+        }
+        if (exec.getOutput() != null) {
+            response.put("output", exec.getOutput());
+        }
+        if (exec.getError() != null) {
+            response.put("error", exec.getError());
+        }
+        if (exec.getCause() != null) {
+            response.put("cause", exec.getCause());
+        }
+        return response;
     }
 
     private Response handleDescribeMapRun(JsonNode request) {
@@ -483,7 +551,7 @@ public class StepFunctionsJsonHandler {
             throw new AwsException("ValidationException",
                     "PENDING_REDRIVE execution listing is not supported.", 400);
         }
-        String stateMachineArn = request.path("stateMachineArn").asText();
+        String stateMachineArn = JsonNodes.asText(request.path("stateMachineArn"));
         Integer maxResults = parseOptionalInt(request, "maxResults");
         String nextToken = optionalText(request, "nextToken");
         PaginatedResult<StepFunctionsService.ExecutionSnapshot> page = service.listExecutions(
@@ -514,24 +582,26 @@ public class StepFunctionsJsonHandler {
 
     private Response handleStopExecution(JsonNode request) {
         service.stopExecution(
-                request.path("executionArn").asText(),
-                request.path("cause").asText(null),
-                request.path("error").asText(null)
+                JsonNodes.asText(request.path("executionArn")),
+                JsonNodes.asText(request.path("cause"), null),
+                JsonNodes.asText(request.path("error"), null)
         );
         ObjectNode response = objectMapper.createObjectNode();
         response.put("stopDate", EpochSeconds.fromMillis(System.currentTimeMillis()));
         return Response.ok(response).build();
     }
 
-    private Response handleGetExecutionHistory(JsonNode request) {
-        String arn = request.path("executionArn").asText();
-        boolean includeExecutionData = request.path("includeExecutionData").asBoolean(true);
+    private Response handleGetExecutionHistory(JsonNode request, Consumer<EncryptionKey> keyCheck) {
+        String arn = JsonNodes.asText(request.path("executionArn"));
+        boolean includeExecutionData = JsonNodes.asBoolean(request.path("includeExecutionData"), true);
         boolean reverseOrder = parseOptionalBoolean(request, "reverseOrder", false);
         Integer maxResults = parseOptionalInt(request, "maxResults");
         String nextToken = optionalText(request, "nextToken");
         int pageSize = StepFunctionsPaging.pageSize(maxResults, nextToken);
 
         PaginatedResult<HistoryEvent> page = Pagination.paginateExpiring(() -> {
+            // The stored history is decrypted whether or not the response carries its data.
+            service.encryptionKey(service.describeExecution(arn)).ifPresent(keyCheck);
             List<HistoryEvent> live = service.getExecutionHistory(arn);
             // Branch and iteration threads append under the history's own monitor while a client reads.
             synchronized (live) {
@@ -594,28 +664,31 @@ public class StepFunctionsJsonHandler {
     }
 
     private Response handleSendTaskSuccess(JsonNode request) {
-        service.sendTaskSuccess(request.path("taskToken").asText(), request.path("output").asText());
+        service.sendTaskSuccess(JsonNodes.asText(request.path("taskToken")), JsonNodes.asText(request.path("output")));
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleSendTaskFailure(JsonNode request) {
         service.sendTaskFailure(
-                request.path("taskToken").asText(),
+                JsonNodes.asText(request.path("taskToken")),
                 // A SendTaskFailure that names no cause fails the task with an empty one, not with
                 // a missing key.
-                request.path("cause").asText(""),
-                request.path("error").asText(null)
+                JsonNodes.asText(request.path("cause"), ""),
+                JsonNodes.asText(request.path("error"), null)
         );
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleSendTaskHeartbeat(JsonNode request) {
-        service.sendTaskHeartbeat(request.path("taskToken").asText());
+        service.sendTaskHeartbeat(JsonNodes.asText(request.path("taskToken")));
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
-    private Response handleCreateActivity(JsonNode request, String region) {
-        Activity activity = service.createActivity(request.path("name").asText(), region, parseTagsArray(request.path("tags")));
+    private Response handleCreateActivity(JsonNode request, String region, Consumer<EncryptionKey> keyCheck) {
+        Activity activity = service.createActivity(JsonNodes.asText(request.path("name")), region,
+                parseTagsArray(request.path("tags")),
+                request.hasNonNull("encryptionConfiguration") ? request.get("encryptionConfiguration") : null,
+                keyCheck);
         ObjectNode response = objectMapper.createObjectNode();
         response.put("activityArn", activity.getActivityArn());
         response.put("creationDate", activity.getCreationDate());
@@ -623,16 +696,19 @@ public class StepFunctionsJsonHandler {
     }
 
     private Response handleDeleteActivity(JsonNode request) {
-        service.deleteActivity(request.path("activityArn").asText());
+        service.deleteActivity(JsonNodes.asText(request.path("activityArn")));
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
     private Response handleDescribeActivity(JsonNode request) {
-        Activity activity = service.describeActivity(request.path("activityArn").asText());
+        Activity activity = service.describeActivity(JsonNodes.asText(request.path("activityArn")));
         ObjectNode response = objectMapper.createObjectNode();
         response.put("activityArn", activity.getActivityArn());
         response.put("name", activity.getName());
         response.put("creationDate", activity.getCreationDate());
+        if (activity.getEncryptionConfiguration() != null) {
+            response.set("encryptionConfiguration", activity.getEncryptionConfiguration());
+        }
         return Response.ok(response).build();
     }
 
@@ -653,10 +729,10 @@ public class StepFunctionsJsonHandler {
         return Response.ok(response).build();
     }
 
-    private Response handleGetActivityTask(JsonNode request) {
-        String activityArn = request.path("activityArn").asText();
-        String workerName = request.path("workerName").asText(null);
-        ActivityTask task = service.getActivityTask(activityArn, workerName);
+    private Response handleGetActivityTask(JsonNode request, Consumer<EncryptionKey> keyCheck) {
+        String activityArn = JsonNodes.asText(request.path("activityArn"));
+        String workerName = JsonNodes.asText(request.path("workerName"), null);
+        ActivityTask task = service.getActivityTask(activityArn, workerName, keyCheck);
         ObjectNode response = objectMapper.createObjectNode();
         if (task != null) {
             response.put("taskToken", task.getTaskToken());
@@ -666,7 +742,7 @@ public class StepFunctionsJsonHandler {
     }
 
     private Response handleListTagsForResource(JsonNode request) {
-        java.util.Map<String, String> tags = service.listTags(request.path("resourceArn").asText());
+        java.util.Map<String, String> tags = service.listTags(JsonNodes.asText(request.path("resourceArn")));
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode array = response.putArray("tags");
         tags.forEach((k, v) -> {
@@ -678,7 +754,7 @@ public class StepFunctionsJsonHandler {
     }
 
     private Response handleTagResource(JsonNode request) {
-        String arn = request.path("resourceArn").asText();
+        String arn = JsonNodes.asText(request.path("resourceArn"));
         JsonNode tagsNode = request.path("tags");
         if (!tagsNode.isArray()) {
             return Response.status(400)
@@ -690,7 +766,7 @@ public class StepFunctionsJsonHandler {
     }
 
     private Response handleUntagResource(JsonNode request) {
-        String arn = request.path("resourceArn").asText();
+        String arn = JsonNodes.asText(request.path("resourceArn"));
         JsonNode keysNode = request.path("tagKeys");
         if (!keysNode.isArray()) {
             return Response.status(400)
@@ -699,7 +775,7 @@ public class StepFunctionsJsonHandler {
         }
         java.util.List<String> tagKeys = new java.util.ArrayList<>();
         for (JsonNode key : keysNode) {
-            tagKeys.add(key.asText());
+            tagKeys.add(JsonNodes.asText(key));
         }
         service.untagResource(arn, tagKeys);
         return Response.ok(objectMapper.createObjectNode()).build();
@@ -709,7 +785,7 @@ public class StepFunctionsJsonHandler {
         Map<String, String> tags = new HashMap<>();
         if (tagsNode != null && tagsNode.isArray()) {
             for (JsonNode entry : tagsNode) {
-                tags.put(entry.path("key").asText(), entry.path("value").asText());
+                tags.put(JsonNodes.asText(entry.path("key")), JsonNodes.asText(entry.path("value")));
             }
         }
         return tags;
@@ -744,7 +820,7 @@ public class StepFunctionsJsonHandler {
             if (!weightNode.isIntegralNumber()) {
                 throw new AwsException("ValidationException", "weight must be an integer.", 400);
             }
-            routing.add(new RoutingConfiguration(versionArn, weightNode.intValue()));
+            routing.add(new RoutingConfiguration(versionArn, JsonNodes.intValue(weightNode)));
         }
         return routing;
     }
@@ -754,10 +830,10 @@ public class StepFunctionsJsonHandler {
         if (node == null || node.isNull()) {
             throw new AwsException("MissingRequiredParameter", fieldName + " is required.", 400);
         }
-        if (!node.isTextual()) {
+        if (!node.isString()) {
             throw new AwsException("ValidationException", fieldName + " must be a string.", 400);
         }
-        return node.asText();
+        return JsonNodes.asText(node);
     }
 
     private static String optionalText(JsonNode request, String fieldName) {
@@ -765,10 +841,10 @@ public class StepFunctionsJsonHandler {
         if (node == null || node.isNull()) {
             return null;
         }
-        if (!node.isTextual()) {
+        if (!node.isString()) {
             throw new AwsException("ValidationException", fieldName + " must be a string.", 400);
         }
-        return node.asText();
+        return JsonNodes.asText(node);
     }
 
     private static boolean parseOptionalBoolean(
@@ -780,7 +856,7 @@ public class StepFunctionsJsonHandler {
         if (!node.isBoolean()) {
             throw new AwsException("ValidationException", fieldName + " must be a boolean.", 400);
         }
-        return node.asBoolean();
+        return JsonNodes.asBoolean(node, false);
     }
 
     /**
@@ -795,12 +871,12 @@ public class StepFunctionsJsonHandler {
         if (node == null || node.isNull()) {
             return null;
         }
-        if (!node.isIntegralNumber() || !node.canConvertToInt()) {
+        if (!node.isIntegralNumber() || !JsonNodes.canConvertToInt(node)) {
             throw new AwsException("ValidationException",
                     "Value '" + node + "' at '" + fieldName
                             + "' failed to satisfy constraint: Member must be an integer.", 400);
         }
-        return node.intValue();
+        return JsonNodes.intValue(node);
     }
 
 }

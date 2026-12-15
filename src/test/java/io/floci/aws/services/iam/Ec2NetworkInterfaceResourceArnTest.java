@@ -1,6 +1,6 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.MultivaluedHashMap;
@@ -31,7 +31,7 @@ class Ec2NetworkInterfaceResourceArnTest {
     private static final String CUSTOMER = "111111111111";
     private static final String PREFIX = "arn:aws:ec2:eu-west-1:" + CUSTOMER + ":";
 
-    private final IamPolicyEvaluator evaluator = new IamPolicyEvaluator(new ObjectMapper());
+    private final IamPolicyEvaluator evaluator = new IamPolicyEvaluator(JacksonConfig.jsonMapper());
 
     @Test
     void createNetworkInterfaceNamesTheInterfaceItsSubnetAndEachGroup() {

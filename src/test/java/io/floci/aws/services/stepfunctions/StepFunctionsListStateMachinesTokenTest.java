@@ -1,13 +1,14 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.stepfunctions.model.StateMachine;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -23,7 +24,7 @@ class StepFunctionsListStateMachinesTokenTest {
     private static final long ISSUED = 1_790_000_000_000L;
     private static final long DAY = Duration.ofHours(24).toMillis();
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final StepFunctionsService service = mock(StepFunctionsService.class);
     private final Clock clock = mock(Clock.class);
     private StepFunctionsJsonHandler handler;
@@ -38,7 +39,7 @@ class StepFunctionsListStateMachinesTokenTest {
         when(service.listStateMachines("us-east-1", 1, "inner-token"))
                 .thenReturn(new PaginatedResult<>(List.of(), null));
         when(clock.millis()).thenReturn(ISSUED);
-        handler = new StepFunctionsJsonHandler(service, mapper, clock);
+        handler = new StepFunctionsJsonHandler(service, mapper, clock, mock(StepFunctionsKeyAuthorizer.class));
     }
 
     @Test
@@ -55,7 +56,8 @@ class StepFunctionsListStateMachinesTokenTest {
     void tokenCannotBeUsedInAnotherRegionOrAfterRestart() {
         String token = firstPageToken();
         assertInvalid(handler, "us-west-2", token);
-        assertInvalid(new StepFunctionsJsonHandler(service, mapper, clock), "us-east-1", token);
+        assertInvalid(new StepFunctionsJsonHandler(service, mapper, clock,
+                mock(StepFunctionsKeyAuthorizer.class)), "us-east-1", token);
     }
 
     @Test
@@ -68,7 +70,7 @@ class StepFunctionsListStateMachinesTokenTest {
     }
 
     private String firstPageToken() {
-        return (String) page(handler, "us-east-1", null).path("nextToken").asText();
+        return (String) page(handler, "us-east-1", null).path("nextToken").asString();
     }
 
     private JsonNode page(StepFunctionsJsonHandler target, String region, String token) {

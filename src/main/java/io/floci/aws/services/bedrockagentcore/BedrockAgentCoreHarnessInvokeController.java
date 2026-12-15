@@ -1,8 +1,5 @@
 package io.floci.aws.services.bedrockagentcore;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.smallrye.common.annotation.Blocking;
 import jakarta.inject.Inject;
@@ -17,8 +14,11 @@ import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import jakarta.ws.rs.core.StreamingOutput;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
-import java.io.IOException;
 import java.io.OutputStream;
 import java.util.function.Consumer;
 
@@ -67,7 +67,7 @@ public class BedrockAgentCoreHarnessInvokeController {
         try {
             JsonNode parsed = objectMapper.readTree(body != null && !body.isBlank() ? body : "{}");
             request = parsed.isObject() ? (ObjectNode) parsed : objectMapper.createObjectNode();
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new AwsException("ValidationException", "Request body is not valid JSON", 400);
         }
 

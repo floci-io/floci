@@ -1,13 +1,13 @@
 package io.floci.aws.services.appsync.graphql.auth;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -159,7 +159,7 @@ public class LambdaAuthorizerValidator {
             if (size > MAX_RESOLVER_CONTEXT_BYTES) {
                 throw AppSyncAuth.unauthorized();
             }
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw AppSyncAuth.unauthorized();
         }
         return flat;

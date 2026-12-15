@@ -1,6 +1,5 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testutil.SesMailbox;
 import io.quarkus.test.junit.QuarkusTest;
@@ -10,6 +9,7 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Clock;
 import java.util.UUID;
@@ -67,7 +67,7 @@ class CognitoGetUserAuthFactorsIntegrationTest {
                 { "Name": "email_verified", "Value": "true" }
                 """.formatted(email));
         String accessToken = signInWithPassword(passwordOnlyClientId, email);
-        String username = cognitoJson("GetUser", accessTokenBody(accessToken)).path("Username").asText();
+        String username = cognitoJson("GetUser", accessTokenBody(accessToken)).path("Username").asString();
 
         cognitoAction("GetUserAuthFactors", accessTokenBody(accessToken))
                 .then()
@@ -138,7 +138,7 @@ class CognitoGetUserAuthFactorsIntegrationTest {
                   "AuthParameters": { "USERNAME": "%s", "PREFERRED_CHALLENGE": "EMAIL_OTP" }
                 }
                 """.formatted(passwordlessClientId, email));
-        assertEquals("EMAIL_OTP", challenge.path("ChallengeName").asText());
+        assertEquals("EMAIL_OTP", challenge.path("ChallengeName").asString());
         JsonNode auth = cognitoJson("RespondToAuthChallenge", """
                 {
                   "ClientId": "%s",
@@ -146,10 +146,10 @@ class CognitoGetUserAuthFactorsIntegrationTest {
                   "Session": "%s",
                   "ChallengeResponses": { "USERNAME": "%s", "EMAIL_OTP_CODE": "%s" }
                 }
-                """.formatted(passwordlessClientId, challenge.path("Session").asText(),
-                challenge.path("ChallengeParameters").path("USERNAME").asText(),
+                """.formatted(passwordlessClientId, challenge.path("Session").asString(),
+                challenge.path("ChallengeParameters").path("USERNAME").asString(),
                 fetchLatestSesCode(email)));
-        String accessToken = auth.path("AuthenticationResult").path("AccessToken").asText();
+        String accessToken = auth.path("AuthenticationResult").path("AccessToken").asString();
 
         cognitoAction("GetUserAuthFactors", accessTokenBody(accessToken))
                 .then()
@@ -271,7 +271,7 @@ class CognitoGetUserAuthFactorsIntegrationTest {
         String accessToken = signInWithPassword(clientId, email);
 
         String secret = cognitoJson("AssociateSoftwareToken", accessTokenBody(accessToken))
-                .path("SecretCode").asText();
+                .path("SecretCode").asString();
         cognitoAction("GetUserAuthFactors", accessTokenBody(accessToken))
                 .then()
                 .statusCode(200)
@@ -280,7 +280,7 @@ class CognitoGetUserAuthFactorsIntegrationTest {
         JsonNode verified = cognitoJson("VerifySoftwareToken", """
                 { "AccessToken": "%s", "UserCode": "%s" }
                 """.formatted(accessToken, CognitoTotp.code(secret, clock.instant())));
-        assertEquals("SUCCESS", verified.path("Status").asText());
+        assertEquals("SUCCESS", verified.path("Status").asString());
         cognitoAction("GetUserAuthFactors", accessTokenBody(accessToken))
                 .then()
                 .statusCode(200)
@@ -297,7 +297,7 @@ class CognitoGetUserAuthFactorsIntegrationTest {
                   "Policies": { "SignInPolicy": { "AllowedFirstAuthFactors": %s } }
                 }
                 """.formatted(name, allowedFirstAuthFactors));
-        return response.path("UserPool").path("Id").asText();
+        return response.path("UserPool").path("Id").asString();
     }
 
     private static String createClient(String poolId) throws Exception {
@@ -308,7 +308,7 @@ class CognitoGetUserAuthFactorsIntegrationTest {
                   "ExplicitAuthFlows": ["ALLOW_USER_PASSWORD_AUTH", "ALLOW_USER_AUTH"]
                 }
                 """.formatted(poolId));
-        return response.path("UserPoolClient").path("ClientId").asText();
+        return response.path("UserPoolClient").path("ClientId").asString();
     }
 
     private static void createUserWithPassword(String poolId, String email, String attributes) {
@@ -342,7 +342,7 @@ class CognitoGetUserAuthFactorsIntegrationTest {
                   "AuthParameters": { "USERNAME": "%s", "PASSWORD": "%s" }
                 }
                 """.formatted(clientId, email, PASSWORD));
-        return auth.path("AuthenticationResult").path("AccessToken").asText();
+        return auth.path("AuthenticationResult").path("AccessToken").asString();
     }
 
     private static String accessTokenBody(String accessToken) {
@@ -358,6 +358,6 @@ class CognitoGetUserAuthFactorsIntegrationTest {
     private static String fetchLatestSesCode(String recipient) throws Exception {
         JsonNode messages = SesMailbox.messagesTo(recipient);
         assertTrue(messages.isArray() && !messages.isEmpty(), "an EMAIL_OTP code should have been sent");
-        return CognitoCodes.emailSignInCode(messages.get(0).path("Body").path("text_part").asText());
+        return CognitoCodes.emailSignInCode(messages.get(0).path("Body").path("text_part").asString());
     }
 }

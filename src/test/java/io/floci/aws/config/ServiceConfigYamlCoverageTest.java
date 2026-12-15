@@ -1,11 +1,11 @@
 package io.floci.aws.config;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.dataformat.yaml.YAMLMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.ParallelLocks;
 import io.smallrye.config.common.utils.StringUtil;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.lang.reflect.Method;
@@ -34,7 +34,7 @@ class ServiceConfigYamlCoverageTest {
         List<String> missing = new ArrayList<>();
 
         for (Path config : CONFIGS) {
-            JsonNode services = new YAMLMapper().readTree(config.toFile())
+            JsonNode services = JacksonConfig.yamlMapper().readTree(config.toFile())
                     .path("floci").path("services");
 
             for (Method accessor : EmulatorConfig.ServicesConfig.class.getDeclaredMethods()) {
@@ -57,7 +57,7 @@ class ServiceConfigYamlCoverageTest {
     @Test
     void explicitBooleanAndEnvironmentExpressionDeclareTheToggle() throws IOException {
         for (String value : List.of("true", "false", "${FLOCI_SERVICES_RESOURCE_GROUPS_ENABLED:true}")) {
-            JsonNode service = new YAMLMapper().readTree("enabled: " + value);
+            JsonNode service = JacksonConfig.yamlMapper().readTree("enabled: " + value);
             assertTrue(declaresEnabled(service), value);
         }
     }
@@ -67,7 +67,7 @@ class ServiceConfigYamlCoverageTest {
         for (String yaml : List.of("{}", "service:", "service: {}", "service: {enabled: null}",
                 "service: {enabled: ''}", "service: {enabled: '   '}",
                 "service: {enabled: {}}", "service: {enabled: []}")) {
-            JsonNode service = new YAMLMapper().readTree(yaml).path("service");
+            JsonNode service = JacksonConfig.yamlMapper().readTree(yaml).path("service");
             assertFalse(declaresEnabled(service), yaml);
         }
     }
@@ -77,7 +77,7 @@ class ServiceConfigYamlCoverageTest {
         // Config binding validates Boolean values after resolving expressions. This guard only
         // checks that the YAML declares a value instead of relying on the interface fallback.
         return enabled.isValueNode() && !enabled.isNull()
-                && (!enabled.isTextual() || !enabled.textValue().isBlank());
+                && (!enabled.isString() || !enabled.stringValue().isBlank());
     }
 
     /**

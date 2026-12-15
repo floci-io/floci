@@ -89,6 +89,7 @@ jobs:
             -e FLOCI_HOSTNAME=floci \
             -e FLOCI_SERVICES_IOT_MQTT_ENABLED=true \
             -e FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ENABLED=true \
+            -e FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ALLOWED_PATHS=/tmp/floci-hot-reload \
             -e FLOCI_TLS_ENABLED=true \
             -e FLOCI_SERVICES_STEPFUNCTIONS_ALLOW_PLAINTEXT_HTTP=true \
             -e FLOCI_SERVICES_EC2_MOCK=true \
@@ -217,6 +218,7 @@ jobs:
             -e FLOCI_HOSTNAME=floci \
             -e FLOCI_SERVICES_IOT_MQTT_ENABLED=true \
             -e FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ENABLED=true \
+            -e FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ALLOWED_PATHS=/tmp/floci-hot-reload \
             -e FLOCI_TLS_ENABLED=true \
             -e FLOCI_SERVICES_EC2_MOCK=true \
             -e FLOCI_SERVICES_REDSHIFT_ENDPOINT_HOST=floci \

@@ -1,8 +1,8 @@
 package io.floci.aws.services.lambda.durable;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.lambda.durable.DurableExecutionService.CheckpointResult;
 import io.floci.aws.services.lambda.durable.DurableExecutionService.ListRequest;
@@ -20,8 +20,10 @@ import io.floci.aws.testing.MutableClock;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -57,7 +59,7 @@ class DurableExecutionServiceTest {
     private static final String REGION = "us-east-1";
     private static final String FUNCTION = "durable-fn";
     private static final String FUNCTION_ARN = "arn:aws:lambda:us-east-1:000000000000:function:durable-fn:1";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final MutableClock clock = new MutableClock();
     private InMemoryStorageFactory storage;
@@ -78,15 +80,15 @@ class DurableExecutionServiceTest {
         DurableExecution execution = start("exec-1", "{\"a\":1}", true);
 
         JsonNode event = invoker.events.get(0);
-        assertEquals(execution.getExecutionArn(), event.get("DurableExecutionArn").asText());
+        assertEquals(execution.getExecutionArn(), event.get("DurableExecutionArn").asString());
         assertTrue(execution.getExecutionArn().startsWith(FUNCTION_ARN + "/durable-execution/exec-1/"));
-        assertFalse(event.get("CheckpointToken").asText().isEmpty());
-        assertEquals(execution.getExecutionId(), event.get("UpdatedOperationIds").get(0).asText());
+        assertFalse(event.get("CheckpointToken").asString().isEmpty());
+        assertEquals(execution.getExecutionId(), event.get("UpdatedOperationIds").get(0).asString());
         JsonNode root = event.get("InitialExecutionState").get("Operations").get(0);
-        assertEquals(execution.getExecutionId(), root.get("Id").asText());
-        assertEquals("EXECUTION", root.get("Type").asText());
-        assertEquals("STARTED", root.get("Status").asText());
-        assertEquals("{\"a\":1}", root.get("ExecutionDetails").get("InputPayload").asText());
+        assertEquals(execution.getExecutionId(), root.get("Id").asString());
+        assertEquals("EXECUTION", root.get("Type").asString());
+        assertEquals("STARTED", root.get("Status").asString());
+        assertEquals("{\"a\":1}", root.get("ExecutionDetails").get("InputPayload").asString());
         assertFalse(event.get("InitialExecutionState").has("NextMarker"));
         assertEquals(1, event.get("InitialExecutionState").size());
         assertEquals(DurableExecutionStatus.SUCCEEDED, service.get(execution.getExecutionArn()).getStatus());
@@ -96,7 +98,7 @@ class DurableExecutionServiceTest {
     @Test
     void getStateCarriesAMarkerOnlyWhenOperationsRemain() {
         invoker.script(event -> {
-            String arn = event.get("DurableExecutionArn").asText();
+            String arn = event.get("DurableExecutionArn").asString();
             String current = checkpoint(event, token(event), List.of(
                     step("s1", DurableOperationAction.START, null, null),
                     step("s2", DurableOperationAction.START, null, null))).checkpointToken();
@@ -148,8 +150,8 @@ class DurableExecutionServiceTest {
         });
         invoker.script(event -> {
             JsonNode wait = operation(event, "w1");
-            assertEquals("SUCCEEDED", wait.get("Status").asText());
-            assertEquals("w1", event.get("UpdatedOperationIds").get(0).asText());
+            assertEquals("SUCCEEDED", wait.get("Status").asString());
+            assertEquals("w1", event.get("UpdatedOperationIds").get(0).asString());
             assertEquals(1, event.get("UpdatedOperationIds").size());
             return succeeded("\"after wait\"");
         });
@@ -223,7 +225,7 @@ class DurableExecutionServiceTest {
             return pending();
         });
         invoker.script(event -> {
-            assertEquals("READY", operation(event, "s1").get("Status").asText());
+            assertEquals("READY", operation(event, "s1").get("Status").asString());
             assertFalse(operation(event, "s1").get("StepDetails").has("NextAttemptTimestamp"));
             checkpoint(event, token(event), List.of(step("s1", DurableOperationAction.START, null, null),
                     step("s1", DurableOperationAction.SUCCEED, "ok", null)));
@@ -243,7 +245,7 @@ class DurableExecutionServiceTest {
     @Test
     void stepDetailsFollowTheStatusThroughARetry() {
         invoker.script(event -> {
-            String arn = event.get("DurableExecutionArn").asText();
+            String arn = event.get("DurableExecutionArn").asString();
             CheckpointResult started = checkpoint(event, token(event),
                     List.of(step("s1", DurableOperationAction.START, null, null)));
             assertStepDetails(started.newExecutionState().get(0), 0, false, false, false);
@@ -257,8 +259,8 @@ class DurableExecutionServiceTest {
             return pending();
         });
         invoker.script(event -> {
-            String arn = event.get("DurableExecutionArn").asText();
-            assertEquals("READY", operation(event, "s1").get("Status").asText());
+            String arn = event.get("DurableExecutionArn").asString();
+            assertEquals("READY", operation(event, "s1").get("Status").asString());
             assertStepDetails(operation(event, "s1").get("StepDetails"), 1, false, true, false);
 
             CheckpointResult restarted = checkpoint(event, token(event),
@@ -295,7 +297,7 @@ class DurableExecutionServiceTest {
         });
         invoker.script(event -> {
             JsonNode details = operation(event, "s1").get("StepDetails");
-            assertEquals("state", details.get("Result").asText());
+            assertEquals("state", details.get("Result").asString());
             assertFalse(details.has("Error"));
             assertFalse(details.has("NextAttemptTimestamp"));
             return succeeded("\"done\"");
@@ -329,7 +331,7 @@ class DurableExecutionServiceTest {
         List<String> answer = new ArrayList<>();
         List<JsonNode> closedWire = new ArrayList<>();
         invoker.script(event -> {
-            String arn = event.get("DurableExecutionArn").asText();
+            String arn = event.get("DurableExecutionArn").asString();
             List<DurableOperationUpdate> starts = new ArrayList<>();
             for (int i = 1; i <= 8; i++) {
                 starts.add(contextUpdate("c" + i, null, DurableOperationAction.START, null));
@@ -365,7 +367,7 @@ class DurableExecutionServiceTest {
             return pending();
         });
         invoker.script(event -> {
-            event.get("InitialExecutionState").get("Operations").forEach(o -> answer.add(o.get("Id").asText()));
+            event.get("InitialExecutionState").get("Operations").forEach(o -> answer.add(o.get("Id").asString()));
             closedWire.add(operation(event, "c1").get("ContextDetails"));
             closedWire.add(operation(event, "c5").get("ContextDetails"));
             return succeeded("\"done\"");
@@ -415,7 +417,7 @@ class DurableExecutionServiceTest {
             assertEquals("Invalid checkpoint token", stale.getMessage());
             assertEquals(400, stale.getHttpStatus());
             assertThrows(AwsException.class, () -> checkpoint(event, "QUJDRA==", List.of()));
-            String arn = event.get("DurableExecutionArn").asText();
+            String arn = event.get("DurableExecutionArn").asString();
             String otherArn = arn.substring(0, arn.lastIndexOf('/') + 1) + "other-id";
             AwsException other = assertThrows(AwsException.class,
                     () -> service.checkpoint(otherArn, second, null, List.of()));
@@ -468,7 +470,7 @@ class DurableExecutionServiceTest {
     @Test
     void aRetriedCheckpointWithTheSameClientTokenGetsTheSameAnswer() {
         invoker.script(event -> {
-            String arn = event.get("DurableExecutionArn").asText();
+            String arn = event.get("DurableExecutionArn").asString();
             String first = token(event);
             List<DurableOperationUpdate> updates = List.of(waitStart("w1", 1));
             CheckpointResult accepted = service.checkpoint(arn, first, "ct-1", updates);
@@ -694,7 +696,7 @@ class DurableExecutionServiceTest {
             return pending();
         });
         invoker.script(event -> {
-            assertEquals("SUCCEEDED", operation(event, "w1").get("Status").asText());
+            assertEquals("SUCCEEDED", operation(event, "w1").get("Status").asString());
             return succeeded("\"resumed\"");
         });
 
@@ -783,9 +785,9 @@ class DurableExecutionServiceTest {
         });
         invoker.script(event -> {
             JsonNode callback = operation(event, "c1");
-            assertEquals("SUCCEEDED", callback.get("Status").asText());
-            assertEquals("\"approved\"", callback.at("/CallbackDetails/Result").asText());
-            assertEquals("c1", event.get("UpdatedOperationIds").get(0).asText());
+            assertEquals("SUCCEEDED", callback.get("Status").asString());
+            assertEquals("\"approved\"", callback.at("/CallbackDetails/Result").asString());
+            assertEquals("c1", event.get("UpdatedOperationIds").get(0).asString());
             return succeeded("\"done\"");
         });
         String arn = start("exec-1", "{}", false).getExecutionArn();
@@ -809,8 +811,8 @@ class DurableExecutionServiceTest {
         });
         invoker.script(event -> {
             JsonNode callback = operation(event, "c1");
-            assertEquals("FAILED", callback.get("Status").asText());
-            assertEquals("Rejected", callback.at("/CallbackDetails/Error/ErrorType").asText());
+            assertEquals("FAILED", callback.get("Status").asString());
+            assertEquals("Rejected", callback.at("/CallbackDetails/Error/ErrorType").asString());
             return succeeded("\"handled\"");
         });
         String arn = start("exec-1", "{}", false).getExecutionArn();
@@ -847,7 +849,7 @@ class DurableExecutionServiceTest {
             return pending();
         });
         invoker.script(event -> {
-            assertEquals("Callback.Heartbeat", operation(event, "c1").at("/CallbackDetails/Error/ErrorType").asText());
+            assertEquals("Callback.Heartbeat", operation(event, "c1").at("/CallbackDetails/Error/ErrorType").asString());
             return succeeded("\"gave up\"");
         });
         String arn = start("exec-1", "{}", false).getExecutionArn();
@@ -898,8 +900,8 @@ class DurableExecutionServiceTest {
         });
         invoker.script(event -> {
             JsonNode invoke = operation(event, "i1");
-            assertEquals("SUCCEEDED", invoke.get("Status").asText());
-            assertEquals("{\"echo\":{\"a\":1}}", invoke.at("/ChainedInvokeDetails/Result").asText());
+            assertEquals("SUCCEEDED", invoke.get("Status").asString());
+            assertEquals("{\"echo\":{\"a\":1}}", invoke.at("/ChainedInvokeDetails/Result").asString());
             return succeeded("\"done\"");
         });
 
@@ -999,11 +1001,11 @@ class DurableExecutionServiceTest {
             return pending();
         });
         invoker.script(event -> {
-            assertEquals("ValueError", operation(event, "raise").at("/ChainedInvokeDetails/Error/ErrorType").asText());
+            assertEquals("ValueError", operation(event, "raise").at("/ChainedInvokeDetails/Error/ErrorType").asString());
             JsonNode chatty = operation(event, "chatty");
-            assertEquals("FAILED", chatty.get("Status").asText());
+            assertEquals("FAILED", chatty.get("Status").asString());
             assertEquals("CHAINED_INVOKE output payload size must be less than or equal to 1048576 bytes.",
-                    chatty.at("/ChainedInvokeDetails/Error/ErrorMessage").asText());
+                    chatty.at("/ChainedInvokeDetails/Error/ErrorMessage").asString());
             return succeeded("\"handled\"");
         });
 
@@ -1047,8 +1049,8 @@ class DurableExecutionServiceTest {
             return pending();
         });
         invoker.script(event -> {
-            assertEquals("\"child result\"", operation(event, "ok").at("/ChainedInvokeDetails/Result").asText());
-            assertEquals("ChildError", operation(event, "bad").at("/ChainedInvokeDetails/Error/ErrorType").asText());
+            assertEquals("\"child result\"", operation(event, "ok").at("/ChainedInvokeDetails/Result").asString());
+            assertEquals("ChildError", operation(event, "bad").at("/ChainedInvokeDetails/Error/ErrorType").asString());
             return succeeded("\"done\"");
         });
 
@@ -1082,17 +1084,17 @@ class DurableExecutionServiceTest {
             return pending();
         });
         invoker.script(event -> {
-            assertEquals("STOPPED", operation(event, "stopped").get("Status").asText());
+            assertEquals("STOPPED", operation(event, "stopped").get("Status").asString());
             assertEquals("stopped by test", operation(event, "stopped").at("/ChainedInvokeDetails/Error/ErrorMessage")
-                    .asText());
+                    .asString());
             return pending();
         });
         invoker.script(event -> {
             JsonNode slow = operation(event, "slow");
-            assertEquals("TIMED_OUT", slow.get("Status").asText());
+            assertEquals("TIMED_OUT", slow.get("Status").asString());
             assertEquals("CHAINED_INVOKE timed out after 60 seconds.",
-                    slow.at("/ChainedInvokeDetails/Error/ErrorMessage").asText());
-            assertEquals("ChainedInvoke.Timeout", slow.at("/ChainedInvokeDetails/Error/ErrorType").asText());
+                    slow.at("/ChainedInvokeDetails/Error/ErrorMessage").asString());
+            assertEquals("ChainedInvoke.Timeout", slow.at("/ChainedInvokeDetails/Error/ErrorType").asString());
             return succeeded("\"done\"");
         });
         String parentArn = start("exec-1", "{}", false).getExecutionArn();
@@ -1207,7 +1209,7 @@ class DurableExecutionServiceTest {
     }
 
     private CheckpointResult checkpoint(JsonNode event, String token, List<DurableOperationUpdate> updates) {
-        return service.checkpoint(event.get("DurableExecutionArn").asText(), token, null, updates);
+        return service.checkpoint(event.get("DurableExecutionArn").asString(), token, null, updates);
     }
 
     private static ListRequest listRequest(Set<DurableExecutionStatus> statuses, String name, Integer maxItems,
@@ -1216,7 +1218,7 @@ class DurableExecutionServiceTest {
     }
 
     private static String token(JsonNode event) {
-        return event.get("CheckpointToken").asText();
+        return event.get("CheckpointToken").asString();
     }
 
     private DurableOperation stateOf(String arn, String token) {
@@ -1244,7 +1246,7 @@ class DurableExecutionServiceTest {
 
     private static JsonNode operation(JsonNode event, String id) {
         for (JsonNode operation : event.get("InitialExecutionState").get("Operations")) {
-            if (id.equals(operation.get("Id").asText())) {
+            if (id.equals(operation.get("Id").asString())) {
                 return operation;
             }
         }
@@ -1367,8 +1369,8 @@ class DurableExecutionServiceTest {
             JsonNode event;
             try {
                 event = MAPPER.readTree(payload);
-            } catch (IOException e) {
-                throw new UncheckedIOException(e);
+            } catch (JacksonException e) {
+                throw new UncheckedIOException(JacksonExceptions.asIOException(e));
             }
             if (!FUNCTION.equals(target.functionName())) {
                 otherTraceIds.computeIfAbsent(target.functionName(), ignored -> new ArrayList<>()).add(traceId);

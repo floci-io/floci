@@ -1,10 +1,8 @@
 package io.floci.aws.services.applicationautoscaling;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.applicationautoscaling.model.ScalableTarget;
 import io.floci.aws.services.applicationautoscaling.model.ScalingActivity;
@@ -15,14 +13,17 @@ import io.floci.aws.services.applicationautoscaling.model.SuspendedState;
 import io.floci.aws.services.applicationautoscaling.model.TargetTrackingConfiguration;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.cloudwatch.metrics.model.MetricAlarm;
+import io.floci.aws.services.iam.IamService;
 import io.floci.aws.testing.StorageFactories;
 import io.floci.aws.testing.ThreadStates;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
 import java.time.Instant;
@@ -67,7 +68,7 @@ class ApplicationAutoScalingScheduledActionServiceTest {
         }).when(adjuster).setCapacity(anyString(), anyInt(), anyString());
         service = new ApplicationAutoScalingService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), actions, new RegionResolver(REGION, ACCOUNT),
-                mock(CloudWatchMetricsService.class), adjuster);
+                mock(CloudWatchMetricsService.class), adjuster, mock(IamService.class));
         register(null);
     }
 
@@ -216,6 +217,27 @@ class ApplicationAutoScalingScheduledActionServiceTest {
     }
 
     @Test
+    void aSuspensionRefusedForItsRoleRunsNoDueAction() {
+        IamService iamService = mock(IamService.class);
+        service = new ApplicationAutoScalingService(new InMemoryStorage<>(), new InMemoryStorage<>(),
+                new InMemoryStorage<>(), actions, new RegionResolver(REGION, ACCOUNT),
+                mock(CloudWatchMetricsService.class), adjuster, iamService);
+        register(null);
+        Instant realNow = Instant.now();
+        service.putScheduledAction(NAMESPACE, RESOURCE, DIMENSION, "due", schedule(realNow.minusSeconds(10)),
+                true, 2, null, null, REGION, realNow.minusSeconds(20));
+        when(iamService.ensureServiceLinkedRole(anyString(), any(), any()))
+                .thenThrow(new AwsException("InvalidInput", "refused", 400));
+        SuspendedState state = new SuspendedState();
+        state.setScheduledScalingSuspended(true);
+
+        assertThrows(AwsException.class, () -> register(state));
+
+        assertEquals(State.PENDING, action("due").getState());
+        assertBounds(1, 10, 5);
+    }
+
+    @Test
     void dynamicSuspensionDoesNotGateScheduledScaling() {
         SuspendedState state = new SuspendedState();
         state.setDynamicScalingInSuspended(true);
@@ -267,7 +289,7 @@ class ApplicationAutoScalingScheduledActionServiceTest {
         InMemoryStorage<String, ScheduledAction> failing = spy(actions);
         service = new ApplicationAutoScalingService(new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), failing, new RegionResolver(REGION, ACCOUNT),
-                mock(CloudWatchMetricsService.class), adjuster);
+                mock(CloudWatchMetricsService.class), adjuster, mock(IamService.class));
         register(null);
         put("claim", NOW, 7, 10);
         doThrow(new IllegalStateException("claim write failed")).when(failing).putAllAtomically(anyMap());
@@ -353,6 +375,7 @@ class ApplicationAutoScalingScheduledActionServiceTest {
         Instance<CapacityAdjuster> adjusters = mock(Instance.class);
         when(adjusters.iterator()).thenAnswer(call -> List.<CapacityAdjuster>of(adjuster).iterator());
         when(adjuster.supports(DIMENSION)).thenReturn(true);
+        when(adjuster.setCapacityForPolicy(anyString(), anyInt(), anyInt(), anyString())).thenCallRealMethod();
         return new ScalingPolicyAlarmActionHandler(service, adjusters);
     }
 
@@ -411,7 +434,8 @@ class ApplicationAutoScalingScheduledActionServiceTest {
         InMemoryStorage<String, ScalingActivity> activityStore = spy(new InMemoryStorage<>());
         InMemoryStorage<String, ScheduledAction> actionStore = spy(actions);
         service = new ApplicationAutoScalingService(new InMemoryStorage<>(), new InMemoryStorage<>(),
-                activityStore, actionStore, new RegionResolver(REGION, ACCOUNT), mock(CloudWatchMetricsService.class), adjuster);
+                activityStore, actionStore, new RegionResolver(REGION, ACCOUNT), mock(CloudWatchMetricsService.class),
+                adjuster, mock(IamService.class));
         register(null);
         put("activity", NOW, 7, 9);
         doThrow(new IllegalStateException("activity write failed")).when(activityStore).putAllAtomically(anyMap());
@@ -463,7 +487,7 @@ class ApplicationAutoScalingScheduledActionServiceTest {
         CloudWatchMetricsService cloudWatch = mock(CloudWatchMetricsService.class);
         StorageFactory first = StorageFactories.open(directory, mode, ACCOUNT);
         try {
-            service = new ApplicationAutoScalingService(first, resolver, cloudWatch, adjuster);
+            service = new ApplicationAutoScalingService(first, resolver, cloudWatch, adjuster, mock(IamService.class));
             register(null);
             put("completed", NOW, 2, 8);
             service.runScheduledActions(NOW);
@@ -483,7 +507,8 @@ class ApplicationAutoScalingScheduledActionServiceTest {
         }
         StorageFactory restored = StorageFactories.open(directory, mode, ACCOUNT);
         try {
-            service = new ApplicationAutoScalingService(restored, resolver, cloudWatch, adjuster);
+            service = new ApplicationAutoScalingService(restored, resolver, cloudWatch, adjuster,
+                    mock(IamService.class));
             restored.loadAll();
             service.recoverScheduledActions(NOW.plusSeconds(2));
             assertEquals(State.SKIPPED, action("overdue").getState());
@@ -503,5 +528,23 @@ class ApplicationAutoScalingScheduledActionServiceTest {
     private static ScheduledAction claimed(ScheduledAction action) {
         action.setState(State.CLAIMED);
         return action;
+    }
+
+    @Test
+    void timezoneOnlyUpdateRecomputesTheAtDeadline() {
+        service.putScheduledAction(NAMESPACE, RESOURCE, DIMENSION, "zoned", "at(2099-06-15T10:00:00)", true, 0, 4,
+                null, REGION, NOW);
+        Instant utc = action("zoned").getDeadline();
+        service.putScheduledAction(NAMESPACE, RESOURCE, DIMENSION, "zoned", null, false, null, null,
+                "Asia/Tokyo", REGION, NOW);
+        assertEquals(utc.minusSeconds(9 * 3600), action("zoned").getDeadline());
+        assertEquals("at(2099-06-15T10:00:00)", action("zoned").getSchedule());
+    }
+
+    @Test
+    void windowOrderIsCheckedBeforeTargetAndScheduleRequirements() {
+        AwsException e = assertThrows(AwsException.class, () -> service.putScheduledAction(NAMESPACE, "service/none/x",
+                DIMENSION, "w", null, false, null, null, null, 2.0, 1.0, REGION, NOW));
+        assertEquals("StartTime must be before EndTime", e.getMessage());
     }
 }

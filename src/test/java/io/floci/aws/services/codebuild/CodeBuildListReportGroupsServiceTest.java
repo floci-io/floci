@@ -1,16 +1,17 @@
 package io.floci.aws.services.codebuild;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.codebuild.model.ReportGroup;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.lang.reflect.Field;
 import java.util.ArrayList;
@@ -28,7 +29,7 @@ class CodeBuildListReportGroupsServiceTest {
 
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final CodeBuildService service = new CodeBuildService(
             mock(CodeBuildRunner.class), mock(EmulatorConfig.class), null);
     private final CodeBuildJsonHandler handler = new CodeBuildJsonHandler(service, mapper);
@@ -40,9 +41,9 @@ class CodeBuildListReportGroupsServiceTest {
 
         JsonNode page = list(Map.of("maxResults", 1));
         assertEquals(List.of(first.getArn()), arns(page));
-        assertTrue(page.path("nextToken").isTextual());
+        assertTrue(page.path("nextToken").isString());
 
-        JsonNode last = list(Map.of("maxResults", 1, "nextToken", page.path("nextToken").asText()));
+        JsonNode last = list(Map.of("maxResults", 1, "nextToken", page.path("nextToken").asString()));
         assertEquals(List.of(second.getArn()), arns(last));
         assertFalse(last.has("nextToken"));
     }
@@ -53,9 +54,9 @@ class CodeBuildListReportGroupsServiceTest {
                 .mapToObj(index -> createGroup("group-%03d".formatted(index)).getArn()).toList();
         JsonNode first = list(Map.of());
         assertEquals(expected.subList(0, 100), arns(first));
-        JsonNode second = list(Map.of("maxResults", 2, "nextToken", first.path("nextToken").asText()));
+        JsonNode second = list(Map.of("maxResults", 2, "nextToken", first.path("nextToken").asString()));
         assertEquals(expected.subList(100, 102), arns(second));
-        JsonNode last = list(Map.of("maxResults", 100, "nextToken", second.path("nextToken").asText()));
+        JsonNode last = list(Map.of("maxResults", 100, "nextToken", second.path("nextToken").asString()));
         assertEquals(expected.subList(102, 103), arns(last));
         assertFalse(last.has("nextToken"));
     }
@@ -83,7 +84,7 @@ class CodeBuildListReportGroupsServiceTest {
 
         JsonNode first = list(Map.of("maxResults", 2, "sortBy", sortBy, "sortOrder", sortOrder));
         JsonNode last = list(Map.of("maxResults", 2, "sortBy", sortBy, "sortOrder", sortOrder,
-                "nextToken", first.path("nextToken").asText()));
+                "nextToken", first.path("nextToken").asString()));
         List<String> seen = new ArrayList<>(arns(first));
         seen.addAll(arns(last));
         assertEquals(List.of(expected.split(":")), seen.stream()
@@ -103,7 +104,7 @@ class CodeBuildListReportGroupsServiceTest {
         assertEquals(List.of(alpha.getArn()), arns(first));
         service.deleteReportGroup(REGION, alpha.getArn());
         JsonNode last = list(Map.of("maxResults", 2, "sortBy", "CREATED_TIME",
-                "nextToken", first.path("nextToken").asText()));
+                "nextToken", first.path("nextToken").asString()));
         assertEquals(List.of(beta.getArn(), gamma.getArn()), arns(last));
         assertFalse(last.has("nextToken"));
     }
@@ -138,7 +139,7 @@ class CodeBuildListReportGroupsServiceTest {
         JsonNode first = list(Map.of("maxResults", 1, "sortBy", "LAST_MODIFIED_TIME"));
         assertEquals(List.of(alpha.getArn()), arns(first));
         JsonNode second = list(Map.of("maxResults", 1, "sortBy", "LAST_MODIFIED_TIME",
-                "nextToken", first.path("nextToken").asText()));
+                "nextToken", first.path("nextToken").asString()));
         assertEquals(List.of(beta.getArn()), arns(second));
     }
 
@@ -175,7 +176,7 @@ class CodeBuildListReportGroupsServiceTest {
     void rejectsTokensForOtherRegionsOperationsAndSorts() throws Exception {
         createGroup("alpha");
         createGroup("beta");
-        String token = list(Map.of("maxResults", 1)).path("nextToken").asText();
+        String token = list(Map.of("maxResults", 1)).path("nextToken").asString();
         assertThrows(AwsException.class, () -> handler.handle("ListReportGroups",
                 mapper.valueToTree(Map.of("nextToken", token)), "eu-west-1", ACCOUNT));
         assertThrows(AwsException.class, () -> handler.handle("ListProjects",

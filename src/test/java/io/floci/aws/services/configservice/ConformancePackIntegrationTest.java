@@ -9,6 +9,7 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
+import static io.floci.aws.testing.ConfigRequests.call;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.*;
 
@@ -71,7 +72,10 @@ class ConformancePackIntegrationTest {
             .body("ConformancePackDetails", hasSize(1))
             .body("ConformancePackDetails[0].ConformancePackName", equalTo("pack-crud-test"))
             .body("ConformancePackDetails[0].ConformancePackArn", notNullValue())
-            .body("ConformancePackDetails[0].ConformancePackId", notNullValue());
+            .body("ConformancePackDetails[0].ConformancePackId", notNullValue())
+            .body("ConformancePackDetails[0]", not(hasKey("DeliveryS3Bucket")))
+            .body("ConformancePackDetails[0]", not(hasKey("DeliveryS3KeyPrefix")))
+            .body("ConformancePackDetails[0]", not(hasKey("ConformancePackInputParameters")));
     }
 
     @Test
@@ -161,6 +165,82 @@ class ConformancePackIntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
+            .body("__type", equalTo("NoSuchConformancePackException"));
+    }
+
+    /** DescribeConformancePacks returns the DeliveryS3Bucket, DeliveryS3KeyPrefix and
+     *  ConformancePackInputParameters PutConformancePack took, which an update replaces, and the
+     *  Tags apply at creation only (config/2014-11-12). */
+    @Test
+    @Order(7)
+    void putConformancePackKeepsItsDeliveryBucketInputParametersAndCreationTags() {
+        String put = """
+            {
+                "ConformancePackName": "pack-fields-test",
+                "TemplateS3Uri": "s3://my-bucket/template.yaml",
+                %s
+            }
+            """;
+        String describe = "{\"ConformancePackNames\": [\"pack-fields-test\"]}";
+        String arn = call("PutConformancePack", put.formatted("""
+                "DeliveryS3Bucket": "delivery-bucket",
+                "DeliveryS3KeyPrefix": "packs/",
+                "ConformancePackInputParameters": [
+                    {"ParameterName": "MaxAgeDays", "ParameterValue": "90"},
+                    {"ParameterName": "Env", "ParameterValue": "prod"}
+                ],
+                "Tags": [{"Key": "env", "Value": "prod"}]
+                """))
+            .then().statusCode(200).extract().path("ConformancePackArn");
+        String listTags = "{\"ResourceArn\": \"" + arn + "\"}";
+
+        call("DescribeConformancePacks", describe)
+            .then().statusCode(200)
+            .body("ConformancePackDetails[0].DeliveryS3Bucket", equalTo("delivery-bucket"))
+            .body("ConformancePackDetails[0].DeliveryS3KeyPrefix", equalTo("packs/"))
+            .body("ConformancePackDetails[0].ConformancePackInputParameters.ParameterName",
+                contains("MaxAgeDays", "Env"))
+            .body("ConformancePackDetails[0].ConformancePackInputParameters.ParameterValue", contains("90", "prod"));
+        call("ListTagsForResource", listTags)
+            .then().statusCode(200)
+            .body("Tags", hasSize(1))
+            .body("Tags[0].Key", equalTo("env"))
+            .body("Tags[0].Value", equalTo("prod"));
+
+        call("PutConformancePack", put.formatted("""
+                "DeliveryS3Bucket": "other-bucket",
+                "ConformancePackInputParameters": [{"ParameterName": "MaxAgeDays", "ParameterValue": "30"}],
+                "Tags": [{"Key": "env", "Value": "dev"}, {"Key": "team", "Value": "sec"}]
+                """))
+            .then().statusCode(200).body("ConformancePackArn", equalTo(arn));
+
+        call("DescribeConformancePacks", describe)
+            .then().statusCode(200)
+            .body("ConformancePackDetails[0].DeliveryS3Bucket", equalTo("other-bucket"))
+            .body("ConformancePackDetails[0]", not(hasKey("DeliveryS3KeyPrefix")))
+            .body("ConformancePackDetails[0].ConformancePackInputParameters.ParameterName", contains("MaxAgeDays"))
+            .body("ConformancePackDetails[0].ConformancePackInputParameters.ParameterValue", contains("30"));
+        call("ListTagsForResource", listTags)
+            .then().statusCode(200)
+            .body("Tags", hasSize(1))
+            .body("Tags[0].Value", equalTo("prod"));
+
+        call("DeleteConformancePack", "{\"ConformancePackName\": \"pack-fields-test\"}").then().statusCode(200);
+    }
+
+    /** The model leaves a tag's Key optional, so a tag without one keeps the operation's modelled
+     *  InvalidParameterValueException, as on PutConfigRule, and no pack is stored. */
+    @Test
+    @Order(8)
+    void putConformancePackRejectsATagWithoutAKeyWithoutCreatingThePack() {
+        call("PutConformancePack", """
+            {"ConformancePackName": "pack-bad-tags", "TemplateS3Uri": "s3://my-bucket/template.yaml",
+             "Tags": [{"Value": "v"}]}
+            """)
+            .then().statusCode(400)
+            .body("__type", equalTo("InvalidParameterValueException"));
+        call("DescribeConformancePacks", "{\"ConformancePackNames\": [\"pack-bad-tags\"]}")
+            .then().statusCode(400)
             .body("__type", equalTo("NoSuchConformancePackException"));
     }
 }

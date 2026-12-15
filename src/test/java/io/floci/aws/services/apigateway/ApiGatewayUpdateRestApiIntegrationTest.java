@@ -65,13 +65,19 @@ public class ApiGatewayUpdateRestApiIntegrationTest {
         patch(id, """
                 [{"op":"replace","path":"/endpointConfiguration/types/1","value":"EDGE"}]""")
                 .statusCode(400);
+
+        patch(id, """
+                [{"op":"replace","path":"/endpointConfiguration/types/REGIONAL","value":"PRIVATE"}]""")
+                .statusCode(200)
+                .body("endpointConfiguration.types", contains("PRIVATE"))
+                .body("endpointConfiguration.vpcEndpointIds", empty());
     }
 
     @Test
     public void updateRestApiAssociatesAndDisassociatesVpcEndpoints() {
         String id = createApi("rest-api-vpc-endpoints");
 
-        // A PRIVATE API needs a VPC endpoint, so the patch that makes it one associates one too.
+        // A PRIVATE API can associate VPC endpoints in the same patch that changes its type.
         patch(id, """
                 [{"op":"replace","path":"/endpointConfiguration/types/REGIONAL","value":"PRIVATE"},
                  {"op":"add","path":"/endpointConfiguration/vpcEndpointIds","value":"vpce-1"},
@@ -86,7 +92,9 @@ public class ApiGatewayUpdateRestApiIntegrationTest {
                 .body("endpointConfiguration.vpcEndpointIds", contains("vpce-2"));
         patch(id, """
                 [{"op":"remove","path":"/endpointConfiguration/vpcEndpointIds","value":"vpce-2"}]""")
-                .statusCode(400);
+                .statusCode(200)
+                .body("endpointConfiguration.types", contains("PRIVATE"))
+                .body("endpointConfiguration.vpcEndpointIds", empty());
 
         patch(id, """
                 [{"op":"replace","path":"/endpointConfiguration/types/PRIVATE","value":"REGIONAL"}]""")

@@ -10,7 +10,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.DockerExitEvents;
 import io.floci.aws.core.common.docker.DockerHostResolver;
-import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.ecr.registry.EcrRegistryManager;
 import io.floci.aws.services.lambda.LambdaLayerService;
 import io.floci.aws.services.lambda.model.LambdaFunction;
@@ -73,7 +73,7 @@ class ContainerLauncherCodeVolumeReuseTest {
                     mock(DockerHostResolver.class), config, new RegionResolver("us-east-1", "000000000000"),
                     mock(EcrRegistryManager.class),
                     mock(LambdaLayerService.class), mock(LaunchedContainerAwsEnv.class),
-                    mock(LambdaExecutionRoleCredentials.class), null, mock(DockerExitEvents.class));
+                    mock(LambdaExecutionRoleCredentials.class), null, null, mock(DockerExitEvents.class));
         }
 
         @Override
@@ -289,7 +289,7 @@ class ContainerLauncherCodeVolumeReuseTest {
                 mock(RuntimeApiServerFactory.class), mock(DockerHostResolver.class), config,
                 new RegionResolver("us-east-1", "000000000000"),
                 mock(EcrRegistryManager.class), mock(LambdaLayerService.class),
-                mock(LaunchedContainerAwsEnv.class), mock(LambdaExecutionRoleCredentials.class), null,
+                mock(LaunchedContainerAwsEnv.class), mock(LambdaExecutionRoleCredentials.class), null, null,
                 mock(DockerExitEvents.class));
 
         assertThrows(IllegalStateException.class,

@@ -1,8 +1,6 @@
 package io.floci.aws.services.cloudtrail;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudtrail.model.DataResource;
 import io.floci.aws.services.cloudtrail.model.EventSelector;
 import io.floci.aws.services.cloudtrail.model.Trail;
@@ -11,6 +9,9 @@ import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.util.ArrayDeque;
@@ -264,7 +265,7 @@ class CloudTrailLogWriterBatchingIntegrationTest {
     }
 
     private static Deque<ObjectNode> records(int count) {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         Deque<ObjectNode> records = new ArrayDeque<>();
         for (int i = 0; i < count; i++) {
             ObjectNode record = mapper.createObjectNode();
@@ -279,7 +280,7 @@ class CloudTrailLogWriterBatchingIntegrationTest {
         assertEquals(last - first + 1, records.size());
         for (int i = first; i <= last; i++) {
             JsonNode record = records.get(i - first);
-            assertEquals(objectKey(i), record.path("requestParameters").path("key").asText());
+            assertEquals(objectKey(i), record.path("requestParameters").path("key").asString());
         }
     }
 
@@ -292,7 +293,7 @@ class CloudTrailLogWriterBatchingIntegrationTest {
     }
 
     private static int recordIndex(JsonNode record) {
-        String key = record.path("requestParameters").path("key").asText();
+        String key = record.path("requestParameters").path("key").asString();
         return Integer.parseInt(key.substring("object-".length()));
     }
 
@@ -308,7 +309,7 @@ class CloudTrailLogWriterBatchingIntegrationTest {
 
     private static List<CloudTrailLogObject> readCloudTrailObjects(String bucket) throws Exception {
         List<CloudTrailLogObject> objects = new ArrayList<>();
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         for (String key : listCloudTrailKeys(bucket)) {
             byte[] gz = given().when().get("/" + bucket + "/" + key)
                     .then().statusCode(200).extract().asByteArray();

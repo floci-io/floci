@@ -1,6 +1,6 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.testing.EventStreamMessages;
 import io.floci.aws.testing.EventStreamMessages.Message;
@@ -30,7 +30,7 @@ class LambdaInvokeResponseStreamTest {
 
     @BeforeEach
     void setUp() {
-        stream = new LambdaInvokeResponseStream(new ObjectMapper());
+        stream = new LambdaInvokeResponseStream(JacksonConfig.jsonMapper());
     }
 
     @Test

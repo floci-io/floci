@@ -1,7 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
@@ -9,6 +8,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -223,7 +224,7 @@ class DynamoDbCompositeSortKeyQueryIntegrationTest {
     @Test
     @Order(6)
     void paginatedQueryWalksAllRowsExactlyOnceInCompositeOrder() throws Exception {
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         List<String> collected = new ArrayList<>();
         Set<String> seenCursors = new HashSet<>();
         JsonNode exclusiveStartKey = null;
@@ -258,7 +259,7 @@ class DynamoDbCompositeSortKeyQueryIntegrationTest {
             JsonNode root = mapper.readTree(responseBody);
             pages++;
             for (JsonNode item : root.path("Items")) {
-                collected.add(item.path("createdAt").path("S").asText());
+                collected.add(item.path("createdAt").path("S").asString());
             }
 
             JsonNode lek = root.path("LastEvaluatedKey");
