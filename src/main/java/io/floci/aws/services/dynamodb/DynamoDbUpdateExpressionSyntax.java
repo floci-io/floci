@@ -78,6 +78,50 @@ final class DynamoDbUpdateExpressionSyntax {
         return result;
     }
 
+    record KnownAssignment(String attribute, String type, String reportedType, JsonNode value) {}
+
+    static List<KnownAssignment> knownAssignments(String expression, JsonNode names, JsonNode values) {
+        List<KnownAssignment> known = new ArrayList<>();
+        try {
+            DynamoDbUpdateExpressionSyntax syntax = new DynamoDbUpdateExpressionSyntax(expression, names, values);
+            syntax.readSections();
+            for (Action action : syntax.actions) {
+                KnownAssignment assignment = syntax.knownAssignment(action);
+                if (assignment != null) {
+                    known.add(assignment);
+                }
+            }
+        } catch (AwsException ignored) {
+            // The update itself reports an invalid expression or value.
+            return List.of();
+        }
+        return known;
+    }
+
+    private KnownAssignment knownAssignment(Action action) {
+        if (action.value() == null || action.target().elements().size() != 1
+                || !"SET".equals(action.section()) && !"ADD".equals(action.section())) {
+            return null;
+        }
+        Token name = action.target().names().getFirst();
+        String attribute = ExpressionEvaluator.resolveAttributeName(name.value(), names);
+        Operand operand = action.value();
+        while (operand instanceof Group group) {
+            operand = group.inner();
+        }
+        return switch (operand) {
+            case ValueOperand value when values != null && values.has(value.placeholder().value()) -> {
+                JsonNode node = values.get(value.placeholder().value());
+                String type = DynamoDbAttributeValueValidator.typeOf(node);
+                yield new KnownAssignment(attribute, type, type, node);
+            }
+            case Call call when "list_append".equals(call.function().value()) ->
+                    new KnownAssignment(attribute, "L", "L", null);
+            case Sum ignored -> new KnownAssignment(attribute, "N", "{N,HD,DOUBLE,FLOAT}", null);
+            default -> null;
+        };
+    }
+
     private ArrayNode resolved(Operand operand) {
         return switch (operand) {
             case PathOperand path -> resolvedPath(path);
