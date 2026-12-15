@@ -71,6 +71,7 @@ class ScheduleInvokerTest {
 
     private static final String TOPIC_ARN = "arn:aws:sns:us-east-1:000000000000:repro-topic";
     private static final Instant SCHEDULED_AT = Instant.parse("2026-04-21T09:17:54Z");
+    private static final String EXECUTION_ID = "0b6b2092-d7c9-4f14-84d1-d57ac8fab3ce";
 
     private SqsService sqsService;
     private SqsJsonHandler sqsJson;
@@ -275,10 +276,9 @@ class ScheduleInvokerTest {
         target.setInput("{\"order\":{\"id\":42}}");
 
         assertEquals("{\"Input\":\"{\\\"order\\\":{\\\"id\\\":42}}\","
-                + "\"Name\":\"0b6b2092-d7c9-4f14-84d1-d57ac8fab3ce\","
+                + "\"Name\":\"" + EXECUTION_ID + "\","
                 + "\"StateMachineArn\":\"arn:aws:states:eu-west-1:000000000000:stateMachine:scheduled-workflow\"}",
-                invoker.materializeRequest(scheduleIn("us-east-1", target), SCHEDULED_AT,
-                        "0b6b2092-d7c9-4f14-84d1-d57ac8fab3ce", 1));
+                invoker.materializeRequest(scheduleIn("us-east-1", target), SCHEDULED_AT, EXECUTION_ID, 1));
     }
 
     @Test
@@ -621,10 +621,9 @@ class ScheduleInvokerTest {
         target.setRoleArn("arn:aws:iam::000000000000:role/scheduler-role");
         target.setInput(input);
 
-        invoker.invoke(scheduleIn("us-east-1", target), SCHEDULED_AT, "0b6b2092-d7c9-4f14-84d1-d57ac8fab3ce", 1);
+        invoker.invoke(scheduleIn("us-east-1", target), SCHEDULED_AT, EXECUTION_ID, 1);
 
-        verify(stepFunctionsService).startExecution(stateMachineArn, "0b6b2092-d7c9-4f14-84d1-d57ac8fab3ce", input,
-                "eu-west-1");
+        verify(stepFunctionsService).startExecution(stateMachineArn, EXECUTION_ID, input, "eu-west-1");
     }
 
     @Test
