@@ -31,6 +31,7 @@ import java.util.function.UnaryOperator;
 
 import static io.floci.aws.testing.CloudTrailRequests.invokeCloudTrail;
 import static io.floci.aws.testing.EnforcementFixtures.auth;
+import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.emptyOrNullString;
@@ -51,7 +52,6 @@ class StsCloudTrailIntegrationTest {
     private static final String OTHER_ACCOUNT = "661100000253";
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String EXPIRATION = "[A-Z][a-z]{2} \\d{1,2}, \\d{4}, \\d{1,2}:\\d{2}:\\d{2} [AP]M";
-    private static final String UUID_PATTERN = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 
     @TestHTTPResource("/")
     static URI baseUri;
