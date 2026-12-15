@@ -172,7 +172,7 @@ public class CodeDeployJsonHandler {
     private Response listDeploymentGroups(JsonNode req, String region) {
         String appName = JsonNodes.asText(req.path("applicationName"), null);
         String token = nextToken(req);
-        PaginatedResult<String> page = service.page("ListDeploymentGroups", region,
+        PaginatedResult<String> page = service.page("ListDeploymentGroups", region, appName,
                 service.listDeploymentGroups(region, appName), token);
         Map<String, Object> response = new HashMap<>();
         response.put("applicationName", appName);
@@ -224,7 +224,7 @@ public class CodeDeployJsonHandler {
     }
 
     private Response listDeploymentConfigs(JsonNode req, String region) {
-        PaginatedResult<String> page = service.page("ListDeploymentConfigs", region,
+        PaginatedResult<String> page = service.page("ListDeploymentConfigs", region, "",
                 service.listDeploymentConfigs(region), nextToken(req));
         return pagedList("deploymentConfigsList", page, new HashMap<>());
     }
@@ -277,7 +277,9 @@ public class CodeDeployJsonHandler {
         Instant createdTo = AwsJsonTimestamp.epochSeconds(createTimeRange, "end", "InvalidTimeRangeException");
         String token = nextToken(req);
         List<String> ids = service.listDeployments(region, appName, groupName, statuses, createdFrom, createdTo);
-        return pagedList("deployments", service.page("ListDeployments", region, ids, token), new HashMap<>());
+        return pagedList("deployments", service.page("ListDeployments", region,
+                List.of(String.valueOf(appName), String.valueOf(groupName), statuses.toString(),
+                        String.valueOf(createdFrom), String.valueOf(createdTo)).toString(), ids, token), new HashMap<>());
     }
 
     private Response stopDeployment(JsonNode req, String region) {
@@ -349,7 +351,8 @@ public class CodeDeployJsonHandler {
         List<Map<String, String>> tagFilters = parseTagFilters(req);
         String token = nextToken(req);
         List<String> names = service.listOnPremisesInstances(region, registrationStatus, tagFilters);
-        return pagedList("instanceNames", service.page("ListOnPremisesInstances", region, names, token),
+        return pagedList("instanceNames", service.page("ListOnPremisesInstances", region,
+                registrationStatus + tagFilters, names, token),
                 new HashMap<>());
     }
 

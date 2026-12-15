@@ -6,11 +6,12 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -22,7 +23,8 @@ class CodeDeployListPaginationIntegrationTest {
 
     private static final String ACCOUNT = "741666200003";
     private static final String REGION = "ap-south-2";
-    private static final String APP = "paging-app";
+    private static final String SUFFIX = UUID.randomUUID().toString().substring(0, 8);
+    private static final String APP = "paging-app-" + SUFFIX;
     private final List<String> configs = new ArrayList<>();
     private final List<String> groups = new ArrayList<>();
     private boolean appCreated;
@@ -46,23 +48,18 @@ class CodeDeployListPaginationIntegrationTest {
     }
 
     @ParameterizedTest
-    @CsvSource({
-        "ListDeploymentConfigs,{}",
-        "ListDeployments,{}",
-        "ListOnPremisesInstances,{}",
-        "ListDeploymentGroups,'{\"applicationName\":\"paging-app\"}'"
-    })
-    void malformedTokenIsRefused(String action, String base) {
+    @ValueSource(strings = {"ListDeploymentConfigs", "ListDeployments", "ListOnPremisesInstances",
+        "ListDeploymentGroups"})
+    void malformedTokenIsRefused(String action) {
         createApp();
-        String body = base.substring(0, base.length() - 1) + (base.length() > 2 ? "," : "")
-                + "\"nextToken\":\"not-a-valid-token\"}";
+        String body = "{\"applicationName\":\"" + APP + "\",\"nextToken\":\"not-a-valid-token\"}";
         assertEquals("InvalidNextTokenException", call(action, body, 400).get("__type"));
     }
 
     @Test
     void listDeploymentConfigsWalksEveryPage() {
         for (int i = 0; i < 101; i++) {
-            String name = "paging-config-" + String.format("%03d", i);
+            String name = "paging-config-" + SUFFIX + "-" + String.format("%03d", i);
             call("CreateDeploymentConfig", "{\"deploymentConfigName\":\"" + name + "\","
                     + "\"minimumHealthyHosts\":{\"type\":\"FLEET_PERCENT\",\"value\":50}}", 200);
             configs.add(name);
@@ -76,13 +73,24 @@ class CodeDeployListPaginationIntegrationTest {
     void listDeploymentGroupsWalksEveryPage() {
         createApp();
         for (int i = 0; i < 101; i++) {
-            String name = "paging-group-" + String.format("%03d", i);
+            String name = "paging-group-" + SUFFIX + "-" + String.format("%03d", i);
             call("CreateDeploymentGroup", "{\"applicationName\":\"" + APP + "\",\"deploymentGroupName\":\""
                     + name + "\",\"serviceRoleArn\":\"arn:aws:iam::" + ACCOUNT + ":role/codedeploy\"}", 200);
             groups.add(name);
         }
         List<String> seen = walk("ListDeploymentGroups", "{\"applicationName\":\"" + APP + "\"", "deploymentGroups");
         assertEquals(groups, seen);
+
+        String token = (String) call("ListDeploymentGroups", "{\"applicationName\":\"" + APP + "\"}", 200)
+                .get("nextToken");
+        String otherApp = APP + "-other";
+        call("CreateApplication", "{\"applicationName\":\"" + otherApp + "\"}", 200);
+        try {
+            assertEquals("InvalidNextTokenException", call("ListDeploymentGroups", "{\"applicationName\":\""
+                    + otherApp + "\",\"nextToken\":\"" + token + "\"}", 400).get("__type"));
+        } finally {
+            call("DeleteApplication", "{\"applicationName\":\"" + otherApp + "\"}", 200);
+        }
     }
 
     private void createApp() {
