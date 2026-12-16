@@ -1,8 +1,8 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.sun.net.httpserver.HttpServer;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.CloudFormationSettingsProfile;
@@ -14,6 +14,9 @@ import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -27,6 +30,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static io.floci.aws.testing.RestAssuredJsonUtils.awsAction;
 import static io.restassured.RestAssured.given;
+import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
@@ -61,7 +65,7 @@ class ApiGatewayV2DomainCfnIntegrationTest {
     private static final String CDK_DOMAIN = "cdk." + ZONE;
     private static final String CDK_REST_DOMAIN = "rest.apigwv2-rest-cfn-it.example.com";
     private static final String BACKEND_BODY = "reached the integration";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /**
      * The domain, mapping key, mapped stage, certificate name and tag value are parameters, so one
@@ -345,11 +349,17 @@ class ApiGatewayV2DomainCfnIntegrationTest {
         getMappings(domain).statusCode(200).body("items.size()", equalTo(0));
         getDomain(renamed).statusCode(200);
 
+        // The retained domain still serves the stack's certificate, so ACM refuses to delete it.
         cloudFormation(stack, "DeleteStack", null, Map.of());
-        CfnStackWaits.awaitStackDeleted(stack);
+        CfnStackWaits.StackState failed = CfnStackWaits.awaitTerminal(stack, CFN_AUTH);
+        assertEquals("DELETE_FAILED", failed.status(), failed.reason());
+        assertThat(failed.reason(), containsString("[Cert]"));
         getDomain(renamed).statusCode(404);
         getDomain(domain).statusCode(200);
+
         given().when().delete("/v2/domainnames/" + domain).then().statusCode(204);
+        cloudFormation(stack, "DeleteStack", null, Map.of());
+        CfnStackWaits.awaitStackDeleted(stack);
     }
 
     @Test
@@ -470,8 +480,8 @@ class ApiGatewayV2DomainCfnIntegrationTest {
             ((ObjectNode) template.get("Outputs")).remove("MappingRef");
             ((ObjectNode) template.get("Outputs")).remove("MappingId");
             return template.toString();
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+        } catch (JacksonException e) {
+            throw new UncheckedIOException(JacksonExceptions.asIOException(e));
         }
     }
 

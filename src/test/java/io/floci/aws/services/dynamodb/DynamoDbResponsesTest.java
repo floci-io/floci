@@ -1,12 +1,13 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.zip.CRC32;
@@ -23,7 +24,7 @@ class DynamoDbResponsesTest {
 
     @BeforeEach
     void setUp() {
-        mapper = new ObjectMapper();
+        mapper = JacksonConfig.jsonMapper();
     }
 
     private static long crc32Of(byte[] bytes) {
@@ -119,8 +120,8 @@ class DynamoDbResponsesTest {
     void withCrc32_serializationFailurePreservesOriginalResponse() {
         ObjectMapper failingMapper = new ObjectMapper() {
             @Override
-            public byte[] writeValueAsBytes(Object value) throws JsonProcessingException {
-                throw new JsonProcessingException("expected serialization failure") {};
+            public byte[] writeValueAsBytes(Object value) {
+                throw new JacksonException("expected serialization failure") {};
             }
         };
         Response original = Response.status(202).entity(new Object())
@@ -138,11 +139,11 @@ class DynamoDbResponsesTest {
         Response input = Response.status(400).entity(entity).header("x-request-id", "probe").build();
         Response legacy = DynamoDbResponses.withLegacyErrorNamespace(input, mapper);
         ObjectNode body = (ObjectNode) legacy.getEntity();
-        assertEquals("com.amazonaws.dynamodb.v20111205#ResourceNotFoundException", body.path("__type").asText());
-        assertEquals("Table not found", body.path("message").asText());
+        assertEquals("com.amazonaws.dynamodb.v20111205#ResourceNotFoundException", body.path("__type").asString());
+        assertEquals("Table not found", body.path("message").asString());
         assertEquals("probe", legacy.getHeaderString("x-request-id"));
         assertEquals(400, legacy.getStatus());
-        assertEquals("com.amazonaws.dynamodb.v20120810#ResourceNotFoundException", entity.path("__type").asText());
+        assertEquals("com.amazonaws.dynamodb.v20120810#ResourceNotFoundException", entity.path("__type").asString());
     }
 
     @Test

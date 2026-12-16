@@ -1,6 +1,6 @@
 package io.floci.aws.services.iot.rules;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 
 import java.nio.charset.StandardCharsets;
@@ -30,6 +30,7 @@ class RuleSqlFuzzTest {
             "SELECT *, 15 as speed FROM 'topic/subtopic'",
             "SELECT *, topic() as topic FROM '$aws/things/+/shadow/name/building/update/accepted' WHERE endswith(clientToken, 'inbound')",
             "SELECT *, topic(3) AS thingId FROM 'prod/fleet/+/ingest_v1'",
+            "SELECT * AS payload, parse_time(\"yyyy-MM-dd'T'HH:mm:ss.SSSSSS'Z'\", timestamp()) AS received_at, topic(2) AS device_id, topic(3) AS kind FROM 'devices/+/events'",
             "SELECT * FROM '$aws/events/presence/connected/+' WHERE startswith(clientId, 'gw-')",
             "SELECT * FROM 'plant/+/events' WHERE endswith(clientToken, ':ingest:inbound') OR (endswith(clientToken, ':events:outbound') AND startswith(clientToken, 'gateway:'))",
             "SELECT state.reported.temperature AS temp FROM '$aws/things/+/shadow/update/accepted' WHERE state.reported.temperature >= 30.5",
@@ -46,7 +47,8 @@ class RuleSqlFuzzTest {
             "SELECT", "FROM", "WHERE", "AS", "AND", "OR", "NOT", "TRUE", "FALSE", "NULL", "topic()", "topic(2)",
             "topic(0)", "startswith(", "endswith(", "clientid()", "timestamp()", "accountid()", "newuuid()", "isNull(",
             "isUndefined(", "principal()", "'x'", "\"y\"", "''", "42", "-1.5", "1e400", "99999999999999999999",
-            "*", ",", "(", ")", ".", "=", "<>", "!=", "<", "<=", ">", ">=", "a.b", "IN", "[", "]", "[1, 'a']", "arr");
+            "*", ",", "(", ")", ".", "=", "<>", "!=", "<", "<=", ">", ">=", "a.b", "IN", "[", "]", "[1, 'a']", "arr",
+            "parse_time(", "'yyyy-MM-dd'");
 
     private static final List<String> TOPICS = List.of("a/b/c", "$aws/things/x/shadow/update/accepted", "", "a");
 
@@ -63,7 +65,7 @@ class RuleSqlFuzzTest {
             bytes(""),
             new byte[] {(byte) 0xff, (byte) 0xfe, 0x00, 0x7b});
 
-    private final RuleSqlEvaluator evaluator = new RuleSqlEvaluator(new ObjectMapper(), Clock.systemUTC());
+    private final RuleSqlEvaluator evaluator = new RuleSqlEvaluator(JacksonConfig.jsonMapper(), Clock.systemUTC());
 
     @Test
     void theParserOnlyEverThrowsRuleSqlParseExceptionAndTheEvaluatorNeverThrows() {

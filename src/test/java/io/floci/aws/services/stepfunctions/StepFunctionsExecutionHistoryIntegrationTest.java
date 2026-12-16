@@ -1,12 +1,13 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -28,7 +29,7 @@ class StepFunctionsExecutionHistoryIntegrationTest {
     private static final String SFN_CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final String SQS_CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/test-role";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -192,7 +193,7 @@ class StepFunctionsExecutionHistoryIntegrationTest {
 
             JsonNode events = MAPPER.readTree(response.body().asString()).path("events");
             ArrayList<String> types = new ArrayList<>();
-            events.forEach(event -> types.add(event.path("type").asText()));
+            events.forEach(event -> types.add(event.path("type").asString()));
             assertEquals(List.of("ExecutionStarted", "TaskStateEntered", "TaskScheduled", "TaskStarted",
                     "TaskSucceeded", "TaskStateExited", "ExecutionSucceeded"), types);
 
@@ -205,22 +206,22 @@ class StepFunctionsExecutionHistoryIntegrationTest {
 
             JsonNode scheduled = events.get(2).path("taskScheduledEventDetails");
             assertFalse(scheduled.has("inputDetails"));
-            assertEquals("sqs", scheduled.path("resourceType").asText());
-            assertEquals("sendMessage", scheduled.path("resource").asText());
-            assertEquals(stateMachineArn.split(":")[3], scheduled.path("region").asText());
-            JsonNode parameters = MAPPER.readTree(scheduled.path("parameters").asText());
-            assertEquals(queueUrl, parameters.path("QueueUrl").asText());
-            assertEquals("hello", parameters.path("MessageBody").asText());
+            assertEquals("sqs", scheduled.path("resourceType").asString());
+            assertEquals("sendMessage", scheduled.path("resource").asString());
+            assertEquals(stateMachineArn.split(":")[3], scheduled.path("region").asString());
+            JsonNode parameters = MAPPER.readTree(scheduled.path("parameters").asString());
+            assertEquals(queueUrl, parameters.path("QueueUrl").asString());
+            assertEquals("hello", parameters.path("MessageBody").asString());
 
             JsonNode started = events.get(3).path("taskStartedEventDetails");
-            assertEquals("sqs", started.path("resourceType").asText());
-            assertEquals("sendMessage", started.path("resource").asText());
+            assertEquals("sqs", started.path("resourceType").asString());
+            assertEquals("sendMessage", started.path("resource").asString());
 
             JsonNode succeeded = events.get(4).path("taskSucceededEventDetails");
             JsonNode succeededOutputDetails = succeeded.path("outputDetails");
             assertTrue(succeededOutputDetails.isObject());
             assertFalse(succeededOutputDetails.path("truncated").asBoolean(true));
-            assertTrue(succeeded.path("output").asText().contains("MessageId"));
+            assertTrue(succeeded.path("output").asString().contains("MessageId"));
 
             JsonNode entered = events.get(1).path("stateEnteredEventDetails");
             JsonNode enteredInputDetails = entered.path("inputDetails");
@@ -270,7 +271,7 @@ class StepFunctionsExecutionHistoryIntegrationTest {
 
         JsonNode events = MAPPER.readTree(getExecutionHistory(executionArn).body().asString()).path("events");
         ArrayList<String> types = new ArrayList<>();
-        events.forEach(event -> types.add(event.path("type").asText()));
+        events.forEach(event -> types.add(event.path("type").asString()));
         assertEquals(List.of("ExecutionStarted", "ParallelStateEntered", "ParallelStateStarted",
                 "PassStateEntered", "PassStateExited", "ParallelStateSucceeded", "ParallelStateExited",
                 "MapStateEntered", "MapStateStarted",
@@ -286,11 +287,11 @@ class StepFunctionsExecutionHistoryIntegrationTest {
         }
         assertFalse(events.get(2).has("parallelStateStartedEventDetails"));
         assertEquals(2, events.get(8).path("mapStateStartedEventDetails").path("length").asInt());
-        assertEquals("M", events.get(9).path("mapIterationStartedEventDetails").path("name").asText());
+        assertEquals("M", events.get(9).path("mapIterationStartedEventDetails").path("name").asString());
         assertEquals(0, events.get(9).path("mapIterationStartedEventDetails").path("index").asInt());
-        assertEquals("M", events.get(16).path("mapIterationSucceededEventDetails").path("name").asText());
+        assertEquals("M", events.get(16).path("mapIterationSucceededEventDetails").path("name").asString());
         assertEquals(1, events.get(16).path("mapIterationSucceededEventDetails").path("index").asInt());
-        assertEquals("[1,2]", events.get(18).path("stateExitedEventDetails").path("output").asText());
+        assertEquals("[1,2]", events.get(18).path("stateExitedEventDetails").path("output").asString());
     }
 
     /** The shape reported in issue #2868, verified against us-east-1. */
@@ -324,11 +325,11 @@ class StepFunctionsExecutionHistoryIntegrationTest {
 
         JsonNode events = MAPPER.readTree(getExecutionHistory(executionArn).body().asString()).path("events");
         ArrayList<String> types = new ArrayList<>();
-        events.forEach(event -> types.add(event.path("type").asText()));
+        events.forEach(event -> types.add(event.path("type").asString()));
         assertEquals(List.of("ExecutionStarted", "ParallelStateEntered", "ParallelStateStarted",
                 "PassStateEntered", "ExecutionFailed"), types);
-        assertEquals("Fast", events.get(3).path("stateEnteredEventDetails").path("name").asText());
-        assertEquals(cause, events.get(4).path("executionFailedEventDetails").path("cause").asText());
+        assertEquals("Fast", events.get(3).path("stateEnteredEventDetails").path("name").asString());
+        assertEquals(cause, events.get(4).path("executionFailedEventDetails").path("cause").asString());
         assertEquals(4L, events.get(4).path("previousEventId").asLong());
     }
 
@@ -498,7 +499,7 @@ class StepFunctionsExecutionHistoryIntegrationTest {
 
         JsonNode events = MAPPER.readTree(response.body().asString()).path("events");
         List<String> types = new ArrayList<>();
-        events.forEach(event -> types.add(event.path("type").asText()));
+        events.forEach(event -> types.add(event.path("type").asString()));
         assertEquals(List.of("ExecutionStarted", "TaskStateEntered", "TaskScheduled", "TaskStarted",
                 "TaskSubmitted", "TaskSucceeded", "TaskStateExited", "ExecutionSucceeded"), types);
         List<Long> expectedPreviousEventIds = List.of(0L, 0L, 2L, 3L, 4L, 5L, 6L, 7L);
@@ -508,23 +509,23 @@ class StepFunctionsExecutionHistoryIntegrationTest {
         }
 
         JsonNode submitted = events.get(4).path("taskSubmittedEventDetails");
-        assertEquals("states", submitted.path("resourceType").asText());
-        assertEquals("startExecution.sync:2", submitted.path("resource").asText());
+        assertEquals("states", submitted.path("resourceType").asString());
+        assertEquals("startExecution.sync:2", submitted.path("resource").asString());
         assertFalse(submitted.path("outputDetails").path("truncated").asBoolean(true));
-        JsonNode output = MAPPER.readTree(submitted.path("output").asText());
+        JsonNode output = MAPPER.readTree(submitted.path("output").asString());
         assertEquals(List.of("ExecutionArn", "StartDate"), fieldNames(output));
         String childExecutionPrefix = childArn.replace(":stateMachine:", ":execution:") + ":";
-        assertTrue(output.path("ExecutionArn").asText().startsWith(childExecutionPrefix), output.toString());
+        assertTrue(output.path("ExecutionArn").asString().startsWith(childExecutionPrefix), output.toString());
         assertTrue(output.path("StartDate").isIntegralNumber(), output.toString());
         assertTrue(output.path("StartDate").asLong() > 1_000_000_000_000L, "epoch milliseconds: " + output);
         // The same integration name on every event of the family, not startExecution.sync / 2.
-        assertEquals("startExecution.sync:2", events.get(2).path("taskScheduledEventDetails").path("resource").asText());
-        assertEquals("startExecution.sync:2", events.get(5).path("taskSucceededEventDetails").path("resource").asText());
+        assertEquals("startExecution.sync:2", events.get(2).path("taskScheduledEventDetails").path("resource").asString());
+        assertEquals("startExecution.sync:2", events.get(5).path("taskSucceededEventDetails").path("resource").asString());
     }
 
     private static List<String> fieldNames(JsonNode node) {
         List<String> names = new ArrayList<>();
-        node.fieldNames().forEachRemaining(names::add);
+        node.propertyNames().iterator().forEachRemaining(names::add);
         return names;
     }
 

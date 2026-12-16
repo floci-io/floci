@@ -17,7 +17,9 @@ import java.util.regex.Pattern;
 /**
  * Refuses to start Floci on an address outside loopback unless
  * {@code floci.security.allow-unsafe-network-exposure} is set: anyone who can reach Floci's port
- * can call its APIs.
+ * can call its APIs. The same consent covers {@code floci.docker.published-port-bind-address}, the
+ * address container ports Floci publishes bind, since anyone who can reach those reaches the engines
+ * and consoles behind them.
  *
  * <p>The check runs before every other startup observer and before Quarkus opens its HTTP socket.
  * In TLS mode {@link TlsProxyServer} owns the public port and applies the same check before it binds.
@@ -46,6 +48,7 @@ public class NetworkExposureGuard {
 
     void onStart(@Observes @Priority(Interceptor.Priority.PLATFORM_BEFORE) StartupEvent ignored) {
         requireConsent(publicHost(mpConfig), config.security());
+        requirePublishConsent(config.docker().publishedPortBindAddress().orElse(null), config.security());
     }
 
     /**
@@ -81,6 +84,32 @@ public class NetworkExposureGuard {
                 + " to true to allow it.");
     }
 
+    /**
+     * Refuses a configured published-port address that is not an IP address, which is all Docker binds, or one
+     * outside loopback without consent. Null, the key unset, needs nothing: published ports then follow Floci's own
+     * listener, which {@link #requireConsent} already judged.
+     */
+    static void requirePublishConsent(String configured, EmulatorConfig.SecurityConfig security) {
+        if (configured == null) {
+            return;
+        }
+        String address = configured.strip();
+        if (!isIpLiteral(address)) {
+            throw new IllegalStateException("Refusing to publish container ports on malformed address: " + configured
+                    + ". floci.docker.published-port-bind-address (FLOCI_DOCKER_PUBLISHED_PORT_BIND_ADDRESS)"
+                    + " takes an IP address, such as 127.0.0.1 or 0.0.0.0.");
+        }
+        if (isLoopback(address) || security.allowUnsafeNetworkExposure()) {
+            return;
+        }
+        throw new IllegalStateException("Refusing to publish container ports on " + address
+                + ": it is not a loopback address, so anyone who can reach it can reach the engines and consoles"
+                + " Floci starts. Set floci.docker.published-port-bind-address"
+                + " (FLOCI_DOCKER_PUBLISHED_PORT_BIND_ADDRESS) to 127.0.0.1, or set"
+                + " floci.security.allow-unsafe-network-exposure (FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE)"
+                + " to true to allow it.");
+    }
+
     /** True for 127.0.0.0/8, ::1 and localhost. Only IP literals are parsed; no name is resolved. */
     public static boolean isLoopback(String host) {
         String literal = host.strip();
@@ -101,6 +130,32 @@ public class NetworkExposureGuard {
         } catch (UnknownHostException e) {
             return false;
         }
+    }
+
+    /**
+     * An IPv4 or unbracketed IPv6 literal, the forms Docker takes as a binding's host address. A dotted part with a
+     * leading zero is refused: Docker does not read it as the address it seems to be, so {@code 127.000.000.001}
+     * would pass as loopback here and bind elsewhere there.
+     */
+    private static boolean isIpLiteral(String address) {
+        if (hasLeadingZeroOctet(address)) {
+            return false;
+        }
+        if (IPV4.matcher(address).matches()) {
+            return isValidHost(address);
+        }
+        return !address.startsWith("[") && address.indexOf(':') >= 0 && isValidHost(address);
+    }
+
+    /** Whether the dotted IPv4 form, alone or ending an IPv6 literal, has a part such as {@code 01}. */
+    private static boolean hasLeadingZeroOctet(String address) {
+        String dotted = address.substring(address.lastIndexOf(':') + 1);
+        for (String part : dotted.split("\\.", -1)) {
+            if (dotted.indexOf('.') >= 0 && part.length() > 1 && part.charAt(0) == '0') {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean isValidHost(String host) {

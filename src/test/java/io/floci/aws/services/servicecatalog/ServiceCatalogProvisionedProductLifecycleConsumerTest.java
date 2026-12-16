@@ -1,7 +1,5 @@
 package io.floci.aws.services.servicecatalog;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.testing.MutableClock;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -9,6 +7,8 @@ import io.restassured.response.Response;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 
@@ -138,13 +138,13 @@ class ServiceCatalogProvisionedProductLifecycleConsumerTest {
                 + "\",\"UpdateToken\":\"tok-update-record-detail\"}")
                 .then().statusCode(200).extract().response();
         JsonNode updateRecord = objectMapper.readTree(updated.asString()).path("RecordDetail");
-        String recordId = updateRecord.path("RecordId").asText();
+        String recordId = updateRecord.path("RecordId").asString();
         Response described = call("DescribeRecord", "{\"Id\":\"" + recordId + "\"}")
                 .then().statusCode(200).extract().response();
         JsonNode describedRecord = objectMapper.readTree(described.asString()).path("RecordDetail");
 
         assertEquals(describedRecord.path("CreatedTime"), updateRecord.path("CreatedTime"));
-        assertEquals("UPDATE_PROVISIONED_PRODUCT", updateRecord.path("RecordType").asText());
+        assertEquals("UPDATE_PROVISIONED_PRODUCT", updateRecord.path("RecordType").asString());
         assertFalse(describedRecord.has("Type"));
         assertEquals(describedRecord, updateRecord);
     }
@@ -189,7 +189,7 @@ class ServiceCatalogProvisionedProductLifecycleConsumerTest {
 
     private void assertMatchesDescribeRecord(Response response) throws Exception {
         JsonNode record = objectMapper.readTree(response.asString()).path("RecordDetail");
-        String recordId = record.path("RecordId").asText();
+        String recordId = record.path("RecordId").asString();
         Response described = call("DescribeRecord", "{\"Id\":\"" + recordId + "\"}")
                 .then().statusCode(200).extract().response();
         JsonNode describedRecord = objectMapper.readTree(described.asString()).path("RecordDetail");
@@ -260,7 +260,7 @@ class ServiceCatalogProvisionedProductLifecycleConsumerTest {
             .extract().response();
         double afterTermination = clock.instant().toEpochMilli() / 1000.0;
         JsonNode terminationRecord = objectMapper.readTree(terminated.asString()).path("RecordDetail");
-        String recordId = terminationRecord.path("RecordId").asText();
+        String recordId = terminationRecord.path("RecordId").asString();
 
         Response terminatedProduct = call("DescribeProvisionedProduct", "{\"Id\":\"" + provisionedId + "\"}")
         .then()

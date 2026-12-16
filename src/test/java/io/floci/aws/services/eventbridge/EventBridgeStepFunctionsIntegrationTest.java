@@ -1,7 +1,5 @@
 package io.floci.aws.services.eventbridge;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.eventbridge.model.InputTransformer;
 import io.floci.aws.services.eventbridge.model.RuleState;
@@ -13,6 +11,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -99,10 +99,10 @@ class EventBridgeStepFunctionsIntegrationTest {
 
         Execution defaultExecution = onlyExecution(defaultArn);
         JsonNode defaultInput = objectMapper.readTree(defaultExecution.getInput());
-        assertEquals("orders.created", defaultInput.path("source").asText());
-        assertEquals("OrderCreated", defaultInput.path("detail-type").asText());
-        assertEquals("o-42", defaultInput.path("detail").path("orderId").asText());
-        assertEquals(SOURCE_REGION, defaultInput.path("region").asText());
+        assertEquals("orders.created", defaultInput.path("source").asString());
+        assertEquals("OrderCreated", defaultInput.path("detail-type").asString());
+        assertEquals("o-42", defaultInput.path("detail").path("orderId").asString());
+        assertEquals(SOURCE_REGION, defaultInput.path("region").asString());
         assertEquals("{\"mode\":\"explicit\"}", onlyExecution(explicitArn).getInput());
         assertEquals("{\"orderId\":\"o-42\",\"total\":19}", onlyExecution(pathArn).getInput());
         assertEquals("{\"order\":\"o-42\"}", onlyExecution(transformerArn).getInput());

@@ -1,14 +1,15 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.storage.InMemoryStorage;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.dynamodb.model.AttributeDefinition;
 import io.floci.aws.services.dynamodb.model.KeySchemaElement;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -38,7 +39,7 @@ class DynamoDbTransactionConflictsServiceTest {
     private static final String REGION = "us-east-1";
     private static final String TABLE = "Counters";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     // The marks never expire on their own here: a transaction's hold ends when the test releases it.
     private final AtomicLong clock = new AtomicLong(1_000_000_000L);
     private final AtomicInteger holds = new AtomicInteger();
@@ -89,12 +90,12 @@ class DynamoDbTransactionConflictsServiceTest {
         Response wire = handler.handle("TransactWriteItems", json("{\"TransactItems\":[" + increment("hot") + "]}"), REGION);
         assertEquals(400, wire.getStatus());
         JsonNode reason = mapper.convertValue(wire.getEntity(), JsonNode.class).path("CancellationReasons").get(0);
-        assertEquals("TransactionConflict", reason.path("Code").asText());
-        assertEquals("Transaction is ongoing for the item", reason.path("Message").asText());
+        assertEquals("TransactionConflict", reason.path("Code").asString());
+        assertEquals("Transaction is ongoing for the item", reason.path("Message").asString());
         Response wireRead = handler.handle("TransactGetItems", json("{\"TransactItems\":[" + get("hot") + "]}"), REGION);
         JsonNode readReason = mapper.convertValue(wireRead.getEntity(), JsonNode.class).path("CancellationReasons").get(0);
-        assertEquals("TransactionConflict", readReason.path("Code").asText());
-        assertEquals("Transaction is ongoing for the item", readReason.path("Message").asText());
+        assertEquals("TransactionConflict", readReason.path("Code").asString());
+        assertEquals("Transaction is ongoing for the item", readReason.path("Message").asString());
         assertEquals("TransactionConflictException", assertThrows(AwsException.class, () -> handler.handle(
                 "ExecuteStatement", json("{\"Statement\":\"UPDATE \\\"Counters\\\" SET n = 9 WHERE pk = 'hot'\"}"), REGION))
                 .getErrorCode());
@@ -191,7 +192,7 @@ class DynamoDbTransactionConflictsServiceTest {
     }
 
     private String counter(String pk) {
-        return service.getItem(TABLE, key(pk), REGION).path("n").path("N").asText();
+        return service.getItem(TABLE, key(pk), REGION).path("n").path("N").asString();
     }
 
     private JsonNode item(String pk, int n) {

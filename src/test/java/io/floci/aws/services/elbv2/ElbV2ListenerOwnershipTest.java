@@ -1,6 +1,7 @@
 package io.floci.aws.services.elbv2;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.config.ProxyPeerAddresses;
 import io.floci.aws.config.TlsProxyServer;
 import io.floci.aws.core.common.CertificateReferenceResolver;
 import io.floci.aws.core.common.CertificateReferenceResolver.CertificateMaterial;
@@ -19,7 +20,7 @@ import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.HttpServerOptions;
 import io.vertx.core.http.HttpServerRequest;
 import io.vertx.core.http.HttpServerResponse;
-import io.vertx.core.net.SSLOptions;
+import io.vertx.core.net.ServerSSLOptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
@@ -633,7 +634,7 @@ class ElbV2ListenerOwnershipTest {
         private volatile int failNextListenPort = -1;
 
         private Fixture(Registry registry) {
-            plane = new ElbV2DataPlane(registry);
+            plane = new ElbV2DataPlane(registry, new ProxyPeerAddresses());
             plane.config = mock(EmulatorConfig.class);
             EmulatorConfig.ServicesConfig services = mock(EmulatorConfig.ServicesConfig.class);
             EmulatorConfig.ElbV2ServiceConfig config = mock(EmulatorConfig.ElbV2ServiceConfig.class);
@@ -683,7 +684,7 @@ class ElbV2ListenerOwnershipTest {
                     nextClose = null;
                     return pending == null ? Future.succeededFuture() : pending.future();
                 });
-                when(server.updateSSLOptions(any(SSLOptions.class), eq(true))).thenReturn(Future.succeededFuture(true));
+                when(server.updateSSLOptions(any(ServerSSLOptions.class), eq(true))).thenReturn(Future.succeededFuture(true));
                 return server;
             });
         }
@@ -707,7 +708,7 @@ class ElbV2ListenerOwnershipTest {
         private void serves(int port, String body) {
             HttpServerRequest request = mock(HttpServerRequest.class);
             HttpServerResponse response = mock(HttpServerResponse.class);
-            when(request.host()).thenReturn(HOST);
+            when(request.getHeader("Host")).thenReturn(HOST);
             when(request.response()).thenReturn(response);
             when(response.setStatusCode(anyInt())).thenReturn(response);
             handlers.get(port).handle(request);

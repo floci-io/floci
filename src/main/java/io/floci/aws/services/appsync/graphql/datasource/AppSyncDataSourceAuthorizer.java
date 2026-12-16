@@ -1,11 +1,11 @@
 package io.floci.aws.services.appsync.graphql.datasource;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.IamConditionContextResolver;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.appsync.model.DataSource;
@@ -17,6 +17,8 @@ import io.floci.aws.services.iam.model.CallerContext;
 import io.floci.aws.services.iam.model.IamRole;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -105,8 +107,7 @@ public class AppSyncDataSourceAuthorizer {
             return;
         }
         CallerContext caller = iamService.resolvePrincipalContext(roleArn);
-        Map<String, List<String>> conditionContext = region == null
-                ? Map.of() : Map.of("aws:RequestedRegion", List.of(region));
+        Map<String, List<String>> conditionContext = IamConditionContextResolver.regionCalledContext(region);
         for (Permission permission : permissions) {
             if (policyEvaluator.simulatePrincipalPolicy(caller, permission.action(),
                     permission.resource(), conditionContext) != IamPolicyEvaluator.SimulationDecision.ALLOWED) {
@@ -130,7 +131,7 @@ public class AppSyncDataSourceAuthorizer {
                                                   AwsArnUtils.Arn roleId) {
         String table = text(dataSource.getDynamodbConfig(), "tableName");
         JsonNode normalized = objectMapper.valueToTree(request == null ? Map.of() : request);
-        String operation = normalized.path("operation").asText(null);
+        String operation = JsonNodes.asText(normalized.path("operation"), null);
         if (table == null || operation == null) {
             return List.of();
         }
@@ -141,7 +142,7 @@ public class AppSyncDataSourceAuthorizer {
         };
         String resource = new AwsArnUtils.Arn(roleId.partition(), "dynamodb", region,
                 roleId.accountId(), "table/" + table).toString();
-        String index = normalized.path("index").asText(null);
+        String index = JsonNodes.asText(normalized.path("index"), null);
         if (index != null && !index.isBlank()
                 && ("dynamodb:Query".equals(action) || "dynamodb:Scan".equals(action))) {
             resource += "/index/" + index;

@@ -18,14 +18,24 @@ public record UpdateClusterConfigRequest(
         String clientRequestToken,
         ComputeConfig computeConfig,
         StorageConfig storageConfig,
-        KubernetesNetworkConfig kubernetesNetworkConfig
+        KubernetesNetworkConfig kubernetesNetworkConfig,
+        Boolean deletionProtection
 ) {
 
     /** As above, with no EKS Auto Mode change. */
     public UpdateClusterConfigRequest(ResourcesVpcConfig resourcesVpcConfig, Logging logging,
                                       AccessConfig accessConfig, UpgradePolicy upgradePolicy,
                                       String clientRequestToken) {
-        this(resourcesVpcConfig, logging, accessConfig, upgradePolicy, clientRequestToken, null, null, null);
+        this(resourcesVpcConfig, logging, accessConfig, upgradePolicy, clientRequestToken, null, null, null, null);
+    }
+
+    /** As above, with the EKS Auto Mode members and no deletion protection change. */
+    public UpdateClusterConfigRequest(ResourcesVpcConfig resourcesVpcConfig, Logging logging,
+                                      AccessConfig accessConfig, UpgradePolicy upgradePolicy,
+                                      String clientRequestToken, ComputeConfig computeConfig,
+                                      StorageConfig storageConfig, KubernetesNetworkConfig kubernetesNetworkConfig) {
+        this(resourcesVpcConfig, logging, accessConfig, upgradePolicy, clientRequestToken, computeConfig,
+                storageConfig, kubernetesNetworkConfig, null);
     }
 
     /** Whether the request names any of the EKS Auto Mode members. */

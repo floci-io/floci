@@ -1,8 +1,9 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * An UpdateStack whose template changes none of the stack's resources and outputs is refused with
@@ -15,7 +16,7 @@ final class CfnUpdates {
     /** The output {@link #forceUpdate} adds, for a test that compares a stack's outputs. */
     static final String FORCED_OUTPUT = "FlociForcedUpdate";
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private CfnUpdates() {
     }

@@ -15,7 +15,8 @@ import java.util.concurrent.locks.ReentrantLock;
  * an entry to the first three, or a field name once InternCache is full, tries to take the cache's lock
  * for a moment. A heap scan inside that moment reaches the builder thread through the lock's owner and
  * fails the build. Giving each parse its own TypeFactory leaves the other shared caches, so the lock is
- * replaced in the two classes that own one.
+ * replaced in the two classes that own one. Floci's own mappers are Jackson 3's (tools.jackson); Jackson 2's
+ * (com.fasterxml.jackson) remain for the libraries built on it, so both sets of classes are covered.
  */
 final class JacksonCacheSubstitutions {
 
@@ -33,6 +34,22 @@ final class Target_PrivateMaxEntriesMap {
 
 @TargetClass(className = "com.fasterxml.jackson.core.util.InternCache")
 final class Target_InternCache {
+
+    @Alias
+    @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.NewInstance, declClass = ReentrantLock.class)
+    ReentrantLock lock;
+}
+
+@TargetClass(className = "tools.jackson.databind.util.internal.PrivateMaxEntriesMap")
+final class Target_Jackson3PrivateMaxEntriesMap {
+
+    @Alias
+    @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.NewInstance, declClass = ReentrantLock.class)
+    Lock evictionLock;
+}
+
+@TargetClass(className = "tools.jackson.core.util.InternCache")
+final class Target_Jackson3InternCache {
 
     @Alias
     @RecomputeFieldValue(kind = RecomputeFieldValue.Kind.NewInstance, declClass = ReentrantLock.class)

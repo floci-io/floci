@@ -5,14 +5,14 @@ import com.github.dockerjava.api.exception.ConflictException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Image;
 import io.floci.aws.config.EmulatorConfig;
-import io.floci.aws.config.EmulatorConfig.EcsServiceConfig.ImagePullBehavior;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.core.common.docker.ImageCacheService;
+import io.floci.aws.core.common.docker.ImagePullPolicy;
 import io.floci.aws.core.common.docker.RetryingTarCopier;
 import io.floci.aws.services.emrserverless.EmrServerlessSparkRunner;
-import io.floci.aws.services.lambda.launcher.ImageCacheService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.apache.commons.compress.archivers.tar.TarArchiveEntry;
@@ -49,7 +49,8 @@ import java.util.concurrent.ConcurrentHashMap;
  * release's HDFS and YARN do not run on its newer Hadoop, so its image gets the whole of that release's Hadoop, in a
  * folder apart, which only its primary node's daemons run from. For a cluster with Pig, which no AWS image carries,
  * the image gets Tez, as Pig's scripts run on it, and Apache Pig, downloaded as it is made ({@link PigDistribution}),
- * whose checksum its name holds. For a cluster with Floci's query engine, it gets the engine's CLI from the image
+ * whose checksum its name holds, and for one with Livy, Apache Livy's server ({@link LivyDistribution}) with Floci's
+ * command for it, by its checksum too. For a cluster with Floci's query engine, it gets the engine's CLI from the image
  * the cluster's coordinator runs, never started either, and EMR's command for it ({@link EmrQueryEngine#command}),
  * and its name holds that image's id.
  */
@@ -117,16 +118,26 @@ public class EmrReleaseImages implements ReleaseImages {
     private final ImageCacheService imageCacheService;
     private final EmulatorConfig config;
     private final PigDistribution pigDistribution;
+    private final SqoopDistribution sqoopDistribution;
+    private final HbaseDistribution hbaseDistribution;
+    private final PhoenixDistribution phoenixDistribution;
+    private final LivyDistribution livyDistribution;
 
     @Inject
     public EmrReleaseImages(ContainerLifecycleManager lifecycleManager, ContainerBuilder containerBuilder,
                             ImageCacheService imageCacheService, EmulatorConfig config,
-                            PigDistribution pigDistribution) {
+                            PigDistribution pigDistribution, SqoopDistribution sqoopDistribution,
+                            HbaseDistribution hbaseDistribution, PhoenixDistribution phoenixDistribution,
+                            LivyDistribution livyDistribution) {
         this.lifecycleManager = lifecycleManager;
         this.containerBuilder = containerBuilder;
         this.imageCacheService = imageCacheService;
         this.config = config;
         this.pigDistribution = pigDistribution;
+        this.sqoopDistribution = sqoopDistribution;
+        this.hbaseDistribution = hbaseDistribution;
+        this.phoenixDistribution = phoenixDistribution;
+        this.livyDistribution = livyDistribution;
     }
 
     /** The folder of a release's image holding the Hadoop its primary node's daemons run from, or null for its own. */
@@ -141,37 +152,63 @@ public class EmrReleaseImages implements ReleaseImages {
      * it to a registry for an image only this daemon has.
      */
     @Override
-    public String image(String releaseLabel, String sparkImage, String hiveImage, boolean withHive,
-                        boolean withPig, EmrQueryEngine queryEngine, String engineImage) {
-        List<Copy> copies = copies(releaseLabel, withHive, withPig);
-        PigDistribution pig = withPig && hadoopFolder(releaseLabel) == null ? pigDistribution : null;
-        String engine = engineImage != null ? containerBuilder.resolveImage(engineImage) : null;
+    public String image(String releaseLabel, String sparkImage, String hiveImage, Contents contents) {
+        List<Copy> copies = copies(releaseLabel, contents.hive(), contents.pig());
+        PigDistribution pig = contents.pig() && hadoopFolder(releaseLabel) == null ? pigDistribution : null;
+        SqoopDistribution sqoop = contents.sqoop() && hadoopFolder(releaseLabel) == null ? sqoopDistribution : null;
+        HbaseDistribution hbase = contents.hbase() && hadoopFolder(releaseLabel) == null ? hbaseDistribution : null;
+        PhoenixDistribution phoenix = hbase != null && contents.phoenix() ? phoenixDistribution : null;
+        LivyDistribution livy = contents.livy() && hadoopFolder(releaseLabel) == null ? livyDistribution : null;
+        boolean hbaseOnReleaseHadoop = EmrHbase.onReleaseHadoop(releaseLabel);
+        String hbaseCommand = EmrHbase.command(hbaseOnReleaseHadoop, phoenix != null);
+        EmrQueryEngine queryEngine = contents.engine();
+        String engine = contents.engineImage() != null ? containerBuilder.resolveImage(contents.engineImage()) : null;
         Copy cli = engine != null ? engineCli(queryEngine) : null;
-        // What is copied, the Pig written after it, by its checksum, and the engine's CLI with its command.
-        String content = copies + (pig != null ? "\n" + pig.identity() : "")
-                + (engine != null ? "\n" + cli + "\n" + queryEngine.command() : "");
+        String flink = contents.flinkImage() != null ? containerBuilder.resolveImage(contents.flinkImage()) : null;
+        // What is copied, the Pig and the Sqoop written after it, each by its checksum and the files Floci writes in
+        // it, with Floci's command for it, HBase and ZooKeeper, by theirs, with the Hadoop jars HBase goes without and
+        // Floci's hbase, Phoenix and its Query Server, by theirs, with Floci's command for the Query Server, Livy's
+        // server, by its checksum, with Floci's command for it, the engine's CLI with its command, and EMR's Flink with
+        // Floci's defaults for its commands.
+        String content = copies + (pig != null ? "\n" + pig.identity() + "\n" + PigDistribution.COMMAND : "")
+                + (sqoop != null ? "\n" + sqoop.identity() + "\n" + SqoopDistribution.COMMAND : "")
+                + (hbase != null ? "\n" + hbase.identity() + "\n"
+                        + (hbaseOnReleaseHadoop ? HbaseDistribution.HADOOP_JARS + "\n" : "") + hbaseCommand : "")
+                + (phoenix != null ? "\n" + phoenix.identity() + "\n" + EmrPhoenix.QUERY_SERVER_COMMAND : "")
+                + (livy != null ? "\n" + livy.identity() + "\n" + EmrLivy.SERVER_COMMAND : "")
+                + (engine != null ? "\n" + cli + "\n" + queryEngine.command() : "")
+                + (flink != null ? "\n" + EmrFlink.COPIES + "\n" + EmrFlink.DEFAULTS : "");
         String spark = containerBuilder.resolveImage(sparkImage);
         String hive = containerBuilder.resolveImage(hiveImage);
         String repository = ContainerStorageHelper.dockerName(config, COMPONENT);
         String kind = Digests.sha256Hex(releaseLabel + "\n" + spark + "\n" + hive + "\n" + content
-                + (engine != null ? "\n" + engine : "")).substring(0, 12);
+                + (engine != null ? "\n" + engine : "") + (flink != null ? "\n" + flink : "")).substring(0, 12);
         synchronized (making.computeIfAbsent(repository + ":" + kind, name -> new Object())) {
-            String sparkId = imageCacheService.resolveForLaunch(spark, ImagePullBehavior.PREFER_CACHED, null)
+            String sparkId = imageCacheService.resolveForLaunch(spark, ImagePullPolicy.PREFER_CACHED, null)
                     .imageId();
-            String hiveId = imageCacheService.resolveForLaunch(hive, ImagePullBehavior.PREFER_CACHED, null).imageId();
+            String hiveId = imageCacheService.resolveForLaunch(hive, ImagePullPolicy.PREFER_CACHED, null).imageId();
             String engineId = engine != null
-                    ? imageCacheService.resolveForLaunch(engine, ImagePullBehavior.PREFER_CACHED, null).imageId()
+                    ? imageCacheService.resolveForLaunch(engine, ImagePullPolicy.PREFER_CACHED, null).imageId()
+                    : null;
+            String flinkId = flink != null
+                    ? imageCacheService.resolveForLaunch(flink, ImagePullPolicy.PREFER_CACHED, null).imageId()
                     : null;
             String tag = releaseLabel + "-" + Digests.sha256Hex(sparkId + "\n" + hiveId + "\n" + content
-                    + (engineId != null ? "\n" + engineId : "")).substring(0, 12);
+                    + (engineId != null ? "\n" + engineId : "") + (flinkId != null ? "\n" + flinkId : ""))
+                    .substring(0, 12);
             DockerClient docker = lifecycleManager.getDockerClient();
             try {
                 return hold(docker.inspectImageCmd(repository + ":" + tag).exec().getId());
             } catch (NotFoundException e) {
                 LOG.infov("Making {0}:{1} for EMR clusters {2}, from {3} and {4}", repository, tag,
-                        (withHive ? "with Hive" : "without Hive") + (pig != null ? ", with Pig" : "")
+                        (contents.hive() ? "with Hive" : "without Hive") + (pig != null ? ", with Pig" : "")
+                                + (sqoop != null ? ", with Sqoop" : "")
+                                + (hbase != null ? ", with HBase and ZooKeeper" : "")
+                                + (phoenix != null ? ", with Phoenix and its Query Server" : "")
+                                + (livy != null ? ", with Livy's server" : "")
                                 + (engine != null ? ", with " + queryEngine.application() + "'s CLI from " + engine
-                                        : ""),
+                                        : "")
+                                + (flink != null ? ", with EMR's Flink from " + flink : ""),
                         spark, hive);
             }
             String user = docker.inspectImageCmd(sparkId).exec().getConfig().getUser();
@@ -180,11 +217,26 @@ public class EmrReleaseImages implements ReleaseImages {
             labels.put(ContainerStorageHelper.COMPONENT_LABEL, COMPONENT);
             labels.put(ContainerStorageHelper.OWNER_LABEL, ContainerStorageHelper.ownerIdentity(config));
             labels.put(KIND_LABEL, kind);
-            // Downloaded and checked before any container is made, and read again by a copy Docker makes retry.
+            // Downloaded and checked before any container is made, and read again by a copy Docker makes retry; each
+            // goes once the image is made, or a later download has failed.
+            List<Path> downloaded = new ArrayList<>();
             Path pigArchive;
+            Path sqoopArchive;
+            Path hbaseArchive;
+            Path zookeeperArchive;
+            Path phoenixArchive;
+            Path queryServerArchive;
+            Path livyArchive;
             try {
-                pigArchive = pig != null ? pig.download() : null;
+                pigArchive = pig != null ? kept(downloaded, pig.download()) : null;
+                sqoopArchive = sqoop != null ? kept(downloaded, sqoop.download()) : null;
+                hbaseArchive = hbase != null ? kept(downloaded, hbase.downloadHbase()) : null;
+                zookeeperArchive = hbase != null ? kept(downloaded, hbase.downloadZookeeper()) : null;
+                phoenixArchive = phoenix != null ? kept(downloaded, phoenix.downloadPhoenix()) : null;
+                queryServerArchive = phoenix != null ? kept(downloaded, phoenix.downloadQueryServer()) : null;
+                livyArchive = livy != null ? kept(downloaded, livy.download()) : null;
             } catch (IOException e) {
+                deleteDownloads(downloaded, repository + ":" + tag);
                 throw new UncheckedIOException(e.getMessage(), e);
             }
             String made;
@@ -204,6 +256,40 @@ public class EmrReleaseImages implements ReleaseImages {
                     RetryingTarCopier.copyBytes(docker, target, PigDistribution.COMMAND_FOLDER, PigDistribution.NAME,
                             PigDistribution.COMMAND.getBytes(StandardCharsets.UTF_8), 0755);
                 }
+                if (sqoopArchive != null) {
+                    RetryingTarCopier.copyStreamed(docker, target, SqoopDistribution.FOLDER, SqoopDistribution.HOME,
+                            out -> SqoopDistribution.write(sqoopArchive, out));
+                    RetryingTarCopier.copyBytes(docker, target, SqoopDistribution.COMMAND_FOLDER,
+                            SqoopDistribution.NAME, SqoopDistribution.COMMAND.getBytes(StandardCharsets.UTF_8), 0755);
+                }
+                if (hbaseArchive != null) {
+                    RetryingTarCopier.copyStreamed(docker, target, HbaseDistribution.HBASE.folder(),
+                            HbaseDistribution.HBASE.home(),
+                            out -> HbaseDistribution.writeHbase(hbaseArchive, out, hbaseOnReleaseHadoop));
+                    RetryingTarCopier.copyStreamed(docker, target, HbaseDistribution.ZOOKEEPER.folder(),
+                            HbaseDistribution.ZOOKEEPER.home(),
+                            out -> HbaseDistribution.writeZookeeper(zookeeperArchive, out));
+                    RetryingTarCopier.copyBytes(docker, target, EmrHbase.COMMAND_FOLDER, EmrHbase.COMMAND_NAME,
+                            hbaseCommand.getBytes(StandardCharsets.UTF_8), 0755);
+                }
+                if (phoenixArchive != null) {
+                    // The Query Server's after Phoenix's, into the same folder, so of the launchers both have, the
+                    // Query Server's daemon.py is the one its queryserver.py runs with.
+                    RetryingTarCopier.copyStreamed(docker, target, PhoenixDistribution.PHOENIX.folder(),
+                            PhoenixDistribution.PHOENIX.home(),
+                            out -> PhoenixDistribution.writePhoenix(phoenixArchive, out));
+                    RetryingTarCopier.copyStreamed(docker, target, PhoenixDistribution.QUERY_SERVER.folder(),
+                            PhoenixDistribution.QUERY_SERVER.home(),
+                            out -> PhoenixDistribution.writeQueryServer(queryServerArchive, out));
+                    RetryingTarCopier.copyBytes(docker, target, EmrPhoenix.COMMAND_FOLDER, EmrPhoenix.COMMAND_NAME,
+                            EmrPhoenix.QUERY_SERVER_COMMAND.getBytes(StandardCharsets.UTF_8), 0755);
+                }
+                if (livyArchive != null) {
+                    RetryingTarCopier.copyStreamed(docker, target, LivyDistribution.LIVY.folder(),
+                            LivyDistribution.LIVY.home(), out -> LivyDistribution.write(livyArchive, out));
+                    RetryingTarCopier.copyBytes(docker, target, EmrLivy.COMMAND_FOLDER, EmrLivy.COMMAND_NAME,
+                            EmrLivy.SERVER_COMMAND.getBytes(StandardCharsets.UTF_8), 0755);
+                }
                 if (engineId != null) {
                     String cliSource = docker.createContainerCmd(engineId).withLabels(labels).exec().getId();
                     containers.add(cliSource);
@@ -212,6 +298,17 @@ public class EmrReleaseImages implements ReleaseImages {
                                     cli));
                     RetryingTarCopier.copyBytes(docker, target, EmrQueryEngine.COMMAND_FOLDER,
                             queryEngine.commandName(), queryEngine.command().getBytes(StandardCharsets.UTF_8), 0755);
+                }
+                if (flinkId != null) {
+                    String flinkSource = docker.createContainerCmd(flinkId).withLabels(labels).exec().getId();
+                    containers.add(flinkSource);
+                    for (Copy copy : EmrFlink.COPIES) {
+                        RetryingTarCopier.copyStreamed(docker, target, copy.into(), copy.from(),
+                                out -> copy(docker.copyArchiveFromContainerCmd(flinkSource, copy.from()).exec(), out,
+                                        copy));
+                    }
+                    RetryingTarCopier.copyBytes(docker, target, EmrFlink.DEFAULTS_FOLDER, EmrFlink.DEFAULTS_NAME,
+                            EmrFlink.DEFAULTS.getBytes(StandardCharsets.UTF_8), 0644);
                 }
                 made = lifecycleManager.commit(target, repository, tag,
                         user == null || user.isBlank() ? "root" : user, labels);
@@ -224,17 +321,27 @@ public class EmrReleaseImages implements ReleaseImages {
                                 repository, tag, e.getMessage());
                     }
                 }
-                if (pigArchive != null) {
-                    try {
-                        Files.deleteIfExists(pigArchive);
-                    } catch (IOException e) {
-                        LOG.warnv("Could not remove {0}, the Apache Pig downloaded for {1}:{2}: {3}", pigArchive,
-                                repository, tag, e.getMessage());
-                    }
-                }
+                deleteDownloads(downloaded, repository + ":" + tag);
             }
             removeReplaced(docker, labels, made, repository + ":" + tag);
             return hold(made);
+        }
+    }
+
+    // A download, kept in downloaded, which go once the image they are for is made.
+    private static Path kept(List<Path> downloaded, Path download) {
+        downloaded.add(download);
+        return download;
+    }
+
+    // Removes the downloads made for the image named so, a removal that fails logged.
+    private static void deleteDownloads(List<Path> downloaded, String image) {
+        for (Path download : downloaded) {
+            try {
+                Files.deleteIfExists(download);
+            } catch (IOException e) {
+                LOG.warnv("Could not remove {0}, downloaded for {1}: {2}", download, image, e.getMessage());
+            }
         }
     }
 

@@ -10,5 +10,21 @@ import io.quarkus.runtime.annotations.RegisterForReflection;
 @RegisterForReflection
 public enum ValidationMethod {
     DNS,
-    EMAIL
+    EMAIL,
+    /** Only for the certificates CloudFront requests for a distribution tenant. */
+    HTTP;
+
+    /**
+     * The method a RequestCertificate call or a template names. HTTP is not one of them: ACM offers it only
+     * through CloudFront distribution tenants.
+     *
+     * @throws IllegalArgumentException for any other name, HTTP included
+     */
+    public static ValidationMethod requestable(String name) {
+        ValidationMethod method = valueOf(name);
+        if (method == HTTP) {
+            throw new IllegalArgumentException("HTTP validation is requested through CloudFront");
+        }
+        return method;
+    }
 }

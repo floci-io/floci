@@ -26,9 +26,6 @@ final class PaymentCryptographyTr31 {
     /** The initialization vector block of the type D key derivation. */
     private static final String AES_IV_CONST = "80000000000000000000000000000000";
 
-    /** The reduction constant of Triple DES. */
-    private static final String TDEA_RB = "000000000000001B";
-
     /** The length of the header, in characters. */
     private static final int HEADER_LENGTH = 16;
 
@@ -404,12 +401,8 @@ final class PaymentCryptographyTr31 {
      * padded with the second, which is what the reference implementation does.
      */
     private static byte[][] masksOf(byte[] macKey, boolean aes) {
-        if (aes) {
-            byte[][] subkeys = PaymentCryptographyCrypto.cmacSubkeys(macKey);
-            return new byte[][] {subkeys[0], subkeys[1]};
-        }
-        byte[] subkeys = cmacSubkeys(macKey, 8, TDEA_RB);
-        return new byte[][] {Arrays.copyOfRange(subkeys, 0, 8), Arrays.copyOfRange(subkeys, 8, 16)};
+        return aes ? PaymentCryptographyCrypto.cmacSubkeys(macKey)
+                : PaymentCryptographyCrypto.cmacSubkeysTdes(macKey);
     }
 
     /**
@@ -519,7 +512,7 @@ final class PaymentCryptographyTr31 {
         }
         byte[] wide = Ciphers.widenTdesKey(protectionKey);
         int parts = bits == 192 ? 3 : 2;
-        byte[] seed = Arrays.copyOfRange(cmacSubkeys(wide, 8, TDEA_RB), 0, 8);
+        byte[] seed = PaymentCryptographyCrypto.cmacSubkeysTdes(wide)[0];
         byte[] encryptionKey = new byte[parts * 8];
         byte[] macKey = new byte[parts * 8];
         for (int counter = 1; counter <= parts; counter++) {
@@ -540,40 +533,6 @@ final class PaymentCryptographyTr31 {
         String keyLength = bits == 192 ? "00C0" : "0080";
         return (counter < 10 ? "0" + counter : Integer.toString(counter))
                 + use + "00" + algorithm + keyLength;
-    }
-
-    /**
-     * The CMAC subkeys of a TDES key.
-     *
-     * <p>The reduction constant of Triple DES is the whole buffer, which is what the reference
-     * implementation does, and it is not the top bit alone.
-     */
-    private static byte[] cmacSubkeys(byte[] key, int blockSize, String rbHex) {
-        byte[] s = Ciphers.tdes3Encrypt(new byte[blockSize], key);
-        byte[] rb = fromHex(rbHex);
-        byte[] k1 = shiftXor(s, rb);
-        byte[] k2 = shiftXor(k1, rb);
-        byte[] out = new byte[k1.length + k2.length];
-        System.arraycopy(k1, 0, out, 0, k1.length);
-        System.arraycopy(k2, 0, out, k1.length, k2.length);
-        return out;
-    }
-
-    /** A left shift by one bit, then the reduction constant when the top bit was set. */
-    private static byte[] shiftXor(byte[] value, byte[] rb) {
-        byte[] out = new byte[value.length];
-        int carry = 0;
-        for (int i = value.length - 1; i >= 0; i--) {
-            int nextCarry = (value[i] & 0x80) != 0 ? 1 : 0;
-            out[i] = (byte) (((value[i] << 1) | carry) & 0xff);
-            carry = nextCarry;
-        }
-        if ((value[0] & 0x80) != 0) {
-            for (int i = 0; i < out.length; i++) {
-                out[i] ^= rb[i % rb.length];
-            }
-        }
-        return out;
     }
 
     /** One part of the derivation: the protection key encrypts the seeded constant. */

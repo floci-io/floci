@@ -1,6 +1,5 @@
 package io.floci.aws.services.aps;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -22,6 +21,7 @@ import software.amazon.awssdk.services.amp.AmpClient;
 import software.amazon.awssdk.services.amp.model.ConflictException;
 import software.amazon.awssdk.services.amp.model.CreateWorkspaceResponse;
 import software.amazon.awssdk.services.amp.model.ValidationException;
+import tools.jackson.core.type.TypeReference;
 
 import java.net.URI;
 import java.util.HashSet;

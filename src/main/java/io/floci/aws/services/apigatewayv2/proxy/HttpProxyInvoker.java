@@ -7,6 +7,7 @@ import io.floci.aws.services.apigatewayv2.model.Integration;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLParameters;
@@ -345,7 +346,7 @@ public class HttpProxyInvoker {
             mapper.apply(integration.getRequestParameters(), builder, ctx);
             finalUrl = buildFinalUrl(builder);
             pinned = finalUrl.startsWith("http://") && (hasHeader(builder, "Host") || isNamedHost(finalUrl));
-        } catch (IllegalArgumentException e) {
+        } catch (IllegalArgumentException | JacksonException e) {
             LOG.warnv("HTTP_PROXY: invalid target URL: {0}", e.getMessage());
             return errorResult("Bad Gateway: invalid target URL: " + e.getMessage());
         }

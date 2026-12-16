@@ -1,7 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.PartitionMatrix;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -12,6 +10,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
@@ -74,7 +73,7 @@ class PartitionUnknownRegionIntegrationTest {
     void anUnclaimedCborRequestSignedForAnUnknownRegionGetsTheCborSignatureError(boolean rpcV2) throws Exception {
         // An unrecognised Smithy-Protocol leaves it to its route to claim, which has to happen before
         // the Region check picks the error format.
-        ObjectMapper cbor = new ObjectMapper(new CBORFactory());
+        ObjectMapper cbor = JacksonConfig.cborMapper();
         String mediaType = rpcV2 ? "application/cbor" : "application/x-amz-cbor-1.1";
         RequestSpecification request = given().contentType(mediaType).accept(mediaType)
                 .header("Authorization", PartitionMatrix.sigV4Auth(UNKNOWN, "monitoring"))
@@ -87,7 +86,7 @@ class PartitionUnknownRegionIntegrationTest {
                 ? "/service/GraniteServiceVersion20100801/operation/ListMetrics" : "/").then().statusCode(400)
                 .contentType(mediaType).header("x-amzn-query-error", equalTo("InvalidSignatureException;Sender"))
                 .extract().asByteArray();
-        assertEquals("InvalidSignatureException", cbor.readTree(response).path("__type").asText());
+        assertEquals("InvalidSignatureException", cbor.readTree(response).path("__type").asString());
     }
 
     @Test

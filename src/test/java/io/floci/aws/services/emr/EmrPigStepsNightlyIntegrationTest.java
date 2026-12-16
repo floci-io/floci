@@ -1,7 +1,7 @@
 package io.floci.aws.services.emr;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JacksonExceptions;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.CloudFormationSettingsProfile;
 import io.floci.aws.testing.DockerAvailability;
@@ -22,8 +22,10 @@ import software.amazon.awssdk.core.sync.RequestBody;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.s3.S3Client;
 import software.amazon.awssdk.services.s3.model.S3Object;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
-import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.util.HashMap;
 import java.util.Map;
@@ -51,7 +53,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @Timeout(value = 30, unit = TimeUnit.MINUTES)
 class EmrPigStepsNightlyIntegrationTest {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String PIG = "[{\"Name\":\"Hadoop\"},{\"Name\":\"Pig\"}]";
     private static final String ROWS = "a,1\nb,2\nc,3\na,4\n";
     // Sums each key's values through a shuffle, then orders the sums through another, as Pig's GROUP and ORDER do.
@@ -128,8 +130,8 @@ class EmrPigStepsNightlyIntegrationTest {
                 .put("LogUri", s3Uri("logs/"));
         try {
             request.set("Applications", JSON.readTree(PIG));
-        } catch (IOException e) {
-            throw new UncheckedIOException(e);
+        } catch (JacksonException e) {
+            throw new UncheckedIOException(JacksonExceptions.asIOException(e));
         }
         request.putObject("Instances").put("KeepJobFlowAliveWhenNoSteps", true).putArray("InstanceGroups")
                 .addObject().put("Name", "primary").put("InstanceRole", "MASTER").put("InstanceType", "m5.xlarge")

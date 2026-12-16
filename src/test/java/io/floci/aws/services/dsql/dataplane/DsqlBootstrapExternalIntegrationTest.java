@@ -1,5 +1,6 @@
 package io.floci.aws.services.dsql.dataplane;
 
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.dsql.ExternalPostgresServer;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -9,7 +10,6 @@ import org.junit.jupiter.api.TestInstance;
 import org.opentest4j.TestAbortedException;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -347,6 +347,6 @@ class DsqlBootstrapExternalIntegrationTest {
     }
 
     private Connection connect(String database, String user) throws SQLException {
-        return DriverManager.getConnection(server.jdbcUrl(database), user, "");
+        return JdbcConnections.open(server.jdbcUrl(database), user, "");
     }
 }

@@ -4,6 +4,7 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.ExposedPort;
+import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.api.model.Ports;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -11,6 +12,8 @@ import org.jboss.logging.Logger;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
@@ -94,6 +97,45 @@ public class CurrentContainerNetworkResolver {
         OptionalInt resolvedPublishedPort = detectPublishedPort(containerPort);
         OptionalInt publishedPort = cachedPublishedPorts.putIfAbsent(containerPort, resolvedPublishedPort);
         return publishedPort == null ? resolvedPublishedPort : publishedPort;
+    }
+
+    /**
+     * How Floci's own container publishes {@code containerPort}: whether it shares the host's network,
+     * and the host addresses Docker bound the port on, none when it is not published. Empty when Floci
+     * is not in a container or its container cannot be inspected. Not cached; its one caller keeps the
+     * answer.
+     */
+    public Optional<OwnPortPublication> resolveOwnPortPublication(int containerPort) {
+        if (!containerDetector.isRunningInContainer()) {
+            return Optional.empty();
+        }
+        String containerId = currentContainerId();
+        if (containerId.isBlank()) {
+            LOG.warn("Could not determine Floci's own container id from /etc/hostname");
+            return Optional.empty();
+        }
+        try {
+            InspectContainerResponse inspect = dockerClient.inspectContainerCmd(containerId).exec();
+            HostConfig hostConfig = inspect.getHostConfig();
+            boolean hostNetwork = hostConfig != null && "host".equals(hostConfig.getNetworkMode());
+            Ports ports = inspect.getNetworkSettings() == null ? null : inspect.getNetworkSettings().getPorts();
+            Ports.Binding[] bindings = ports == null || ports.getBindings() == null
+                    ? null
+                    : ports.getBindings().get(ExposedPort.tcp(containerPort));
+            List<String> hostIps = new ArrayList<>();
+            if (bindings != null) {
+                for (Ports.Binding binding : bindings) {
+                    if (binding != null) {
+                        hostIps.add(binding.getHostIp() == null ? "" : binding.getHostIp());
+                    }
+                }
+            }
+            return Optional.of(new OwnPortPublication(hostNetwork, List.copyOf(hostIps)));
+        } catch (Exception e) {
+            LOG.warnv(e, "Could not inspect Floci''s own container {0} for port {1}: {2}", containerId,
+                    String.valueOf(containerPort), e.getMessage());
+            return Optional.empty();
+        }
     }
 
     Optional<CurrentContainerNetwork> resolve() {
@@ -237,5 +279,14 @@ public class CurrentContainerNetworkResolver {
     }
 
     record CurrentContainerNetwork(String name, String ipAddress) {
+    }
+
+    /**
+     * How Floci's own container publishes one port.
+     *
+     * @param hostNetwork whether the container shares the host's network, where nothing is published
+     * @param hostIps the host address of each binding, blank for one Docker reports without an address
+     */
+    public record OwnPortPublication(boolean hostNetwork, List<String> hostIps) {
     }
 }

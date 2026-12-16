@@ -24,6 +24,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
+import java.util.function.Consumer;
 
 /**
  * Serves the real Maven repository wire protocol behind the URL {@code GetRepositoryEndpoint}
@@ -50,15 +51,18 @@ public class CodeArtifactMavenController {
     private final ReposiliteSidecarClient reposilite;
     private final CodeArtifactMavenExternalConnectionImporter externalConnectionImporter;
     private final CodeArtifactMavenUpstreamRepositoryImporter upstreamRepositoryImporter;
+    private final CodeArtifactPackageAuthorizer packageAuthorizer;
 
     @Inject
     public CodeArtifactMavenController(CodeArtifactService service, ReposiliteSidecarClient reposilite,
                                         CodeArtifactMavenExternalConnectionImporter externalConnectionImporter,
-                                        CodeArtifactMavenUpstreamRepositoryImporter upstreamRepositoryImporter) {
+                                        CodeArtifactMavenUpstreamRepositoryImporter upstreamRepositoryImporter,
+                                        CodeArtifactPackageAuthorizer packageAuthorizer) {
         this.service = service;
         this.reposilite = reposilite;
         this.externalConnectionImporter = externalConnectionImporter;
         this.upstreamRepositoryImporter = upstreamRepositoryImporter;
+        this.packageAuthorizer = packageAuthorizer;
     }
 
     @PUT
@@ -66,7 +70,15 @@ public class CodeArtifactMavenController {
     public Response deploy(@Context HttpHeaders headers, @PathParam("domain") String domain,
                             @PathParam("repository") String repository, @PathParam("gav") String gav,
                             InputStream body) {
-        MavenRequestScope scope = requireScope(headers, domain, repository);
+        // Checked on each package the path reads as (publishCheckedPackages), and allowed when the caller may publish
+        // under one of them: a maven-metadata.xml under a directory ending in -SNAPSHOT is one file, either a
+        // snapshot's version metadata or the artifact metadata of an artifact whose name ends in -SNAPSHOT, so the
+        // caller of either package may write it, where requiring both would refuse every snapshot deploy a
+        // package-scoped grant allows.
+        MavenRequestScope scope = requireScope(headers, domain, repository,
+                token -> packageAuthorizer.requirePublish(token, domain, repository, "maven",
+                        publishCheckedPackages(gav).stream()
+                                .map(c -> new CodeArtifactPackageAuthorizer.PackageName(c[0], c[1])).toList()));
         Optional<String[]> coordinate = parseNamespaceAndPackageName(gav);
         // A package whose origin configuration sets publish:BLOCK refuses every mvn deploy, the
         // same way PublishPackageVersion refuses it for the generic format. The restriction is
@@ -182,6 +194,9 @@ public class CodeArtifactMavenController {
      */
     static Optional<String[]> parseNamespaceAndPackageName(String gav) {
         String[] segments = gav.split("/");
+        if (segments.length == 0) {
+            return Optional.empty();
+        }
         boolean metadataFile = isMavenMetadataFile(segments[segments.length - 1]);
         boolean versionLevelMetadata = metadataFile && segments.length >= 4
                 && segments[segments.length - 2].endsWith("-SNAPSHOT");
@@ -230,7 +245,8 @@ public class CodeArtifactMavenController {
     @Produces(MediaType.WILDCARD)
     public Response fetch(@Context HttpHeaders headers, @PathParam("domain") String domain,
                            @PathParam("repository") String repository, @PathParam("gav") String gav) {
-        MavenRequestScope scope = requireScope(headers, domain, repository);
+        MavenRequestScope scope = requireScope(headers, domain, repository,
+                token -> packageAuthorizer.requireRead(token, domain, repository));
         if (!isDownloadable(scope, domain, repository, gav)) {
             return Response.status(Response.Status.NOT_FOUND).build();
         }
@@ -252,7 +268,8 @@ public class CodeArtifactMavenController {
     @HEAD
     public Response head(@Context HttpHeaders headers, @PathParam("domain") String domain,
                           @PathParam("repository") String repository, @PathParam("gav") String gav) {
-        MavenRequestScope scope = requireScope(headers, domain, repository);
+        MavenRequestScope scope = requireScope(headers, domain, repository,
+                token -> packageAuthorizer.requireRead(token, domain, repository));
         if (!isDownloadable(scope, domain, repository, gav)) {
             return Response.status(Response.Status.NOT_FOUND).build();
         }
@@ -315,10 +332,16 @@ public class CodeArtifactMavenController {
 
     private record MavenRequestScope(String repoId, String region, String owner) {}
 
-    private MavenRequestScope requireScope(HttpHeaders headers, String domain, String repository) {
+    /**
+     * The token's scope, the request it carries checked first by {@code check} (a read, or a publish of the package its
+     * path names), before the repository is looked for; 401 for no live token.
+     */
+    private MavenRequestScope requireScope(HttpHeaders headers, String domain, String repository,
+                                           Consumer<AuthorizationTokenScope> check) {
         String token = CodeArtifactTokenExtractor.extractToken(headers);
         AuthorizationTokenScope scope = service.resolveAuthorizationToken(token, domain)
                 .orElseThrow(() -> new NotAuthorizedException("Basic realm=\"floci-codeartifact\""));
+        check.accept(scope);
         String repoId;
         try {
             repoId = service.ensureFormatContainerId("maven", scope.region(), domain, scope.owner(), repository);

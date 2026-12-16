@@ -1,6 +1,5 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.PropertyChanges;
 import io.floci.aws.services.cloudformation.provisioners.PropertyChanges.Kind;
@@ -11,6 +10,7 @@ import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -105,7 +105,7 @@ class CfnPropertyChangesIntegrationTest {
     }
 
     /** What one provision call saw, read before the real provisioner runs. */
-    private record Seen(String stack, boolean isUpdate, List<String> contextDropped,
+    private record Seen(String stack, boolean isUpdate, List<String> derivedDropped,
                         PropertyChanges changes) {
     }
 
@@ -123,7 +123,8 @@ class CfnPropertyChangesIntegrationTest {
             JsonNode props = invocation.getArgument(1);
             ProvisionContext ctx = invocation.getArgument(2);
             seen.add(new Seen(ctx.stackName(), ctx.isUpdate(),
-                    new ArrayList<>(ctx.droppedProperties(props)), ctx.changes()));
+                    new ArrayList<>(PropertyChanges.between("AWS::SQS::Queue", ctx.isUpdate(),
+                            ctx.priorProperties(), props).dropped()), ctx.changes()));
             Object result = invocation.callRealMethod();
             if (overwriteId) {
                 resource.setPhysicalId(physicalIdAfterProvision);
@@ -153,11 +154,11 @@ class CfnPropertyChangesIntegrationTest {
         assertEquals(2, forStack.size(), "one provision call for the create, one for the update");
         Seen update = forStack.get(1);
         assertFalse(update.isUpdate(), "a resource without a physical id is not an update");
-        assertEquals(List.of(), update.contextDropped());
+        assertEquals(List.of(), update.derivedDropped());
         PropertyChanges changes = update.changes();
         assertNotNull(changes, "the engine supplies the object on every call");
         assertEquals(List.of(), List.copyOf(changes.dropped()),
-                "the engine agrees with the context that nothing is dropped");
+                "the engine agrees with the derived set that nothing is dropped");
         assertEquals(Set.of(), changes.changed());
         assertEquals(Set.of(), changes.unchanged());
         assertEquals(Set.of("QueueName", "VisibilityTimeout"), changes.added(),
@@ -172,9 +173,9 @@ class CfnPropertyChangesIntegrationTest {
         assertEquals(2, forStack.size());
         Seen update = forStack.get(1);
         assertTrue(update.isUpdate());
-        assertEquals(List.of("DelaySeconds"), update.contextDropped());
+        assertEquals(List.of("DelaySeconds"), update.derivedDropped());
         assertNotNull(update.changes());
-        assertEquals(update.contextDropped(), List.copyOf(update.changes().dropped()));
+        assertEquals(update.derivedDropped(), List.copyOf(update.changes().dropped()));
     }
 
     @Test

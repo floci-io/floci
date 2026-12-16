@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudtrail;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.cloudtrail.model.Trail;
 import io.quarkus.test.junit.QuarkusMock;
@@ -9,6 +8,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -63,7 +64,7 @@ class CloudTrailLogWriterRequeueTest {
                 bucket, null, null, true, false, region, false, false, false, false);
         CloudTrailService.TrailKey key = new CloudTrailService.TrailKey(region, trailName, region);
 
-        ObjectMapper mapper = new ObjectMapper();
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
         List<ObjectNode> pending = new ArrayList<>(List.of(mapper.createObjectNode().put("eventName", "PutObject")));
 
         CloudTrailService mockService = mock(CloudTrailService.class);

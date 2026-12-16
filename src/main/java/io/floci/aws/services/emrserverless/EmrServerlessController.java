@@ -1,5 +1,6 @@
 package io.floci.aws.services.emrserverless;
 
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.SparkConnectEndpoint;
@@ -51,7 +52,7 @@ import java.util.List;
 
 @Path("/_emrserverless/applications")
 @ApplicationScoped
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class EmrServerlessController {
 

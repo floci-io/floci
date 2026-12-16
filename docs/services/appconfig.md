@@ -11,6 +11,23 @@ their region explicitly in all storage modes.
 
 The management plane allows you to create and manage applications, environments, configuration profiles, and hosted configuration versions.
 
+Both `CreateHostedConfigurationVersion` and `GetHostedConfigurationVersion` return a `VersionNumber`.
+Pass that number as the optional `LatestVersionNumber` on your next `CreateHostedConfigurationVersion`
+call for the same profile. If another writer has since created a version, Floci rejects the write
+with `ConflictException` (HTTP 409).
+
+Hosted versions can carry an optional `VersionLabel`, unique within their configuration profile.
+Create and get return the label alongside the content. `ListHostedConfigurationVersions` accepts
+an exact label or a prefix ending in `*` and returns matching versions across pages.
+`StartDeployment` accepts a hosted version number or an exact label. Deployment details and summaries
+return the resolved version number and its optional label. When `GetLatestConfiguration` serves new
+content, its `Version-Label` header carries the stored label if one exists. Legacy `GetConfiguration`
+returns the deployed numeric selector in `Configuration-Version`, preserving leading zeroes.
+New deployments resolve labels at admission. Previously stored numeric selectors keep their original
+meaning if a matching label is added later. An older deployment that stored only a nonnumeric label
+has to be redeployed to establish its version. Deleting a hosted version frees its label for reuse.
+Existing deployments keep their original version number.
+
 ### Supported Operations
 
 - `CreateApplication`
@@ -28,6 +45,7 @@ The management plane allows you to create and manage applications, environments,
 - `DeleteConfigurationProfile`
 - `CreateHostedConfigurationVersion`
 - `GetHostedConfigurationVersion`
+- `ListHostedConfigurationVersions`
 - `DeleteHostedConfigurationVersion`
 - `CreateDeploymentStrategy`
 - `GetDeploymentStrategy`
@@ -63,6 +81,12 @@ those `TagResource` and `UntagResource` change, are returned by `ListTagsForReso
 `aws:ResourceTag` conditions, not by the resource's own reads. `Tags` that are not a map of strings return
 `BadRequestException`. `TagResource` on a configuration profile, deployment strategy, extension or extension
 association ARN is accepted and not stored, and `ListTagsForResource` returns no tags for it.
+
+With [IAM enforcement](iam.md#iam-enforcement-mode) on, `GetDeployment` and `StopDeployment` are checked on the
+deployment's ARN, `application/<application id>/environment/<environment id>/deployment/<number>`, beside its
+application and environment, as the Service Reference gives it; a number written with leading zeroes names the same
+deployment.
+
 `StartDeployment` and `GetDeployment` return the deployed profile's name and location URI as
 `ConfigurationName` and `ConfigurationLocationUri`. Deployments stored by earlier Floci versions did not
 record them, so on those neither is set.
@@ -80,8 +104,11 @@ format and survive restart. Gradual per-client rollout and alarm evaluation are 
 
 `StopDeployment` with `AllowRevert=true` returns an in-progress deployment as `ROLLED_BACK`
 or a completed deployment as `REVERTED`, restoring the previous available configuration
-for that environment and profile. It rejects older deployments while a newer one is
-active, and rejects completed deployments outside their 72-hour revert window.
+for that environment and profile. Reverting a completed deployment preserves its original
+`CompletedAt` timestamp. Rolling back an in-progress deployment leaves `CompletedAt`
+unset. Both behaviors are visible in the stop, get and list responses.
+The operation rejects older deployments while a newer one is active, and rejects
+completed deployments outside their 72-hour revert window.
 If the previous hosted configuration version has been deleted, the stop is rejected
 with `BadRequestException` before changing the active version or stopping the deployment.
 Older persisted deployments without completion timestamps cannot be reverted because

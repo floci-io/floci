@@ -1,9 +1,10 @@
 package io.floci.aws.core.storage;
 
-import com.fasterxml.jackson.core.type.TypeReference;
+import io.floci.core.storage.PersistentStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
 import java.util.List;

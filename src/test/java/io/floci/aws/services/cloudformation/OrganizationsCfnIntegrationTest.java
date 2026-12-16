@@ -1,7 +1,8 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -13,6 +14,7 @@ import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Duration;
 import java.util.List;
@@ -142,15 +144,13 @@ class OrganizationsCfnIntegrationTest {
         RestAssuredJsonUtils.configureAwsContentTypes();
     }
 
-    private static String authorization() {
-        return "AWS4-HMAC-SHA256 Credential=" + MANAGEMENT_ACCOUNT
-                + "/20260823/us-east-1/organizations/aws4_request, SignedHeaders=host, Signature=abc";
+    private static String authorization(String service) {
+        return EnforcementFixtures.auth(MANAGEMENT_ACCOUNT, "20260823", "us-east-1", service);
     }
 
     private static Response cloudFormation(String action, String... formParams) {
         RequestSpecification request = given()
-                .header("Authorization", "AWS4-HMAC-SHA256 Credential=" + MANAGEMENT_ACCOUNT
-                        + "/20260823/us-east-1/cloudformation/aws4_request, SignedHeaders=host, Signature=abc")
+                .header("Authorization", authorization("cloudformation"))
                 .contentType("application/x-www-form-urlencoded")
                 .formParam("Action", action);
         for (int i = 0; i < formParams.length; i += 2) {
@@ -161,7 +161,7 @@ class OrganizationsCfnIntegrationTest {
 
     private static Response organizations(String action, String body) {
         return given()
-                .header("Authorization", authorization())
+                .header("Authorization", authorization("organizations"))
                 .header("X-Amz-Target", ORGANIZATIONS_TARGET + action)
                 .contentType(JSON_1_1)
                 .body(body)
@@ -191,7 +191,7 @@ class OrganizationsCfnIntegrationTest {
      * the same operation: the SCP arrives in an update once EnablePolicyType has run.
      */
     private static String templateWithoutScp() throws Exception {
-        ObjectNode template = (ObjectNode) new ObjectMapper().readTree(TEMPLATE);
+        ObjectNode template = (ObjectNode) JacksonConfig.jsonMapper().readTree(TEMPLATE);
         ((ObjectNode) template.get("Resources")).remove("Scp");
         ((ObjectNode) template.get("Outputs")).remove(List.of("PolicyId", "PolicyArn", "PolicyAwsManaged"));
         return template.toString();
@@ -361,10 +361,7 @@ class OrganizationsCfnIntegrationTest {
     @Test
     @Order(9)
     void deleteStackTearsTheOrganizationDown() {
-        cloudFormation("DeleteStack", "StackName", STACK_NAME).then().statusCode(200);
-
-        await().atMost(Duration.ofSeconds(30)).pollInterval(200, TimeUnit.MILLISECONDS).until(() ->
-                organizations("DescribeOrganization", "{}").statusCode() == 400);
+        CfnStackWaits.deleteStack(STACK_NAME, authorization("cloudformation"), Duration.ofSeconds(30));
 
         organizations("DescribeOrganization", "{}")
                 .then().statusCode(400)

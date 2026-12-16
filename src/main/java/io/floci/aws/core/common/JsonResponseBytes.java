@@ -1,7 +1,7 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.ObjectMapper;
 
 public final class JsonResponseBytes {
 

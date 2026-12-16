@@ -1,10 +1,8 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.bedrockagentcorecontrol.model.AgentRuntime;
 import io.floci.aws.services.bedrockagentcorecontrol.model.AgentRuntimeEndpoint;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
@@ -12,7 +10,10 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.BedrockAgentCoreCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ProvisionContext;
 import io.floci.aws.testing.MutableClock;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -28,7 +29,7 @@ class BedrockAgentCoreRuntimeArnTest {
 
     private static final String REGION = "us-east-1";
     private static final String PREFIX = "arn:aws:bedrock-agentcore:us-east-1:000000000000:runtime/";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final RegionResolver resolver = new RegionResolver(REGION, "000000000000");
     private final BedrockAgentCoreControlService service = new BedrockAgentCoreControlService(
             new InMemoryStorage<>(), resolver, null, new MutableClock());
@@ -123,17 +124,24 @@ class BedrockAgentCoreRuntimeArnTest {
                 resolver.buildArn("bedrock-agentcore", REGION, "agent/missing-uuid:1")));
     }
 
+    /**
+     * The {@code agent/<uuid>} ARN Floci minted before it wrote AgentCore's own {@code runtime/<id>} names no runtime,
+     * even while the runtime it once named exists.
+     */
     @Test
-    void legacyRuntimeExistenceFollowsItsStoredUuidAndDeletion() {
+    void aLegacyRuntimeArnNamesNoRuntime() {
         AgentRuntime runtime = create("legacyRuntime");
-        String arn = resolver.buildArn("bedrock-agentcore", REGION, "agent/" + runtime.getUuid() + ":1");
-        assertTrue(service.runtimeArnExists(REGION, arn));
-        service.deleteAgentRuntime(runtime.getAgentRuntimeId(), null, REGION);
-        assertFalse(service.runtimeArnExists(REGION, arn));
+        assertFalse(service.runtimeArnExists(REGION,
+                resolver.buildArn("bedrock-agentcore", REGION, "agent/" + runtime.getUuid() + ":1")));
+        assertTrue(service.runtimeArnExists(REGION, service.arn(runtime, REGION)));
     }
 
+    /**
+     * The tag routes and a runtime looked up by ARN refuse the {@code agent/<uuid>} and {@code agentEndpoint/<uuid>}
+     * forms, which name no AWS resource, and leave the runtime and endpoint they once named as they are.
+     */
     @Test
-    void legacyRuntimeAndEndpointTagsRemainSeparate() {
+    void theTagRoutesAndTheRuntimeLookupRefuseTheLegacyForms() {
         AgentRuntime runtime = create("legacyTags");
         AgentRuntimeEndpoint endpoint = service.createEndpoint(runtime.getAgentRuntimeId(), "prod",
                 null, null, null, REGION);
@@ -142,11 +150,16 @@ class BedrockAgentCoreRuntimeArnTest {
         BedrockAgentCoreTagHandler handler = new BedrockAgentCoreTagHandler(service,
                 mock(BedrockAgentCoreGatewayService.class), mock(BedrockAgentCoreMemoryService.class),
                 mock(BedrockAgentCoreHarnessRegistry.class), resolver);
-        handler.tagResource(REGION, runtimeArn, Map.of("scope", "runtime"));
-        handler.tagResource(REGION, endpointArn, Map.of("scope", "endpoint"));
-        assertEquals(Map.of("scope", "runtime"), handler.listTags(REGION, runtimeArn));
-        assertEquals(Map.of("scope", "endpoint"), handler.listTags(REGION, endpointArn));
-        assertEquals(runtime.getAgentRuntimeId(), service.getAgentRuntimeByArn(REGION, runtimeArn).getAgentRuntimeId());
+
+        for (String arn : List.of(runtimeArn, endpointArn)) {
+            assertEquals("ValidationException", assertThrows(AwsException.class,
+                    () -> handler.tagResource(REGION, arn, Map.of("scope", "legacy"))).getErrorCode());
+        }
+        assertEquals("ValidationException", assertThrows(AwsException.class,
+                () -> service.getAgentRuntimeByArn(REGION, runtimeArn)).getErrorCode());
+        assertTrue(handler.listTags(REGION, service.arn(runtime, REGION)).isEmpty());
+        assertTrue(handler.listTags(REGION, service.endpointArn(runtime.getAgentRuntimeId(), endpoint, REGION))
+                .isEmpty());
     }
 
     @Test

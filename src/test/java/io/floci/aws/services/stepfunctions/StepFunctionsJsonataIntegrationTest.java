@@ -1,8 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -13,6 +11,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -30,7 +31,7 @@ class StepFunctionsJsonataIntegrationTest {
     private static final String SFN_CONTENT_TYPE = "application/x-amz-json-1.0";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/test-role";
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     @ParameterizedTest
     @ValueSource(ints = {0, 1, 3})
@@ -117,8 +118,8 @@ class StepFunctionsJsonataIntegrationTest {
         String smArn = createStateMachine("jsonata-string-large-whole-number", definition);
         JsonNode output = objectMapper.readTree(waitForExecution(startExecution(smArn, "{}")));
 
-        assertEquals("100000000000000000000", output.get("underTheBoundary").asText());
-        assertEquals("1e+21", output.get("atTheBoundary").asText());
+        assertEquals("100000000000000000000", output.get("underTheBoundary").asString());
+        assertEquals("1e+21", output.get("atTheBoundary").asString());
     }
 
     @Test
@@ -1527,10 +1528,10 @@ class StepFunctionsJsonataIntegrationTest {
         String execArn = startExecution(smArn, "{}");
         String output = waitForExecution(execArn);
 
-        JsonNode items = new ObjectMapper().readTree(output);
+        JsonNode items = JacksonConfig.jsonMapper().readTree(output);
         assertEquals(2, items.size(), "the quoted line break must not split the record: " + output);
-        assertEquals("first line\nsecond line", items.get(0).path("note").asText());
-        assertEquals("plain", items.get(1).path("note").asText());
+        assertEquals("first line\nsecond line", items.get(0).path("note").asString());
+        assertEquals("plain", items.get(1).path("note").asString());
     }
 
     /**
@@ -1594,14 +1595,14 @@ class StepFunctionsJsonataIntegrationTest {
         String execArn = startExecution(smArn, "{}");
         String output = waitForExecution(execArn);
 
-        JsonNode items = new ObjectMapper().readTree(output);
+        JsonNode items = JacksonConfig.jsonMapper().readTree(output);
         assertEquals(1, items.size(), "the quoted newline must not split the record: " + output);
         JsonNode item = items.get(0);
-        assertEquals("abc", item.path("MyLetters").asText());
+        assertEquals("abc", item.path("MyLetters").asString());
         assertEquals(123, item.path("MyNumbers").asInt());
         assertEquals("This string contains commas, a double quotation marks (\"), "
-                + "and a newline (\n)", item.path("MyString").asText());
-        assertEquals("MyValue", item.path("MyObject").path("MyKey").asText(),
+                + "and a newline (\n)", item.path("MyString").asString());
+        assertEquals("MyValue", item.path("MyObject").path("MyKey").asString(),
                 "doubled quotes in an unquoted field must survive: " + output);
         assertEquals(3, item.path("MyArray").size());
         assertEquals(1, item.path("MyArray").get(0).asInt());
@@ -1653,13 +1654,13 @@ class StepFunctionsJsonataIntegrationTest {
         String execArn = startExecution(smArn, "{}");
         String output = waitForExecution(execArn);
 
-        JsonNode items = new ObjectMapper().readTree(output);
+        JsonNode items = JacksonConfig.jsonMapper().readTree(output);
         assertEquals(2, items.size(), output);
-        assertEquals("C:\\Program Files\\MyApp.exe", items.get(0).path("path").asText());
-        assertEquals("a\"quoted\" word", items.get(0).path("note").asText());
-        assertEquals("second,field", items.get(1).path("path").asText(),
+        assertEquals("C:\\Program Files\\MyApp.exe", items.get(0).path("path").asString());
+        assertEquals("a\"quoted\" word", items.get(0).path("note").asString());
+        assertEquals("second,field", items.get(1).path("path").asString(),
                 "an escaped delimiter must not split the field: " + output);
-        assertEquals("dropped" + "zslash", items.get(1).path("note").asText());
+        assertEquals("dropped" + "zslash", items.get(1).path("note").asString());
     }
 
     @Test
@@ -1695,7 +1696,7 @@ class StepFunctionsJsonataIntegrationTest {
         String smArn = createStateMachine("map-item-batcher-max-items", definition);
         String execArn = startExecution(smArn, "{}");
         String output = waitForExecution(execArn);
-        JsonNode batches = new ObjectMapper().readTree(output);
+        JsonNode batches = JacksonConfig.jsonMapper().readTree(output);
 
         assertEquals(3, batches.size());
         assertEquals(2, batches.get(0).path("Items").size());
@@ -1737,11 +1738,11 @@ class StepFunctionsJsonataIntegrationTest {
         String smArn = createStateMachine("map-item-batcher-batch-input", definition);
         String execArn = startExecution(smArn, "{}");
         String output = waitForExecution(execArn);
-        JsonNode batches = new ObjectMapper().readTree(output);
+        JsonNode batches = JacksonConfig.jsonMapper().readTree(output);
 
         assertEquals(3, batches.size());
         for (JsonNode batch : batches) {
-            assertEquals("nightly", batch.path("BatchInput").path("runType").asText());
+            assertEquals("nightly", batch.path("BatchInput").path("runType").asString());
         }
     }
 
@@ -1778,7 +1779,7 @@ class StepFunctionsJsonataIntegrationTest {
         String smArn = createStateMachine("map-item-batcher-max-bytes", definition);
         String execArn = startExecution(smArn, "{}");
         String output = waitForExecution(execArn);
-        JsonNode batches = new ObjectMapper().readTree(output);
+        JsonNode batches = JacksonConfig.jsonMapper().readTree(output);
 
         assertTrue(batches.size() > 1, "expected the byte limit to split the items: " + output);
         for (JsonNode batch : batches) {
@@ -1818,7 +1819,7 @@ class StepFunctionsJsonataIntegrationTest {
         String smArn = createStateMachine("map-item-batcher-absent", definition);
         String execArn = startExecution(smArn, "{}");
         String output = waitForExecution(execArn);
-        JsonNode children = new ObjectMapper().readTree(output);
+        JsonNode children = JacksonConfig.jsonMapper().readTree(output);
 
         assertEquals(2, children.size());
         assertEquals(1, children.get(0).path("n").asInt());
@@ -1881,7 +1882,7 @@ class StepFunctionsJsonataIntegrationTest {
         String smArn = createStateMachine("map-item-batcher-ceiling", definition);
         String execArn = startExecution(smArn, "{}");
         String output = waitForExecution(execArn);
-        JsonNode batches = new ObjectMapper().readTree(output);
+        JsonNode batches = JacksonConfig.jsonMapper().readTree(output);
 
         // 40 items of about 10 KB each exceed 256 KiB, so MaxItemsPerBatch 100 cannot be the only limit.
         assertTrue(batches.size() > 1, "the ceiling must split the run: " + batches.size() + " batches");
@@ -1995,7 +1996,7 @@ class StepFunctionsJsonataIntegrationTest {
         String smArn = createStateMachine("map-tolerated-count-within", definition);
         String execArn = startExecution(smArn, "{}");
         String output = waitForExecution(execArn);
-        JsonNode results = new ObjectMapper().readTree(output);
+        JsonNode results = JacksonConfig.jsonMapper().readTree(output);
 
         assertEquals(2, results.size(), "the failed item leaves no result: " + output);
     }
@@ -2101,7 +2102,7 @@ class StepFunctionsJsonataIntegrationTest {
         String smArn = createStateMachine("map-tolerated-percentage-within", definition);
         String execArn = startExecution(smArn, "{}");
         String output = waitForExecution(execArn);
-        JsonNode results = new ObjectMapper().readTree(output);
+        JsonNode results = JacksonConfig.jsonMapper().readTree(output);
 
         assertEquals(3, results.size(), "one of four items may fail at 25 percent: " + output);
     }
@@ -2114,7 +2115,7 @@ class StepFunctionsJsonataIntegrationTest {
         String smArn = createStateMachine("map-tolerated-percentage-decimal", definition);
         String execArn = startExecution(smArn, "{}");
         String output = waitForExecution(execArn);
-        JsonNode results = new ObjectMapper().readTree(output);
+        JsonNode results = JacksonConfig.jsonMapper().readTree(output);
 
         assertEquals(3, results.size(), "every item may fail at 100.0 percent: " + output);
     }
@@ -2127,7 +2128,7 @@ class StepFunctionsJsonataIntegrationTest {
         String smArn = createStateMachine("map-tolerated-percentage-fraction-within", definition);
         String execArn = startExecution(smArn, "{}");
         String output = waitForExecution(execArn);
-        JsonNode results = new ObjectMapper().readTree(output);
+        JsonNode results = JacksonConfig.jsonMapper().readTree(output);
 
         assertEquals(2, results.size(), "two of four items may fail at 50.5 percent: " + output);
     }
@@ -2317,24 +2318,24 @@ class StepFunctionsJsonataIntegrationTest {
         String execArn = startExecution(smArn, "{}");
         String output = waitForExecution(execArn);
 
-        ObjectMapper json = new ObjectMapper();
+        ObjectMapper json = JacksonConfig.jsonMapper();
         JsonNode details = json.readTree(output).path("ResultWriterDetails");
-        JsonNode manifest = json.readTree(getObject(details.path("Bucket").asText(),
-                details.path("Key").asText()));
+        JsonNode manifest = json.readTree(getObject(details.path("Bucket").asString(),
+                details.path("Key").asString()));
 
         assertEquals(1, manifest.path("ResultFiles").path("SUCCEEDED").size());
         assertEquals(1, manifest.path("ResultFiles").path("FAILED").size(),
                 "the tolerated failure must still be exported: " + manifest);
 
         JsonNode succeeded = json.readTree(getObject("map-tolerated-export",
-                manifest.path("ResultFiles").path("SUCCEEDED").get(0).path("Key").asText()));
+                manifest.path("ResultFiles").path("SUCCEEDED").get(0).path("Key").asString()));
         assertEquals(2, succeeded.size());
 
         JsonNode failed = json.readTree(getObject("map-tolerated-export",
-                manifest.path("ResultFiles").path("FAILED").get(0).path("Key").asText()));
+                manifest.path("ResultFiles").path("FAILED").get(0).path("Key").asString()));
         assertEquals(1, failed.size());
-        assertEquals("FAILED", failed.get(0).path("Status").asText());
-        assertEquals("ItemFailed", failed.get(0).path("Error").asText());
+        assertEquals("FAILED", failed.get(0).path("Status").asString());
+        assertEquals("ItemFailed", failed.get(0).path("Error").asString());
     }
 
     @Test
@@ -2887,7 +2888,7 @@ class StepFunctionsJsonataIntegrationTest {
         String smArn = createStateMachine("jsonata-condition-short-circuit-test", definition);
         JsonNode output = objectMapper.readTree(waitForExecution(startExecution(smArn, "{}")));
 
-        assertEquals("First", output.path("went").asText(), output.toString());
+        assertEquals("First", output.path("went").asString(), output.toString());
     }
 
     @Test
@@ -3469,11 +3470,11 @@ class StepFunctionsJsonataIntegrationTest {
 
         JsonNode matched = objectMapper.readTree(
                 waitForExecution(startExecution(smArn, "{\"condition\": true}")));
-        assertEquals("Condition assignment", matched.get("assignment").asText());
+        assertEquals("Condition assignment", matched.get("assignment").asString());
 
         JsonNode defaulted = objectMapper.readTree(
                 waitForExecution(startExecution(smArn, "{\"condition\": false}")));
-        assertEquals("Default Assignment", defaulted.get("assignment").asText());
+        assertEquals("Default Assignment", defaulted.get("assignment").asString());
     }
 
     @Test
@@ -3505,7 +3506,7 @@ class StepFunctionsJsonataIntegrationTest {
         String smArn = createStateMachine("jsonata-assign-in-wait-test", definition);
         JsonNode output = objectMapper.readTree(waitForExecution(startExecution(smArn, "{}")));
 
-        assertEquals("oof", output.get("foo").asText());
+        assertEquals("oof", output.get("foo").asString());
     }
 
     @Test
@@ -3550,9 +3551,9 @@ class StepFunctionsJsonataIntegrationTest {
         JsonNode output = objectMapper.readTree(waitForExecution(startExecution(smArn, "{}")));
 
         // The Catch's Assign ran, and it could read $states.errorOutput.
-        assertEquals("States.QueryEvaluationError", output.get("caughtError").asText());
+        assertEquals("States.QueryEvaluationError", output.get("caughtError").asString());
         // With no Output on the Catch, the error output becomes the state output.
-        assertEquals("States.QueryEvaluationError", output.get("catchOutputError").asText());
+        assertEquals("States.QueryEvaluationError", output.get("catchOutputError").asString());
     }
 
     @Test
@@ -3742,13 +3743,13 @@ class StepFunctionsJsonataIntegrationTest {
 
         assertEquals(3, items.size(), output);
         JsonNode first = items.get(0);
-        assertEquals("\"d751713988987e9331980363e24189ce\"", first.path("Etag").asText());
-        assertEquals("workers/a.json", first.path("Key").asText());
+        assertEquals("\"d751713988987e9331980363e24189ce\"", first.path("Etag").asString());
+        assertEquals("workers/a.json", first.path("Key").asString());
         assertTrue(first.path("LastModified").isDouble(), output);
         assertEquals(2, first.path("Size").asInt());
-        assertEquals("STANDARD", first.path("StorageClass").asText());
-        assertEquals("workers/b+c.json", items.get(1).path("Key").asText());
-        assertEquals("workers/c.json", items.get(2).path("Key").asText());
+        assertEquals("STANDARD", first.path("StorageClass").asString());
+        assertEquals("workers/b+c.json", items.get(1).path("Key").asString());
+        assertEquals("workers/c.json", items.get(2).path("Key").asString());
     }
 
     @Test
@@ -3820,9 +3821,9 @@ class StepFunctionsJsonataIntegrationTest {
         JsonNode items = objectMapper.readTree(waitForExecution(execArn));
 
         assertEquals(2, items.size());
-        assertEquals("workers/a.json", items.get(0).path("key").asText());
+        assertEquals("workers/a.json", items.get(0).path("key").asString());
         assertEquals(2, items.get(0).path("size").asInt());
-        assertEquals("workers/b.json", items.get(1).path("key").asText());
+        assertEquals("workers/b.json", items.get(1).path("key").asString());
     }
 
     @Test
@@ -3846,8 +3847,8 @@ class StepFunctionsJsonataIntegrationTest {
         JsonNode items = objectMapper.readTree(waitForExecution(execArn, 300));
 
         assertEquals(1001, items.size());
-        assertEquals("workers/0001.json", items.get(0).path("Key").asText());
-        assertEquals("workers/1001.json", items.get(1000).path("Key").asText());
+        assertEquals("workers/0001.json", items.get(0).path("Key").asString());
+        assertEquals("workers/1001.json", items.get(1000).path("Key").asString());
     }
 
     @Test
@@ -3905,10 +3906,10 @@ class StepFunctionsJsonataIntegrationTest {
         JsonNode items = objectMapper.readTree(output);
 
         assertEquals(2, items.size(), output);
-        assertEquals("map-inputs-list-objects-jsonata", items.get(0).path("bucket").asText());
-        assertEquals("workers/a.json", items.get(0).path("key").asText());
+        assertEquals("map-inputs-list-objects-jsonata", items.get(0).path("bucket").asString());
+        assertEquals("workers/a.json", items.get(0).path("key").asString());
         assertTrue(items.get(0).path("modified").isIntegralNumber(), output);
-        assertEquals("workers/b.json", items.get(1).path("key").asText());
+        assertEquals("workers/b.json", items.get(1).path("key").asString());
     }
 
     @Test
@@ -4014,7 +4015,7 @@ class StepFunctionsJsonataIntegrationTest {
                 startExecution(smArn, "{\"limit\":100000001}")));
 
         assertEquals(1, items.size());
-        assertEquals("workers/a.json", items.get(0).path("Key").asText());
+        assertEquals("workers/a.json", items.get(0).path("Key").asString());
     }
 
     @Test
@@ -4036,7 +4037,7 @@ class StepFunctionsJsonataIntegrationTest {
                 startExecution(smArn, "{\"limit\":100000001}")));
 
         assertEquals(1, items.size());
-        assertEquals("workers/a.json", items.get(0).path("Key").asText());
+        assertEquals("workers/a.json", items.get(0).path("Key").asString());
     }
 
     @Test
@@ -4058,8 +4059,8 @@ class StepFunctionsJsonataIntegrationTest {
         JsonNode items = objectMapper.readTree(waitForExecution(startExecution(smArn, "{\"limit\":0}")));
 
         assertEquals(2, items.size());
-        assertEquals("workers/a.json", items.get(0).path("Key").asText());
-        assertEquals("workers/b.json", items.get(1).path("Key").asText());
+        assertEquals("workers/a.json", items.get(0).path("Key").asString());
+        assertEquals("workers/b.json", items.get(1).path("Key").asString());
     }
 
     @Test
@@ -4081,8 +4082,8 @@ class StepFunctionsJsonataIntegrationTest {
         JsonNode items = objectMapper.readTree(waitForExecution(startExecution(smArn, "{\"limit\":0}")));
 
         assertEquals(2, items.size());
-        assertEquals("workers/a.json", items.get(0).path("Key").asText());
-        assertEquals("workers/b.json", items.get(1).path("Key").asText());
+        assertEquals("workers/a.json", items.get(0).path("Key").asString());
+        assertEquals("workers/b.json", items.get(1).path("Key").asString());
     }
 
     @Test
@@ -4130,10 +4131,10 @@ class StepFunctionsJsonataIntegrationTest {
                 startExecution(smArn, "{\"limit\":" + limit + "}")));
 
         assertEquals(expectedItems, items.size());
-        assertEquals("workers/a.json", items.get(0).path("Key").asText());
-        assertEquals("workers/b.json", items.get(1).path("Key").asText());
+        assertEquals("workers/a.json", items.get(0).path("Key").asString());
+        assertEquals("workers/b.json", items.get(1).path("Key").asString());
         if (expectedItems == 3) {
-            assertEquals("workers/c.json", items.get(2).path("Key").asText());
+            assertEquals("workers/c.json", items.get(2).path("Key").asString());
         }
     }
 

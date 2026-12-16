@@ -1,7 +1,6 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
@@ -9,6 +8,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.UUID;
 
@@ -20,7 +21,7 @@ import static org.hamcrest.Matchers.equalTo;
 @TestMethodOrder(MethodOrderer.OrderAnnotation.class)
 class CognitoDeleteUserIntegrationTest {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
     private static final String USERNAME = "deleteuser+" + UUID.randomUUID() + "@example.com";
     private static final String PASSWORD = "DeleteUser1234!";
 
@@ -41,7 +42,7 @@ class CognitoDeleteUserIntegrationTest {
                   "PoolName": "DeleteUserPool"
                 }
                 """);
-        poolId = poolResponse.path("UserPool").path("Id").asText();
+        poolId = poolResponse.path("UserPool").path("Id").asString();
 
         JsonNode clientResponse = cognitoJson("CreateUserPoolClient", """
                 {
@@ -50,7 +51,7 @@ class CognitoDeleteUserIntegrationTest {
                   "ExplicitAuthFlows": ["ALLOW_ADMIN_USER_PASSWORD_AUTH"]
                 }
                 """.formatted(poolId));
-        clientId = clientResponse.path("UserPoolClient").path("ClientId").asText();
+        clientId = clientResponse.path("UserPoolClient").path("ClientId").asString();
 
         cognitoAction("AdminCreateUser", """
                 {
@@ -86,7 +87,7 @@ class CognitoDeleteUserIntegrationTest {
                   }
                 }
                 """.formatted(poolId, clientId, USERNAME, PASSWORD));
-        accessToken = authResponse.path("AuthenticationResult").path("AccessToken").asText();
+        accessToken = authResponse.path("AuthenticationResult").path("AccessToken").asString();
     }
 
     @Test

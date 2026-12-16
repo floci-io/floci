@@ -1,9 +1,9 @@
 package io.floci.aws.services.dynamodb.model;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.SerializationFeature;
-import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
+import io.floci.core.storage.StorageJson;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.SerializationFeature;
 
 import java.util.List;
 
@@ -26,13 +26,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class SortKeyNamesJacksonRoundTripTest {
 
     /** Same configuration {@code PersistentStorage}, {@code HybridStorage} and {@code WalStorage} use. */
-    private final ObjectMapper mapper = new ObjectMapper();
-
-    SortKeyNamesJacksonRoundTripTest() {
-        mapper.registerModule(new JavaTimeModule());
-        mapper.disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
-        mapper.enable(SerializationFeature.INDENT_OUTPUT);
-    }
+    private final ObjectMapper mapper =
+            StorageJson.mapper().rebuild().enable(SerializationFeature.INDENT_OUTPUT).build();
 
     private List<KeySchemaElement> hashAndRangeSchema(String hashName, String rangeName) {
         return List.of(

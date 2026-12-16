@@ -1,17 +1,18 @@
 package io.floci.aws.services.marketplace;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class MarketplaceEntitlementServiceTest {
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private AccountAwareStorageBackend<JsonNode> storage;
     private MarketplaceEntitlementService service;
 
@@ -37,9 +38,9 @@ class MarketplaceEntitlementServiceTest {
                 {"ProductCode":"product-local","Filter":{"CUSTOMER_AWS_ACCOUNT_ID":["123456789012"]}}
                 """), "us-east-1");
         assertEquals(1, response.path("Entitlements").size());
-        assertEquals("users", response.path("Entitlements").get(0).path("Dimension").asText());
+        assertEquals("users", response.path("Entitlements").get(0).path("Dimension").asString());
         assertEquals("123456789012",
-                response.path("Entitlements").get(0).path("CustomerAWSAccountId").asText());
+                response.path("Entitlements").get(0).path("CustomerAWSAccountId").asString());
     }
 
     @Test

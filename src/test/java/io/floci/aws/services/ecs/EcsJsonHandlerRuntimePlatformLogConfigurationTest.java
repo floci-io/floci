@@ -1,15 +1,16 @@
 package io.floci.aws.services.ecs;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ecs.container.HostVolumePolicy;
 import io.floci.aws.services.ecs.model.RegisterTaskDefinitionRequest;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 
@@ -39,7 +40,7 @@ class EcsJsonHandlerRuntimePlatformLogConfigurationTest {
 
     @BeforeEach
     void setUp() {
-        objectMapper = new ObjectMapper();
+        objectMapper = JacksonConfig.jsonMapper();
         EcsService service = mock(EcsService.class);
         when(service.registerTaskDefinition(any(RegisterTaskDefinitionRequest.class), anyString()))
                 .thenAnswer(inv -> {
@@ -89,19 +90,19 @@ class EcsJsonHandlerRuntimePlatformLogConfigurationTest {
         JsonNode td = objectMapper.valueToTree(response.getEntity()).path("taskDefinition");
 
         JsonNode platform = td.path("runtimePlatform");
-        assertEquals("ARM64", platform.path("cpuArchitecture").asText());
-        assertEquals("LINUX", platform.path("operatingSystemFamily").asText());
+        assertEquals("ARM64", platform.path("cpuArchitecture").asString());
+        assertEquals("LINUX", platform.path("operatingSystemFamily").asString());
 
         JsonNode logConfig = td.path("containerDefinitions").get(0).path("logConfiguration");
-        assertEquals("awslogs", logConfig.path("logDriver").asText());
-        assertEquals("/ecs/arm-family", logConfig.path("options").path("awslogs-group").asText());
-        assertEquals("us-east-1", logConfig.path("options").path("awslogs-region").asText());
-        assertEquals("ecs", logConfig.path("options").path("awslogs-stream-prefix").asText());
+        assertEquals("awslogs", logConfig.path("logDriver").asString());
+        assertEquals("/ecs/arm-family", logConfig.path("options").path("awslogs-group").asString());
+        assertEquals("us-east-1", logConfig.path("options").path("awslogs-region").asString());
+        assertEquals("ecs", logConfig.path("options").path("awslogs-stream-prefix").asString());
         JsonNode secretOptions = logConfig.path("secretOptions");
         assertTrue(secretOptions.isArray() && secretOptions.size() == 1, "one secretOption expected");
-        assertEquals("splunk-token", secretOptions.get(0).path("name").asText());
+        assertEquals("splunk-token", secretOptions.get(0).path("name").asString());
         assertEquals("arn:aws:ssm:us-east-1:000000000000:parameter/splunk",
-                secretOptions.get(0).path("valueFrom").asText());
+                secretOptions.get(0).path("valueFrom").asString());
     }
 
     @Test
@@ -125,12 +126,12 @@ class EcsJsonHandlerRuntimePlatformLogConfigurationTest {
         JsonNode td = objectMapper.valueToTree(response.getEntity()).path("taskDefinition");
 
         JsonNode platform = td.path("runtimePlatform");
-        assertEquals("X86_64", platform.path("cpuArchitecture").asText());
+        assertEquals("X86_64", platform.path("cpuArchitecture").asString());
         assertTrue(platform.path("operatingSystemFamily").isMissingNode(),
                 "operatingSystemFamily must not be invented when the request omitted it");
 
         JsonNode logConfig = td.path("containerDefinitions").get(0).path("logConfiguration");
-        assertEquals("json-file", logConfig.path("logDriver").asText());
+        assertEquals("json-file", logConfig.path("logDriver").asString());
         assertTrue(logConfig.path("options").isMissingNode(), "options must not be emitted when omitted");
         assertTrue(logConfig.path("secretOptions").isMissingNode(), "secretOptions must not be emitted when omitted");
     }
@@ -183,10 +184,10 @@ class EcsJsonHandlerRuntimePlatformLogConfigurationTest {
         JsonNode firelens = objectMapper.valueToTree(response.getEntity())
                 .path("taskDefinition").path("containerDefinitions").get(0).path("firelensConfiguration");
 
-        assertEquals("fluentbit", firelens.path("type").asText());
-        assertEquals("true", firelens.path("options").path("enable-ecs-log-metadata").asText());
-        assertEquals("file", firelens.path("options").path("config-file-type").asText());
-        assertEquals("/extra.conf", firelens.path("options").path("config-file-value").asText());
+        assertEquals("fluentbit", firelens.path("type").asString());
+        assertEquals("true", firelens.path("options").path("enable-ecs-log-metadata").asString());
+        assertEquals("file", firelens.path("options").path("config-file-type").asString());
+        assertEquals("/extra.conf", firelens.path("options").path("config-file-value").asString());
     }
 
     @Test

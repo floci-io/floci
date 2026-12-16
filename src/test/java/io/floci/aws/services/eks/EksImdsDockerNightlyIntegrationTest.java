@@ -1,8 +1,8 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.services.ec2.Ec2MetadataServer;
@@ -113,7 +113,7 @@ class EksImdsDockerNightlyIntegrationTest {
                 "-T", "3", IMDS + "instance-id"));
         String iamInfo = node.kubectlOutput("exec", POD, "--", "wget", "-q", "-O", "-", "-T", "3", IMDS + "iam/info");
         assertEquals(instance.getIamInstanceProfileArn(),
-                new ObjectMapper().readTree(iamInfo).path("InstanceProfileArn").asText(), iamInfo);
+                JacksonConfig.jsonMapper().readTree(iamInfo).path("InstanceProfileArn").asString(), iamInfo);
 
         // Without the pod network the node refuses a pod's request, which would otherwise leave the node for the
         // network the Docker host is on and time out here, and still answers its own; with it again, the pod reads

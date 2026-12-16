@@ -1,5 +1,8 @@
 package io.floci.aws.testing;
 
+import java.util.Arrays;
+import java.util.stream.Collectors;
+
 /**
  * Policy documents for tests whose subject is not the document, and the one grant a service's IAM test gives its
  * caller ({@link #allow}).
@@ -44,11 +47,14 @@ public final class IamTestPolicies {
 
     /**
      * An identity policy that allows {@code actions}, one action as a JSON string or several as a JSON array, on
-     * {@code resource}: the grant an IAM test of a service gives its caller.
+     * {@code resources}: the grant an IAM test of a service gives its caller.
      */
-    public static String allow(String actions, String resource) {
+    public static String allow(String actions, String... resources) {
+        String resource = resources.length == 1
+                ? "\"" + resources[0] + "\""
+                : Arrays.stream(resources).map(value -> "\"" + value + "\"").collect(Collectors.joining(",", "[", "]"));
         return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":" + actions
-                + ",\"Resource\":\"" + resource + "\"}]}";
+                + ",\"Resource\":" + resource + "}]}";
     }
 
     private IamTestPolicies() {

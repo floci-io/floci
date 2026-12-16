@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.services.ec2.Ec2Service;
 import io.floci.aws.services.ssm.SsmService;
@@ -19,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -51,7 +51,7 @@ import static org.mockito.Mockito.verify;
 @QuarkusTest
 class CloudFormationEc2KeyPairIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String REGION = "us-east-1";
     /** The public key of the import example in the {@code AWS::EC2::KeyPair} reference. */
     private static final String ED25519_PUBLIC_KEY =
@@ -352,7 +352,7 @@ class CloudFormationEc2KeyPairIntegrationTest {
         assertKeyPairMissing(name);
     }
 
-    private static String template(Key key, boolean failAfterKey) throws JsonProcessingException {
+    private static String template(Key key, boolean failAfterKey) {
         Map<String, Object> properties = new LinkedHashMap<>();
         properties.put("KeyName", key.name());
         if (key.keyType() != null) {
@@ -383,8 +383,7 @@ class CloudFormationEc2KeyPairIntegrationTest {
     }
 
     /** A key whose PublicKeyMaterial is {@code material}, with a blank Material parameter. */
-    private static String parameterTemplate(String name, Object material, String useImport)
-            throws JsonProcessingException {
+    private static String parameterTemplate(String name, Object material, String useImport) {
         return MAPPER.writeValueAsString(Map.of(
                 "Parameters", Map.of(
                         "Material", Map.of("Type", "String", "Default", ""),
@@ -461,25 +460,25 @@ class CloudFormationEc2KeyPairIntegrationTest {
         return ec2Service.describeKeyPairs(REGION, List.of(), List.of(keyPairId)).getFirst().getKeyMaterial();
     }
 
-    private static Response ssm(String operation, Map<String, ?> body) throws JsonProcessingException {
+    private static Response ssm(String operation, Map<String, ?> body) {
         return given().contentType("application/x-amz-json-1.1")
                 .header("X-Amz-Target", "AmazonSSM." + operation).body(MAPPER.writeValueAsString(body)).post("/");
     }
 
-    private static JsonPath parameter(String name) throws JsonProcessingException {
+    private static JsonPath parameter(String name) {
         Response response = ssm("GetParameter", Map.of("Name", name, "WithDecryption", true));
         assertEquals(200, response.statusCode(), "GetParameter " + name);
         return response.jsonPath();
     }
 
-    private static void assertParameterMissing(String name) throws JsonProcessingException {
+    private static void assertParameterMissing(String name) {
         Response response = ssm("GetParameter", Map.of("Name", name));
         assertEquals(400, response.statusCode(), response.asString());
         assertTrue(response.asString().contains("ParameterNotFound"), response.asString());
     }
 
     /** The names of every parameter under {@code /ec2/keypair}, the path the stack stores private keys in. */
-    private static Set<String> keyPairParameters() throws JsonProcessingException {
+    private static Set<String> keyPairParameters() {
         Set<String> names = new TreeSet<>();
         String token = null;
         do {

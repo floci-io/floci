@@ -1,17 +1,18 @@
 package io.floci.aws.services.sagemaker;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointConfigResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.EndpointResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.ModelResource;
 import io.floci.aws.services.sagemaker.model.SageMakerEntities.TrainingJobResource;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -40,7 +41,7 @@ class SageMakerServiceTest {
     private static final String DEFAULT_ACCOUNT = "000000000000";
     private static final String OTHER_ACCOUNT = "111111111111";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     /**
      * IAM reads the tags SageMaker keeps on a resource by its ARN, in the ARN's Region, as a copy; an ARN of another
@@ -53,7 +54,7 @@ class SageMakerServiceTest {
         String arn = service.createModel(mapper.readTree("""
                 {"ModelName":"endpoint-like","PrimaryContainer":{"Image":"busybox:stable"},
                  "Tags":[{"Key":"team","Value":"blue"}]}
-                """), "us-east-1").path("ModelArn").asText();
+                """), "us-east-1").path("ModelArn").asString();
 
         assertEquals(Map.of("team", "blue"), service.storedTags(arn));
         service.storedTags(arn).put("forged", "yes");
@@ -75,18 +76,18 @@ class SageMakerServiceTest {
         String model = service.createModel(mapper.readTree("""
                 {"ModelName":"same","PrimaryContainer":{"Image":"busybox:stable"},
                  "Tags":[{"Key":"kind","Value":"model"}]}
-                """), "us-east-1").path("ModelArn").asText();
+                """), "us-east-1").path("ModelArn").asString();
         String config = service.createEndpointConfig(mapper.readTree("""
                 {"EndpointConfigName":"same","ProductionVariants":[{"VariantName":"AllTraffic","ModelName":"same",
                  "InitialInstanceCount":1,"InstanceType":"ml.t2.medium"}],"Tags":[{"Key":"kind","Value":"config"}]}
-                """), "us-east-1").path("EndpointConfigArn").asText();
+                """), "us-east-1").path("EndpointConfigArn").asString();
         String endpoint = service.createEndpoint(mapper.readTree("""
                 {"EndpointName":"same","EndpointConfigName":"same","Tags":[{"Key":"kind","Value":"endpoint"}]}
-                """), "us-east-1").path("EndpointArn").asText();
+                """), "us-east-1").path("EndpointArn").asString();
         String job = service.createTrainingJob(mapper.readTree("""
                 {"TrainingJobName":"same","AlgorithmSpecification":{"TrainingImage":"busybox:stable"},
                  "OutputDataConfig":{"S3OutputPath":"s3://bucket/out"},"Tags":[{"Key":"kind","Value":"job"}]}
-                """), "us-east-1").path("TrainingJobArn").asText();
+                """), "us-east-1").path("TrainingJobArn").asString();
 
         assertEquals(Map.of("kind", "model"), service.storedTags(model));
         assertEquals(Map.of("kind", "config"), service.storedTags(config));
@@ -107,7 +108,7 @@ class SageMakerServiceTest {
             String arn = service.createModel(mapper.readTree("""
                     {"ModelName":"%s","PrimaryContainer":{"Image":"busybox:stable"},
                      "Tags":[{"Key":"team","Value":"%s"}]}""".formatted(model[0], model[1])), "us-east-1")
-                    .path("ModelArn").asText();
+                    .path("ModelArn").asString();
             nested = arn;
         }
         String plain = nested.replace("model/blue/x", "model/x");
@@ -127,7 +128,7 @@ class SageMakerServiceTest {
         service.createModel(mapper.readTree("""
                 {"ModelName":"m1","PrimaryContainer":{"Image":"busybox:stable"},"ExecutionRoleArn":"arn:aws:iam::000000000000:role/r"}
                 """), "us-east-1");
-        assertEquals("m1", service.describeModel(mapper.readTree("{\"ModelName\":\"m1\"}"), "us-east-1").path("ModelName").asText());
+        assertEquals("m1", service.describeModel(mapper.readTree("{\"ModelName\":\"m1\"}"), "us-east-1").path("ModelName").asString());
         AwsException duplicate = assertThrows(AwsException.class, () -> service.createModel(mapper.readTree("""
                 {"ModelName":"m1","PrimaryContainer":{"Image":"busybox:stable"}}
                 """), "us-east-1"));
@@ -180,14 +181,14 @@ class SageMakerServiceTest {
 
         JsonNode firstPage = service.listModels(mapper.readTree("{\"MaxResults\":2,\"SortBy\":\"Name\",\"SortOrder\":\"Ascending\"}"), "us-east-1");
         assertEquals(2, firstPage.path("Models").size());
-        assertEquals("a", firstPage.path("Models").get(0).path("ModelName").asText());
-        String nextToken = firstPage.path("NextToken").asText();
+        assertEquals("a", firstPage.path("Models").get(0).path("ModelName").asString());
+        String nextToken = firstPage.path("NextToken").asString();
         assertEquals("b", nextToken);
 
         JsonNode secondPage = service.listModels(
                 mapper.readTree("{\"MaxResults\":2,\"SortBy\":\"Name\",\"SortOrder\":\"Ascending\",\"NextToken\":\"" + nextToken + "\"}"), "us-east-1");
         assertEquals(1, secondPage.path("Models").size());
-        assertEquals("c", secondPage.path("Models").get(0).path("ModelName").asText());
+        assertEquals("c", secondPage.path("Models").get(0).path("ModelName").asString());
         assertTrue(secondPage.path("NextToken").isMissingNode());
     }
 
@@ -215,7 +216,7 @@ class SageMakerServiceTest {
         assertEquals(List.of("z", "a", "m"), modelNames(defaultOrder));
         JsonNode newestPage = service.listModels(mapper.readTree("{\"MaxResults\":2}"), "us-east-1");
         assertEquals(List.of("z", "a"), modelNames(newestPage));
-        String creationCursor = newestPage.path("NextToken").asText();
+        String creationCursor = newestPage.path("NextToken").asString();
         JsonNode olderPage = service.listModels(
                 mapper.createObjectNode().put("MaxResults", 2).put("NextToken", creationCursor), "us-east-1");
         assertEquals(List.of("m"), modelNames(olderPage));
@@ -255,14 +256,14 @@ class SageMakerServiceTest {
         models.delete("us-east-1::a");
         JsonNode nextAscending = service.listModels(mapper.createObjectNode()
                 .put("MaxResults", 1).put("SortOrder", "Ascending")
-                .put("NextToken", firstAscending.path("NextToken").asText()), "us-east-1");
+                .put("NextToken", firstAscending.path("NextToken").asString()), "us-east-1");
         assertEquals(List.of("m"), modelNames(nextAscending));
 
         JsonNode firstDescending = service.listModels(mapper.createObjectNode().put("MaxResults", 1), "us-east-1");
         assertEquals(List.of("z"), modelNames(firstDescending));
         models.delete("us-east-1::z");
         JsonNode nextDescending = service.listModels(mapper.createObjectNode()
-                .put("MaxResults", 1).put("NextToken", firstDescending.path("NextToken").asText()), "us-east-1");
+                .put("MaxResults", 1).put("NextToken", firstDescending.path("NextToken").asString()), "us-east-1");
         assertEquals(List.of("m"), modelNames(nextDescending));
     }
 
@@ -274,7 +275,7 @@ class SageMakerServiceTest {
                     "{\"ModelName\":\"" + name + "\",\"PrimaryContainer\":{\"Image\":\"busybox:stable\"}}"), "us-east-1");
         }
         JsonNode first = service.listModels(mapper.createObjectNode().put("MaxResults", 1), "us-east-1");
-        String token = first.path("NextToken").asText();
+        String token = first.path("NextToken").asString();
 
         AwsException changedRegion = assertThrows(AwsException.class, () -> service.listModels(
                 mapper.createObjectNode().put("MaxResults", 1).put("NextToken", token), "us-west-2"));
@@ -294,7 +295,7 @@ class SageMakerServiceTest {
 
     private static List<String> modelNames(JsonNode response) {
         List<String> names = new ArrayList<>();
-        response.path("Models").forEach(model -> names.add(model.path("ModelName").asText()));
+        response.path("Models").forEach(model -> names.add(model.path("ModelName").asString()));
         return names;
     }
 
@@ -313,11 +314,11 @@ class SageMakerServiceTest {
                 mock(SageMakerEndpointManager.class), mock(SageMakerTrainingRunner.class));
 
         JsonNode firstPage = service.listEndpointConfigs(mapper.readTree("{\"MaxResults\":1,\"SortBy\":\"Name\",\"SortOrder\":\"Ascending\"}"), "us-east-1");
-        assertEquals("a", firstPage.path("EndpointConfigs").get(0).path("EndpointConfigName").asText());
-        assertEquals("a", firstPage.path("NextToken").asText());
+        assertEquals("a", firstPage.path("EndpointConfigs").get(0).path("EndpointConfigName").asString());
+        assertEquals("a", firstPage.path("NextToken").asString());
         configs.delete("us-east-1::a");
         JsonNode secondPage = service.listEndpointConfigs(mapper.readTree("{\"MaxResults\":1,\"SortBy\":\"Name\",\"SortOrder\":\"Ascending\",\"NextToken\":\"a\"}"), "us-east-1");
-        assertEquals("b", secondPage.path("EndpointConfigs").get(0).path("EndpointConfigName").asText());
+        assertEquals("b", secondPage.path("EndpointConfigs").get(0).path("EndpointConfigName").asString());
         assertTrue(secondPage.path("NextToken").isMissingNode());
     }
 
@@ -343,11 +344,11 @@ class SageMakerServiceTest {
         SageMakerService service = service();
         String arn = service.createModel(mapper.readTree("""
                 {"ModelName":"tagged","PrimaryContainer":{"Image":"busybox:stable"},"Tags":[{"Key":"a","Value":"b"}]}
-                """), "us-east-1").path("ModelArn").asText();
+                """), "us-east-1").path("ModelArn").asString();
         service.addTags(mapper.readTree("{\"ResourceArn\":\"" + arn + "\",\"Tags\":[{\"Key\":\"c\",\"Value\":\"d\"}]}"));
         assertEquals(2, service.listTags(mapper.readTree("{\"ResourceArn\":\"" + arn + "\"}")).path("Tags").size());
         service.deleteTags(mapper.readTree("{\"ResourceArn\":\"" + arn + "\",\"TagKeys\":[\"a\"]}"));
-        assertEquals("c", service.listTags(mapper.readTree("{\"ResourceArn\":\"" + arn + "\"}")).path("Tags").get(0).path("Key").asText());
+        assertEquals("c", service.listTags(mapper.readTree("{\"ResourceArn\":\"" + arn + "\"}")).path("Tags").get(0).path("Key").asString());
     }
 
     @Test
@@ -355,10 +356,10 @@ class SageMakerServiceTest {
         SageMakerService service = service();
         String arn = service.createModel(mapper.readTree("""
                 {"ModelName":"m1","PrimaryContainer":{"Image":"busybox:stable"},"Tags":[{"Value":"orphan"},{"Key":"a","Value":"b"}]}
-                """), "us-east-1").path("ModelArn").asText();
+                """), "us-east-1").path("ModelArn").asString();
         JsonNode tags = service.listTags(mapper.readTree("{\"ResourceArn\":\"" + arn + "\"}")).path("Tags");
         assertEquals(1, tags.size());
-        assertEquals("a", tags.get(0).path("Key").asText());
+        assertEquals("a", tags.get(0).path("Key").asString());
     }
 
     @Test
@@ -693,7 +694,7 @@ class SageMakerServiceTest {
 
     private String describeStatus(SageMakerService service, String name) throws Exception {
         return service.describeTrainingJob(mapper.readTree("{\"TrainingJobName\":\"" + name + "\"}"), "us-east-1")
-                .path("TrainingJobStatus").asText();
+                .path("TrainingJobStatus").asString();
     }
 
     private SageMakerService service() {

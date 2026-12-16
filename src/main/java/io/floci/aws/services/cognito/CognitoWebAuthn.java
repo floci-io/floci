@@ -1,17 +1,18 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.core.JsonParser;
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.Digests;
 import io.floci.aws.core.common.DomainNames;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PublicKeys;
 import io.floci.aws.services.cognito.model.WebAuthnCredential;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.JsonParser;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.math.BigInteger;
@@ -48,8 +49,8 @@ import java.util.concurrent.ConcurrentHashMap;
 final class CognitoWebAuthn {
 
     private static final Logger LOG = Logger.getLogger(CognitoWebAuthn.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
-    private static final ObjectMapper CBOR_MAPPER = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    private static final ObjectMapper CBOR_MAPPER = JacksonConfig.cborMapper();
     /** The most passkeys a user can register, as AWS documents. */
     static final int MAX_CREDENTIALS_PER_USER = 20;
     /** The {@code timeout} of AWS's creation options. */
@@ -199,9 +200,9 @@ final class CognitoWebAuthn {
         stored.setBackupEligible(authenticatorData.flag(FLAG_BACKUP_ELIGIBLE));
         stored.setBackupState(authenticatorData.flag(FLAG_BACKUP_STATE));
         Set<String> transports = new LinkedHashSet<>();
-        response.path("transports").forEach(transport -> transports.add(transport.asText()));
+        response.path("transports").forEach(transport -> transports.add(JsonNodes.asText(transport)));
         stored.setTransports(new ArrayList<>(transports));
-        String attachment = credential.path("authenticatorAttachment").asText(null);
+        String attachment = JsonNodes.asText(credential.path("authenticatorAttachment"), null);
         stored.setAuthenticatorAttachment(attachment);
         // AWS generates the name; Floci has no catalog of authenticator models to name a passkey after.
         stored.setFriendlyCredentialName("cross-platform".equals(attachment) ? "Roaming passkey" : "Passkey");
@@ -214,7 +215,7 @@ final class CognitoWebAuthn {
                                                         byte[] attestationObject) throws CeremonyException {
         verifyClientData(clientDataJson, "webauthn.create", pending.challenge(), pending.relyingPartyId());
         JsonNode attestation = decodeCbor(attestationObject, "attestationObject");
-        if (!attestation.path("fmt").isTextual()) {
+        if (!attestation.path("fmt").isString()) {
             throw new CeremonyException(Failure.MALFORMED, "attestationObject has no fmt");
         }
         AuthenticatorData authenticatorData = parseAuthenticatorData(cborBytes(attestation, "authData"));
@@ -276,7 +277,7 @@ final class CognitoWebAuthn {
         options.put("userVerification", userVerification);
         try {
             return MAPPER.writeValueAsString(options);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InternalErrorException", "Failed to build the passkey request options", 500);
         }
     }
@@ -290,13 +291,13 @@ final class CognitoWebAuthn {
         JsonNode credential;
         try {
             credential = MAPPER.readTree(credentialJson);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("InvalidParameterException", "CREDENTIAL is not valid JSON", 400);
         }
         if (credential == null || !credential.isObject()) {
             throw new AwsException("InvalidParameterException", "CREDENTIAL is not valid JSON", 400);
         }
-        String credentialId = credential.path("rawId").asText(credential.path("id").asText(""));
+        String credentialId = JsonNodes.asText(credential.path("rawId"), JsonNodes.asText(credential.path("id"), ""));
         WebAuthnCredential stored = null;
         for (WebAuthnCredential candidate : registered) {
             if (candidate.getCredentialId().equals(credentialId)) {
@@ -350,19 +351,19 @@ final class CognitoWebAuthn {
         JsonNode clientData;
         try {
             clientData = MAPPER.readTree(clientDataJson);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new CeremonyException(Failure.MALFORMED, "clientDataJSON is not valid JSON");
         }
         if (clientData == null || !clientData.isObject()) {
             throw new CeremonyException(Failure.MALFORMED, "clientDataJSON is not a JSON object");
         }
-        if (!type.equals(clientData.path("type").asText())) {
+        if (!type.equals(JsonNodes.asText(clientData.path("type")))) {
             throw new CeremonyException(Failure.INVALID, "clientDataJSON is not of type " + type);
         }
-        if (!Base64Url.encode(challenge).equals(clientData.path("challenge").asText())) {
+        if (!Base64Url.encode(challenge).equals(JsonNodes.asText(clientData.path("challenge")))) {
             throw new CeremonyException(Failure.CHALLENGE, "the credential does not answer the challenge");
         }
-        if (!originMatches(clientData.path("origin").asText(""), relyingPartyId)) {
+        if (!originMatches(JsonNodes.asText(clientData.path("origin"), ""), relyingPartyId)) {
             throw new CeremonyException(Failure.ORIGIN, "the origin is not allowed for " + relyingPartyId);
         }
     }
@@ -416,7 +417,7 @@ final class CognitoWebAuthn {
         try (JsonParser parser = CBOR_MAPPER.createParser(Arrays.copyOfRange(data, keyOffset, data.length))) {
             publicKey = CBOR_MAPPER.readTree(parser);
             keyLength = (int) parser.currentLocation().getByteOffset();
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new CeremonyException(Failure.MALFORMED, "the passkey's public key is not valid CBOR");
         }
         if (publicKey == null || !publicKey.isObject()) {
@@ -428,11 +429,11 @@ final class CognitoWebAuthn {
 
     /** The ES256 or RS256 public key a COSE key holds; a key of any other algorithm is not supported. */
     private static PublicKey publicKey(JsonNode coseKey) throws CeremonyException {
-        int keyType = coseKey.path(COSE_KEY_TYPE).asInt();
-        int algorithm = coseKey.path(COSE_ALGORITHM).asInt();
+        int keyType = JsonNodes.asInt(coseKey.path(COSE_KEY_TYPE), 0);
+        int algorithm = JsonNodes.asInt(coseKey.path(COSE_ALGORITHM), 0);
         try {
             if (algorithm == ES256 && keyType == COSE_KEY_TYPE_EC2
-                    && coseKey.path(COSE_EC2_CURVE).asInt() == COSE_CURVE_P256) {
+                    && JsonNodes.asInt(coseKey.path(COSE_EC2_CURVE), 0) == COSE_CURVE_P256) {
                 return PublicKeys.ec("secp256r1", new BigInteger(1, cborBytes(coseKey, COSE_EC2_X)),
                         new BigInteger(1, cborBytes(coseKey, COSE_EC2_Y)));
             }
@@ -451,7 +452,7 @@ final class CognitoWebAuthn {
     private static boolean signatureMatches(JsonNode coseKey, byte[] authenticatorData, byte[] clientDataHash,
                                             byte[] signature) throws CeremonyException {
         PublicKey key = publicKey(coseKey);
-        String algorithm = coseKey.path(COSE_ALGORITHM).asInt() == ES256 ? "SHA256withECDSA" : "SHA256withRSA";
+        String algorithm = JsonNodes.asInt(coseKey.path(COSE_ALGORITHM), 0) == ES256 ? "SHA256withECDSA" : "SHA256withRSA";
         try {
             Signature verifier = Signature.getInstance(algorithm);
             verifier.initVerify(key);
@@ -487,7 +488,7 @@ final class CognitoWebAuthn {
         JsonNode node;
         try {
             node = CBOR_MAPPER.readTree(data);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new CeremonyException(Failure.MALFORMED, name + " is not valid CBOR");
         }
         if (node == null || !node.isObject()) {
@@ -503,7 +504,7 @@ final class CognitoWebAuthn {
         }
         try {
             return value.binaryValue();
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new CeremonyException(Failure.MALFORMED, key + " is not a byte string");
         }
     }
@@ -513,7 +514,7 @@ final class CognitoWebAuthn {
     }
 
     private static byte[] requiredBytes(JsonNode node, String field) {
-        String value = node.path(field).asText(null);
+        String value = JsonNodes.asText(node.path(field), null);
         if (value == null || value.isEmpty()) {
             throw new AwsException("InvalidParameterException", "The passkey credential has no " + field, 400);
         }

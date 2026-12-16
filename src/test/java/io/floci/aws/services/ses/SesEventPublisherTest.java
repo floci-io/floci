@@ -1,7 +1,6 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.cloudwatch.metrics.CloudWatchMetricsService;
 import io.floci.aws.services.eventbridge.EventBridgeService;
@@ -19,6 +18,8 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 
 import java.time.Instant;
 import java.util.List;
@@ -52,7 +53,7 @@ import static org.mockito.Mockito.when;
 @ExtendWith(MockitoExtension.class)
 class SesEventPublisherTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String DEFAULT_BUS_ARN =
             "arn:aws:events:us-east-1:000000000000:event-bus/default";
     private static final String ACCOUNT = "111122223333";
@@ -166,7 +167,7 @@ class SesEventPublisherTest {
         assertInstanceOf(ArrayNode.class, resources);
         ArrayNode arr = (ArrayNode) resources;
         assertEquals(1, arr.size());
-        assertEquals(arn, arr.get(0).asText());
+        assertEquals(arn, arr.get(0).asString());
     }
 
     @Test

@@ -1,9 +1,10 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -17,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 class AslExecutorPathIntrinsicsTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private AslExecutor executor;
 
     @BeforeEach
@@ -36,8 +37,8 @@ class AslExecutorPathIntrinsicsTest {
         JsonNode result = executor.resolvePath("$.Regions.*.RegionName", root);
         assertTrue(result.isArray());
         assertEquals(2, result.size());
-        assertEquals("us-east-1", result.get(0).asText());
-        assertEquals("eu-west-1", result.get(1).asText());
+        assertEquals("us-east-1", result.get(0).asString());
+        assertEquals("eu-west-1", result.get(1).asString());
     }
 
     @Test
@@ -54,8 +55,8 @@ class AslExecutorPathIntrinsicsTest {
         JsonNode result = executor.resolvePath("$.Regions[*].RegionName", root);
         assertTrue(result.isArray());
         assertEquals(2, result.size());
-        assertEquals("us-east-1", result.get(0).asText());
-        assertEquals("eu-west-1", result.get(1).asText());
+        assertEquals("us-east-1", result.get(0).asString());
+        assertEquals("eu-west-1", result.get(1).asString());
     }
 
     @Test
@@ -71,7 +72,7 @@ class AslExecutorPathIntrinsicsTest {
     @Test
     void numericBracketSegmentIndexesIntoArray() throws Exception {
         JsonNode root = mapper.readTree("{\"items\":[\"a\",\"b\",\"c\"]}");
-        assertEquals("b", executor.resolvePath("$.items[1]", root).asText());
+        assertEquals("b", executor.resolvePath("$.items[1]", root).asString());
     }
 
     @Test
@@ -207,6 +208,18 @@ class AslExecutorPathIntrinsicsTest {
     }
 
     @Test
+    void arrayContainsComparesNumbersByValue() throws Exception {
+        // A literal 5 is parsed as a LongNode and a path-resolved 5 as an IntNode; Jackson's
+        // equals tells them apart, AWS does not.
+        JsonNode root = mapper.readTree("{\"list\":[1,5,9],\"n\":5,\"pairs\":[[1,2]]}");
+        assertTrue(executor.resolvePath("States.ArrayContains($.list, 5)", root).asBoolean());
+        assertTrue(executor.resolvePath("States.ArrayContains(States.Array(1, 5), $.n)", root).asBoolean());
+        assertTrue(executor.resolvePath("States.ArrayContains($.pairs, States.Array(1, 2))", root).asBoolean());
+        assertFalse(executor.resolvePath("States.ArrayContains($.list, 6)", root).asBoolean());
+        assertFalse(executor.resolvePath("States.ArrayContains($.list, '5')", root).asBoolean());
+    }
+
+    @Test
     void arrayContainsThrowsWhenFirstArgIsNotAnArray() throws Exception {
         JsonNode root = mapper.readTree("{\"notList\":\"oops\",\"hit\":\"b\"}");
         // AWS raises States.Runtime instead of silently returning false on a non-array argument.
@@ -222,7 +235,7 @@ class AslExecutorPathIntrinsicsTest {
         // The explicit null is kept; the element missing "field" is omitted.
         assertEquals(2, result.size());
         assertTrue(result.get(0).isNull());
-        assertEquals("x", result.get(1).asText());
+        assertEquals("x", result.get(1).asString());
     }
 
     @Test
@@ -233,7 +246,7 @@ class AslExecutorPathIntrinsicsTest {
         JsonNode out = executor.resolveParameters(selector, result, mapper.createObjectNode());
         assertTrue(out.path("list").isArray());
         assertEquals(2, out.path("list").size());
-        assertEquals("us-east-1", out.path("list").get(0).asText());
+        assertEquals("us-east-1", out.path("list").get(0).asString());
     }
 
     @Test
@@ -242,19 +255,19 @@ class AslExecutorPathIntrinsicsTest {
         JsonNode root = mapper.readTree("[{\"systemId\":\"DFSLOCAL\",\"solutions\":[1,2]}]");
         JsonNode out = executor.resolvePath("$.[0]", root);
         assertTrue(out.isObject());
-        assertEquals("DFSLOCAL", out.path("systemId").asText());
+        assertEquals("DFSLOCAL", out.path("systemId").asString());
         assertEquals(2, out.path("solutions").size());
     }
 
     @Test
     void rootArrayIndexNoDotIsResolved() throws Exception {
         JsonNode root = mapper.readTree("[{\"k\":\"v0\"},{\"k\":\"v1\"}]");
-        assertEquals("v1", executor.resolvePath("$[1]", root).path("k").asText());
+        assertEquals("v1", executor.resolvePath("$[1]", root).path("k").asString());
     }
 
     @Test
     void rootArrayIndexThenFieldIsResolved() throws Exception {
         JsonNode root = mapper.readTree("[{\"systemId\":\"S1\"}]");
-        assertEquals("S1", executor.resolvePath("$.[0].systemId", root).asText());
+        assertEquals("S1", executor.resolvePath("$.[0].systemId", root).asString());
     }
 }

@@ -27,9 +27,9 @@ class CreditLineEmitterTest {
      * Jan-15 to Mar-15 line. Used to verify proportional split across months.
      */
     private CostSynthesizer fixedCostSynthesizer(double total) {
-        return new CostSynthesizer(new PricingRateLookup(null, null) {
+        return new CostSynthesizer(new PricingRateLookup(null) {
             @Override
-            public Map<String, Double> ratesFor(String serviceCode, String regionCode) {
+            public Map<String, Double> ratesFor(String serviceCode, String regionCode, String operation) {
                 return Map.of();
             }
         }) {

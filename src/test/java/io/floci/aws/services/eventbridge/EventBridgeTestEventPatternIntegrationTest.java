@@ -603,6 +603,42 @@ class EventBridgeTestEventPatternIntegrationTest {
     }
 
     @Test
+    void prefixEqualsIgnoreCaseFilterMatch() {
+        given()
+            .contentType(EVENT_BRIDGE_CONTENT_TYPE)
+            .header("X-Amz-Target", TARGET)
+            .body("""
+                {
+                    "EventPattern": "{\\"source\\":[{\\"prefix\\":{\\"equals-ignore-case\\":\\"COM.\\"}}]}",
+                    "Event": "{\\"source\\":\\"com.myapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{}}"
+                }
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("Result", equalTo(true));
+    }
+
+    @Test
+    void prefixEqualsIgnoreCaseFilterNoMatch() {
+        given()
+            .contentType(EVENT_BRIDGE_CONTENT_TYPE)
+            .header("X-Amz-Target", TARGET)
+            .body("""
+                {
+                    "EventPattern": "{\\"source\\":[{\\"prefix\\":{\\"equals-ignore-case\\":\\"COM.\\"}}]}",
+                    "Event": "{\\"source\\":\\"org.myapp\\",\\"detail-type\\":\\"OrderPlaced\\",\\"detail\\":{}}"
+                }
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("Result", equalTo(false));
+    }
+
+    @Test
     void emptyPatternRejected() {
         // AWS spec: EventPattern is required; an empty string must be rejected
         // rather than treated as a match-all wildcard.
@@ -775,6 +811,42 @@ class EventBridgeTestEventPatternIntegrationTest {
             .post("/")
         .then()
             .statusCode(400);
+    }
+
+    @Test
+    void anythingButWildcardMatchesATopLevelStepFunctionsExecution() {
+        given()
+            .contentType(EVENT_BRIDGE_CONTENT_TYPE)
+            .header("X-Amz-Target", TARGET)
+            .body("""
+                {
+                    "EventPattern": "{\\"source\\":[\\"aws.states\\"],\\"detail\\":{\\"executionArn\\":[{\\"anything-but\\":{\\"wildcard\\":\\"*:execution:*/*\\"}}]}}",
+                    "Event": "{\\"source\\":\\"aws.states\\",\\"detail-type\\":\\"Step Functions Execution Status Change\\",\\"detail\\":{\\"status\\":\\"SUCCEEDED\\",\\"executionArn\\":\\"arn:aws:states:us-east-1:000000000000:execution:main-probe:abc\\"}}"
+                }
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("Result", equalTo(true));
+    }
+
+    @Test
+    void anythingButWildcardExcludesADistributedMapChildExecution() {
+        given()
+            .contentType(EVENT_BRIDGE_CONTENT_TYPE)
+            .header("X-Amz-Target", TARGET)
+            .body("""
+                {
+                    "EventPattern": "{\\"source\\":[\\"aws.states\\"],\\"detail\\":{\\"executionArn\\":[{\\"anything-but\\":{\\"wildcard\\":\\"*:execution:*/*\\"}}]}}",
+                    "Event": "{\\"source\\":\\"aws.states\\",\\"detail-type\\":\\"Step Functions Execution Status Change\\",\\"detail\\":{\\"status\\":\\"SUCCEEDED\\",\\"executionArn\\":\\"arn:aws:states:us-east-1:000000000000:execution:main-probe/mapRun1:abc\\"}}"
+                }
+                """)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body("Result", equalTo(false));
     }
 
     @Test

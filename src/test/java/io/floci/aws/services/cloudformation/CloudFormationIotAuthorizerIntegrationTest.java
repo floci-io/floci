@@ -1,13 +1,15 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
+import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.security.KeyPairGenerator;
@@ -35,7 +37,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class CloudFormationIotAuthorizerIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String CFN_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20261001/us-east-1/cloudformation/aws4_request";
     private static final String FUNCTION = "arn:aws:lambda:us-east-1:000000000000:function:cfn-auth";
@@ -218,14 +220,8 @@ class CloudFormationIotAuthorizerIntegrationTest {
         cfn(stack, "UpdateStack", template).then().statusCode(200);
     }
 
-    /** Waits for the stack to be gone, which a DELETE_FAILED stack never is. */
     private void deleteStack(String stack) {
-        cfn(stack, "DeleteStack", null).then().statusCode(200);
-        await().atMost(Duration.ofSeconds(15)).untilAsserted(() -> {
-            Response response = cfn(stack, "DescribeStacks", null);
-            assertEquals(400, response.statusCode(), response.asString());
-            assertTrue(response.asString().contains("does not exist"), response.asString());
-        });
+        CfnStackWaits.deleteStack(stack, CFN_AUTH, Duration.ofSeconds(15));
         stacks.remove(stack);
     }
 

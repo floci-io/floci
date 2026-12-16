@@ -1,11 +1,12 @@
 package io.floci.aws.services.fis;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.fis.model.ExperimentTemplate;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -20,7 +21,7 @@ class FisStoredTagsTest {
     private static final String REGION = "us-east-1";
     private static final String ACCOUNT = "000000000000";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     /**
      * The lookup reads the tags of the template, the experiment or the action the ARN names, as the tag calls leave
@@ -34,16 +35,16 @@ class FisStoredTagsTest {
                  "roleArn":"arn:aws:iam::000000000000:role/fis-role","stopConditions":[{"source":"none"}],
                  "targets":{},"actions":{"wait":{"actionId":"aws:fis:wait","parameters":{"duration":"PT1M"}}},
                  "tags":{"team":"web","env":"dev"}}
-                """)).path("experimentTemplate").path("id").asText();
+                """)).path("experimentTemplate").path("id").asString();
         String templateArn = service.getExperimentTemplate(REGION, templateId).path("experimentTemplate").path("arn")
-                .asText();
+                .asString();
         service.tagResource(REGION, templateArn, Map.of("team", "data"));
         service.untagResource(REGION, templateArn, List.of("env"));
         String experimentArn = service.startExperiment(REGION, mapper.readTree("""
                 {"clientToken":"stored-tags-experiment","experimentTemplateId":"%s",
                  "experimentOptions":{"actionsMode":"skip-all"},"tags":{"team":"ops"}}
-                """.formatted(templateId))).path("experiment").path("arn").asText();
-        String actionArn = service.getAction(REGION, "aws:fis:wait").path("action").path("arn").asText();
+                """.formatted(templateId))).path("experiment").path("arn").asString();
+        String actionArn = service.getAction(REGION, "aws:fis:wait").path("action").path("arn").asString();
         service.tagResource(REGION, actionArn, Map.of("team", "sre"));
 
         assertEquals("fis", service.namespace());

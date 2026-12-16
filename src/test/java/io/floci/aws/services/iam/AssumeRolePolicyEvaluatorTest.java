@@ -1,9 +1,10 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator.TrustDecision;
 import io.floci.aws.services.iam.model.IamRole;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -14,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class AssumeRolePolicyEvaluatorTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final AssumeRolePolicyEvaluator evaluator =
             new AssumeRolePolicyEvaluator(mapper, new IamPolicyEvaluator(mapper));
 

@@ -1,9 +1,13 @@
 package io.floci.aws.services.glue.iceberg;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -11,7 +15,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class IcebergTableMetadataTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** The commit DuckDB 1.5.4 sends after a staged create of {@code (id BIGINT, name VARCHAR)}. */
     private static final String DUCKDB_CREATE_COMMIT = """
@@ -51,16 +55,16 @@ class IcebergTableMetadataTest {
     void duckdbsStagedCreateCommitBuildsTheTablesMetadata() throws Exception {
         ObjectNode metadata = created();
 
-        assertEquals("11111111-2222-3333-4444-555555555555", metadata.path("table-uuid").asText());
+        assertEquals("11111111-2222-3333-4444-555555555555", metadata.path("table-uuid").asString());
         assertEquals(2, metadata.path("format-version").asInt());
         assertEquals(0, metadata.path("current-schema-id").asInt());
         assertEquals(2, metadata.path("last-column-id").asInt());
-        assertEquals("long", IcebergTableMetadata.currentSchema(metadata).path("fields").get(0).path("type").asText());
+        assertEquals("long", IcebergTableMetadata.currentSchema(metadata).path("fields").get(0).path("type").asString());
         assertEquals(0, metadata.path("default-spec-id").asInt());
         assertEquals(999, metadata.path("last-partition-id").asInt());
         assertEquals(0, metadata.path("default-sort-order-id").asInt());
-        assertEquals("s3://lake-bucket/lake/events", metadata.path("location").asText());
-        assertEquals("2", metadata.path("properties").path("format-version").asText());
+        assertEquals("s3://lake-bucket/lake/events", metadata.path("location").asString());
+        assertEquals("2", metadata.path("properties").path("format-version").asString());
         assertEquals(2_000L, metadata.path("last-updated-ms").asLong());
     }
 
@@ -75,7 +79,7 @@ class IcebergTableMetadataTest {
         assertEquals(7L, metadata.path("current-snapshot-id").asLong());
         assertEquals(1L, metadata.path("last-sequence-number").asLong());
         assertEquals(7L, metadata.path("refs").path("main").path("snapshot-id").asLong());
-        assertEquals("branch", metadata.path("refs").path("main").path("type").asText());
+        assertEquals("branch", metadata.path("refs").path("main").path("type").asString());
         assertEquals(1, metadata.path("snapshots").size());
         assertEquals(5_000L, metadata.path("snapshot-log").get(0).path("timestamp-ms").asLong());
     }
@@ -111,7 +115,7 @@ class IcebergTableMetadataTest {
                  {"action":"remove-snapshots","snapshot-ids":[7]}]
                 """), 7_000L);
 
-        assertEquals("parquet", metadata.path("properties").path("write.format.default").asText());
+        assertEquals("parquet", metadata.path("properties").path("write.format.default").asString());
         assertTrue(metadata.path("properties").path("format-version").isMissingNode());
         assertTrue(metadata.path("refs").path("main").isMissingNode());
         assertEquals(0, metadata.path("snapshots").size());
@@ -235,8 +239,59 @@ class IcebergTableMetadataTest {
         assertEquals(3, metadata.path("last-column-id").asInt());
         assertEquals(1000, metadata.path("last-partition-id").asInt());
         assertTrue(metadata.path("partition-specs").get(0).path("type").isMissingNode());
-        assertEquals("lake", metadata.path("properties").path("owner").asText());
-        assertEquals("s3://lake-bucket/lake/events", metadata.path("location").asText());
+        assertEquals("lake", metadata.path("properties").path("owner").asString());
+        assertEquals("s3://lake-bucket/lake/events", metadata.path("location").asString());
+    }
+
+    @Test
+    void aCreateRequestWithoutASchemaIsRefusedAsIcebergRefusesIt() throws Exception {
+        for (String request : List.of("{\"name\":\"events\",\"stage-create\":false}",
+                "{\"name\":\"events\",\"schema\":null}")) {
+            IcebergRestException e = assertThrows(IcebergRestException.class,
+                    () -> IcebergTableMetadata.forCreate(json(request), "s3://lake-bucket/lake/events", 3_000L));
+
+            assertEquals(400, e.code(), request);
+            assertEquals("BadRequestException", e.type(), request);
+            assertEquals("Invalid schema: null", e.getMessage(), request);
+        }
+    }
+
+    @Test
+    void aCreateRequestWhoseSchemaSpecOrOrderIsNotAnObjectIsABadRequest() throws Exception {
+        String schema = "{\"type\":\"struct\",\"schema-id\":0,\"fields\":[{\"id\":1,\"name\":\"id\",\"required\":false,"
+                + "\"type\":\"long\"}]}";
+        Map<String, String> requests = Map.of(
+                "{\"name\":\"events\",\"schema\":\"struct\"}", "Cannot parse schema from non-object: \"struct\"",
+                "{\"name\":\"events\",\"schema\":" + schema + ",\"partition-spec\":[]}",
+                "Cannot parse partition spec from non-object: []",
+                "{\"name\":\"events\",\"schema\":" + schema + ",\"write-order\":1}",
+                "Cannot parse sort order from non-object: 1");
+        for (Map.Entry<String, String> request : requests.entrySet()) {
+            IcebergRestException e = assertThrows(IcebergRestException.class, () -> IcebergTableMetadata.forCreate(
+                    json(request.getKey()), "s3://lake-bucket/lake/events", 3_000L));
+
+            assertEquals("BadRequestException", e.type(), request.getKey());
+            assertEquals(request.getValue(), e.getMessage(), request.getKey());
+        }
+    }
+
+    @Test
+    void anUpdateWhoseSchemaSpecOrderOrSnapshotIsMissingOrNotAnObjectIsABadRequest() throws Exception {
+        Map<String, String> updates = Map.of(
+                "{\"action\":\"add-schema\"}", "Cannot parse missing field: schema",
+                "{\"action\":\"add-schema\",\"schema\":null}", "Cannot parse missing field: schema",
+                "{\"action\":\"add-spec\",\"spec\":[]}", "Cannot parse partition spec from non-object: []",
+                "{\"action\":\"add-sort-order\",\"sort-order\":\"x\"}", "Cannot parse sort order from non-object: \"x\"",
+                "{\"action\":\"add-snapshot\"}", "Cannot parse missing field: snapshot");
+        for (Map.Entry<String, String> update : updates.entrySet()) {
+            ObjectNode metadata = IcebergTableMetadata.empty(1_000L);
+
+            IcebergRestException e = assertThrows(IcebergRestException.class,
+                    () -> IcebergTableMetadata.apply(metadata, json("[" + update.getKey() + "]"), 2_000L));
+
+            assertEquals("BadRequestException", e.type(), update.getKey());
+            assertEquals(update.getValue(), e.getMessage(), update.getKey());
+        }
     }
 
     @Test

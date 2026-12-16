@@ -1,10 +1,12 @@
 package io.floci.aws.services.iot.rules;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
@@ -20,8 +22,8 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The message functions, {@code isNull}, {@code isUndefined}, the {@code IN} operator and
- * array literals, against the tables in the AWS IoT SQL reference.
+ * The message functions, {@code parse_time}, {@code isNull}, {@code isUndefined}, the {@code IN}
+ * operator and array literals, against the tables in the AWS IoT SQL reference.
  */
 class RuleSqlFunctionsTest {
 
@@ -30,7 +32,7 @@ class RuleSqlFunctionsTest {
     private static final RuleSqlContext MQTT = new RuleSqlContext("a/b", "sensor-7", "123456789012");
     private static final RuleSqlContext HTTP = new RuleSqlContext("a/b", null, "123456789012");
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final RuleSqlEvaluator evaluator = new RuleSqlEvaluator(objectMapper, CLOCK);
 
     @Test
@@ -44,10 +46,58 @@ class RuleSqlFunctionsTest {
         assertFalse(evaluate("SELECT * FROM 'a/b' WHERE timestamp() > 1481825251155", MQTT, "{}").isPresent());
     }
 
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '"', value = {
+            "yyyy-MM-dd HH:mm:ss   | 2009-02-03 14:05:06",
+            "d/M/yy h:mm           | 3/2/09 2:05",
+            "HH'h'mm 'o''clock'    | 14h05 o'clock",
+            "ss.SSS                | 06.007",
+            "ss.SSSSSS             | 06.007000",
+            "MMM EEE a             | Feb Tue PM",
+            "ddd                   | 003"
+    })
+    void parseTimePrintsAPayloadTimestampInUtcWithThePattern(String pattern, String expected) throws Exception {
+        assertEquals(expected, json(evaluate("SELECT parse_time(\"" + pattern + "\", ts) AS t FROM 'a/b'",
+                MQTT, "{\"ts\":1233669906007}")).get("t").stringValue());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '"', value = {
+            "'yyyy-MM-dd HH:mm ZZ', ts, 'America/New_York' | 2016-12-15 13:07 -05:00",
+            "f, ts, z                                       | 2016 13:07",
+            "'yyyy-MM-dd', 253402300800000                  | 10000-01-01"
+    })
+    void parseTimePrintsWithThePatternInTheZone(String arguments, String expected) throws Exception {
+        assertEquals(expected, json(evaluate("SELECT parse_time(" + arguments + ") AS t FROM 'a/b'", MQTT,
+                "{\"f\":\"yyyy HH:mm\",\"ts\":1481825251155,\"z\":\"America/New_York\"}")).get("t").stringValue());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"'b', ts", "'', ts", "quote, ts", "missing, ts", "'yyyy', ts, 'Nope/Zone'", "'yyyy', missing",
+            "'yyyy', 'soon'", "'yyyy', TRUE", "'yyyy', NULL"})
+    void parseTimeIsUndefinedForAnInvalidArgument(String arguments) {
+        assertEquals("{}", text(evaluate("SELECT parse_time(" + arguments + ") AS t FROM 'a/b'", MQTT,
+                "{\"ts\":1481825251155,\"quote\":\"'\"}")));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"1233669906007.0", "1233669906007.7", "1.233669906007e12", "\"1233669906007\""})
+    void parseTimeConvertsTheTimestampToWholeMilliseconds(String timestamp) throws Exception {
+        assertEquals("05:06.007", json(evaluate("SELECT parse_time('mm:ss.SSS', ts) AS t FROM 'a/b'",
+                MQTT, "{\"ts\":" + timestamp + "}")).get("t").stringValue());
+    }
+
+    @ParameterizedTest
+    @CsvSource({"9223372036854775808, 16:47:04.192", "1e30, 11:01:03.616", "-1e30, 12:58:56.384"})
+    void parseTimeWrapsATimestampBeyondALongAsAwsDoes(String timestamp, String expected) throws Exception {
+        assertEquals(expected, json(evaluate("SELECT parse_time('HH:mm:ss.SSS', ts) AS t FROM 'a/b'",
+                MQTT, "{\"ts\":" + timestamp + "}")).get("t").stringValue());
+    }
+
     @Test
     void newuuidIsAFreshUuidEachTime() throws Exception {
-        String first = json(evaluate("SELECT newuuid() AS id FROM 'a/b'", MQTT, "{}")).get("id").textValue();
-        String second = json(evaluate("SELECT newuuid() AS id FROM 'a/b'", MQTT, "{}")).get("id").textValue();
+        String first = json(evaluate("SELECT newuuid() AS id FROM 'a/b'", MQTT, "{}")).get("id").stringValue();
+        String second = json(evaluate("SELECT newuuid() AS id FROM 'a/b'", MQTT, "{}")).get("id").stringValue();
 
         assertDoesNotThrow(() -> UUID.fromString(first));
         assertDoesNotThrow(() -> UUID.fromString(second));
@@ -76,8 +126,8 @@ class RuleSqlFunctionsTest {
                 MQTT, "{\"n\":null}"));
 
         assertEquals(NOW, document.get("timestamp").longValue());
-        assertEquals("123456789012", document.get("accountid").textValue());
-        assertEquals("sensor-7", document.get("clientid").textValue());
+        assertEquals("123456789012", document.get("accountid").stringValue());
+        assertEquals("sensor-7", document.get("clientid").stringValue());
         assertTrue(document.get("isNull").booleanValue());
         assertTrue(document.get("isUndefined").booleanValue());
     }

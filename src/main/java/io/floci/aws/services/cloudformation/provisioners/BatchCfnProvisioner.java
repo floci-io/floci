@@ -1,17 +1,19 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.batch.BatchService;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.List;
 import java.util.Map;
@@ -36,7 +38,7 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
 
     // Held rather than injected: AGENTS.md has a provisioner inject only the service it wraps, and
     // the snapshot below needs nothing the configured mapper adds.
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final BatchService batchService;
 
@@ -136,7 +138,7 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
         JsonNode snapshot;
         try {
             snapshot = MAPPER.readTree(raw);
-        } catch (JsonProcessingException unreadableSnapshot) {
+        } catch (JacksonException unreadableSnapshot) {
             throw new IllegalStateException("Could not read the Batch update snapshot for "
                     + resource.getLogicalId(), unreadableSnapshot);
         }
@@ -146,8 +148,8 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void restoreSnapshot(StackResource resource, JsonNode snapshot) {
-        String priorId = snapshot.path("physicalId").asText(null);
-        switch (snapshot.path("type").asText("")) {
+        String priorId = JsonNodes.asText(snapshot.path("physicalId"), null);
+        switch (JsonNodes.asText(snapshot.path("type"), "")) {
             case "AWS::Batch::ComputeEnvironment" -> {
                 ObjectNode update = JsonNodeFactory.instance.objectNode();
                 update.put("computeEnvironment", priorId);
@@ -285,8 +287,8 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
             putResolvedText(req, "serviceRole", props, "ServiceRole", ctx);
             putResolvedObject(req, "computeResources", props, "ComputeResources", ctx);
             putTags(req, props, ctx);
-            arn = batchService.createComputeEnvironment(req, ctx.region())
-                    .path("computeEnvironmentArn").asText();
+            arn = JsonNodes.asText(batchService.createComputeEnvironment(req, ctx.region())
+                    .path("computeEnvironmentArn"));
         }
         r.setPhysicalId(arn);
         r.getAttributes().put("Arn", arn);
@@ -331,7 +333,7 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
             putResolvedText(req, "jobQueueType", props, "JobQueueType", ctx);
             req.set("computeEnvironmentOrder", computeEnvironmentOrder(props, ctx));
             putTags(req, props, ctx);
-            arn = batchService.createJobQueue(req, ctx.region()).path("jobQueueArn").asText();
+            arn = JsonNodes.asText(batchService.createJobQueue(req, ctx.region()).path("jobQueueArn"));
         }
         r.setPhysicalId(arn);
         r.getAttributes().put("Arn", arn);
@@ -375,7 +377,7 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
 
         String priorArn = ctx.isUpdate() ? ctx.priorPhysicalId() : null;
         ObjectNode response = batchService.registerJobDefinition(req, ctx.region());
-        String arn = response.path("jobDefinitionArn").asText();
+        String arn = JsonNodes.asText(response.path("jobDefinitionArn"));
         r.setPhysicalId(arn);
         r.getAttributes().put("Arn", arn);
         r.getAttributes().put("JobDefinitionArn", arn);
@@ -496,8 +498,8 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
         }
         for (JsonNode item : resolved) {
             ObjectNode order = out.addObject();
-            order.put("order", item.path("Order").asInt());
-            order.put("computeEnvironment", item.path("ComputeEnvironment").asText(null));
+            order.put("order", JsonNodes.asInt(item.path("Order"), 0));
+            order.put("computeEnvironment", JsonNodes.asText(item.path("ComputeEnvironment"), null));
         }
         return out;
     }
@@ -518,16 +520,16 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
             ArrayNode resources = container.putArray("resourceRequirements");
             for (JsonNode item : resolved.get("ResourceRequirements")) {
                 ObjectNode requirement = resources.addObject();
-                requirement.put("type", item.path("Type").asText(null));
-                requirement.put("value", item.path("Value").asText(null));
+                requirement.put("type", JsonNodes.asText(item.path("Type"), null));
+                requirement.put("value", JsonNodes.asText(item.path("Value"), null));
             }
         }
         if (resolved.has("Environment") && resolved.get("Environment").isArray()) {
             ArrayNode env = container.putArray("environment");
             for (JsonNode item : resolved.get("Environment")) {
                 ObjectNode entry = env.addObject();
-                entry.put("name", item.path("Name").asText(null));
-                entry.put("value", item.path("Value").asText(null));
+                entry.put("name", JsonNodes.asText(item.path("Name"), null));
+                entry.put("value", JsonNodes.asText(item.path("Value"), null));
             }
         }
         return container;
@@ -610,7 +612,7 @@ public class BatchCfnProvisioner implements CfnResourceProvisioner {
             return;
         }
         ObjectNode out = JsonNodeFactory.instance.objectNode();
-        resolved.fields().forEachRemaining(e -> out.put(e.getKey(), e.getValue().asText()));
+        resolved.properties().iterator().forEachRemaining(e -> out.put(e.getKey(), JsonNodes.asText(e.getValue())));
         req.set(target, out);
     }
 

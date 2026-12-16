@@ -1,9 +1,6 @@
 package io.floci.aws.services.cloudwatch.metrics;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
 import io.restassured.config.EncoderConfig;
@@ -11,6 +8,10 @@ import io.restassured.http.ContentType;
 import io.restassured.response.Response;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.HashSet;
@@ -26,7 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertNotNull;
 @QuarkusTest
 class CloudWatchListMetricsPaginationIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ACCOUNT = "111111111111";
     private static final String REGION = "us-east-1";
     private static final String CURRENT_TARGET = "GraniteServiceVersion20100801.";
@@ -65,7 +66,7 @@ class CloudWatchListMetricsPaginationIntegrationTest {
             JsonNode first = MAPPER.readTree(json(target + "ListMetrics", listRequest, ACCOUNT, REGION)
                     .then().statusCode(200).extract().asString());
             assertEquals(500, first.path("Metrics").size());
-            String token = first.path("NextToken").asText(null);
+            String token = first.path("NextToken").asString(null);
             assertNotNull(token);
             listRequest.put("NextToken", token);
             JsonNode second = MAPPER.readTree(json(target + "ListMetrics", listRequest, ACCOUNT, REGION)
@@ -75,8 +76,8 @@ class CloudWatchListMetricsPaginationIntegrationTest {
             Set<String> hosts = new HashSet<>();
             for (JsonNode page : new JsonNode[]{first, second}) {
                 for (JsonNode metric : page.path("Metrics")) {
-                    assertEquals("Requests", metric.path("MetricName").asText());
-                    hosts.add(metric.path("Dimensions").get(0).path("Value").asText());
+                    assertEquals("Requests", metric.path("MetricName").asString());
+                    hosts.add(metric.path("Dimensions").get(0).path("Value").asString());
                 }
             }
             assertEquals(501, hosts.size());

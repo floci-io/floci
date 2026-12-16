@@ -1,13 +1,14 @@
 package io.floci.aws.services.ce;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
 
 import java.util.Set;
 
@@ -92,7 +93,7 @@ public class CostExplorerJsonHandler {
      * and account, as IAM checks it: one of another service or with a Region names no view IAM could check.
      */
     private void requireServedBillingView(JsonNode request) {
-        String view = request.path("BillingViewArn").asText("");
+        String view = JsonNodes.asText(request.path("BillingViewArn"), "");
         if (view.isEmpty()) {
             return;
         }

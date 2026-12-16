@@ -81,6 +81,145 @@ class XrayIamEnforcementIntegrationTest {
                 .then().statusCode(200);
     }
 
+    @Test
+    void aKeyAllowedToListTagsIsRefusedTheCallsThatChangeThem() {
+        String key = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                 "Action":["xray:CreateSamplingRule","xray:ListTagsForResource"],"Resource":"*"}]}
+                """);
+        String name = "iam-tags-" + UUID.randomUUID().toString().substring(0, 8);
+        String arn = "arn:aws:xray:us-east-1:" + ACCOUNT + ":sampling-rule/" + name;
+
+        given().header("Authorization", auth(key, "xray"))
+                .contentType("application/json")
+                .body(ruleBody(name, ",\"Tags\":[{\"Key\":\"team\",\"Value\":\"orders\"}]"))
+                .when().post("/CreateSamplingRule")
+                .then().statusCode(403);
+        given().header("Authorization", auth(key, "xray"))
+                .contentType("application/json").body(ruleBody(name, ""))
+                .when().post("/CreateSamplingRule")
+                .then().statusCode(200);
+
+        given().header("Authorization", auth(key, "xray"))
+                .contentType("application/json").body("{\"ResourceARN\":\"" + arn + "\"}")
+                .when().post("/ListTagsForResource")
+                .then().statusCode(200).body("Tags.size()", equalTo(0));
+        given().header("Authorization", auth(key, "xray"))
+                .contentType("application/json")
+                .body("{\"ResourceARN\":\"" + arn + "\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"orders\"}]}")
+                .when().post("/TagResource")
+                .then().statusCode(403);
+        given().header("Authorization", auth(key, "xray"))
+                .contentType("application/json").body("{\"ResourceARN\":\"" + arn + "\",\"TagKeys\":[\"team\"]}")
+                .when().post("/UntagResource")
+                .then().statusCode(403);
+    }
+
+    @Test
+    void aKeyAllowedTheTagCallsOnOneRuleTagsItAndNoOther() {
+        String name = "iam-tags-" + UUID.randomUUID().toString().substring(0, 8);
+        String other = "iam-tags-" + UUID.randomUUID().toString().substring(0, 8);
+        String arn = "arn:aws:xray:us-east-1:" + ACCOUNT + ":sampling-rule/" + name;
+        String otherArn = "arn:aws:xray:us-east-1:" + ACCOUNT + ":sampling-rule/" + other;
+        String key = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
+                 "Action":["xray:CreateSamplingRule","xray:TagResource","xray:UntagResource"],"Resource":"%s"}]}
+                """.formatted(arn));
+        given().header("Authorization", auth(allowedKey, "xray"))
+                .contentType("application/json").body(ruleBody(other, ""))
+                .when().post("/CreateSamplingRule")
+                .then().statusCode(200);
+
+        given().header("Authorization", auth(key, "xray"))
+                .contentType("application/json").body(ruleBody(name, ""))
+                .when().post("/CreateSamplingRule")
+                .then().statusCode(200);
+        given().header("Authorization", auth(key, "xray"))
+                .contentType("application/json")
+                .body("{\"ResourceARN\":\"" + arn + "\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"orders\"}]}")
+                .when().post("/TagResource")
+                .then().statusCode(200);
+        given().header("Authorization", auth(key, "xray"))
+                .contentType("application/json").body("{\"ResourceARN\":\"" + arn + "\",\"TagKeys\":[\"team\"]}")
+                .when().post("/UntagResource")
+                .then().statusCode(200);
+
+        given().header("Authorization", auth(key, "xray"))
+                .contentType("application/json")
+                .body("{\"ResourceARN\":\"" + otherArn + "\",\"Tags\":[{\"Key\":\"team\",\"Value\":\"orders\"}]}")
+                .when().post("/TagResource")
+                .then().statusCode(403);
+        given().header("Authorization", auth(key, "xray"))
+                .contentType("application/json").body("{\"ResourceARN\":\"" + otherArn + "\",\"TagKeys\":[\"team\"]}")
+                .when().post("/UntagResource")
+                .then().statusCode(403);
+    }
+
+    @Test
+    void aDenyOnAResourceTagHoldsWhileTheRuleCarriesTheTag() {
+        String name = "iam-tags-" + UUID.randomUUID().toString().substring(0, 8);
+        String arn = "arn:aws:xray:us-east-1:" + ACCOUNT + ":sampling-rule/" + name;
+        given().header("Authorization", auth(allowedKey, "xray"))
+                .contentType("application/json")
+                .body(ruleBody(name, ",\"Tags\":[{\"Key\":\"protected\",\"Value\":\"true\"}]"))
+                .when().post("/CreateSamplingRule")
+                .then().statusCode(200);
+        String key = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"xray:*","Resource":"*"},
+                 {"Effect":"Deny","Action":"xray:DeleteSamplingRule","Resource":"*",
+                  "Condition":{"StringEquals":{"aws:ResourceTag/protected":"true"}}}]}
+                """);
+
+        given().header("Authorization", auth(key, "xray"))
+                .contentType("application/json").body("{\"RuleName\":\"" + name + "\"}")
+                .when().post("/DeleteSamplingRule")
+                .then().statusCode(403);
+        given().header("Authorization", auth(key, "xray"))
+                .contentType("application/json").body("{\"ResourceARN\":\"" + arn + "\",\"TagKeys\":[\"protected\"]}")
+                .when().post("/UntagResource")
+                .then().statusCode(200);
+        given().header("Authorization", auth(key, "xray"))
+                .contentType("application/json").body("{\"RuleName\":\"" + name + "\"}")
+                .when().post("/DeleteSamplingRule")
+                .then().statusCode(200);
+    }
+
+    @Test
+    void anAllowOnAResourceTagAdmitsOnlyTheTaggedRule() {
+        String tagged = "iam-tags-" + UUID.randomUUID().toString().substring(0, 8);
+        String untagged = "iam-tags-" + UUID.randomUUID().toString().substring(0, 8);
+        given().header("Authorization", auth(allowedKey, "xray"))
+                .contentType("application/json")
+                .body(ruleBody(tagged, ",\"Tags\":[{\"Key\":\"team\",\"Value\":\"orders\"}]"))
+                .when().post("/CreateSamplingRule")
+                .then().statusCode(200);
+        given().header("Authorization", auth(allowedKey, "xray"))
+                .contentType("application/json").body(ruleBody(untagged, ""))
+                .when().post("/CreateSamplingRule")
+                .then().statusCode(200);
+        String key = userWithPolicy("""
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"xray:UpdateSamplingRule",
+                 "Resource":"*","Condition":{"StringEquals":{"aws:ResourceTag/team":"orders"}}}]}
+                """);
+
+        given().header("Authorization", auth(key, "xray"))
+                .contentType("application/json")
+                .body("{\"SamplingRuleUpdate\":{\"RuleName\":\"" + tagged + "\",\"Priority\":7}}")
+                .when().post("/UpdateSamplingRule")
+                .then().statusCode(200);
+        given().header("Authorization", auth(key, "xray"))
+                .contentType("application/json")
+                .body("{\"SamplingRuleUpdate\":{\"RuleName\":\"" + untagged + "\",\"Priority\":7}}")
+                .when().post("/UpdateSamplingRule")
+                .then().statusCode(403);
+    }
+
+    private static String ruleBody(String name, String tags) {
+        return "{\"SamplingRule\":{\"RuleName\":\"" + name + "\",\"Priority\":5,\"FixedRate\":0.5,"
+                + "\"ReservoirSize\":1,\"ServiceName\":\"*\",\"ServiceType\":\"*\",\"Host\":\"*\","
+                + "\"HTTPMethod\":\"*\",\"URLPath\":\"*\",\"Version\":1}" + tags + "}";
+    }
+
     private static String segmentBody() {
         double now = Instant.now().getEpochSecond();
         String document = "{\"trace_id\":\"" + TRACE_ID + "\",\"id\":\"0f1e2d3c4b5a6978\","

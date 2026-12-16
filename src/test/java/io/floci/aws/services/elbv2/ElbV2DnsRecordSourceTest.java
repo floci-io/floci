@@ -16,7 +16,8 @@ import static org.mockito.Mockito.when;
 class ElbV2DnsRecordSourceTest {
     private static final String NAME = "owned.elb.example.test";
     private final ElbV2Service service = mock(ElbV2Service.class);
-    private final ElbV2DnsRecordSource source = new ElbV2DnsRecordSource(service);
+    private final ElbV2LoadBalancerAddresses addresses = mock(ElbV2LoadBalancerAddresses.class);
+    private final ElbV2DnsRecordSource source = new ElbV2DnsRecordSource(service, addresses);
 
     @ParameterizedTest
     @ValueSource(strings = {"internal", "internet-facing"})

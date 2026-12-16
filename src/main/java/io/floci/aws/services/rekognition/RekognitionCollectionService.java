@@ -1,26 +1,27 @@
 package io.floci.aws.services.rekognition;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AiMockConfigLoader;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SignedMarkers;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.rekognition.model.FaceCollection;
 import io.floci.aws.services.rekognition.model.FaceCollection.IndexedFace;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -59,7 +60,7 @@ public class RekognitionCollectionService implements Resettable {
     }
 
     public synchronized ObjectNode createCollection(JsonNode request, String region) {
-        String id = request.path("CollectionId").asText();
+        String id = JsonNodes.asText(request.path("CollectionId"));
         Map<String, String> tags = tags(request);
         String key = key(region, id);
         if (collections.get(key).isPresent()) {
@@ -132,8 +133,8 @@ public class RekognitionCollectionService implements Resettable {
 
     public synchronized ObjectNode indexFaces(JsonNode request, String region, String mockKey) {
         FaceCollection collection = requireCollection(request, region);
-        String externalId = request.path("ExternalImageId").asText(null);
-        int maxFaces = request.path("MaxFaces").asInt(100);
+        String externalId = JsonNodes.asText(request.path("ExternalImageId"), null);
+        int maxFaces = JsonNodes.asInt(request.path("MaxFaces"), 100);
         String imageKey = imageKey(request.get("Image"));
         List<ObjectNode> details = faceDetails(mockKey);
         details.sort(Comparator.comparingDouble(RekognitionCollectionService::area).reversed());
@@ -141,9 +142,9 @@ public class RekognitionCollectionService implements Resettable {
         Map<String, IndexedFace> faces = new HashMap<>(faces(region, collection));
         Map<FaceIdentity, IndexedFace> existing = new HashMap<>();
         faces.values().forEach(face -> existing.put(new FaceIdentity(face.imageKey(), face.position(),
-                face.face().path("ExternalImageId").asText(null)), face));
+                JsonNodes.asText(face.face().path("ExternalImageId"), null)), face));
         String imageId = faces.values().stream().filter(face -> face.imageKey().equals(imageKey))
-                .map(face -> face.face().path("ImageId").asText()).findFirst().orElseGet(() -> UUID.randomUUID().toString());
+                .map(face -> JsonNodes.asText(face.face().path("ImageId"))).findFirst().orElseGet(() -> UUID.randomUUID().toString());
         Map<String, IndexedFace> additions = new HashMap<>();
         ObjectNode result = mapper.createObjectNode().put("FaceModelVersion", collection.modelVersion());
         ArrayNode records = result.putArray("FaceRecords");
@@ -161,14 +162,14 @@ public class RekognitionCollectionService implements Resettable {
             IndexedFace indexed = existing.get(identity);
             if (indexed == null) {
                 ObjectNode face = mapper.createObjectNode().put("FaceId", UUID.randomUUID().toString())
-                        .put("ImageId", imageId).put("Confidence", detail.path("Confidence").asDouble(99.0))
+                        .put("ImageId", imageId).put("Confidence", JsonNodes.asDouble(detail.path("Confidence"), 99.0))
                         .put("IndexFacesModelVersion", collection.modelVersion());
                 face.set("BoundingBox", detail.path("BoundingBox").deepCopy());
                 if (externalId != null) {
                     face.put("ExternalImageId", externalId);
                 }
                 indexed = new IndexedFace(imageKey, position, face, detail.deepCopy());
-                String id = face.path("FaceId").asText();
+                String id = JsonNodes.asText(face.path("FaceId"));
                 faces.put(id, indexed);
                 additions.put(id, indexed);
                 existing.put(identity, indexed);
@@ -188,11 +189,11 @@ public class RekognitionCollectionService implements Resettable {
     public synchronized ObjectNode listFaces(JsonNode request, String region) {
         FaceCollection collection = requireCollection(request, region);
         List<String> ids = faceIds(request);
-        String userId = request.path("UserId").asText(null);
+        String userId = JsonNodes.asText(request.path("UserId"), null);
         List<IndexedFace> faces = faces(region, collection).values().stream()
-                .filter(face -> ids == null || ids.contains(face.face().path("FaceId").asText()))
-                .filter(face -> userId == null || userId.equals(face.face().path("UserId").asText(null))).toList();
-        PaginatedResult<IndexedFace> page = page(faces, face -> face.face().path("FaceId").asText(), request,
+                .filter(face -> ids == null || ids.contains(JsonNodes.asText(face.face().path("FaceId"))))
+                .filter(face -> userId == null || userId.equals(JsonNodes.asText(face.face().path("UserId"), null))).toList();
+        PaginatedResult<IndexedFace> page = page(faces, face -> JsonNodes.asText(face.face().path("FaceId")), request,
                 "faces:" + collection.arn() + ":" + Digests.sha256Hex(String.valueOf(ids) + ":" + userId));
         ObjectNode result = mapper.createObjectNode().put("FaceModelVersion", collection.modelVersion());
         ArrayNode entries = result.putArray("Faces");
@@ -227,7 +228,7 @@ public class RekognitionCollectionService implements Resettable {
 
     public synchronized ObjectNode searchFaces(JsonNode request, String region) {
         FaceCollection collection = requireCollection(request, region);
-        String id = request.path("FaceId").asText();
+        String id = JsonNodes.asText(request.path("FaceId"));
         Map<String, IndexedFace> faces = faces(region, collection);
         IndexedFace source = faces.get(id);
         if (source == null) {
@@ -244,17 +245,17 @@ public class RekognitionCollectionService implements Resettable {
         ObjectNode result = matches(collection, faces(region, collection), imageKey(request.get("Image")),
                 position(detail), null, request);
         result.set("SearchedFaceBoundingBox", detail.path("BoundingBox").deepCopy());
-        return result.put("SearchedFaceConfidence", detail.path("Confidence").asDouble(99.0));
+        return result.put("SearchedFaceConfidence", JsonNodes.asDouble(detail.path("Confidence"), 99.0));
     }
 
     private ObjectNode matches(FaceCollection collection, Map<String, IndexedFace> faces, String imageKey,
                                String position, String excludedId, JsonNode request) {
-        int limit = request.path("MaxFaces").asInt(4096);
+        int limit = JsonNodes.asInt(request.path("MaxFaces"), 4096);
         ObjectNode result = mapper.createObjectNode().put("FaceModelVersion", collection.modelVersion());
         ArrayNode matches = result.putArray("FaceMatches");
         faces.values().stream().filter(face -> face.imageKey().equals(imageKey) && face.position().equals(position))
-                .filter(face -> !face.face().path("FaceId").asText().equals(excludedId))
-                .sorted(Comparator.comparing(face -> face.face().path("FaceId").asText())).limit(limit)
+                .filter(face -> !JsonNodes.asText(face.face().path("FaceId")).equals(excludedId))
+                .sorted(Comparator.comparing(face -> JsonNodes.asText(face.face().path("FaceId")))).limit(limit)
                 .forEach(face -> {
                     ObjectNode match = matches.addObject().put("Similarity", 100.0);
                     match.set("Face", face.face().deepCopy());
@@ -275,26 +276,26 @@ public class RekognitionCollectionService implements Resettable {
     }
 
     private static double area(JsonNode detail) {
-        return detail.path("BoundingBox").path("Width").asDouble() * detail.path("BoundingBox").path("Height").asDouble();
+        return JsonNodes.asDouble(detail.path("BoundingBox").path("Width"), 0.0) * JsonNodes.asDouble(detail.path("BoundingBox").path("Height"), 0.0);
     }
 
     private static String position(JsonNode detail) {
         JsonNode box = detail.path("BoundingBox");
-        return box.path("Left").asDouble() + ":" + box.path("Top").asDouble() + ":"
-                + box.path("Width").asDouble() + ":" + box.path("Height").asDouble();
+        return JsonNodes.asDouble(box.path("Left"), 0.0) + ":" + JsonNodes.asDouble(box.path("Top"), 0.0) + ":"
+                + JsonNodes.asDouble(box.path("Width"), 0.0) + ":" + JsonNodes.asDouble(box.path("Height"), 0.0);
     }
 
     private static String imageKey(JsonNode image) {
         if (image.hasNonNull("Bytes")) {
-            return Digests.sha256Hex(Base64.getEncoder().encodeToString(Base64.getDecoder().decode(image.get("Bytes").asText())));
+            return Digests.sha256Hex(Base64.getEncoder().encodeToString(Base64.getDecoder().decode(JsonNodes.asText(image.get("Bytes")))));
         }
         JsonNode s3 = image.path("S3Object");
-        return Digests.sha256Hex(s3.path("Bucket").asText() + "\n" + s3.path("Name").asText() + "\n" + s3.path("Version").asText());
+        return Digests.sha256Hex(JsonNodes.asText(s3.path("Bucket")) + "\n" + JsonNodes.asText(s3.path("Name")) + "\n" + JsonNodes.asText(s3.path("Version")));
     }
 
     private <T> PaginatedResult<T> page(List<T> all, Function<T, String> cursor, JsonNode request, String scope) {
-        int limit = request.path("MaxResults").asInt(1000);
-        String token = request.path("NextToken").asText(null);
+        int limit = JsonNodes.asInt(request.path("MaxResults"), 1000);
+        String token = JsonNodes.asText(request.path("NextToken"), null);
         PaginatedResult<T> page = Pagination.slice(all, cursor, Math.max(1, limit), token, markers, scope,
                 ignored -> new AwsException("InvalidPaginationTokenException", "Invalid NextToken.", 400));
         if (limit == 0) {
@@ -311,7 +312,7 @@ public class RekognitionCollectionService implements Resettable {
     }
 
     private FaceCollection requireCollection(JsonNode request, String region) {
-        String id = request.path("CollectionId").asText();
+        String id = JsonNodes.asText(request.path("CollectionId"));
         return collections.get(key(region, id)).orElseThrow(() ->
                 new AwsException("ResourceNotFoundException", "Collection not found: " + id, 400));
     }
@@ -332,13 +333,13 @@ public class RekognitionCollectionService implements Resettable {
             return null;
         }
         List<String> result = new ArrayList<>();
-        ids.forEach(id -> result.add(id.asText()));
+        ids.forEach(id -> result.add(JsonNodes.asText(id)));
         return result;
     }
 
     private static Map<String, String> tags(JsonNode request) {
         Map<String, String> result = new HashMap<>();
-        request.path("Tags").properties().forEach(tag -> result.put(tag.getKey(), tag.getValue().asText()));
+        request.path("Tags").properties().forEach(tag -> result.put(tag.getKey(), JsonNodes.asText(tag.getValue())));
         return Map.copyOf(result);
     }
 

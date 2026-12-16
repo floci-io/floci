@@ -1,6 +1,5 @@
 package io.floci.aws.services.dynamodb.backend;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.services.dynamodb.DynamoDbFacade;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Scope;
 import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader.CheckpointLifetime;
@@ -23,6 +22,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -198,6 +198,53 @@ class DynamoDbLocalBackendDockerNightlyIntegrationTest {
     }
 
     @Test
+    void aTableArnOfAnotherAccountIsDenied() {
+        String table = tableName("foreign-arn");
+        createTable(A_EAST, table, "").statusCode(200);
+
+        dynamoDb(B_EAST, "DescribeTable", "{\"TableName\": \"" + tableArn(A_EAST, table) + "\"}")
+            .statusCode(400)
+            .body("__type", endsWith("AccessDeniedException"))
+            .body("message", equalTo("Access is denied"));
+        dynamoDb(B_EAST, "GetItem", "{\"TableName\": \"" + tableArn(A_EAST, table) + "\", "
+                + "\"Key\": {\"pk\": {\"S\": \"a\"}}}")
+            .statusCode(400)
+            .body("__type", endsWith("AccessDeniedException"))
+            .body("message", equalTo("The caller is not authorized to access the specified resource."));
+        dynamoDb(B_EAST, "BatchGetItem", "{\"RequestItems\": {\"" + table + "\": {\"Keys\": [{\"pk\": {\"S\": \"a\"}}]}, "
+                + "\"" + tableArn(A_EAST, table) + "\": {\"Keys\": [{\"pk\": {\"S\": \"a\"}}]}}}")
+            .statusCode(400)
+            .body("__type", endsWith("ValidationException"))
+            .body("message", equalTo("Invalid request! All tables in the request must be from a single account."));
+        dynamoDb(B_EAST, "BatchWriteItem", "{\"RequestItems\": {\"" + tableArn(A_EAST, table)
+                + "\": [{\"PutRequest\": {\"Item\": {\"pk\": {\"S\": \"a\"}}}}]}}")
+            .statusCode(400)
+            .body("__type", endsWith("AccessDeniedException"))
+            .body("message", equalTo("Access is denied"));
+    }
+
+    @Test
+    void aFaultyRequestItemsKeyGetsTheMapKeysConstraint() {
+        dynamoDb(B_EAST, "BatchGetItem", "{\"RequestItems\": {\"ab\": {\"Keys\": [{\"pk\": {\"S\": \"a\"}}]}}}")
+            .statusCode(400)
+            .body("__type", endsWith("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value '{\"ab\":{\"Keys\":[{\"pk\":{\"S\":\"a\"}}]}}' "
+                    + "at 'requestItems' failed to satisfy constraint: Map keys must satisfy constraint: [Member must "
+                    + "have length less than or equal to 255, Member must have length greater than or equal to 3, "
+                    + "Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+]"));
+    }
+
+    @Test
+    void aBatchWriteWithoutAnItemGetsTheNotNullConstraint() {
+        dynamoDb(B_EAST, "BatchWriteItem", "{\"RequestItems\": {\"orders\": [{\"PutRequest\": {}}]}}")
+            .statusCode(400)
+            .body("__type", endsWith("ValidationException"))
+            .body("message", equalTo("1 validation error detected: Value null at "
+                    + "'requestItems.orders.member.1.member.putRequest.item' failed to satisfy constraint: Member must "
+                    + "not be null"));
+    }
+
+    @Test
     void theStreamReaderReadsTheSameRecordsWithStreamCheckpoints() {
         String table = tableName("reader");
         String streamArn = streamedTableWithOneItem(A_WEST, table);
@@ -209,9 +256,9 @@ class DynamoDbLocalBackendDockerNightlyIntegrationTest {
 
         assertEquals(1, page.records().size());
         JsonNode record = page.records().get(0).awsRecord();
-        assertEquals("INSERT", record.path("eventName").asText());
-        assertEquals("eu-west-1", record.path("awsRegion").asText());
-        assertEquals("streamed", record.path("dynamodb").path("Keys").path("pk").path("S").asText());
+        assertEquals("INSERT", record.path("eventName").asString());
+        assertEquals("eu-west-1", record.path("awsRegion").asString());
+        assertEquals("streamed", record.path("dynamodb").path("Keys").path("pk").path("S").asString());
         assertEquals(CheckpointLifetime.STREAM, streamReader.checkpointLifetime());
     }
 

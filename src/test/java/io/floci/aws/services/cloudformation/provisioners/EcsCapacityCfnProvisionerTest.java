@@ -1,16 +1,18 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.model.CapacityProvider;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
@@ -41,7 +43,7 @@ class EcsCapacityCfnProvisionerTest {
 
     private final EcsService ecs = mock(EcsService.class);
     private final EcsCapacityCfnProvisioner provisioner = new EcsCapacityCfnProvisioner(ecs);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx() {
         return ctx("us-east-1");
@@ -53,7 +55,7 @@ class EcsCapacityCfnProvisionerTest {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null ? null : node.asText();
+            return node == null ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         return new ProvisionContext(engine, region, "000000000000", "my-stack");
@@ -106,8 +108,8 @@ class EcsCapacityCfnProvisionerTest {
         // createCapacityProvider rejects an existing name, so this used to fail the whole update.
         StackResource r = resource(PROVIDER_TYPE, "Provider");
         r.setPhysicalId("the-provider");
-        when(ecs.describeCapacityProviders(List.of("the-provider"), "us-east-1"))
-                .thenReturn(List.of(stored("the-provider", ASG_ARN, Map.of())));
+        when(ecs.findActiveCapacityProvider("the-provider", "us-east-1"))
+                .thenReturn(stored("the-provider", ASG_ARN, Map.of()));
         ObjectNode props = mapper.createObjectNode();
         props.put("Name", "the-provider");
         ObjectNode asg = props.putObject("AutoScalingGroupProvider");
@@ -129,7 +131,7 @@ class EcsCapacityCfnProvisionerTest {
         r.setPhysicalId("the-provider");
         CapacityProvider existing = stored("the-provider", ASG_ARN, Map.of());
         existing.setCapacityProviderArn("arn:aws:ecs:eu-west-1:000000000000:capacity-provider/the-provider");
-        when(ecs.describeCapacityProviders(List.of("the-provider"), "eu-west-1")).thenReturn(List.of(existing));
+        when(ecs.findActiveCapacityProvider("the-provider", "eu-west-1")).thenReturn(existing);
         ObjectNode props = mapper.createObjectNode();
         props.put("Name", "the-provider");
         props.putObject("AutoScalingGroupProvider").put("AutoScalingGroupArn", ASG_ARN);
@@ -140,7 +142,7 @@ class EcsCapacityCfnProvisionerTest {
         verify(ecs, never()).createCapacityProvider(anyString(), any(), any(), anyString());
         verify(ecs).updateCapacityProvider(eq("the-provider"), any(), eq("eu-west-1"));
         verify(ecs).deleteCapacityProvider("the-provider", "eu-west-1");
-        verify(ecs, never()).describeCapacityProviders(anyList(), eq("us-east-1"));
+        verify(ecs, never()).findActiveCapacityProvider(anyString(), eq("us-east-1"));
     }
 
     @Test
@@ -148,8 +150,8 @@ class EcsCapacityCfnProvisionerTest {
         // A fresh generated name on every pass created a second provider and orphaned the first.
         StackResource r = resource(PROVIDER_TYPE, "Provider");
         r.setPhysicalId("my-stack-Provider-abcdef123456");
-        when(ecs.describeCapacityProviders(List.of("my-stack-Provider-abcdef123456"), "us-east-1"))
-                .thenReturn(List.of(stored("my-stack-Provider-abcdef123456", null, Map.of())));
+        when(ecs.findActiveCapacityProvider("my-stack-Provider-abcdef123456", "us-east-1"))
+                .thenReturn(stored("my-stack-Provider-abcdef123456", null, Map.of()));
 
         provisioner.provision(r, mapper.createObjectNode(), ctx());
 
@@ -162,7 +164,7 @@ class EcsCapacityCfnProvisionerTest {
     void aProviderRemovedOutOfBandIsRecreated() {
         StackResource r = resource(PROVIDER_TYPE, "Provider");
         r.setPhysicalId("the-provider");
-        when(ecs.describeCapacityProviders(List.of("the-provider"), "us-east-1")).thenReturn(List.of());
+        when(ecs.findActiveCapacityProvider("the-provider", "us-east-1")).thenReturn(null);
         ObjectNode props = mapper.createObjectNode();
         props.put("Name", "the-provider");
         props.putObject("AutoScalingGroupProvider").put("AutoScalingGroupArn", ASG_ARN);
@@ -191,8 +193,8 @@ class EcsCapacityCfnProvisionerTest {
     void changingAutoScalingGroupArnIsRejectedAsAReplacement() {
         StackResource r = resource(PROVIDER_TYPE, "Provider");
         r.setPhysicalId("the-provider");
-        when(ecs.describeCapacityProviders(List.of("the-provider"), "us-east-1"))
-                .thenReturn(List.of(stored("the-provider", ASG_ARN, Map.of())));
+        when(ecs.findActiveCapacityProvider("the-provider", "us-east-1"))
+                .thenReturn(stored("the-provider", ASG_ARN, Map.of()));
         ObjectNode props = mapper.createObjectNode();
         props.put("Name", "the-provider");
         props.putObject("AutoScalingGroupProvider")
@@ -211,8 +213,8 @@ class EcsCapacityCfnProvisionerTest {
         StackResource r = resource(PROVIDER_TYPE, "Provider");
         r.setPhysicalId("the-provider");
         String arn = "arn:aws:ecs:us-east-1:000000000000:capacity-provider/the-provider";
-        when(ecs.describeCapacityProviders(List.of("the-provider"), "us-east-1"))
-                .thenReturn(List.of(stored("the-provider", ASG_ARN, Map.of("keep", "1", "drop", "2"))));
+        when(ecs.findActiveCapacityProvider("the-provider", "us-east-1"))
+                .thenReturn(stored("the-provider", ASG_ARN, Map.of("keep", "1", "drop", "2")));
         ObjectNode props = mapper.createObjectNode();
         props.put("Name", "the-provider");
         props.putObject("AutoScalingGroupProvider").put("AutoScalingGroupArn", ASG_ARN);
@@ -312,7 +314,7 @@ class EcsCapacityCfnProvisionerTest {
     void deleteCapacityProviderDelegatesToService() {
         CapacityProvider existing = new CapacityProvider();
         existing.setName("the-provider");
-        when(ecs.describeCapacityProviders(List.of("the-provider"), "us-east-1")).thenReturn(List.of(existing));
+        when(ecs.findActiveCapacityProvider("the-provider", "us-east-1")).thenReturn(existing);
 
         provisioner.delete(PROVIDER_TYPE, "the-provider", "us-east-1");
 
@@ -321,7 +323,7 @@ class EcsCapacityCfnProvisionerTest {
 
     @Test
     void deleteCapacityProviderAlreadyGoneIsDeleteComplete() {
-        when(ecs.describeCapacityProviders(anyList(), anyString())).thenReturn(List.of());
+        when(ecs.findActiveCapacityProvider(anyString(), anyString())).thenReturn(null);
 
         provisioner.delete(PROVIDER_TYPE, "the-provider", "us-east-1");
 

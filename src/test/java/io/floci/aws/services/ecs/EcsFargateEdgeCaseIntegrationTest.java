@@ -314,6 +314,40 @@ class EcsFargateEdgeCaseIntegrationTest {
     }
 
     /**
+     * The deserializer reads every member of a container definition as it reads its
+     * linuxParameters: a {@code privileged} of 1 is refused as {@code initProcessEnabled}'s is,
+     * not read as true, and a boolean as text is read in any case, a mount point's and a volume's
+     * {@code readOnly} too.
+     */
+    @Test
+    void aContainerDefinitionMemberOfTheWrongJsonTypeIsRefusedFirst() {
+        String body = "{\"family\":\"edge-container-types-%s\",\"requiresCompatibilities\":[\"EC2\"],"
+                + "\"networkMode\":\"bridge\",\"memory\":\"512\",\"containerDefinitions\":"
+                + "[{\"name\":\"app\",\"image\":\"nginx:latest\",%s}]}";
+        String[][] refused = {
+                {"privnum", "\"privileged\":1", "NUMBER_VALUE cannot be converted to Boolean"},
+                {"privtext", "\"privileged\":\"abc\"", "Unexpected token received from parser"},
+                {"essentialnum", "\"essential\":0", "NUMBER_VALUE cannot be converted to Boolean"},
+                {"cpustring", "\"cpu\":\"256\"", "STRING_VALUE cannot be converted to Integer"},
+        };
+        for (String[] c : refused) {
+            call("RegisterTaskDefinition", body.formatted(c[0], c[1]), 400).then()
+                    .body("__type", containsString("InvalidParameterException"))
+                    .body("message", equalTo(c[2]));
+        }
+        call("RegisterTaskDefinition", body.formatted("privcase", "\"privileged\":\"TRUE\""), 200).then()
+                .body("taskDefinition.containerDefinitions[0].privileged", equalTo(true));
+        String mounts = "{\"family\":\"edge-container-types-mounts\",\"requiresCompatibilities\":[\"EC2\"],"
+                + "\"networkMode\":\"bridge\",\"memory\":\"512\",\"volumes\":[{\"name\":\"data\"}],"
+                + "\"containerDefinitions\":[{\"name\":\"store\",\"image\":\"nginx:latest\"},{\"name\":\"app\","
+                + "\"image\":\"nginx:latest\",\"mountPoints\":[{\"sourceVolume\":\"data\",\"containerPath\":\"/d\","
+                + "\"readOnly\":\"TRUE\"}],\"volumesFrom\":[{\"sourceContainer\":\"store\",\"readOnly\":\"True\"}]}]}";
+        call("RegisterTaskDefinition", mounts, 200).then()
+                .body("taskDefinition.containerDefinitions[1].mountPoints[0].readOnly", equalTo(true))
+                .body("taskDefinition.containerDefinitions[1].volumesFrom[0].readOnly", equalTo(true));
+    }
+
+    /**
      * Measured: numbers are stored as the integers AWS reads (the fraction dropped, the range
      * capped), a boolean as text is read in any case, and a null member or list entry is absent.
      */
@@ -422,6 +456,67 @@ class EcsFargateEdgeCaseIntegrationTest {
                 .then()
                 .body("tasks[0].tags[0].key", equalTo("owner"))
                 .body("tasks[0].tags[0].value", equalTo("platform"));
+    }
+
+    /**
+     * Propagating the task definition's tags adds them to the ones the request names rather than replacing them, and
+     * a key in both keeps the request's value: the request's tags are the ones a RunTask is authorized for.
+     */
+    @Test
+    void propagatedTaskDefinitionTagsJoinTheRequestsOwn() {
+        call("CreateCluster", "{\"clusterName\":\"" + CLUSTER + "\"}", 200);
+        call("RegisterTaskDefinition", "{\"family\":\"edge-td-tags-both\","
+                + "\"requiresCompatibilities\":[\"FARGATE\"],\"networkMode\":\"awsvpc\","
+                + "\"cpu\":\"256\",\"memory\":\"512\",\"tags\":[{\"key\":\"owner\",\"value\":\"platform\"},"
+                + "{\"key\":\"team\",\"value\":\"definition\"}],"
+                + "\"containerDefinitions\":[{\"name\":\"app\",\"image\":\"nginx:latest\"}]}", 200);
+
+        call("RunTask", "{\"cluster\":\"" + CLUSTER + "\",\"taskDefinition\":\"edge-td-tags-both\","
+                + "\"launchType\":\"FARGATE\"," + NETWORK + ",\"propagateTags\":\"TASK_DEFINITION\","
+                + "\"tags\":[{\"key\":\"team\",\"value\":\"data\"},{\"key\":\"run\",\"value\":\"7\"}]}", 200)
+                .then()
+                .body("tasks[0].tags.size()", equalTo(3))
+                .body("tasks[0].tags.find { it.key == 'owner' }.value", equalTo("platform"))
+                .body("tasks[0].tags.find { it.key == 'team' }.value", equalTo("data"))
+                .body("tasks[0].tags.find { it.key == 'run' }.value", equalTo("7"));
+    }
+
+    /**
+     * The tags a task would carry, its own and the task definition's it propagates, are held to the 50 a resource
+     * takes, a key in both counted once: two lists within the limit whose union is over it are refused and launch
+     * nothing, and a union of exactly 50 runs.
+     */
+    @Test
+    void propagatedAndOwnTagsTogetherAreHeldToTheResourceLimit() {
+        call("CreateCluster", "{\"clusterName\":\"" + CLUSTER + "\"}", 200);
+        call("RegisterTaskDefinition", "{\"family\":\"edge-td-tag-limit\","
+                + "\"requiresCompatibilities\":[\"FARGATE\"],\"networkMode\":\"awsvpc\","
+                + "\"cpu\":\"256\",\"memory\":\"512\",\"tags\":" + tagList("d", 0, 30) + ","
+                + "\"containerDefinitions\":[{\"name\":\"app\",\"image\":\"nginx:latest\"}]}", 200);
+        String run = "{\"cluster\":\"" + CLUSTER + "\",\"taskDefinition\":\"edge-td-tag-limit\","
+                + "\"launchType\":\"FARGATE\"," + NETWORK + ",\"propagateTags\":\"TASK_DEFINITION\",\"tags\":";
+        int before = call("ListTasks", "{\"cluster\":\"" + CLUSTER + "\"}", 200).jsonPath()
+                .getList("taskArns").size();
+
+        call("RunTask", run + tagList("r", 0, 30) + "}", 400)
+                .then().body("__type", containsString("InvalidParameterException"))
+                .body("message", containsString("Too many tags"));
+        assertEquals(before, call("ListTasks", "{\"cluster\":\"" + CLUSTER + "\"}", 200).jsonPath()
+                .getList("taskArns").size());
+
+        // 10 of the request's keys are the definition's own: 30 + 30 - 10 = 50.
+        call("RunTask", run + tagList("d", 20, 30) + "}", 200)
+                .then().body("tasks[0].tags.size()", equalTo(50));
+    }
+
+    /** {@code count} tags {@code <prefix><n>}, n from {@code from}, each valued by its key. */
+    private static String tagList(String prefix, int from, int count) {
+        StringBuilder tags = new StringBuilder("[");
+        for (int i = from; i < from + count; i++) {
+            tags.append(i == from ? "" : ",").append("{\"key\":\"").append(prefix).append(i)
+                    .append("\",\"value\":\"v\"}");
+        }
+        return tags.append("]").toString();
     }
 
     /**
@@ -1051,6 +1146,35 @@ class EcsFargateEdgeCaseIntegrationTest {
     }
 
     @Test
+    void aTaskSetOfAServiceNamingAnotherRegionsClusterIsInItsServicesRegion() {
+        String otherClusterArn = given().contentType(CT).header("X-Amz-Target", TARGET + "CreateCluster")
+                .header("Authorization", "AWS4-HMAC-SHA256 Credential=AKID/20260215/us-west-2/ecs/aws4_request, "
+                        + "SignedHeaders=host, Signature=abc")
+                .body("{\"clusterName\":\"" + CLUSTER + "\"}")
+                .when().post("/")
+                .then().statusCode(200)
+                .extract().path("cluster.clusterArn");
+        assertEquals("arn:aws:ecs:us-west-2:000000000000:cluster/" + CLUSTER, otherClusterArn);
+        // The service and its task sets name the cluster by the other Region's ARN.
+        String family = seed("edge-taskset-region-td");
+        call("CreateService", "{\"cluster\":\"" + otherClusterArn + "\",\"serviceName\":\"edge-taskset-region\","
+                + "\"taskDefinition\":\"" + family + "\",\"desiredCount\":1,"
+                + "\"deploymentController\":{\"type\":\"EXTERNAL\"},"
+                + "\"launchType\":\"FARGATE\"," + NETWORK + "}", 200);
+        String taskSetArns = "arn:aws:ecs:us-east-1:000000000000:task-set/" + CLUSTER + "/edge-taskset-region/";
+
+        for (String cluster : List.of(otherClusterArn, CLUSTER)) {
+            Response created = call("CreateTaskSet", "{\"cluster\":\"" + cluster
+                    + "\",\"service\":\"edge-taskset-region\",\"taskDefinition\":\"" + family + "\"}", 200);
+            created.then().body("taskSet.taskSetArn",
+                    equalTo(taskSetArns + created.jsonPath().getString("taskSet.id")));
+            call("DescribeTaskSets", "{\"cluster\":\"" + cluster + "\",\"service\":\"edge-taskset-region\","
+                    + "\"taskSets\":[\"ecs-svc/0000000000000000001\"]}", 200)
+                    .then().body("failures[0].arn", equalTo(taskSetArns + "ecs-svc/0000000000000000001"));
+        }
+    }
+
+    @Test
     void aTaskSetNeedsAServiceThatUsesAnExternalDeploymentController() {
         String family = seed("edge-rolling-td");
         call("CreateService", "{\"cluster\":\"" + CLUSTER + "\",\"serviceName\":\"edge-rolling-svc\","
@@ -1094,6 +1218,16 @@ class EcsFargateEdgeCaseIntegrationTest {
                 .body("taskSet.loadBalancers[0].containerPort", equalTo(80));
 
         String id = created.jsonPath().getString("taskSet.id");
+        String taskSetArns = "arn:aws:ecs:us-east-1:000000000000:task-set/" + CLUSTER + "/edge-taskset-svc/";
+        created.then().body("taskSet.taskSetArn", equalTo(taskSetArns + id));
+
+        // A task set the service doesn't have is reported MISSING under the ARN it would have had.
+        call("DescribeTaskSets", "{\"cluster\":\"" + CLUSTER + "\",\"service\":\"edge-taskset-svc\","
+                + "\"taskSets\":[\"ecs-svc/0000000000000000000\"]}", 200)
+                .then()
+                .body("taskSets", hasSize(0))
+                .body("failures[0].arn", equalTo(taskSetArns + "ecs-svc/0000000000000000000"))
+                .body("failures[0].reason", equalTo("MISSING"));
 
         // Tags come back from DescribeTaskSets only when the request asks for them.
         call("DescribeTaskSets", "{\"cluster\":\"" + CLUSTER + "\",\"service\":\"edge-taskset-svc\"}", 200)
@@ -1594,8 +1728,7 @@ class EcsFargateEdgeCaseIntegrationTest {
                 + "\"capacityProviders\":[],\"defaultCapacityProviderStrategy\":[]}", 200);
         call("DeleteCapacityProvider", "{\"capacityProvider\":\"" + name + "\"}", 200)
                 .then().body("capacityProvider.updateStatus", equalTo("DELETE_IN_PROGRESS"))
-                // DELETE_IN_PROGRESS is an updateStatus, never one of the four status values.
-                .body("capacityProvider.status", equalTo("ACTIVE"));
+                .body("capacityProvider.status", equalTo("DEPROVISIONING"));
     }
 
     @Test

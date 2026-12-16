@@ -1,7 +1,5 @@
 package io.floci.aws.services.emr;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.emr.model.EmrCluster;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
@@ -12,6 +10,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -161,7 +161,7 @@ class EmrIntegrationTest {
                     .then().statusCode(200).extract().asString()).path("Clusters");
             JsonNode listedTime = null;
             for (JsonNode listed : clusters) {
-                if (pinnedId.equals(listed.path("Id").asText())) {
+                if (pinnedId.equals(listed.path("Id").asString())) {
                     listedTime = listed.path("Status").path("Timeline").path("CreationDateTime");
                     break;
                 }
@@ -177,10 +177,10 @@ class EmrIntegrationTest {
             assertTrue(describedTime.isNumber());
             assertEquals(0, new BigDecimal("1761000000.123").compareTo(describedTime.decimalValue()));
 
-            emr("ListClusters", "{\"CreatedAfter\":" + listedTime.asText() + "}")
+            emr("ListClusters", "{\"CreatedAfter\":" + listedTime.asString() + "}")
                     .then().statusCode(200)
                     .body("Clusters.find { it.Id == '" + pinnedId + "' }", nullValue());
-            emr("ListClusters", "{\"CreatedBefore\":" + listedTime.asText() + "}")
+            emr("ListClusters", "{\"CreatedBefore\":" + listedTime.asString() + "}")
                     .then().statusCode(200)
                     .body("Clusters.find { it.Id == '" + pinnedId + "' }", nullValue());
         } finally {
@@ -338,7 +338,7 @@ class EmrIntegrationTest {
                     .then().statusCode(200).extract().asString()).path("SecurityConfigurations");
             JsonNode listedTime = null;
             for (JsonNode configuration : configurations) {
-                if ("floci-emr-sec".equals(configuration.path("Name").asText())) {
+                if ("floci-emr-sec".equals(configuration.path("Name").asString())) {
                     listedTime = configuration.path("CreationDateTime");
                     break;
                 }

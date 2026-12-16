@@ -1,6 +1,8 @@
 package io.floci.aws.services.redshift;
 
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.redshift.model.Cluster;
+import io.floci.aws.services.redshiftdata.RedshiftDataTargetSubmitter;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.ExtractableResponse;
@@ -14,12 +16,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
 
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
@@ -41,6 +43,9 @@ class RedshiftGetClusterCredentialsDockerNightlyIntegrationTest {
 
     @Inject
     RedshiftService redshift;
+
+    @Inject
+    RedshiftDataTargetSubmitter targetSubmitter;
 
     private String clusterId;
 
@@ -84,7 +89,24 @@ class RedshiftGetClusterCredentialsDockerNightlyIntegrationTest {
 
     private void awaitFinished(String id) {
         String status = awaitTerminal(id);
-        assertEquals("FINISHED", status, () -> "statement " + id + " ended " + status);
+        assertEquals("FINISHED", status, () -> "statement " + id + " ended " + status + ": "
+                + RestAssuredJsonUtils.awsAction("RedshiftData", "DescribeStatement", "{\"Id\":\"" + id + "\"}")
+                        .then().extract().path("Error"));
+    }
+
+    private String getClusterCredentialsWithIam() {
+        return given()
+            .contentType("application/x-www-form-urlencoded")
+            .header("Authorization", AUTH_HEADER)
+            .formParam("Action", "GetClusterCredentialsWithIAM")
+            .formParam("ClusterIdentifier", clusterId)
+            .formParam("DurationSeconds", "900")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .body(containsString("<DbUser>IAMR:floci</DbUser>"))
+            .extract().asString();
     }
 
     private String executeMaster(String sql) {
@@ -140,7 +162,7 @@ class RedshiftGetClusterCredentialsDockerNightlyIntegrationTest {
 
         // Wire proxy: current_user is also "analyst".
         String jdbcUrl = "jdbc:postgresql://127.0.0.1:" + cluster.getProxyPort() + "/dev?sslmode=disable";
-        try (Connection conn = DriverManager.getConnection(jdbcUrl, "IAMA:analyst", dbPassword);
+        try (Connection conn = JdbcConnections.open(jdbcUrl, "IAMA:analyst", dbPassword);
              Statement stmt = conn.createStatement();
              ResultSet rs = stmt.executeQuery("SELECT current_user")) {
             assertTrue(rs.next());
@@ -171,7 +193,7 @@ class RedshiftGetClusterCredentialsDockerNightlyIntegrationTest {
 
         // Missing role with AutoCreate=false must fail on both wire and Data API (never fall back to master).
         String jdbcUrl = "jdbc:postgresql://127.0.0.1:" + cluster.getProxyPort() + "/dev?sslmode=disable";
-        assertThrows(SQLException.class, () -> DriverManager.getConnection(jdbcUrl, "IAM:restricted", noAutoPw));
+        assertThrows(SQLException.class, () -> JdbcConnections.open(jdbcUrl, "IAM:restricted", noAutoPw));
 
         String failId = RestAssuredJsonUtils.awsAction("RedshiftData", "ExecuteStatement", """
                 {"Sql": "SELECT 1", "ClusterIdentifier": "%s", "DbUser": "IAM:restricted", "Database": "dev"}
@@ -227,7 +249,7 @@ class RedshiftGetClusterCredentialsDockerNightlyIntegrationTest {
         awaitFinished(retainedId);
 
         // Wire proxy also honors DbGroups and revokes temporary membership on disconnect.
-        try (Connection conn = DriverManager.getConnection(jdbcUrl, "IAM:restricted", groupPw);
+        try (Connection conn = JdbcConnections.open(jdbcUrl, "IAM:restricted", groupPw);
              Statement stmt = conn.createStatement();
              ResultSet rs = stmt.executeQuery("SELECT v FROM secret_tbl")) {
             assertTrue(rs.next());
@@ -262,7 +284,7 @@ class RedshiftGetClusterCredentialsDockerNightlyIntegrationTest {
         .then()
             .statusCode(200)
             .extract().asString().replaceAll("(?s).*<DbPassword>(.*?)</DbPassword>.*", "$1");
-        assertThrows(SQLException.class, () -> DriverManager.getConnection(jdbcUrl, "IAM:restricted", missingGroupPw));
+        assertThrows(SQLException.class, () -> JdbcConnections.open(jdbcUrl, "IAM:restricted", missingGroupPw));
     }
 
     @Test
@@ -270,18 +292,7 @@ class RedshiftGetClusterCredentialsDockerNightlyIntegrationTest {
         clusterId = "it-gcc-iam-" + System.currentTimeMillis();
         redshift.createCluster(clusterId, "dc2.large", "admin", "Secret123");
 
-        String xml = given()
-            .contentType("application/x-www-form-urlencoded")
-            .header("Authorization", AUTH_HEADER)
-            .formParam("Action", "GetClusterCredentialsWithIAM")
-            .formParam("ClusterIdentifier", clusterId)
-            .formParam("DurationSeconds", "900")
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200)
-            .body(containsString("<DbUser>IAMR:floci</DbUser>"))
-            .extract().asString();
+        String xml = getClusterCredentialsWithIam();
         assertTrue(xml.contains("<DbPassword>"));
 
         String id = RestAssuredJsonUtils.awsAction("RedshiftData", "ExecuteStatement", """
@@ -292,5 +303,59 @@ class RedshiftGetClusterCredentialsDockerNightlyIntegrationTest {
         String currentUser = RestAssuredJsonUtils.awsAction("RedshiftData", "GetStatementResult",
                 "{\"Id\":\"" + id + "\"}").then().statusCode(200).extract().path("Records[0][0].stringValue");
         assertEquals("IAMR:floci", currentUser);
+    }
+
+    @Test
+    void aClusterNamedWithNeitherDbUserNorSecretRunsAsTheIamIdentity() {
+        clusterId = "it-gcc-iam-mode-" + System.currentTimeMillis();
+        redshift.createCluster(clusterId, "dc2.large", "admin", "Secret123");
+
+        String id = RestAssuredJsonUtils.awsAction("RedshiftData", "ExecuteStatement", """
+                {"Sql": "SELECT current_user", "ClusterIdentifier": "%s", "Database": "dev"}
+                """.formatted(clusterId)).then().statusCode(200).extract().path("Id");
+        awaitFinished(id);
+
+        String currentUser = RestAssuredJsonUtils.awsAction("RedshiftData", "GetStatementResult",
+                "{\"Id\":\"" + id + "\"}").then().statusCode(200).extract().path("Records[0][0].stringValue");
+        assertEquals("IAMR:floci", currentUser);
+    }
+
+    @Test
+    void aClusterIamSessionRunsBesideALiveCredentialOfTheSameIdentity() {
+        clusterId = "it-gcc-iam-session-" + System.currentTimeMillis();
+        redshift.createCluster(clusterId, "dc2.large", "admin", "Secret123");
+        getClusterCredentialsWithIam();
+
+        // A retained session goes through the cluster's proxy, where IAMR:floci now has a live broker credential.
+        String id = RestAssuredJsonUtils.awsAction("RedshiftData", "ExecuteStatement", """
+                {"Sql": "SELECT current_user", "ClusterIdentifier": "%s", "Database": "dev",
+                 "SessionKeepAliveSeconds": 60}
+                """.formatted(clusterId)).then().statusCode(200).extract().path("Id");
+        awaitFinished(id);
+
+        String currentUser = RestAssuredJsonUtils.awsAction("RedshiftData", "GetStatementResult",
+                "{\"Id\":\"" + id + "\"}").then().statusCode(200).extract().path("Records[0][0].stringValue");
+        assertEquals("IAMR:floci", currentUser);
+    }
+
+    @Test
+    void aTargetsStatementRunsAsTheTargetsRole() {
+        clusterId = "it-gcc-target-" + System.currentTimeMillis();
+        redshift.createCluster(clusterId, "dc2.large", "admin", "Secret123");
+
+        targetSubmitter.submit("arn:aws:redshift:us-east-1:000000000000:cluster:" + clusterId,
+                new RedshiftDataTargetSubmitter.Statement("dev", null, null, "CREATE TABLE target_tbl (id INT)",
+                        null, null, null),
+                "arn:aws:iam::000000000000:role/service/TargetRole", "000000000000", "us-east-1",
+                value -> value, permissions -> Optional.empty());
+
+        String[] owner = new String[1];
+        Awaitility.await().atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofMillis(500)).until(() -> {
+            String id = executeMaster("SELECT tableowner FROM pg_tables WHERE tablename = 'target_tbl'");
+            owner[0] = RestAssuredJsonUtils.awsAction("RedshiftData", "GetStatementResult",
+                    "{\"Id\":\"" + id + "\"}").then().statusCode(200).extract().path("Records[0][0].stringValue");
+            return owner[0] != null;
+        });
+        assertEquals("IAMR:TargetRole", owner[0]);
     }
 }

@@ -1,7 +1,5 @@
 package io.floci.aws.services.backup;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.backup.model.BackupJob;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.path.json.JsonPath;
@@ -12,6 +10,8 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -378,7 +378,7 @@ class BackupIntegrationTest {
         given()
             .header("Authorization", AUTH)
         .when()
-            .get("/backup-jobs/?byBackupVaultName=" + VAULT_NAME)
+            .get("/backup-jobs/?backupVaultName=" + VAULT_NAME)
         .then()
             .statusCode(200)
             .body("BackupJobs", hasSize(greaterThanOrEqualTo(1)))
@@ -391,10 +391,96 @@ class BackupIntegrationTest {
         given()
             .header("Authorization", AUTH)
         .when()
-            .get("/backup-jobs/?byState=COMPLETED")
+            .get("/backup-jobs/?state=COMPLETED")
         .then()
             .statusCode(200)
             .body("BackupJobs", hasSize(greaterThanOrEqualTo(1)));
+    }
+
+    /**
+     * The filters arrive under their AWS wire names, which are not the SDK member names: a client
+     * sending what the SDK sends has to get a filtered page rather than the whole list. Each filter is
+     * checked in both directions, because a page narrowed to nothing looks the same whether the filter
+     * matched correctly or was never read at all.
+     */
+    @Test
+    @Order(45)
+    void listBackupJobsAppliesEachAwsWireFilter() {
+        given()
+            .header("Authorization", AUTH)
+        .when()
+            .get("/backup-jobs/")
+        .then()
+            .statusCode(200)
+            .body("BackupJobs", hasSize(greaterThanOrEqualTo(1)));
+
+        given()
+            .header("Authorization", AUTH)
+        .when()
+            .get("/backup-jobs/?state=COMPLETED")
+        .then()
+            .statusCode(200)
+            .body("BackupJobs", hasSize(greaterThanOrEqualTo(1)))
+            .body("BackupJobs.find { it.State != 'COMPLETED' }", nullValue());
+
+        given()
+            .header("Authorization", AUTH)
+        .when()
+            .get("/backup-jobs/?state=ABORTED")
+        .then()
+            .statusCode(200)
+            .body("BackupJobs", hasSize(0));
+
+        given()
+            .header("Authorization", AUTH)
+        .when()
+            .get("/backup-jobs/?backupVaultName=" + VAULT_NAME)
+        .then()
+            .statusCode(200)
+            .body("BackupJobs", hasSize(greaterThanOrEqualTo(1)))
+            .body("BackupJobs.find { it.BackupVaultName != '" + VAULT_NAME + "' }", nullValue());
+
+        given()
+            .header("Authorization", AUTH)
+        .when()
+            .get("/backup-jobs/?backupVaultName=no-such-vault-for-filters")
+        .then()
+            .statusCode(200)
+            .body("BackupJobs", hasSize(0));
+
+        given()
+            .header("Authorization", AUTH)
+        .when()
+            .get("/backup-jobs/?resourceArn=" + RESOURCE_ARN)
+        .then()
+            .statusCode(200)
+            .body("BackupJobs", hasSize(greaterThanOrEqualTo(1)))
+            .body("BackupJobs.find { it.ResourceArn != '" + RESOURCE_ARN + "' }", nullValue());
+
+        given()
+            .header("Authorization", AUTH)
+        .when()
+            .get("/backup-jobs/?resourceType=DynamoDB")
+        .then()
+            .statusCode(200)
+            .body("BackupJobs", hasSize(greaterThanOrEqualTo(1)))
+            .body("BackupJobs.find { it.ResourceType != 'DynamoDB' }", nullValue());
+
+        given()
+            .header("Authorization", AUTH)
+        .when()
+            .get("/backup-jobs/?resourceArn=arn:aws:ec2:us-east-1:000000000000:volume/vol-00000000000000000")
+        .then()
+            .statusCode(200)
+            .body("BackupJobs", hasSize(0));
+
+        given()
+            .header("Authorization", AUTH)
+        .when()
+            .get("/backup-jobs/?resourceType=VirtualMachine")
+        .then()
+            .statusCode(200)
+            .body("BackupJobs", hasSize(0));
     }
 
     // ── Recovery Point ─────────────────────────────────────────────────────────
@@ -1984,7 +2070,7 @@ class BackupIntegrationTest {
         String capturedId = backupService.describeBackupVault(vault, "us-east-1").getVaultId();
         assertEquals(capturedId, stored.getVaultId());
         JsonNode before = mapper.valueToTree(stored);
-        assertEquals(capturedId, before.path("FlociVaultId").asText());
+        assertEquals(capturedId, before.path("FlociVaultId").asString());
         given().header("Authorization", AUTH)
                 .when().get("/backup-jobs/" + jid).then().statusCode(200)
                 .body("$", not(hasKey("FlociVaultId")))
@@ -1994,7 +2080,7 @@ class BackupIntegrationTest {
                 .body("ResourceArn", equalTo(RESOURCE_ARN))
                 .body("CreationDate", notNullValue())
                 .body("State", notNullValue());
-        given().header("Authorization", AUTH).queryParam("byBackupVaultName", vault)
+        given().header("Authorization", AUTH).queryParam("backupVaultName", vault)
                 .when().get("/backup-jobs/").then().statusCode(200)
                 .body("BackupJobs", hasSize(1))
                 .body("BackupJobs[0]", not(hasKey("FlociVaultId")))
@@ -2091,7 +2177,7 @@ class BackupIntegrationTest {
                 .when().post("/backup-jobs/" + regionJobId).then());
         given().header("Authorization", EU_AUTH).when().get("/backup-jobs/")
                 .then().statusCode(200).body("BackupJobs.BackupJobId", not(hasItem(regionJobId)));
-        given().header("Authorization", EU_AUTH).queryParam("byBackupVaultName", vault)
+        given().header("Authorization", EU_AUTH).queryParam("backupVaultName", vault)
                 .when().get("/backup-jobs/").then().statusCode(200).body("BackupJobs", hasSize(0));
         given().header("Authorization", EU_AUTH).when().get("/backup-vaults/" + vault + "/recovery-points/")
                 .then().statusCode(200).body("RecoveryPoints", hasSize(0));
@@ -2109,7 +2195,7 @@ class BackupIntegrationTest {
                 .then().statusCode(200).body("BackupPlan.BackupPlanName", equalTo(vault));
         given().header("Authorization", AUTH).when().get("/backup/plans/" + regionPlanId + "/selections/")
                 .then().statusCode(200).body("BackupSelectionsList.SelectionId", hasItem(regionSelectionId));
-        given().header("Authorization", AUTH).queryParam("byBackupVaultName", vault)
+        given().header("Authorization", AUTH).queryParam("backupVaultName", vault)
                 .when().get("/backup-jobs/").then().statusCode(200).body("BackupJobs", hasSize(1));
         given().header("Authorization", AUTH).when().get("/backup-vaults/" + vault + "/recovery-points/")
                 .then().statusCode(200).body("RecoveryPoints", hasSize(1));

@@ -1,11 +1,12 @@
 package io.floci.aws.services.marketplace;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
@@ -15,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class MarketplaceMeteringServiceTest {
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private MarketplaceMeteringService service;
 
     @BeforeEach
@@ -31,9 +32,9 @@ class MarketplaceMeteringServiceTest {
     void registerUsageReturnsPs256Jwt() throws Exception {
         String jwt = service.handle("RegisterUsage", mapper.readTree(
                 "{\"ProductCode\":\"prod-local\",\"PublicKeyVersion\":1}"), "us-east-1")
-                .path("Signature").asText();
+                .path("Signature").asString();
         String header = new String(Base64.getUrlDecoder().decode(jwt.split("\\.")[0]), StandardCharsets.UTF_8);
-        assertEquals("PS256", mapper.readTree(header).path("alg").asText());
+        assertEquals("PS256", mapper.readTree(header).path("alg").asString());
         assertEquals(256, Base64.getUrlDecoder().decode(jwt.split("\\.")[2]).length);
     }
 
@@ -42,8 +43,8 @@ class MarketplaceMeteringServiceTest {
         long timestamp = System.currentTimeMillis() / 1000L;
         JsonNode request = mapper.readTree("{\"ProductCode\":\"prod-local\",\"Timestamp\":" + timestamp
                 + ",\"UsageDimension\":\"requests\",\"UsageQuantity\":1}");
-        String east = service.handle("MeterUsage", request, "us-east-1").path("MeteringRecordId").asText();
-        String west = service.handle("MeterUsage", request, "us-west-2").path("MeteringRecordId").asText();
+        String east = service.handle("MeterUsage", request, "us-east-1").path("MeteringRecordId").asString();
+        String west = service.handle("MeterUsage", request, "us-west-2").path("MeteringRecordId").asString();
         assertNotEquals(east, west);
     }
 

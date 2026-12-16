@@ -1,8 +1,7 @@
 package io.floci.aws.services.dynamodb.backend;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Api;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Call;
 import io.floci.aws.services.dynamodb.backend.DynamoDbOperations.Reply;
@@ -14,6 +13,8 @@ import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader.RecordsPage;
 import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader.Shard;
 import io.floci.aws.services.dynamodb.backend.DynamoDbStreamReader.Stream;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.util.ArrayList;
@@ -36,7 +37,7 @@ class DynamoDbApiStreamReaderTest {
     private static final Stream STREAM = Stream.of(STREAM_ARN);
     private static final String ERROR_PREFIX = "com.amazonaws.dynamodb.v20120810#";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final List<Call> calls = new ArrayList<>();
 
     private interface Script {
@@ -74,7 +75,7 @@ class DynamoDbApiStreamReaderTest {
     private long trimHorizonIteratorCalls() {
         return calls.stream()
                 .filter(call -> "GetShardIterator".equals(call.action()))
-                .filter(call -> "TRIM_HORIZON".equals(call.body().path("ShardIteratorType").asText()))
+                .filter(call -> "TRIM_HORIZON".equals(call.body().path("ShardIteratorType").asString()))
                 .count();
     }
 
@@ -133,7 +134,7 @@ class DynamoDbApiStreamReaderTest {
 
     @Test
     void anOpenEmptyPageKeepsItsCursorWhileAClosedShardEndsWithNone() throws Exception {
-        DynamoDbStreamReader reader = reader(call -> switch (call.body().path("ShardIterator").asText()) {
+        DynamoDbStreamReader reader = reader(call -> switch (call.body().path("ShardIterator").asString()) {
             case "open" -> ok("{\"Records\":[],\"NextShardIterator\":\"open-2\"}");
             case "closed" -> ok("{\"Records\":[],\"NextShardIterator\":null}");
             default -> ok("{\"Records\":[]}");
@@ -152,7 +153,7 @@ class DynamoDbApiStreamReaderTest {
 
     @Test
     void errorRepliesBecomeAwsExceptionsWithTheShortCode() {
-        DynamoDbStreamReader reader = reader(call -> switch (call.body().path("ShardIterator").asText()) {
+        DynamoDbStreamReader reader = reader(call -> switch (call.body().path("ShardIterator").asString()) {
             case "expired" -> new Reply(400, json("{\"__type\":\"" + ERROR_PREFIX
                     + "ExpiredIteratorException\",\"message\":\"Iterator expired\"}"), Map.of());
             default -> new Reply(400, json("{\"__type\":\"" + ERROR_PREFIX
@@ -262,7 +263,7 @@ class DynamoDbApiStreamReaderTest {
         DynamoDbStreamReader reader = reader(call -> switch (call.action()) {
             case "DescribeStream" -> ok("{\"StreamDescription\":{\"Shards\":[{\"ShardId\":\"s1\"}]}}");
             case "GetShardIterator" -> ok("{\"ShardIterator\":\"s1-" + trimHorizonIteratorCalls() + "\"}");
-            default -> switch (call.body().path("ShardIterator").asText()) {
+            default -> switch (call.body().path("ShardIterator").asString()) {
                 case "s1-1" -> trimmed();
                 case "s1-2" -> ok("{\"Records\":[" + recordJson("5") + "," + recordJson("6")
                         + "],\"NextShardIterator\":\"s1-3\"}");
@@ -296,8 +297,8 @@ class DynamoDbApiStreamReaderTest {
             case "DescribeStream" -> ok("""
                     {"StreamDescription":{"Shards":[{"ShardId":"s1"},{"ShardId":"s2","ParentShardId":"s1"},
                       {"ShardId":"s3"}]}}""");
-            case "GetShardIterator" -> ok("{\"ShardIterator\":\"" + call.body().path("ShardId").asText() + "-0\"}");
-            default -> switch (call.body().path("ShardIterator").asText()) {
+            case "GetShardIterator" -> ok("{\"ShardIterator\":\"" + call.body().path("ShardId").asString() + "-0\"}");
+            default -> switch (call.body().path("ShardIterator").asString()) {
                 case "s1-0" -> ok("{\"Records\":[" + recordJson("1") + "," + recordJson("2")
                         + "],\"NextShardIterator\":\"s1-1\"}");
                 case "s1-1" -> ok("{\"Records\":[" + recordJson("3") + "],\"NextShardIterator\":\"s1-2\"}");
@@ -309,10 +310,10 @@ class DynamoDbApiStreamReaderTest {
         Map<String, String> newest = reader.newestSequenceNumbers(STREAM);
 
         assertEquals(Map.of("s1", "3", "s2", "10"), newest);
-        assertFalse(calls.stream().anyMatch(call -> "idle".equals(call.body().path("ShardIterator").asText())));
+        assertFalse(calls.stream().anyMatch(call -> "idle".equals(call.body().path("ShardIterator").asString())));
         for (Call call : calls) {
             if ("GetShardIterator".equals(call.action())) {
-                assertEquals("TRIM_HORIZON", call.body().path("ShardIteratorType").asText());
+                assertEquals("TRIM_HORIZON", call.body().path("ShardIteratorType").asString());
             } else if ("GetRecords".equals(call.action())) {
                 assertEquals(1000, call.body().path("Limit").asInt());
             }
@@ -334,7 +335,7 @@ class DynamoDbApiStreamReaderTest {
             if ("GetShardIterator".equals(call.action())) {
                 return ok("{\"ShardIterator\":\"it\"}");
             }
-            return "it".equals(call.body().path("ShardIterator").asText())
+            return "it".equals(call.body().path("ShardIterator").asString())
                     ? ok("{\"Records\":[" + recordJson("7") + "],\"NextShardIterator\":\"next\"}")
                     : ok("{\"Records\":[],\"NextShardIterator\":\"next\"}");
         });
@@ -359,7 +360,7 @@ class DynamoDbApiStreamReaderTest {
             if ("GetShardIterator".equals(call.action())) {
                 return ok("{\"ShardIterator\":\"at-0\"}");
             }
-            int after = Integer.parseInt(call.body().path("ShardIterator").asText().substring(3));
+            int after = Integer.parseInt(call.body().path("ShardIterator").asString().substring(3));
             int end = Math.min(after + call.body().path("Limit").asInt(), 3000);
             StringBuilder records = new StringBuilder();
             for (int i = after + 1; i <= end; i++) {
@@ -395,7 +396,7 @@ class DynamoDbApiStreamReaderTest {
             if ("GetShardIterator".equals(call.action())) {
                 return ok("{\"ShardIterator\":\"first\"}");
             }
-            return "first".equals(call.body().path("ShardIterator").asText())
+            return "first".equals(call.body().path("ShardIterator").asString())
                     ? ok("{\"Records\":[" + records + "],\"NextShardIterator\":\"second\"}")
                     : trimmed();
         });
@@ -410,9 +411,9 @@ class DynamoDbApiStreamReaderTest {
     void readAfterReturnsWhatItReadAtTheTipOfAnOpenShardAndTheEndOfAClosedOne() throws Exception {
         DynamoDbStreamReader reader = reader(call -> {
             if ("GetShardIterator".equals(call.action())) {
-                return ok("{\"ShardIterator\":\"" + call.body().path("ShardId").asText() + "\"}");
+                return ok("{\"ShardIterator\":\"" + call.body().path("ShardId").asString() + "\"}");
             }
-            return switch (call.body().path("ShardIterator").asText()) {
+            return switch (call.body().path("ShardIterator").asString()) {
                 case "open" -> ok("{\"Records\":[" + recordJson("1") + "],\"NextShardIterator\":\"tip\"}");
                 case "tip" -> ok("{\"Records\":[],\"NextShardIterator\":\"tip-2\"}");
                 case "closing" -> ok("{\"Records\":[" + recordJson("2") + "],\"NextShardIterator\":null}");

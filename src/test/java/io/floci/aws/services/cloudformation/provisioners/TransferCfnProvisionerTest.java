@@ -1,8 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.transfer.TransferService;
@@ -12,6 +11,8 @@ import io.floci.aws.services.transfer.model.SshPublicKey;
 import io.floci.aws.services.transfer.model.User;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -39,7 +40,7 @@ class TransferCfnProvisionerTest {
 
     private final TransferService transfer = mock(TransferService.class);
     private final TransferCfnProvisioner provisioner = new TransferCfnProvisioner(transfer);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     @Test
     void createUsesTransferDefaultsAndRecordsExactAttributes() throws Exception {
@@ -532,13 +533,13 @@ class TransferCfnProvisionerTest {
 
     private ProvisionContext context(String priorId) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
-        when(engine.resolve(any())).thenAnswer(invocation -> ((JsonNode) invocation.getArgument(0)).asText());
+        when(engine.resolve(any())).thenAnswer(invocation -> ((JsonNode) invocation.getArgument(0)).asString());
         when(engine.resolveNode(any())).thenAnswer(invocation -> invocation.getArgument(0));
         when(engine.resolveStringList(any())).thenAnswer(invocation -> {
             JsonNode node = invocation.getArgument(0);
             List<String> values = new ArrayList<>();
             for (JsonNode item : node) {
-                values.add(item.asText());
+                values.add(item.asString());
             }
             return values;
         });

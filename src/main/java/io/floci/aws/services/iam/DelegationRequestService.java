@@ -1,7 +1,7 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsArnShapes;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsRegionFacts;
@@ -15,6 +15,7 @@ import io.floci.aws.services.iam.model.DelegationRequestState;
 import io.floci.aws.services.iam.model.PolicyParameter;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
 
 import java.security.SecureRandom;
 import java.time.Clock;
@@ -797,7 +798,7 @@ public class DelegationRequestService implements DelegationRequestOwnership, Res
      */
     private static void requireApproverMayHoldItThatLong(DelegationRequest request,
                                                          String callerArn) {
-        if (callerArn == null || !callerArn.endsWith(":root")
+        if (!AwsArnShapes.isAccountRoot(callerArn)
                 || request.getSessionDuration() == null
                 || request.getSessionDuration() <= ROOT_APPROVAL_DURATION_MAX) {
             return;

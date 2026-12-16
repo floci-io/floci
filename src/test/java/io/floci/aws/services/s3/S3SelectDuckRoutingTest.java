@@ -1,0 +1,138 @@
+package io.floci.aws.services.s3;
+
+import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.floci.duck.FlociDuckClient;
+import io.floci.aws.services.s3.model.S3Object;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * What S3 Select hands floci-duck: a statement written from an expression S3 Select's grammar accepts, over exactly
+ * the object queried, read with the credential the request settled on.
+ */
+class S3SelectDuckRoutingTest {
+
+    private static final String OWNER = "111111111111";
+    private static final S3SelectService.DuckCredential AS_OWNER = S3SelectService.DuckCredential.account(OWNER);
+    private static final String JSON_IN = "<JSON/>";
+    private static final String CSV_USE = "<CSV><FileHeaderInfo>USE</FileHeaderInfo></CSV>";
+    private static final String JSON_OUT = "<JSON/>";
+
+    private FlociDuckClient duck;
+    private S3SelectService service;
+
+    @BeforeEach
+    void setUp() {
+        duck = mock(FlociDuckClient.class);
+        when(duck.isAvailable()).thenReturn(true);
+        when(duck.query(any(), any(), any(), any(), any())).thenReturn(List.of(Map.of("name", "Alice")));
+        service = new S3SelectService(JacksonConfig.jsonMapper(), duck);
+    }
+
+    @Test
+    void duckDbSqlOutsideTheGrammarNeverReachesTheSidecar() {
+        AwsException fromAFile = assertThrows(AwsException.class,
+                () -> select("data.json", "SELECT * FROM read_text('/etc/passwd')", JSON_IN));
+        AwsException aFileFunction = assertThrows(AwsException.class,
+                () -> select("data.parquet", "SELECT read_text('/etc/passwd') FROM S3Object", JSON_IN));
+
+        assertEquals("ParseUnsupportedSyntax", fromAFile.getErrorCode());
+        assertEquals("UnsupportedFunction", aFileFunction.getErrorCode());
+        // A Parquet query starts the sidecar on its first call, so the refusal comes before any.
+        verify(duck, never()).query(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void theKeyIsReadAsWrittenWithTheRequestsCredential() throws IOException {
+        S3SelectService.DuckCredential signed = new S3SelectService.DuckCredential("AKIAEXAMPLE", "secret", "token");
+
+        select("it's a*b?.json", "SELECT s.name FROM S3Object s WHERE s.age > 30", JSON_IN, AS_OWNER);
+        select("it's [1].csv", "SELECT name FROM S3Object", CSV_USE, AS_OWNER);
+        select("it's.parquet", "SELECT * FROM S3Object", JSON_IN, signed);
+
+        verify(duck).query("SELECT s3object.\"name\" FROM read_json_auto('s3://bucket/it''s a*b?.json') AS s3object"
+                + " WHERE (s3object.\"age\" > 30)", S3SelectService.KEYS_AS_WRITTEN, OWNER, null, null);
+        verify(duck).query("SELECT s3object.\"name\" FROM read_csv('s3://bucket/it''s [1].csv', header=true,"
+                + " null_padding=true) AS s3object", S3SelectService.KEYS_AS_WRITTEN, OWNER, null, null);
+        verify(duck).query("SELECT * FROM read_parquet('s3://bucket/it''s.parquet') AS s3object",
+                S3SelectService.KEYS_AS_WRITTEN, "AKIAEXAMPLE", "secret", "token");
+    }
+
+    @Test
+    void onlyAStatementWithTimestampsLoadsIcu() throws IOException {
+        select("data.json", "SELECT DATE_ADD(year, 1, TO_TIMESTAMP(s.joined)) FROM S3Object s", JSON_IN);
+
+        verify(duck).query(any(), eq(S3SelectService.KEYS_AS_WRITTEN + "\n" + S3SelectService.LOAD_ICU), eq(OWNER),
+                eq(null), eq(null));
+    }
+
+    @Test
+    void aKeyWithADotSegmentIsNeverHandedToDuckDb() throws IOException {
+        AwsException json = assertThrows(AwsException.class,
+                () -> select("../other/data.json", "SELECT name FROM S3Object", JSON_IN));
+        AwsException parquet = assertThrows(AwsException.class,
+                () -> select("a/./data.parquet", "SELECT * FROM S3Object", JSON_IN));
+        when(duck.isAvailable()).thenReturn(false);
+        String evaluated = select("../other/data.json", "SELECT name FROM S3Object", JSON_IN);
+
+        assertEquals("NotImplemented", json.getErrorCode());
+        assertEquals(501, json.getHttpStatus());
+        assertEquals("NotImplemented", parquet.getErrorCode());
+        assertTrue(evaluated.contains("{\"name\":\"Bob\"}"), evaluated);
+        verify(duck, never()).query(any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void anExpressionOverS3SelectsLimitIsRefusedByEitherEngine() throws IOException {
+        String prefix = "SELECT * FROM S3Object s WHERE s.name = '";
+        // The limit is in bytes: at two bytes a character, these hold about half as many characters.
+        int room = S3SelectSql.MAX_EXPRESSION_BYTES - prefix.length() - 1;
+        String atTheLimit = prefix + "é".repeat(room / 2) + "a".repeat(room % 2) + "'";
+        String overTheLimit = prefix + "é".repeat(room / 2 + 1) + "'";
+        assertEquals(S3SelectSql.MAX_EXPRESSION_BYTES, atTheLimit.getBytes(StandardCharsets.UTF_8).length);
+
+        select("data.json", atTheLimit, JSON_IN);
+        AwsException throughDuckDb = assertThrows(AwsException.class,
+                () -> select("data.json", overTheLimit, JSON_IN));
+        when(duck.isAvailable()).thenReturn(false);
+        AwsException evaluated = assertThrows(AwsException.class,
+                () -> select("data.json", overTheLimit, JSON_IN));
+
+        assertEquals("ExpressionTooLong", throughDuckDb.getErrorCode());
+        assertEquals("The SQL expression is too long. The maximum byte-length for an SQL expression is 256 KB.",
+                throughDuckDb.getMessage());
+        assertEquals(400, throughDuckDb.getHttpStatus());
+        assertEquals("ExpressionTooLong", evaluated.getErrorCode());
+        verify(duck).query(any(), any(), any(), any(), any());
+    }
+
+    private String select(String key, String expression, String input) throws IOException {
+        return select(key, expression, input, AS_OWNER);
+    }
+
+    private String select(String key, String expression, String input, S3SelectService.DuckCredential credential)
+            throws IOException {
+        byte[] body = "{\"name\":\"Bob\"}\n".getBytes(StandardCharsets.UTF_8);
+        S3Object object = new S3Object("bucket", key, body.length, "application/octet-stream", "\"etag\"");
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        service.select(new S3Service.ObjectRead(object, new ByteArrayInputStream(body)), credential,
+                S3SelectRequests.body(expression, input, JSON_OUT)).writeTo(out);
+        return out.toString(StandardCharsets.UTF_8);
+    }
+}

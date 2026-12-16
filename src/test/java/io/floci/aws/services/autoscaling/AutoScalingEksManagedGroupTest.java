@@ -73,8 +73,8 @@ class AutoScalingEksManagedGroupTest {
 
         AutoScalingGroup group = service.requireGroup(REGION, FIRST);
         assertTrue(group.isEksManaged());
-        assertEquals("arn:aws:autoscaling:us-east-1:000000000000:autoScalingGroup:" + FIRST,
-                group.getAutoScalingGroupArn());
+        assertTrue(group.getAutoScalingGroupArn().matches("arn:aws:autoscaling:us-east-1:000000000000:autoScalingGroup:"
+                + "[0-9a-f-]{36}:autoScalingGroupName/" + FIRST), group.getAutoScalingGroupArn());
         assertEquals(1, group.getMinSize());
         assertEquals(3, group.getMaxSize());
         assertEquals(2, group.getDesiredCapacity());
@@ -174,9 +174,9 @@ class AutoScalingEksManagedGroupTest {
         List<AutoScalingService.TrafficSourceIdentifier> trafficSource = List.of(
                 new AutoScalingService.TrafficSourceIdentifier("tg-b", "elbv2"));
         assertThrows(AwsException.class, () -> service.detachTrafficSources(REGION, FIRST, trafficSource));
-        assertEquals(Map.of("tg-b", "elbv2"), service.describeTrafficSources(REGION, FIRST, null));
+        assertEquals(Map.of("tg-b", "elbv2"), service.describeTrafficSources(REGION, FIRST, null, null, null));
         service.detachTrafficSources(REGION, FIRST, trafficSource);
-        assertEquals(Map.of(), service.describeTrafficSources(REGION, FIRST, null));
+        assertEquals(Map.of(), service.describeTrafficSources(REGION, FIRST, null, null, null));
 
         verify(targets, times(2)).deregisterTargets(eq(REGION), eq("tg-a"), onlyTarget(NODE));
         verify(targets, times(2)).deregisterTargets(eq(REGION), eq("tg-b"), onlyTarget(NODE));

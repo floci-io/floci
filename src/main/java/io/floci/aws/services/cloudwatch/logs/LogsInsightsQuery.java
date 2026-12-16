@@ -1,9 +1,11 @@
 package io.floci.aws.services.cloudwatch.logs;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudwatch.logs.model.LogEvent;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -14,7 +16,10 @@ import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
@@ -22,32 +27,42 @@ import java.util.regex.Pattern;
  *
  * <p>Implements the subset of the Logs Insights query language that clients use in practice:
  * <ul>
- *   <li>{@code fields a, b, ...} — projection (defaults to {@code @timestamp, @message})</li>
- *   <li>{@code filter <field> = 'v'} / {@code filter <field> != 'v'} — equality / inequality</li>
+ *   <li>{@code fields a, b, ...}: projection (defaults to {@code @timestamp, @message})</li>
+ *   <li>{@code filter <field> = 'v'} / {@code filter <field> != 'v'}: equality / inequality</li>
+ *   <li>{@code filter ispresent(field)} and {@code filter field like /regex/}: presence and pattern matching</li>
  *   <li>{@code filter a = 'x' or b = 'y'}: any comparison matches; {@code or} in any case, with parentheses</li>
+ *   <li>{@code stats count(*) by bin(1h)}: aggregation with optional grouping</li>
  *   <li>{@code sort <field> [asc|desc]}</li>
- *   <li>{@code dedup <field, ...>} — keep the first row per unique tuple (applied after sort)</li>
+ *   <li>{@code dedup <field, ...>}: keep the first row per unique tuple (applied after sort)</li>
  *   <li>{@code limit N}</li>
  * </ul>
  * Fields may be the synthetic {@code @timestamp} / {@code @message} / {@code @ingestionTime} /
  * {@code @ptr}, or a dotted path into the JSON log message (e.g. {@code params.job_id}, {@code level}).
  *
  * <p>This is intentionally <em>not</em> a full Insights implementation: unsupported commands
- * (e.g. {@code stats}, {@code parse}) and unsupported filter operators (e.g. {@code >=},
- * {@code like}) mark the query as unsupported (see {@link #isUnsupported()}) rather than being
+ * (e.g. {@code parse}) and unsupported filter operators (e.g. {@code >=}) mark the query as unsupported
+ * (see {@link #isUnsupported()}) rather than being
  * silently dropped, so the caller can fail the query instead of returning a result set that does
- * not correspond to what was asked. Pipes ({@code |}) inside quoted filter values are respected
- * and do not split the query into stages.
+ * not correspond to what was asked. Pipes ({@code |}) inside quoted filter values or regular
+ * expressions are respected and do not split the query into stages.
  */
 final class LogsInsightsQuery {
 
     private static final Logger LOG = Logger.getLogger(LogsInsightsQuery.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final DateTimeFormatter TS_FORMAT =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss.SSS").withZone(ZoneOffset.UTC);
     private static final Pattern NUMBER = Pattern.compile("-?\\d+(\\.\\d+)?");
     // Possessive, so a long dotted path is matched in a loop rather than one stack frame per segment.
     private static final Pattern FIELD = Pattern.compile("[@A-Za-z_]\\w*(?:\\.\\w+)*+");
+    private static final Pattern LIKE_FILTER = Pattern.compile(
+            "(?i)^([@A-Za-z_]\\w*(?:\\.\\w+)*+)\\s+(not\\s+)?like\\s+(.+)$");
+    private static final Pattern STATS_AGGREGATE = Pattern.compile(
+            "(?i)^(count|count_distinct|countDistinct|latest)\\(\\s*(\\*|[@A-Za-z_]\\w*(?:\\.\\w+)*+)?\\s*\\)"
+                    + "(?:\\s+as\\s+([@A-Za-z_]\\w*))?$"
+    );
+    private static final Pattern TIME_BIN = Pattern.compile("(?i)^bin\\(\\s*(\\d+)\\s*(ms|s|m|h)\\s*\\)$");
+    private static final Pattern STATS_BY = Pattern.compile("(?i)\\s+by\\s+");
 
     private final List<String> fields = new ArrayList<>();
     private final List<List<Filter>> filters = new ArrayList<>();
@@ -55,9 +70,25 @@ final class LogsInsightsQuery {
     private boolean sortDesc;
     private List<String> dedupFields;
     private Integer limit;
+    private StatsSpec stats;
+    private boolean sortAfterStats;
     private String unsupportedReason;
 
-    private record Filter(String field, boolean negate, String value, boolean numeric) {}
+    private enum FilterOp { EQUALS, NOT_EQUALS, PRESENT, LIKE, NOT_LIKE }
+
+    // RE2J Pattern is qualified because java.util.regex.Pattern parses query syntax in this class.
+    private record Filter(String field, FilterOp op, String value, boolean numeric,
+                          com.google.re2j.Pattern regex) {}
+
+    private enum AggregateOp { COUNT, COUNT_DISTINCT, LATEST }
+
+    private record AggregateSpec(String name, AggregateOp op, String field) {}
+
+    private record GroupSpec(String name, String field, long binMillis) {}
+
+    private record StatsSpec(List<AggregateSpec> aggregates, List<GroupSpec> groups) {}
+
+    record Evaluation(List<LinkedHashMap<String, String>> rows, long recordsMatched) {}
 
     private LogsInsightsQuery() {}
 
@@ -116,9 +147,8 @@ final class LogsInsightsQuery {
     }
 
     /**
-     * The first index at or after {@code from} (itself outside quoted text) that is outside single- or
-     * double-quoted text and is not a quote itself, or {@code s.length()}. Escaped quotes are not
-     * interpreted; an unclosed quote runs to the end.
+     * The first index at or after {@code from} outside quoted text and slash-delimited regexes,
+     * or {@code s.length()}. Escaped quotes are not interpreted; an unclosed quote runs to the end.
      */
     private static int unquoted(String s, int from) {
         int i = from;
@@ -126,14 +156,37 @@ final class LogsInsightsQuery {
             int close = s.indexOf(s.charAt(i), i + 1);
             i = close < 0 ? s.length() : close + 1;
         }
+        while (i < s.length() && s.charAt(i) == '/' && i > 0 && Character.isWhitespace(s.charAt(i - 1))) {
+            int close = firstUnescapedSlash(s, i + 1);
+            i = close >= 0 ? close + 1 : s.length();
+        }
         return i;
+    }
+
+    /** First unescaped slash at or after {@code from}, or -1 when none exists. */
+    private static int firstUnescapedSlash(String s, int from) {
+        boolean escaped = false;
+        for (int i = from; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '/' && !escaped) {
+                return i;
+            }
+            escaped = c == '\\' && !escaped;
+        }
+        return -1;
     }
 
     private void applyStage(String cmd, String args) {
         switch (cmd) {
-            case "fields", "display" -> splitCsv(args, fields);
+            case "fields", "display" -> {
+                if (stats != null) {
+                    noteUnsupported("Fields after stats are unsupported");
+                } else {
+                    splitCsv(args, fields);
+                }
+            }
             case "filter", "where" -> {
-                List<Filter> anyOf = args.indexOf('\\') < 0 ? parseDisjunction(args) : null;
+                List<Filter> anyOf = stats == null ? parseDisjunction(args) : null;
                 if (anyOf != null) {
                     filters.add(anyOf);
                 } else {
@@ -145,11 +198,15 @@ final class LogsInsightsQuery {
                 if (s.length > 0 && !s[0].isEmpty()) {
                     sortField = s[0].trim();
                     sortDesc = s.length > 1 && s[1].trim().equalsIgnoreCase("desc");
+                    sortAfterStats = stats != null;
                 } else {
                     noteUnsupported("Sort command is missing its field");
                 }
             }
             case "dedup" -> {
+                if (stats != null) {
+                    noteUnsupported("Dedup after stats is unsupported");
+                }
                 dedupFields = new ArrayList<>();
                 splitCsv(args, dedupFields);
                 if (dedupFields.isEmpty()) {
@@ -163,8 +220,96 @@ final class LogsInsightsQuery {
                     noteUnsupported("Invalid limit argument: " + args);
                 }
             }
+            case "stats" -> {
+                if (stats != null || sortField != null || limit != null || dedupFields != null
+                        || (stats = parseStats(args)) == null) {
+                    noteUnsupported("Unsupported stats expression: " + args);
+                }
+            }
             default -> noteUnsupported("Unsupported command: " + cmd);
         }
+    }
+
+    private static StatsSpec parseStats(String args) {
+        Matcher byClause = STATS_BY.matcher(args);
+        int byStart = -1;
+        int byEnd = -1;
+        while (byClause.find()) {
+            byStart = byClause.start();
+            byEnd = byClause.end();
+        }
+        String aggregateText = byStart < 0 ? args : args.substring(0, byStart);
+        String groupText = byStart < 0 ? "" : args.substring(byEnd);
+        List<String> aggregateTokens = new ArrayList<>();
+        splitCsv(aggregateText, aggregateTokens);
+        if (aggregateTokens.isEmpty()) {
+            return null;
+        }
+        List<AggregateSpec> aggregates = new ArrayList<>();
+        Set<String> outputNames = new HashSet<>();
+        for (String token : aggregateTokens) {
+            Matcher match = STATS_AGGREGATE.matcher(token);
+            if (!match.matches()) {
+                return null;
+            }
+            String function = match.group(1).toLowerCase(Locale.ROOT);
+            String field = match.group(2);
+            AggregateOp op = switch (function) {
+                case "count" -> AggregateOp.COUNT;
+                case "count_distinct", "countdistinct" -> AggregateOp.COUNT_DISTINCT;
+                default -> AggregateOp.LATEST;
+            };
+            if (op != AggregateOp.COUNT && (field == null || field.equals("*"))) {
+                return null;
+            }
+            String name = match.group(3) != null ? match.group(3) : token;
+            if (!outputNames.add(name)) {
+                return null;
+            }
+            aggregates.add(new AggregateSpec(name, op, field));
+        }
+        List<GroupSpec> groups = new ArrayList<>();
+        if (byStart >= 0) {
+            List<String> groupTokens = new ArrayList<>();
+            splitCsv(groupText, groupTokens);
+            if (groupTokens.isEmpty()) {
+                return null;
+            }
+            for (String token : groupTokens) {
+                if (!outputNames.add(token)) {
+                    return null;
+                }
+                Matcher bin = TIME_BIN.matcher(token);
+                if (bin.matches()) {
+                    long amount;
+                    try {
+                        amount = Long.parseLong(bin.group(1));
+                    } catch (NumberFormatException e) {
+                        return null;
+                    }
+                    long unit = switch (bin.group(2).toLowerCase(Locale.ROOT)) {
+                        case "ms" -> 1L;
+                        case "s" -> 1000L;
+                        case "m" -> 60_000L;
+                        default -> 3_600_000L;
+                    };
+                    long cap = switch (bin.group(2).toLowerCase(Locale.ROOT)) {
+                        case "ms" -> 1000L;
+                        case "s", "m" -> 60L;
+                        default -> 24L;
+                    };
+                    if (amount <= 0) {
+                        return null;
+                    }
+                    groups.add(new GroupSpec(token, "@timestamp", Math.min(amount, cap) * unit));
+                } else if (FIELD.matcher(token).matches()) {
+                    groups.add(new GroupSpec(token, token, 0));
+                } else {
+                    return null;
+                }
+            }
+        }
+        return new StatsSpec(aggregates, groups);
     }
 
     /**
@@ -260,6 +405,34 @@ final class LogsInsightsQuery {
     }
 
     private static Filter parseFilter(String expr) {
+        String body = expr.trim();
+        if (body.regionMatches(true, 0, "ispresent(", 0, 10) && body.endsWith(")")) {
+            String field = body.substring(10, body.length() - 1).trim();
+            return FIELD.matcher(field).matches() ? new Filter(field, FilterOp.PRESENT, null, false, null) : null;
+        }
+        Matcher like = LIKE_FILTER.matcher(body);
+        if (like.matches()) {
+            String raw = like.group(3).trim();
+            boolean negate = like.group(2) != null;
+            if (raw.length() >= 2 && raw.startsWith("/") && raw.endsWith("/")) {
+                if (firstUnescapedSlash(raw, 1) != raw.length() - 1) {
+                    return null;
+                }
+                try {
+                    return new Filter(like.group(1), negate ? FilterOp.NOT_LIKE : FilterOp.LIKE,
+                            null, false, com.google.re2j.Pattern.compile(raw.substring(1, raw.length() - 1)));
+                } catch (IllegalArgumentException e) {
+                    return null;
+                }
+            }
+            if (raw.startsWith("'") || raw.startsWith("\"")) {
+                String value = literal(raw);
+                return value != null && raw.indexOf('\\') < 0
+                        ? new Filter(like.group(1), negate ? FilterOp.NOT_LIKE : FilterOp.LIKE,
+                        value, false, null) : null;
+            }
+            return null;
+        }
         // Take the leftmost operator outside quoted text, checking '!=' / '==' before '=', so an
         // operator inside a quoted literal (e.g. filter x = 'a==b') is not mistaken for the real one.
         for (int i = unquoted(expr, 0); i < expr.length(); i = unquoted(expr, i + 1)) {
@@ -277,10 +450,11 @@ final class LogsInsightsQuery {
                     String field = expr.substring(0, i).trim();
                     String raw = expr.substring(i + op.length()).trim();
                     String value = literal(raw);
-                    if (value == null || !FIELD.matcher(field).matches()) {
+                    if (value == null || raw.indexOf('\\') >= 0 || !FIELD.matcher(field).matches()) {
                         return null;
                     }
-                    return new Filter(field, op.equals("!="), value, NUMBER.matcher(raw).matches());
+                    return new Filter(field, op.equals("!=") ? FilterOp.NOT_EQUALS : FilterOp.EQUALS,
+                            value, NUMBER.matcher(raw).matches(), null);
                 }
             }
         }
@@ -302,10 +476,12 @@ final class LogsInsightsQuery {
     /**
      * Evaluate the query against the given events.
      *
-     * @return ordered result rows; each row maps a projected field name to its string value,
-     *         in the order declared by {@code fields}, with a synthetic {@code @ptr} appended.
+     * @return ordered result rows and the count of matching events for stats queries, or returned
+     *         rows after dedup and limit for nonaggregated queries. Nonaggregated rows map projected
+     *         fields to values and append a synthetic {@code @ptr}; stats rows contain only aggregate
+     *         and grouping fields.
      */
-    List<LinkedHashMap<String, String>> evaluate(List<LogEvent> events, int defaultLimit) {
+    Evaluation evaluate(List<LogEvent> events, int defaultLimit) {
         List<Row> rows = new ArrayList<>(events.size());
         for (LogEvent e : events) {
             rows.add(new Row(e, tryParse(e.getMessage())));
@@ -317,6 +493,10 @@ final class LogsInsightsQuery {
             if (passesFilters(row)) {
                 matched.add(row);
             }
+        }
+
+        if (stats != null) {
+            return new Evaluation(evaluateStats(matched, defaultLimit), matched.size());
         }
 
         // sort
@@ -364,7 +544,96 @@ final class LogsInsightsQuery {
             projected.putIfAbsent("@ptr", row.event.getEventId());
             out.add(projected);
         }
+        return new Evaluation(out, out.size());
+    }
+
+    private List<LinkedHashMap<String, String>> evaluateStats(List<Row> matched, int defaultLimit) {
+        Map<List<String>, List<AggregateAccumulator>> grouped = new LinkedHashMap<>();
+        for (Row row : matched) {
+            List<String> key = new ArrayList<>(stats.groups().size());
+            for (GroupSpec group : stats.groups()) {
+                key.add(group.binMillis() > 0
+                        ? TS_FORMAT.format(Instant.ofEpochMilli(
+                                Math.floorDiv(row.event.getTimestamp(), group.binMillis()) * group.binMillis()))
+                        : resolve(row, group.field()));
+            }
+            List<AggregateAccumulator> accumulators = grouped.computeIfAbsent(key, ignored -> {
+                List<AggregateAccumulator> created = new ArrayList<>(stats.aggregates().size());
+                for (int i = 0; i < stats.aggregates().size(); i++) {
+                    created.add(new AggregateAccumulator());
+                }
+                return created;
+            });
+            for (int i = 0; i < stats.aggregates().size(); i++) {
+                AggregateSpec aggregate = stats.aggregates().get(i);
+                AggregateAccumulator accumulator = accumulators.get(i);
+                String value = aggregate.field() == null || aggregate.field().equals("*")
+                        ? null : resolve(row, aggregate.field());
+                switch (aggregate.op()) {
+                    case COUNT -> {
+                        if (aggregate.field() == null || aggregate.field().equals("*") || value != null) {
+                            accumulator.count++;
+                        }
+                    }
+                    case COUNT_DISTINCT -> {
+                        if (value != null) {
+                            accumulator.distinct.add(value);
+                        }
+                    }
+                    case LATEST -> {
+                        if (value != null && row.event.getTimestamp() >= accumulator.latestTimestamp) {
+                            accumulator.latest = value;
+                            accumulator.latestTimestamp = row.event.getTimestamp();
+                        }
+                    }
+                }
+            }
+        }
+        if (grouped.isEmpty() && stats.groups().isEmpty()) {
+            List<AggregateAccumulator> empty = new ArrayList<>();
+            for (int i = 0; i < stats.aggregates().size(); i++) {
+                empty.add(new AggregateAccumulator());
+            }
+            grouped.put(List.of(), empty);
+        }
+        List<LinkedHashMap<String, String>> out = new ArrayList<>(grouped.size());
+        for (Map.Entry<List<String>, List<AggregateAccumulator>> entry : grouped.entrySet()) {
+            LinkedHashMap<String, String> result = new LinkedHashMap<>();
+            for (int i = 0; i < stats.aggregates().size(); i++) {
+                AggregateSpec aggregate = stats.aggregates().get(i);
+                AggregateAccumulator accumulator = entry.getValue().get(i);
+                result.put(aggregate.name(), switch (aggregate.op()) {
+                    case COUNT -> Long.toString(accumulator.count);
+                    case COUNT_DISTINCT -> Integer.toString(accumulator.distinct.size());
+                    case LATEST -> accumulator.latest == null ? "" : accumulator.latest;
+                });
+            }
+            for (int i = 0; i < stats.groups().size(); i++) {
+                String value = entry.getKey().get(i);
+                result.put(stats.groups().get(i).name(), value == null ? "" : value);
+            }
+            out.add(result);
+        }
+        if (sortAfterStats && sortField != null) {
+            boolean numeric = stats.aggregates().stream().anyMatch(aggregate ->
+                    aggregate.name().equals(sortField) && aggregate.op() != AggregateOp.LATEST);
+            Comparator<LinkedHashMap<String, String>> cmp = numeric
+                    ? Comparator.comparing(row -> new BigDecimal(row.get(sortField)))
+                    : Comparator.comparing(row -> row.getOrDefault(sortField, ""));
+            out.sort(sortDesc ? cmp.reversed() : cmp);
+        }
+        int max = limit != null ? Math.min(limit, defaultLimit) : defaultLimit;
+        if (max >= 0 && out.size() > max) {
+            return new ArrayList<>(out.subList(0, max));
+        }
         return out;
+    }
+
+    private static final class AggregateAccumulator {
+        long count;
+        final Set<String> distinct = new HashSet<>();
+        String latest;
+        long latestTimestamp = Long.MIN_VALUE;
     }
 
     private boolean passesFilters(Row row) {
@@ -378,8 +647,19 @@ final class LogsInsightsQuery {
 
     private boolean matches(Row row, Filter f) {
         String actual = resolve(row, f.field());
-        boolean equal = actual != null && (f.numeric() ? sameNumber(actual, f.value()) : actual.equals(f.value()));
-        return f.negate() != equal;
+        return switch (f.op()) {
+            case PRESENT -> actual != null;
+            case EQUALS, NOT_EQUALS -> {
+                boolean equal = actual != null
+                        && (f.numeric() ? sameNumber(actual, f.value()) : actual.equals(f.value()));
+                yield f.op() == FilterOp.EQUALS ? equal : !equal;
+            }
+            case LIKE, NOT_LIKE -> {
+                boolean found = actual != null && (f.regex() != null
+                        ? f.regex().matcher(actual).find() : actual.contains(f.value()));
+                yield actual != null && (f.op() == FilterOp.LIKE ? found : !found);
+            }
+        };
     }
 
     /** A bare number compares by value on AWS, so {@code n = 2} matches 2, 2.0 and 02. */
@@ -435,7 +715,7 @@ final class LogsInsightsQuery {
                 if (node == null || node.isNull()) {
                     return null;
                 }
-                return node.isValueNode() ? node.asText() : node.toString();
+                return node.isValueNode() ? JsonNodes.asText(node) : node.toString();
         }
     }
 

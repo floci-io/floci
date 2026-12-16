@@ -1,15 +1,16 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.redshift.RedshiftService;
 import io.floci.aws.services.redshift.model.EventSubscription;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -26,7 +27,7 @@ class RedshiftEventSubscriptionCfnProvisionerTest {
 
     private static final String TYPE = "AWS::Redshift::EventSubscription";
     private static final String TOPIC = "arn:aws:sns:us-east-1:000000000000:events";
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final RedshiftService redshift = mock(RedshiftService.class);
     private final RedshiftEventSubscriptionCfnProvisioner provisioner =
             new RedshiftEventSubscriptionCfnProvisioner(redshift);
@@ -69,9 +70,10 @@ class RedshiftEventSubscriptionCfnProvisionerTest {
         StackResource resource = resource();
         resource.setPhysicalId("watcher");
 
-        provisioner.provision(resource, props, context("watcher"));
+        provisioner.provision(resource, props, context("watcher", properties("watcher").put("Enabled", true)));
 
         assertEquals("watcher", resource.getPhysicalId());
+        assertFalse(ReplacementCleanup.hasReplacement(resource));
         verify(redshift, never()).createEventSubscription(any(), any(), any(), any(), any(), any(), any(), any());
         verify(redshift).reconcileEventSubscription("watcher", TOPIC, null, List.of(), List.of(), null, false, Map.of());
     }
@@ -119,10 +121,12 @@ class RedshiftEventSubscriptionCfnProvisionerTest {
         resource.setPhysicalId("watcher");
         resource.getAttributes().put("CustSubscriptionId", "watcher");
 
-        provisioner.provision(resource, properties("replacement"), context("watcher"));
+        provisioner.provision(resource, properties("replacement"), context("watcher", properties("watcher")));
 
+        verify(redshift).createEventSubscription(eq("replacement"), eq(TOPIC), any(), any(), any(), any(), any(), any());
         assertEquals("replacement", resource.getPhysicalId());
-        assertTrue(provisioner.hasReplacementUpdate(resource));
+        assertTrue(ReplacementCleanup.hasReplacement(resource));
+        assertEquals("watcher", ReplacementCleanup.cleanupPhysicalId(resource));
         verify(redshift, never()).deleteEventSubscription(any());
         provisioner.completeUpdate(resource);
         verify(redshift).deleteEventSubscription("watcher");
@@ -170,16 +174,21 @@ class RedshiftEventSubscriptionCfnProvisionerTest {
     }
 
     private ProvisionContext context(String prior) {
+        return context(prior, null);
+    }
+
+    private ProvisionContext context(String prior, JsonNode previousProperties) {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
-        when(engine.resolve(any())).thenAnswer(invocation -> invocation.getArgument(0, JsonNode.class).asText());
+        when(engine.resolve(any())).thenAnswer(invocation -> invocation.getArgument(0, JsonNode.class).asString());
         when(engine.resolveNode(any())).thenAnswer(invocation -> invocation.getArgument(0));
         when(engine.resolveStringList(any())).thenAnswer(invocation -> {
             List<String> values = new ArrayList<>();
             JsonNode array = invocation.getArgument(0);
-            array.forEach(value -> values.add(value.asText()));
+            array.forEach(value -> values.add(value.asString()));
             return values;
         });
-        return new ProvisionContext(engine, "us-east-1", "000000000000", "event-stack", prior);
+        return new ProvisionContext(engine, "us-east-1", "000000000000", "event-stack", prior,
+                event -> {}, previousProperties);
     }
 
     private EventSubscription subscription(String name) {

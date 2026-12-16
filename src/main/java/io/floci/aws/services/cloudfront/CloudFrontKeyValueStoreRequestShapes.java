@@ -1,7 +1,7 @@
 package io.floci.aws.services.cloudfront;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.RequestConstraintCheck;
+import tools.jackson.databind.JsonNode;
 
 /**
  * Checks a {@code cloudfront-keyvaluestore} request against the constraints vendored in

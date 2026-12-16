@@ -1,0 +1,48 @@
+{
+  "_source": {
+    "pages": [
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html#condition-keys-wif",
+      "https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_oidc.html"
+    ],
+    "fetcher": "tools/aws/fetch_sts_oidc_claim_keys.py",
+    "retrieved": "2026-12-05",
+    "note": "The IAM User Guide's Default mapping of OIDC claims to condition keys, each row as the page gives it, and its sentence naming the claim AWS STS reads a token's audience from, copied as they stand."
+  },
+  "default": {
+    "sentence": "Use this mapping if your IdP is not listed in the tab options.",
+    "keys": [
+      {
+        "key": "amr",
+        "claim": "amr",
+        "inSession": true
+      },
+      {
+        "key": "aud",
+        "claim": "azp",
+        "inSession": true,
+        "otherwise": "aud",
+        "otherwiseSentence": "If no value is set for azp, the aud condition key maps to the aud claim."
+      },
+      {
+        "key": "email",
+        "claim": "email",
+        "inSession": false
+      },
+      {
+        "key": "oaud",
+        "claim": "aud",
+        "inSession": false
+      },
+      {
+        "key": "sub",
+        "claim": "sub",
+        "inSession": true
+      }
+    ]
+  },
+  "audience": {
+    "claim": "aud",
+    "preferred": "azp",
+    "sentence": "If your OIDC identity provider is setting both aud and azp claims in the token, AWS STS will use the value in the azp claim as the aud claim."
+  }
+}

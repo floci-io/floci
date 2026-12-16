@@ -1,11 +1,9 @@
 package io.floci.aws.services.securityhub;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.Base64Url;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -14,6 +12,9 @@ import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -78,7 +79,7 @@ public class SecurityHubFindingsService implements Resettable {
                         error.code(), error.message()));
                 continue;
             }
-            String key = findingKey(candidate.path("ProductArn").textValue(), id);
+            String key = findingKey(candidate.path("ProductArn").stringValue(null), id);
             if (!seen.contains(key)) {
                 ObjectNode previous = stored.get(key);
                 JsonNode verificationState = candidate.get("VerificationState");
@@ -92,8 +93,8 @@ public class SecurityHubFindingsService implements Resettable {
                     }
                 }
                 ObjectNode imported = ((ObjectNode) candidate).deepCopy();
-                Instant updatedAt = Instant.parse(imported.path("UpdatedAt").textValue());
-                if (previous != null && !updatedAt.isAfter(Instant.parse(previous.path("UpdatedAt").textValue()))) {
+                Instant updatedAt = Instant.parse(imported.path("UpdatedAt").stringValue(null));
+                if (previous != null && !updatedAt.isAfter(Instant.parse(previous.path("UpdatedAt").stringValue(null)))) {
                     seen.add(key);
                     successCount++;
                     continue;
@@ -134,7 +135,7 @@ public class SecurityHubFindingsService implements Resettable {
                 .filter(finding -> matches(finding, filters)).map(ObjectNode::deepCopy).forEach(matches::add));
         String namespace = "securityhub-findings:" + scopeDigest(accountId, region, filters);
         return Pagination.paginate(matches,
-                finding -> findingKey(finding.path("ProductArn").asText(), finding.path("Id").asText()),
+                finding -> findingKey(JsonNodes.asText(finding.path("ProductArn")), JsonNodes.asText(finding.path("Id"))),
                 maxResults == null ? 100 : maxResults, nextToken, namespace,
                 token -> invalid("NextToken is invalid."));
     }
@@ -227,9 +228,9 @@ public class SecurityHubFindingsService implements Resettable {
                     }
                 }
                 if (severity.has("Normalized") && (!severity.path("Normalized").isIntegralNumber()
-                        || !severity.path("Normalized").canConvertToInt()
-                        || severity.path("Normalized").intValue() < 0
-                        || severity.path("Normalized").intValue() > 100)) {
+                        || !JsonNodes.canConvertToInt(severity.path("Normalized"))
+                        || JsonNodes.intValue(severity.path("Normalized")) < 0
+                        || JsonNodes.intValue(severity.path("Normalized")) > 100)) {
                     return invalidFinding("Severity.Normalized must be between 0 and 100.");
                 }
             }
@@ -276,10 +277,10 @@ public class SecurityHubFindingsService implements Resettable {
             }
         }
         if (!imported.has("ProductName")) {
-            imported.put("ProductName", previous == null ? "Default" : previous.path("ProductName").asText("Default"));
+            imported.put("ProductName", previous == null ? "Default" : JsonNodes.asText(previous.path("ProductName"), "Default"));
         }
         if (!imported.has("CompanyName")) {
-            imported.put("CompanyName", previous == null ? "Personal" : previous.path("CompanyName").asText("Personal"));
+            imported.put("CompanyName", previous == null ? "Personal" : JsonNodes.asText(previous.path("CompanyName"), "Personal"));
         }
         imported.put("Region", region);
         if (!imported.hasNonNull("RecordState")) {
@@ -292,7 +293,7 @@ public class SecurityHubFindingsService implements Resettable {
 
     private static void normalizeSeverity(ObjectNode severity) {
         if (!severity.has("Normalized")) {
-            int normalized = switch (severity.path("Label").asText()) {
+            int normalized = switch (JsonNodes.asText(severity.path("Label"))) {
                 case "INFORMATIONAL" -> 0;
                 case "LOW" -> 1;
                 case "MEDIUM" -> 40;
@@ -304,7 +305,7 @@ public class SecurityHubFindingsService implements Resettable {
                 severity.put("Normalized", normalized);
             }
         } else if (!severity.has("Label")) {
-            int normalized = severity.path("Normalized").asInt();
+            int normalized = JsonNodes.asInt(severity.path("Normalized"), 0);
             String label = normalized == 0 ? "INFORMATIONAL" : normalized < 40 ? "LOW"
                     : normalized < 70 ? "MEDIUM" : normalized < 90 ? "HIGH" : "CRITICAL";
             severity.put("Label", label);
@@ -319,7 +320,7 @@ public class SecurityHubFindingsService implements Resettable {
         if (!input.isObject() || input.size() > 10) {
             throw invalid("Filters must contain at most 10 finding attributes.");
         }
-        input.fields().forEachRemaining(entry -> {
+        input.properties().iterator().forEachRemaining(entry -> {
             String field = entry.getKey();
             JsonNode values = entry.getValue();
             if (!FILTER_FIELDS.contains(field)) {
@@ -399,8 +400,8 @@ public class SecurityHubFindingsService implements Resettable {
     }
 
     private static void addText(List<String> values, JsonNode node) {
-        if (node.isTextual()) {
-            values.add(node.textValue());
+        if (node.isString()) {
+            values.add(node.stringValue(null));
         }
     }
 
@@ -429,7 +430,7 @@ public class SecurityHubFindingsService implements Resettable {
 
     private static String text(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
-        return value != null && value.isTextual() ? value.textValue() : null;
+        return value != null && value.isString() ? value.stringValue(null) : null;
     }
 
     private static AwsException invalid(String message) {

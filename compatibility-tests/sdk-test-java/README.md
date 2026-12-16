@@ -57,6 +57,7 @@ just test-java
 | ---------------- | ----------------------- | -------------------------------------------------- |
 | `FLOCI_ENDPOINT` | `http://localhost:4566` | Floci emulator endpoint                            |
 | `AWS_REGION`     | `us-east-1`             | Region the `TestFixtures` clients sign for         |
+| `HOT_RELOAD_BASE_DIR` | `/tmp/floci-hot-reload` | Where `LambdaHotReloadTest` writes its function code: a directory the Docker daemon can see, listed in Floci's `FLOCI_SERVICES_LAMBDA_HOT_RELOAD_ALLOWED_PATHS` (as `docker/compose.hot-reload.yml` does) |
 
 AWS credentials are always `test` / `test`. Setting `AWS_REGION=cn-north-1` (with Floci started
 with `FLOCI_DEFAULT_REGION=cn-north-1`) runs the suite in the China partition; the nightly

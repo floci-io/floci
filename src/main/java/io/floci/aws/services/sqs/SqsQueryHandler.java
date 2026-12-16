@@ -23,6 +23,9 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Query-protocol handler for SQS actions.
@@ -32,6 +35,9 @@ import java.util.Set;
 public class SqsQueryHandler {
 
     private static final Logger LOG = Logger.getLogger(SqsQueryHandler.class);
+    private static final Pattern LIST_VALUE_PARAM = Pattern.compile(
+            "(SendMessageBatchRequestEntry\\.\\d+\\.)?Message(System)?Attribute\\.\\d+\\.Value\\."
+                    + "(String|Binary)ListValue(\\.\\d+)?");
 
     private final SqsService sqsService;
 
@@ -190,7 +196,7 @@ public class SqsQueryHandler {
 
     private Response handleGetQueueUrl(MultivaluedMap<String, String> params, String region) {
         String queueName = getParam(params, "QueueName");
-        String queueUrl = sqsService.getQueueUrl(queueName, region);
+        String queueUrl = sqsService.getQueueUrl(queueName, region, getParam(params, "QueueOwnerAWSAccountId"));
 
         String result = new XmlBuilder().elem("QueueUrl", queueUrl).build();
         return Response.ok(AwsQueryResponse.envelope("GetQueueUrl", null, result)).build();
@@ -220,29 +226,55 @@ public class SqsQueryHandler {
         return Response.ok(AwsQueryResponse.envelope("GetQueueAttributes", null, xml.build())).build();
     }
 
+    private static boolean hasListValues(MultivaluedMap<String, String> params) {
+        for (String key : params.keySet()) {
+            if (key != null && LIST_VALUE_PARAM.matcher(key).matches()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private List<SqsSystemAttributes.Attribute> systemAttributes(MultivaluedMap<String, String> params,
+                                                                 String prefix) {
+        Pattern indexPattern = Pattern.compile(Pattern.quote(prefix + "MessageSystemAttribute.") + "(\\d{1,9})\\..*");
+        Set<Integer> indices = new TreeSet<>();
+        for (String key : params.keySet()) {
+            if (key != null) {
+                Matcher matcher = indexPattern.matcher(key);
+                if (matcher.matches()) {
+                    indices.add(Integer.parseInt(matcher.group(1)));
+                }
+            }
+        }
+        List<SqsSystemAttributes.Attribute> attributes = new ArrayList<>();
+        for (int index : indices) {
+            String attributePrefix = prefix + "MessageSystemAttribute." + index;
+            String name = getParam(params, attributePrefix + ".Name");
+            attributes.add(new SqsSystemAttributes.Attribute(name == null ? "" : name,
+                    getParam(params, attributePrefix + ".Value.DataType"),
+                    getParam(params, attributePrefix + ".Value.StringValue"),
+                    getParam(params, attributePrefix + ".Value.BinaryValue")));
+        }
+        return attributes;
+    }
+
     private Response handleSendMessage(MultivaluedMap<String, String> params, String region) {
         String queueUrl = getParam(params, "QueueUrl");
+        sqsService.requireQueue(queueUrl, region);
+        if (hasListValues(params)) {
+            throw SqsSystemAttributes.listValuesUnsupported("SendMessage");
+        }
         String body = getParam(params, "MessageBody");
+        SqsService.requireMessageBody(body);
         Integer delaySeconds = getIntegerParam(params, "DelaySeconds");
         String messageGroupId = getParam(params, "MessageGroupId");
         String messageDeduplicationId = getParam(params, "MessageDeduplicationId");
 
         Map<String, MessageAttributeValue> messageAttributes = messageAttributes(params, "");
 
-        // The AWS SDK only allows AWSTraceHeader to be set via MessageSystemAttributes;
-        // capture it (if present) so ReceiveMessage can return it as a system attribute.
-        String awsTraceHeader = null;
-        for (int i = 1; ; i++) {
-            String name = getParam(params, "MessageSystemAttribute." + i + ".Name");
-            if (name == null) break;
-            if ("AWSTraceHeader".equals(name)) {
-                awsTraceHeader = getParam(params, "MessageSystemAttribute." + i + ".Value.StringValue");
-                break;
-            }
-        }
-
         Message msg = sqsService.sendMessage(queueUrl, body, delaySeconds, messageGroupId,
-                messageDeduplicationId, messageAttributes, awsTraceHeader,
+                messageDeduplicationId, messageAttributes, systemAttributes(params, ""),
                 sqsService.resolveCallerSenderId(queueUrl), region);
 
         XmlBuilder xml = new XmlBuilder()
@@ -350,16 +382,22 @@ public class SqsQueryHandler {
 
     private Response handleSendMessageBatch(MultivaluedMap<String, String> params, String region) {
         String queueUrl = getParam(params, "QueueUrl");
+        sqsService.requireQueue(queueUrl, region);
+        if (hasListValues(params)) {
+            throw SqsSystemAttributes.listValuesUnsupported("SendMessageBatch");
+        }
         sqsService.validateBatchEntryCount("SendMessageBatchRequestEntry",
                 countBatchEntries(params, "SendMessageBatchRequestEntry"));
         XmlBuilder xml = new XmlBuilder();
 
         record ParsedEntry(String id, String body, Integer delay, String groupId, String dedupId,
-                           Map<String, MessageAttributeValue> attributes, String awsTraceHeader) {}
+                           Map<String, MessageAttributeValue> attributes,
+                           List<SqsSystemAttributes.Attribute> systemAttributes) {}
 
         List<ParsedEntry> parsedEntries = new ArrayList<>();
         List<Integer> entryDelays = new ArrayList<>();
         int totalSize = 0;
+        int systemTotal = 0;
         for (int i = 1; ; i++) {
             String id = getParam(params, "SendMessageBatchRequestEntry." + i + ".Id");
             if (id == null) break;
@@ -371,6 +409,15 @@ public class SqsQueryHandler {
 
             String entryPrefix = "SendMessageBatchRequestEntry." + i + ".";
             totalSize += SqsService.computeMessageSize(body, null) + messageAttributesSize(params, entryPrefix);
+            List<SqsSystemAttributes.Attribute> entrySystemAttributes = systemAttributes(params, entryPrefix);
+            systemTotal += SqsSystemAttributes.size(entrySystemAttributes);
+
+            try {
+                SqsService.requireBatchEntryBody(body, i);
+            } catch (AwsException e) {
+                writeBatchFailure(xml, id, e);
+                continue;
+            }
 
             Map<String, MessageAttributeValue> messageAttributes;
             try {
@@ -380,22 +427,12 @@ public class SqsQueryHandler {
                 continue;
             }
 
-            String entryAwsTraceHeader = null;
-            for (int k = 1; ; k++) {
-                String name = getParam(params, "SendMessageBatchRequestEntry." + i + ".MessageSystemAttribute." + k + ".Name");
-                if (name == null) break;
-                if ("AWSTraceHeader".equals(name)) {
-                    entryAwsTraceHeader = getParam(params,
-                            "SendMessageBatchRequestEntry." + i + ".MessageSystemAttribute." + k + ".Value.StringValue");
-                    break;
-                }
-            }
-
             parsedEntries.add(new ParsedEntry(id, body, delaySeconds, messageGroupId,
-                    messageDeduplicationId, messageAttributes, entryAwsTraceHeader));
+                    messageDeduplicationId, messageAttributes, entrySystemAttributes));
         }
 
         sqsService.validateBatchPayloadSize(queueUrl, region, totalSize);
+        SqsSystemAttributes.checkBatchSize(systemTotal);
         sqsService.validateBatchDelaySeconds(queueUrl, region, entryDelays);
 
         String senderId = sqsService.resolveCallerSenderId(queueUrl);
@@ -404,7 +441,7 @@ public class SqsQueryHandler {
             try {
                 Message msg = sqsService.sendMessage(queueUrl, parsed.body(), parsed.delay(),
                         parsed.groupId(), parsed.dedupId(), parsed.attributes(),
-                        parsed.awsTraceHeader(), senderId, region);
+                        parsed.systemAttributes(), senderId, region);
                 xml.start("SendMessageBatchResultEntry")
                    .elem("Id", id)
                    .elem("MessageId", msg.getMessageId())
@@ -468,10 +505,15 @@ public class SqsQueryHandler {
 
     private Response handleListDeadLetterSourceQueues(MultivaluedMap<String, String> params, String region) {
         String queueUrl = getParam(params, "QueueUrl");
-        List<String> queues = sqsService.listDeadLetterSourceQueues(queueUrl, region);
+        Integer maxResults = getOptionalIntParam(params, "MaxResults");
+        String nextToken = getParam(params, "NextToken");
+        PaginatedResult<String> page = sqsService.listDeadLetterSourceQueues(queueUrl, maxResults, nextToken, region);
         XmlBuilder xml = new XmlBuilder();
-        for (String q : queues) {
+        for (String q : page.items()) {
             xml.elem("QueueUrl", q);
+        }
+        if (page.nextToken() != null) {
+            xml.elem("NextToken", page.nextToken());
         }
         return Response.ok(AwsQueryResponse.envelope("ListDeadLetterSourceQueues", null, xml.build())).build();
     }

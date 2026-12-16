@@ -1,7 +1,5 @@
 package io.floci.aws.services.appsync.graphql.resolver;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.appsync.AppSyncService;
@@ -21,6 +19,8 @@ import io.floci.aws.services.appsync.model.ResolverRuntimeName;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -603,7 +603,7 @@ public class AppSyncResolverExecutor {
             }
             try {
                 return objectMapper.readValue(text, Object.class);
-            } catch (JsonProcessingException e) {
+            } catch (JacksonException e) {
                 throw mappingTemplateError("VTL " + handler + " mapping template did not render valid JSON");
             }
         }

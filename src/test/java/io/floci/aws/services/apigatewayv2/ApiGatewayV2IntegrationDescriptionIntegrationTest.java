@@ -1,6 +1,5 @@
 package io.floci.aws.services.apigatewayv2;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.apigatewayv2.model.Integration;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
@@ -21,6 +20,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.apigatewayv2.ApiGatewayV2Client;
 import software.amazon.awssdk.services.apigatewayv2.model.CreateIntegrationResponse;
 import software.amazon.awssdk.services.apigatewayv2.model.UpdateIntegrationResponse;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
 import java.util.List;

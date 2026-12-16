@@ -1,16 +1,16 @@
 package io.floci.aws.services.s3tables;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.s3tables.model.TableBucket;
 import io.floci.aws.testing.StorageTestBackends;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
 import java.util.Map;
@@ -50,7 +50,8 @@ class S3TablesStorageReadPersistenceTest {
         StorageFactory factory = mock(StorageFactory.class);
         when(factory.<TableBucket>create(anyString(), anyString(), any()))
                 .thenReturn(new AccountAwareStorageBackend<>(backend, null, ACCOUNT));
-        return new S3TablesService(factory, new RegionResolver(REGION, ACCOUNT), mock(S3Service.class));
+        return new S3TablesService(factory, new RegionResolver(REGION, ACCOUNT), mock(S3Service.class),
+                mock(IcebergTableMetadataWriter.class));
     }
 
     private static StorageBackend<String, TableBucket> open(String mode, Path snapshot) {

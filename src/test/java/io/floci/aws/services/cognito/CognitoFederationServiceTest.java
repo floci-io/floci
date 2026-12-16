@@ -1,12 +1,10 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpServer;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.acm.AcmService;
 import io.floci.aws.services.cognito.model.CognitoAuthorizationCode;
 import io.floci.aws.services.cognito.model.CognitoAuthorizationTransaction;
@@ -19,11 +17,15 @@ import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.services.cognito.model.UserPoolClient;
 import io.floci.aws.services.cognito.model.UserPoolDomain;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.SamlMetadata;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.InetSocketAddress;
@@ -58,7 +60,7 @@ import static org.mockito.Mockito.mock;
 class CognitoFederationServiceTest {
 
     private static final Clock CLOCK = Clock.fixed(Instant.parse("2026-09-16T00:00:00Z"), ZoneOffset.UTC);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private HttpServer oidcServer;
     private CognitoService cognitoService;
@@ -470,9 +472,9 @@ class CognitoFederationServiceTest {
         assertEquals(first.getUsername(), second.getUsername());
         assertEquals("updated@example.test", second.getAttributes().get("email"));
         JsonNode identity = MAPPER.readTree(second.getAttributes().get("identities")).get(0);
-        assertEquals("Google", identity.path("providerName").asText());
-        assertEquals("Google", identity.path("providerType").asText());
-        assertEquals("google-subject", identity.path("userId").asText());
+        assertEquals("Google", identity.path("providerName").asString());
+        assertEquals("Google", identity.path("providerType").asString());
+        assertEquals("google-subject", identity.path("userId").asString());
     }
 
     @Test
@@ -489,22 +491,30 @@ class CognitoFederationServiceTest {
                 .getAttributes().get("email"));
     }
 
+    // Catches: Floci following a redirect from an identity provider's endpoint, which can lead its own request
+    // anywhere the redirect names, a metadata address included.
     @Test
-    void googleSignInFollowsDiscoveryRedirect() throws Exception {
+    void googleSignInDoesNotFollowDiscoveryRedirect() throws Exception {
         createProvider("Google", "Google", Map.of("client_id", "google-client"), Map.of());
+        AtomicInteger redirectedHits = new AtomicInteger();
         oidcServer.createContext("/.well-known/openid-configuration", exchange -> {
             exchange.getResponseHeaders().set("Location", endpoint("/redirected-discovery"));
             exchange.sendResponseHeaders(302, -1);
             exchange.close();
         });
-        oidcServer.createContext("/redirected-discovery", exchange -> writeResponse(exchange, 200, discovery()));
+        oidcServer.createContext("/redirected-discovery", exchange -> {
+            redirectedHits.incrementAndGet();
+            writeResponse(exchange, 200, discovery());
+        });
         CognitoFederationService googleFederation = new CognitoFederationService(cognitoService, stateStore,
                 new CognitoOidcClient(MAPPER, endpoint("")), CLOCK);
 
-        String redirect = googleFederation.beginAuthorization(pool.getId(), "cognito-client",
-                "https://application.example.test/callback", List.of("openid"), null, "Google");
+        AwsException failure = assertThrows(AwsException.class, () -> googleFederation.beginAuthorization(
+                pool.getId(), "cognito-client", "https://application.example.test/callback", List.of("openid"),
+                null, "Google"));
 
-        assertTrue(redirect.startsWith(endpoint("/authorize") + "?"), redirect);
+        assertEquals("NotAuthorizedException", failure.getErrorCode());
+        assertEquals(0, redirectedHits.get());
     }
 
     @Test
@@ -529,6 +539,60 @@ class CognitoFederationServiceTest {
     }
 
     @Test
+    void signInKeepsTheLinkedIdentityAsRecorded() {
+        IdentityProvider provider = createProvider("ExampleSaml", "SAML",
+                Map.of("MetadataFile", SamlMetadata.forEntity("https://idp.example.test")), Map.of());
+        cognitoService.adminCreateUser(pool.getId(), "alice", Map.of("email", "alice@example.test"), "Password123!");
+        cognitoService.adminLinkProviderForUser(pool.getId(), "alice", "ExampleSaml", "saml-subject");
+        String linked = cognitoService.adminGetUser(pool.getId(), "alice").getAttributes().get("identities");
+
+        CognitoUser signedIn = cognitoService.provisionFederatedUser(pool.getId(), provider, "saml-subject",
+                "https://idp.example.test", Map.of());
+
+        assertEquals("alice", signedIn.getUsername());
+        assertEquals(linked, signedIn.getAttributes().get("identities"));
+        JsonNode identity = MAPPER.readTree(linked).get(0);
+        assertEquals("SAML", identity.path("providerType").asString());
+        assertTrue(identity.path("issuer").isNull());
+        assertEquals("false", identity.path("primary").stringValue());
+    }
+
+    @Test
+    void signInFillsInTheProviderTypeOfAnIdentityLinkedBeforeTheProviderWasRegistered() {
+        cognitoService.adminCreateUser(pool.getId(), "alice", Map.of("email", "alice@example.test"), "Password123!");
+        cognitoService.adminLinkProviderForUser(pool.getId(), "alice", "ExampleSaml", "saml-subject");
+        IdentityProvider provider = createProvider("ExampleSaml", "SAML",
+                Map.of("MetadataFile", SamlMetadata.forEntity("https://idp.example.test")), Map.of());
+
+        CognitoUser signedIn = cognitoService.provisionFederatedUser(pool.getId(), provider, "saml-subject",
+                "https://idp.example.test", Map.of());
+
+        JsonNode identities = MAPPER.readTree(signedIn.getAttributes().get("identities"));
+        assertEquals(1, identities.size());
+        assertEquals("SAML", identities.get(0).path("providerType").asString());
+        assertTrue(identities.get(0).path("issuer").isNull());
+    }
+
+    @Test
+    void signInKeepsTheValuesOfAnIdentityStoredWithBooleanAndNumber() {
+        IdentityProvider provider = createProvider("Google", "Google", Map.of("client_id", "google-client"), Map.of());
+        String username = cognitoService.provisionFederatedUser(pool.getId(), provider, "google-subject", null,
+                Map.of()).getUsername();
+        cognitoService.adminUpdateUserAttributes(pool.getId(), username, Map.of("identities", """
+                [{"userId":"google-subject","providerName":"Google","providerType":"Google","issuer":null,
+                  "primary":false,"dateCreated":1642699117273}]
+                """));
+
+        CognitoUser signedIn = cognitoService.provisionFederatedUser(pool.getId(), provider, "google-subject", null,
+                Map.of());
+
+        assertEquals(MAPPER.readTree("""
+                [{"userId":"google-subject","providerName":"Google","providerType":"Google","issuer":null,
+                  "primary":"false","dateCreated":"1642699117273"}]
+                """), MAPPER.readTree(signedIn.getAttributes().get("identities")));
+    }
+
+    @Test
     void googleProvisioningReconcilesUserLinkedViaAdminLinkProviderForUser() throws Exception {
         IdentityProvider provider = createProvider("Google", "Google", Map.of("client_id", "google-client"), Map.of());
         cognitoService.adminCreateUser(pool.getId(), "alice", Map.of("email", "alice@example.test"), "Password123!");
@@ -540,8 +604,8 @@ class CognitoFederationServiceTest {
         assertEquals("alice", reconciled.getUsername());
         assertEquals("updated@example.test", reconciled.getAttributes().get("email"));
         JsonNode identity = MAPPER.readTree(reconciled.getAttributes().get("identities")).get(0);
-        assertEquals("Google", identity.path("providerName").asText());
-        assertEquals("google-subject", identity.path("userId").asText());
+        assertEquals("Google", identity.path("providerName").asString());
+        assertEquals("google-subject", identity.path("userId").asString());
 
         // Verify no duplicate user was created.
         assertTrue(cognitoService.listUsers(pool.getId(), null).stream()
@@ -733,16 +797,16 @@ class CognitoFederationServiceTest {
         CognitoUser user = cognitoService.adminGetUser(pool.getId(), storedCode.userId());
         JsonNode identity = MAPPER.readTree(user.getAttributes().get("identities")).get(0);
         List<String> fieldNames = new ArrayList<>();
-        identity.fieldNames().forEachRemaining(fieldNames::add);
+        identity.propertyNames().iterator().forEachRemaining(fieldNames::add);
 
-        assertEquals(List.of("userId", "providerName", "providerType", "issuer", "primary", "dateCreated"),
+        assertEquals(List.of("dateCreated", "userId", "providerName", "providerType", "issuer", "primary"),
                 fieldNames);
-        assertEquals("provider-subject", identity.path("userId").asText());
-        assertEquals("ExampleOidc", identity.path("providerName").asText());
-        assertEquals("OIDC", identity.path("providerType").asText());
-        assertEquals("https://issuer.example.test", identity.path("issuer").asText());
-        assertFalse(identity.path("primary").asBoolean());
-        assertTrue(identity.path("dateCreated").asLong() > 0L);
+        assertEquals("provider-subject", identity.path("userId").asString());
+        assertEquals("ExampleOidc", identity.path("providerName").asString());
+        assertEquals("OIDC", identity.path("providerType").asString());
+        assertEquals("https://issuer.example.test", identity.path("issuer").asString());
+        assertEquals("true", identity.path("primary").stringValue());
+        assertTrue(Long.parseLong(identity.path("dateCreated").stringValue()) > 0L);
     }
 
     private IdentityProvider createDefaultProvider() {

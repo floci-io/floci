@@ -1,27 +1,29 @@
 package io.floci.aws.services.ses;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.UuidShapes;
+import io.floci.aws.core.common.concurrent.WorkerResetFence;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.s3.PreSignedUrlGenerator;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.ses.model.ExportJob;
 import io.floci.aws.services.ses.model.SentEmail;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -38,7 +40,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.Executor;
-import java.util.concurrent.atomic.AtomicInteger;
 
 import static io.floci.aws.services.ses.SesV2Json.intMemberOrAbsent;
 
@@ -68,8 +69,6 @@ public class SesExportJobService implements Resettable {
     // https://docs.aws.amazon.com/ses/latest/dg/quotas.html
     static final int MAX_CONCURRENT_JOBS = 20;
     static final int MAX_RESULTS = 10_000;
-    static final long RESET_DRAIN_TIMEOUT_MILLIS = 5_000L;
-    private static final long RESET_ADMISSION_WAIT_MILLIS = 30_000L;
     static final String RESTART_FAILURE_MESSAGE = "The emulator restarted before the export finished";
     static final String EXPORT_BUCKET_SUFFIX = "-ses-export-files";
 
@@ -92,13 +91,10 @@ public class SesExportJobService implements Resettable {
     private final Executor workers;
     private final String baseUrl;
     private final Object createLock = new Object();
-    // Reset support, following SesImportJobService: beforeReset bumps the generation so a running
-    // worker stops before it writes its object, then waits for the workers already inside one. The
-    // wait is bounded, so a reset still returns when a worker is wedged.
-    private final AtomicInteger generation = new AtomicInteger();
-    private boolean resetting;
-    private final Object workerMonitor = new Object();
-    private int activeWorkers;
+    // A running worker stops before it writes its object; a reset waits for those already inside one.
+    private final WorkerResetFence resetFence = new WorkerResetFence(createLock, "SES export",
+            () -> new AwsException("TooManyRequestsException",
+                    "Export jobs are not accepted while the emulator is resetting.", 429));
 
     @Inject
     public SesExportJobService(StorageFactory storageFactory, SesSentEmailService sentEmailService,
@@ -140,7 +136,7 @@ public class SesExportJobService implements Resettable {
         if (!exportDestination.isObject()) {
             throw SmithyValidationErrors.badRequest(SmithyValidationErrors.notNullWithoutValue("exportDestination"));
         }
-        String dataFormat = exportDestination.path("DataFormat").textValue();
+        String dataFormat = exportDestination.path("DataFormat").stringValue(null);
         if (dataFormat == null) {
             throw SmithyValidationErrors.badRequest(
                     SmithyValidationErrors.notNullWithoutValue("exportDestination.dataFormat"));
@@ -191,7 +187,7 @@ public class SesExportJobService implements Resettable {
 
     private ExportJob start(ExportJob job, String accountId) {
         synchronized (createLock) {
-            awaitResetFinished();
+            int startedIn = resetFence.admit();
             long active = exportJobStore.scan(k -> k.startsWith(keyPrefix(job.getRegion()))).stream()
                     .filter(candidate -> !candidate.isTerminal())
                     .count();
@@ -202,52 +198,14 @@ public class SesExportJobService implements Resettable {
                                 + " before resubmitting.", 400);
             }
             exportJobStore.put(key(job.getRegion(), job.getJobId()), job);
-            // Persist and dispatch under the lock beforeReset takes, so a job is either admitted
+            // Persist and dispatch under the lock the reset fence takes, so a job is either admitted
             // before a reset and then abandoned by its stale generation, or admitted after it.
-            int startedIn = generation.get();
             // The worker runs on a fresh thread, where account-aware storage would otherwise fall
             // back to the default account and never find this job again.
             workers.execute(() -> RequestScopes.runAs(accountId,
-                    () -> run(job.getRegion(), job.getJobId(), startedIn)));
+                    () -> resetFence.run(() -> runJob(job.getRegion(), job.getJobId(), startedIn))));
         }
         return job;
-    }
-
-    // Holds createLock. A create arriving while a reset drains would capture the already-bumped
-    // generation, so its worker would write an object after the wipe. It waits for afterReset.
-    private void awaitResetFinished() {
-        long deadline = System.currentTimeMillis() + RESET_ADMISSION_WAIT_MILLIS;
-        while (resetting) {
-            long remaining = deadline - System.currentTimeMillis();
-            if (remaining <= 0) {
-                throw resettingNow();
-            }
-            try {
-                createLock.wait(remaining);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw resettingNow();
-            }
-        }
-    }
-
-    private static AwsException resettingNow() {
-        return new AwsException("TooManyRequestsException",
-                "Export jobs are not accepted while the emulator is resetting.", 429);
-    }
-
-    private void run(String region, String jobId, int startedIn) {
-        synchronized (workerMonitor) {
-            activeWorkers++;
-        }
-        try {
-            runJob(region, jobId, startedIn);
-        } finally {
-            synchronized (workerMonitor) {
-                activeWorkers--;
-                workerMonitor.notifyAll();
-            }
-        }
     }
 
     private void runJob(String region, String jobId, int startedIn) {
@@ -260,7 +218,7 @@ public class SesExportJobService implements Resettable {
             ExportJob job = current.get();
             long processed = processedRecords(job);
             byte[] payload = render(job);
-            if (generation.get() != startedIn) {
+            if (!resetFence.isCurrent(startedIn)) {
                 // A reset wiped the stores while this job was rendering. Writing the object now
                 // would put a bucket back that the reset removed.
                 LOG.infov("SES export job {0} abandoned by an emulator reset", jobId);
@@ -336,7 +294,7 @@ public class SesExportJobService implements Resettable {
     private JsonNode readDataSource(ExportJob job) {
         try {
             return objectMapper.readTree(job.getDataSource());
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new AwsException("BadRequestException", e.getMessage(), 400);
         }
     }
@@ -473,39 +431,12 @@ public class SesExportJobService implements Resettable {
      */
     @Override
     public void beforeReset() {
-        synchronized (createLock) {
-            resetting = true;
-            generation.incrementAndGet();
-        }
-        boolean interrupted = false;
-        long deadline = System.currentTimeMillis() + RESET_DRAIN_TIMEOUT_MILLIS;
-        synchronized (workerMonitor) {
-            while (activeWorkers > 0) {
-                long remaining = deadline - System.currentTimeMillis();
-                if (remaining <= 0) {
-                    LOG.warnv("{0} SES export worker(s) still running after {1}ms; one object may "
-                            + "be written after the reset", activeWorkers, RESET_DRAIN_TIMEOUT_MILLIS);
-                    break;
-                }
-                try {
-                    workerMonitor.wait(remaining);
-                } catch (InterruptedException e) {
-                    // Keep draining to the deadline; the interrupt is re-asserted on the way out.
-                    interrupted = true;
-                }
-            }
-        }
-        if (interrupted) {
-            Thread.currentThread().interrupt();
-        }
+        resetFence.beforeReset();
     }
 
     @Override
     public void afterReset() {
-        synchronized (createLock) {
-            resetting = false;
-            createLock.notifyAll();
-        }
+        resetFence.afterReset();
     }
 
     @Override
@@ -597,9 +528,9 @@ public class SesExportJobService implements Resettable {
         if (node.isNumber()) {
             return Instant.ofEpochMilli(Math.round(node.doubleValue() * 1000.0));
         }
-        if (node.isTextual()) {
+        if (node.isString()) {
             try {
-                return Instant.parse(node.asText());
+                return Instant.parse(JsonNodes.asText(node));
             } catch (DateTimeParseException e) {
                 throw new AwsException("SerializationException", e.getMessage(), 400);
             }

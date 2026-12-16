@@ -1,9 +1,6 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.SignedIamEnforcementProfile;
 import io.floci.aws.testing.SignedIamUsers;
 import io.floci.aws.testutil.AwsRequestSigner;
@@ -21,6 +18,9 @@ import software.amazon.awssdk.services.dynamodb.DynamoDbClient;
 import software.amazon.awssdk.services.dynamodb.model.AttributeValue;
 import software.amazon.awssdk.services.dynamodb.model.DynamoDbException;
 import software.amazon.awssdk.services.dynamodb.model.KeysAndAttributes;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.util.LinkedHashMap;
@@ -38,8 +38,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @TestProfile(SignedIamEnforcementProfile.class)
 class DynamoDbEmptyProjectionIntegrationTest {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
-    private static final ObjectMapper CBOR = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
+    private static final ObjectMapper CBOR = JacksonConfig.cborMapper();
     private static final String POLICY = """
             {"Version":"2012-10-17","Statement":[{"Effect":"Allow",
              "Action":["dynamodb:Query","dynamodb:Scan"],"Resource":"*",
@@ -67,20 +67,22 @@ class DynamoDbEmptyProjectionIntegrationTest {
             } else {
                 request.put("ProjectionExpression", "blank".equals(member) ? "   " : "");
             }
-            JsonNode full = response(send(root, action, protocol, request), protocol,
-                    "attributes".equals(member) ? 400 : 200);
-            if ("attributes".equals(member)) {
-                assertTrue(full.path("__type").asText().contains("ValidationException"));
+            // DynamoDB refuses an empty AttributesToGet, and an empty ProjectionExpression as an empty
+            // expression; only a blank one reaches the read.
+            boolean refused = !"blank".equals(member);
+            JsonNode full = response(send(root, action, protocol, request), protocol, refused ? 400 : 200);
+            if (refused) {
+                assertTrue(full.path("__type").asString().contains("ValidationException"));
             } else {
                 assertEquals(1, full.path("Count").asInt());
-                assertEquals("protected", full.path("Items").get(0).path("payload").path("S").asText());
+                assertEquals("protected", full.path("Items").get(0).path("payload").path("S").asString());
             }
             JsonNode denied = response(send(user.signer("dynamodb"), action, protocol, request), protocol, "cbor".equals(protocol) ? 403 : 400);
-            assertTrue(denied.path("__type").asText().contains("AccessDeniedException"));
+            assertTrue(denied.path("__type").asString().contains("AccessDeniedException"));
             if (!"attributes".equals(member)) {
                 request.put("Select", "SPECIFIC_ATTRIBUTES");
                 JsonNode invalid = response(send(user.signer("dynamodb"), action, protocol, request), protocol, 400);
-                assertTrue(invalid.path("__type").asText().contains("ValidationException"));
+                assertTrue(invalid.path("__type").asString().contains("ValidationException"));
                 request.remove("Select");
             }
             if ("attributes".equals(member)) {
@@ -89,7 +91,7 @@ class DynamoDbEmptyProjectionIntegrationTest {
                 request.put("ProjectionExpression", "pk");
             }
             JsonNode projected = response(send(user.signer("dynamodb"), action, protocol, request), protocol, 200);
-            assertEquals("one", projected.path("Items").get(0).path("pk").path("S").asText());
+            assertEquals("one", projected.path("Items").get(0).path("pk").path("S").asString());
             assertFalse(projected.path("Items").get(0).has("payload"));
         } finally {
             response(send(root, "DeleteTable", "json", JSON.createObjectNode().put("TableName", table)), "json", 200);
@@ -169,11 +171,17 @@ class DynamoDbEmptyProjectionIntegrationTest {
                 if (expression != null) {
                     request.put("ProjectionExpression", expression);
                 }
+                if ("".equals(expression)) {
+                    // DynamoDB refuses an empty expression before it reads anything.
+                    JsonNode refused = response(send(user.signer("dynamodb"), action, protocol, request), protocol, 400);
+                    assertTrue(refused.path("__type").asString().contains("ValidationException"), refused.toString());
+                    continue;
+                }
                 JsonNode result = response(send(user.signer("dynamodb"), action, protocol, request), protocol, 200);
                 assertEquals(1, result.path("Count").asInt());
                 JsonNode item = result.path("Items").get(0);
-                assertEquals("one", item.path("pk").path("S").asText());
-                assertEquals("sort", item.path("sk").path("S").asText());
+                assertEquals("one", item.path("pk").path("S").asString());
+                assertEquals("sort", item.path("sk").path("S").asString());
                 assertFalse(item.has("payload"), result.toString());
                 assertEquals("INCLUDE".equals(projection), item.has("visible"));
             }
@@ -209,7 +217,7 @@ class DynamoDbEmptyProjectionIntegrationTest {
             }
             JsonNode denied = response(send(user.signer("dynamodb"), action, protocol, request), protocol,
                     "cbor".equals(protocol) ? 403 : 400);
-            assertTrue(denied.path("__type").asText().contains("AccessDeniedException"));
+            assertTrue(denied.path("__type").asString().contains("AccessDeniedException"));
             if ("ExecuteStatement".equals(action)) {
                 request.put("Statement", "SELECT pk FROM \"" + table + "\"");
             } else {
@@ -219,7 +227,7 @@ class DynamoDbEmptyProjectionIntegrationTest {
             JsonNode item = "GetItem".equals(action) ? result.path("Item")
                     : "BatchGetItem".equals(action) ? result.path("Responses").path(table).get(0)
                     : result.path("Items").get(0);
-            assertEquals("one", item.path("pk").path("S").asText());
+            assertEquals("one", item.path("pk").path("S").asString());
             assertFalse(item.has("payload"), result.toString());
         } finally {
             response(send(root, "DeleteTable", "json", JSON.createObjectNode().put("TableName", table)), "json", 200);
@@ -246,12 +254,12 @@ class DynamoDbEmptyProjectionIntegrationTest {
             }
             selection.putArray("AttributesToGet");
             JsonNode error = response(send(root, action, protocol, request), protocol, 400);
-            assertTrue(error.path("__type").asText().contains("ValidationException"), error.toString());
-            assertTrue(error.path("message").asText().contains("greater than or equal to 1"), error.toString());
+            assertTrue(error.path("__type").asString().contains("ValidationException"), error.toString());
+            assertTrue(error.path("message").asString().contains("greater than or equal to 1"), error.toString());
             String member = "BatchGetItem".equals(action)
                     ? "Value at 'RequestItems." + table + ".member.AttributesToGet'"
                     : "Value '[]' at 'attributesToGet'";
-            assertTrue(error.path("message").asText().contains(member), error.toString());
+            assertTrue(error.path("message").asString().contains(member), error.toString());
         } finally {
             response(send(root, "DeleteTable", "json", JSON.createObjectNode().put("TableName", table)), "json", 200);
         }
@@ -278,7 +286,7 @@ class DynamoDbEmptyProjectionIntegrationTest {
                 String sql = statement.formatted(table);
                 JsonNode denied = response(send(user.signer("dynamodb"), "ExecuteStatement", protocol,
                         JSON.createObjectNode().put("Statement", sql)), protocol, "cbor".equals(protocol) ? 403 : 400);
-                assertTrue(denied.path("__type").asText().contains("AccessDeniedException"));
+                assertTrue(denied.path("__type").asString().contains("AccessDeniedException"));
                 DynamoDbException error = assertThrows(DynamoDbException.class,
                         () -> client.executeStatement(b -> b.statement(sql)));
                 assertEquals("AccessDeniedException", error.awsErrorDetails().errorCode());
@@ -303,7 +311,7 @@ class DynamoDbEmptyProjectionIntegrationTest {
         AwsRequestSigner root = AwsRequestSigner.signedAs("test", "test", "dynamodb");
         createTable(table, root);
         String arn = response(send(root, "DescribeTable", "json", JSON.createObjectNode().put("TableName", table)),
-                "json", 200).path("Table").path("TableArn").asText();
+                "json", 200).path("Table").path("TableArn").asString();
         String policy = POLICY.replace("\"dynamodb:Query\",\"dynamodb:Scan\"", "\"dynamodb:BatchGetItem\"");
         try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "batch-alias-", "read", policy);
              DynamoDbClient client = DynamoDbClient.builder().endpointOverride(endpoint).region(Region.US_EAST_1)
@@ -318,10 +326,10 @@ class DynamoDbEmptyProjectionIntegrationTest {
             ObjectNode unprojected = entries.putObject(second);
             unprojected.putArray("Keys").add(key);
             JsonNode rootRead = response(send(root, "BatchGetItem", protocol, request), protocol, 200);
-            assertEquals("protected", rootRead.path("Responses").path(second).get(0).path("payload").path("S").asText());
+            assertEquals("protected", rootRead.path("Responses").path(second).get(0).path("payload").path("S").asString());
             JsonNode denied = response(send(user.signer("dynamodb"), "BatchGetItem", protocol, request), protocol,
                     "cbor".equals(protocol) ? 403 : 400);
-            assertTrue(denied.path("__type").asText().contains("AccessDeniedException"));
+            assertTrue(denied.path("__type").asString().contains("AccessDeniedException"));
             Map<String, AttributeValue> sdkKey = Map.of("pk", AttributeValue.fromS("one"), "sk", AttributeValue.fromS("sort"));
             Map<String, KeysAndAttributes> sdkEntries = new LinkedHashMap<>();
             sdkEntries.put(first, KeysAndAttributes.builder().keys(sdkKey).projectionExpression("pk").build());
@@ -359,10 +367,10 @@ class DynamoDbEmptyProjectionIntegrationTest {
             get.putArray("AttributesToGet").add("pk");
             JsonNode full = response(send(root, "TransactGetItems", protocol, request), protocol, 200)
                     .path("Responses").get(0).path("Item");
-            assertEquals("protected", full.path("payload").path("S").asText());
+            assertEquals("protected", full.path("payload").path("S").asString());
             JsonNode denied = response(send(user.signer("dynamodb"), "TransactGetItems", protocol, request),
                     protocol, "cbor".equals(protocol) ? 403 : 400);
-            assertTrue(denied.path("__type").asText().contains("AccessDeniedException"));
+            assertTrue(denied.path("__type").asString().contains("AccessDeniedException"));
             get.put("ProjectionExpression", "#key");
             get.putObject("ExpressionAttributeNames").put("#key", "pk");
             JsonNode projected = response(send(user.signer("dynamodb"), "TransactGetItems", protocol, request),

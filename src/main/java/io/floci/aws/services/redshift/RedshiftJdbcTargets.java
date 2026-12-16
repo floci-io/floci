@@ -1,6 +1,5 @@
 package io.floci.aws.services.redshift;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.DatabaseSecretCredentials;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.services.redshift.model.Cluster;
@@ -9,6 +8,7 @@ import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.databind.ObjectMapper;
 
 /**
  * Resolves the address a Redshift JDBC URL names to the Floci backend that serves it, and reads the

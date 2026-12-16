@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.*;
 import software.amazon.awssdk.services.sns.SnsClient;
 import software.amazon.awssdk.services.sns.model.AddPermissionRequest;
+import software.amazon.awssdk.services.sns.model.BatchEntryIdsNotDistinctException;
 import software.amazon.awssdk.services.sns.model.CheckIfPhoneNumberIsOptedOutRequest;
 import software.amazon.awssdk.services.sns.model.CreateSmsSandboxPhoneNumberRequest;
 import software.amazon.awssdk.services.sns.model.CreateTopicRequest;
@@ -17,6 +18,7 @@ import software.amazon.awssdk.services.sns.model.GetSmsSandboxAccountStatusReque
 import software.amazon.awssdk.services.sns.model.GetTopicAttributesRequest;
 import software.amazon.awssdk.services.sns.model.GetTopicAttributesResponse;
 import software.amazon.awssdk.services.sns.model.InvalidParameterException;
+import software.amazon.awssdk.services.sns.model.InvalidParameterValueException;
 import software.amazon.awssdk.services.sns.model.LanguageCodeString;
 import software.amazon.awssdk.services.sns.model.ListPhoneNumbersOptedOutRequest;
 import software.amazon.awssdk.services.sns.model.ListSmsSandboxPhoneNumbersRequest;
@@ -52,11 +54,7 @@ import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 import software.amazon.awssdk.services.sqs.model.ReceiveMessageRequest;
 import software.amazon.awssdk.services.sqs.model.ReceiveMessageResponse;
 
-import java.net.URI;
-import java.net.URLEncoder;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.regex.Matcher;
@@ -714,6 +712,34 @@ class SnsTest {
                 .isInstanceOf(InvalidParameterException.class);
     }
 
+    @Test
+    @Order(21)
+    void publishBatchRefusesTheWholeRequest() {
+        String batchTopic = sns.createTopic(CreateTopicRequest.builder()
+                .name(TestFixtures.uniqueName("sns-batch-refusals")).build()).topicArn();
+        try {
+            assertThatThrownBy(() -> sns.publishBatch(PublishBatchRequest.builder()
+                    .topicArn(batchTopic)
+                    .publishBatchRequestEntries(PublishBatchRequestEntry.builder()
+                            .id("one")
+                            .message("hello")
+                            .messageAttributes(Map.of("k", MessageAttributeValue.builder()
+                                    .dataType("String").stringValue("").build()))
+                            .build())
+                    .build()))
+                    .isInstanceOf(InvalidParameterValueException.class);
+            assertThatThrownBy(() -> sns.publishBatch(PublishBatchRequest.builder()
+                    .topicArn(batchTopic)
+                    .publishBatchRequestEntries(
+                            PublishBatchRequestEntry.builder().id("same").message("a").build(),
+                            PublishBatchRequestEntry.builder().id("same").message("b").build())
+                    .build()))
+                    .isInstanceOf(BatchEntryIdsNotDistinctException.class);
+        } finally {
+            sns.deleteTopic(DeleteTopicRequest.builder().topicArn(batchTopic).build());
+        }
+    }
+
     private static JsonNode statementWithSid(String topic, String sid) throws Exception {
         String policy = sns.getTopicAttributes(GetTopicAttributesRequest.builder().topicArn(topic).build())
                 .attributes().get("Policy");
@@ -735,14 +761,9 @@ class SnsTest {
     }
 
     private static String textedCode(String phoneNumber) throws Exception {
-        URI uri = URI.create(TestFixtures.endpoint() + "/_aws/sns?phone="
-                + URLEncoder.encode(phoneNumber, StandardCharsets.UTF_8));
-        HttpResponse<String> response = TestFixtures.emulatorHttpClient().send(
-                HttpRequest.newBuilder(uri).GET().build(), HttpResponse.BodyHandlers.ofString());
-        assertThat(response.statusCode()).isEqualTo(200);
-        JsonNode messages = new ObjectMapper().readTree(response.body()).path("messages");
+        List<String> messages = TestFixtures.textedMessages(phoneNumber);
         assertThat(messages).hasSize(1);
-        Matcher code = Pattern.compile("[0-9]{6}").matcher(messages.get(0).path("Message").asText());
+        Matcher code = Pattern.compile("[0-9]{6}").matcher(messages.get(0));
         assertThat(code.find()).isTrue();
         return code.group();
     }

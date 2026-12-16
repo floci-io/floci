@@ -184,7 +184,7 @@ class CloudFormationCustomResourceHttpsResponseUrlIntegrationTest {
             overrides.put("quarkus.http.test-port", "4510");
             overrides.put("quarkus.http.test-ssl-port", "4511");
             overrides.put("floci.port", String.valueOf(FLOCI_PORT));
-            overrides.put("floci.services.lambda.docker-host-override", "localhost");
+            overrides.put("floci.docker.host-override", "localhost");
             return overrides;
         }
     }

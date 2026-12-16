@@ -1,8 +1,8 @@
 package io.floci.aws.services.appsync.graphql.resolver;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.appsync.AppSyncService;
 import io.floci.aws.services.appsync.graphql.AppSyncVtlEngine;
 import io.floci.aws.services.appsync.graphql.datasource.AppSyncDataSourceAuthorizer;
@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -62,7 +63,7 @@ class AppSyncResolverExecutorTest {
             new RecordingInvoker(DataSourceType.AMAZON_DYNAMODB);
     private final RecordingInvoker lambdaInvoker = new RecordingInvoker(DataSourceType.AWS_LAMBDA);
     private final RecordingInvoker httpInvoker = new RecordingInvoker(DataSourceType.HTTP);
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private final AppSyncResolverExecutor executor = new AppSyncResolverExecutor(appSync, jsRuntime,
             new AppSyncDataSourceInvokers(List.of(invoker, noneInvoker, dynamoDbInvoker, lambdaInvoker, httpInvoker),
                     mock(AppSyncDataSourceAuthorizer.class)), vtlEngine(), objectMapper);
@@ -837,6 +838,38 @@ class AppSyncResolverExecutorTest {
         assertEquals(httpInvoker.answer, result.data());
         assertEquals(List.of(Map.of("version", "2018-05-29", "method", "GET", "resourcePath", "/schedules/example")),
                 httpInvoker.requests);
+    }
+
+    @Test
+    void vtlHttpResponseTemplateCanReturnBodyAsTextOrDecodeItsJson() {
+        when(appSync.getDataSource(API_ID, "accountHttp"))
+                .thenReturn(dataSource("accountHttp", DataSourceType.HTTP));
+        String body = "{ \"status\": \"UP\", \"count\": 2 }";
+        httpInvoker.answer = Map.of("statusCode", 200, "headers", Map.of(), "body", body);
+        Resolver resolver = resolver(ResolverKind.UNIT, null);
+        resolver.setDataSourceName("accountHttp");
+        resolver.setRequestMappingTemplate("""
+                {"version":"2018-05-29","method":"GET","resourcePath":"/health"}
+                """);
+        Map<String, Object> decoded = Map.of("status", "UP", "count", 2);
+
+        resolver.setResponseMappingTemplate("$ctx.result.body");
+        ResolverOutcome bare = executor.execute(resolver, invocation(Map.of()));
+        assertTrue(bare.errors().isEmpty(), () -> bare.errors().toString());
+        assertEquals(decoded, bare.data());
+
+        resolver.setResponseMappingTemplate("$util.toJson($ctx.result.body)");
+        ResolverOutcome text = executor.execute(resolver, invocation(Map.of()));
+        assertTrue(text.errors().isEmpty(), () -> text.errors().toString());
+        assertEquals(body, text.data());
+
+        resolver.setResponseMappingTemplate("""
+                #set($body = $util.parseJson($ctx.result.body))
+                $util.toJson($body.status)
+                """);
+        ResolverOutcome parsed = executor.execute(resolver, invocation(Map.of()));
+        assertTrue(parsed.errors().isEmpty(), () -> parsed.errors().toString());
+        assertEquals("UP", parsed.data());
     }
 
     @Test

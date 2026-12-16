@@ -1,10 +1,11 @@
 package io.floci.aws.services.emr;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.UUID;
 
@@ -24,7 +25,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class EmrSessionIntegrationTest {
 
     private static final String ROLE = "arn:aws:iam::000000000000:role/emr-session";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configure() {
@@ -73,7 +74,7 @@ class EmrSessionIntegrationTest {
                 .extract().asString();
         // Read by JSON Pointer: a JSON path's "Properties" reads Groovy's own properties of the map, not the member.
         assertEquals("4g", MAPPER.readTree(session)
-                .at("/Session/EngineConfigurations/0/Properties/spark.executor.memory").asText());
+                .at("/Session/EngineConfigurations/0/Properties/spark.executor.memory").asString());
 
         emr("ListSessions", "{\"ClusterId\":\"" + clusterId + "\",\"SessionStates\":[\"IDLE\"]}")
                 .then().statusCode(200)

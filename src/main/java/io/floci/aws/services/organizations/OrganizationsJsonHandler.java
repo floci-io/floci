@@ -1,12 +1,9 @@
 package io.floci.aws.services.organizations;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.services.organizations.OrganizationsService.OrganizationPaths;
@@ -24,6 +21,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -781,7 +782,7 @@ public class OrganizationsJsonHandler {
     // ──────────────────────────── Parsing helpers ────────────────────────────
 
     private <T> PaginatedResult<T> page(List<T> all, Function<T, String> cursorOf, JsonNode request) {
-        Integer maxResults = request.hasNonNull("MaxResults") ? request.get("MaxResults").asInt() : null;
+        Integer maxResults = request.hasNonNull("MaxResults") ? JsonNodes.asInt(request.get("MaxResults"), 0) : null;
         return Pagination.paginate(all, cursorOf, maxResults, text(request, "NextToken"), MAX_PAGE, PAGINATION_ERROR);
     }
 
@@ -803,7 +804,7 @@ public class OrganizationsJsonHandler {
 
     private static String text(JsonNode node, String field) {
         JsonNode value = node.path(field);
-        return value.isMissingNode() || value.isNull() ? null : value.asText();
+        return value.isMissingNode() || value.isNull() ? null : JsonNodes.asText(value);
     }
 
     /**
@@ -835,7 +836,7 @@ public class OrganizationsJsonHandler {
             return null;
         }
         List<String> values = new ArrayList<>();
-        node.forEach(entry -> values.add(entry.asText()));
+        node.forEach(entry -> values.add(JsonNodes.asText(entry)));
         return values;
     }
 }

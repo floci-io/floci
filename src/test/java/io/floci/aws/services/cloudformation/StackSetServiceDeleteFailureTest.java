@@ -1,25 +1,31 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackInstance;
 import io.floci.aws.services.cloudformation.model.StackSetOperation;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Mockito;
+import tools.jackson.core.type.TypeReference;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static io.floci.aws.testing.StackSetErrors.assertNotFound;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
@@ -100,6 +106,49 @@ class StackSetServiceDeleteFailureTest {
     }
 
     @Test
+    void anInstanceDeleteRecordsNothingForAStackSetDeletedOnceItsLastInstanceWent() {
+        when(cfnService.deleteStack(anyString(), anyString(), anyString()))
+                .thenReturn(CompletableFuture.completedFuture(null));
+        AtomicReference<StackSetService> hooked = new AtomicReference<>();
+        AtomicBoolean stackSetDeleted = new AtomicBoolean();
+        StackSetService racing = new StackSetService(cfnService, new InMemoryStorageFactory(() -> {
+            if (hooked.get().listStackInstances(SET, null, null).isEmpty()
+                    && stackSetDeleted.compareAndSet(false, true)) {
+                hooked.get().deleteStackSet(SET);
+            }
+        }));
+        hooked.set(racing);
+        racing.createStackSet(SET, "{\"Resources\":{}}", null, null, null, null);
+        racing.createStackInstances(SET, List.of(ACCOUNT), List.of(REGION));
+
+        StackSetOperation op = racing.deleteStackInstances(SET, List.of(ACCOUNT), List.of(REGION), false);
+
+        assertTrue(stackSetDeleted.get());
+        assertEquals("SUCCEEDED", op.getStatus());
+        racing.createStackSet(SET, "{\"Resources\":{}}", null, null, null, null);
+        assertEquals(List.of(), racing.listStackSetOperations(SET));
+    }
+
+    @Test
+    void anInstanceDeleteHoldsNoLockWhileItsStackIsDeleted() {
+        // A backing stack holding an AWS::CloudFormation::StackSet resource is deleted on CloudFormation's executor,
+        // whose provisioner calls back into this service; waiting for it under the service's lock never ends.
+        ExecutorService stackDeletes = Executors.newSingleThreadExecutor();
+        try {
+            when(cfnService.deleteStack(anyString(), anyString(), anyString())).thenAnswer(invocation ->
+                    stackDeletes.submit(() -> service.deleteStackSetWithInstances("nested-set")));
+
+            StackSetOperation op = assertTimeoutPreemptively(Duration.ofSeconds(10),
+                    () -> service.deleteStackInstances(SET, List.of(ACCOUNT), List.of(REGION), false));
+
+            assertEquals("SUCCEEDED", op.getStatus());
+            assertTrue(service.listStackInstances(SET, null, null).isEmpty());
+        } finally {
+            stackDeletes.shutdownNow();
+        }
+    }
+
+    @Test
     void resourceDeleteFailureRetainsFailedInstanceAndStackSet() {
         when(cfnService.deleteStack(anyString(), anyString(), anyString()))
                 .thenThrow(new IllegalStateException("Termination protection is enabled"));
@@ -124,16 +173,33 @@ class StackSetServiceDeleteFailureTest {
         assertNotFound(() -> service.describeStackSet(SET), SET);
     }
 
+    /** In-memory stores; {@code afterInstanceDelete} runs after each delete from the stack instance store. */
     private static final class InMemoryStorageFactory extends StorageFactory {
+        private final Runnable afterInstanceDelete;
+
         private InMemoryStorageFactory() {
+            this(() -> { });
+        }
+
+        private InMemoryStorageFactory(Runnable afterInstanceDelete) {
             super(null, null);
+            this.afterInstanceDelete = afterInstanceDelete;
         }
 
         @Override
         public <V> AccountAwareStorageBackend<V> create(String serviceName,
                                                      String fileName,
                                                      TypeReference<Map<String, V>> typeReference) {
-            return AccountAwareStorageBackend.inMemory("000000000000");
+            if (!"cloudformation-stackset-instances.json".equals(fileName)) {
+                return AccountAwareStorageBackend.inMemory("000000000000");
+            }
+            return new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "000000000000") {
+                @Override
+                public void delete(String key) {
+                    super.delete(key);
+                    afterInstanceDelete.run();
+                }
+            };
         }
     }
 }

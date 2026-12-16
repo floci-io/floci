@@ -1,8 +1,8 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -16,6 +16,7 @@ import java.util.Random;
 
 import static io.floci.aws.testing.CodeArtifactRequests.npmIntegrity;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -24,15 +25,15 @@ class NpmPublishEnvelopeScannerTest {
     @Test
     void theRealPublishFixtureHashesToItsOwnDistIntegrity() throws Exception {
         Path fixture = Path.of("src/test/resources/codeartifact/npm-publish-fixture.json");
-        JsonNode raw = new ObjectMapper().readTree(Files.readAllBytes(fixture));
+        JsonNode raw = JacksonConfig.jsonMapper().readTree(Files.readAllBytes(fixture));
 
         NpmPublishEnvelopeScanner.Envelope envelope = NpmPublishEnvelopeScanner.scan(Files.newInputStream(fixture));
 
         assertEquals("floci-verdaccio-spike", envelope.name());
         assertEquals(Map.of("latest", "1.0.0"), envelope.distTags());
         NpmPublishEnvelopeScanner.Version version = envelope.versions().get("1.0.0");
-        assertEquals(raw.at("/versions/1.0.0/dist/integrity").asText(), version.integrity());
-        String filename = raw.at("/versions/1.0.0/dist/tarball").asText().replaceAll(".*/", "");
+        assertEquals(raw.at("/versions/1.0.0/dist/integrity").asString(), version.integrity());
+        String filename = raw.at("/versions/1.0.0/dist/tarball").asString().replaceAll(".*/", "");
         assertEquals(version.integrity(), envelope.attachments().get(filename).integrity());
     }
 
@@ -95,9 +96,50 @@ class NpmPublishEnvelopeScannerTest {
         assertEquals(Map.of(), envelope.versions());
     }
 
+    /**
+     * A key that appears twice is read as Verdaccio's {@code JSON.parse} reads it: the last occurrence replaces the
+     * whole value, at the top level and inside a version, a dist block and the attachments alike.
+     */
     @Test
-    void duplicateKeysAreRejected() {
-        assertInvalid("{\"name\":\"a\",\"name\":\"b\"}");
+    void aDuplicatedKeyKeepsItsLastValueWhole() throws Exception {
+        assertEquals("b", scan("{\"name\":\"a\",\"name\":\"b\"}").name());
+        assertEquals(Map.of("next", "2.0.0"),
+                scan("{\"dist-tags\":{\"latest\":\"1.0.0\"},\"dist-tags\":{\"next\":\"2.0.0\"}}").distTags());
+        assertEquals(Map.of("2.0.0", new NpmPublishEnvelopeScanner.Version("b", null, null)),
+                scan("{\"versions\":{\"1.0.0\":{\"dist\":{\"tarball\":\"a\"}}},"
+                        + "\"versions\":{\"2.0.0\":{\"dist\":{\"tarball\":\"b\"}}}}").versions());
+        assertEquals(new NpmPublishEnvelopeScanner.Version("b", null, null),
+                scan("{\"versions\":{\"1.0.0\":{\"dist\":{\"tarball\":\"a\",\"integrity\":\"sha512-a\"}},"
+                        + "\"1.0.0\":{\"dist\":{\"tarball\":\"b\"}}}}").versions().get("1.0.0"));
+        assertEquals(new NpmPublishEnvelopeScanner.Version("b", null, null),
+                scan("{\"versions\":{\"1.0.0\":{\"readme\":\"# a\",\"dist\":{\"tarball\":\"a\","
+                        + "\"integrity\":\"sha512-a\"},\"dist\":{\"tarball\":\"b\"},\"readme\":null}}}")
+                        .versions().get("1.0.0"));
+        assertEquals(new NpmPublishEnvelopeScanner.Version(null, "sha512-b", null),
+                scan("{\"versions\":{\"1.0.0\":{\"dist\":{\"tarball\":\"a\",\"integrity\":\"sha512-a\"},"
+                        + "\"dist\":{\"integrity\":\"sha512-b\"}}}}").versions().get("1.0.0"));
+        assertEquals(Map.of(), scan("{\"_attachments\":{\"a.tgz\":{\"data\":\"AAAA\"}},\"_attachments\":{}}")
+                .attachments());
+        assertEquals(Map.of(), scan("{\"_attachments\":{\"a.tgz\":{\"data\":\"AAAA\"},"
+                + "\"a.tgz\":{\"content_type\":\"application/octet-stream\"}}}").attachments());
+        assertEquals(3L, scan("{\"_attachments\":{\"a.tgz\":{\"data\":\"AAAA\",\"data\":\"AAAA\"}}}")
+                .attachments().get("a.tgz").size());
+    }
+
+    /**
+     * JSON of a shape the scan cannot read, an earlier occurrence of a duplicated key included, is told apart from a
+     * body that is not JSON at all: Verdaccio may store a version from the first, and refuses the second itself.
+     */
+    @Test
+    void aShapeTheScanCannotReadIsToldApartFromABodyThatIsNotJson() {
+        assertThrows(NpmPublishEnvelopeScanner.UnreadableShape.class,
+                () -> scan("{\"versions\":null,\"versions\":{}}"));
+        assertThrows(NpmPublishEnvelopeScanner.UnreadableShape.class,
+                () -> scan("{\"dist-tags\":{\"latest\":[\"1.0.0\"]}}"));
+        assertThrows(NpmPublishEnvelopeScanner.UnreadableShape.class,
+                () -> scan("{\"_attachments\":{\"a.tgz\":{\"data\":\"!!!!\"}}}"));
+        IOException notJson = assertThrows(IOException.class, () -> scan("not json at all"));
+        assertFalse(notJson instanceof NpmPublishEnvelopeScanner.UnreadableShape);
     }
 
     @Test

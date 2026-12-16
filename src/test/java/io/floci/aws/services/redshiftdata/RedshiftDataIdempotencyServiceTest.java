@@ -1,24 +1,25 @@
 package io.floci.aws.services.redshiftdata;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.testing.ManualClock;
+import io.floci.core.storage.PersistentStorage;
 import org.h2.Driver;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.time.Clock;
@@ -67,8 +68,8 @@ class RedshiftDataIdempotencyServiceTest {
                     request.remove("ClientToken");
                     return fixture.service.executeStatement(request, "us-east-1");
                 });
-                assertFalse(independent.get(2, TimeUnit.SECONDS).path("Id").asText().isEmpty());
-                assertFalse(tokenless.get(2, TimeUnit.SECONDS).path("Id").asText().isEmpty());
+                assertFalse(independent.get(2, TimeUnit.SECONDS).path("Id").asString().isEmpty());
+                assertFalse(tokenless.get(2, TimeUnit.SECONDS).path("Id").asString().isEmpty());
             } finally {
                 release.countDown();
             }
@@ -152,7 +153,7 @@ class RedshiftDataIdempotencyServiceTest {
                 if (token.isEmpty()) {
                     request.remove("ClientToken");
                 }
-                ids.add(fixture.service.executeStatement(request, "us-east-1").path("Id").asText());
+                ids.add(fixture.service.executeStatement(request, "us-east-1").path("Id").asString());
             }
             assertEquals(5, ids.stream().distinct().count());
             assertEquals(5, fixture.count());
@@ -183,7 +184,7 @@ class RedshiftDataIdempotencyServiceTest {
             when(fixture.factory.open(any())).thenAnswer(invocation -> {
                 opened.countDown();
                 assertTrue(release.await(5, TimeUnit.SECONDS));
-                return DriverManager.getConnection(fixture.jdbcUrl);
+                return JdbcConnections.open(fixture.jdbcUrl);
             });
             ObjectNode request = fixture.single("parallel", "INSERT INTO mutations VALUES (1)").put("WithEvent", true);
             request.remove("WaitTimeSeconds");
@@ -191,7 +192,7 @@ class RedshiftDataIdempotencyServiceTest {
                 List<Future<String>> replies = new ArrayList<>();
                 for (int i = 0; i < 8; i++) {
                     replies.add(clients.submit(() -> fixture.service.executeStatement(request, "us-east-1")
-                            .path("Id").asText()));
+                            .path("Id").asString()));
                 }
                 assertTrue(opened.await(5, TimeUnit.SECONDS));
                 List<String> ids = new ArrayList<>();
@@ -212,11 +213,11 @@ class RedshiftDataIdempotencyServiceTest {
     void failedStatementReplaysUntilReset() throws Exception {
         try (Fixture fixture = new Fixture()) {
             ObjectNode request = fixture.single("failed", "SELECT * FROM missing_table");
-            String id = fixture.service.executeStatement(request, "us-east-1").path("Id").asText();
+            String id = fixture.service.executeStatement(request, "us-east-1").path("Id").asString();
             assertEquals(RedshiftDataStatementStore.Status.FAILED, fixture.statements.get(id).status);
-            assertEquals(id, fixture.service.executeStatement(request, "us-east-1").path("Id").asText());
+            assertEquals(id, fixture.service.executeStatement(request, "us-east-1").path("Id").asString());
             fixture.service.clear();
-            assertNotEquals(id, fixture.service.executeStatement(request, "us-east-1").path("Id").asText());
+            assertNotEquals(id, fixture.service.executeStatement(request, "us-east-1").path("Id").asString());
             verify(fixture.factory, times(2)).open(any());
         }
     }
@@ -225,12 +226,12 @@ class RedshiftDataIdempotencyServiceTest {
     void tokenScopeSeparatesRegionsAndExecuteOperations() throws Exception {
         try (Fixture fixture = new Fixture()) {
             String first = fixture.service.executeStatement(fixture.single("shared", "SELECT 1"), "us-east-1")
-                    .path("Id").asText();
+                    .path("Id").asString();
             String otherRegion = fixture.service.executeStatement(fixture.single("shared", "SELECT 1"), "eu-west-1")
-                    .path("Id").asText();
+                    .path("Id").asString();
             ObjectNode batch = fixture.mapper.createObjectNode().put("ClientToken", "shared").put("WaitTimeSeconds", 5);
             batch.putArray("Sqls").add("SELECT 1");
-            String otherOperation = fixture.service.batchExecuteStatement(batch, "us-east-1").path("Id").asText();
+            String otherOperation = fixture.service.batchExecuteStatement(batch, "us-east-1").path("Id").asString();
             assertEquals(3, List.of(first, otherRegion, otherOperation).stream().distinct().count());
         }
     }
@@ -253,7 +254,8 @@ class RedshiftDataIdempotencyServiceTest {
         try (Fixture fixture = new Fixture()) {
             ObjectNode request = fixture.single("access", "INSERT INTO mutations VALUES (1)");
             fixture.service.executeStatement(request, "us-east-1");
-            when(fixture.resolver.resolve(any(), any())).thenThrow(new AwsException("ValidationException", "Access revoked", 400));
+            when(fixture.resolver.resolve(any(), any(), any()))
+                    .thenThrow(new AwsException("ValidationException", "Access revoked", 400));
             assertThrows(AwsException.class, () -> fixture.service.executeStatement(request, "us-east-1"));
             verify(fixture.factory, times(1)).open(any());
         }
@@ -266,7 +268,7 @@ class RedshiftDataIdempotencyServiceTest {
             ObjectNode first = fixture.service.executeStatement(request, "us-east-1");
             fixture.clock.advance(Duration.ofHours(2));
             fixture.statements.sweep();
-            assertNull(fixture.statements.get(first.path("Id").asText()));
+            assertNull(fixture.statements.get(first.path("Id").asString()));
             assertEquals(first, fixture.service.executeStatement(request, "us-east-1"));
             assertEquals(1, fixture.count());
             fixture.clock.advance(Duration.ofHours(6));
@@ -350,7 +352,7 @@ class RedshiftDataIdempotencyServiceTest {
             RedshiftDataStatementStore originalStatements = persistentStatements(statementFile, originalReceipts);
             RedshiftDataService firstService = fixture.service(originalStatements, originalReceipts);
             ObjectNode request = fixture.single("restart", "INSERT INTO mutations VALUES (1)");
-            String id = firstService.executeStatement(request, "us-east-1").path("Id").asText();
+            String id = firstService.executeStatement(request, "us-east-1").path("Id").asString();
             RedshiftDataStatementStore.StoredStatement interrupted = originalStatements.get(id);
             interrupted.status = RedshiftDataStatementStore.Status.STARTED;
             originalStatements.put(interrupted);
@@ -362,7 +364,7 @@ class RedshiftDataIdempotencyServiceTest {
             try {
                 assertEquals(RedshiftDataStatementStore.Status.FAILED, reopenedStatements.get(id).status);
                 RedshiftDataService reopenedService = fixture.service(reopenedStatements, reopenedReceipts);
-                assertEquals(id, reopenedService.executeStatement(request, "us-east-1").path("Id").asText());
+                assertEquals(id, reopenedService.executeStatement(request, "us-east-1").path("Id").asString());
                 assertEquals(1, fixture.count());
                 verify(fixture.factory, times(1)).open(any());
                 verifyNoInteractions(fixture.publisher);
@@ -408,10 +410,10 @@ class RedshiftDataIdempotencyServiceTest {
             } finally {
                 release.countDown();
             }
-            String originalId = admitted.get(5, TimeUnit.SECONDS).path("Id").asText();
+            String originalId = admitted.get(5, TimeUnit.SECONDS).path("Id").asString();
             reset.get(5, TimeUnit.SECONDS);
             assertTrue(fixture.statements.values().isEmpty());
-            assertNotEquals(originalId, fixture.service.executeStatement(request, "us-east-1").path("Id").asText());
+            assertNotEquals(originalId, fixture.service.executeStatement(request, "us-east-1").path("Id").asString());
         }
     }
 
@@ -435,11 +437,11 @@ class RedshiftDataIdempotencyServiceTest {
                 assertTrue(started.await(5, TimeUnit.SECONDS));
                 ObjectNode request = fixture.single("cancelled", "INSERT INTO mutations VALUES (1)");
                 request.remove("WaitTimeSeconds");
-                String id = fixture.service.executeStatement(request, "us-east-1").path("Id").asText();
+                String id = fixture.service.executeStatement(request, "us-east-1").path("Id").asString();
                 assertTrue(fixture.service.cancelStatement(fixture.mapper.createObjectNode().put("Id", id))
                         .path("Status").asBoolean());
                 assertEquals(RedshiftDataStatementStore.Status.ABORTED, fixture.statements.get(id).status);
-                assertEquals(id, fixture.service.executeStatement(request, "us-east-1").path("Id").asText());
+                assertEquals(id, fixture.service.executeStatement(request, "us-east-1").path("Id").asString());
                 verifyNoInteractions(fixture.factory);
             } finally {
                 release.countDown();
@@ -458,23 +460,23 @@ class RedshiftDataIdempotencyServiceTest {
                     opened.countDown();
                     assertTrue(release.await(5, TimeUnit.SECONDS));
                 }
-                return DriverManager.getConnection(fixture.jdbcUrl);
+                return JdbcConnections.open(fixture.jdbcUrl);
             });
             ObjectNode request = fixture.single("expiry-active", "INSERT INTO mutations VALUES (1)");
             request.remove("WaitTimeSeconds");
-            String original = fixture.service.executeStatement(request, "us-east-1").path("Id").asText();
+            String original = fixture.service.executeStatement(request, "us-east-1").path("Id").asString();
             assertTrue(opened.await(5, TimeUnit.SECONDS));
             String replacement;
             try {
                 fixture.clock.advance(Duration.ofHours(8));
                 replacement = fixture.service.executeStatement(request.deepCopy().put("WaitTimeSeconds", 5), "us-east-1")
-                        .path("Id").asText();
+                        .path("Id").asString();
                 assertNotEquals(original, replacement);
             } finally {
                 release.countDown();
             }
             await().atMost(Duration.ofSeconds(5)).untilAsserted(() -> assertEquals(2, fixture.count()));
-            assertEquals(replacement, fixture.service.executeStatement(request, "us-east-1").path("Id").asText());
+            assertEquals(replacement, fixture.service.executeStatement(request, "us-east-1").path("Id").asString());
             verify(fixture.factory, times(2)).open(any());
         }
     }
@@ -491,11 +493,11 @@ class RedshiftDataIdempotencyServiceTest {
                     opened.countDown();
                     assertTrue(release.await(5, TimeUnit.SECONDS));
                 }
-                return DriverManager.getConnection(fixture.jdbcUrl);
+                return JdbcConnections.open(fixture.jdbcUrl);
             });
             ObjectNode request = fixture.single("waiting", "INSERT INTO mutations VALUES (1)");
             request.remove("WaitTimeSeconds");
-            String first = fixture.service.executeStatement(request, "us-east-1").path("Id").asText();
+            String first = fixture.service.executeStatement(request, "us-east-1").path("Id").asString();
             assertTrue(opened.await(5, TimeUnit.SECONDS));
             doAnswer(invocation -> {
                 retryLookup.countDown();
@@ -507,11 +509,11 @@ class RedshiftDataIdempotencyServiceTest {
                 assertTrue(retryLookup.await(5, TimeUnit.SECONDS));
                 Future<ObjectNode> independent = callers.submit(() -> fixture.service.executeStatement(
                         fixture.single("independent", "SELECT 1"), "us-east-1"));
-                assertNotEquals(first, independent.get(2, TimeUnit.SECONDS).path("Id").asText());
+                assertNotEquals(first, independent.get(2, TimeUnit.SECONDS).path("Id").asString());
             } finally {
                 release.countDown();
             }
-            assertEquals(first, retry.get(5, TimeUnit.SECONDS).path("Id").asText());
+            assertEquals(first, retry.get(5, TimeUnit.SECONDS).path("Id").asString());
         }
     }
 
@@ -535,7 +537,7 @@ class RedshiftDataIdempotencyServiceTest {
     }
 
     private static final class Fixture implements AutoCloseable {
-        private final ObjectMapper mapper = new ObjectMapper();
+        private final ObjectMapper mapper = JacksonConfig.jsonMapper();
         private final String jdbcUrl = "jdbc:h2:mem:" + UUID.randomUUID() + ";DB_CLOSE_DELAY=-1";
         private final RedshiftDataConnectionFactory factory = mock(RedshiftDataConnectionFactory.class);
         private final RedshiftDataEventPublisher publisher = mock(RedshiftDataEventPublisher.class);
@@ -549,12 +551,12 @@ class RedshiftDataIdempotencyServiceTest {
 
         private Fixture() throws Exception {
             Driver.load();
-            try (Connection connection = DriverManager.getConnection(jdbcUrl); Statement statement = connection.createStatement()) {
+            try (Connection connection = JdbcConnections.open(jdbcUrl); Statement statement = connection.createStatement()) {
                 statement.execute("CREATE TABLE mutations (id INT)");
             }
-            when(resolver.resolve(any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
+            when(resolver.resolve(any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
                     "arn:aws:redshift:us-east-1:000000000000:cluster:wh", "localhost", 5439, "dev", "admin", "password"));
-            when(factory.open(any())).thenAnswer(invocation -> DriverManager.getConnection(jdbcUrl));
+            when(factory.open(any())).thenAnswer(invocation -> JdbcConnections.open(jdbcUrl));
             service = service(statements, receipts);
         }
 
@@ -568,7 +570,7 @@ class RedshiftDataIdempotencyServiceTest {
         }
 
         private int count() throws Exception {
-            try (Connection connection = DriverManager.getConnection(jdbcUrl);
+            try (Connection connection = JdbcConnections.open(jdbcUrl);
                  Statement statement = connection.createStatement();
                  ResultSet rows = statement.executeQuery("SELECT COUNT(*) FROM mutations")) {
                 assertTrue(rows.next());

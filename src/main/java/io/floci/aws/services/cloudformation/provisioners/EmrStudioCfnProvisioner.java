@@ -1,9 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.emr.EmrStudioService;
 import io.floci.aws.services.emr.EmrStudioService.Identity;
@@ -12,6 +11,9 @@ import io.floci.aws.services.emr.model.EmrStudioSessionMapping;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.Collection;
@@ -55,7 +57,7 @@ public class EmrStudioCfnProvisioner implements CfnResourceProvisioner {
     static final String MAPPING_SNAPSHOT_ATTR = "__FlociEmrStudioSessionMappingUpdateSnapshot";
     /** The tag keys the template that provisioned the Studio set: the next update drops the ones it omits. */
     static final String TAG_KEYS_ATTR = "__FlociEmrStudioTagKeys";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final List<String> READ_ONLY = List.of("Arn", "StudioId", "Url");
     /** The settings no Studio API changes, accepted with a warning when an update changes them. */
     private static final List<String> NOT_UPDATED = List.of("IdpAuthUrl", "IdpRelayStateParameterName");
@@ -153,14 +155,9 @@ public class EmrStudioCfnProvisioner implements CfnResourceProvisioner {
 
     private void provisionStudio(StackResource r, JsonNode props, ProvisionContext ctx, boolean stub) {
         JsonNode template = new CfnPropertyTypes.HandlerReader(ctx.engine()).read(STUDIO, props);
-        for (String readOnly : READ_ONLY) {
-            if (template.has(readOnly)) {
-                throw new AwsException("InvalidRequest",
-                        readOnly + " is a ReadOnly property which cannot be specified in the template", 400);
-            }
-        }
+        CfnExceptions.refuseReadOnly(template, READ_ONLY);
         Map<String, String> tags = new LinkedHashMap<>();
-        template.path("Tags").forEach(tag -> tags.put(tag.path("Key").asText(), tag.path("Value").asText()));
+        template.path("Tags").forEach(tag -> tags.put(JsonNodes.asText(tag.path("Key")), JsonNodes.asText(tag.path("Value"))));
         PropertyChanges changes = ctx.isUpdate() && !stub ? ctx.changes(STUDIO, props) : null;
         if (changes != null && !changes.requiresReplacement()) {
             updateStudioInPlace(r, ctx, template, changes, tags);
@@ -183,7 +180,7 @@ public class EmrStudioCfnProvisioner implements CfnResourceProvisioner {
         requested.setIdcUserAssignment(text(template, "IdcUserAssignment"));
         requested.setEncryptionKeyArn(text(template, "EncryptionKeyArn"));
         JsonNode propagation = template.get("TrustedIdentityPropagationEnabled");
-        requested.setTrustedIdentityPropagationEnabled(propagation == null ? null : propagation.booleanValue());
+        requested.setTrustedIdentityPropagationEnabled(propagation == null ? null : propagation.booleanValue(false));
         requested.setTags(tags);
         EmrStudio created = studios.createStudio(requested);
         publishStudio(r, created);
@@ -242,7 +239,7 @@ public class EmrStudioCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void restoreStudio(JsonNode snapshot, boolean settingsChanged, boolean tagsTouched) {
-        String id = snapshot.path("studioId").asText();
+        String id = JsonNodes.asText(snapshot.path("studioId"));
         if (settingsChanged) {
             String name = CfnRollback.snapshotText(snapshot, "name");
             String description = CfnRollback.snapshotText(snapshot, "description");
@@ -253,7 +250,7 @@ public class EmrStudioCfnProvisioner implements CfnResourceProvisioner {
         }
         if (tagsTouched) {
             List<String> touched = new ArrayList<>();
-            snapshot.path("touched").forEach(key -> touched.add(key.asText()));
+            snapshot.path("touched").forEach(key -> touched.add(JsonNodes.asText(key)));
             reconcileTags(id, touched, CfnRollback.snapshotTags(snapshot));
         }
     }
@@ -323,8 +320,8 @@ public class EmrStudioCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private void restorePolicy(JsonNode snapshot) {
-        String id = snapshot.path("id").asText();
-        studios.updateSessionMapping(studioOf(id), identity(id), snapshot.path("sessionPolicyArn").asText());
+        String id = JsonNodes.asText(snapshot.path("id"));
+        studios.updateSessionMapping(studioOf(id), identity(id), JsonNodes.asText(snapshot.path("sessionPolicyArn")));
     }
 
     private EmrStudioSessionMapping liveMapping(String id, Identity identity) {
@@ -353,7 +350,7 @@ public class EmrStudioCfnProvisioner implements CfnResourceProvisioner {
     }
 
     private static String text(JsonNode template, String name) {
-        return template.path(name).textValue();
+        return template.path(name).stringValue(null);
     }
 
     private static List<String> strings(JsonNode list) {
@@ -361,7 +358,7 @@ public class EmrStudioCfnProvisioner implements CfnResourceProvisioner {
             return null;
         }
         List<String> values = new ArrayList<>();
-        list.forEach(value -> values.add(value.asText()));
+        list.forEach(value -> values.add(JsonNodes.asText(value)));
         return values;
     }
 

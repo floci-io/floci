@@ -30,14 +30,11 @@ class CloudFormationDeletedStackByNameIntegrationTest {
         cfn("CreateStack", stackName, "{\"Resources\":{\"P\":{\"Type\":\"AWS::SSM::Parameter\","
                 + "\"Properties\":{\"Type\":\"String\",\"Value\":\"v\"}}}}").then().statusCode(200);
         cfn("DeleteStack", stackName, null).then().statusCode(200);
-        awaitGone(stackName);
+        CfnStackWaits.awaitStackDeleted(stackName, CFN_AUTH);
 
         cfn("DescribeStackEvents", stackName, null).then().statusCode(400)
                 .body(containsString("<Code>ValidationError</Code>"))
                 .body(containsString("<Message>Stack [" + stackName + "] does not exist</Message>"));
-        cfn("DescribeStacks", stackName, null).then().statusCode(400)
-                .body(containsString("<Code>ValidationError</Code>"))
-                .body(containsString("<Message>Stack with id " + stackName + " does not exist</Message>"));
     }
 
     /**
@@ -54,7 +51,7 @@ class CloudFormationDeletedStackByNameIntegrationTest {
                 .extract().xmlPath().getString("CreateStackResponse.CreateStackResult.StackId");
         assertEquals("CREATE_COMPLETE", CfnStackWaits.awaitTerminal(stackName).status());
         cfn("DeleteStack", stackName, null).then().statusCode(200);
-        awaitGone(stackName);
+        CfnStackWaits.awaitStackDeleted(stackName, CFN_AUTH);
         String newId = cfn("CreateStack", stackName, template).then().statusCode(200)
                 .extract().xmlPath().getString("CreateStackResponse.CreateStackResult.StackId");
         assertNotEquals(oldId, newId);
@@ -76,6 +73,7 @@ class CloudFormationDeletedStackByNameIntegrationTest {
                 "DescribeStacksResponse.DescribeStacksResult.Stacks.member.StackStatus"));
 
         cfn("DeleteStack", stackName, null).then().statusCode(200);
+        CfnStackWaits.awaitStackDeleted(stackName, CFN_AUTH);
     }
 
     @Test
@@ -96,20 +94,4 @@ class CloudFormationDeletedStackByNameIntegrationTest {
         return request.when().post("/");
     }
 
-    /** Deletion runs on an executor; wait until the name no longer resolves. */
-    private static void awaitGone(String stackName) {
-        long deadline = System.currentTimeMillis() + 30_000;
-        while (System.currentTimeMillis() < deadline) {
-            if (cfn("DescribeStacks", stackName, null).statusCode() == 400) {
-                return;
-            }
-            try {
-                Thread.sleep(100);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return;
-            }
-        }
-        throw new AssertionError("stack " + stackName + " still resolves by name after its delete");
-    }
 }

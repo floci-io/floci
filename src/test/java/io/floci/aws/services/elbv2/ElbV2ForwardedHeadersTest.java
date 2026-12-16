@@ -1,5 +1,6 @@
 package io.floci.aws.services.elbv2;
 
+import io.floci.aws.config.ProxyPeerAddresses;
 import io.vertx.core.MultiMap;
 import io.vertx.core.buffer.Buffer;
 import io.vertx.core.http.HttpMethod;
@@ -120,7 +121,7 @@ class ElbV2ForwardedHeadersTest {
                 .add("X-Forwarded-Proto", "gopher"));
         ElbV2ForwardedHeaders forwarded = new ElbV2ForwardedHeaders(CLIENT_V4, true, 443, "append", false);
 
-        Map<String, Object> event = new ElbV2DataPlane(new ConcurrentHashMap<>())
+        Map<String, Object> event = new ElbV2DataPlane(new ConcurrentHashMap<>(), new ProxyPeerAddresses())
                 .buildAlbEvent(request, forwarded, null, Buffer.buffer());
 
         Map<String, String> headers = (Map<String, String>) event.get("headers");
@@ -141,7 +142,7 @@ class ElbV2ForwardedHeadersTest {
                 .add("Cookie", "name1=value1")
                 .add("Cookie", "name2=value2"));
 
-        Map<String, Object> event = new ElbV2DataPlane(new ConcurrentHashMap<>())
+        Map<String, Object> event = new ElbV2DataPlane(new ConcurrentHashMap<>(), new ProxyPeerAddresses())
                 .buildAlbEvent(request, mode("append"), null, Buffer.buffer());
 
         assertEquals("name2=value2", ((Map<String, String>) event.get("headers")).get("cookie"));
@@ -156,7 +157,7 @@ class ElbV2ForwardedHeadersTest {
         when(request.headers()).thenReturn(MultiMap.caseInsensitiveMultiMap()
                 .add("Host", "client.example.test").add("Host", "second.example.test"));
 
-        Map<String, Object> event = new ElbV2DataPlane(new ConcurrentHashMap<>())
+        Map<String, Object> event = new ElbV2DataPlane(new ConcurrentHashMap<>(), new ProxyPeerAddresses())
                 .buildAlbEvent(request, mode("append"), "client.example.test:8080", Buffer.buffer());
 
         assertEquals("client.example.test:8080", ((Map<String, String>) event.get("headers")).get("host"));
@@ -173,7 +174,7 @@ class ElbV2ForwardedHeadersTest {
         when(request.headers()).thenReturn(MultiMap.caseInsensitiveMultiMap()
                 .add("Host", "client.example.test").add("Host", "second.example.test:8443"));
 
-        Map<String, Object> event = new ElbV2DataPlane(new ConcurrentHashMap<>())
+        Map<String, Object> event = new ElbV2DataPlane(new ConcurrentHashMap<>(), new ProxyPeerAddresses())
                 .buildAlbEvent(request, mode("append"), null, Buffer.buffer());
 
         assertEquals(List.of("client.example.test", "second.example.test:8443"),

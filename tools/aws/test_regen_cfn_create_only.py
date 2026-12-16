@@ -47,7 +47,7 @@ def _setup(tmp_path, monkeypatch, types, schemas, schemaless):
 
 
 def test_paths_lose_the_properties_prefix_nested_paths_stay_and_no_list_means_empty(tmp_path, monkeypatch):
-    monkeypatch.setattr(r, "CONDITIONAL_REPLACEMENT_TYPES", {"AWS::Test::Widget"})
+    monkeypatch.setattr(r, "CONDITIONAL_REPLACEMENT_TYPES", {"AWS::Test::Widget": None})
     source, output = _setup(tmp_path, monkeypatch,
                             ["AWS::Test::Gadget", "AWS::Test::Widget", "Custom::Reasoned"],
                             {"AWS::Test::Widget": WIDGET, "AWS::Test::Gadget": GADGET},
@@ -93,7 +93,7 @@ def test_verify_fails_on_a_hand_edited_entry(tmp_path, monkeypatch):
 
 
 def test_verify_fails_on_a_hand_edited_conditional_entry(tmp_path, monkeypatch):
-    monkeypatch.setattr(r, "CONDITIONAL_REPLACEMENT_TYPES", {"AWS::Test::Widget"})
+    monkeypatch.setattr(r, "CONDITIONAL_REPLACEMENT_TYPES", {"AWS::Test::Widget": None})
     source, output = _setup(tmp_path, monkeypatch, ["AWS::Test::Widget"], {"AWS::Test::Widget": WIDGET}, {})
     assert r.main(["--source-dir", str(source), "--output", str(output)]) == 0
 
@@ -102,3 +102,21 @@ def test_verify_fails_on_a_hand_edited_conditional_entry(tmp_path, monkeypatch):
     conditional.write_text(json.dumps({"AWS::Test::Widget": []}, indent=2) + "\n", encoding="utf-8")
 
     assert r.main(["--verify", "--source-dir", str(source), "--output", str(output)]) == 1
+
+
+def test_a_type_can_take_only_some_of_its_conditional_paths(tmp_path, monkeypatch):
+    gadget = dict(GADGET, conditionalCreateOnlyProperties=["/properties/Label", "/properties/Colour"])
+    monkeypatch.setattr(r, "CONDITIONAL_REPLACEMENT_TYPES", {"AWS::Test::Gadget": {"Colour"}})
+    source, output = _setup(tmp_path, monkeypatch, ["AWS::Test::Gadget"], {"AWS::Test::Gadget": gadget}, {})
+
+    assert r.main(["--source-dir", str(source), "--output", str(output)]) == 0
+
+    conditional = output.with_name("conditional-create-only-properties.json")
+    assert json.loads(conditional.read_text(encoding="utf-8")) == {"AWS::Test::Gadget": ["Colour"]}
+
+
+def test_a_selected_path_the_schema_does_not_have_fails_the_run(tmp_path, monkeypatch):
+    monkeypatch.setattr(r, "CONDITIONAL_REPLACEMENT_TYPES", {"AWS::Test::Gadget": {"Colour"}})
+    source, output = _setup(tmp_path, monkeypatch, ["AWS::Test::Gadget"], {"AWS::Test::Gadget": GADGET}, {})
+
+    assert r.main(["--source-dir", str(source), "--output", str(output)]) != 0

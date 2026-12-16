@@ -1,23 +1,26 @@
 package io.floci.aws.services.s3vectors;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.s3vectors.model.VectorBucket;
+import io.floci.aws.services.s3vectors.model.VectorData;
 import io.floci.aws.services.s3vectors.model.VectorIndex;
 import io.floci.aws.testing.InMemoryStorageFactory;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -48,6 +51,42 @@ class S3VectorsServiceTest {
                 return AccountAwareStorageBackend.inMemory("000000000000");
             }
         };
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {0, -1, 1001})
+    void listVectorsRejectsOutOfRangeMaxResults(int maxResults) {
+        service.createVectorBucket("bucket", null, REGION);
+        service.createIndex("bucket", "index", 2, "float32", "euclidean", List.of(), REGION);
+
+        AwsException error = assertThrows(AwsException.class,
+                () -> service.listVectors("bucket", "index", null, maxResults, null, REGION));
+        assertEquals("ValidationException", error.getErrorCode());
+        assertEquals(400, error.getHttpStatus());
+    }
+
+    @Test
+    void listVectorsDefaultsToFiveHundredAndAcceptsOneThousand() {
+        service.createVectorBucket("bucket", null, REGION);
+        service.createIndex("bucket", "index", 2, "float32", "euclidean", List.of(), REGION);
+        List<VectorData> vectors = new ArrayList<>();
+        for (int i = 0; i < 501; i++) {
+            vectors.add(new VectorData("key-%03d".formatted(i), List.of(1.0f, 0.0f), Map.of()));
+        }
+        service.putVectors("bucket", "index", vectors, REGION);
+
+        S3VectorsService.ListVectorsResult first = service.listVectors("bucket", "index", null, null, null, REGION);
+        assertEquals(500, first.vectors().size());
+        assertNotNull(first.nextToken());
+        S3VectorsService.ListVectorsResult second =
+                service.listVectors("bucket", "index", null, null, first.nextToken(), REGION);
+        assertEquals(1, second.vectors().size());
+        assertNull(second.nextToken());
+
+        S3VectorsService.ListVectorsResult upperBound =
+                service.listVectors("bucket", "index", null, 1000, null, REGION);
+        assertEquals(501, upperBound.vectors().size());
+        assertNull(upperBound.nextToken());
     }
 
     @ParameterizedTest
@@ -214,7 +253,9 @@ class S3VectorsServiceTest {
         assertEquals(CREATION_TIME, bucket.getCreationTime());
         assertEquals(CREATION_TIME, index.getCreationTime());
 
-        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
+                .findAndAddModules()
+                .build();
         VectorBucket restored = mapper.readValue(mapper.writeValueAsString(bucket), VectorBucket.class);
         VectorIndex restoredIndex = restored.getIndexes().get("index");
         assertEquals(bucket.getCreationTime(), restored.getCreationTime());
@@ -234,7 +275,9 @@ class S3VectorsServiceTest {
         service.replaceBucketTags("bucket", Map.of("new", "value"), REGION);
         service.replaceIndexTags("bucket", "index", Map.of(), REGION);
 
-        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
+                .findAndAddModules()
+                .build();
         VectorBucket restored = mapper.readValue(mapper.writeValueAsString(bucket), VectorBucket.class);
         VectorIndex restoredIndex = restored.getIndexes().get("index");
         assertEquals(bucket.getCreationTime(), restored.getCreationTime());
@@ -312,7 +355,9 @@ class S3VectorsServiceTest {
         assertEquals(policyV1, service.getVectorBucketPolicy("bucket", null, REGION));
         assertEquals(policyV1, service.getVectorBucketPolicy(null, bucket.getVectorBucketArn(), REGION));
 
-        ObjectMapper mapper = new ObjectMapper().findAndRegisterModules();
+        ObjectMapper mapper = JacksonConfig.jsonMapperBuilder()
+                .findAndAddModules()
+                .build();
         VectorBucket restored = mapper.readValue(mapper.writeValueAsString(bucket), VectorBucket.class);
         assertEquals(policyV1, restored.getPolicy());
 

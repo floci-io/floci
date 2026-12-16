@@ -1,8 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
@@ -14,6 +12,9 @@ import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sfn.SfnClient;
 import software.amazon.awssdk.services.sfn.model.DescribeExecutionResponse;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.net.URI;
 import java.time.Duration;
@@ -25,7 +26,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 @QuarkusTest
 class StepFunctionsIntrinsicEscapesIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configure() {
@@ -63,10 +64,10 @@ class StepFunctionsIntrinsicEscapesIntegrationTest {
                 DescribeExecutionResponse result = client.describeExecution(request -> request.executionArn(execution));
                 assertEquals("SUCCEEDED", result.statusAsString(), result.toString());
                 JsonNode output = MAPPER.readTree(result.output());
-                assertEquals("Welcome to Ann Lee's playlist.", output.path("greeting").asText());
-                assertEquals("{ Ann }", output.path("braces").asText());
-                assertEquals("it's", output.path("array").get(0).asText());
-                assertEquals("C:\\", output.path("array").get(1).asText());
+                assertEquals("Welcome to Ann Lee's playlist.", output.path("greeting").asString());
+                assertEquals("{ Ann }", output.path("braces").asString());
+                assertEquals("it's", output.path("array").get(0).asString());
+                assertEquals("C:\\", output.path("array").get(1).asString());
             } finally {
                 client.deleteStateMachine(request -> request.stateMachineArn(arn));
             }

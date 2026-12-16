@@ -18,6 +18,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
+import org.w3c.dom.Node;
 import software.amazon.awssdk.auth.credentials.AnonymousCredentialsProvider;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.iam.IamClient;
@@ -84,6 +85,7 @@ class AssumeRoleWithSamlValidationIntegrationTest {
     private static final String PROVIDER = "arn:aws:iam::" + ACCOUNT + ":saml-provider/" + PROVIDER_NAME;
     private static final String AUDIENCE = "urn:amazon:webservices";
     private static final String SAML_NS = "urn:oasis:names:tc:SAML:2.0:assertion";
+    private static final String DS_NS = "http://www.w3.org/2000/09/xmldsig#";
     private static final String COMMERCIAL_RECIPIENT = "https://signin.aws.amazon.com/saml";
     private static final String EUSC_REGION = "eusc-de-east-1";
     /** The attribute the IAM user guide names for an assertion's source identity. */
@@ -301,6 +303,23 @@ class AssumeRoleWithSamlValidationIntegrationTest {
         String altered = tamper(assertion(role, PROVIDER, Instant.now().plusSeconds(300), AUDIENCE, ISSUER, true),
                 "saml-subject", "altered-subject");
         assume(role, altered, PROVIDER).statusCode(400).body(containsString("InvalidIdentityToken"));
+    }
+
+    @Test
+    void elementsHiddenInTheSignatureAreNotRead() {
+        String role = createRole(true);
+        String forged = "<saml:Subject><saml:NameID Format=\"persistent\">forged-subject</saml:NameID>"
+                + "<saml:SubjectConfirmation Method=\"urn:oasis:names:tc:SAML:2.0:cm:bearer\">"
+                + "<saml:SubjectConfirmationData Recipient=\"" + COMMERCIAL_RECIPIENT + "\" NotOnOrAfter=\""
+                + Instant.now().plusSeconds(300) + "\"/></saml:SubjectConfirmation></saml:Subject>"
+                + "<saml:AttributeStatement>"
+                + "<saml:Attribute Name=\"https://aws.amazon.com/SAML/Attributes/RoleSessionName\">"
+                + "<saml:AttributeValue>forged-session</saml:AttributeValue></saml:Attribute></saml:AttributeStatement>";
+        String prefix = "AssumeRoleWithSAMLResponse.AssumeRoleWithSAMLResult.";
+        assume(role, hideInSignature(assertionNamingSession(role, "bob"), forged), PROVIDER)
+                .statusCode(200)
+                .body(prefix + "Subject", equalTo("saml-subject"))
+                .body(prefix + "AssumedRoleUser.Arn", endsWith("/bob"));
     }
 
     @Test
@@ -1000,6 +1019,32 @@ class AssumeRoleWithSamlValidationIntegrationTest {
     private static String tamper(String encoded, String original, String replacement) {
         String xml = new String(Base64.getDecoder().decode(encoded), StandardCharsets.UTF_8);
         return Base64.getEncoder().encodeToString(xml.replace(original, replacement).getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * {@code encoded} with its signature moved to just after the issuer, where an IdP puts it, and
+     * {@code xml} added inside it as a {@code ds:Object}, which the enveloped signature leaves out
+     * of its digest.
+     */
+    private static String hideInSignature(String encoded, String xml) {
+        try {
+            Document document = XmlParser.parseDocument(
+                    new String(Base64.getDecoder().decode(encoded), StandardCharsets.UTF_8));
+            Element assertion = document.getDocumentElement();
+            Element signature = (Element) assertion.getElementsByTagNameNS(DS_NS, "Signature").item(0);
+            Element issuer = (Element) assertion.getElementsByTagNameNS(SAML_NS, "Issuer").item(0);
+            assertion.insertBefore(signature, issuer.getNextSibling());
+            Element object = document.createElementNS(DS_NS, "ds:Object");
+            Element hidden = XmlParser.parseDocument(
+                    "<hidden xmlns:saml=\"" + SAML_NS + "\">" + xml + "</hidden>").getDocumentElement();
+            for (Node node = hidden.getFirstChild(); node != null; node = node.getNextSibling()) {
+                object.appendChild(document.importNode(node, true));
+            }
+            signature.appendChild(object);
+            return encoded(document);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
     }
 
     private static String auth(String service) {

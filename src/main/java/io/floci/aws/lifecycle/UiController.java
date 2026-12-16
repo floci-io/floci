@@ -1,5 +1,6 @@
 package io.floci.aws.lifecycle;
 
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.services.floci.ui.FlociUiManager;
 import io.floci.aws.services.floci.ui.FlociUiManager.UiStatus;
 import io.floci.aws.services.floci.ui.UiPages;
@@ -51,7 +52,7 @@ public class UiController {
      */
     @GET
     @Path("/status")
-    @Produces(MediaType.APPLICATION_JSON)
+    @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     public Response status(@HeaderParam("Host") String host) {
         UiStatus s = uiManager.status();
         if (s.error() != null) {

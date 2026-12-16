@@ -1,7 +1,7 @@
 package io.floci.aws.services.appconfig;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.testing.StorageFactories;
@@ -38,19 +38,19 @@ class AppConfigRegionPersistenceTest {
         StorageFactory first = StorageFactories.open(directory, mode, "000000000000");
         try {
             AppConfigService service = new AppConfigService(first, regions);
-            AppConfigDataService data = new AppConfigDataService(first, service, new ObjectMapper(), regions);
+            AppConfigDataService data = new AppConfigDataService(first, service, JacksonConfig.jsonMapper(), regions);
             for (String region : List.of("us-east-1", "us-west-2", "cn-north-1")) {
                 current.set(region);
                 String app = service.createApplication(Map.of("Name", "same-application")).getId();
                 String env = service.createEnvironment(app, Map.of("Name", "same-environment")).getId();
                 String profile = service.createConfigurationProfile(app,
                         Map.of("Name", "same-profile", "LocationUri", "hosted")).getId();
-                int version = service.createHostedConfigurationVersion(
-                        app, profile, content(region), "text/plain", null).getVersionNumber();
+                service.createHostedConfigurationVersion(
+                        app, profile, content(region), "text/plain", null, null, "release-" + region);
                 String strategy = service.createDeploymentStrategy(Map.of(
                         "Name", "same-strategy", "FinalBakeTimeInMinutes", 0)).getId();
                 int deployment = service.startDeployment(app, env, Map.of(
-                        "ConfigurationProfileId", profile, "ConfigurationVersion", String.valueOf(version),
+                        "ConfigurationProfileId", profile, "ConfigurationVersion", "release-" + region,
                         "DeploymentStrategyId", strategy)).getDeploymentNumber();
                 String token = data.startConfigurationSession(Map.of(
                         "ApplicationIdentifier", app, "EnvironmentIdentifier", env,
@@ -64,13 +64,15 @@ class AppConfigRegionPersistenceTest {
         StorageFactory restarted = StorageFactories.open(directory, mode, "000000000000");
         try {
             AppConfigService service = new AppConfigService(restarted, regions);
-            AppConfigDataService data = new AppConfigDataService(restarted, service, new ObjectMapper(), regions);
+            AppConfigDataService data = new AppConfigDataService(restarted, service, JacksonConfig.jsonMapper(), regions);
             selections.forEach((region, selection) -> {
                 current.set(region);
                 assertEquals(selection.app(), service.resolveApplication("same-application").getId());
                 assertEquals(selection.env(), service.resolveEnvironment(selection.app(), "same-environment").getId());
                 assertEquals(selection.profile(),
                         service.resolveConfigurationProfile(selection.app(), "same-profile").getId());
+                assertEquals("release-" + region, service.listHostedConfigurationVersions(
+                        selection.app(), selection.profile()).getFirst().getVersionLabel());
                 assertEquals("same-strategy", service.getDeploymentStrategy(selection.strategy()).getName());
                 assertEquals("COMPLETE", service.getDeployment(
                         selection.app(), selection.env(), selection.deployment()).getState());
@@ -84,7 +86,9 @@ class AppConfigRegionPersistenceTest {
                                 () -> data.getLatestConfiguration(other.token())).getErrorCode());
                     }
                 });
-                assertArrayEquals(content(region), data.getLatestConfiguration(selection.token()).content());
+                AppConfigDataService.ConfigurationData latest = data.getLatestConfiguration(selection.token());
+                assertEquals("release-" + region, latest.versionLabel());
+                assertArrayEquals(content(region), latest.content());
                 service.deleteEnvironment(selection.app(), selection.env());
                 service.deleteConfigurationProfile(selection.app(), selection.profile());
                 service.deleteDeploymentStrategy(selection.strategy());

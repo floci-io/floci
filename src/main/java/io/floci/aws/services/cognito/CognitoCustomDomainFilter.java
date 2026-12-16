@@ -26,7 +26,8 @@ import java.util.Set;
 /**
  * Routes Cognito custom-domain requests by Host. On AWS a custom domain serves
  * {@code https://<domain>/oauth2/token}, {@code /oauth2/revoke}, {@code /oauth2/userInfo},
- * {@code /oauth2/authorize}, {@code /oauth2/idpresponse}, managed login's {@code /login} and
+ * {@code /oauth2/authorize}, {@code /oauth2/idpresponse}, a SAML provider's {@code /saml2/idpresponse},
+ * managed login's {@code /login} and
  * {@code /logout}, and the sign-up confirmation page {@code /confirmUser}; Floci maps those onto
  * the {@code /cognito-idp/...} handlers and pins the pool and
  * the account that own the domain, since the request itself carries no AWS credential. Any other
@@ -51,6 +52,7 @@ public class CognitoCustomDomainFilter implements ContainerRequestFilter {
     private static final String OAUTH_PREFIX = "/oauth2/";
     private static final Set<String> MANAGED_LOGIN_PATHS = Set.of("/login", "/logout");
     private static final String CONFIRM_USER_PATH = "/confirmUser";
+    private static final String SAML_RESPONSE_PATH = "/saml2/idpresponse";
     private static final String TARGET_PREFIX = "/cognito-idp";
     /** The paths the Cognito handlers serve on a custom domain, and their methods. */
     private static final Map<String, List<String>> SERVED_ROUTES = Map.of(
@@ -59,6 +61,7 @@ public class CognitoCustomDomainFilter implements ContainerRequestFilter {
             "/oauth2/authorize", List.of(HttpMethod.GET, HttpMethod.HEAD),
             "/oauth2/idpresponse", List.of(HttpMethod.GET, HttpMethod.HEAD),
             "/oauth2/userInfo", List.of(HttpMethod.GET, HttpMethod.HEAD, HttpMethod.POST),
+            "/saml2/idpresponse", List.of(HttpMethod.POST),
             "/login", List.of(HttpMethod.GET, HttpMethod.HEAD, HttpMethod.POST),
             // AWS refuses a HEAD here rather than sign the browser out.
             "/logout", List.of(HttpMethod.GET),
@@ -126,7 +129,8 @@ public class CognitoCustomDomainFilter implements ContainerRequestFilter {
     }
 
     private static boolean mayServe(String path) {
-        return path.startsWith(OAUTH_PREFIX) || MANAGED_LOGIN_PATHS.contains(path) || isConfirmUser(path);
+        return path.startsWith(OAUTH_PREFIX) || MANAGED_LOGIN_PATHS.contains(path) || isConfirmUser(path)
+                || SAML_RESPONSE_PATH.equals(path);
     }
 
     private static boolean isConfirmUser(String path) {

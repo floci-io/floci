@@ -1,6 +1,5 @@
 package io.floci.aws.services.emr;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AppUiHost;
 import io.floci.aws.core.common.AppUiRoute;
@@ -20,6 +19,7 @@ import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
@@ -476,6 +476,10 @@ public class EmrAppUiService implements AppUiRoutes {
         Map<String, String> rewrites = new LinkedHashMap<>();
         for (int other : grant.ports()) {
             rewrites.put("http://" + grant.primaryHost() + ":" + other, host.origin(scheme, other));
+        }
+        // A live interface in use keeps its cluster busy for an AutoTerminationPolicy.
+        if (!grant.history()) {
+            clusters.interfaceUsed(grant.accountId(), grant.clusterId());
         }
         Found routed = found;
         return new AppUiRoute(found.endpoint().host(), found.endpoint().port(), rewrites,

@@ -1,7 +1,5 @@
 package io.floci.aws.services.apigatewayv2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.apigatewayv2.model.Authorizer;
 import io.floci.aws.services.apigatewayv2.model.Integration;
 import io.floci.aws.testing.AwsTestClients;
@@ -18,6 +16,8 @@ import software.amazon.awssdk.services.apigatewayv2.model.CreateAuthorizerRespon
 import software.amazon.awssdk.services.apigatewayv2.model.CreateIntegrationResponse;
 import software.amazon.awssdk.services.apigatewayv2.model.GetIntegrationResponse;
 import software.amazon.awssdk.services.cloudformation.CloudFormationClient;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -174,16 +174,16 @@ class ApiGatewayV2CredentialsIntegrationTest {
         try {
             JsonNode integration = json("CreateIntegration", Map.of("ApiId", api, "IntegrationType", "AWS_PROXY",
                     "IntegrationUri", FUNCTION, "CredentialsArn", ROLE), 201);
-            assertEquals(ROLE, integration.path("CredentialsArn").asText());
-            String id = integration.path("IntegrationId").asText();
+            assertEquals(ROLE, integration.path("CredentialsArn").asString());
+            String id = integration.path("IntegrationId").asString();
             assertEquals(OTHER, json("UpdateIntegration", Map.of("ApiId", api, "IntegrationId", id,
-                    "CredentialsArn", OTHER), 200).path("CredentialsArn").asText());
+                    "CredentialsArn", OTHER), 200).path("CredentialsArn").asString());
             JsonNode auth = json("CreateAuthorizer", Map.of("ApiId", api, "Name", "request", "AuthorizerType",
                     "REQUEST", "AuthorizerCredentialsArn", ROLE), 201);
-            assertEquals(ROLE, auth.path("AuthorizerCredentialsArn").asText());
+            assertEquals(ROLE, auth.path("AuthorizerCredentialsArn").asString());
             assertEquals(OTHER, json("UpdateAuthorizer", Map.of("ApiId", api, "AuthorizerId",
-                    auth.path("AuthorizerId").asText(), "AuthorizerCredentialsArn", OTHER), 200)
-                    .path("AuthorizerCredentialsArn").asText());
+                    auth.path("AuthorizerId").asString(), "AuthorizerCredentialsArn", OTHER), 200)
+                    .path("AuthorizerCredentialsArn").asString());
         } finally {
             service.deleteApi("us-east-1", api);
         }

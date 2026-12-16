@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.XmlParser;
 import io.floci.aws.testing.CfnStackWaits;
 import io.floci.aws.testing.LambdaCodeFixtures;
@@ -11,6 +10,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -172,12 +172,12 @@ class SamTransformIntegrationTest {
         .then()
             .statusCode(200)
             .extract().path("Policy");
-        JsonNode statements = new ObjectMapper().readTree(policyJson).path("Statement");
+        JsonNode statements = JacksonConfig.jsonMapper().readTree(policyJson).path("Statement");
         assertEquals(1, statements.size());
         JsonNode statement = statements.get(0);
-        assertEquals("lambda:InvokeFunction", statement.path("Action").asText());
-        assertEquals("events.amazonaws.com", statement.path("Principal").path("Service").asText());
-        assertEquals(functionArn + ":live", statement.path("Resource").asText());
+        assertEquals("lambda:InvokeFunction", statement.path("Action").asString());
+        assertEquals("events.amazonaws.com", statement.path("Principal").path("Service").asString());
+        assertEquals(functionArn + ":live", statement.path("Resource").asString());
     }
 
     @Test
@@ -2376,31 +2376,6 @@ class SamTransformIntegrationTest {
     }
 
     private static void waitForStackStatus(String stackName, String status) {
-        String expected = "<StackStatus>" + status + "</StackStatus>";
-        String body = "";
-        long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
-        while (System.nanoTime() < deadline) {
-            body = given()
-                .contentType("application/x-www-form-urlencoded")
-                .formParam("Action", "DescribeStacks")
-                .formParam("StackName", stackName)
-            .when()
-                .post("/")
-            .then()
-                .statusCode(200)
-                .extract()
-                .asString();
-            if (body.contains(expected)) {
-                return;
-            }
-            try {
-                Thread.sleep(100);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new AssertionError("Interrupted while waiting for stack " + stackName
-                        + " to reach " + expected, e);
-            }
-        }
-        assertThat(body, containsString(expected));
+        CfnStackWaits.awaitStatusWithin(stackName, status, Duration.ofSeconds(5));
     }
 }

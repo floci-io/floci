@@ -5,6 +5,7 @@ import io.floci.aws.config.NetworkExposureGuard;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsPartitions;
 import io.floci.aws.core.common.AwsRegions;
+import io.floci.aws.core.common.RequestHost;
 import io.floci.aws.services.ecr.EcrService;
 import io.vertx.core.Vertx;
 import io.vertx.core.buffer.Buffer;
@@ -86,7 +87,7 @@ public class EcrRegistryDataPlane {
 
     private void handle(RoutingContext context) {
         Optional<RegistryRequest> request = requestFor(
-                context.request().host(), context.request().path(), context.request().query(),
+                RequestHost.of(context.request()), context.request().path(), context.request().query(),
                 config.services().ecr().uriStyle());
         if (request.isEmpty() || !config.services().ecr().enabled()) {
             context.next();
@@ -138,15 +139,11 @@ public class EcrRegistryDataPlane {
                 registryManager.releaseWriteAdmission();
             }
         });
-        vertx.<String>executeBlocking(promise -> {
-            try {
-                registryManager.ensureStarted();
-                registryManager.ensureCatalogReconciled();
-                promise.complete(ecrService.registryRepositoryName(
-                        registryRequest.repositoryName(), registryRequest.accountId(), registryRequest.region()));
-            } catch (Exception e) {
-                promise.fail(e);
-            }
+        vertx.<String>executeBlocking(() -> {
+            registryManager.ensureStarted();
+            registryManager.ensureCatalogReconciled();
+            return ecrService.registryRepositoryName(
+                    registryRequest.repositoryName(), registryRequest.accountId(), registryRequest.region());
         }).onComplete(result -> {
             if (!waiting.compareAndSet(true, false)) {
                 return;
@@ -328,20 +325,15 @@ public class EcrRegistryDataPlane {
 
     private void checkTagAndProxy(RoutingContext context, RegistryRequest request, Exchange exchange) {
         String immutableTag = exchange.immutableTag;
-        vertx.<Boolean>executeBlocking(promise -> {
-            try {
-                registryManager.ensureStarted();
-                if (immutableTag == null) {
-                    promise.complete(false);
-                    return;
-                }
-                String existing = registryManager.httpClient().headManifestDigest(
-                        request.storageRepositoryName(),
-                        request.tag(), null);
-                promise.complete(existing != null);
-            } catch (Exception e) {
-                promise.fail(e);
+        vertx.<Boolean>executeBlocking(() -> {
+            registryManager.ensureStarted();
+            if (immutableTag == null) {
+                return false;
             }
+            String existing = registryManager.httpClient().headManifestDigest(
+                    request.storageRepositoryName(),
+                    request.tag(), null);
+            return existing != null;
         }).onComplete(result -> {
             if (exchange.ended()) {
                 // The client went away during the check: nothing of this exchange reaches the

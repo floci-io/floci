@@ -1,7 +1,7 @@
 package io.floci.aws.services.emrserverless.model;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.quarkus.runtime.annotations.RegisterForReflection;
+import tools.jackson.databind.JsonNode;
 
 /**
  * A stored session: the session as GetSession reports it, plus the client token and the request it came with, which

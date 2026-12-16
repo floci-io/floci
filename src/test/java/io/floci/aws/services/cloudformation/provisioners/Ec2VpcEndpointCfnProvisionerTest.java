@@ -1,10 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -12,6 +8,11 @@ import io.floci.aws.services.ec2.model.VpcEndpoint;
 import io.floci.aws.services.ec2.model.VpcEndpointDnsEntry;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.time.Instant;
 import java.util.HashMap;
@@ -36,7 +37,7 @@ class Ec2VpcEndpointCfnProvisionerTest {
 
     private final Ec2Service ec2 = mock(Ec2Service.class);
     private final Ec2VpcEndpointCfnProvisioner provisioner = new Ec2VpcEndpointCfnProvisioner(ec2);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
 
     private ProvisionContext ctx() {
         // Scalars resolve to their text; {"Ref": "X"} resolves to a fake physical id, which is
@@ -52,7 +53,7 @@ class Ec2VpcEndpointCfnProvisionerTest {
             if (resolved == null || resolved.isNull() || resolved.isMissingNode()) {
                 return null;
             }
-            return resolved.isTextual() ? resolved.asText() : resolved.toString();
+            return resolved.isString() ? resolved.asString() : resolved.toString();
         });
         return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack");
     }
@@ -63,16 +64,16 @@ class Ec2VpcEndpointCfnProvisionerTest {
             return null;
         }
         if (node.isObject() && node.has("Ref")) {
-            String ref = node.get("Ref").asText();
+            String ref = node.get("Ref").asString();
             // Models a template parameter carrying a boolean value.
             return "EnableDns".equals(ref) ? "true" : "resolved-" + ref;
         }
         if (node.isObject() && node.has("Fn::Sub")) {
-            return node.get("Fn::Sub").asText()
+            return node.get("Fn::Sub").asString()
                     .replace("${AWS::Region}", "us-east-1")
                     .replace("${AWS::AccountId}", "000000000000");
         }
-        return node.asText();
+        return node.asString();
     }
 
     /** Mirrors CloudFormationTemplateEngine.resolveNode: intrinsics collapse to a TextNode. */
@@ -82,10 +83,10 @@ class Ec2VpcEndpointCfnProvisionerTest {
         }
         if (node.isObject()) {
             if (node.has("Ref") || node.has("Fn::Sub")) {
-                return TextNode.valueOf(fakeResolve(node));
+                return StringNode.valueOf(fakeResolve(node));
             }
             ObjectNode resolved = mapper.createObjectNode();
-            node.fields().forEachRemaining(e -> resolved.set(e.getKey(), fakeResolveNode(e.getValue())));
+            node.properties().iterator().forEachRemaining(e -> resolved.set(e.getKey(), fakeResolveNode(e.getValue())));
             return resolved;
         }
         if (node.isArray()) {

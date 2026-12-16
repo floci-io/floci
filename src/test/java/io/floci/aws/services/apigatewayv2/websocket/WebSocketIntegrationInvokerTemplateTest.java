@@ -1,6 +1,6 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.apigateway.AwsServiceRouter;
 import io.floci.aws.services.apigateway.VtlTemplateEngine;
 import io.floci.aws.services.apigatewayv2.model.Integration;
@@ -35,7 +35,7 @@ class WebSocketIntegrationInvokerTemplateTest {
 
     @BeforeEach
     void setUp() {
-        invoker = new WebSocketIntegrationInvoker(lambdaService, mock(AwsServiceRouter.class), new ObjectMapper(),
+        invoker = new WebSocketIntegrationInvoker(lambdaService, mock(AwsServiceRouter.class), JacksonConfig.jsonMapper(),
                 vtlEngine);
         when(vtlEngine.evaluate(any(), any()))
                 .thenReturn(new VtlTemplateEngine.EvaluateResult("rendered", null, Map.of()));
@@ -84,6 +84,6 @@ class WebSocketIntegrationInvokerTemplateTest {
         integration.setTemplateSelectionExpression("$default");
         integration.setRequestTemplates(requestTemplates);
         integration.setResponseTemplates(responseTemplates);
-        invoker.invoke("us-east-1", integration, event, Map.of(), Map.of(), Map.of());
+        invoker.invoke("us-east-1", integration, "$default", event, Map.of(), Map.of(), Map.of());
     }
 }

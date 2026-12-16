@@ -1,7 +1,5 @@
 package io.floci.aws.services.lambda.launcher.kubernetes;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -12,6 +10,8 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -73,12 +73,12 @@ class LambdaPodSpecFactoryTest {
     }
 
     private static List<String> texts(JsonNode array) {
-        return elements(array).stream().map(JsonNode::asText).toList();
+        return elements(array).stream().map(JsonNode::asString).toList();
     }
 
     private static Map<String, String> stringMap(JsonNode object) {
         LinkedHashMap<String, String> map = new LinkedHashMap<>();
-        object.fields().forEachRemaining(entry -> map.put(entry.getKey(), entry.getValue().asText()));
+        object.properties().iterator().forEachRemaining(entry -> map.put(entry.getKey(), entry.getValue().asString()));
         return map;
     }
 
@@ -86,34 +86,34 @@ class LambdaPodSpecFactoryTest {
     void zipFunctionPodHasInitContainerTaskVolumeAndEnv() {
         JsonNode spec = spec(buildZipPod());
 
-        assertThat(spec.path("restartPolicy").asText()).isEqualTo("Never");
+        assertThat(spec.path("restartPolicy").asString()).isEqualTo("Never");
         assertThat(spec.path("terminationGracePeriodSeconds").asLong()).isEqualTo(5L);
         List<JsonNode> initContainers = elements(spec.path("initContainers"));
         assertThat(initContainers).hasSize(1);
 
         JsonNode init = initContainers.getFirst();
-        assertThat(init.path("image").asText()).isEqualTo("busybox:1.36");
+        assertThat(init.path("image").asString()).isEqualTo("busybox:1.36");
         assertThat(texts(init.path("command")).get(2))
                 .contains("wget -q -O /tmp/code.zip")
                 .contains("unzip -oq /tmp/code.zip -d /var/task")
                 .doesNotContain("--no-check-certificate");
         assertThat(elements(init.path("volumeMounts")))
-                .extracting(n -> n.path("name").asText(), n -> n.path("mountPath").asText())
+                .extracting(n -> n.path("name").asString(), n -> n.path("mountPath").asString())
                 .containsExactly(tuple("task", "/var/task"));
 
         JsonNode runtime = elements(spec.path("containers")).getFirst();
-        assertThat(runtime.path("name").asText()).isEqualTo("runtime");
+        assertThat(runtime.path("name").asString()).isEqualTo("runtime");
         assertThat(texts(runtime.path("args"))).containsExactly("index.handler");
-        assertThat(runtime.path("resources").path("limits").path("memory").asText()).isEqualTo("256Mi");
-        assertThat(runtime.path("resources").path("requests").path("memory").asText()).isEqualTo("256Mi");
+        assertThat(runtime.path("resources").path("limits").path("memory").asString()).isEqualTo("256Mi");
+        assertThat(runtime.path("resources").path("requests").path("memory").asString()).isEqualTo("256Mi");
         assertThat(elements(runtime.path("volumeMounts")))
-                .extracting(n -> n.path("name").asText(), n -> n.path("mountPath").asText())
+                .extracting(n -> n.path("name").asString(), n -> n.path("mountPath").asString())
                 .contains(tuple("task", "/var/task"));
         assertThat(elements(runtime.path("env")))
-                .extracting(n -> n.path("name").asText(), n -> n.path("value").asText())
+                .extracting(n -> n.path("name").asString(), n -> n.path("value").asString())
                 .contains(tuple("AWS_LAMBDA_RUNTIME_API", "10.0.0.5:9200"));
 
-        assertThat(elements(spec.path("volumes"))).extracting(n -> n.path("name").asText())
+        assertThat(elements(spec.path("volumes"))).extracting(n -> n.path("name").asString())
                 .containsExactly("task");
     }
 
@@ -197,7 +197,7 @@ class LambdaPodSpecFactoryTest {
                 .containsKey(longestPrefix + "/ok")
                 .doesNotContainKey(overlongPrefix + "/too-long");
         assertThat(elements(spec(pod).path("tolerations")))
-                .extracting(n -> n.path("key").asText())
+                .extracting(n -> n.path("key").asString())
                 .containsExactly(longestPrefix + "/ok");
     }
 
@@ -215,8 +215,8 @@ class LambdaPodSpecFactoryTest {
         when(kubernetes.tolerations()).thenReturn(Optional.of(
                 List.of("workload-type=backend:NoSchedule", "dedicated:NoExecute", "example.com/spot")));
         assertThat(elements(spec(buildZipPod()).path("tolerations")))
-                .extracting(n -> n.path("key").asText(), n -> n.path("operator").asText(),
-                        n -> n.path("value").asText(null), n -> n.path("effect").asText(null))
+                .extracting(n -> n.path("key").asString(), n -> n.path("operator").asString(),
+                        n -> n.path("value").asString(null), n -> n.path("effect").asString(null))
                 .containsExactly(
                         tuple("workload-type", "Equal", "backend", "NoSchedule"),
                         tuple("dedicated", "Exists", null, "NoExecute"),
@@ -230,7 +230,7 @@ class LambdaPodSpecFactoryTest {
         when(kubernetes.tolerations()).thenReturn(Optional.of(
                 List.of("a=b:Sometimes", "bad key:NoSchedule", "=x:NoSchedule", "team=a=b", "spot:NoSchedule")));
         assertThat(elements(spec(buildZipPod()).path("tolerations")))
-                .extracting(n -> n.path("key").asText())
+                .extracting(n -> n.path("key").asString())
                 .containsExactly("spot");
     }
 
@@ -244,13 +244,13 @@ class LambdaPodSpecFactoryTest {
                 false, "index.handler", null, 128, Optional.empty());
 
         JsonNode spec = spec(pod);
-        assertThat(elements(spec.path("volumes"))).extracting(n -> n.path("name").asText()).contains("opt");
+        assertThat(elements(spec.path("volumes"))).extracting(n -> n.path("name").asString()).contains("opt");
         assertThat(elements(elements(spec.path("containers")).getFirst().path("volumeMounts")))
-                .extracting(n -> n.path("name").asText(), n -> n.path("mountPath").asText())
+                .extracting(n -> n.path("name").asString(), n -> n.path("mountPath").asString())
                 .contains(tuple("opt", "/opt"));
         JsonNode init = elements(spec.path("initContainers")).getFirst();
         assertThat(elements(init.path("volumeMounts")))
-                .extracting(n -> n.path("name").asText(), n -> n.path("mountPath").asText())
+                .extracting(n -> n.path("name").asString(), n -> n.path("mountPath").asString())
                 .contains(tuple("opt", "/opt"));
 
         assertThat(texts(init.path("command")).get(2))
@@ -271,13 +271,13 @@ class LambdaPodSpecFactoryTest {
                 List.of("http://10.0.0.5:4566/b/layers/1"), true, "bootstrap", null, 128, Optional.empty());
 
         JsonNode spec = spec(pod);
-        assertThat(elements(spec.path("volumes"))).extracting(n -> n.path("name").asText()).contains("runtime");
+        assertThat(elements(spec.path("volumes"))).extracting(n -> n.path("name").asString()).contains("runtime");
         assertThat(elements(elements(spec.path("containers")).getFirst().path("volumeMounts")))
-                .extracting(n -> n.path("name").asText(), n -> n.path("mountPath").asText())
+                .extracting(n -> n.path("name").asString(), n -> n.path("mountPath").asString())
                 .containsExactly(tuple("task", "/var/task"), tuple("opt", "/opt"), tuple("runtime", "/var/runtime"));
         JsonNode init = elements(spec.path("initContainers")).getFirst();
         assertThat(elements(init.path("volumeMounts")))
-                .extracting(n -> n.path("name").asText(), n -> n.path("mountPath").asText())
+                .extracting(n -> n.path("name").asString(), n -> n.path("mountPath").asString())
                 .containsExactly(tuple("task", "/var/task"), tuple("opt", "/opt"), tuple("runtime", "/var/runtime"));
         assertThat(texts(init.path("command")).get(2))
                 .contains("exec /var/task/bootstrap \"$@\"")
@@ -291,7 +291,7 @@ class LambdaPodSpecFactoryTest {
     void nonProvidedRuntimeDoesNotMaskVarRuntime() {
         // Masking /var/runtime on a normal runtime would delete the runtime interface client.
         assertThat(elements(spec(buildZipPod()).path("volumes")))
-                .extracting(n -> n.path("name").asText())
+                .extracting(n -> n.path("name").asString())
                 .doesNotContain("runtime");
     }
 
@@ -312,7 +312,7 @@ class LambdaPodSpecFactoryTest {
                 List.of("SECRET=pa$$word", "TEMPLATE=$(HOME)/x"),
                 "http://10.0.0.5:4566/b/k", List.of(), false, "h", null, 128, Optional.empty());
         assertThat(elements(elements(spec(pod).path("containers")).getFirst().path("env")))
-                .extracting(n -> n.path("name").asText(), n -> n.path("value").asText())
+                .extracting(n -> n.path("name").asString(), n -> n.path("value").asString())
                 .contains(
                         tuple("SECRET", "pa$$$$word"),
                         tuple("TEMPLATE", "$$(HOME)/x"));
@@ -332,15 +332,15 @@ class LambdaPodSpecFactoryTest {
 
         JsonNode spec = spec(pod);
         assertThat(elements(spec.path("volumes"))).anySatisfy(volume -> {
-            assertThat(volume.path("name").asText()).isEqualTo("floci-ca");
-            assertThat(volume.path("configMap").path("name").asText())
+            assertThat(volume.path("name").asString()).isEqualTo("floci-ca");
+            assertThat(volume.path("configMap").path("name").asString())
                     .isEqualTo(KubernetesPodLauncher.CA_CONFIG_MAP_NAME);
         });
         assertThat(elements(elements(spec.path("containers")).getFirst().path("volumeMounts")))
                 .anySatisfy(volumeMount -> {
-                    assertThat(volumeMount.path("name").asText()).isEqualTo("floci-ca");
-                    assertThat(volumeMount.path("mountPath").asText()).isEqualTo("/etc/floci-ca-bundle.pem");
-                    assertThat(volumeMount.path("subPath").asText())
+                    assertThat(volumeMount.path("name").asString()).isEqualTo("floci-ca");
+                    assertThat(volumeMount.path("mountPath").asString()).isEqualTo("/etc/floci-ca-bundle.pem");
+                    assertThat(volumeMount.path("subPath").asString())
                             .isEqualTo(KubernetesPodLauncher.CA_CONFIG_MAP_KEY);
                 });
         assertThat(texts(elements(spec.path("initContainers")).getFirst().path("command")).get(2))
@@ -376,7 +376,7 @@ class LambdaPodSpecFactoryTest {
         JsonNode runtime = elements(spec.path("containers")).getFirst();
         assertThat(texts(runtime.path("command"))).containsExactly("/entry.sh");
         assertThat(texts(runtime.path("args"))).containsExactly("arg1", "arg2");
-        assertThat(runtime.path("workingDir").asText()).isEqualTo("/work");
+        assertThat(runtime.path("workingDir").asString()).isEqualTo("/work");
     }
 
     @Test
@@ -386,7 +386,7 @@ class LambdaPodSpecFactoryTest {
                 List.of("KEY=a=b", "EMPTY="),
                 "http://10.0.0.5:4566/b/k", List.of(), false, "h", null, 128, Optional.empty());
         assertThat(elements(elements(spec(pod).path("containers")).getFirst().path("env")))
-                .extracting(n -> n.path("name").asText(), n -> n.path("value").asText())
+                .extracting(n -> n.path("name").asString(), n -> n.path("value").asString())
                 .contains(
                         tuple("KEY", "a=b"),
                         tuple("EMPTY", ""));
@@ -400,7 +400,7 @@ class LambdaPodSpecFactoryTest {
                 List.of("=oops", "KEY=1"),
                 "http://10.0.0.5:4566/b/k", List.of(), false, "h", null, 128, Optional.empty());
         assertThat(elements(elements(spec(pod).path("containers")).getFirst().path("env")))
-                .extracting(n -> n.path("name").asText())
+                .extracting(n -> n.path("name").asString())
                 .containsExactly("KEY");
     }
 

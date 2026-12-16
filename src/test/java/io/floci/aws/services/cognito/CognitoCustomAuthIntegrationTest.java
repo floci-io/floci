@@ -1,7 +1,6 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -12,6 +11,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.HashMap;
 import java.util.List;
@@ -27,7 +28,7 @@ import static org.mockito.Mockito.*;
 
 @QuarkusTest
 class CognitoCustomAuthIntegrationTest {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @InjectMock
     LambdaService lambdaService;
@@ -46,11 +47,11 @@ class CognitoCustomAuthIntegrationTest {
         String poolId = cognitoJson("CreateUserPool", MAPPER.writeValueAsString(Map.of(
                 "PoolName", "custom-auth-" + id,
                 "LambdaConfig", Map.of("DefineAuthChallenge", define, "VerifyAuthChallengeResponse", verify))))
-                .path("UserPool").path("Id").asText();
+                .path("UserPool").path("Id").asString();
         try {
             String clientId = cognitoJson("CreateUserPoolClient", MAPPER.writeValueAsString(Map.of(
                     "UserPoolId", poolId, "ClientName", "app", "ExplicitAuthFlows", List.of("ALLOW_CUSTOM_AUTH"))))
-                    .path("UserPoolClient").path("ClientId").asText();
+                    .path("UserPoolClient").path("ClientId").asString();
             cognitoAction("AdminCreateUser", MAPPER.writeValueAsString(Map.of(
                     "UserPoolId", poolId, "Username", "alice", "MessageAction", "SUPPRESS")))
                     .then().statusCode(200);
@@ -75,9 +76,9 @@ class CognitoCustomAuthIntegrationTest {
             }
             JsonNode started = cognitoJson(admin ? "AdminInitiateAuth" : "InitiateAuth",
                     MAPPER.writeValueAsString(request));
-            assertEquals("CUSTOM_CHALLENGE", started.path("ChallengeName").asText());
+            assertEquals("CUSTOM_CHALLENGE", started.path("ChallengeName").asString());
             assertEquals(MAPPER.valueToTree(Map.of("USERNAME", "alice")), started.path("ChallengeParameters"));
-            String session = started.path("Session").asText();
+            String session = started.path("Session").asString();
             assertFalse(session.isBlank());
             assertFalse(started.has("AuthenticationResult"));
             request.remove("AuthFlow");
@@ -87,16 +88,16 @@ class CognitoCustomAuthIntegrationTest {
             request.put("Session", session);
             String action = admin ? "AdminRespondToAuthChallenge" : "RespondToAuthChallenge";
             JsonNode next = cognitoJson(action, MAPPER.writeValueAsString(request));
-            assertEquals("CUSTOM_CHALLENGE", next.path("ChallengeName").asText());
+            assertEquals("CUSTOM_CHALLENGE", next.path("ChallengeName").asString());
             assertFalse(next.has("AuthenticationResult"));
             assertEquals(started.path("ChallengeParameters"), next.path("ChallengeParameters"));
-            assertFalse(next.path("Session").asText().isBlank());
-            assertNotEquals(session, next.path("Session").asText());
+            assertFalse(next.path("Session").asString().isBlank());
+            assertNotEquals(session, next.path("Session").asString());
             cognitoAction(action, MAPPER.writeValueAsString(request)).then().statusCode(400)
                     .body("__type", endsWith("NotAuthorizedException"));
-            request.put("Session", next.path("Session").asText());
+            request.put("Session", next.path("Session").asString());
             JsonNode completed = cognitoJson(action, MAPPER.writeValueAsString(request));
-            assertFalse(completed.path("AuthenticationResult").path("AccessToken").asText().isBlank());
+            assertFalse(completed.path("AuthenticationResult").path("AccessToken").asString().isBlank());
 
             ArgumentCaptor<byte[]> payloads = ArgumentCaptor.forClass(byte[].class);
             verify(lambdaService, times(3)).invoke(anyString(), eq(define), payloads.capture(),
@@ -105,7 +106,7 @@ class CognitoCustomAuthIntegrationTest {
                 JsonNode history = MAPPER.readTree(payloads.getAllValues().get(round)).path("request").path("session");
                 assertEquals(round, history.size());
                 for (JsonNode entry : history) {
-                    assertEquals("CUSTOM_CHALLENGE", entry.path("challengeName").asText());
+                    assertEquals("CUSTOM_CHALLENGE", entry.path("challengeName").asString());
                     assertTrue(entry.path("challengeResult").asBoolean());
                 }
             }
@@ -114,7 +115,7 @@ class CognitoCustomAuthIntegrationTest {
                     eq(InvocationType.RequestResponse));
             for (byte[] payload : answers.getAllValues()) {
                 JsonNode triggerRequest = MAPPER.readTree(payload).path("request");
-                assertEquals("blue", triggerRequest.path("challengeAnswer").asText());
+                assertEquals("blue", triggerRequest.path("challengeAnswer").asString());
                 assertEquals(MAPPER.createObjectNode(), triggerRequest.path("privateChallengeParameters"));
             }
             verifyNoMoreInteractions(lambdaService);
@@ -132,11 +133,11 @@ class CognitoCustomAuthIntegrationTest {
         String poolId = cognitoJson("CreateUserPool", MAPPER.writeValueAsString(Map.of(
                 "PoolName", "custom-srp-" + id,
                 "LambdaConfig", Map.of("DefineAuthChallenge", define, "VerifyAuthChallengeResponse", verify))))
-                .path("UserPool").path("Id").asText();
+                .path("UserPool").path("Id").asString();
         try {
             String clientId = cognitoJson("CreateUserPoolClient", MAPPER.writeValueAsString(Map.of(
                     "UserPoolId", poolId, "ClientName", "app", "ExplicitAuthFlows", List.of("ALLOW_CUSTOM_AUTH"))))
-                    .path("UserPoolClient").path("ClientId").asText();
+                    .path("UserPoolClient").path("ClientId").asString();
             cognitoAction("AdminCreateUser", MAPPER.writeValueAsString(Map.of(
                     "UserPoolId", poolId, "Username", "alice", "MessageAction", "SUPPRESS"))).then().statusCode(200);
             cognitoAction("AdminSetUserPassword", MAPPER.writeValueAsString(Map.of("UserPoolId", poolId,
@@ -158,22 +159,22 @@ class CognitoCustomAuthIntegrationTest {
                 request.put("UserPoolId", poolId);
             }
             JsonNode started = cognitoJson(admin ? "AdminInitiateAuth" : "InitiateAuth", MAPPER.writeValueAsString(request));
-            assertEquals("PASSWORD_VERIFIER", started.path("ChallengeName").asText());
+            assertEquals("PASSWORD_VERIFIER", started.path("ChallengeName").asString());
             Map<?, ?> params = MAPPER.convertValue(started.path("ChallengeParameters"), Map.class);
             request.remove("AuthFlow");
             request.remove("AuthParameters");
-            request.put("Session", started.path("Session").asText());
+            request.put("Session", started.path("Session").asString());
             request.put("ChallengeName", "PASSWORD_VERIFIER");
             request.put("ChallengeResponses", CognitoSrpTestClient.proof(poolId, "alice", "Perm1234!", params));
             String action = admin ? "AdminRespondToAuthChallenge" : "RespondToAuthChallenge";
             JsonNode next = cognitoJson(action, MAPPER.writeValueAsString(request));
-            assertEquals("CUSTOM_CHALLENGE", next.path("ChallengeName").asText());
+            assertEquals("CUSTOM_CHALLENGE", next.path("ChallengeName").asString());
             assertFalse(next.has("AuthenticationResult"));
-            request.put("Session", next.path("Session").asText());
+            request.put("Session", next.path("Session").asString());
             request.put("ChallengeName", "CUSTOM_CHALLENGE");
             request.put("ChallengeResponses", Map.of("USERNAME", "alice", "ANSWER", "blue"));
             JsonNode completed = cognitoJson(action, MAPPER.writeValueAsString(request));
-            assertFalse(completed.path("AuthenticationResult").path("AccessToken").asText().isBlank());
+            assertFalse(completed.path("AuthenticationResult").path("AccessToken").asString().isBlank());
         } finally {
             cognitoAction("DeleteUserPool", MAPPER.writeValueAsString(Map.of("UserPoolId", poolId))).then().statusCode(200);
         }

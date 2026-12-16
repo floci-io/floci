@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshift;
 
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.floci.aws.services.s3.S3Service;
@@ -14,7 +15,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
@@ -61,7 +61,7 @@ class RedshiftUnloadParquetS3AuthIntegrationTest {
             await().atMost(Duration.ofSeconds(120)).until(() ->
                     "available".equals(redshift.describeClusters(name).getFirst().getClusterStatus()));
             String url = "jdbc:postgresql://127.0.0.1:" + cluster.getEndpoint().getPort() + "/dev?socketTimeout=60";
-            try (Connection connection = DriverManager.getConnection(url, "admin", "Secret123");
+            try (Connection connection = JdbcConnections.open(url, "admin", "Secret123");
                  Statement statement = connection.createStatement()) {
                 statement.execute("UNLOAD ('SELECT 1 AS id') TO 's3://" + name + "/out/' IAM_ROLE '" + role
                         + "' PARQUET MANIFEST PARALLEL OFF");

@@ -1,7 +1,6 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.apigatewayv2.proxy.HttpProxyInvoker;
 import io.floci.aws.testing.ParallelLocks;
@@ -12,6 +11,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
+import tools.jackson.databind.JsonNode;
 
 import java.net.URI;
 
@@ -50,7 +50,7 @@ class BuildV2AuthorizerEventTrailingSlashTest {
 
         controller = new ApiGatewayExecuteController(
                 null, null, null, null,
-                regionResolver, new ObjectMapper(), null,
+                regionResolver, JacksonConfig.jsonMapper(), null,
                 null, null, null, null, new ApiGatewayExecuteRouteContext(), null,
                 null, null
         , null, null, null, new HttpProxyInvoker());
@@ -65,35 +65,35 @@ class BuildV2AuthorizerEventTrailingSlashTest {
     @Test
     void deliveredPathFieldsKeepTrailingSlash() throws Exception {
         JsonNode event = buildEvent("/thing", "http://localhost:4566/api/test/thing/");
-        assertEquals("/thing/", event.get("path").asText(),
+        assertEquals("/thing/", event.get("path").asString(),
                 "path is the delivered request path");
-        assertEquals("/thing/", event.get("resource").asText(),
+        assertEquals("/thing/", event.get("resource").asString(),
                 "an HTTP API has no resource template, so resource mirrors path");
-        assertEquals("/thing/", event.get("requestContext").get("path").asText());
-        assertEquals("/thing/", event.get("requestContext").get("resourcePath").asText(),
+        assertEquals("/thing/", event.get("requestContext").get("path").asString());
+        assertEquals("/thing/", event.get("requestContext").get("resourcePath").asString(),
                 "requestContext.resourcePath mirrors resource");
     }
 
     @Test
     void methodArnStaysNormalized() throws Exception {
         JsonNode event = buildEvent("/thing", "http://localhost:4566/api/test/thing/");
-        assertTrue(event.get("methodArn").asText().endsWith("abc123/test/GET/thing"),
+        assertTrue(event.get("methodArn").asString().endsWith("abc123/test/GET/thing"),
                 "methodArn is matched against IAM-style policy resources, so it keeps the "
-                        + "normalized path: was " + event.get("methodArn").asText());
+                        + "normalized path: was " + event.get("methodArn").asString());
     }
 
     @Test
     void requestWithoutTrailingSlashIsUnchanged() throws Exception {
         JsonNode event = buildEvent("/thing", "http://localhost:4566/api/test/thing");
-        assertEquals("/thing", event.get("path").asText());
-        assertEquals("/thing", event.get("resource").asText());
-        assertEquals("/thing", event.get("requestContext").get("resourcePath").asText());
+        assertEquals("/thing", event.get("path").asString());
+        assertEquals("/thing", event.get("resource").asString());
+        assertEquals("/thing", event.get("requestContext").get("resourcePath").asString());
     }
 
     @Test
     void rootPathIsUnchanged() throws Exception {
         JsonNode event = buildEvent("/", "http://localhost:4566/api/test/");
-        assertEquals("/", event.get("path").asText());
-        assertEquals("/", event.get("resource").asText());
+        assertEquals("/", event.get("path").asString());
+        assertEquals("/", event.get("resource").asString());
     }
 }

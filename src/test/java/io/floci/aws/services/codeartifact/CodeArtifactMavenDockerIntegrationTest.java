@@ -1,7 +1,7 @@
 package io.floci.aws.services.codeartifact;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.floci.aws.testing.SidecarContainersProfile;
 import io.quarkus.test.junit.QuarkusTest;
@@ -882,7 +882,7 @@ class CodeArtifactMavenDockerIntegrationTest {
                 .GET()
                 .build();
         HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
-        return new ObjectMapper().readTree(response.body()).path("repositories").size();
+        return JacksonConfig.jsonMapper().readTree(response.body()).path("repositories").size();
     }
 
     @Inject

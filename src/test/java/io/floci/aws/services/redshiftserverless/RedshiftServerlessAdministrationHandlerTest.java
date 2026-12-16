@@ -1,9 +1,7 @@
 package io.floci.aws.services.redshiftserverless;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -14,8 +12,11 @@ import io.floci.aws.services.redshift.model.Endpoint;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
-import java.io.IOException;
 import java.time.Instant;
 import java.util.List;
 
@@ -41,7 +42,7 @@ class RedshiftServerlessAdministrationHandlerTest {
     private static final String REPLACEMENT_CERTIFICATE_ARN =
             "arn:aws:acm:us-east-1:123456789012:certificate/99999999-2222-3333-4444-555555555555";
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private RedshiftServerlessJsonHandler handler;
     private RedshiftServerlessService serverlessService;
     private Certificate testCert;
@@ -111,10 +112,10 @@ class RedshiftServerlessAdministrationHandlerTest {
 
         JsonNode put = ok("PutResourcePolicy", "{\"resourceArn\":\"" + snapshotArn + "\",\"policy\":"
                 + mapper.valueToTree(policy) + "}").get("resourcePolicy");
-        assertEquals(snapshotArn, put.get("resourceArn").textValue());
-        assertEquals(policy, put.get("policy").textValue());
+        assertEquals(snapshotArn, put.get("resourceArn").stringValue());
+        assertEquals(policy, put.get("policy").stringValue());
         assertEquals(policy, ok("GetResourcePolicy", "{\"resourceArn\":\"" + snapshotArn + "\"}")
-                .get("resourcePolicy").get("policy").textValue());
+                .get("resourcePolicy").get("policy").stringValue());
 
         assertEquals("ValidationException", errorType("PutResourcePolicy",
                 "{\"resourceArn\":\"" + snapshotArn + "\",\"policy\":\"not json\"}"));
@@ -176,18 +177,18 @@ class RedshiftServerlessAdministrationHandlerTest {
 
         JsonNode created = ok("CreateEndpointAccess", "{\"endpointName\":\"ep-one\",\"workgroupName\":\"ep-wg\","
                 + "\"subnetIds\":[\"subnet-a\",\"subnet-b\"],\"vpcSecurityGroupIds\":[\"sg-1\"]}").get("endpoint");
-        assertEquals("ep-one", created.get("endpointName").textValue());
-        assertEquals("ep-wg", created.get("workgroupName").textValue());
-        assertEquals("ACTIVE", created.get("endpointStatus").textValue());
-        assertEquals("localhost", created.get("address").textValue());
+        assertEquals("ep-one", created.get("endpointName").stringValue());
+        assertEquals("ep-wg", created.get("workgroupName").stringValue());
+        assertEquals("ACTIVE", created.get("endpointStatus").stringValue());
+        assertEquals("localhost", created.get("address").stringValue());
         assertEquals(7100, created.get("port").intValue());
-        assertTrue(created.get("endpointCreateTime").textValue().matches("\\d{4}-\\d{2}-\\d{2}T.*Z"));
-        assertTrue(created.get("endpointArn").textValue().contains(":managedvpcendpoint/"));
+        assertTrue(created.get("endpointCreateTime").stringValue().matches("\\d{4}-\\d{2}-\\d{2}T.*Z"));
+        assertTrue(created.get("endpointArn").stringValue().contains(":managedvpcendpoint/"));
         assertEquals(2, created.get("subnetIds").size());
         assertEquals(2, created.get("vpcEndpoint").get("networkInterfaces").size());
-        assertEquals("subnet-a", created.get("vpcEndpoint").get("networkInterfaces").get(0).get("subnetId").textValue());
-        assertEquals("sg-1", created.get("vpcSecurityGroups").get(0).get("vpcSecurityGroupId").textValue());
-        assertEquals("active", created.get("vpcSecurityGroups").get(0).get("status").textValue());
+        assertEquals("subnet-a", created.get("vpcEndpoint").get("networkInterfaces").get(0).get("subnetId").stringValue());
+        assertEquals("sg-1", created.get("vpcSecurityGroups").get(0).get("vpcSecurityGroupId").stringValue());
+        assertEquals("active", created.get("vpcSecurityGroups").get(0).get("status").stringValue());
 
         assertEquals("ConflictException", errorType("CreateEndpointAccess",
                 "{\"endpointName\":\"ep-one\",\"workgroupName\":\"ep-wg\",\"subnetIds\":[\"subnet-a\"],"
@@ -207,12 +208,12 @@ class RedshiftServerlessAdministrationHandlerTest {
         JsonNode noSgUpdate = ok("UpdateEndpointAccess",
                 "{\"endpointName\":\"ep-one\"}").get("endpoint");
         assertEquals(1, noSgUpdate.get("vpcSecurityGroups").size());
-        assertEquals("sg-1", noSgUpdate.get("vpcSecurityGroups").get(0).get("vpcSecurityGroupId").textValue());
+        assertEquals("sg-1", noSgUpdate.get("vpcSecurityGroups").get(0).get("vpcSecurityGroupId").stringValue());
 
         JsonNode nullSgUpdate = ok("UpdateEndpointAccess",
                 "{\"endpointName\":\"ep-one\",\"vpcSecurityGroupIds\":null}").get("endpoint");
         assertEquals(1, nullSgUpdate.get("vpcSecurityGroups").size());
-        assertEquals("sg-1", nullSgUpdate.get("vpcSecurityGroups").get(0).get("vpcSecurityGroupId").textValue());
+        assertEquals("sg-1", nullSgUpdate.get("vpcSecurityGroups").get(0).get("vpcSecurityGroupId").stringValue());
 
         JsonNode updated = ok("UpdateEndpointAccess",
                 "{\"endpointName\":\"ep-one\",\"vpcSecurityGroupIds\":[\"sg-2\",\"sg-3\"]}").get("endpoint");
@@ -225,10 +226,10 @@ class RedshiftServerlessAdministrationHandlerTest {
         assertEquals("ValidationException", errorType("ListEndpointAccess", "{\"nextToken\":\"bad-token\"}"));
         JsonNode trackTokenPage = ok("ListTracks", "{\"maxResults\":1}");
         assertEquals("ValidationException", errorType("ListEndpointAccess",
-                "{\"nextToken\":\"" + trackTokenPage.get("nextToken").textValue() + "\"}"));
+                "{\"nextToken\":\"" + trackTokenPage.get("nextToken").stringValue() + "\"}"));
 
         assertEquals("DELETING", ok("DeleteEndpointAccess", "{\"endpointName\":\"ep-one\"}")
-                .get("endpoint").get("endpointStatus").textValue());
+                .get("endpoint").get("endpointStatus").stringValue());
         assertEquals("ResourceNotFoundException", errorType("GetEndpointAccess", "{\"endpointName\":\"ep-one\"}"));
 
         ok("CreateEndpointAccess", "{\"endpointName\":\"ep-gone\",\"workgroupName\":\"ep-wg\","
@@ -236,10 +237,10 @@ class RedshiftServerlessAdministrationHandlerTest {
         serverlessService.findWorkgroup("ep-wg", REGION).orElseThrow()
                 .setEndpoint(new Endpoint("192.168.1.10", 8200));
         JsonNode refreshed = ok("GetEndpointAccess", "{\"endpointName\":\"ep-gone\"}").get("endpoint");
-        assertEquals("192.168.1.10", refreshed.get("address").textValue());
+        assertEquals("192.168.1.10", refreshed.get("address").stringValue());
         assertEquals(8200, refreshed.get("port").intValue());
         JsonNode refreshedList = ok("ListEndpointAccess", "{\"workgroupName\":\"ep-wg\"}").get("endpoints");
-        assertEquals("192.168.1.10", refreshedList.get(0).get("address").textValue());
+        assertEquals("192.168.1.10", refreshedList.get(0).get("address").stringValue());
         assertEquals(8200, refreshedList.get(0).get("port").intValue());
 
         ok("DeleteWorkgroup", "{\"workgroupName\":\"ep-wg\"}");
@@ -272,7 +273,7 @@ class RedshiftServerlessAdministrationHandlerTest {
             assertEquals(name, ok("CreateEndpointAccess",
                     "{\"endpointName\":\"" + name + "\",\"workgroupName\":\"names-wg\","
                             + "\"subnetIds\":[\"subnet-a\"],\"vpcSecurityGroupIds\":[\"sg-1\"]}")
-                    .get("endpoint").get("endpointName").textValue());
+                    .get("endpoint").get("endpointName").stringValue());
         }
     }
 
@@ -286,14 +287,14 @@ class RedshiftServerlessAdministrationHandlerTest {
 
         JsonNode firstPage = ok("ListEndpointAccess", "{\"workgroupName\":\"page-wg\",\"maxResults\":2}");
         assertEquals(2, firstPage.get("endpoints").size());
-        assertEquals("ep-alpha", firstPage.get("endpoints").get(0).get("endpointName").textValue());
-        assertEquals("ep-beta", firstPage.get("endpoints").get(1).get("endpointName").textValue());
+        assertEquals("ep-alpha", firstPage.get("endpoints").get(0).get("endpointName").stringValue());
+        assertEquals("ep-beta", firstPage.get("endpoints").get(1).get("endpointName").stringValue());
         assertTrue(firstPage.has("nextToken"));
 
-        String token = firstPage.get("nextToken").textValue();
+        String token = firstPage.get("nextToken").stringValue();
         JsonNode secondPage = ok("ListEndpointAccess", "{\"workgroupName\":\"page-wg\",\"nextToken\":\"" + token + "\"}");
         assertEquals(1, secondPage.get("endpoints").size());
-        assertEquals("ep-gamma", secondPage.get("endpoints").get(0).get("endpointName").textValue());
+        assertEquals("ep-gamma", secondPage.get("endpoints").get(0).get("endpointName").stringValue());
         assertFalse(secondPage.has("nextToken"));
     }
 
@@ -310,23 +311,23 @@ class RedshiftServerlessAdministrationHandlerTest {
                 + "\"customDomainCertificateArn\":\"" + CERTIFICATE_ARN + "\"}";
 
         JsonNode created = ok("CreateCustomDomainAssociation", request);
-        assertEquals("db.example.com", created.get("customDomainName").textValue());
-        assertEquals("domain-wg", created.get("workgroupName").textValue());
-        assertEquals(CERTIFICATE_ARN, created.get("customDomainCertificateArn").textValue());
-        assertEquals("2028-06-15T12:00:00.000Z", created.get("customDomainCertificateExpiryTime").textValue());
+        assertEquals("db.example.com", created.get("customDomainName").stringValue());
+        assertEquals("domain-wg", created.get("workgroupName").stringValue());
+        assertEquals(CERTIFICATE_ARN, created.get("customDomainCertificateArn").stringValue());
+        assertEquals("2028-06-15T12:00:00.000Z", created.get("customDomainCertificateExpiryTime").stringValue());
 
         JsonNode wgWithDomain = ok("GetWorkgroup", "{\"workgroupName\":\"domain-wg\"}").get("workgroup");
-        assertEquals("db.example.com", wgWithDomain.get("customDomainName").textValue());
-        assertEquals(CERTIFICATE_ARN, wgWithDomain.get("customDomainCertificateArn").textValue());
-        assertEquals("2028-06-15T12:00:00.000Z", wgWithDomain.get("customDomainCertificateExpiryTime").textValue());
+        assertEquals("db.example.com", wgWithDomain.get("customDomainName").stringValue());
+        assertEquals(CERTIFICATE_ARN, wgWithDomain.get("customDomainCertificateArn").stringValue());
+        assertEquals("2028-06-15T12:00:00.000Z", wgWithDomain.get("customDomainCertificateExpiryTime").stringValue());
 
         JsonNode listWg = ok("ListWorkgroups", "{}").get("workgroups");
         boolean foundInList = false;
         for (JsonNode wg : listWg) {
-            if ("domain-wg".equals(wg.get("workgroupName").textValue())) {
-                assertEquals("db.example.com", wg.get("customDomainName").textValue());
-                assertEquals(CERTIFICATE_ARN, wg.get("customDomainCertificateArn").textValue());
-                assertEquals("2028-06-15T12:00:00.000Z", wg.get("customDomainCertificateExpiryTime").textValue());
+            if ("domain-wg".equals(wg.get("workgroupName").stringValue())) {
+                assertEquals("db.example.com", wg.get("customDomainName").stringValue());
+                assertEquals(CERTIFICATE_ARN, wg.get("customDomainCertificateArn").stringValue());
+                assertEquals("2028-06-15T12:00:00.000Z", wg.get("customDomainCertificateExpiryTime").stringValue());
                 foundInList = true;
             }
         }
@@ -335,7 +336,7 @@ class RedshiftServerlessAdministrationHandlerTest {
         testCert.setNotAfter(Instant.parse("2030-01-01T00:00:00Z"));
         JsonNode renewed = ok("GetCustomDomainAssociation",
                 "{\"workgroupName\":\"domain-wg\",\"customDomainName\":\"db.example.com\"}");
-        assertEquals("2030-01-01T00:00:00.000Z", renewed.get("customDomainCertificateExpiryTime").textValue());
+        assertEquals("2030-01-01T00:00:00.000Z", renewed.get("customDomainCertificateExpiryTime").stringValue());
         testCert.setNotAfter(Instant.parse("2028-06-15T12:00:00Z"));
 
         assertEquals("ConflictException", errorType("CreateCustomDomainAssociation", request));
@@ -360,23 +361,23 @@ class RedshiftServerlessAdministrationHandlerTest {
         String replacement = REPLACEMENT_CERTIFICATE_ARN;
         JsonNode updated = ok("UpdateCustomDomainAssociation", "{\"workgroupName\":\"domain-wg\","
                 + "\"customDomainName\":\"db.example.com\",\"customDomainCertificateArn\":\"" + replacement + "\"}");
-        assertEquals(replacement, updated.get("customDomainCertificateArn").textValue());
-        assertEquals("2029-01-01T00:00:00.000Z", updated.get("customDomainCertificateExpiryTime").textValue());
+        assertEquals(replacement, updated.get("customDomainCertificateArn").stringValue());
+        assertEquals("2029-01-01T00:00:00.000Z", updated.get("customDomainCertificateExpiryTime").stringValue());
 
         JsonNode got = ok("GetCustomDomainAssociation",
                 "{\"workgroupName\":\"domain-wg\",\"customDomainName\":\"db.example.com\"}");
-        assertEquals(replacement, got.get("customDomainCertificateArn").textValue());
-        assertEquals("2029-01-01T00:00:00.000Z", got.get("customDomainCertificateExpiryTime").textValue());
+        assertEquals(replacement, got.get("customDomainCertificateArn").stringValue());
+        assertEquals("2029-01-01T00:00:00.000Z", got.get("customDomainCertificateExpiryTime").stringValue());
 
         JsonNode wgUpdated = ok("GetWorkgroup", "{\"workgroupName\":\"domain-wg\"}").get("workgroup");
-        assertEquals("db.example.com", wgUpdated.get("customDomainName").textValue());
-        assertEquals(replacement, wgUpdated.get("customDomainCertificateArn").textValue());
-        assertEquals("2029-01-01T00:00:00.000Z", wgUpdated.get("customDomainCertificateExpiryTime").textValue());
+        assertEquals("db.example.com", wgUpdated.get("customDomainName").stringValue());
+        assertEquals(replacement, wgUpdated.get("customDomainCertificateArn").stringValue());
+        assertEquals("2029-01-01T00:00:00.000Z", wgUpdated.get("customDomainCertificateExpiryTime").stringValue());
 
         JsonNode associationsList = ok("ListCustomDomainAssociations", "{\"customDomainName\":\"db.example.com\"}")
                 .get("associations");
         assertEquals(1, associationsList.size());
-        assertEquals("2029-01-01T00:00:00.000Z", associationsList.get(0).get("customDomainCertificateExpiryTime").textValue());
+        assertEquals("2029-01-01T00:00:00.000Z", associationsList.get(0).get("customDomainCertificateExpiryTime").stringValue());
         assertEquals(0, ok("ListCustomDomainAssociations", "{\"customDomainName\":\"x.example.com\"}")
                 .get("associations").size());
         assertEquals("ValidationException", errorType("UpdateCustomDomainAssociation",
@@ -386,7 +387,7 @@ class RedshiftServerlessAdministrationHandlerTest {
         assertEquals("InvalidPaginationException", errorType("ListCustomDomainAssociations", "{\"nextToken\":\"bad-token\"}"));
         JsonNode trackToken = ok("ListTracks", "{\"maxResults\":1}");
         assertEquals("InvalidPaginationException", errorType("ListCustomDomainAssociations",
-                "{\"nextToken\":\"" + trackToken.get("nextToken").textValue() + "\"}"));
+                "{\"nextToken\":\"" + trackToken.get("nextToken").stringValue() + "\"}"));
 
         assertEquals(0, ok("DeleteCustomDomainAssociation",
                 "{\"workgroupName\":\"domain-wg\",\"customDomainName\":\"db.example.com\"}").size());
@@ -471,12 +472,12 @@ class RedshiftServerlessAdministrationHandlerTest {
         JsonNode created = ok("CreateSnapshotCopyConfiguration", "{\"namespaceName\":\"copy-ns\","
                 + "\"destinationRegion\":\"us-west-2\",\"snapshotRetentionPeriod\":14,"
                 + "\"destinationKmsKeyId\":\"key-1\"}").get("snapshotCopyConfiguration");
-        String id = created.get("snapshotCopyConfigurationId").textValue();
-        assertEquals("copy-ns", created.get("namespaceName").textValue());
-        assertEquals("us-west-2", created.get("destinationRegion").textValue());
-        assertEquals("key-1", created.get("destinationKmsKeyId").textValue());
+        String id = created.get("snapshotCopyConfigurationId").stringValue();
+        assertEquals("copy-ns", created.get("namespaceName").stringValue());
+        assertEquals("us-west-2", created.get("destinationRegion").stringValue());
+        assertEquals("key-1", created.get("destinationKmsKeyId").stringValue());
         assertEquals(14, created.get("snapshotRetentionPeriod").intValue());
-        assertTrue(created.get("snapshotCopyConfigurationArn").textValue().contains(":snapshotcopyconfiguration/"));
+        assertTrue(created.get("snapshotCopyConfigurationArn").stringValue().contains(":snapshotcopyconfiguration/"));
 
         assertEquals("ConflictException", errorType("CreateSnapshotCopyConfiguration",
                 "{\"namespaceName\":\"copy-ns\",\"destinationRegion\":\"us-west-2\"}"));
@@ -500,11 +501,11 @@ class RedshiftServerlessAdministrationHandlerTest {
                 .get("snapshotCopyConfigurations").size());
 
         assertEquals(id, ok("DeleteSnapshotCopyConfiguration", "{\"snapshotCopyConfigurationId\":\"" + id + "\"}")
-                .get("snapshotCopyConfiguration").get("snapshotCopyConfigurationId").textValue());
+                .get("snapshotCopyConfiguration").get("snapshotCopyConfigurationId").stringValue());
         assertEquals(0, ok("ListSnapshotCopyConfigurations", "{}").get("snapshotCopyConfigurations").size());
         assertEquals("eu-west-1", ok("CreateSnapshotCopyConfiguration",
                 "{\"namespaceName\":\"copy-ns\",\"destinationRegion\":\"eu-west-1\"}")
-                .get("snapshotCopyConfiguration").get("destinationRegion").textValue());
+                .get("snapshotCopyConfiguration").get("destinationRegion").stringValue());
     }
 
     @Test
@@ -519,7 +520,7 @@ class RedshiftServerlessAdministrationHandlerTest {
         assertEquals(2, firstPage.get("snapshotCopyConfigurations").size());
         assertTrue(firstPage.has("nextToken"));
 
-        String token = firstPage.get("nextToken").textValue();
+        String token = firstPage.get("nextToken").stringValue();
         JsonNode secondPage = ok("ListSnapshotCopyConfigurations", "{\"nextToken\":\"" + token + "\"}");
         assertEquals(1, secondPage.get("snapshotCopyConfigurations").size());
         assertFalse(secondPage.has("nextToken"));
@@ -542,15 +543,15 @@ class RedshiftServerlessAdministrationHandlerTest {
                 + "\"namespaceName\":\"sched-ns\",\"roleArn\":\"arn:aws:iam::" + ACCOUNT_ID + ":role/r\","
                 + "\"schedule\":{\"cron\":\"cron(0 3 * * ? *)\"}," + target + ","
                 + "\"scheduledActionDescription\":\"nightly\"}").get("scheduledAction");
-        assertEquals("ACTIVE", created.get("state").textValue());
-        assertEquals("cron(0 3 * * ? *)", created.get("schedule").get("cron").textValue());
-        assertEquals("nightly", created.get("targetAction").get("createSnapshot").get("snapshotNamePrefix").textValue());
+        assertEquals("ACTIVE", created.get("state").stringValue());
+        assertEquals("cron(0 3 * * ? *)", created.get("schedule").get("cron").stringValue());
+        assertEquals("nightly", created.get("targetAction").get("createSnapshot").get("snapshotNamePrefix").stringValue());
         assertEquals(7, created.get("targetAction").get("createSnapshot").get("retentionPeriod").intValue());
-        assertEquals("env", created.get("targetAction").get("createSnapshot").get("tags").get(0).get("key").textValue());
-        assertEquals("nightly", created.get("scheduledActionDescription").textValue());
+        assertEquals("env", created.get("targetAction").get("createSnapshot").get("tags").get(0).get("key").stringValue());
+        assertEquals("nightly", created.get("scheduledActionDescription").stringValue());
         assertEquals(1, created.get("nextInvocations").size());
         assertTrue(created.get("nextInvocations").get(0).isNumber());
-        assertTrue(created.get("scheduledActionUuid").textValue().length() > 8);
+        assertTrue(created.get("scheduledActionUuid").stringValue().length() > 8);
 
         assertEquals("ConflictException", errorType("CreateScheduledAction", "{\"scheduledActionName\":\"nightly-snap\","
                 + "\"namespaceName\":\"sched-ns\",\"roleArn\":\"r\",\"schedule\":{\"cron\":\"cron(0 3 * * ? *)\"},"
@@ -566,15 +567,15 @@ class RedshiftServerlessAdministrationHandlerTest {
 
         JsonNode oneOff = ok("UpdateScheduledAction", "{\"scheduledActionName\":\"nightly-snap\","
                 + "\"enabled\":false,\"schedule\":{\"at\":" + future + "}}").get("scheduledAction");
-        assertEquals("DISABLED", oneOff.get("state").textValue());
+        assertEquals("DISABLED", oneOff.get("state").stringValue());
         assertEquals(0, oneOff.get("nextInvocations").size());
         assertEquals(future, oneOff.get("schedule").get("at").longValue());
         assertTrue(oneOff.get("schedule").get("at").isNumber());
-        assertEquals("sched-ns", oneOff.get("namespaceName").textValue());
+        assertEquals("sched-ns", oneOff.get("namespaceName").stringValue());
 
         JsonNode activeOneOff = ok("UpdateScheduledAction", "{\"scheduledActionName\":\"nightly-snap\","
                 + "\"enabled\":true}").get("scheduledAction");
-        assertEquals("ACTIVE", activeOneOff.get("state").textValue());
+        assertEquals("ACTIVE", activeOneOff.get("state").stringValue());
         assertEquals(1, activeOneOff.get("nextInvocations").size());
 
         JsonNode afterEnd = ok("UpdateScheduledAction", "{\"scheduledActionName\":\"nightly-snap\","
@@ -600,9 +601,9 @@ class RedshiftServerlessAdministrationHandlerTest {
 
         JsonNode listed = ok("ListScheduledActions", "{\"namespaceName\":\"sched-ns\"}").get("scheduledActions");
         assertEquals(1, listed.size());
-        assertEquals("nightly-snap", listed.get(0).get("scheduledActionName").textValue());
+        assertEquals("nightly-snap", listed.get(0).get("scheduledActionName").stringValue());
         assertEquals("nightly-snap", ok("DeleteScheduledAction", "{\"scheduledActionName\":\"nightly-snap\"}")
-                .get("scheduledAction").get("scheduledActionName").textValue());
+                .get("scheduledAction").get("scheduledActionName").stringValue());
         assertEquals("ResourceNotFoundException",
                 errorType("GetScheduledAction", "{\"scheduledActionName\":\"nightly-snap\"}"));
     }
@@ -610,7 +611,7 @@ class RedshiftServerlessAdministrationHandlerTest {
     @Test
     void tracksAreTheTwoAwsReleaseTracks() {
         JsonNode track = ok("GetTrack", "{\"trackName\":\"trailing\"}").get("track");
-        assertEquals("trailing", track.get("trackName").textValue());
+        assertEquals("trailing", track.get("trackName").stringValue());
         assertEquals(0, track.get("updateTargets").size());
         assertEquals("ResourceNotFoundException", errorType("GetTrack", "{\"trackName\":\"nightly\"}"));
         assertEquals("ValidationException", errorType("GetTrack", "{\"trackName\":\"not valid!\"}"));
@@ -618,11 +619,11 @@ class RedshiftServerlessAdministrationHandlerTest {
         assertEquals("ResourceNotFoundException", errorType("GetTrack", "{\"trackName\":\"preview\"}"));
         assertEquals(2, ok("ListTracks", "{}").get("tracks").size());
         JsonNode page = ok("ListTracks", "{\"maxResults\":1}");
-        assertEquals("current", page.get("tracks").get(0).get("trackName").textValue());
-        String next = page.get("nextToken").textValue();
+        assertEquals("current", page.get("tracks").get(0).get("trackName").stringValue());
+        String next = page.get("nextToken").stringValue();
         JsonNode rest = ok("ListTracks", "{\"nextToken\":\"" + next + "\"}");
         assertEquals(1, rest.get("tracks").size());
-        assertEquals("trailing", rest.get("tracks").get(0).get("trackName").textValue());
+        assertEquals("trailing", rest.get("tracks").get(0).get("trackName").stringValue());
         assertFalse(rest.has("nextToken"));
         assertEquals("ValidationException", errorType("ListTracks", "{\"maxResults\":\"x\"}"));
         assertEquals("ValidationException", errorType("ListTracks", "{\"maxResults\":0}"));
@@ -748,8 +749,8 @@ class RedshiftServerlessAdministrationHandlerTest {
                 "{\"scheduledActionName\":\"partial-action\",\"schedule\":{}}"));
         JsonNode unchanged = ok("UpdateScheduledAction",
                 "{\"scheduledActionName\":\"partial-action\",\"enabled\":false}").get("scheduledAction");
-        assertEquals("0 3 * * ? *", unchanged.get("schedule").get("cron").textValue());
-        assertEquals("DISABLED", unchanged.get("state").textValue());
+        assertEquals("0 3 * * ? *", unchanged.get("schedule").get("cron").stringValue());
+        assertEquals("DISABLED", unchanged.get("state").stringValue());
 
         assertEquals("ValidationException", errorType("CreateScheduledAction",
                 "{\"scheduledActionName\":\"empty-target\",\"namespaceName\":\"partial-ns\",\"roleArn\":\"r\","
@@ -788,7 +789,7 @@ class RedshiftServerlessAdministrationHandlerTest {
     private String snapshot(String namespaceName, String snapshotName) {
         namespace(namespaceName);
         return ok("CreateSnapshot", "{\"snapshotName\":\"" + snapshotName + "\",\"namespaceName\":\""
-                + namespaceName + "\"}").get("snapshot").get("snapshotArn").textValue();
+                + namespaceName + "\"}").get("snapshot").get("snapshotArn").stringValue();
     }
 
     private JsonNode ok(String action, String json) {
@@ -800,19 +801,19 @@ class RedshiftServerlessAdministrationHandlerTest {
     private String errorType(String action, String json) {
         Response response = invoke(action, json);
         assertEquals(400, response.getStatus(), action + " should be rejected: " + response.getEntity());
-        return mapper.valueToTree(response.getEntity()).path("__type").asText(null);
+        return mapper.valueToTree(response.getEntity()).path("__type").asString(null);
     }
 
     private String errorMessage(String action, String json) {
         Response response = invoke(action, json);
         assertEquals(400, response.getStatus(), action + " should be rejected: " + response.getEntity());
-        return mapper.valueToTree(response.getEntity()).path("message").asText(null);
+        return mapper.valueToTree(response.getEntity()).path("message").asString(null);
     }
 
     private Response invoke(String action, String json) {
         try {
             return handler.handle(action, mapper.readTree(json), REGION);
-        } catch (IOException e) {
+        } catch (JacksonException e) {
             throw new IllegalArgumentException(e);
         }
     }

@@ -1,16 +1,18 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.Message;
 import io.floci.aws.testing.CfnStackWaits;
+import io.floci.aws.testing.CloudControlWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.http.ContentType;
 import io.restassured.response.ValidatableResponse;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -137,10 +139,10 @@ class CloudFormationS3BucketNotificationIntegrationTest {
             JsonNode body = objectMapper.readTree(message.getBody());
             if (body.has("Records")) {
                 JsonNode record = body.path("Records").get(0);
-                assertEquals("ObjectCreated:Put", record.path("eventName").asText());
-                keys.add(record.path("s3").path("object").path("key").asText());
+                assertEquals("ObjectCreated:Put", record.path("eventName").asString());
+                keys.add(record.path("s3").path("object").path("key").asString());
             } else {
-                assertEquals("s3:TestEvent", body.path("Event").asText());
+                assertEquals("s3:TestEvent", body.path("Event").asString());
                 testEvents++;
             }
         }
@@ -335,7 +337,7 @@ class CloudFormationS3BucketNotificationIntegrationTest {
      * must reach it that way, with the bucket the attempt made deleted.
      */
     @Test
-    void cloudControlReportsARejectedDestinationAsAFailedCreate() throws Exception {
+    void cloudControlReportsARejectedDestinationAsAFailedCreate() {
         String name = "cc-notify-reject-" + Long.toString(System.nanoTime(), 36);
         String desiredState = """
             {"BucketName": "%1$s", "NotificationConfiguration": {"QueueConfigurations": [
@@ -351,22 +353,8 @@ class CloudFormationS3BucketNotificationIntegrationTest {
         .when().post("/").then().statusCode(200)
             .extract().jsonPath().getString("ProgressEvent.RequestToken");
 
-        String status = "";
-        long deadline = System.currentTimeMillis() + 10_000;
-        while (System.currentTimeMillis() < deadline) {
-            status = given()
-                .config(config().encoderConfig(encoderConfig().encodeContentTypeAs(ct, ContentType.TEXT)))
-                .contentType(ct)
-                .header("X-Amz-Target", "CloudApiService.GetResourceRequestStatus")
-                .body("{\"RequestToken\":\"" + token + "\"}")
-            .when().post("/").then().statusCode(200)
-                .extract().jsonPath().getString("ProgressEvent.OperationStatus");
-            if ("SUCCESS".equals(status) || "FAILED".equals(status)) {
-                break;
-            }
-            Thread.sleep(50);
-        }
-        assertEquals("FAILED", status);
+        JsonNode progress = CloudControlWaits.awaitCreateProgress(token, ct, null, Duration.ofSeconds(10));
+        assertEquals("FAILED", progress.path("OperationStatus").asString(), progress::toString);
         given().when().head("/" + name).then().statusCode(404);
     }
 

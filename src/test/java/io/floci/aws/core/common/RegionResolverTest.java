@@ -1,6 +1,7 @@
 package io.floci.aws.core.common;
 
 import io.floci.aws.testing.ParallelLocks;
+import jakarta.enterprise.inject.Instance;
 import jakarta.ws.rs.core.Cookie;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
@@ -10,13 +11,17 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 
+import java.util.Arrays;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Predicate;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 @ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class RegionResolverTest {
@@ -110,6 +115,35 @@ class RegionResolverTest {
         assertEquals("us-east-1", resolver.resolveRegion(headers));
     }
 
+    @Test
+    void aServiceEndpointsHostNamesItsRegion() {
+        assertEquals("us-west-2", resolver.resolveRegionFromServiceHost("bedrock-runtime.us-west-2.amazonaws.com"));
+        assertEquals("eu-west-1", resolver.resolveRegionFromServiceHost("bedrock.EU-WEST-1.localhost.floci.io:4566"));
+        assertEquals("cn-north-1", resolver.resolveRegionFromServiceHost("bedrock.cn-north-1.amazonaws.com.cn"));
+        assertNull(resolver.resolveRegionFromServiceHost("localhost:4566"));
+        assertNull(resolver.resolveRegionFromServiceHost("localhost.floci.io"));
+        assertNull(resolver.resolveRegionFromServiceHost("bedrock.localhost.floci.io"));
+        assertNull(resolver.resolveRegionFromServiceHost("bedrock.not-a-region.amazonaws.com"));
+        assertNull(resolver.resolveRegionFromServiceHost(null));
+    }
+
+    @Test
+    void aHeaderCarryingAnotherKindOfCredentialIsServedInTheRegionTheRequestWasRoutedIn() {
+        // A short-term Amazon Bedrock API key works only in the Region it was generated in, which the account
+        // filter reads from the key, since the header names none.
+        RequestContext requestContext = new RequestContext();
+        requestContext.setRegion("eu-west-1");
+        @SuppressWarnings("unchecked")
+        Instance<RequestContext> instance = mock(Instance.class);
+        when(instance.get()).thenReturn(requestContext);
+        resolver.requestContextInstance = instance;
+
+        assertEquals("eu-west-1", resolver.resolveRegion(stubHeaders("Bearer bedrock-api-key-token")));
+        assertEquals("us-west-2", resolver.resolveRegion(stubHeaders(
+                "AWS4-HMAC-SHA256 Credential=AKID/20260101/us-west-2/bedrock/aws4_request, SignedHeaders=host, "
+                        + "Signature=abc")));
+    }
+
     /** Published, pseudo, and pattern-admitted labels are regions; garbage, null and blank are not. */
     @Test
     void isKnownRegionFollowsThePartitionCatalogAndItsRegionPatterns() {
@@ -169,6 +203,16 @@ class RegionResolverTest {
     @Test
     void resolveRegionFromPresignedCredential_malformedTooFewParts_returnsDefault() {
         assertEquals("us-east-1", resolver.resolveRegionFromPresignedCredential("only-two/parts"));
+    }
+
+    /**
+     * A pin of today's behaviour, not a requirement: a credential whose Region segment is there but blank answers
+     * with that blank label rather than the default Region, unlike a credential with too few segments.
+     */
+    @Test
+    void resolveRegionFromPresignedCredential_blankRegionSegment_pinsTheBlankLabel() {
+        assertEquals("", resolver.resolveRegionFromPresignedCredential("AKID/20260617//s3/aws4_request"));
+        assertEquals(" ", resolver.resolveRegionFromPresignedCredential("AKID/20260617/ /s3/aws4_request"));
     }
 
     // --- resolveRegionFromHost(String host) tests (issue #1871) ---
@@ -282,6 +326,16 @@ class RegionResolverTest {
     }
 
     @Test
+    void inRegionPartitionAgreesWithTheArnsItMints() {
+        RegionResolver china = new RegionResolver("cn-north-1", "000000000000");
+        assertTrue(china.inRegionPartition(AwsArnUtils.parse(china.buildArn("sqs", "xx-nowhere-9", "q"))));
+        assertTrue(china.inRegionPartition(AwsArnUtils.parse("arn:aws:sqs:us-east-1:000000000000:q")));
+        assertFalse(china.inRegionPartition(AwsArnUtils.parse("arn:aws:sqs:cn-north-1:000000000000:q")));
+        assertFalse(china.inRegionPartition(AwsArnUtils.parse("arn:aws:sqs:xx-nowhere-9:000000000000:q")));
+        assertFalse(resolver.inRegionPartition(AwsArnUtils.parse("arn:aws-cn:sqs:us-east-1:000000000000:q")));
+    }
+
+    @Test
     void buildArnPreservesAnExplicitOwnerAcrossRegionalAndGlobalScopes() {
         RegionResolver china = new RegionResolver("cn-north-1", "000000000000");
         assertEquals("arn:aws-cn:rds:xx-nowhere-9:222222222222:db:db1",
@@ -341,6 +395,11 @@ class RegionResolverTest {
                 return null;
             }
             @Override public MultivaluedMap<String, String> getRequestHeaders() { return new MultivaluedHashMap<>(); }
+            @Override public boolean containsHeaderString(String name, String valueSeparatorRegex,
+                    Predicate<String> valuePredicate) {
+                return getRequestHeader(name).stream().flatMap(value -> Arrays.stream(value.split(valueSeparatorRegex)))
+                        .map(String::trim).anyMatch(valuePredicate);
+            }
             @Override public List<MediaType> getAcceptableMediaTypes() { return List.of(); }
             @Override public List<Locale> getAcceptableLanguages() { return List.of(); }
             @Override public MediaType getMediaType() { return null; }

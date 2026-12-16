@@ -1,11 +1,12 @@
 package io.floci.aws.services.cloudformation;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
-import com.fasterxml.jackson.databind.node.TextNode;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.provisioners.CfnDynamicReferences;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import java.util.HashSet;
 import java.util.List;
@@ -64,7 +65,7 @@ final class ComparedTemplate {
     static ObjectNode of(JsonNode template, ObjectMapper objectMapper, CloudFormationTemplateEngine engine,
                          Map<String, Boolean> conditions, UnaryOperator<String> dynamicReferenceValue) {
         ComparedTemplate compared = new ComparedTemplate(objectMapper, engine, conditions, dynamicReferenceValue);
-        template.path("Resources").fieldNames().forEachRemaining(compared.resourceIds::add);
+        template.path("Resources").propertyNames().iterator().forEachRemaining(compared.resourceIds::add);
         ObjectNode result = objectMapper.createObjectNode();
         result.set("Resources", compared.section(template.path("Resources"), RESOURCE_KEYS));
         result.set("Outputs", compared.section(template.path("Outputs"), OUTPUT_KEYS));
@@ -73,9 +74,9 @@ final class ComparedTemplate {
 
     private ObjectNode section(JsonNode entries, List<String> keys) {
         ObjectNode section = objectMapper.createObjectNode();
-        entries.fields().forEachRemaining(entry -> {
+        entries.properties().iterator().forEachRemaining(entry -> {
             JsonNode definition = entry.getValue();
-            String condition = definition.path("Condition").asText(null);
+            String condition = JsonNodes.asText(definition.path("Condition"), null);
             if (condition != null && !conditions.getOrDefault(condition, false)) {
                 return;
             }
@@ -96,7 +97,7 @@ final class ComparedTemplate {
      *                  {@code AWS::NoValue} is part of what is written rather than an absent value
      */
     private JsonNode compared(JsonNode node, boolean asWritten) {
-        if (node.isTextual()) {
+        if (node.isString()) {
             return dynamicReferencesIn(node);
         }
         if (node.isArray()) {
@@ -116,7 +117,7 @@ final class ComparedTemplate {
         if (function != null) {
             JsonNode argument = node.get(function);
             if ("Fn::If".equals(function) && argument.isArray() && argument.size() == 3) {
-                return compared(conditions.getOrDefault(argument.get(0).asText(), false)
+                return compared(conditions.getOrDefault(JsonNodes.asText(argument.get(0)), false)
                         ? argument.get(1) : argument.get(2), asWritten);
             }
             if (isNoValue(node)) {
@@ -125,16 +126,16 @@ final class ComparedTemplate {
             if (!dependsOnResource(node)) {
                 return dynamicReferencesIn(engine.resolveNode(node));
             }
-            if ("Fn::Sub".equals(function) && argument.isTextual()) {
+            if ("Fn::Sub".equals(function) && argument.isString()) {
                 ObjectNode sub = objectMapper.createObjectNode();
-                sub.put("Fn::Sub", substituteStaticVariables(argument.asText(), objectMapper.createObjectNode()));
+                sub.put("Fn::Sub", substituteStaticVariables(JsonNodes.asText(argument), objectMapper.createObjectNode()));
                 return sub;
             }
             if ("Fn::Sub".equals(function) && argument.isArray() && argument.size() == 2
-                    && argument.get(0).isTextual()) {
+                    && argument.get(0).isString()) {
                 ObjectNode sub = objectMapper.createObjectNode();
                 sub.putArray("Fn::Sub")
-                        .add(substituteStaticVariables(argument.get(0).asText(), argument.get(1)))
+                        .add(substituteStaticVariables(JsonNodes.asText(argument.get(0)), argument.get(1)))
                         .add(compared(argument.get(1), true));
                 return sub;
             }
@@ -143,7 +144,7 @@ final class ComparedTemplate {
             return kept;
         }
         ObjectNode object = objectMapper.createObjectNode();
-        node.fields().forEachRemaining(field -> {
+        node.properties().iterator().forEachRemaining(field -> {
             JsonNode compared = compared(field.getValue(), asWritten);
             if (asWritten || !isNoValue(compared)) {
                 object.set(field.getKey(), compared);
@@ -171,19 +172,19 @@ final class ComparedTemplate {
         String function = intrinsicName(node);
         JsonNode argument = function == null ? null : node.get(function);
         if ("Ref".equals(function)) {
-            return resourceIds.contains(argument.asText());
+            return resourceIds.contains(JsonNodes.asText(argument));
         }
         if ("Fn::GetAtt".equals(function) || "Fn::ImportValue".equals(function)
                 || "Fn::GetStackOutput".equals(function)) {
             return true;
         }
         if ("Fn::If".equals(function) && argument.isArray() && argument.size() == 3) {
-            return dependsOnResource(conditions.getOrDefault(argument.get(0).asText(), false)
+            return dependsOnResource(conditions.getOrDefault(JsonNodes.asText(argument.get(0)), false)
                     ? argument.get(1) : argument.get(2));
         }
         if ("Fn::Sub".equals(function)) {
             JsonNode variables = argument.isArray() ? argument.path(1) : objectMapper.createObjectNode();
-            String text = (argument.isArray() ? argument.path(0) : argument).asText();
+            String text = JsonNodes.asText((argument.isArray() ? argument.path(0) : argument));
             return subReadsResource(text, variables) || dependsOnResource(variables);
         }
         for (JsonNode child : node) {
@@ -227,14 +228,14 @@ final class ComparedTemplate {
             matcher.appendReplacement(result, Matcher.quoteReplacement(replacement));
         }
         matcher.appendTail(result);
-        return dynamicReferencesIn(TextNode.valueOf(result.toString())).asText();
+        return JsonNodes.asText(dynamicReferencesIn(StringNode.valueOf(result.toString())));
     }
 
     private JsonNode dynamicReferencesIn(JsonNode node) {
-        if (node.isTextual()) {
-            String text = node.asText();
+        if (node.isString()) {
+            String text = JsonNodes.asText(node);
             return CfnDynamicReferences.holdsDynamicReference(text)
-                    ? TextNode.valueOf(dynamicReferenceValue.apply(text)) : node;
+                    ? StringNode.valueOf(dynamicReferenceValue.apply(text)) : node;
         }
         if (node.isArray()) {
             ArrayNode array = objectMapper.createArrayNode();
@@ -243,7 +244,7 @@ final class ComparedTemplate {
         }
         if (node.isObject()) {
             ObjectNode object = objectMapper.createObjectNode();
-            node.fields().forEachRemaining(field -> object.set(field.getKey(), dynamicReferencesIn(field.getValue())));
+            node.properties().iterator().forEachRemaining(field -> object.set(field.getKey(), dynamicReferencesIn(field.getValue())));
             return object;
         }
         return node;
@@ -253,11 +254,11 @@ final class ComparedTemplate {
         if (node.size() != 1) {
             return null;
         }
-        String name = node.fieldNames().next();
+        String name = node.propertyNames().iterator().next();
         return "Ref".equals(name) || name.startsWith("Fn::") ? name : null;
     }
 
     private static boolean isNoValue(JsonNode node) {
-        return node.isObject() && node.size() == 1 && "AWS::NoValue".equals(node.path("Ref").asText(null));
+        return node.isObject() && node.size() == 1 && "AWS::NoValue".equals(JsonNodes.asText(node.path("Ref"), null));
     }
 }

@@ -1,11 +1,8 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.HistoryEvent;
@@ -15,6 +12,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -39,7 +40,7 @@ import static org.mockito.Mockito.when;
  */
 class AslExecutorResultWriterTest {
 
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private S3Service s3Service;
     private AslExecutor executor;
     private StateMachine sm;
@@ -99,15 +100,15 @@ class AslExecutorResultWriterTest {
 
         // The Map state returns the MapRunArn + the S3 manifest location, not the inline array.
         assertTrue(out.has("MapRunArn"));
-        assertTrue(out.path("MapRunArn").asText().startsWith(
+        assertTrue(out.path("MapRunArn").asString().startsWith(
                 "arn:aws:states:us-east-1:000000000000:mapRun:orderProcessing/orders:"));
-        assertEquals("my-bucket", out.path("ResultWriterDetails").path("Bucket").asText());
-        String manifestKey = out.path("ResultWriterDetails").path("Key").asText();
+        assertEquals("my-bucket", out.path("ResultWriterDetails").path("Bucket").asString());
+        String manifestKey = out.path("ResultWriterDetails").path("Key").asString();
         assertTrue(manifestKey.startsWith("/csvJobs//"), manifestKey);
         assertTrue(manifestKey.endsWith("/manifest.json"), manifestKey);
         // The manifest uuid segment must match the MapRunArn uuid.
-        String mapRunUuid = out.path("MapRunArn").asText().substring(
-                out.path("MapRunArn").asText().lastIndexOf(':') + 1);
+        String mapRunUuid = out.path("MapRunArn").asString().substring(
+                out.path("MapRunArn").asString().lastIndexOf(':') + 1);
         assertTrue(manifestKey.contains("/" + mapRunUuid + "/"), manifestKey);
 
         // Capture the two S3 writes: SUCCEEDED_0.json and manifest.json.
@@ -119,13 +120,13 @@ class AslExecutorResultWriterTest {
         int manifestIdx = keys.getAllValues().indexOf(manifestKey);
         assertTrue(manifestIdx >= 0, "manifest.json should have been written");
         JsonNode manifest = mapper.readTree(bodies.getAllValues().get(manifestIdx));
-        assertEquals("my-bucket", manifest.path("DestinationBucket").asText());
-        assertEquals(out.path("MapRunArn").asText(), manifest.path("MapRunArn").asText());
+        assertEquals("my-bucket", manifest.path("DestinationBucket").asString());
+        assertEquals(out.path("MapRunArn").asString(), manifest.path("MapRunArn").asString());
         assertEquals(0, manifest.path("ResultFiles").path("FAILED").size());
         assertEquals(0, manifest.path("ResultFiles").path("PENDING").size());
         assertEquals(1, manifest.path("ResultFiles").path("SUCCEEDED").size());
         JsonNode succeededEntry = manifest.path("ResultFiles").path("SUCCEEDED").get(0);
-        assertTrue(succeededEntry.path("Key").asText().endsWith("SUCCEEDED_0.json"));
+        assertTrue(succeededEntry.path("Key").asString().endsWith("SUCCEEDED_0.json"));
         assertTrue(succeededEntry.path("Size").asInt() > 0);
 
         // Default (no WriterConfig) export uses Transformation NONE: execution records with metadata.
@@ -134,14 +135,14 @@ class AslExecutorResultWriterTest {
         assertTrue(records.isArray());
         assertEquals(2, records.size());
         JsonNode rec = records.get(0);
-        assertEquals("SUCCEEDED", rec.path("Status").asText());
-        assertEquals("NOT_REDRIVABLE", rec.path("RedriveStatus").asText());
-        assertTrue(rec.path("ExecutionArn").asText().contains(":execution:orderProcessing/orders:"));
+        assertEquals("SUCCEEDED", rec.path("Status").asString());
+        assertEquals("NOT_REDRIVABLE", rec.path("RedriveStatus").asString());
+        assertTrue(rec.path("ExecutionArn").asString().contains(":execution:orderProcessing/orders:"));
         assertEquals("arn:aws:states:us-east-1:000000000000:stateMachine:orderProcessing/orders",
-                rec.path("StateMachineArn").asText());
+                rec.path("StateMachineArn").asString());
         // Output is stored as a JSON string (not a nested object), matching AWS.
-        assertTrue(rec.path("Output").isTextual());
-        assertEquals("{\"ok\":1}", rec.path("Output").asText());
+        assertTrue(rec.path("Output").isString());
+        assertEquals("{\"ok\":1}", rec.path("Output").asString());
         assertTrue(rec.path("InputDetails").path("Included").asBoolean());
     }
 
@@ -203,8 +204,8 @@ class AslExecutorResultWriterTest {
         JsonNode rec = records.get(0);
         // AWS stores a child's Input/Output as a JSON-encoded string, so a string scalar keeps its
         // surrounding quotes (regression: asText() would drop them and yield invalid JSON).
-        assertEquals("\"hello\"", rec.path("Output").asText());
-        assertEquals("\"world\"", rec.path("Input").asText());
+        assertEquals("\"hello\"", rec.path("Output").asString());
+        assertEquals("\"world\"", rec.path("Input").asString());
     }
 
     @Test
@@ -254,12 +255,12 @@ class AslExecutorResultWriterTest {
 
         assertEquals("SUCCEEDED", execution.getStatus(), execution.getCause());
         JsonNode output = mapper.readTree(execution.getOutput());
-        assertEquals("selected-bucket", output.path("ResultWriterDetails").path("Bucket").asText());
-        String mapRunArn = output.path("MapRunArn").asText();
+        assertEquals("selected-bucket", output.path("ResultWriterDetails").path("Bucket").asString());
+        String mapRunArn = output.path("MapRunArn").asString();
         assertTrue(mapRunArn.startsWith(
                 "arn:aws:states:us-east-1:000000000000:mapRun:orderProcessing/orders:"), mapRunArn);
         String mapRunId = mapRunArn.substring(mapRunArn.lastIndexOf(':') + 1);
-        String manifestKey = output.path("ResultWriterDetails").path("Key").asText();
+        String manifestKey = output.path("ResultWriterDetails").path("Key").asString();
         assertTrue(manifestKey.startsWith("/csvJobs//" + mapRunId + "/"), manifestKey);
 
         ArgumentCaptor<String> keys = ArgumentCaptor.forClass(String.class);
@@ -310,7 +311,7 @@ class AslExecutorResultWriterTest {
 
         assertEquals("SUCCEEDED", execution.getStatus(), execution.getCause());
         JsonNode output = mapper.readTree(execution.getOutput());
-        assertEquals("jsonata-bucket", output.path("ResultWriterDetails").path("Bucket").asText());
+        assertEquals("jsonata-bucket", output.path("ResultWriterDetails").path("Bucket").asString());
         ArgumentCaptor<String> keys = ArgumentCaptor.forClass(String.class);
         verify(s3Service, Mockito.times(2))
                 .putObject(eq("jsonata-bucket"), keys.capture(), any(byte[].class), anyString(), any());
@@ -479,8 +480,8 @@ class AslExecutorResultWriterTest {
         assertEquals("SUCCEEDED", execution.getStatus(), execution.getCause());
         JsonNode output = mapper.readTree(execution.getOutput());
         assertEquals("States.ResultWriterFailed",
-                output.path("writerError").path("Error").asText());
-        assertTrue(output.path("writerError").path("Cause").asText()
+                output.path("writerError").path("Error").asString());
+        assertTrue(output.path("writerError").path("Cause").asString()
                 .contains("Destination bucket does not exist"), output.toString());
     }
 
@@ -561,7 +562,7 @@ class AslExecutorResultWriterTest {
             }
         }
         assertFalse(resultKey == null, "JSONL serialization should retain AWS's .json result-file name");
-        assertTrue(out.path("ResultWriterDetails").path("Key").asText().endsWith("/manifest.json"));
+        assertTrue(out.path("ResultWriterDetails").path("Key").asString().endsWith("/manifest.json"));
     }
 
     private Execution execution(StateMachine machine, String name, String input) {

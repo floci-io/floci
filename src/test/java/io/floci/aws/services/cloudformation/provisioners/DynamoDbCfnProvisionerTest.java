@@ -1,8 +1,8 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
@@ -11,11 +11,14 @@ import io.floci.aws.services.dynamodb.DynamoDbService;
 import io.floci.aws.services.dynamodb.backend.NativeDynamoDbBackend;
 import io.floci.aws.services.dynamodb.model.TableDefinition;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static io.floci.aws.services.cloudformation.provisioners.DynamoDbCreateCalls.onDemandCreate;
@@ -56,16 +59,20 @@ class DynamoDbCfnProvisionerTest {
             + "{\"AttributeName\":\"expiresAt\",\"Enabled\":true}}";
 
     private final DynamoDbService dynamoDb = mock(DynamoDbService.class);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final NativeDynamoDbBackend backend = new NativeDynamoDbBackend(null, null, null, dynamoDb, null, null, mapper);
     private final DynamoDbCfnProvisioner provisioner = new DynamoDbCfnProvisioner(
             new DynamoDbFacade(backend, backend, new RegionResolver("us-east-1", "000000000000")));
 
     private ProvisionContext ctx() {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
+        when(engine.resolveJsonAttributeStrict(any())).thenAnswer(inv -> {
+            JsonNode node = inv.getArgument(0);
+            return node == null ? null : node.toString();
+        });
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
-            return node == null ? null : node.asText();
+            return node == null ? null : JsonNodes.asText(node);
         });
         when(engine.resolveNode(any())).thenAnswer(inv -> inv.getArgument(0));
         return new ProvisionContext(engine, "us-east-1", "000000000000", "my-stack");
@@ -384,7 +391,7 @@ class DynamoDbCfnProvisionerTest {
             if (node != null && node.has("Ref")) {
                 return "true";
             }
-            return node == null ? null : node.asText();
+            return node == null ? null : node.asString();
         });
         StackResource r = resource("AWS::DynamoDB::Table", "Orders");
 
@@ -445,6 +452,106 @@ class DynamoDbCfnProvisionerTest {
                 updateCtx(TABLE_NAME, "{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\"}"));
 
         verify(dynamoDb, never()).updateTimeToLive(anyString(), any(), anyBoolean(), anyString());
+    }
+
+    private static final String POLICY_PROPS = "{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\","
+            + "\"ResourcePolicy\":{\"PolicyDocument\":{\"Version\":\"2012-10-17\"}}}";
+
+    private static final String DOCUMENT = "{\"Version\":\"2012-10-17\"}";
+
+    @Test
+    void createWithAResourcePolicyAttachesItsDocument() throws Exception {
+        when(onDemandCreate(dynamoDb)).thenReturn(table(false));
+        StackResource r = resource("AWS::DynamoDB::Table", "Orders");
+
+        provisioner.provision(r, props(POLICY_PROPS), ctx());
+
+        verify(dynamoDb).putResourcePolicy(TABLE_NAME, "{\"Version\":\"2012-10-17\"}", "us-east-1");
+    }
+
+    @Test
+    void updateThatRemovesTheResourcePolicyBlockDetachesIt() throws Exception {
+        existingTable(table(false));
+        when(dynamoDb.resourcePolicyOf(TABLE_NAME, "us-east-1")).thenReturn(Optional.of("{}"));
+        StackResource r = resource("AWS::DynamoDB::Table", "Orders");
+        r.setPhysicalId(TABLE_NAME);
+
+        provisioner.provision(r, props("{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\"}"),
+                updateCtx(TABLE_NAME, POLICY_PROPS));
+
+        verify(dynamoDb).deleteResourcePolicy(TABLE_NAME, null, "us-east-1");
+    }
+
+    @Test
+    void updateOfAStackThatNeverDeclaredAResourcePolicyLeavesItAlone() throws Exception {
+        existingTable(table(false));
+        when(dynamoDb.resourcePolicyOf(TABLE_NAME, "us-east-1")).thenReturn(Optional.of("{}"));
+        StackResource r = resource("AWS::DynamoDB::Table", "Orders");
+        r.setPhysicalId(TABLE_NAME);
+
+        provisioner.provision(r, props("{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\","
+                + "\"Tags\":[{\"Key\":\"env\",\"Value\":\"prod\"}]}"),
+                updateCtx(TABLE_NAME, "{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\"}"));
+
+        verify(dynamoDb, never()).putResourcePolicy(anyString(), anyString(), anyString());
+        verify(dynamoDb, never()).deleteResourcePolicy(anyString(), any(), anyString());
+    }
+
+    @Test
+    void updateThatLeavesTheResourcePolicyBlockAsItWasDoesNotWriteIt() throws Exception {
+        existingTable(table(false));
+        StackResource r = resource("AWS::DynamoDB::Table", "Orders");
+        r.setPhysicalId(TABLE_NAME);
+        r.getAttributes().put(DynamoDbCfnProvisioner.APPLIED_POLICY_ATTR, DOCUMENT);
+
+        provisioner.provision(r, props(POLICY_PROPS), updateCtx(TABLE_NAME, POLICY_PROPS));
+
+        verify(dynamoDb, never()).putResourcePolicy(anyString(), anyString(), anyString());
+        verify(dynamoDb, never()).deleteResourcePolicy(anyString(), any(), anyString());
+    }
+
+    /** A document whose template text is unchanged still changes when a reference in it resolves to a new value. */
+    @Test
+    void updateWhoseUnchangedBlockResolvesToANewDocumentWritesIt() throws Exception {
+        existingTable(table(false));
+        StackResource r = resource("AWS::DynamoDB::Table", "Orders");
+        r.setPhysicalId(TABLE_NAME);
+        r.getAttributes().put(DynamoDbCfnProvisioner.APPLIED_POLICY_ATTR, "{\"Version\":\"old-role\"}");
+
+        provisioner.provision(r, props(POLICY_PROPS), updateCtx(TABLE_NAME, POLICY_PROPS));
+
+        verify(dynamoDb).putResourcePolicy(TABLE_NAME, DOCUMENT, "us-east-1");
+        assertEquals(DOCUMENT, r.getAttributes().get(DynamoDbCfnProvisioner.APPLIED_POLICY_ATTR));
+    }
+
+    @Test
+    void aResourcePolicyWithAnUnresolvedReferenceFailsBeforeTheTableIsCreated() throws Exception {
+        StackResource r = resource("AWS::DynamoDB::Table", "Orders");
+        JsonNode props = props("{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\","
+                + "\"ResourcePolicy\":{\"PolicyDocument\":{\"Version\":\"2012-10-17\"}}}");
+        ProvisionContext ctx = ctx();
+        when(ctx.engine().resolveJsonAttributeStrict(any())).thenThrow(
+                new AwsException("ValidationError", "Policy document contains unresolved CloudFormation intrinsics", 400));
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx));
+
+        assertEquals("ValidationError", e.getErrorCode());
+        verifyNoInteractions(dynamoDb);
+    }
+
+    @Test
+    void aResourcePolicyWithoutADocumentFailsModelValidationBeforeTheTableIsCreated() throws Exception {
+        StackResource r = resource("AWS::DynamoDB::Table", "Orders");
+        JsonNode props = props("{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\","
+                + "\"ResourcePolicy\":{}}");
+        ProvisionContext ctx = ctx();
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx));
+
+        assertEquals("InvalidRequest", e.getErrorCode());
+        assertEquals("Model validation failed (#/ResourcePolicy: required key [PolicyDocument] not found)",
+                e.getMessage());
+        verifyNoInteractions(dynamoDb);
     }
 
     @Test

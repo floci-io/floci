@@ -1,9 +1,7 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.redshiftdata.RedshiftDataService;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.InjectMock;
@@ -15,6 +13,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -34,7 +35,7 @@ class StepFunctionsRedshiftDataIntegrationTest {
     private static final String EXECUTE = "arn:aws:states:::aws-sdk:redshiftdata:executeStatement";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/test-role";
     private static final String ISO_INSTANT = "\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z";
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+    private static final ObjectMapper OBJECT_MAPPER = JacksonConfig.jsonMapper();
 
     @InjectMock
     RedshiftDataService redshiftDataService;
@@ -48,13 +49,13 @@ class StepFunctionsRedshiftDataIntegrationTest {
     void stubService() {
         when(redshiftDataService.executeStatement(any(JsonNode.class), anyString())).thenAnswer(invocation -> {
             JsonNode request = invocation.getArgument(0);
-            if ("fail".equals(request.path("Sql").asText())) {
+            if ("fail".equals(request.path("Sql").asString())) {
                 throw new AwsException("ValidationException", "synthetic failure", 400);
             }
             ObjectNode response = OBJECT_MAPPER.createObjectNode();
             response.put("Id", "stmt-1");
             response.put("CreatedAt", 1_700_000_000.5);
-            response.put("Database", request.path("Database").asText());
+            response.put("Database", request.path("Database").asString());
             response.put("HasResultSet", true);
             return response;
         });
@@ -91,17 +92,17 @@ class StepFunctionsRedshiftDataIntegrationTest {
                 """.replace("RESOURCE", EXECUTE);
 
         JsonNode result = OBJECT_MAPPER.readTree(succeedingOutput(definition, "{}"));
-        assertEquals("stmt-1", result.path("Id").asText());
-        assertEquals("dev", result.path("Database").asText());
+        assertEquals("stmt-1", result.path("Id").asString());
+        assertEquals("dev", result.path("Database").asString());
         assertTrue(result.path("HasResultSet").asBoolean());
-        assertTrue(result.path("CreatedAt").asText().matches(ISO_INSTANT),
+        assertTrue(result.path("CreatedAt").asString().matches(ISO_INSTANT),
                 "CreatedAt is not the SDK's ISO-8601 rendering: " + result.path("CreatedAt"));
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         ArgumentCaptor<String> region = ArgumentCaptor.forClass(String.class);
         verify(redshiftDataService).executeStatement(request.capture(), region.capture());
-        assertEquals("select 1", request.getValue().path("Sql").asText());
-        assertEquals("analytics", request.getValue().path("ClusterIdentifier").asText());
+        assertEquals("select 1", request.getValue().path("Sql").asString());
+        assertEquals("analytics", request.getValue().path("ClusterIdentifier").asString());
         assertEquals("us-east-1", region.getValue());
     }
 
@@ -126,7 +127,7 @@ class StepFunctionsRedshiftDataIntegrationTest {
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(redshiftDataService).executeStatement(request.capture(), anyString());
-        assertEquals("wg-1", request.getValue().path("WorkgroupName").asText());
+        assertEquals("wg-1", request.getValue().path("WorkgroupName").asString());
         assertTrue(request.getValue().path("ClusterIdentifier").isMissingNode());
     }
 
@@ -158,17 +159,17 @@ class StepFunctionsRedshiftDataIntegrationTest {
         when(redshiftDataService.listStatements(any(JsonNode.class))).thenReturn(source);
         JsonNode result = OBJECT_MAPPER.readTree(succeedingOutput(definition, "{}"));
         JsonNode statement = result.path("Statements").path(0);
-        assertEquals("2023-11-14T22:13:20.500Z", statement.path("CreatedAt").asText());
-        assertEquals("2023-11-14T22:13:21.000Z", statement.path("UpdatedAt").asText());
+        assertEquals("2023-11-14T22:13:20.500Z", statement.path("CreatedAt").asString());
+        assertEquals("2023-11-14T22:13:21.000Z", statement.path("UpdatedAt").asString());
         JsonNode subStatement = statement.path("SubStatements").path(0);
-        assertEquals("2023-11-14T22:13:22.250Z", subStatement.path("CreatedAt").asText());
+        assertEquals("2023-11-14T22:13:22.250Z", subStatement.path("CreatedAt").asString());
         assertEquals(7, subStatement.path("ResultRows").asInt());
         JsonNode item = subStatement.path("Metadata").path("Items").path(0);
-        assertEquals("2023-11-14T22:13:23.125Z", item.path("UpdatedAt").asText());
-        assertEquals("select 1", item.path("Sql").asText());
+        assertEquals("2023-11-14T22:13:23.125Z", item.path("UpdatedAt").asString());
+        assertEquals("select 1", item.path("Sql").asString());
         assertEquals(original.path("Statements").path(0).path("SubStatements").path(0)
                 .path("Metadata").path("Items").path(0).path("Nested"), item.path("Nested"));
-        assertEquals("retained", result.path("NextToken").asText());
+        assertEquals("retained", result.path("NextToken").asString());
         assertEquals(original, source, "Rendering must not mutate the Data API response");
         assertTrue(source.path("Statements").path(0).path("CreatedAt").isNumber());
         assertTrue(source.path("Statements").path(0).path("SubStatements").path(0)
@@ -199,7 +200,7 @@ class StepFunctionsRedshiftDataIntegrationTest {
                 """.replace("RESOURCE", EXECUTE);
 
         JsonNode result = OBJECT_MAPPER.readTree(succeedingOutput(definition, "{}"));
-        assertEquals("RedshiftData.ValidationException", result.path("Error").asText());
+        assertEquals("RedshiftData.ValidationException", result.path("Error").asString());
     }
 
     @ParameterizedTest

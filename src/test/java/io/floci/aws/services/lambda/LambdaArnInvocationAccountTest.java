@@ -1,16 +1,16 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.lambda.model.LambdaAlias;
 import io.floci.aws.services.lambda.model.LambdaFunction;
 import io.floci.aws.services.lambda.zip.CodeStore;
 import io.floci.aws.services.lambda.zip.ZipExtractor;
+import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 
 import java.nio.file.Path;
@@ -78,7 +78,7 @@ class LambdaArnInvocationAccountTest {
                 null,
                 null,
                 null,
-                new ObjectMapper());
+                JacksonConfig.jsonMapper());
 
         InvokeResult result = service.invokeArn(functionArn, "{}".getBytes(), InvocationType.Event);
 
@@ -142,7 +142,7 @@ class LambdaArnInvocationAccountTest {
                 null,
                 null,
                 null,
-                new ObjectMapper());
+                JacksonConfig.jsonMapper());
 
         InvokeResult versionResult = service.invokeArn(
                 functionArn + ":7", "{}".getBytes(), InvocationType.Event);
@@ -316,6 +316,6 @@ class LambdaArnInvocationAccountTest {
                 null,
                 null,
                 null,
-                new ObjectMapper());
+                JacksonConfig.jsonMapper());
     }
 }

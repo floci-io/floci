@@ -6,8 +6,12 @@ import io.floci.aws.services.cloudfront.model.ConnectionGroup;
 import io.floci.aws.services.cloudfront.model.ContinuousDeploymentPolicy;
 import io.floci.aws.services.cloudfront.model.Distribution;
 import io.floci.aws.services.cloudfront.model.DistributionTenant;
+import jakarta.ws.rs.core.MultivaluedHashMap;
 import jakarta.ws.rs.core.Response;
+import jakarta.ws.rs.core.UriInfo;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 
 import java.nio.charset.StandardCharsets;
@@ -23,9 +27,28 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class CloudFrontControllerTest {
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "<Key/>"})
+    void malformedTagsAreRejectedBeforeKeyValueStoreCreationOrTagMutation(String key) {
+        CloudFrontService service = mock(CloudFrontService.class);
+        CloudFrontController controller = new CloudFrontController(service);
+        String tags = "<Tags><Items><Tag><Key>team</Key><Value>blue</Value></Tag><Tag>"
+                + key + "<Value>invalid</Value></Tag></Items></Tags>";
+        try (Response create = controller.createKeyValueStore(
+                "<CreateKeyValueStoreRequest><Name>invalid-tags</Name>" + tags + "</CreateKeyValueStoreRequest>");
+             Response tag = controller.tagging("Tag", "arn:aws:cloudfront::000000000000:key-value-store/store", tags)) {
+            for (Response response : List.of(create, tag)) {
+                assertEquals(400, response.getStatus());
+                assertEquals("InvalidTagging", XmlParser.extractFirst((String) response.getEntity(), "Code", null));
+            }
+            verifyNoInteractions(service);
+        }
+    }
 
     @Test
     void listDistributionsStopsAtTheExactEndOfASecondPage() {
@@ -188,7 +211,7 @@ class CloudFrontControllerTest {
             return d;
         });
 
-        try (Response created = controller.createDistribution(null, body)) {
+        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
             assertEquals(201, created.getStatus());
         }
 
@@ -229,7 +252,7 @@ class CloudFrontControllerTest {
             return d;
         });
 
-        try (Response created = controller.createDistribution(null, body)) {
+        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
             assertEquals(201, created.getStatus());
         }
 
@@ -274,7 +297,7 @@ class CloudFrontControllerTest {
             return d;
         });
 
-        try (Response created = controller.createDistribution(null, body)) {
+        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
             assertEquals(201, created.getStatus());
         }
 
@@ -325,7 +348,7 @@ class CloudFrontControllerTest {
             d.setEtag("etag-2");
             return d;
         });
-        try (Response created = controller.createDistribution(null, body)) {
+        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
             assertEquals(201, created.getStatus());
         }
         when(service.getDistribution("dist-2")).thenReturn(captor.getValue());
@@ -364,7 +387,7 @@ class CloudFrontControllerTest {
             d.setEtag("etag-3");
             return d;
         });
-        try (Response created = controller.createDistribution(null, body)) {
+        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
             assertEquals(201, created.getStatus());
         }
         when(service.getDistribution("dist-3")).thenReturn(captor.getValue());
@@ -391,7 +414,7 @@ class CloudFrontControllerTest {
                 </LambdaFunctionAssociation></Items></LambdaFunctionAssociations>
                 """);
 
-        try (Response created = controller.createDistribution(null, body)) {
+        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
             assertEquals(400, created.getStatus());
             assertTrue(((String) created.getEntity()).contains("InvalidArgument"));
         }
@@ -409,7 +432,7 @@ class CloudFrontControllerTest {
                 </LambdaFunctionAssociation></Items></LambdaFunctionAssociations>
                 """);
 
-        try (Response created = controller.createDistribution(null, body)) {
+        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
             assertEquals(400, created.getStatus());
             assertTrue(((String) created.getEntity()).contains("InconsistentQuantities"));
         }
@@ -431,7 +454,7 @@ class CloudFrontControllerTest {
             d.setEtag("etag-ssl");
             return d;
         });
-        try (Response created = controller.createDistribution(null, body)) {
+        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
             assertEquals(201, created.getStatus());
         }
         when(service.getDistribution("dist-ssl")).thenReturn(captor.getValue());
@@ -465,7 +488,7 @@ class CloudFrontControllerTest {
             d.setEtag("etag-ssl2");
             return d;
         });
-        try (Response created = controller.createDistribution(null, body)) {
+        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
             assertEquals(201, created.getStatus());
         }
         when(service.getDistribution("dist-ssl2")).thenReturn(captor.getValue());
@@ -492,7 +515,7 @@ class CloudFrontControllerTest {
                         + "<SslProtocol>TLSv1.2</SslProtocol>"
                         + "</Items></OriginSslProtocols></CustomOriginConfig>");
 
-        try (Response created = controller.createDistribution(null, body)) {
+        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
             assertEquals(400, created.getStatus());
             assertTrue(((String) created.getEntity()).contains("InconsistentQuantities"));
         }
@@ -508,7 +531,7 @@ class CloudFrontControllerTest {
                 "<OriginProtocolPolicy>https-only</OriginProtocolPolicy>"
                         + "<OriginReadTimeout>fast</OriginReadTimeout></CustomOriginConfig>");
 
-        try (Response created = controller.createDistribution(null, body)) {
+        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
             assertEquals(400, created.getStatus());
             assertTrue(((String) created.getEntity()).contains("InvalidOriginReadTimeout"));
         }
@@ -524,7 +547,7 @@ class CloudFrontControllerTest {
                 "<OriginProtocolPolicy>https-only</OriginProtocolPolicy></CustomOriginConfig>"
                         + "<ConnectionTimeout>fast</ConnectionTimeout>");
 
-        try (Response created = controller.createDistribution(null, body)) {
+        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
             assertEquals(400, created.getStatus());
             assertTrue(((String) created.getEntity()).contains("InvalidArgument"));
         }
@@ -542,7 +565,7 @@ class CloudFrontControllerTest {
                         + "<OriginReadTimeout>60</OriginReadTimeout></CustomOriginConfig>"
                         + "<ResponseCompletionTimeout>60</ResponseCompletionTimeout>");
 
-        try (Response created = controller.createDistribution(null, body)) {
+        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
             assertEquals(201, created.getStatus());
         }
     }
@@ -563,7 +586,7 @@ class CloudFrontControllerTest {
             d.setEtag("etag-fv");
             return d;
         });
-        try (Response created = controller.createDistribution(null, body)) {
+        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
             assertEquals(201, created.getStatus());
         }
         when(service.getDistribution("dist-fv")).thenReturn(captor.getValue());
@@ -597,7 +620,7 @@ class CloudFrontControllerTest {
             d.setEtag("etag-ttl0");
             return d;
         });
-        try (Response created = controller.createDistribution(null, body)) {
+        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
             assertEquals(201, created.getStatus());
         }
         when(service.getDistribution("dist-ttl0")).thenReturn(captor.getValue());
@@ -626,7 +649,7 @@ class CloudFrontControllerTest {
             d.setEtag("etag-ttlabsent");
             return d;
         });
-        try (Response created = controller.createDistribution(null, body)) {
+        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
             assertEquals(201, created.getStatus());
         }
         when(service.getDistribution("dist-ttlabsent")).thenReturn(captor.getValue());
@@ -664,7 +687,7 @@ class CloudFrontControllerTest {
             d.setEtag("etag-fvnames");
             return d;
         });
-        try (Response created = controller.createDistribution(null, body)) {
+        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
             assertEquals(201, created.getStatus());
         }
         when(service.getDistribution("dist-fvnames")).thenReturn(captor.getValue());
@@ -734,7 +757,7 @@ class CloudFrontControllerTest {
             return d;
         });
 
-        try (Response created = controller.createDistribution(null, body)) {
+        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
             assertEquals(201, created.getStatus());
         }
 
@@ -765,7 +788,7 @@ class CloudFrontControllerTest {
             return d;
         });
 
-        try (Response created = controller.createDistribution(null, body)) {
+        try (Response created = controller.createDistribution(withoutQueryParameters(), body)) {
             assertEquals(201, created.getStatus());
         }
 
@@ -944,4 +967,11 @@ class CloudFrontControllerTest {
         policy.setId(id);
         return policy;
     }
+
+    private static UriInfo withoutQueryParameters() {
+        UriInfo uriInfo = mock(UriInfo.class);
+        when(uriInfo.getQueryParameters()).thenReturn(new MultivaluedHashMap<>());
+        return uriInfo;
+    }
+
 }

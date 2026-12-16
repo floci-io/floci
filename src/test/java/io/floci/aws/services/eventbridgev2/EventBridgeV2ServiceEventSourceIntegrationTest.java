@@ -1,7 +1,6 @@
 package io.floci.aws.services.eventbridgev2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
@@ -20,6 +19,8 @@ import software.amazon.awssdk.services.sqs.model.Message;
 import software.amazon.awssdk.services.sqs.model.QueueAttributeName;
 import software.amazon.awssdk.services.ssm.SsmClient;
 import software.amazon.awssdk.services.ssm.model.ParameterType;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -35,7 +36,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class EventBridgeV2ServiceEventSourceIntegrationTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ACCOUNT = "000000000000";
     private static final String ROLE = "arn:aws:iam::000000000000:role/EventBusDelivery";
 
@@ -83,22 +84,22 @@ class EventBridgeV2ServiceEventSourceIntegrationTest {
             });
             JsonNode body = MAPPER.readTree(received.getFirst().body());
             JsonNode data = body.path("Data");
-            assertEquals("aws.ssm", data.path("source").asText());
-            assertEquals("Parameter Store Change", data.path("detail-type").asText());
+            assertEquals("aws.ssm", data.path("source").asString());
+            assertEquals("Parameter Store Change", data.path("detail-type").asString());
             assertTrue(body.path("Metadata").isObject() && body.path("Metadata").isEmpty(), body.toString());
             JsonNode system = body.path("SystemMetadata");
             List<String> keys = new ArrayList<>();
-            system.fieldNames().forEachRemaining(keys::add);
+            system.propertyNames().iterator().forEachRemaining(keys::add);
             assertEquals(List.of("EventGroupId", "DeduplicationId", "ContentType", "aws:IngestionTime", "aws:Source",
                     "aws:DetailType", "aws:EventId", "aws:SequenceNumber", "aws:DeliveryType"), keys);
-            assertEquals(data.path("id").asText(), system.path("EventGroupId").asText());
-            assertEquals(data.path("id").asText(), system.path("DeduplicationId").asText());
-            assertEquals("application/eventbridge+json", system.path("ContentType").asText());
-            assertTrue(system.path("aws:IngestionTime").asText().matches("\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z"),
+            assertEquals(data.path("id").asString(), system.path("EventGroupId").asString());
+            assertEquals(data.path("id").asString(), system.path("DeduplicationId").asString());
+            assertEquals("application/eventbridge+json", system.path("ContentType").asString());
+            assertTrue(system.path("aws:IngestionTime").asString().matches("\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d\\.\\d{3}Z"),
                     system.toString());
-            assertEquals("aws.ssm", system.path("aws:Source").asText());
-            assertEquals("Parameter Store Change", system.path("aws:DetailType").asText());
-            assertEquals("LIVE", system.path("aws:DeliveryType").asText());
+            assertEquals("aws.ssm", system.path("aws:Source").asString());
+            assertEquals("Parameter Store Change", system.path("aws:DetailType").asString());
+            assertEquals("LIVE", system.path("aws:DeliveryType").asString());
 
             events.deleteEventSource(request -> request.eventSourceArn(sourceArn));
             assertThrows(ResourceNotFoundException.class,

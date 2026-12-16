@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshift;
 
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.RestAssured;
@@ -16,7 +17,6 @@ import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -244,7 +244,7 @@ class RedshiftIntegrationsDockerNightlyIntegrationTest {
     /** The item's {@code note} read the way a SUPER path is read on Redshift, or null when the row is gone. */
     private static String currentNote(int port, String tableName, String id) throws SQLException {
         String url = "jdbc:postgresql://127.0.0.1:" + port + "/dev";
-        try (Connection connection = DriverManager.getConnection(url, "admin", "password123");
+        try (Connection connection = JdbcConnections.open(url, "admin", "password123");
              PreparedStatement statement = connection.prepareStatement(
                      "SELECT value->'note'->>'S' FROM public.\"" + tableName + "\" WHERE id = ?")) {
             statement.setString(1, id);
@@ -265,7 +265,7 @@ class RedshiftIntegrationsDockerNightlyIntegrationTest {
     private static boolean landingTableHasBackfilledRow(int port, String landingTable, String itemId)
             throws SQLException {
         String url = "jdbc:postgresql://127.0.0.1:" + port + "/dev";
-        try (Connection connection = DriverManager.getConnection(url, "admin", "password123");
+        try (Connection connection = JdbcConnections.open(url, "admin", "password123");
              Statement statement = connection.createStatement();
              ResultSet rows = statement.executeQuery("SELECT new_image_json FROM " + landingTable
                      + " WHERE event_id LIKE 'backfill#%'")) {

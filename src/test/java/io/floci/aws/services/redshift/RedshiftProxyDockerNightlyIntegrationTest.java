@@ -1,5 +1,6 @@
 package io.floci.aws.services.redshift;
 
+import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.redshift.model.Cluster;
 import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
@@ -8,7 +9,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
@@ -70,7 +70,7 @@ class RedshiftProxyDockerNightlyIntegrationTest {
             assertThrows(SQLException.class, () -> statement.executeQuery("SELECT 1"));
         }
         assertThrows(SQLException.class,
-                () -> DriverManager.getConnection(jdbcUrl(cluster), "admin", "Secret123"));
+                () -> JdbcConnections.open(jdbcUrl(cluster), "admin", "Secret123"));
         assertEquals("available", service.resumeCluster(clusterId).getClusterStatus());
         assertEquals(port, cluster.getEndpoint().getPort());
         try (Connection connection = waitForConnection(cluster, "admin", "Secret123");
@@ -85,7 +85,7 @@ class RedshiftProxyDockerNightlyIntegrationTest {
             assertTrue(result.next());
         }
         assertThrows(SQLException.class,
-                () -> DriverManager.getConnection(jdbcUrl(cluster), "admin", "wrong-password"));
+                () -> JdbcConnections.open(jdbcUrl(cluster), "admin", "wrong-password"));
     }
 
     @Test
@@ -99,7 +99,7 @@ class RedshiftProxyDockerNightlyIntegrationTest {
         }
 
         assertThrows(SQLException.class, () ->
-                DriverManager.getConnection(jdbcUrl(cluster), "admin", "wrong-password"));
+                JdbcConnections.open(jdbcUrl(cluster), "admin", "wrong-password"));
     }
 
     @Test
@@ -115,8 +115,8 @@ class RedshiftProxyDockerNightlyIntegrationTest {
         service.modifyCluster(clusterId, null, null, "Rotated123", null, null);
 
         assertThrows(SQLException.class, () ->
-                DriverManager.getConnection(jdbcUrl(cluster), "admin", "Secret123"));
-        try (Connection conn = DriverManager.getConnection(jdbcUrl(cluster), "admin", "Rotated123")) {
+                JdbcConnections.open(jdbcUrl(cluster), "admin", "Secret123"));
+        try (Connection conn = JdbcConnections.open(jdbcUrl(cluster), "admin", "Rotated123")) {
             assertTrue(conn.isValid(5));
         }
     }

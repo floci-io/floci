@@ -1,9 +1,8 @@
 package io.floci.aws.services.iot;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.iot.model.IotAuthorizer;
 import jakarta.inject.Inject;
@@ -20,6 +19,9 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 /**
  * REST-JSON routes for AWS IoT custom authorizers: CreateAuthorizer, DescribeAuthorizer,
@@ -28,7 +30,7 @@ import jakarta.ws.rs.core.Response;
  * shapes the AWS SDKs use.
  */
 @Path("/")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class IotAuthorizerController {
 
@@ -106,7 +108,7 @@ public class IotAuthorizerController {
     @Path("/default-authorizer")
     public Response setDefaultAuthorizer(@Context HttpHeaders headers, String body) {
         return Response.ok(nameAndArn(authorizerService.setDefaultAuthorizer(
-                IotRequestBody.read(objectMapper, body).path("authorizerName").asText(null),
+                JsonNodes.asText(IotRequestBody.read(objectMapper, body).path("authorizerName"), null),
                 regionResolver.resolveRegion(headers)))).build();
     }
 

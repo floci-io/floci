@@ -1,13 +1,14 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 
 import java.util.List;
 import java.util.Map;
@@ -19,6 +20,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -26,7 +28,7 @@ class StepFunctionsEventPublisherTest {
 
     private static final String SM_ARN = "arn:aws:states:eu-west-1:111122223333:stateMachine:jobs";
     private static final String EXEC_ARN = "arn:aws:states:eu-west-1:111122223333:execution:jobs:run-1";
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
     private final EventBridgeService eventBridge = mock(EventBridgeService.class);
     private final StepFunctionsEventPublisher publisher = new StepFunctionsEventPublisher(
@@ -56,23 +58,23 @@ class StepFunctionsEventPublisherTest {
 
     @Test
     void runningEventCarriesAwsEnvelopeAndExecutionFields() throws Exception {
-        publisher.emitStatusChange(execution("RUNNING"));
+        publisher.emitStatusChange(execution("RUNNING"), false);
 
         Map<String, Object> entry = captureEntry();
         assertEquals("aws.states", entry.get("Source"));
         assertEquals("Step Functions Execution Status Change", entry.get("DetailType"));
         ArrayNode resources = (ArrayNode) entry.get("Resources");
         assertEquals(1, resources.size());
-        assertEquals(EXEC_ARN, resources.get(0).asText());
+        assertEquals(EXEC_ARN, resources.get(0).asString());
 
         JsonNode detail = detailOf(entry);
-        assertEquals(EXEC_ARN, detail.path("executionArn").asText());
-        assertEquals(SM_ARN, detail.path("stateMachineArn").asText());
-        assertEquals("run-1", detail.path("name").asText());
-        assertEquals("RUNNING", detail.path("status").asText());
+        assertEquals(EXEC_ARN, detail.path("executionArn").asString());
+        assertEquals(SM_ARN, detail.path("stateMachineArn").asString());
+        assertEquals("run-1", detail.path("name").asString());
+        assertEquals("RUNNING", detail.path("status").asString());
         assertEquals(1_700_000_000_500L, detail.path("startDate").asLong());
         assertTrue(detail.path("stopDate").isNull());
-        assertEquals("{\"job\":1}", detail.path("input").asText());
+        assertEquals("{\"job\":1}", detail.path("input").asString());
         assertTrue(detail.path("inputDetails").path("included").asBoolean());
         assertTrue(detail.path("output").isNull());
         assertTrue(detail.path("outputDetails").isNull());
@@ -85,8 +87,8 @@ class StepFunctionsEventPublisherTest {
         assertTrue(detail.path("stateMachineAliasArn").isNull());
         assertTrue(detail.has("redriveDate"));
         assertEquals(0, detail.path("redriveCount").asInt());
-        assertEquals("NOT_REDRIVABLE", detail.path("redriveStatus").asText());
-        assertEquals("Execution is RUNNING and cannot be redriven", detail.path("redriveStatusReason").asText());
+        assertEquals("NOT_REDRIVABLE", detail.path("redriveStatus").asString());
+        assertEquals("Execution is RUNNING and cannot be redriven", detail.path("redriveStatusReason").asString());
     }
 
     @Test
@@ -95,14 +97,54 @@ class StepFunctionsEventPublisherTest {
         exec.setOutput("{\"done\":true}");
         exec.setStopDate(1_700_000_002.25);
 
-        publisher.emitStatusChange(exec);
+        publisher.emitStatusChange(exec, false);
 
         JsonNode detail = detailOf(captureEntry());
-        assertEquals("SUCCEEDED", detail.path("status").asText());
+        assertEquals("SUCCEEDED", detail.path("status").asString());
         assertEquals(1_700_000_002_250L, detail.path("stopDate").asLong());
-        assertEquals("{\"done\":true}", detail.path("output").asText());
+        assertEquals("{\"done\":true}", detail.path("output").asString());
         assertTrue(detail.path("outputDetails").path("included").asBoolean());
-        assertEquals("NOT_REDRIVABLE", detail.path("redriveStatus").asText());
+        assertEquals("NOT_REDRIVABLE", detail.path("redriveStatus").asString());
+    }
+
+    /**
+     * The guide: "Execution Input, Output, Error, and Cause will not be included for execution status change events
+     * for workflows that are encrypted using your customer managed AWS KMS key."
+     */
+    @Test
+    void aCustomerManagedKeyLeavesInputOutputErrorAndCauseOut() throws Exception {
+        Execution succeeded = execution("SUCCEEDED");
+        succeeded.setOutput("{\"done\":true}");
+        succeeded.setStopDate(1_700_000_002.25);
+        Execution failed = execution("FAILED");
+        failed.setError("Job.Broken");
+        failed.setCause("boom");
+        failed.setStopDate(1_700_000_003.0);
+        Execution timedOut = execution("TIMED_OUT");
+        timedOut.setStopDate(1_700_000_004.0);
+
+        for (Execution exec : List.of(succeeded, failed, timedOut)) {
+            publisher.emitStatusChange(exec, true);
+        }
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<Map<String, Object>>> cap = ArgumentCaptor.forClass(List.class);
+        verify(eventBridge, times(3)).putEvents(cap.capture(), eq("eu-west-1"));
+        for (List<Map<String, Object>> entries : cap.getAllValues()) {
+            JsonNode detail = detailOf(entries.getFirst());
+            String status = detail.path("status").asString();
+            assertTrue(detail.path("input").isNull(), status);
+            assertFalse(detail.path("inputDetails").path("included").asBoolean(true), status);
+            assertTrue(detail.path("output").isNull(), status);
+            assertTrue(detail.path("error").isNull(), status);
+            assertTrue(detail.path("cause").isNull(), status);
+            if ("SUCCEEDED".equals(status)) {
+                assertFalse(detail.path("outputDetails").path("included").asBoolean(true));
+            } else {
+                assertTrue(detail.path("outputDetails").isNull(), status);
+            }
+            assertTrue(detail.path("stopDate").asLong() > 0, status);
+        }
     }
 
     @Test
@@ -112,15 +154,15 @@ class StepFunctionsEventPublisherTest {
         exec.setCause("boom");
         exec.setStopDate(1_700_000_003.0);
 
-        publisher.emitStatusChange(exec);
+        publisher.emitStatusChange(exec, false);
 
         JsonNode detail = detailOf(captureEntry());
-        assertEquals("FAILED", detail.path("status").asText());
-        assertEquals("Job.Broken", detail.path("error").asText());
-        assertEquals("boom", detail.path("cause").asText());
+        assertEquals("FAILED", detail.path("status").asString());
+        assertEquals("Job.Broken", detail.path("error").asString());
+        assertEquals("boom", detail.path("cause").asString());
         assertTrue(detail.path("output").isNull());
-        assertEquals("REDRIVABLE", detail.path("redriveStatus").asText());
-        assertEquals("Execution is FAILED and is redrivable", detail.path("redriveStatusReason").asText());
+        assertEquals("REDRIVABLE", detail.path("redriveStatus").asString());
+        assertEquals("Execution is FAILED and is redrivable", detail.path("redriveStatusReason").asString());
     }
 
     @Test
@@ -128,13 +170,13 @@ class StepFunctionsEventPublisherTest {
         Execution exec = execution("TIMED_OUT");
         exec.setStopDate(1_700_000_004.0);
 
-        publisher.emitStatusChange(exec);
+        publisher.emitStatusChange(exec, false);
 
         JsonNode detail = detailOf(captureEntry());
-        assertEquals("TIMED_OUT", detail.path("status").asText());
-        assertEquals("States.Timeout", detail.path("error").asText());
-        assertEquals("REDRIVABLE", detail.path("redriveStatus").asText());
-        assertEquals("Execution is TIMED_OUT and is redrivable", detail.path("redriveStatusReason").asText());
+        assertEquals("TIMED_OUT", detail.path("status").asString());
+        assertEquals("States.Timeout", detail.path("error").asString());
+        assertEquals("REDRIVABLE", detail.path("redriveStatus").asString());
+        assertEquals("Execution is TIMED_OUT and is redrivable", detail.path("redriveStatusReason").asString());
     }
 
     @Test
@@ -142,12 +184,12 @@ class StepFunctionsEventPublisherTest {
         Execution exec = execution("ABORTED");
         exec.setStopDate(1_700_000_005.0);
 
-        publisher.emitStatusChange(exec);
+        publisher.emitStatusChange(exec, false);
 
         JsonNode detail = detailOf(captureEntry());
-        assertEquals("ABORTED", detail.path("status").asText());
-        assertEquals("NOT_REDRIVABLE", detail.path("redriveStatus").asText());
-        assertEquals("Execution is ABORTED and cannot be redriven", detail.path("redriveStatusReason").asText());
+        assertEquals("ABORTED", detail.path("status").asString());
+        assertEquals("NOT_REDRIVABLE", detail.path("redriveStatus").asString());
+        assertEquals("Execution is ABORTED and cannot be redriven", detail.path("redriveStatusReason").asString());
         assertTrue(detail.path("outputDetails").isNull());
     }
 
@@ -156,7 +198,7 @@ class StepFunctionsEventPublisherTest {
         Execution exec = execution("RUNNING");
         exec.setInput(payloadOfSize(StepFunctionsEventPublisher.MAX_PAYLOAD_BYTES + 1));
 
-        publisher.emitStatusChange(exec);
+        publisher.emitStatusChange(exec, false);
 
         JsonNode detail = detailOf(captureEntry());
         assertTrue(detail.path("input").isNull());
@@ -169,10 +211,10 @@ class StepFunctionsEventPublisherTest {
         String input = payloadOfSize(StepFunctionsEventPublisher.MAX_PAYLOAD_BYTES);
         exec.setInput(input);
 
-        publisher.emitStatusChange(exec);
+        publisher.emitStatusChange(exec, false);
 
         JsonNode detail = detailOf(captureEntry());
-        assertEquals(input, detail.path("input").asText());
+        assertEquals(input, detail.path("input").asString());
         assertTrue(detail.path("inputDetails").path("included").asBoolean());
     }
 
@@ -185,12 +227,12 @@ class StepFunctionsEventPublisherTest {
         String output = payloadOfSize(half);
         exec.setOutput(output);
 
-        publisher.emitStatusChange(exec);
+        publisher.emitStatusChange(exec, false);
 
         JsonNode detail = detailOf(captureEntry());
         assertTrue(detail.path("input").isNull());
         assertFalse(detail.path("inputDetails").path("included").asBoolean());
-        assertEquals(output, detail.path("output").asText());
+        assertEquals(output, detail.path("output").asString());
         assertTrue(detail.path("outputDetails").path("included").asBoolean());
     }
 
@@ -200,7 +242,7 @@ class StepFunctionsEventPublisherTest {
         exec.setStopDate(1_700_000_002.0);
         exec.setOutput(payloadOfSize(StepFunctionsEventPublisher.MAX_PAYLOAD_BYTES + 1));
 
-        publisher.emitStatusChange(exec);
+        publisher.emitStatusChange(exec, false);
 
         JsonNode detail = detailOf(captureEntry());
         assertTrue(detail.path("output").isNull());
@@ -214,7 +256,7 @@ class StepFunctionsEventPublisherTest {
         long quotes = StepFunctionsEventPublisher.MAX_PAYLOAD_BYTES / 2 + 1;
         exec.setInput("\"".repeat((int) quotes));
 
-        publisher.emitStatusChange(exec);
+        publisher.emitStatusChange(exec, false);
 
         JsonNode detail = detailOf(captureEntry());
         assertFalse(detail.path("inputDetails").path("included").asBoolean());
@@ -231,18 +273,18 @@ class StepFunctionsEventPublisherTest {
         exec.setStateMachineVersionArn(SM_ARN + ":3");
         exec.setStateMachineAliasArn(SM_ARN + ":prod");
 
-        publisher.emitStatusChange(exec);
+        publisher.emitStatusChange(exec, false);
 
         JsonNode detail = detailOf(captureEntry());
-        assertEquals(SM_ARN + ":3", detail.path("stateMachineVersionArn").asText());
-        assertEquals(SM_ARN + ":prod", detail.path("stateMachineAliasArn").asText());
+        assertEquals(SM_ARN + ":3", detail.path("stateMachineVersionArn").asString());
+        assertEquals(SM_ARN + ":prod", detail.path("stateMachineAliasArn").asString());
     }
 
     @Test
     void putEventsFailureIsSwallowed() {
         when(eventBridge.putEvents(any(), anyString())).thenThrow(new RuntimeException("bus down"));
 
-        publisher.emitStatusChange(execution("RUNNING"));
+        publisher.emitStatusChange(execution("RUNNING"), false);
     }
 
     @Test

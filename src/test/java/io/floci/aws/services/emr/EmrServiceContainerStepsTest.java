@@ -1,12 +1,12 @@
 package io.floci.aws.services.emr;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.ContainerTeardown;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SparkConnectProxy;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.emr.model.EmrCluster;
 import io.floci.aws.services.emr.model.EmrErrorDetail;
@@ -22,6 +22,9 @@ import io.floci.aws.services.iam.model.InstanceProfile;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.util.ArrayList;
@@ -41,6 +44,7 @@ import java.util.function.Function;
 import static io.floci.aws.services.emr.EmrServiceFixture.ACCOUNT;
 import static io.floci.aws.services.emr.EmrServiceFixture.REGION;
 import static io.floci.aws.services.emr.EmrServiceFixture.cluster;
+import static io.floci.aws.services.emr.EmrServiceFixture.group;
 import static io.floci.aws.services.emr.EmrServiceFixture.stepStates;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -69,7 +73,13 @@ class EmrServiceContainerStepsTest {
     private static final String DRIVER_FAILED = "The Spark driver exited with code 1.";
     private static final String INSTALL = "s3://bucket/bootstrap/install.sh";
     private static final String PIG = "[{\"Name\": \"Hadoop\"}, {\"Name\": \"Pig\"}]";
+    private static final String FLINK = "[{\"Name\": \"Hadoop\"}, {\"Name\": \"Flink\"}]";
+    private static final String SQOOP = "[{\"Name\": \"Hadoop\"}, {\"Name\": \"Sqoop\"}]";
     private static final String TRINO = "[{\"Name\": \"Trino\"}]";
+    // A cluster's classifications that put its HBase's root folder in S3 (Release Guide, "HBase on Amazon S3").
+    private static final String HBASE_ON_S3 = """
+            [{"Classification": "hbase", "Properties": {"hbase.emr.storageMode": "s3"}},
+             {"Classification": "hbase-site", "Properties": {"hbase.rootdir": "s3://tables/hbase/"}}]""";
     private static final String ERROR_CODE_PAGES = "https://docs.aws.amazon.com/emr/latest/ManagementGuide/";
     // The id of the image a bootstrap kept, which the cluster's steps run in.
     private static final String IMAGE = "sha256:" + "2".repeat(64);
@@ -199,10 +209,10 @@ class EmrServiceContainerStepsTest {
         assertEquals("RUNNING", service.describeStep(cluster.getId(), cluster.getSteps().get(1).getId()).getState());
         // The step's FAILED, then the next one's RUNNING.
         JsonNode event = fixture.published.get(fixture.published.size() - 2).path("detail");
-        assertEquals("FAILED", event.path("state").asText());
-        assertEquals("ERROR", event.path("severity").asText());
+        assertEquals("FAILED", event.path("state").asString());
+        assertEquals("ERROR", event.path("severity").asString());
         assertEquals("Step " + failedId + " (breaks) in Amazon EMR cluster " + cluster.getId() + " (continuing) failed"
-                + " at 2026-01-01 00:00 UTC.", event.path("message").asText());
+                + " at 2026-01-01 00:00 UTC.", event.path("message").asString());
         runner.outcome = SparkJobRunner.Outcome.exitedWith(0);
         fixture.runStepThread();
         assertEquals("WAITING", service.describeCluster(cluster.getId()).getState());
@@ -225,11 +235,11 @@ class EmrServiceContainerStepsTest {
         assertEquals(List.of("STARTING", "PENDING breaks", "PENDING never", "RUNNING breaks", "FAILED breaks",
                 "CANCELLED never", "TERMINATED_WITH_ERRORS"), fixture.states());
         JsonNode event = fixture.published.get(fixture.published.size() - 1).path("detail");
-        assertEquals("CRITICAL", event.path("severity").asText());
+        assertEquals("CRITICAL", event.path("severity").asString());
         assertEquals("{\"code\":\"STEP_FAILURE\",\"message\":\"Shut down as step failed\"}",
-                event.path("stateChangeReason").asText());
+                event.path("stateChangeReason").asString());
         assertEquals("Amazon EMR Cluster " + cluster.getId() + " (doomed) has terminated with errors at"
-                + " 2026-01-01 00:00 UTC with a reason of STEP_FAILURE.", event.path("message").asText());
+                + " 2026-01-01 00:00 UTC with a reason of STEP_FAILURE.", event.path("message").asString());
     }
 
     @Test
@@ -480,6 +490,17 @@ class EmrServiceContainerStepsTest {
         assertEquals(2, fixture.clusterStorage.resizes.get(0).replication());
     }
 
+    // A running cluster of a primary node, a core node and {@code tasks} task nodes, which its first step has started.
+    private EmrCluster runningWithTasks(String name, int tasks) {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrCluster requested = cluster(name, true, sparkStep("report", "CONTINUE"));
+        requested.setInstanceGroups(new ArrayList<>(List.of(group("MASTER", 1), group("CORE", 1),
+                group("TASK", tasks))));
+        EmrCluster cluster = service.runJobFlow(requested, REGION);
+        fixture.runStepThread();
+        return cluster;
+    }
+
     @Test
     void aResizeReachesTheNodesOnceAStepHasStartedThem() {
         fixture.clusterStorage.ownNetwork = true;
@@ -518,6 +539,358 @@ class EmrServiceContainerStepsTest {
         service.addInstanceFleet(cluster.getId(), fleet("TASK", 1, 0));
         fixture.runStepThread();
         assertEquals(3, fixture.clusterStorage.resizes.get(1).nodes().size());
+    }
+
+    /**
+     * "When you make a change to the number of nodes, the Status of the instance group updates. When the change you
+     * requested is complete, the Status is Running": RESIZING, its instances as they were, until its nodes have
+     * followed, with the guide's events of the resize started and done.
+     */
+    @Test
+    void aResizedGroupIsResizingUntilItsNodesHaveFollowed() {
+        EmrCluster cluster = runningWithTasks("resizing", 1);
+        String task = cluster.getInstanceGroups().get(2).getId();
+
+        service.modifyInstanceGroups(cluster.getId(), REGION,
+                List.of(new EmrService.InstanceGroupModification(task, 3, null)));
+
+        EmrInstanceGroup resizing = service.describeCluster(cluster.getId()).getInstanceGroups().get(2);
+        assertEquals("RESIZING", resizing.getState());
+        assertEquals(3, resizing.getRequestedInstanceCount());
+        assertEquals(1, resizing.getRunningInstanceCount());
+        JsonNode started = fixture.published.getLast();
+        assertEquals("EMR Instance Group State Change", started.path("detail-type").asString());
+        assertEquals("RESIZING", started.path("detail").path("state").asString());
+        assertEquals(task, started.path("detail").path("instanceGroupId").asString());
+        assertTrue(started.path("detail").path("message").asString().endsWith(
+                "It is resizing from an instance count of 1 to 3."), started.toString());
+
+        fixture.runStepThread();
+
+        EmrInstanceGroup resized = service.describeCluster(cluster.getId()).getInstanceGroups().get(2);
+        assertEquals("RUNNING", resized.getState());
+        assertEquals(3, resized.getRunningInstanceCount());
+        JsonNode done = fixture.published.getLast();
+        assertEquals("EMR Instance Group State Change", done.path("detail-type").asString());
+        assertEquals("RUNNING", done.path("detail").path("state").asString());
+        assertEquals(3, done.path("detail").path("runningInstanceCount").asInt());
+        assertTrue(done.path("detail").path("message").asString().contains(
+                "is complete. It now has an instance count of 3."), done.toString());
+    }
+
+    /**
+     * A rule's resize holds the group's rules back while its nodes follow it, however long that takes, and its CoolDown
+     * counts from when it ends, as the API Reference has it, "after a scaling activity completes".
+     */
+    @Test
+    void aRulesResizeHoldsTheGroupsRulesBackWhileUnderWayAndItsCoolDownCountsFromItsEnd() {
+        EmrCluster cluster = runningWithTasks("rule-cool-down", 1);
+        String id = cluster.getId();
+        String task = cluster.getInstanceGroups().get(2).getId();
+
+        assertTrue(service.resizeForRule(id, task, 2, 30, REGION));
+        fixture.clock.advance(Duration.ofSeconds(45));
+        boolean underWay = service.resizeForRule(id, task, 3, 0, REGION);
+        fixture.runStepThread();
+        fixture.clock.advance(Duration.ofSeconds(29));
+        boolean coolingDown = service.resizeForRule(id, task, 3, 0, REGION);
+        fixture.clock.advance(Duration.ofSeconds(1));
+        boolean due = service.resizeForRule(id, task, 3, 0, REGION);
+
+        assertFalse(underWay);
+        assertFalse(coolingDown);
+        assertTrue(due);
+        assertEquals(3, service.describeCluster(id).getInstanceGroups().get(2).getRequestedInstanceCount());
+    }
+
+    /**
+     * A resize asked with ModifyInstanceGroups before a rule's has ended takes it over, Floci's reading: the rules are
+     * not held back while it is under way, and the rule's CoolDown does not start as it ends.
+     */
+    @Test
+    void aResizeThatTakesARulesOverHoldsNoRuleBackNorStartsItsCoolDown() {
+        EmrCluster cluster = runningWithTasks("taken-over", 1);
+        String id = cluster.getId();
+        String task = cluster.getInstanceGroups().get(2).getId();
+        EmrCluster other = runningWithTasks("taken-over-later", 1);
+        String otherId = other.getId();
+        String otherTask = other.getInstanceGroups().get(2).getId();
+
+        assertTrue(service.resizeForRule(id, task, 2, 60, REGION));
+        service.modifyInstanceGroups(id, REGION, List.of(new EmrService.InstanceGroupModification(task, 3, null)));
+        boolean whileUnderWay = service.resizeForRule(id, task, 4, 0, REGION);
+        assertTrue(service.resizeForRule(otherId, otherTask, 2, 60, REGION));
+        service.modifyInstanceGroups(otherId, REGION,
+                List.of(new EmrService.InstanceGroupModification(otherTask, 3, null)));
+        while (fixture.stepThreadsWaiting() > 0) {
+            fixture.runStepThread();
+        }
+        String ended = service.describeCluster(otherId).getInstanceGroups().get(2).getState();
+        boolean afterItEnded = service.resizeForRule(otherId, otherTask, 4, 0, REGION);
+
+        assertTrue(whileUnderWay);
+        assertEquals("RUNNING", ended);
+        assertTrue(afterItEnded);
+    }
+
+    /**
+     * A shrink is complete once the nodes it no longer wants have gone, as their instances are terminated then: the
+     * group resizes on with its instances as they were while they are decommissioned.
+     */
+    @Test
+    void aShrunkGroupIsResizingUntilTheNodesItNoLongerWantsHaveGone() {
+        EmrCluster cluster = runningWithTasks("shrinking", 3);
+        String task = cluster.getInstanceGroups().get(2).getId();
+        List<String> whileLeaving = new ArrayList<>();
+        fixture.clusterStorage.whileNodesLeave = () -> {
+            EmrInstanceGroup leaving = service.describeCluster(cluster.getId()).getInstanceGroups().get(2);
+            whileLeaving.add(leaving.getState() + " " + leaving.getRunningInstanceCount());
+        };
+        service.modifyInstanceGroups(cluster.getId(), REGION,
+                List.of(new EmrService.InstanceGroupModification(task, 1, null)));
+
+        fixture.runStepThread();
+
+        assertEquals(List.of("RESIZING 3"), whileLeaving);
+        EmrInstanceGroup shrunk = service.describeCluster(cluster.getId()).getInstanceGroups().get(2);
+        assertEquals("RUNNING", shrunk.getState());
+        assertEquals(1, shrunk.getRunningInstanceCount());
+    }
+
+    /** One resized again before its nodes followed resizes on until they have followed the last resize. */
+    @Test
+    void aGroupResizedAgainResizesOnUntilItsNodesHaveFollowedTheLastResize() {
+        EmrCluster cluster = runningWithTasks("resized-again", 1);
+        String task = cluster.getInstanceGroups().get(2).getId();
+        service.modifyInstanceGroups(cluster.getId(), REGION,
+                List.of(new EmrService.InstanceGroupModification(task, 3, null)));
+        service.modifyInstanceGroups(cluster.getId(), REGION,
+                List.of(new EmrService.InstanceGroupModification(task, 2, null)));
+
+        fixture.runStepThread();
+        assertEquals("RESIZING", service.describeCluster(cluster.getId()).getInstanceGroups().get(2).getState());
+        fixture.runStepThread();
+
+        EmrInstanceGroup resized = service.describeCluster(cluster.getId()).getInstanceGroups().get(2);
+        assertEquals("RUNNING", resized.getState());
+        assertEquals(2, resized.getRunningInstanceCount());
+        assertEquals(List.of("RESIZING", "RUNNING"), fixture.groupStates());
+    }
+
+    /**
+     * A group resizing stays so as its cluster goes from waiting to running a step and back, and its resize ends once
+     * its nodes have followed.
+     */
+    @Test
+    void aGroupResizingStaysSoAsItsClusterRunsAStepAndWaitsAgain() {
+        EmrCluster cluster = runningWithTasks("busy", 1);
+        String task = cluster.getInstanceGroups().get(2).getId();
+        service.modifyInstanceGroups(cluster.getId(), REGION,
+                List.of(new EmrService.InstanceGroupModification(task, 3, null)));
+
+        service.addJobFlowSteps(cluster.getId(), List.of(sparkStep("more", "CONTINUE")));
+        EmrCluster running = service.describeCluster(cluster.getId());
+        assertEquals("RUNNING", running.getState());
+        assertEquals("RESIZING", running.getInstanceGroups().get(2).getState());
+        assertEquals(1, running.getInstanceGroups().get(2).getRunningInstanceCount());
+        fixture.runLastStepThread();
+        EmrCluster waiting = service.describeCluster(cluster.getId());
+        assertEquals("WAITING", waiting.getState());
+        assertEquals("RESIZING", waiting.getInstanceGroups().get(2).getState());
+
+        fixture.runStepThread();
+
+        EmrInstanceGroup resized = service.describeCluster(cluster.getId()).getInstanceGroups().get(2);
+        assertEquals("RUNNING", resized.getState());
+        assertEquals(3, resized.getRunningInstanceCount());
+        assertEquals(List.of("RESIZING", "RUNNING"), fixture.groupStates());
+    }
+
+    /**
+     * Asked back for the size of an earlier resize whose nodes have not yet followed, a group resizes on until the
+     * last resize's have: the earlier one may have brought them to the size asked in between.
+     */
+    @Test
+    void aGroupAskedBackForAnEarlierSizeResizesOnUntilTheLastResizesNodesHaveFollowed() {
+        EmrCluster cluster = runningWithTasks("back-again", 1);
+        String task = cluster.getInstanceGroups().get(2).getId();
+        for (int count : List.of(3, 2, 3)) {
+            service.modifyInstanceGroups(cluster.getId(), REGION,
+                    List.of(new EmrService.InstanceGroupModification(task, count, null)));
+        }
+
+        fixture.runStepThread();
+        fixture.runStepThread();
+        assertEquals("RESIZING", service.describeCluster(cluster.getId()).getInstanceGroups().get(2).getState());
+        fixture.runStepThread();
+
+        EmrInstanceGroup resized = service.describeCluster(cluster.getId()).getInstanceGroups().get(2);
+        assertEquals("RUNNING", resized.getState());
+        assertEquals(3, resized.getRunningInstanceCount());
+    }
+
+    /**
+     * A resize whose nodes Docker would not bring to its sizes stays RESIZING and is tried again, as EMR goes on until
+     * "Your clusters will start or finish resizing as soon as Amazon EC2 capacity becomes available."
+     */
+    @Test
+    void aResizeWhoseNodesCouldNotFollowItIsTriedAgain() {
+        EmrCluster cluster = runningWithTasks("refused", 1);
+        String task = cluster.getInstanceGroups().get(2).getId();
+        fixture.clusterStorage.resizesRefused = 1;
+        service.modifyInstanceGroups(cluster.getId(), REGION,
+                List.of(new EmrService.InstanceGroupModification(task, 3, null)));
+
+        fixture.runStepThread();
+        assertEquals("RESIZING", service.describeCluster(cluster.getId()).getInstanceGroups().get(2).getState());
+        fixture.pass(Duration.ofSeconds(30));
+        fixture.runStepThread();
+
+        EmrInstanceGroup resized = service.describeCluster(cluster.getId()).getInstanceGroups().get(2);
+        assertEquals("RUNNING", resized.getState());
+        assertEquals(3, resized.getRunningInstanceCount());
+        assertEquals(List.of("RESIZING", "RUNNING"), fixture.groupStates());
+    }
+
+    /** Of resizes whose nodes could not follow them, only the last asked is tried again, for the sizes asked last. */
+    @Test
+    void onlyTheLastOfTheResizesWhoseNodesCouldNotFollowIsTriedAgain() {
+        EmrCluster cluster = runningWithTasks("refused-twice", 1);
+        String task = cluster.getInstanceGroups().get(2).getId();
+        fixture.clusterStorage.resizesRefused = 2;
+        for (int count : List.of(3, 2)) {
+            service.modifyInstanceGroups(cluster.getId(), REGION,
+                    List.of(new EmrService.InstanceGroupModification(task, count, null)));
+        }
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        fixture.pass(Duration.ofSeconds(30));
+
+        assertEquals(1, fixture.stepThreadsWaiting());
+        fixture.runStepThread();
+        EmrInstanceGroup resized = service.describeCluster(cluster.getId()).getInstanceGroups().get(2);
+        assertEquals("RUNNING", resized.getState());
+        assertEquals(2, resized.getRunningInstanceCount());
+    }
+
+    /**
+     * An instance a shrink is already removing, one of the group's last, ended while it leaves goes at once, but the
+     * group still asks for as many instances, as before.
+     */
+    @Test
+    void anInstanceEndedWhileAShrinkRemovesItLeavesTheGroupTheSizeAsked() {
+        EmrCluster cluster = runningWithTasks("ending-leaving", 3);
+        String task = cluster.getInstanceGroups().get(2).getId();
+        service.modifyInstanceGroups(cluster.getId(), REGION,
+                List.of(new EmrService.InstanceGroupModification(task, 1, null)));
+
+        // The task group's third instance, after the primary's and the core's.
+        service.modifyInstanceGroups(cluster.getId(), REGION, List.of(new EmrService.InstanceGroupModification(task,
+                null, null, null, List.of(EmrService.ec2InstanceId(5)))));
+        EmrInstanceGroup leaving = service.describeCluster(cluster.getId()).getInstanceGroups().get(2);
+        assertEquals(1, leaving.getRequestedInstanceCount());
+        assertEquals(2, leaving.getRunningInstanceCount());
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        EmrInstanceGroup shrunk = service.describeCluster(cluster.getId()).getInstanceGroups().get(2);
+        assertEquals("RUNNING", shrunk.getState());
+        assertEquals(1, shrunk.getRunningInstanceCount());
+        assertEquals(List.of(3), shrunk.getTerminatedOrdinals());
+    }
+
+    /**
+     * A resize whose nodes the earlier process had not brought to its sizes is taken up again when Floci comes back,
+     * in the docker mode by its nodes, in the immediate mode, where none follow, at once.
+     */
+    @Test
+    void aResizeARestartLeftUnfinishedIsTakenUpAgain() {
+        EmrCluster cluster = runningWithTasks("restarted", 1);
+        String task = cluster.getInstanceGroups().get(2).getId();
+        service.modifyInstanceGroups(cluster.getId(), REGION,
+                List.of(new EmrService.InstanceGroupModification(task, 3, null)));
+        int resizesBefore = fixture.clusterStorage.resizes.size();
+
+        EmrServiceFixture restarted = fixture.restart();
+        restarted.pass(Duration.ZERO);
+        assertEquals("RESIZING", restarted.service.describeCluster(cluster.getId()).getInstanceGroups().get(2)
+                .getState());
+        restarted.runStepThread();
+
+        assertEquals(resizesBefore + 1, fixture.clusterStorage.resizes.size());
+        EmrInstanceGroup resized = restarted.service.describeCluster(cluster.getId()).getInstanceGroups().get(2);
+        assertEquals("RUNNING", resized.getState());
+        assertEquals(3, resized.getRunningInstanceCount());
+        assertEquals("RUNNING", restarted.published.getLast().path("detail").path("state").asString());
+
+        service.modifyInstanceGroups(cluster.getId(), REGION,
+                List.of(new EmrService.InstanceGroupModification(task, 1, null)));
+        EmrServiceFixture immediate = fixture.restartImmediate();
+        immediate.pass(Duration.ZERO);
+        assertEquals("RUNNING", immediate.service.describeCluster(cluster.getId()).getInstanceGroups().get(2)
+                .getState());
+        assertEquals(1, immediate.service.describeCluster(cluster.getId()).getInstanceGroups().get(2)
+                .getRunningInstanceCount());
+    }
+
+    /**
+     * A resize asked just before a restart, which had not yet made its group RESIZING, is taken up as one the restart
+     * left unfinished.
+     */
+    @Test
+    void aResizeARestartCutOffBeforeItStartedIsTakenUp() {
+        EmrCluster cluster = runningWithTasks("cut-off", 1);
+        AccountAwareStorageBackend<EmrCluster> clusters = fixture.storage.create("emr", "emr-clusters.json",
+                new TypeReference<Map<String, EmrCluster>>() {});
+        EmrCluster stored = clusters.get(cluster.getId()).orElseThrow();
+        stored.getInstanceGroups().get(2).setRequestedInstanceCount(3);
+        clusters.put(cluster.getId(), stored);
+
+        EmrServiceFixture restarted = fixture.restart();
+        restarted.pass(Duration.ZERO);
+        assertEquals("RESIZING", restarted.service.describeCluster(cluster.getId()).getInstanceGroups().get(2)
+                .getState());
+        restarted.runStepThread();
+
+        EmrInstanceGroup resized = restarted.service.describeCluster(cluster.getId()).getInstanceGroups().get(2);
+        assertEquals("RUNNING", resized.getState());
+        assertEquals(3, resized.getRunningInstanceCount());
+        assertEquals(List.of("RESIZING", "RUNNING"), restarted.groupStates());
+    }
+
+    /** An instance fleet resizes as a group does, its capacity provisioned once its nodes have followed. */
+    @Test
+    void aResizedFleetIsResizingUntilItsNodesHaveFollowed() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrCluster requested = cluster("fleet-resizing", true, sparkStep("report", "CONTINUE"));
+        requested.setInstanceFleets(new ArrayList<>(List.of(fleet("MASTER", 1, 0), fleet("CORE", 1, 0))));
+        EmrCluster cluster = service.runJobFlow(requested, REGION);
+        fixture.runStepThread();
+        String core = cluster.getInstanceFleets().get(1).getId();
+
+        service.modifyInstanceFleet(cluster.getId(), core, 2, null);
+
+        EmrInstanceFleet resizing = service.describeCluster(cluster.getId()).getInstanceFleets().get(1);
+        assertEquals("RESIZING", resizing.getState());
+        assertEquals(2, resizing.getTargetOnDemandCapacity());
+        assertEquals(1, resizing.getProvisionedOnDemandCapacity());
+        JsonNode started = fixture.published.getLast();
+        assertEquals("EMR Instance Fleet State Change", started.path("detail-type").asString());
+        assertTrue(started.path("detail").path("message").asString().endsWith("The instance fleet is resizing from an "
+                + "On-Demand capacity of 1 to a target of 2, and from a Spot capacity of 0 to a target of 0."),
+                started.toString());
+
+        fixture.runStepThread();
+
+        EmrInstanceFleet resized = service.describeCluster(cluster.getId()).getInstanceFleets().get(1);
+        assertEquals("RUNNING", resized.getState());
+        assertEquals(2, resized.getProvisionedOnDemandCapacity());
+        JsonNode done = fixture.published.getLast();
+        assertEquals("RUNNING", done.path("detail").path("state").asString());
+        assertTrue(done.path("detail").path("message").asString().endsWith("The instance fleet now has On-Demand "
+                + "capacity of 2 and Spot capacity of 0. Target On-Demand capacity was 2 and target Spot capacity "
+                + "was 0."), done.toString());
     }
 
     @Test
@@ -1100,6 +1473,349 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
+    void aSqoopStepWithFlocisSqoopRunsInTheReleasesImageWithSqoop() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withSqoop = fixture.withSqoop();
+        EmrStep sqoop = sparkStep("import", "CONTINUE");
+        List<String> args = List.of("sqoop", "import", "--connect", "jdbc:mariadb://db:3306/shop", "--table",
+                "orders", "--target-dir", "s3://bucket/orders");
+        sqoop.setArgs(args);
+        EmrCluster requested = cluster("sqoop", true, sqoop);
+        requested.setApplications(SQOOP);
+        requested.setReleaseLabel("emr-7.4.0");
+        withSqoop.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        assertEquals(List.of(true), fixture.releaseImages.sqoop);
+        SparkJobRunner.Job job = runner.jobs.get(0);
+        assertEquals(args, job.command());
+        assertEquals(EmrServiceFixture.RecordingReleaseImages.IMAGE, job.imageTemplate());
+    }
+
+    @Test
+    void aSqoopStepOnAClusterWithSqoopWithoutFlocisSqoopFailsWithoutRunning() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrStep sqoop = sparkStep("import", "CONTINUE");
+        sqoop.setArgs(List.of("sqoop", "import", "--connect", "jdbc:mariadb://db:3306/shop", "--table", "orders"));
+        EmrCluster requested = cluster("sqoop", true, sqoop);
+        requested.setApplications(SQOOP);
+        requested.setReleaseLabel("emr-6.15.0");
+        EmrCluster cluster = service.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        EmrStep failed = service.describeStep(cluster.getId(), cluster.getSteps().get(0).getId());
+        assertEquals("FAILED", failed.getState());
+        assertEquals(EmrSparkSteps.SQOOP_NOT_RUN, failed.getFailureMessage());
+        assertEquals(List.of(), runner.jobs);
+    }
+
+    @Test
+    void aReleaseWithoutSqoopGetsNoSqoopAndItsSqoopStepRunsAsEmrsWouldFindingNoSqoop() {
+        // "The last release to include Apache Sqoop was Amazon EMR Release 7.4."
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withSqoop = fixture.withSqoop();
+        EmrStep sqoop = sparkStep("import", "CONTINUE");
+        List<String> args = List.of("sqoop", "import", "--connect", "jdbc:mariadb://db:3306/shop", "--table",
+                "orders");
+        sqoop.setArgs(args);
+        EmrCluster requested = cluster("sqoop", true, sqoop);
+        requested.setApplications(SQOOP);
+        withSqoop.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        assertEquals(List.of(false), fixture.releaseImages.sqoop);
+        assertEquals(args, runner.jobs.get(0).command());
+    }
+
+    @Test
+    void aSqoopStepOnAClusterBootstrappedWhileFlocisSqoopWasOffFailsWithoutRunning() {
+        // Its bootstrap actions left an image made without Sqoop, which its steps keep running in.
+        EmrServiceFixture bootstrapping = EmrServiceFixture.docker(runner, bootstrap, null);
+        bootstrapping.clusterStorage.ownNetwork = true;
+        EmrCluster requested = bootstrapped(cluster("sqoop-off", true));
+        requested.setApplications(SQOOP);
+        requested.setReleaseLabel("emr-6.15.0");
+        EmrCluster cluster = bootstrapping.service.runJobFlow(requested, REGION);
+        bootstrapping.runStepThread();
+        EmrService withSqoop = bootstrapping.withSqoop();
+        EmrStep sqoop = sparkStep("import", "CONTINUE");
+        sqoop.setArgs(List.of("sqoop", "import", "--connect", "jdbc:mariadb://db:3306/shop", "--table", "orders"));
+
+        String stepId = withSqoop.addJobFlowSteps(cluster.getId(), List.of(sqoop)).get(0);
+        bootstrapping.runStepThread();
+
+        assertFalse(withSqoop.describeCluster(cluster.getId()).isBootstrapImageHasSqoop());
+        EmrStep failed = withSqoop.describeStep(cluster.getId(), stepId);
+        assertEquals("FAILED", failed.getState());
+        assertEquals(EmrSparkSteps.SQOOP_NOT_RUN, failed.getFailureMessage());
+        assertEquals(List.of(), runner.jobs);
+    }
+
+    @Test
+    void aSqoopStepOnAClusterBootstrappedWithFlocisSqoopRunsInTheImageItsBootstrapActionsLeft() {
+        EmrServiceFixture bootstrapping = EmrServiceFixture.docker(runner, bootstrap, null);
+        bootstrapping.clusterStorage.ownNetwork = true;
+        EmrService withSqoop = bootstrapping.withSqoop();
+        EmrStep sqoop = sparkStep("import", "CONTINUE");
+        List<String> args = List.of("sqoop", "import", "--connect", "jdbc:mariadb://db:3306/shop", "--table",
+                "orders");
+        sqoop.setArgs(args);
+        EmrCluster requested = bootstrapped(cluster("sqoop-on", true, sqoop));
+        requested.setApplications(SQOOP);
+        requested.setReleaseLabel("emr-6.15.0");
+        EmrCluster cluster = withSqoop.runJobFlow(requested, REGION);
+
+        bootstrapping.runStepThread();
+        bootstrapping.runStepThread();
+
+        assertTrue(withSqoop.describeCluster(cluster.getId()).isBootstrapImageHasSqoop());
+        assertEquals(List.of(true), bootstrapping.releaseImages.sqoop);
+        assertEquals(args, runner.jobs.get(0).command());
+    }
+
+    @Test
+    void aFlinkStepWithFlocisFlinkRunsInTheReleasesImageWithEmrsFlinkAndItsClassifications() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withFlink = fixture.withFlink();
+        EmrStep session = sparkStep("session", "CONTINUE");
+        session.setArgs(List.of("flink-yarn-session", "-d"));
+        EmrCluster requested = cluster("flink", true, session);
+        requested.setApplications(FLINK);
+        requested.setConfigurations("[{\"Classification\": \"flink-conf\", \"Properties\": "
+                + "{\"taskmanager.numberOfTaskSlots\": \"2\"}}, {\"Classification\": \"flink-log4j-cli\", "
+                + "\"Properties\": {\"rootLogger.level\": \"WARN\"}}]");
+        withFlink.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        assertEquals(List.of("public.ecr.aws/emr-on-eks/flink/emr-7.5.0-flink:latest"),
+                fixture.releaseImages.flinkImages);
+        SparkJobRunner.Job job = runner.jobs.get(0);
+        assertEquals(List.of("flink-yarn-session", "-d"), job.command());
+        assertEquals(EmrServiceFixture.RecordingReleaseImages.IMAGE, job.imageTemplate());
+        assertEquals("1", job.environment().get("FLOCI_FLINK"));
+        assertEquals("taskmanager.numberOfTaskSlots: 2", job.environment().get("FLOCI_FLINK_CONF"));
+        assertEquals("rootLogger.level = WARN", job.environment().get("FLOCI_FLINK_LOG4J_CLI"));
+        assertFalse(job.environment().containsKey("FLOCI_FLINK_LOG4J"));
+        // Its primary node runs Flink's history server, with the cluster's lines too.
+        assertEquals(new ClusterStorage.FlinkHistory(8082, Map.of("FLOCI_FLINK_CONF", "taskmanager.numberOfTaskSlots: 2",
+                "FLOCI_FLINK_LOG4J_CLI", "rootLogger.level = WARN")), fixture.clusterStorage.yarns.get(0).flinkHistory());
+    }
+
+    @Test
+    void aFlinkStepOnAClusterWithFlinkWithoutFlocisFlinkFailsWithoutRunning() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrStep run = sparkStep("run", "CONTINUE");
+        run.setArgs(List.of("flink", "run", "-m", "yarn-cluster", "/usr/lib/flink/examples/streaming/WordCount.jar"));
+        EmrCluster requested = cluster("flink", true, run);
+        requested.setApplications(FLINK);
+        EmrCluster cluster = service.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        EmrStep failed = service.describeStep(cluster.getId(), cluster.getSteps().get(0).getId());
+        assertEquals("FAILED", failed.getState());
+        assertEquals(EmrSparkSteps.FLINK_NOT_RUN, failed.getFailureMessage());
+        assertEquals(List.of(), runner.jobs);
+    }
+
+    @Test
+    void aFlinkStepOnAReleaseWithoutEmrsFlinkImageFailsWithoutRunning() {
+        // EMR on EKS publishes no Flink image for emr-5.x releases.
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withFlink = fixture.withFlink();
+        EmrStep session = sparkStep("session", "CONTINUE");
+        session.setArgs(List.of("flink-yarn-session", "-d"));
+        EmrCluster requested = cluster("flink", true, session);
+        requested.setApplications(FLINK);
+        requested.setReleaseLabel("emr-5.36.2");
+        EmrCluster cluster = withFlink.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        EmrStep failed = withFlink.describeStep(cluster.getId(), cluster.getSteps().get(0).getId());
+        assertEquals("FAILED", failed.getState());
+        assertEquals(EmrSparkSteps.FLINK_NOT_RUN, failed.getFailureMessage());
+        assertEquals(List.of(), runner.jobs);
+    }
+
+    @Test
+    void aFlinkStepOnAClusterWithoutFlinkRunsItsCommandWhichFindsNoFlink() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withFlink = fixture.withFlink();
+        EmrStep session = sparkStep("session", "CONTINUE");
+        session.setArgs(List.of("flink-yarn-session", "-d"));
+        withFlink.runJobFlow(cluster("no-flink", true, session), REGION);
+
+        fixture.runStepThread();
+
+        assertEquals(List.of("flink-yarn-session", "-d"), runner.jobs.get(0).command());
+        assertEquals(Collections.singletonList(null), fixture.releaseImages.flinkImages);
+        assertFalse(runner.jobs.get(0).environment().containsKey("FLOCI_FLINK"));
+        assertNull(fixture.clusterStorage.yarns.get(0).flinkHistory());
+    }
+
+    @Test
+    void aClustersFlinkHistoryServerIsFoundByItsIdAtEmrsPortAndRefusedWithIamEnforcementOn() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withFlink = fixture.withFlink();
+        EmrCluster flink = cluster("flink", true);
+        flink.setApplications(FLINK);
+        String flinkId = withFlink.runJobFlow(flink, REGION).getId();
+        EmrCluster spark = cluster("spark", true);
+        String sparkId = withFlink.runJobFlow(spark, REGION).getId();
+
+        assertEquals(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, flinkId, "WAITING", 8082,
+                null)), withFlink.flinkCluster(flinkId));
+        assertEquals(Optional.empty(), withFlink.flinkCluster(sparkId));
+        assertEquals(Optional.empty(), withFlink.flinkCluster("j-NOSUCHCLUSTER"));
+        // Off, there is no Flink of Floci's to reach.
+        assertEquals(Optional.empty(), service.flinkCluster(flinkId));
+        // It takes no credentials, so IAM enforcement refuses it.
+        assertEquals(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, flinkId, "WAITING", 8082,
+                String.format(EmrFlink.UI_REFUSED, flinkId))), fixture.withFlink(true).flinkCluster(flinkId));
+        // At the port its flink-conf names.
+        EmrCluster moved = cluster("moved", true);
+        moved.setApplications(FLINK);
+        moved.setConfigurations("[{\"Classification\": \"flink-conf\", \"Properties\": "
+                + "{\"historyserver.web.port\": \"18082\"}}]");
+        String movedId = withFlink.runJobFlow(moved, REGION).getId();
+        assertEquals(18082, withFlink.flinkCluster(movedId).orElseThrow().port());
+        // A value that names no port leaves it at EMR's, where Floci's line, after the cluster's, keeps it.
+        EmrCluster unmoved = cluster("unmoved", true);
+        unmoved.setApplications(FLINK);
+        unmoved.setConfigurations("[{\"Classification\": \"flink-conf\", \"Properties\": "
+                + "{\"historyserver.web.port\": \"not-a-port\"}}]");
+        String unmovedId = withFlink.runJobFlow(unmoved, REGION).getId();
+        assertEquals(8082, withFlink.flinkCluster(unmovedId).orElseThrow().port());
+    }
+
+    @Test
+    void aFlinkClustersPrimaryNodeRunsItsHistoryServerAtThePortItsFlinkConfNames() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withFlink = fixture.withFlink();
+        EmrStep session = sparkStep("session", "CONTINUE");
+        session.setArgs(List.of("flink-yarn-session", "-d"));
+        EmrCluster requested = cluster("flink", true, session);
+        requested.setApplications(FLINK);
+        requested.setConfigurations("[{\"Classification\": \"flink-conf\", \"Properties\": "
+                + "{\"historyserver.web.port\": \"18082\"}}]");
+        withFlink.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        assertEquals(new ClusterStorage.FlinkHistory(18082, Map.of("FLOCI_FLINK_CONF", "historyserver.web.port: 18082")),
+                fixture.clusterStorage.yarns.get(0).flinkHistory());
+    }
+
+    @Test
+    void aFlinkClustersStepsWithoutARuntimeRoleGiveItsYarnApplicationsOneSessionOfItsInstanceProfilesRole() {
+        // A session's JobManager and TaskManagers outlive the step that started them, whose credentials end with it.
+        IamService iam = mock(IamService.class);
+        InstanceProfile profile = new InstanceProfile();
+        profile.setRoleNames(List.of("emr-ec2"));
+        IamRole role = new IamRole();
+        role.setArn("arn:aws:iam::" + ACCOUNT + ":role/emr-ec2");
+        when(iam.findInstanceProfile(ACCOUNT, "EMR_EC2_DefaultRole")).thenReturn(Optional.of(profile));
+        when(iam.findRole(ACCOUNT, "emr-ec2")).thenReturn(Optional.of(role));
+        EmrServiceFixture withIam = EmrServiceFixture.docker(runner, iam);
+        withIam.clusterStorage.ownNetwork = true;
+        EmrService withFlink = withIam.withFlink();
+        EmrStep session = sparkStep("session", "CONTINUE");
+        session.setArgs(List.of("flink-yarn-session", "-d"));
+        EmrStep job = sparkStep("job", "CONTINUE");
+        job.setArgs(List.of("flink", "run", "-m", "yarn-cluster", "/usr/lib/flink/examples/streaming/WordCount.jar"));
+        EmrStep withRole = sparkStep("with-role", "CONTINUE");
+        withRole.setArgs(List.of("flink", "run", "-m", "yarn-cluster", "/usr/lib/flink/examples/streaming/WordCount.jar"));
+        withRole.setExecutionRoleArn("arn:aws:iam::" + ACCOUNT + ":role/step");
+        EmrCluster requested = cluster("flink", true, session, job, withRole);
+        requested.setApplications(FLINK);
+        requested.setJobFlowRole("EMR_EC2_DefaultRole");
+        EmrCluster cluster = withFlink.runJobFlow(requested, REGION);
+
+        withIam.runStepThread();
+        withIam.runStepThread();
+        withIam.runStepThread();
+
+        // The steps that run as the instance profile's role share one of its sessions, which outlives each of them.
+        List<String> asked = List.of(cluster.getId(), "arn:aws:iam::" + ACCOUNT + ":role/emr-ec2", ACCOUNT);
+        assertEquals(List.of(asked, asked), withIam.clusterStorage.instanceSessions);
+        assertEquals(EmrServiceFixture.RecordingStorage.INSTANCE_SESSION,
+                runner.jobs.get(0).storage().instanceSession());
+        assertEquals(EmrServiceFixture.RecordingStorage.INSTANCE_SESSION,
+                runner.jobs.get(1).storage().instanceSession());
+        // A runtime role's jobs "can't ... use the EC2 instance profile of the cluster".
+        assertEquals("arn:aws:iam::" + ACCOUNT + ":role/step", runner.jobs.get(2).executionRole());
+        assertNull(runner.jobs.get(2).storage().instanceSession());
+    }
+
+    @Test
+    void aClusterWithoutFlocisFlinkAsksForNoSessionOfItsInstanceProfilesRole() {
+        IamService iam = mock(IamService.class);
+        InstanceProfile profile = new InstanceProfile();
+        profile.setRoleNames(List.of("emr-ec2"));
+        IamRole role = new IamRole();
+        role.setArn("arn:aws:iam::" + ACCOUNT + ":role/emr-ec2");
+        when(iam.findInstanceProfile(ACCOUNT, "EMR_EC2_DefaultRole")).thenReturn(Optional.of(profile));
+        when(iam.findRole(ACCOUNT, "emr-ec2")).thenReturn(Optional.of(role));
+        EmrServiceFixture withIam = EmrServiceFixture.docker(runner, iam);
+        withIam.clusterStorage.ownNetwork = true;
+        EmrStep step = sparkStep("report", "CONTINUE");
+        EmrCluster requested = cluster("spark", true, step);
+        requested.setJobFlowRole("EMR_EC2_DefaultRole");
+        withIam.withFlink().runJobFlow(requested, REGION);
+
+        withIam.runStepThread();
+
+        assertEquals(List.of(), withIam.clusterStorage.instanceSessions);
+        assertNull(runner.jobs.get(0).storage().instanceSession());
+    }
+
+    @Test
+    void aFlinkStepOnAClusterBootstrappedWhileFlocisFlinkWasOffFailsWithoutRunning() {
+        // Its bootstrap actions left an image made without Flink, which its steps keep running in.
+        EmrServiceFixture bootstrapping = EmrServiceFixture.docker(runner, bootstrap, null);
+        bootstrapping.clusterStorage.ownNetwork = true;
+        EmrCluster requested = bootstrapped(cluster("flink-off", true));
+        requested.setApplications(FLINK);
+        EmrCluster cluster = bootstrapping.service.runJobFlow(requested, REGION);
+        bootstrapping.runStepThread();
+        EmrService withFlink = bootstrapping.withFlink();
+        EmrStep session = sparkStep("session", "CONTINUE");
+        session.setArgs(List.of("flink-yarn-session", "-d"));
+
+        String stepId = withFlink.addJobFlowSteps(cluster.getId(), List.of(session)).get(0);
+        bootstrapping.runStepThread();
+
+        EmrStep failed = withFlink.describeStep(cluster.getId(), stepId);
+        assertEquals("FAILED", failed.getState());
+        assertEquals(EmrSparkSteps.FLINK_NOT_RUN, failed.getFailureMessage());
+        assertEquals(List.of(), runner.jobs);
+    }
+
+    @Test
+    void aFlinkStepOnAClusterBootstrappedWithFlocisFlinkRunsInTheImageItsBootstrapActionsLeft() {
+        EmrServiceFixture bootstrapping = EmrServiceFixture.docker(runner, bootstrap, null);
+        bootstrapping.clusterStorage.ownNetwork = true;
+        EmrService withFlink = bootstrapping.withFlink();
+        EmrStep session = sparkStep("session", "CONTINUE");
+        session.setArgs(List.of("flink-yarn-session", "-d"));
+        EmrCluster requested = bootstrapped(cluster("flink-on", true, session));
+        requested.setApplications(FLINK);
+        EmrCluster cluster = withFlink.runJobFlow(requested, REGION);
+
+        bootstrapping.runStepThread();
+        bootstrapping.runStepThread();
+
+        assertTrue(withFlink.describeCluster(cluster.getId()).isBootstrapImageHasFlink());
+        assertEquals(List.of("flink-yarn-session", "-d"), runner.jobs.get(0).command());
+        assertEquals("1", runner.jobs.get(0).environment().get("FLOCI_FLINK"));
+    }
+
+    @Test
     void aClusterWithFlocisTrinoRunsItBesideTheMetastoreWhereItsStepsTrinoCliReachesIt() {
         fixture.clusterStorage.ownNetwork = true;
         EmrService withTrino = fixture.withTrino();
@@ -1405,6 +2121,362 @@ class EmrServiceContainerStepsTest {
     }
 
     @Test
+    void aClusterWithHbaseRunsItWithItsClassificationsAndItsStepsHbaseShellReachesIt() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withHbase = fixture.withHbase();
+        EmrStep step = sparkStep("hbase", "CONTINUE");
+        step.setArgs(List.of("bash", "-c", "echo list | hbase shell -n"));
+        EmrCluster requested = cluster("hbase", true, step);
+        requested.setApplications("[{\"Name\": \"Hadoop\"}, {\"Name\": \"HBase\"}]");
+        requested.setConfigurations("[{\"Classification\": \"hbase-site\", \"Properties\": "
+                + "{\"hbase.regionserver.handler.count\": \"60\"}}, {\"Classification\": \"hbase-log4j2\", "
+                + "\"Properties\": {\"logger.zk.level\": \"WARN\"}}, {\"Classification\": \"hbase-env\", "
+                + "\"Configurations\": [{\"Classification\": \"export\", \"Properties\": "
+                + "{\"HBASE_HEAPSIZE\": \"1g\"}}]}, {\"Classification\": \"zookeeper-config\", \"Properties\": "
+                + "{\"maxClientCnxns\": \"100\"}}]");
+        EmrCluster cluster = withHbase.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        // Its image has HBase and ZooKeeper, and its nodes run them with its classifications.
+        assertEquals(List.of(true), fixture.releaseImages.hbase);
+        assertEquals(new ClusterStorage.Hbase(Map.of("hbase.regionserver.handler.count", "60"),
+                Map.of("logger.zk.level", "WARN"), Map.of("HBASE_HEAPSIZE", "1g"), Map.of("maxClientCnxns", "100")),
+                fixture.clusterStorage.yarns.get(0).hbase());
+        // Its step's hbase reaches ZooKeeper on the primary node, with the cluster's site and log properties.
+        Map<String, String> environment = runner.jobs.get(0).environment();
+        String host = EmrService.masterPrivateDnsName(cluster);
+        assertTrue(environment.get(EmrHbase.SITE_VARIABLE).contains(
+                "<property><name>hbase.zookeeper.quorum</name><value>" + host + "</value></property>"));
+        assertTrue(environment.get(EmrHbase.SITE_VARIABLE).contains(
+                "<property><name>hbase.regionserver.handler.count</name><value>60</value></property>"));
+        assertEquals("logger.zk.level = WARN", environment.get(EmrHbase.LOG4J2_VARIABLE));
+        assertEquals("1g", environment.get("HBASE_HEAPSIZE"));
+    }
+
+    @Test
+    void aClusterWithHbaseOnS3RunsItThereAndItsStepsReachFlocisS3WhereTheirEnvironmentSays() {
+        IamService iam = mock(IamService.class);
+        InstanceProfile profile = new InstanceProfile();
+        profile.setRoleNames(List.of("emr-ec2"));
+        IamRole role = new IamRole();
+        role.setArn("arn:aws:iam::" + ACCOUNT + ":role/emr-ec2");
+        when(iam.findInstanceProfile(ACCOUNT, "EMR_EC2_DefaultRole")).thenReturn(Optional.of(profile));
+        when(iam.findRole(ACCOUNT, "emr-ec2")).thenReturn(Optional.of(role));
+        EmrServiceFixture withIam = EmrServiceFixture.docker(runner, iam);
+        withIam.clusterStorage.ownNetwork = true;
+        EmrService withHbase = withIam.withHbase();
+        EmrStep step = sparkStep("hbase", "CONTINUE");
+        step.setArgs(List.of("bash", "-c", "echo list | hbase shell -n"));
+        EmrCluster requested = cluster("hbase-s3", true, step);
+        requested.setApplications("[{\"Name\": \"Hadoop\"}, {\"Name\": \"HBase\"}]");
+        requested.setConfigurations(HBASE_ON_S3);
+        requested.setJobFlowRole("EMR_EC2_DefaultRole");
+        withHbase.runJobFlow(requested, REGION);
+
+        withIam.runStepThread();
+
+        // Its daemons reach S3 as the cluster's instance profile's role.
+        assertEquals(List.of(true), withIam.releaseImages.hbase);
+        assertEquals(new ClusterStorage.Hbase(Map.of("hbase.rootdir", "s3://tables/hbase/"), Map.of(), Map.of(),
+                Map.of(), true, "arn:aws:iam::" + ACCOUNT + ":role/emr-ec2"),
+                withIam.clusterStorage.yarns.get(0).hbase());
+        // Its step's hbase finds its root folder there, and Floci's S3 where the step's environment says it reaches it.
+        String site = runner.jobs.get(0).environment().get(EmrHbase.SITE_VARIABLE);
+        assertTrue(site.contains("<property><name>hbase.rootdir</name><value>s3://tables/hbase/</value></property>"));
+        assertTrue(site.contains(
+                "<property><name>fs.s3a.endpoint</name><value>${env.AWS_ENDPOINT_URL}</value></property>"));
+        assertTrue(site.contains(
+                "<property><name>fs.s3a.endpoint.region</name><value>${env.AWS_REGION}</value></property>"));
+    }
+
+    @Test
+    void aClusterWithHbaseOnS3OnAnEarlierReleaseRunsNoneAndItsHostSaysWhy() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withHbase = fixture.withHbase();
+        EmrCluster requested = cluster("hbase-s3", true, sparkStep("ls", "CONTINUE"));
+        requested.setReleaseLabel("emr-6.14.0");
+        requested.setApplications("[{\"Name\": \"Hadoop\"}, {\"Name\": \"HBase\"}]");
+        requested.setConfigurations(HBASE_ON_S3);
+        String id = withHbase.runJobFlow(requested, REGION).getId();
+
+        fixture.runStepThread();
+
+        // Nothing of it: its image has no HBase, and its nodes run none.
+        assertEquals(List.of(false), fixture.releaseImages.hbase);
+        assertNull(fixture.clusterStorage.yarns.get(0).hbase());
+        assertEquals(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, id, "WAITING",
+                EmrHbase.MASTER_UI_PORT, String.format(EmrClusterHostRoutes.NOT_RUN, id, "HBase",
+                        String.format(EmrHbase.RELEASE_HADOOP_REFUSED, "emr-6.14.0")))), withHbase.hbaseCluster(id));
+    }
+
+    @Test
+    void aClustersHbaseIsFoundByItsIdAtItsMastersWebPort() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withHbase = fixture.withHbase();
+        EmrCluster hbase = cluster("hbase", true);
+        hbase.setApplications("[{\"Name\": \"HBase\"}]");
+        String hbaseId = withHbase.runJobFlow(hbase, REGION).getId();
+        EmrCluster hive = cluster("hive", true);
+        hive.setApplications("[{\"Name\": \"Hive\"}]");
+        String hiveId = withHbase.runJobFlow(hive, REGION).getId();
+
+        assertEquals(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, hbaseId, "WAITING",
+                EmrHbase.MASTER_UI_PORT, null)), withHbase.hbaseCluster(hbaseId));
+        assertEquals(Optional.empty(), withHbase.hbaseCluster(hiveId));
+        assertEquals(Optional.empty(), withHbase.hbaseCluster("j-NOSUCHCLUSTER"));
+        // At the master's web port its hbase-site names.
+        EmrCluster moved = cluster("moved", true);
+        moved.setApplications("[{\"Name\": \"HBase\"}]");
+        moved.setConfigurations("""
+                [{"Classification": "hbase-site", "Properties": {"hbase.master.info.port": "16011"}}]""");
+        String movedId = withHbase.runJobFlow(moved, REGION).getId();
+        assertEquals(16011, withHbase.hbaseCluster(movedId).orElseThrow().port());
+        // With Floci's HBase off, or on a network its steps share, it runs none.
+        assertEquals(Optional.empty(), service.hbaseCluster(hbaseId));
+        fixture.clusterStorage.ownNetwork = false;
+        assertEquals(Optional.empty(), withHbase.hbaseCluster(hbaseId));
+    }
+
+    @Test
+    void aClustersHbaseWebInterfaceIsReachedByNoOneWithIamEnforcementOnAsItTakesNoCredentials() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService enforced = fixture.withHbase(true);
+        EmrCluster hbase = cluster("hbase", true);
+        hbase.setApplications("[{\"Name\": \"HBase\"}]");
+        String hbaseId = enforced.runJobFlow(hbase, REGION).getId();
+
+        assertEquals(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, hbaseId, "WAITING",
+                EmrHbase.MASTER_UI_PORT, String.format(EmrHbase.UI_REFUSED, hbaseId))), enforced.hbaseCluster(hbaseId));
+    }
+
+    @Test
+    void aClusterWithHbaseRunsNoneWhereFlocisHbaseIsOffAndStartsAsItBecomesReadyWhereItIsOn() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrCluster off = cluster("hbase-off", true, sparkStep("ls", "CONTINUE"));
+        off.setApplications("[{\"Name\": \"HBase\"}]");
+        service.runJobFlow(off, REGION);
+        fixture.runStepThread();
+        assertEquals(List.of(false), fixture.releaseImages.hbase);
+        assertNull(fixture.clusterStorage.yarns.get(0).hbase());
+        assertFalse(runner.jobs.get(0).environment().containsKey(EmrHbase.SITE_VARIABLE));
+
+        // With no step, its primary node, and HBase on it, start as the cluster becomes ready, as EMR's run once it is
+        // up.
+        EmrCluster on = cluster("hbase-on", true);
+        on.setApplications("[{\"Name\": \"HBase\"}]");
+        fixture.withHbase().runJobFlow(on, REGION);
+
+        // On a thread of its own, which starts the node as an application UI link does, by running nothing on it.
+        assertEquals(1, fixture.stepThreadsWaiting());
+        fixture.runStepThread();
+        fixture.runStepThread();
+        assertEquals(List.of("true"), runner.jobs.get(1).command());
+    }
+
+    @Test
+    void aClusterWithPhoenixRunsItOnItsHbaseAndItsStepsThinClientReachesThePrimaryNodesQueryServer() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withPhoenix = fixture.withPhoenix(false);
+        EmrStep step = sparkStep("phoenix", "CONTINUE");
+        // The thin client's own default URL, the loopback's port 8765.
+        step.setArgs(List.of("/usr/lib/phoenix/bin/sqlline-thin.py", "/tmp/q.sql"));
+        EmrCluster requested = cluster("phoenix", true, step);
+        // Phoenix alone, which EMR installs HBase's components with.
+        requested.setApplications("[{\"Name\": \"Hadoop\"}, {\"Name\": \"Phoenix\"}]");
+        requested.setConfigurations("[{\"Classification\": \"phoenix-hbase-site\", \"Properties\": "
+                + "{\"phoenix.schema.isNamespaceMappingEnabled\": \"true\"}}, {\"Classification\": "
+                + "\"phoenix-log4j2\", \"Properties\": {\"logger.pqs.level\": \"DEBUG\"}}]");
+        EmrCluster cluster = withPhoenix.runJobFlow(requested, REGION);
+
+        fixture.runStepThread();
+
+        // Its image has HBase and Phoenix, and its nodes run them with its classifications.
+        assertEquals(List.of(true), fixture.releaseImages.hbase);
+        assertEquals(List.of(true), fixture.releaseImages.phoenix);
+        assertEquals(new ClusterStorage.Phoenix(Map.of("phoenix.schema.isNamespaceMappingEnabled", "true"),
+                Map.of("logger.pqs.level", "DEBUG")), fixture.clusterStorage.yarns.get(0).hbase().phoenix());
+        // Its step's clients read the cluster's phoenix-hbase-site after its hbase-site, and its thin client reaches
+        // the Query Server on the primary node for the loopback its URL names.
+        Map<String, String> environment = runner.jobs.get(0).environment();
+        String host = EmrService.masterPrivateDnsName(cluster);
+        assertTrue(environment.get(EmrHbase.SITE_VARIABLE).contains(
+                "<property><name>phoenix.schema.isNamespaceMappingEnabled</name><value>true</value></property>"));
+        assertTrue(environment.get(EmrHbase.SITE_VARIABLE).contains("<property><name>hbase.regionserver.wal.codec"
+                + "</name><value>org.apache.hadoop.hbase.regionserver.wal.IndexedWALEditCodec</value></property>"));
+        assertEquals(host, environment.get(EmrPhoenix.HOST_VARIABLE));
+    }
+
+    @Test
+    void aClusterWithPhoenixRunsHbaseAloneWhereFlocisPhoenixIsOff() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrCluster requested = cluster("phoenix-off", true, sparkStep("ls", "CONTINUE"));
+        requested.setApplications("[{\"Name\": \"HBase\"}, {\"Name\": \"Phoenix\"}]");
+        EmrService withHbase = fixture.withHbase();
+        String id = withHbase.runJobFlow(requested, REGION).getId();
+
+        fixture.runStepThread();
+
+        assertEquals(List.of(true), fixture.releaseImages.hbase);
+        assertEquals(List.of(false), fixture.releaseImages.phoenix);
+        assertNull(fixture.clusterStorage.yarns.get(0).hbase().phoenix());
+        assertFalse(runner.jobs.get(0).environment().containsKey(EmrPhoenix.HOST_VARIABLE));
+        assertFalse(runner.jobs.get(0).environment().get(EmrHbase.SITE_VARIABLE).contains("wal.codec"));
+        assertEquals(Optional.empty(), withHbase.phoenixCluster(id));
+    }
+
+    @Test
+    void aClustersQueryServerIsFoundByItsIdAtItsPortAndReachedByNoOneWithIamEnforcementOn() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withPhoenix = fixture.withPhoenix(false);
+        EmrCluster phoenix = cluster("phoenix", true);
+        phoenix.setApplications("[{\"Name\": \"Phoenix\"}]");
+        String phoenixId = withPhoenix.runJobFlow(phoenix, REGION).getId();
+        EmrCluster hbase = cluster("hbase", true);
+        hbase.setApplications("[{\"Name\": \"HBase\"}]");
+        String hbaseId = withPhoenix.runJobFlow(hbase, REGION).getId();
+        EmrCluster moved = cluster("moved", true);
+        moved.setApplications("[{\"Name\": \"Phoenix\"}]");
+        moved.setConfigurations("""
+                [{"Classification": "phoenix-hbase-site", "Properties": {"phoenix.queryserver.http.port": "8770"}}]""");
+        String movedId = withPhoenix.runJobFlow(moved, REGION).getId();
+
+        assertEquals(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, phoenixId, "WAITING",
+                EmrPhoenix.QUERY_SERVER_PORT, null)), withPhoenix.phoenixCluster(phoenixId));
+        // At the port its phoenix-hbase-site names; none on a cluster with HBase alone.
+        assertEquals(8770, withPhoenix.phoenixCluster(movedId).orElseThrow().port());
+        assertEquals(Optional.empty(), withPhoenix.phoenixCluster(hbaseId));
+        assertEquals(Optional.empty(), withPhoenix.phoenixCluster("j-NOSUCHCLUSTER"));
+        // It takes no credentials.
+        assertEquals(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, phoenixId, "WAITING",
+                EmrPhoenix.QUERY_SERVER_PORT, String.format(EmrPhoenix.SERVER_REFUSED, phoenixId))),
+                fixture.withPhoenix(true).phoenixCluster(phoenixId));
+        // On a network its steps share, it runs none.
+        fixture.clusterStorage.ownNetwork = false;
+        assertEquals(Optional.empty(), withPhoenix.phoenixCluster(phoenixId));
+    }
+
+    @Test
+    void aClusterWithLivyRunsItsServerAsItBecomesReadyWithItsClassificationsAndStartsNoOtherWhileItRuns() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withLivy = fixture.withLivy(false);
+        EmrCluster requested = cluster("livy", true);
+        requested.setApplications("[{\"Name\": \"Spark\"}, {\"Name\": \"Livy\"}]");
+        requested.setConfigurations("""
+                [{"Classification": "livy-conf", "Properties": {"livy.server.port": "8999",
+                  "livy.spark.deploy-mode": "cluster"}},
+                 {"Classification": "livy-env", "Configurations": [{"Classification": "export",
+                  "Properties": {"LIVY_SERVER_JAVA_OPTS": "-Xmx1g"}}]},
+                 {"Classification": "livy-log4j", "Properties": {"log4j.logger.org.apache.livy": "DEBUG"}}]""");
+        String id = withLivy.runJobFlow(requested, REGION).getId();
+        AtomicInteger startsWhileRunning = new AtomicInteger(-1);
+        List<Optional<?>> reachedWhileRunning = new ArrayList<>();
+        List<Optional<EmrClusterHostRoutes.HostedCluster>> hostedWhileRunning = new ArrayList<>();
+        runner.whileRunning = () -> {
+            withLivy.startLivyServer(id);
+            startsWhileRunning.set(fixture.stepThreadsWaiting());
+            reachedWhileRunning.add(withLivy.livyInterface(id));
+            hostedWhileRunning.add(withLivy.livyCluster(id));
+        };
+
+        // On a thread of its own, which runs the server as a command on the cluster, on another.
+        assertEquals(1, fixture.stepThreadsWaiting());
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        SparkJobRunner.Job job = runner.jobs.get(0);
+        assertEquals(List.of(EmrLivy.COMMAND_FOLDER + "/" + EmrLivy.COMMAND_NAME), job.command());
+        assertEquals(List.of(true), fixture.releaseImages.livy);
+        // It listens for Floci at the port its livy-conf names, with no time limit.
+        assertEquals(8999, job.listenPort());
+        assertEquals(Duration.ZERO, job.timeout());
+        Map<String, String> environment = job.environment();
+        assertEquals("livy.server.port = 8999\nlivy.spark.deploy-mode = cluster",
+                environment.get(EmrLivy.CONF_VARIABLE));
+        assertEquals("export LIVY_SERVER_JAVA_OPTS='-Xmx1g'", environment.get(EmrLivy.ENV_VARIABLE));
+        assertEquals("log4j.logger.org.apache.livy = DEBUG", environment.get(EmrLivy.LOG4J_VARIABLE));
+        assertEquals("8999", environment.get(EmrLivy.PORT_VARIABLE));
+        assertEquals(EmrServerlessSparkRunner.driverHost(job.runId()), environment.get(EmrLivy.HOST_VARIABLE));
+        // While it runs another start starts none, and a server that does not answer where it listens is not reached.
+        assertEquals(0, startsWhileRunning.get());
+        assertEquals(List.of(Optional.empty()), reachedWhileRunning);
+        assertEquals(List.of(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, id, "WAITING", 8999,
+                null))), hostedWhileRunning);
+    }
+
+    @Test
+    void aLivyServerThatEndsWhileItsClusterRunsDoesNotStartAgainAndItsHostSaysHow() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withLivy = fixture.withLivy(false);
+        EmrCluster requested = cluster("livy", true);
+        requested.setApplications("[{\"Name\": \"Livy\"}]");
+        String id = withLivy.runJobFlow(requested, REGION).getId();
+        runner.outcome = SparkJobRunner.Outcome.exitedWith(1);
+
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        // A client of its host starts none, as it would end again, a container each time.
+        assertEquals(Optional.empty(), withLivy.livyInterface(id));
+        withLivy.startLivyServer(id);
+        assertEquals(0, fixture.stepThreadsWaiting());
+        assertEquals(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, id, "WAITING",
+                EmrLivy.PORT, String.format(EmrClusterHostRoutes.NOT_RUN, id, "Livy",
+                        "its server exited with code 1"))), withLivy.livyCluster(id));
+        // Once the cluster has ended its host says so instead.
+        withLivy.terminateJobFlows(List.of(id));
+        assertNull(withLivy.livyCluster(id).orElseThrow().refusal());
+    }
+
+    @Test
+    void aLivyServerThatWasStoppedIsNotTakenForOneThatEndedAndStartsAgain() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrService withLivy = fixture.withLivy(false);
+        EmrCluster requested = cluster("livy", true);
+        requested.setApplications("[{\"Name\": \"Livy\"}]");
+        String id = withLivy.runJobFlow(requested, REGION).getId();
+        runner.outcome = SparkJobRunner.Outcome.halted();
+
+        fixture.runStepThread();
+        fixture.runStepThread();
+
+        assertNull(withLivy.livyCluster(id).orElseThrow().refusal());
+        withLivy.startLivyServer(id);
+        assertEquals(1, fixture.stepThreadsWaiting());
+    }
+
+    @Test
+    void aClusterWithLivyRunsNoServerWhereFlocisLivyIsOffNorWithIamEnforcementOnWhereItsHostRefusesIt() {
+        fixture.clusterStorage.ownNetwork = true;
+        EmrCluster off = cluster("livy-off", true);
+        off.setApplications("[{\"Name\": \"Livy\"}]");
+        String offId = service.runJobFlow(off, REGION).getId();
+        assertEquals(0, fixture.stepThreadsWaiting());
+        assertEquals(Optional.empty(), service.livyCluster(offId));
+
+        // It takes no credentials.
+        EmrService enforced = fixture.withLivy(true);
+        EmrCluster on = cluster("livy-enforced", true);
+        on.setApplications("[{\"Name\": \"Livy\"}]");
+        String onId = enforced.runJobFlow(on, REGION).getId();
+        enforced.startLivyServer(onId);
+        assertEquals(0, fixture.stepThreadsWaiting());
+        assertEquals(Optional.of(new EmrClusterHostRoutes.HostedCluster(ACCOUNT, REGION, onId, "WAITING",
+                EmrLivy.PORT, String.format(EmrLivy.SERVER_REFUSED, onId))), enforced.livyCluster(onId));
+
+        // None on a cluster without Livy, nor on a network its steps share.
+        EmrService withLivy = fixture.withLivy(false);
+        EmrCluster spark = cluster("spark", true);
+        spark.setApplications("[{\"Name\": \"Spark\"}]");
+        String sparkId = withLivy.runJobFlow(spark, REGION).getId();
+        withLivy.startLivyServer(sparkId);
+        assertEquals(0, fixture.stepThreadsWaiting());
+        assertEquals(Optional.empty(), withLivy.livyCluster(sparkId));
+        fixture.clusterStorage.ownNetwork = false;
+        assertEquals(Optional.empty(), withLivy.livyCluster(onId));
+    }
+
+    @Test
     void aClusterWithoutFlocisTrinoStartsNothingAsItBecomesReady() {
         fixture.clusterStorage.ownNetwork = true;
         EmrCluster trino = cluster("trino", true);
@@ -1514,7 +2586,7 @@ class EmrServiceContainerStepsTest {
         EmrCluster cluster = service.runJobFlow(cluster("described", true, sparkStep("breaks", "CONTINUE")), REGION);
         runner.outcome = SparkJobRunner.Outcome.couldNotStart("Could not pull image: Downloading");
         fixture.runStepThread();
-        ObjectMapper objectMapper = new ObjectMapper();
+        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
 
         JsonNode answer = (JsonNode) new EmrHandler(service, mock(EmrStudioService.class),
                 mock(EmrNotebookExecutionService.class), mock(EmrAppUiService.class), objectMapper)
@@ -1522,10 +2594,10 @@ class EmrServiceContainerStepsTest {
                         .put("StepId", cluster.getSteps().get(0).getId()), REGION).getEntity();
 
         JsonNode status = answer.path("Step").path("Status");
-        assertEquals("FAILED", status.path("State").asText());
-        assertEquals("Unknown Error", status.path("FailureDetails").path("Reason").asText());
+        assertEquals("FAILED", status.path("State").asString());
+        assertEquals("Unknown Error", status.path("FailureDetails").path("Reason").asString());
         assertEquals("The step could not start: Could not pull image: Downloading",
-                status.path("FailureDetails").path("Message").asText());
+                status.path("FailureDetails").path("Message").asString());
     }
 
     @Test
@@ -1949,9 +3021,9 @@ class EmrServiceContainerStepsTest {
             RegionResolver regionResolver = new RegionResolver(REGION, ACCOUNT);
 
             new EmrService(new InMemoryStorageFactory(ACCOUNT), config, regionResolver,
-                    new EmrEventPublisher(mock(EventBridgeService.class), new ObjectMapper(), regionResolver),
+                    new EmrEventPublisher(mock(EventBridgeService.class), JacksonConfig.jsonMapper(), regionResolver),
                     sparkRunner, bootstrapRunner, clusterStorage, mock(EmrReleaseImages.class), mock(IamService.class),
-                    mock(SparkConnectProxy.class))
+                    mock(SparkConnectProxy.class), mock(EmrAutomaticScaling.class))
                     .shutdown();
 
             verify(sparkRunner, times(reconcile ? 1 : 0)).removeLeftoverDrivers("emr");
@@ -2536,7 +3608,7 @@ class EmrServiceContainerStepsTest {
         String failedId = bootstrapping.service.runJobFlow(bootstrapped(cluster("failed", true)), REGION).getId();
         bootstrapping.runStepThread();
         String waitingId = bootstrapping.service.runJobFlow(cluster("waiting", true), REGION).getId();
-        ObjectMapper objectMapper = new ObjectMapper();
+        ObjectMapper objectMapper = JacksonConfig.jsonMapper();
         EmrHandler handler = new EmrHandler(bootstrapping.service, mock(EmrStudioService.class),
                 mock(EmrNotebookExecutionService.class), mock(EmrAppUiService.class), objectMapper);
         String page = ERROR_CODE_PAGES + "BOOTSTRAP_FAILURE_PRIMARY_WITH_NON_ZERO_CODE.html";
@@ -2557,7 +3629,7 @@ class EmrServiceContainerStepsTest {
         assertFalse(statuses.get(waitingId).has("ErrorDetails"));
         assertEquals(2, listed.size());
         for (JsonNode summary : listed) {
-            assertEquals(statuses.get(summary.path("Id").asText()), summary.path("Status"));
+            assertEquals(statuses.get(summary.path("Id").asString()), summary.path("Status"));
         }
     }
 
@@ -2855,14 +3927,6 @@ class EmrServiceContainerStepsTest {
         return fleet;
     }
 
-    private static EmrInstanceGroup group(String type, int count) {
-        EmrInstanceGroup group = new EmrInstanceGroup();
-        group.setInstanceGroupType(type);
-        group.setInstanceType("m5.xlarge");
-        group.setRequestedInstanceCount(count);
-        return group;
-    }
-
     // A spark-submit step through command-runner.jar, written for a cluster with YARN.
     // A cluster's storage as a step gets it, its HDFS on the primary node of a cluster with no instance groups.
     private static SparkJobRunner.Storage hdfsStorage(EmrCluster cluster) {
@@ -2956,6 +4020,10 @@ class EmrServiceContainerStepsTest {
             }
             driversStarted.add(job.runId());
             progress.started();
+            if (job.listenPort() > 0) {
+                // Where nothing listens, as a server that does not answer yet.
+                progress.listening("127.0.0.1", 1);
+            }
             cancelledAsRunning.add(progress.cancelled());
             whileRunning.run();
             cancelledAsRunning.add(progress.cancelled());

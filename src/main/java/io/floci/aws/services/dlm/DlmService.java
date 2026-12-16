@@ -1,11 +1,8 @@
 package io.floci.aws.services.dlm;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -14,6 +11,10 @@ import io.floci.aws.services.dlm.model.LifecyclePolicy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -29,6 +30,8 @@ public class DlmService implements Resettable, TagHandler {
 
     private static final Logger LOG = Logger.getLogger(DlmService.class);
     private static final String SERVICE = "dlm";
+    /** The start of a lifecycle policy's ARN resource, {@code policy/<id>}. */
+    private static final String POLICY_RESOURCE = "policy/";
     private static final Pattern DESCRIPTION = Pattern.compile("[0-9A-Za-z _-]{1,500}");
     private static final Pattern EXECUTION_ROLE_ARN = Pattern.compile(
             "arn:" + AwsArnUtils.PARTITION_REGEX + ":iam::[0-9]+:role/.+");
@@ -71,7 +74,7 @@ public class DlmService implements Resettable, TagHandler {
         policy.setDateCreated(now);
         policy.setDateModified(now);
         policy.setPolicyArn(AwsArnUtils.Arn.of(
-                SERVICE, region, policies.accountId(), "policy/" + policyId).toString());
+                SERVICE, region, policies.accountId(), POLICY_RESOURCE + policyId).toString());
         policy.setPolicyDetails(readPolicyDetails(request.get("PolicyDetails")));
         policy.setTags(readTags(request.get("Tags"), false));
         policy.setDefaultPolicyType(optionalEnum(request, "DefaultPolicy", DEFAULT_POLICY_TYPES));
@@ -234,6 +237,28 @@ public class DlmService implements Resettable, TagHandler {
         return Map.copyOf(policyForArn(region, arn).getTags());
     }
 
+    /**
+     * The tags DLM holds on the lifecycle policy an ARN names, read in the account and Region the ARN names by the id it
+     * ends in ({@code policy/<id>}) without moving it, and matched on the whole ARN, so an ARN of another partition
+     * names none; empty for any other resource.
+     */
+    public Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, SERVICE)) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        if (!parsed.resource().startsWith(POLICY_RESOURCE)) {
+            return Map.of();
+        }
+        String policyId = parsed.resource().substring(POLICY_RESOURCE.length());
+        return AccountAwareStorageBackend.readInAccount(policies, parsed.accountId(),
+                        storageKey(parsed.region(), policyId))
+                .filter(policy -> arn.equals(policy.getPolicyArn()))
+                .map(LifecyclePolicy::getTags)
+                .<Map<String, String>>map(LinkedHashMap::new)
+                .orElse(Map.of());
+    }
+
     @Override
     public void tagResource(String region, String arn, Map<String, String> tags) {
         validateTags(tags, true);
@@ -282,10 +307,10 @@ public class DlmService implements Resettable, TagHandler {
         JsonNode resourceTypes = node.get("ResourceTypes");
         if (resourceTypes != null && !resourceTypes.isNull()) {
             if (!resourceTypes.isArray() || resourceTypes.size() != 1
-                    || !resourceTypes.get(0).isTextual()) {
+                    || !resourceTypes.get(0).isString()) {
                 throw invalidRequest("PolicyDetails.ResourceTypes must contain exactly one string value.");
             }
-            validateEnum("PolicyDetails.ResourceTypes", resourceTypes.get(0).textValue(), RESOURCE_TYPES);
+            validateEnum("PolicyDetails.ResourceTypes", resourceTypes.get(0).stringValue(null), RESOURCE_TYPES);
         }
         return node.deepCopy();
     }
@@ -346,11 +371,11 @@ public class DlmService implements Resettable, TagHandler {
             throw invalidRequest("Tags must be a map of string keys to string values.");
         }
         Map<String, String> tags = new LinkedHashMap<>();
-        node.fields().forEachRemaining(entry -> {
-            if (!entry.getValue().isTextual()) {
+        node.properties().iterator().forEachRemaining(entry -> {
+            if (!entry.getValue().isString()) {
                 throw invalidRequest("Tag values must be strings.");
             }
-            tags.put(entry.getKey(), entry.getValue().textValue());
+            tags.put(entry.getKey(), entry.getValue().stringValue(null));
         });
         validateTags(tags, required);
         return tags;
@@ -402,10 +427,10 @@ public class DlmService implements Resettable, TagHandler {
         if (node == null || node.isNull()) {
             return null;
         }
-        if (!node.isIntegralNumber() || !node.canConvertToInt() || node.intValue() < 1) {
+        if (!node.isIntegralNumber() || !JsonNodes.canConvertToInt(node) || JsonNodes.intValue(node) < 1) {
             throw invalidRequest(field + " must be a positive integer.");
         }
-        return node.intValue();
+        return JsonNodes.intValue(node);
     }
 
     private static Boolean optionalBoolean(JsonNode request, String field) {
@@ -416,7 +441,7 @@ public class DlmService implements Resettable, TagHandler {
         if (!node.isBoolean()) {
             throw invalidRequest(field + " must be a boolean.");
         }
-        return node.booleanValue();
+        return node.booleanValue(false);
     }
 
     private static String optionalEnum(JsonNode request, String field, Set<String> values) {
@@ -440,10 +465,10 @@ public class DlmService implements Resettable, TagHandler {
         if (node == null || node.isNull()) {
             return null;
         }
-        if (!node.isTextual()) {
+        if (!node.isString()) {
             throw invalidRequest(field + " must be a string.");
         }
-        return node.textValue();
+        return node.stringValue(null);
     }
 
     private static void validateDescription(String description) {
@@ -503,14 +528,14 @@ public class DlmService implements Resettable, TagHandler {
             JsonNode list = details.get("ResourceTypes");
             if (list != null && list.isArray()) {
                 list.forEach(node -> {
-                    if (node.isTextual()) {
-                        values.add(node.textValue());
+                    if (node.isString()) {
+                        values.add(node.stringValue(null));
                     }
                 });
             }
             JsonNode single = details.get("ResourceType");
-            if (single != null && single.isTextual()) {
-                values.add(single.textValue());
+            if (single != null && single.isString()) {
+                values.add(single.stringValue(null));
             }
         }
         if (policy.getDefaultPolicyType() != null) {
@@ -540,8 +565,8 @@ public class DlmService implements Resettable, TagHandler {
             for (JsonNode tag : tags) {
                 JsonNode key = tag.get("Key");
                 JsonNode value = tag.get("Value");
-                if (key != null && key.isTextual() && value != null && value.isTextual()) {
-                    values.add(key.textValue() + "=" + value.textValue());
+                if (key != null && key.isString() && value != null && value.isString()) {
+                    values.add(key.stringValue(null) + "=" + value.stringValue(null));
                 }
             }
         }
@@ -575,7 +600,7 @@ public class DlmService implements Resettable, TagHandler {
         return true;
     }
 
-    private static String storageKey(String region, String policyId) {
+    static String storageKey(String region, String policyId) {
         return region + "::" + policyId;
     }
 

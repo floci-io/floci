@@ -1,10 +1,8 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.lambda.model.FunctionEventInvokeConfig;
 import io.floci.aws.services.lambda.model.InvokeResult;
@@ -15,6 +13,7 @@ import io.floci.aws.services.sns.SnsService;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.services.sqs.model.MessageAttributeValue;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -25,6 +24,8 @@ import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -63,7 +64,7 @@ class AsyncInvokeDestinationRouterTest {
     private static final String TOPIC_ARN = "arn:aws:sns:us-east-1:000000000000:quotes-topic";
     private static final String COLLECTOR_ARN = "arn:aws:lambda:us-east-1:000000000000:function:collector";
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Mock LambdaService lambdaService;
     @Mock EventBridgeService eventBridgeService;
@@ -100,7 +101,7 @@ class AsyncInvokeDestinationRouterTest {
 
         router.route(fn, request(), success("{}"), 0);
 
-        String timestamp = detailOf(capturedEventEntry()).get("timestamp").asText();
+        String timestamp = detailOf(capturedEventEntry()).get("timestamp").asString();
         assertTrue(timestamp.matches("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}\\.\\d{3}Z"),
                 "timestamp must be ISO-8601 with exactly three fractional digits, was: " + timestamp);
 
@@ -126,8 +127,8 @@ class AsyncInvokeDestinationRouterTest {
         JsonNode resources = capturedEventEntry().get("Resources");
         assertTrue(resources != null && resources.isArray() && resources.size() == 2,
                 "the entry must carry both ARNs as Resources, was: " + resources);
-        assertEquals(FUNCTION_ARN, resources.get(0).asText());
-        assertEquals(BUS_ARN, resources.get(1).asText());
+        assertEquals(FUNCTION_ARN, resources.get(0).asString());
+        assertEquals(BUS_ARN, resources.get(1).asString());
     }
 
     @Test
@@ -137,24 +138,24 @@ class AsyncInvokeDestinationRouterTest {
         router.route(fn, request(), success("{\"bankId\":\"PawnShop\",\"rate\":3.5}"), 0);
 
         JsonNode entry = capturedEventEntry();
-        assertEquals("lambda", entry.get("Source").asText());
-        assertEquals("Lambda Function Invocation Result - Success", entry.get("DetailType").asText());
-        assertEquals(BUS_ARN, entry.get("EventBusName").asText());
+        assertEquals("lambda", entry.get("Source").asString());
+        assertEquals("Lambda Function Invocation Result - Success", entry.get("DetailType").asString());
+        assertEquals(BUS_ARN, entry.get("EventBusName").asString());
 
         JsonNode detail = detailOf(entry);
-        assertEquals("1.0", detail.get("version").asText());
+        assertEquals("1.0", detail.get("version").asString());
         assertTrue(detail.hasNonNull("timestamp"), "record should carry a timestamp");
-        assertEquals("Success", detail.path("requestContext").path("condition").asText());
-        assertEquals(FUNCTION_ARN + ":$LATEST", detail.path("requestContext").path("functionArn").asText());
-        assertEquals("req-1", detail.path("requestContext").path("requestId").asText());
+        assertEquals("Success", detail.path("requestContext").path("condition").asString());
+        assertEquals(FUNCTION_ARN + ":$LATEST", detail.path("requestContext").path("functionArn").asString());
+        assertEquals("req-1", detail.path("requestContext").path("requestId").asString());
         assertEquals(1, detail.path("requestContext").path("approximateInvokeCount").asInt());
-        assertEquals("BANK-PawnShop", detail.path("requestPayload").path("bankId").asText());
+        assertEquals("BANK-PawnShop", detail.path("requestPayload").path("bankId").asString());
         assertEquals(200, detail.path("responseContext").path("statusCode").asInt());
-        assertEquals("$LATEST", detail.path("responseContext").path("executedVersion").asText());
+        assertEquals("$LATEST", detail.path("responseContext").path("executedVersion").asString());
         assertTrue(detail.path("responseContext").path("functionError").isMissingNode(),
                 "a success record carries no functionError");
         // The rule of a real CDK application matches on this path.
-        assertEquals("PawnShop", detail.path("responsePayload").path("bankId").asText());
+        assertEquals("PawnShop", detail.path("responsePayload").path("bankId").asString());
         assertEquals(3.5, detail.path("responsePayload").path("rate").asDouble());
     }
 
@@ -169,7 +170,7 @@ class AsyncInvokeDestinationRouterTest {
                 body.capture(), eq(0), eq("us-east-1"));
 
         JsonNode record = read(body.getValue());
-        assertEquals("Success", record.path("requestContext").path("condition").asText());
+        assertEquals("Success", record.path("requestContext").path("condition").asString());
         assertEquals(3.5, record.path("responsePayload").path("rate").asDouble());
         verifyNoInteractions(eventBridgeService);
     }
@@ -284,13 +285,13 @@ class AsyncInvokeDestinationRouterTest {
         router.route(fn, request(), failure, 0);
 
         JsonNode entry = capturedEventEntry();
-        assertEquals("Lambda Function Invocation Result - Failure", entry.get("DetailType").asText());
+        assertEquals("Lambda Function Invocation Result - Failure", entry.get("DetailType").asString());
 
         JsonNode detail = detailOf(entry);
-        assertEquals("RetriesExhausted", detail.path("requestContext").path("condition").asText());
-        assertEquals("Unhandled", detail.path("responseContext").path("functionError").asText());
-        assertEquals("boom", detail.path("responsePayload").path("errorMessage").asText());
-        assertEquals("Error", detail.path("responsePayload").path("errorType").asText());
+        assertEquals("RetriesExhausted", detail.path("requestContext").path("condition").asString());
+        assertEquals("Unhandled", detail.path("responseContext").path("functionError").asString());
+        assertEquals("boom", detail.path("responsePayload").path("errorMessage").asString());
+        assertEquals("Error", detail.path("responsePayload").path("errorType").asString());
     }
 
     @Test
@@ -350,8 +351,8 @@ class AsyncInvokeDestinationRouterTest {
         router.route(fn, request(), success("{\"rate\":3.5}"), 0);
 
         JsonNode detail = detailOf(capturedEventEntry());
-        assertEquals(FUNCTION_ARN + ":3", detail.path("requestContext").path("functionArn").asText());
-        assertEquals("3", detail.path("responseContext").path("executedVersion").asText());
+        assertEquals(FUNCTION_ARN + ":3", detail.path("requestContext").path("functionArn").asString());
+        assertEquals("3", detail.path("responseContext").path("executedVersion").asString());
     }
 
     @Test
@@ -385,12 +386,12 @@ class AsyncInvokeDestinationRouterTest {
         verify(eventBridgeService, times(2)).putEvents(entries.capture(), eq("us-east-1"), eq(null));
         JsonNode aliasEntry = MAPPER.valueToTree(entries.getAllValues().get(0).get(0));
         JsonNode versionEntry = MAPPER.valueToTree(entries.getAllValues().get(1).get(0));
-        assertEquals(BUS_ARN, aliasEntry.path("EventBusName").asText());
-        assertEquals(versionBusArn, versionEntry.path("EventBusName").asText());
+        assertEquals(BUS_ARN, aliasEntry.path("EventBusName").asString());
+        assertEquals(versionBusArn, versionEntry.path("EventBusName").asString());
         assertEquals(version.getFunctionArn(), detailOf(aliasEntry)
-                .path("requestContext").path("functionArn").asText());
+                .path("requestContext").path("functionArn").asString());
         assertEquals(version.getVersion(), detailOf(aliasEntry)
-                .path("responseContext").path("executedVersion").asText());
+                .path("responseContext").path("executedVersion").asString());
     }
 
     @Test
@@ -418,7 +419,7 @@ class AsyncInvokeDestinationRouterTest {
         router.route(fn, request(), failure("Unhandled", "{\"errorMessage\":\"Event age exceeded\"}"), 3, 0);
 
         JsonNode detail = detailOf(capturedEventEntry());
-        assertEquals("RetriesExhausted", detail.path("requestContext").path("condition").asText());
+        assertEquals("RetriesExhausted", detail.path("requestContext").path("condition").asString());
     }
 
     @Test
@@ -496,7 +497,7 @@ class AsyncInvokeDestinationRouterTest {
     }
 
     private static JsonNode detailOf(JsonNode entry) {
-        return read(entry.get("Detail").asText());
+        return read(entry.get("Detail").asString());
     }
 
     private static JsonNode read(String json) {

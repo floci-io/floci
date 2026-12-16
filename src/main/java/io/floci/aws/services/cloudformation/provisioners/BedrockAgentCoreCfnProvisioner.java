@@ -1,12 +1,9 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.JsonNodeFactory;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreControlService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreControlService.EndpointLocation;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreMemoryService;
@@ -17,6 +14,11 @@ import io.floci.aws.services.cloudformation.model.StackResource;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -37,17 +39,19 @@ import java.util.concurrent.ConcurrentHashMap;
  * schema declares is published for {@code Fn::GetAtt}; the runtime's nested
  * {@code WorkloadIdentityDetails} is published in the dotted form GetAtt addresses it by.
  *
- * <p>An update whose create-only properties are unchanged (the runtime's name; the endpoint's
+ * <p>An update whose create-only properties are unchanged (the runtime's name and CPU configurations; the endpoint's
  * runtime id and name; the memory's name and encryption key) is applied in place through the
  * service's update call and a tag diff, so the physical id survives as it does on AWS. The
  * template is the whole declared configuration: a property it no longer carries is cleared on the
  * entity, not left over from the previous update. What the in-place update changes is snapshotted
  * first (see {@link #IN_PLACE_PRIOR_ATTR}) so a stack rollback, or this provision failing after
- * the change, puts the entity back. Any create-only change creates the replacement and leaves the
- * displaced entity to the {@link ReplacementCleanup} record, deleted once the stack update commits.
+ * the change, puts the entity back. Any other create-only change creates the replacement and leaves
+ * the displaced entity to the {@link ReplacementCleanup} record, deleted once the stack update
+ * commits. A runtime's name is always custom, so a replacement that keeps it fails the update, as on
+ * AWS.
  *
- * <p>Template properties the emulated service has no model for are accepted and logged once at
- * warn, by name, rather than failing the stack; the template is still valid CloudFormation.
+ * <p>Template properties the emulated service has no model for are accepted and warned about by
+ * name, rather than failing the stack; the template is still valid CloudFormation.
  */
 @ApplicationScoped
 public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
@@ -65,8 +69,9 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
      * have no representation in the emulated control plane.
      */
     private static final Set<String> RUNTIME_NOT_STORED = Set.of("CapacityProviderConfiguration",
-            "FilesystemConfigurations", "HooksConfiguration", "LifecycleConfiguration", "PlatformVersion",
-            "RequestHeaderConfiguration", "ResourceConfigurations");
+            "CpuConfigurations", "FilesystemConfigurations", "HooksConfiguration", "LifecycleConfiguration",
+            "PlatformVersion", "RequestHeaderConfiguration", "ResourceConfigurations",
+            "WorkloadIdentityTemplateArn");
     private static final Set<String> MEMORY_NOT_STORED = Set.of("IndexedKeys", "MemoryStrategies",
             "NamespaceKeys", "StreamDeliveryResources");
     private static final Set<String> WARNED_NOT_STORED = ConcurrentHashMap.newKeySet();
@@ -85,7 +90,7 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
      * {@code __Floci} attributes.
      */
     static final String IN_PLACE_PRIOR_ATTR = "__FlociBedrockAgentCorePrior";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     private final BedrockAgentCoreControlService runtimeService;
     private final BedrockAgentCoreMemoryService memoryService;
@@ -137,9 +142,13 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
         JsonNode protocolConfiguration = protocol == null ? null
                 : JsonNodeFactory.instance.objectNode().put("serverProtocol", protocol);
         Map<String, String> tags = ctx.resolveTags(props, "Tags");
-        warnNotStored(RUNTIME, props, RUNTIME_NOT_STORED);
 
         AgentRuntime prior = ctx.isUpdate() ? findRuntime(ctx.priorPhysicalId(), region) : null;
+        if (prior != null && name.equals(prior.getAgentRuntimeName())
+                && ctx.changes(RUNTIME, props).requiresReplacement()) {
+            throw CfnExceptions.customNamedReplacement(name);
+        }
+        warnNotStored(RUNTIME, props, RUNTIME_NOT_STORED);
         if (prior != null && name.equals(prior.getAgentRuntimeName())) {
             // Every UpdateAgentRuntime publishes a new version, as on AWS, so an UpdateStack that
             // left this runtime alone must not call it and bump the version for nothing.
@@ -481,8 +490,8 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
      */
     private void restoreInPlace(StackResource resource, String snapshot) {
         ObjectNode prior = readSnapshot(resource, snapshot);
-        String region = prior.path("region").asText();
-        String entityId = prior.path("entityId").asText();
+        String region = JsonNodes.asText(prior.path("region"));
+        String entityId = JsonNodes.asText(prior.path("entityId"));
         switch (resource.getResourceType()) {
             case RUNTIME -> {
                 AgentRuntime runtime = runtimeService.getAgentRuntime(entityId, region);
@@ -518,7 +527,7 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
                 if (prior.has("memory")) {
                     ObjectNode configuration = (ObjectNode) prior.get("memory");
                     memory = memoryService.update(entityId, text(configuration, "description"),
-                            configuration.get("eventExpiryDuration").asInt(),
+                            JsonNodes.asInt(configuration.get("eventExpiryDuration"), 0),
                             text(configuration, "memoryExecutionRoleArn"), true, region);
                 }
                 if (prior.has("tags")) {
@@ -548,7 +557,7 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
     private static ObjectNode readSnapshot(StackResource r, String snapshot) {
         try {
             return (ObjectNode) MAPPER.readTree(snapshot);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Unreadable in-place snapshot on " + r.getLogicalId(), e);
         }
     }
@@ -598,7 +607,7 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
         }
         JsonNode resolved = ctx.engine().resolveNodeOmittingNoValue(props.get(name));
         if (resolved != null && resolved.isObject()) {
-            resolved.fields().forEachRemaining(field -> {
+            resolved.properties().iterator().forEachRemaining(field -> {
                 String value = ctx.engine().resolve(field.getValue());
                 values.put(field.getKey(), value == null ? "" : value);
             });
@@ -610,13 +619,13 @@ public class BedrockAgentCoreCfnProvisioner implements CfnResourceProvisioner {
     private static Map<String, String> stringMap(JsonNode node) {
         Map<String, String> values = new LinkedHashMap<>();
         if (node != null && node.isObject()) {
-            node.fields().forEachRemaining(field -> values.put(field.getKey(), field.getValue().asText()));
+            node.properties().iterator().forEachRemaining(field -> values.put(field.getKey(), JsonNodes.asText(field.getValue())));
         }
         return values;
     }
 
     private static String text(ObjectNode node, String field) {
-        return node.hasNonNull(field) ? node.get(field).asText() : null;
+        return node.hasNonNull(field) ? JsonNodes.asText(node.get(field)) : null;
     }
 
     private static JsonNode node(ObjectNode node, String field) {

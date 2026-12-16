@@ -1,12 +1,12 @@
 package io.floci.aws.services.emr;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.services.emr.model.EmrCluster;
 import io.floci.aws.services.emr.model.EmrInstanceFleet;
 import io.floci.aws.services.emr.model.EmrInstanceGroup;
 import io.floci.aws.services.emr.model.EmrSession;
 import io.floci.aws.services.emrserverless.EmrServerlessJobRunService;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -229,6 +229,21 @@ final class EmrSessions {
             changed = true;
         }
         return changed;
+    }
+
+    /**
+     * When the session ends, for its cluster's idle time: when it ended, where it has; else, where it waits idle, once
+     * its idle timeout has passed since it went idle, as {@link #settle} or its server's check ends it (from when it
+     * was made, for one with no server to start); null while its server starts, takes a call or stops.
+     */
+    static Instant endsBy(EmrSession session) {
+        if (ENDED.contains(session.getState())) {
+            return session.getEndedAt();
+        }
+        Instant idleSince = IDLE.equals(session.getState()) ? session.getIdleSince()
+                : SUBMITTED.equals(session.getState()) && !session.isContainerSession() ? session.getCreatedAt() : null;
+        return idleSince == null ? null
+                : idleSince.plus(Duration.ofMinutes(session.getSessionIdleTimeoutInMinutes()));
     }
 
     /**

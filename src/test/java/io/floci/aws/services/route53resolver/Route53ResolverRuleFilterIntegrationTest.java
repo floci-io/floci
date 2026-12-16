@@ -88,9 +88,7 @@ class Route53ResolverRuleFilterIntegrationTest {
     }
 
     private static String createRule(String name, String type, String domain) {
-        return call("CreateResolverRule", "{\"CreatorRequestId\":\"" + name + "\",\"Name\":\"" + name
-                + "\",\"RuleType\":\"" + type + "\",\"DomainName\":\"" + domain + "\"}")
-                .statusCode(200).extract().path("ResolverRule.Id");
+        return Route53ResolverRequests.createRule(name, type, domain, AUTH_HEADER);
     }
 
     private static ValidatableResponse list(String... filters) {

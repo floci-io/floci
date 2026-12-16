@@ -8,6 +8,7 @@ import io.vertx.core.Vertx;
 import io.vertx.core.http.HttpClient;
 import io.vertx.core.http.HttpServer;
 import io.vertx.core.http.WebSocket;
+import io.vertx.core.http.WebSocketClient;
 import io.vertx.core.http.WebSocketConnectOptions;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
@@ -26,6 +27,7 @@ import static io.floci.aws.testing.AlbFixtures.deleteLoadBalancer;
 import static io.floci.aws.testing.AlbFixtures.deleteTargetGroup;
 import static io.floci.aws.testing.AlbFixtures.registerTarget;
 import static io.floci.aws.testing.AlbFixtures.withHealthCheck;
+import static io.floci.aws.testing.TestPatterns.XRAY_TRACE_ID_PATTERN;
 import static io.restassured.RestAssured.given;
 import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
@@ -36,7 +38,6 @@ import static org.hamcrest.Matchers.matchesPattern;
 @TestProfile(RdsMockProfile.class)
 class ElbV2TraceHeaderIntegrationTest {
 
-    private static final String ID = "1-[0-9a-f]{8}-[0-9a-f]{24}";
     private static final String ROOT = "Root=1-67891233-abcdef012345678912345678";
 
     @Inject
@@ -87,7 +88,7 @@ class ElbV2TraceHeaderIntegrationTest {
     void targetReceivesAGeneratedRootField() {
         String seen = given().baseUri("http://127.0.0.1").port(listenerPort).get("/").asString();
 
-        assertThat(seen, matchesPattern("Root=" + ID));
+        assertThat(seen, matchesPattern("Root=" + XRAY_TRACE_ID_PATTERN));
     }
 
     @Test
@@ -96,14 +97,14 @@ class ElbV2TraceHeaderIntegrationTest {
                 .header(ElbV2TraceHeader.NAME, ROOT + ";CalledFrom=app")
                 .get("/").asString();
 
-        assertThat(seen, matchesPattern("Self=" + ID + ";" + ROOT + ";CalledFrom=app"));
+        assertThat(seen, matchesPattern("Self=" + XRAY_TRACE_ID_PATTERN + ";" + ROOT + ";CalledFrom=app"));
     }
 
     @Test
     void webSocketHandshakeCarriesTheHeader() throws Exception {
-        HttpClient client = vertx.createHttpClient();
+        WebSocketClient client = vertx.createWebSocketClient();
         try {
-            WebSocket socket = client.webSocket(new WebSocketConnectOptions()
+            WebSocket socket = client.connect(new WebSocketConnectOptions()
                             .setHost("127.0.0.1")
                             .setPort(listenerPort)
                             .setURI("/socket"))
@@ -113,7 +114,7 @@ class ElbV2TraceHeaderIntegrationTest {
             String seen = handshake.get(5, TimeUnit.SECONDS);
             socket.close();
 
-            assertThat(seen, matchesPattern("Root=" + ID));
+            assertThat(seen, matchesPattern("Root=" + XRAY_TRACE_ID_PATTERN));
         } finally {
             client.close().toCompletionStage().toCompletableFuture().get(2, TimeUnit.SECONDS);
         }

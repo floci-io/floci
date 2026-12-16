@@ -1,12 +1,13 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogInstanceType;
 import io.floci.aws.services.eks.EksAutoModeNodes.Launch;
 import io.floci.aws.services.eks.EksAutoModeNodes.NodePool;
 import io.floci.aws.services.eks.EksAutoModeNodes.PendingPod;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -21,7 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** The NodeClaim Auto Mode keeps for each node, shaped as AWS shows it. */
 class EksAutoModeNodeClaimsTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** Named after the pool with five characters, as Karpenter's generateName gives them, stable for an instance. */
     @Test
@@ -63,28 +64,28 @@ class EksAutoModeNodeClaimsTest {
                 MAPPER.readTree(poolItem),
                 launch.labels()));
 
-        assertEquals("karpenter.sh/v1", claim.path("apiVersion").asText());
-        assertEquals("NodeClaim", claim.path("kind").asText());
+        assertEquals("karpenter.sh/v1", claim.path("apiVersion").asString());
+        assertEquals("NodeClaim", claim.path("kind").asString());
         JsonNode metadata = claim.path("metadata");
-        assertEquals("general-purpose-kw46r", metadata.path("name").asText());
+        assertEquals("general-purpose-kw46r", metadata.path("name").asString());
         assertEquals("[\"karpenter.sh/termination\"]", metadata.path("finalizers").toString());
-        assertEquals("NodePool", metadata.path("ownerReferences").get(0).path("kind").asText());
-        assertEquals("b3a94e41", metadata.path("ownerReferences").get(0).path("uid").asText());
+        assertEquals("NodePool", metadata.path("ownerReferences").get(0).path("kind").asString());
+        assertEquals("b3a94e41", metadata.path("ownerReferences").get(0).path("uid").asString());
         assertTrue(metadata.path("ownerReferences").get(0).path("blockOwnerDeletion").asBoolean());
-        assertEquals("default", metadata.path("labels").path("eks.amazonaws.com/nodeclass").asText());
-        assertEquals("eks", metadata.path("labels").path("app.kubernetes.io/managed-by").asText());
-        assertEquals("us-east-1a", metadata.path("labels").path("topology.kubernetes.io/zone").asText());
+        assertEquals("default", metadata.path("labels").path("eks.amazonaws.com/nodeclass").asString());
+        assertEquals("eks", metadata.path("labels").path("app.kubernetes.io/managed-by").asString());
+        assertEquals("us-east-1a", metadata.path("labels").path("topology.kubernetes.io/zone").asString());
         JsonNode spec = claim.path("spec");
-        assertEquals("336h", spec.path("expireAfter").asText());
-        assertEquals("24h0m0s", spec.path("terminationGracePeriod").asText());
-        assertEquals("default", spec.path("nodeClassRef").path("name").asText());
-        assertEquals("eks.amazonaws.com", spec.path("nodeClassRef").path("group").asText());
+        assertEquals("336h", spec.path("expireAfter").asString());
+        assertEquals("24h0m0s", spec.path("terminationGracePeriod").asString());
+        assertEquals("default", spec.path("nodeClassRef").path("name").asString());
+        assertEquals("eks.amazonaws.com", spec.path("nodeClassRef").path("group").asString());
         assertEquals(List.of("kubernetes.io/arch", "node.kubernetes.io/instance-type", "karpenter.sh/nodepool",
-                "eks.amazonaws.com/nodeclass"), spec.path("requirements").findValuesAsText("key"));
-        assertEquals("c6a.large", spec.path("requirements").get(1).path("values").get(0).asText());
-        assertEquals("350m", spec.path("resources").path("requests").path("cpu").asText());
-        assertEquals(String.valueOf(96L << 20), spec.path("resources").path("requests").path("memory").asText());
-        assertEquals("2", spec.path("resources").path("requests").path("pods").asText());
+                "eks.amazonaws.com/nodeclass"), spec.path("requirements").findValuesAsString("key"));
+        assertEquals("c6a.large", spec.path("requirements").get(1).path("values").get(0).asString());
+        assertEquals("350m", spec.path("resources").path("requests").path("cpu").asString());
+        assertEquals(String.valueOf(96L << 20), spec.path("resources").path("requests").path("memory").asString());
+        assertEquals("2", spec.path("resources").path("requests").path("pods").asString());
     }
 
     /** A pool without expireAfter or terminationGracePeriod gives Auto Mode's 336h and 24h. */
@@ -97,8 +98,8 @@ class EksAutoModeNodeClaimsTest {
         JsonNode claim = MAPPER.readTree(EksAutoModeNodeClaims.claim(new Launch(pool, large, null, Map.of(),
                 List.of()), "batch-kw46r", MAPPER.readTree("{\"metadata\": {\"name\": \"batch\"}}"), Map.of()));
 
-        assertEquals("336h", claim.path("spec").path("expireAfter").asText());
-        assertEquals("24h0m0s", claim.path("spec").path("terminationGracePeriod").asText());
+        assertEquals("336h", claim.path("spec").path("expireAfter").asString());
+        assertEquals("24h0m0s", claim.path("spec").path("terminationGracePeriod").asString());
         assertFalse(claim.path("metadata").has("ownerReferences"));
         // A claim made again whose node's pods aren't known requests nothing rather than zero.
         assertFalse(MAPPER.readTree(EksAutoModeNodeClaims.claim(new Launch(pool, large, null, Map.of(), List.of()),
@@ -111,8 +112,8 @@ class EksAutoModeNodeClaimsTest {
     void theStatusSaysLaunchedThenJoinedWithTheNodesReadiness() throws Exception {
         JsonNode launched = MAPPER.readTree(EksAutoModeNodeClaims.launchedStatus("aws:///us-east-1a/i-1",
                 "ami-1", "2026-11-26T00:00:00Z")).path("status");
-        assertEquals("aws:///us-east-1a/i-1", launched.path("providerID").asText());
-        assertEquals("ami-1", launched.path("imageID").asText());
+        assertEquals("aws:///us-east-1a/i-1", launched.path("providerID").asString());
+        assertEquals("ami-1", launched.path("imageID").asString());
         assertEquals("True", condition(launched, "Launched"));
         assertEquals("Unknown", condition(launched, "Registered"));
         assertEquals("Unknown", condition(launched, "Ready"));
@@ -123,9 +124,9 @@ class EksAutoModeNodeClaimsTest {
                             "conditions": [{"type": "Ready", "status": "True"}]}}""");
         JsonNode joined = MAPPER.readTree(EksAutoModeNodeClaims.joinedStatus("aws:///us-east-1a/i-1", "ami-1",
                 node, "2026-11-26T00:00:10Z")).path("status");
-        assertEquals("ip-10-0-1-10.ec2.internal", joined.path("nodeName").asText());
-        assertEquals("1780m", joined.path("allocatable").path("cpu").asText());
-        assertEquals("2", joined.path("capacity").path("cpu").asText());
+        assertEquals("ip-10-0-1-10.ec2.internal", joined.path("nodeName").asString());
+        assertEquals("1780m", joined.path("allocatable").path("cpu").asString());
+        assertEquals("2", joined.path("capacity").path("cpu").asString());
         assertEquals("True", condition(joined, "Registered"));
         assertEquals("True", condition(joined, "Initialized"));
         assertEquals("True", condition(joined, "Ready"));
@@ -193,8 +194,8 @@ class EksAutoModeNodeClaimsTest {
 
     private static String condition(JsonNode status, String type) {
         for (JsonNode condition : status.path("conditions")) {
-            if (type.equals(condition.path("type").asText())) {
-                return condition.path("status").asText();
+            if (type.equals(condition.path("type").asString())) {
+                return condition.path("status").asString();
             }
         }
         return null;

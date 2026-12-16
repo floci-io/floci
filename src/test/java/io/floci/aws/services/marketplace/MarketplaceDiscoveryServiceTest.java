@@ -1,17 +1,18 @@
 package io.floci.aws.services.marketplace;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class MarketplaceDiscoveryServiceTest {
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private AccountAwareStorageBackend<JsonNode> entities;
     private MarketplaceDiscoveryService service;
 
@@ -29,7 +30,7 @@ class MarketplaceDiscoveryServiceTest {
                 """));
         JsonNode response = service.getOfferTerms(
                 mapper.readTree("{\"offerId\":\"offer-1\"}"), "us-east-1");
-        assertEquals("term-1", response.path("offerTerms").get(0).path("id").asText());
+        assertEquals("term-1", response.path("offerTerms").get(0).path("id").asString());
     }
 
     @Test
@@ -38,7 +39,7 @@ class MarketplaceDiscoveryServiceTest {
         entities.put("prod-high", product("prod-high", "High", "4.8", "DEPLOYED", 5));
         JsonNode sorted = service.searchListings(mapper.readTree(
                 "{\"sortBy\":\"AVERAGE_CUSTOMER_RATING\",\"sortOrder\":\"DESCENDING\"}"), "us-east-1");
-        assertEquals("prod-high", sorted.path("listingSummaries").get(0).path("listingId").asText());
+        assertEquals("prod-high", sorted.path("listingSummaries").get(0).path("listingId").asString());
 
         JsonNode facets = service.searchFacets(mapper.readTree(
                 "{\"facetTypes\":[\"DEPLOYED_ON_AWS\",\"NUMBER_OF_PRODUCTS\"]}"), "us-east-1");
@@ -118,9 +119,9 @@ class MarketplaceDiscoveryServiceTest {
                 .path("listingSummaries").get(0);
 
         assertEquals("prod-1", listing.path("associatedEntities").get(0)
-                .path("product").path("productId").asText());
+                .path("product").path("productId").asString());
         assertEquals("prod-1", summary.path("associatedEntities").get(0)
-                .path("product").path("productId").asText());
+                .path("product").path("productId").asString());
     }
 
     @Test
@@ -145,11 +146,11 @@ class MarketplaceDiscoveryServiceTest {
         JsonNode purchaseOption = response.path("purchaseOptions").get(0);
 
         assertEquals(1, response.path("purchaseOptions").size());
-        assertEquals("set-1", purchaseOption.path("purchaseOptionId").asText());
+        assertEquals("set-1", purchaseOption.path("purchaseOptionId").asString());
         assertEquals("prod-1", purchaseOption.path("associatedEntities").get(0)
-                .path("product").path("productId").asText());
+                .path("product").path("productId").asString());
         assertEquals("offer-1", purchaseOption.path("associatedEntities").get(0)
-                .path("offer").path("offerId").asText());
+                .path("offer").path("offerId").asString());
     }
 
     @Test

@@ -1,15 +1,10 @@
 package io.floci.aws.services.glue;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.PersistentStorage;
 import io.floci.aws.core.storage.RegionScopedStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.glue.model.AuthenticationConfiguration;
 import io.floci.aws.services.glue.model.Classifier;
@@ -46,12 +41,17 @@ import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParkingStore;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.PersistentStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -143,7 +143,7 @@ class GlueServiceTest {
         columnStatisticsStore = new InMemoryStorage<>();
         partitionStore = partitions;
         ResourceGroupsTaggingService tagging = new ResourceGroupsTaggingService(null);
-        GlueCustomEntityService customEntities = new GlueCustomEntityService(storageFactory, regionResolver, new ObjectMapper(), tagging);
+        GlueCustomEntityService customEntities = new GlueCustomEntityService(storageFactory, regionResolver, JacksonConfig.jsonMapper(), tagging);
         glueService = new GlueService(
                 databaseStore,
                 tableStore,
@@ -175,7 +175,7 @@ class GlueServiceTest {
 
     @Test
     void securityConfigurationCrudPreservesEncryptionAndIsRegionScoped() throws Exception {
-        JsonNode encryption = new ObjectMapper().readTree("""
+        JsonNode encryption = JacksonConfig.jsonMapper().readTree("""
                 {"S3Encryption":[{"S3EncryptionMode":"SSE-KMS","KmsKeyArn":"arn:aws:kms:us-east-1:000000000000:key/a"}],
                  "CloudWatchEncryption":{"CloudWatchEncryptionMode":"SSE-KMS"}}
                 """);
@@ -201,7 +201,7 @@ class GlueServiceTest {
 
         @Test
         void rejectsSecurityConfigurationNamesLongerThan255Characters() throws Exception {
-                JsonNode encryption = new ObjectMapper().readTree("{\"EncryptionConfiguration\":{}}");
+                JsonNode encryption = JacksonConfig.jsonMapper().readTree("{\"EncryptionConfiguration\":{}}");
                 String name = "a".repeat(256);
 
                 AwsException exception = assertThrows(AwsException.class,

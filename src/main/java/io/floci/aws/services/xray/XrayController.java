@@ -1,10 +1,8 @@
 package io.floci.aws.services.xray;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.JsonErrorResponseUtils;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.xray.model.SamplingRule;
 import io.floci.aws.services.xray.model.Trace;
@@ -18,6 +16,10 @@ import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -30,7 +32,7 @@ import java.util.List;
  * {@code PutTraceSegments} and {@code POST /Traces} for {@code BatchGetTraces}.
  */
 @Path(XrayRouteFilter.INTERNAL_PREFIX)
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class XrayController {
 
@@ -53,7 +55,7 @@ public class XrayController {
         JsonNode request = readTree(body);
         List<String> documents = new ArrayList<>();
         for (JsonNode document : request.path("TraceSegmentDocuments")) {
-            documents.add(document.isTextual() ? document.asText() : document.toString());
+            documents.add(document.isString() ? JsonNodes.asText(document) : document.toString());
         }
         List<XrayService.UnprocessedSegment> unprocessed =
                 xrayService.putTraceSegments(documents, region);
@@ -76,7 +78,7 @@ public class XrayController {
         JsonNode request = readTree(body);
         List<String> traceIds = new ArrayList<>();
         for (JsonNode id : request.path("TraceIds")) {
-            traceIds.add(id.asText());
+            traceIds.add(JsonNodes.asText(id));
         }
         XrayService.BatchGetResult result = xrayService.batchGetTraces(traceIds, region);
 
@@ -109,8 +111,8 @@ public class XrayController {
         double startTime = requiredNumber(request, "StartTime");
         double endTime = requiredNumber(request, "EndTime");
         XrayService.SummaryPage page = xrayService.traceSummaries(startTime, endTime,
-                request.path("FilterExpression").asText(null), null,
-                request.path("NextToken").asText(null), region);
+                JsonNodes.asText(request.path("FilterExpression"), null), null,
+                JsonNodes.asText(request.path("NextToken"), null), region);
 
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode summaries = response.putArray("TraceSummaries");
@@ -151,7 +153,7 @@ public class XrayController {
         JsonNode request = readTree(body);
         List<String> traceIds = new ArrayList<>();
         for (JsonNode id : request.path("TraceIds")) {
-            traceIds.add(id.asText());
+            traceIds.add(JsonNodes.asText(id));
         }
 
         ObjectNode response = objectMapper.createObjectNode();
@@ -270,7 +272,7 @@ public class XrayController {
         if (!value.isNumber()) {
             throw new WebApplicationException(JsonErrorResponseUtils.createSerializationErrorResponse());
         }
-        return value.asDouble();
+        return JsonNodes.asDouble(value, 0.0);
     }
 
     @POST
@@ -350,6 +352,33 @@ public class XrayController {
         return Response.ok(objectMapper.createObjectNode()).build();
     }
 
+    @POST
+    @Path("/TagResource")
+    public Response tagResource(@Context HttpHeaders headers, String body) {
+        String region = regionResolver.resolveRegion(headers);
+        xrayService.tagResource(readTree(body), region);
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    @POST
+    @Path("/UntagResource")
+    public Response untagResource(@Context HttpHeaders headers, String body) {
+        String region = regionResolver.resolveRegion(headers);
+        xrayService.untagResource(readTree(body), region);
+        return Response.ok(objectMapper.createObjectNode()).build();
+    }
+
+    @POST
+    @Path("/ListTagsForResource")
+    public Response listTagsForResource(@Context HttpHeaders headers, String body) {
+        String region = regionResolver.resolveRegion(headers);
+        ObjectNode response = objectMapper.createObjectNode();
+        ArrayNode tags = response.putArray("Tags");
+        xrayService.tagsForResource(readTree(body), region)
+                .forEach((key, value) -> tags.addObject().put("Key", key).put("Value", value));
+        return Response.ok(response).build();
+    }
+
     private ObjectNode samplingRuleRecord(SamplingRule rule) {
         ObjectNode record = objectMapper.createObjectNode();
         ObjectNode ruleNode = record.putObject("SamplingRule");
@@ -377,7 +406,7 @@ public class XrayController {
     /** The segment id a stored document carries, which the segment entry reports beside it. */
     private String segmentId(String document) {
         try {
-            return objectMapper.readTree(document).path("id").asText("");
+            return JsonNodes.asText(objectMapper.readTree(document).path("id"), "");
         } catch (Exception e) {
             return "";
         }

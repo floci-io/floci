@@ -1,6 +1,5 @@
 package io.floci.aws.core.common.docker;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.ConnectToNetworkCmd;
 import com.github.dockerjava.api.command.CreateContainerCmd;
@@ -24,9 +23,9 @@ import com.github.dockerjava.api.model.Network;
 import com.github.dockerjava.api.model.NetworkSettings;
 import com.github.dockerjava.api.model.Ports;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.ContainerInfo;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
-import io.floci.aws.services.lambda.launcher.ImageCacheService;
 import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -118,7 +117,7 @@ class ContainerLifecycleManagerNetworkTest {
         order.verify(connectCmd).exec();
         ArgumentCaptor<ContainerNetwork> endpoint = ArgumentCaptor.forClass(ContainerNetwork.class);
         verify(connectCmd).withContainerNetwork(endpoint.capture());
-        String serialized = new ObjectMapper().writeValueAsString(endpoint.getValue());
+        String serialized = JacksonConfig.jsonMapper().writeValueAsString(endpoint.getValue());
         assertTrue(serialized.contains("\"LinkLocalIPs\":[\"" + LINK_LOCAL_IP + "\"]"), serialized);
     }
 
@@ -369,6 +368,21 @@ class ContainerLifecycleManagerNetworkTest {
         ContainerInfo info = manager().createAndStart(spec(null, Map.of(5432, 0), List.of(5432)));
 
         assertEquals(new EndpointInfo("localhost", 55037), info.getEndpoint(5432));
+    }
+
+    // Catches: a native Floci dialing localhost for a port bound on one LAN address, where nothing answers.
+    @Test
+    void createAndStartDialsAPortPublishedOnOneAddressAtThatAddress() {
+        when(dockerClient.startContainerCmd("container-id")).thenReturn(mock(StartContainerCmd.class));
+        Ports published = new Ports();
+        published.bind(ExposedPort.tcp(5432), Ports.Binding.bindIpAndPort("192.168.1.20", 55037));
+        NetworkSettings networks = mock(NetworkSettings.class);
+        when(networks.getPorts()).thenReturn(published);
+        when(inspectOf("container-id").getNetworkSettings()).thenReturn(networks);
+
+        ContainerInfo info = manager().createAndStart(spec(null, Map.of(5432, 0), List.of(5432)));
+
+        assertEquals(new EndpointInfo("192.168.1.20", 55037), info.getEndpoint(5432));
     }
 
     @Test

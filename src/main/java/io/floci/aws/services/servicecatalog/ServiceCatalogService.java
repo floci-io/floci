@@ -1,25 +1,26 @@
 package io.floci.aws.services.servicecatalog;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.storage.RegionScopedStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.StorageOperations;
 import io.floci.aws.services.iam.PassedRoleLookup;
 import io.floci.aws.services.organizations.OrganizationsService;
 import io.floci.aws.services.organizations.model.CreateAccountStatus;
 import io.floci.aws.services.organizations.model.OrganizationAccount;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Clock;
 import java.time.Instant;
@@ -27,6 +28,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -100,7 +102,8 @@ public class ServiceCatalogService implements PassedRoleLookup {
 
     public ObjectNode updatePortfolio(String id, JsonNode request) {
         ObjectNode portfolio = require(portfolioStore, id, "portfolio");
-        copyIfPresent(request, portfolio, "DisplayName", "ProviderName", "Description", "Tags");
+        copyIfPresent(request, portfolio, "DisplayName", "ProviderName", "Description");
+        retag(portfolio, request);
         portfolioStore.put(id, portfolio);
         return portfolio.deepCopy();
     }
@@ -189,7 +192,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         if (artifacts.isArray()) {
             for (JsonNode artifact : artifacts) {
                 artifactIds.add(id("pa"));
-                artifactNames.add(artifact.path("Name").asText(""));
+                artifactNames.add(JsonNodes.asText(artifact.path("Name"), ""));
             }
         }
         if (artifactIds.isEmpty()) {
@@ -203,7 +206,8 @@ public class ServiceCatalogService implements PassedRoleLookup {
     public ObjectNode updateProduct(String id, JsonNode request) {
         ObjectNode product = requireProduct(id);
         copyIfPresent(request, product, "Name", "Owner", "Description", "Distributor", "SupportDescription",
-                "SupportEmail", "SupportUrl", "Tags", "ProvisioningArtifactParameters");
+                "SupportEmail", "SupportUrl", "ProvisioningArtifactParameters");
+        retag(product, request);
         productStore.put(text(product, "Id"), product);
         return product.deepCopy();
     }
@@ -223,7 +227,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
                 .filter(product -> !terms.isArray() || terms.isEmpty()
                         || StreamSupport.stream(terms.spliterator(), false)
                         .allMatch(term -> (text(product, "Name") + " " + text(product, "Owner"))
-                                .toLowerCase().contains(term.asText().toLowerCase())))
+                                .toLowerCase().contains(JsonNodes.asText(term).toLowerCase())))
                 .map(ObjectNode::deepCopy).toList();
     }
 
@@ -270,7 +274,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         if (record == null) {
             String recordId = id("rec");
             record = newProvisionedProductRecord(product, recordId, recordType,
-                    product.path("CreatedTime").asDouble());
+                    JsonNodes.asDouble(product.path("CreatedTime"), 0.0));
             associationStore.put(recordId, record);
         }
         ObjectNode result = product.deepCopy();
@@ -370,7 +374,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         String artifactName = text(request, "ProvisioningArtifactName");
         if (artifactId != null && !artifactId.isBlank()) {
             for (JsonNode candidate : ids) {
-                if (artifactId.equals(candidate.asText())) {
+                if (artifactId.equals(JsonNodes.asText(candidate))) {
                     return artifactId;
                 }
             }
@@ -379,14 +383,14 @@ public class ServiceCatalogService implements PassedRoleLookup {
         }
         if (artifactName != null && !artifactName.isBlank()) {
             for (int i = 0; i < names.size(); i++) {
-                if (artifactName.equals(names.get(i).asText())) {
-                    return i < ids.size() ? ids.get(i).asText() : null;
+                if (artifactName.equals(JsonNodes.asText(names.get(i)))) {
+                    return i < ids.size() ? JsonNodes.asText(ids.get(i)) : null;
                 }
             }
             throw new AwsException("ResourceNotFoundException",
                     "Unknown provisioning artifact: " + artifactName, 400);
         }
-        return ids.isEmpty() ? null : ids.get(0).asText();
+        return ids.isEmpty() ? null : JsonNodes.asText(ids.get(0));
     }
 
     private String organizationalUnitId(String value) {
@@ -415,7 +419,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
             return true;
         }
         for (JsonNode termNode : terms) {
-            String[] parts = termNode.asText().split(":", 2);
+            String[] parts = JsonNodes.asText(termNode).split(":", 2);
             if (parts.length != 2) {
                 continue;
             }
@@ -442,13 +446,13 @@ public class ServiceCatalogService implements PassedRoleLookup {
         String productId = text(product, "Id");
         boolean inPortfolio = associationStore.scan(key -> true).stream()
                 .anyMatch(value -> "PRODUCT".equals(text(value, "Type"))
-                        && productMatches(value.path("ProductId").asText(), product));
+                        && productMatches(JsonNodes.asText(value.path("ProductId")), product));
         if (inPortfolio) {
             throw inUse("product", productId, "it is associated with a portfolio");
         }
         productStore.delete(productId);
         StorageOperations.deleteMatchingAtomically(associationStore,
-                value -> productMatches(value.path("ProductId").asText(), product));
+                value -> productMatches(JsonNodes.asText(value.path("ProductId")), product));
     }
 
     public ObjectNode createTagOption(JsonNode request) {
@@ -517,7 +521,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
     public ObjectNode updatePortfolioShare(JsonNode request) {
         String portfolioId = requireText(request, "PortfolioId");
         require(portfolioStore, portfolioId, "portfolio");
-        String target = shareTarget(request);
+        String target = shareTarget(request, portfolioId, false);
         String token = id("share");
         ObjectNode share = copy(request);
         share.put("PortfolioShareToken", token);
@@ -555,7 +559,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         }
         JsonNode ids = product.path("ProvisioningArtifactIds");
         return ids.isArray() && StreamSupport.stream(ids.spliterator(), false)
-                .anyMatch(id -> identifier.equals(id.asText()));
+                .anyMatch(id -> identifier.equals(JsonNodes.asText(id)));
     }
 
     private ObjectNode require(StorageBackend<String, ObjectNode> store, String id, String type) {
@@ -586,6 +590,21 @@ public class ServiceCatalogService implements PassedRoleLookup {
             Pattern.compile("[0-9]{12}");
 
     /**
+     * botocore {@code OrganizationNodeValue}: an account id, an organization id, an organizational
+     * unit id, or the ARN of an organization or of an organizational unit. The model writes the two
+     * ARN forms for the commercial partition; every partition is taken here. The model also leaves
+     * its organization ARN alternative without a closing anchor; the whole value has to match here,
+     * so the longest unit ARN bounds what is stored.
+     */
+    private static final Pattern ORGANIZATION_NODE_VALUE_PATTERN = Pattern.compile(
+            "[0-9]{12}"
+            + "|o-[a-z0-9]{10,32}"
+            + "|ou-[0-9a-z]{4,32}-[a-z0-9]{8,32}"
+            + "|arn:" + AwsArnUtils.PARTITION_REGEX + ":organizations::[0-9]{12}:organization/o-[a-z0-9]{10,32}"
+            + "|arn:" + AwsArnUtils.PARTITION_REGEX
+            + ":organizations::[0-9]{12}:ou/o-[a-z0-9]{10,32}/ou-[0-9a-z]{4,32}-[0-9a-z]{8,32}");
+
+    /**
      * Rejects a value botocore does not list in the member's enum. Accepting one leaves the
      * emulator holding state AWS would never have created — a portfolio share keyed by an
      * unmodelled node type is reported back by DescribePortfolioShares as though real.
@@ -600,12 +619,18 @@ public class ServiceCatalogService implements PassedRoleLookup {
     /**
      * Resolves the {@code AccountId} / {@code OrganizationNode} pair the portfolio-share
      * operations key their store on, enforcing the constraints botocore pins on each:
-     * {@code AccountId} matches {@code ^[0-9]{12}$} and {@code OrganizationNode.Type} is an
-     * {@code OrganizationNodeType}. Both used to be concatenated into the key unchecked.
+     * {@code AccountId} matches {@code ^[0-9]{12}$}, {@code OrganizationNode.Type} is an
+     * {@code OrganizationNodeType} and {@code OrganizationNode.Value} is an
+     * {@code OrganizationNodeValue}. An unchecked value becomes the key, and with it the cursor
+     * DescribePortfolioShares hands back in a page token.
+     *
+     * <p>With {@code storedValueAllowed}, a value outside the pattern still resolves when the
+     * portfolio holds a share under exactly that key: a share stored before the value was checked
+     * has to stay deletable, or it blocks DeletePortfolio for good.
      */
-    private String shareTarget(JsonNode request) {
+    private String shareTarget(JsonNode request, String portfolioId, boolean storedValueAllowed) {
         if (request.hasNonNull("AccountId")) {
-            String accountId = request.get("AccountId").asText();
+            String accountId = JsonNodes.asText(request.get("AccountId"));
             if (!ACCOUNT_ID_PATTERN.matcher(accountId).matches()) {
                 throw new AwsException("InvalidParametersException",
                         "AccountId must be a 12-digit AWS account id: " + accountId, 400);
@@ -613,14 +638,24 @@ public class ServiceCatalogService implements PassedRoleLookup {
             return "ACCOUNT:" + accountId;
         }
         JsonNode orgNode = request.path("OrganizationNode");
-        String type = orgNode.path("Type").asText();
-        String value = orgNode.path("Value").asText();
+        String type = JsonNodes.asText(orgNode.path("Type"));
+        JsonNode valueNode = orgNode.path("Value");
+        String value = JsonNodes.asText(valueNode);
         if (type.isEmpty() && value.isEmpty()) {
             throw new AwsException("InvalidParametersException",
                     "AccountId or OrganizationNode is required", 400);
         }
         requireEnum(type, "OrganizationNode.Type", ORGANIZATION_NODE_TYPES);
-        return type + ":" + value;
+        String target = type + ":" + value;
+        boolean modeled = valueNode.isString() && ORGANIZATION_NODE_VALUE_PATTERN.matcher(value).matches();
+        boolean stored = storedValueAllowed && valueNode.isString()
+                && shareStore.get(portfolioId + "|" + target).isPresent();
+        if (!modeled && !stored) {
+            throw new AwsException("InvalidParametersException",
+                    "OrganizationNode.Value must be an account id, an organization id, an organizational"
+                            + " unit id, or the ARN of an organization or organizational unit", 400);
+        }
+        return target;
     }
 
     private AwsException notFound(String type, String id) {
@@ -643,12 +678,32 @@ public class ServiceCatalogService implements PassedRoleLookup {
 
     private String text(JsonNode node, String field) {
         JsonNode value = node == null ? null : node.get(field);
-        return value == null || value.isNull() ? null : value.asText();
+        return value == null || value.isNull() ? null : JsonNodes.asText(value);
     }
 
     private ObjectNode copy(JsonNode node) {
         return node != null && node.isObject()
                 ? ((ObjectNode) node).deepCopy() : objectMapper.createObjectNode();
+    }
+
+    /**
+     * Applies an update's {@code RemoveTags}, the keys of the tags to remove, then its {@code AddTags}, the tags to add,
+     * to the record's {@code Tags}, as UpdatePortfolio and UpdateProduct take them: a key added again takes its new
+     * value. An update carrying neither leaves the tags as they are.
+     */
+    private void retag(ObjectNode resource, JsonNode request) {
+        JsonNode add = request.path("AddTags");
+        JsonNode remove = request.path("RemoveTags");
+        if (!add.isArray() && !remove.isArray()) {
+            return;
+        }
+        Map<String, String> tags = new LinkedHashMap<>();
+        resource.path("Tags").forEach(tag -> tags.put(JsonNodes.asText(tag.path("Key"), ""),
+                JsonNodes.asText(tag.path("Value"), "")));
+        remove.forEach(key -> tags.remove(JsonNodes.asText(key, "")));
+        add.forEach(tag -> tags.put(JsonNodes.asText(tag.path("Key"), ""), JsonNodes.asText(tag.path("Value"), "")));
+        ArrayNode list = resource.putArray("Tags");
+        tags.forEach((key, value) -> list.addObject().put("Key", key).put("Value", value));
     }
 
     private void copyIfPresent(JsonNode source, ObjectNode target, String... fields) {
@@ -761,7 +816,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
     public String deletePortfolioShare(JsonNode request) {
         String portfolioId = requireText(request, "PortfolioId");
         require(portfolioStore, portfolioId, "portfolio");
-        String key = portfolioId + "|" + shareTarget(request);
+        String key = portfolioId + "|" + shareTarget(request, portfolioId, true);
         String token = shareStore.get(key).map(share -> text(share, "PortfolioShareToken")).orElse(null);
         shareStore.delete(key);
         return token;
@@ -824,7 +879,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         ObjectNode product = requireProduct(productId);
         JsonNode artifactIds = product.path("ProvisioningArtifactIds");
         boolean found = artifactIds.isArray() && StreamSupport.stream(artifactIds.spliterator(), false)
-                .anyMatch(id -> provisioningArtifactId.equals(id.asText()));
+                .anyMatch(id -> provisioningArtifactId.equals(JsonNodes.asText(id)));
         if (!found) {
             throw new AwsException("ResourceNotFoundException", "Unknown provisioning artifact: " + provisioningArtifactId, 400);
         }
@@ -866,7 +921,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
             JsonNode artifactIds = product.path("ProvisioningArtifactIds");
             boolean artifactFound = artifactIds.isArray() && StreamSupport
                     .stream(artifactIds.spliterator(), false)
-                    .anyMatch(id -> artifactId.equals(id.asText()));
+                    .anyMatch(id -> artifactId.equals(JsonNodes.asText(id)));
             if (!artifactFound) {
                 failures.add(serviceActionFailure(assoc, "RESOURCE_NOT_FOUND",
                         "Unknown provisioning artifact: " + artifactId));
@@ -969,7 +1024,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         JsonNode ids = product.path("ProvisioningArtifactIds");
         boolean found = false;
         for (JsonNode id : ids) {
-            if (artifactId.equals(id.asText())) {
+            if (artifactId.equals(JsonNodes.asText(id))) {
                 found = true;
                 break;
             }
@@ -1043,7 +1098,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         JsonNode names = product.path("ProvisioningArtifactNames");
         int index = -1;
         for (int i = 0; i < ids.size(); i++) {
-            if (artifactId.equals(ids.get(i).asText())) {
+            if (artifactId.equals(JsonNodes.asText(ids.get(i)))) {
                 index = i;
                 break;
             }
@@ -1074,10 +1129,16 @@ public class ServiceCatalogService implements PassedRoleLookup {
         return require(associationStore, id, "constraint").deepCopy();
     }
 
-    /** The constraint's type, which says whether an update of its parameters sets a launch role. */
+    /**
+     * The type of the constraint a Service Catalog operation names, which says whether its parameters set a launch
+     * role.
+     */
     @Override
-    public Optional<String> serviceCatalogConstraintType(String constraintId) {
-        return associationStore.get(constraintId).map(constraint -> constraint.path("Type").asText(""));
+    public Optional<String> held(String operation, String resource, String member, String region) {
+        if (!operation.startsWith("servicecatalog:") || !"Type".equals(member)) {
+            return Optional.empty();
+        }
+        return associationStore.get(resource).map(constraint -> JsonNodes.asText(constraint.path("Type"), null));
     }
 
     public ObjectNode describeProvisionedProduct(String id, String name) {
@@ -1167,7 +1228,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         ObjectNode product = requireProduct(productId);
         JsonNode artifactIds = product.path("ProvisioningArtifactIds");
         boolean found = artifactIds.isArray() && StreamSupport.stream(artifactIds.spliterator(), false)
-                .anyMatch(id -> provisioningArtifactId.equals(id.asText()));
+                .anyMatch(id -> provisioningArtifactId.equals(JsonNodes.asText(id)));
         if (!found) {
             throw new AwsException("ResourceNotFoundException", "Unknown provisioning artifact: " + provisioningArtifactId, 400);
         }
@@ -1245,7 +1306,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
 
         String recordId = id("rec");
         ObjectNode record = newProvisionedProductRecord(provisioned, recordId, "IMPORT",
-                provisioned.get("CreatedTime").asDouble());
+                JsonNodes.asDouble(provisioned.get("CreatedTime"), 0.0));
         associationStore.put(recordId, record);
 
         ObjectNode result = provisioned.deepCopy();
@@ -1349,10 +1410,10 @@ public class ServiceCatalogService implements PassedRoleLookup {
                 .map(ObjectNode::deepCopy)
                 .forEach(history::add);
         history.sort(Comparator
-                .comparingDouble((ObjectNode entry) -> Math.max(entry.path("CreatedTime").asDouble(),
-                        entry.path("UpdatedTime").asDouble()))
+                .comparingDouble((ObjectNode entry) -> Math.max(JsonNodes.asDouble(entry.path("CreatedTime"), 0.0),
+                        JsonNodes.asDouble(entry.path("UpdatedTime"), 0.0)))
                 .reversed()
-                .thenComparing(entry -> entry.path("RecordId").asText(entry.path("Id").asText())));
+                .thenComparing(entry -> JsonNodes.asText(entry.path("RecordId"), JsonNodes.asText(entry.path("Id")))));
         return history;
     }
 
@@ -1391,7 +1452,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
                     name = text(resource, "Name");
                 }
                 detail.put("Name", name);
-                detail.put("CreatedTime", resource.path("CreatedTime").asDouble(0.0));
+                detail.put("CreatedTime", JsonNodes.asDouble(resource.path("CreatedTime"), 0.0));
                 String description = text(resource, "Description");
                 if (description != null) {
                     detail.put("Description", description);
@@ -1460,7 +1521,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         }
         ObjectNode constraint = require(associationStore, id, "constraint");
         if (request.has("Description")) {
-            constraint.put("Description", request.get("Description").asText());
+            constraint.put("Description", JsonNodes.asText(request.get("Description")));
         }
         if (request.has("Parameters")) {
             constraint.set("Parameters", request.get("Parameters").deepCopy());
@@ -1607,7 +1668,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         provisionedProductStore.put(id, product);
 
         String recordId = id("rec");
-        double updatedTime = product.get("UpdatedTime").asDouble();
+        double updatedTime = JsonNodes.asDouble(product.get("UpdatedTime"), 0.0);
         ObjectNode record = newProvisionedProductRecord(product, recordId,
                 "TERMINATE_PROVISIONED_PRODUCT", updatedTime);
         record.put("UpdatedTime", updatedTime);
@@ -1629,7 +1690,7 @@ public class ServiceCatalogService implements PassedRoleLookup {
         JsonNode ids = product.path("ProvisioningArtifactIds");
         int index = -1;
         for (int i = 0; i < ids.size(); i++) {
-            if (artifactId.equals(ids.get(i).asText())) {
+            if (artifactId.equals(JsonNodes.asText(ids.get(i)))) {
                 index = i;
                 break;
             }
@@ -1646,10 +1707,10 @@ public class ServiceCatalogService implements PassedRoleLookup {
         }
         ObjectNode detail = objectMapper.createObjectNode();
         detail.put("Id", artifactId);
-        detail.put("Name", index < names.size() ? names.get(index).asText() : "");
+        detail.put("Name", index < names.size() ? JsonNodes.asText(names.get(index)) : "");
         detail.put("Active", true);
         detail.put("Type", "CLOUD_FORMATION_TEMPLATE");
-        detail.put("CreatedTime", product.path("CreatedTime").asDouble());
+        detail.put("CreatedTime", JsonNodes.asDouble(product.path("CreatedTime"), 0.0));
         return detail;
     }
 }

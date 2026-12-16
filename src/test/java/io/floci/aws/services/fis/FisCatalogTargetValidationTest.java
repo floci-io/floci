@@ -1,13 +1,14 @@
 package io.floci.aws.services.fis;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -32,7 +33,7 @@ class FisCatalogTargetValidationTest {
 
     @BeforeEach
     void setUp() {
-        mapper = new ObjectMapper();
+        mapper = JacksonConfig.jsonMapper();
         RegionResolver resolver = new RegionResolver(REGION, ACCOUNT_ID);
         catalog = new FisCatalog(mapper, resolver);
         service = new FisService(FisStores.inMemory(), mapper, resolver, catalog);
@@ -43,8 +44,8 @@ class FisCatalogTargetValidationTest {
         assertEquals(50, catalog.actionIds().size());
         catalog.actionIds().forEach(id -> {
             ObjectNode action = catalog.action(REGION, id);
-            assertEquals(id, action.path("id").asText());
-            assertFalse(action.path("description").asText().isBlank());
+            assertEquals(id, action.path("id").asString());
+            assertFalse(action.path("description").asString().isBlank());
             assertTrue(action.path("targets").isObject());
             assertTrue(action.path("parameters").isObject());
         });
@@ -95,8 +96,8 @@ class FisCatalogTargetValidationTest {
         ObjectNode request = eksPodTemplate();
 
         String templateId = service.createExperimentTemplate(REGION, request)
-                .path("experimentTemplate").path("id").asText();
-        ObjectNode started = service.startExperiment(REGION, mapper.readTree("""
+                .path("experimentTemplate").path("id").asString();
+        ObjectNode started = (ObjectNode) service.startExperiment(REGION, mapper.readTree("""
                 {
                   "clientToken":"%s",
                   "experimentTemplateId":"%s",
@@ -104,14 +105,14 @@ class FisCatalogTargetValidationTest {
                 }
                 """.formatted(UUID.randomUUID(), templateId)))
                 .path("experiment").deepCopy();
-        String experimentId = started.path("id").asText();
+        String experimentId = started.path("id").asString();
 
         JsonNode resolved = service.listExperimentResolvedTargets(REGION, experimentId, 100, null, null)
                 .path("resolvedTargets");
         assertTrue(resolved.isEmpty());
-        assertEquals("completed", started.path("state").path("status").asText());
+        assertEquals("completed", started.path("state").path("status").asString());
         assertEquals("skipped", started.path("actions").path("delete")
-                .path("state").path("status").asText());
+                .path("state").path("status").asString());
     }
 
     @Test
@@ -122,16 +123,16 @@ class FisCatalogTargetValidationTest {
         target.putObject("resourceTags").put("environment", "missing");
 
         String templateId = service.createExperimentTemplate(REGION, request)
-                .path("experimentTemplate").path("id").asText();
-        ObjectNode experiment = service.startExperiment(REGION, mapper.readTree("""
+                .path("experimentTemplate").path("id").asString();
+        ObjectNode experiment = (ObjectNode) service.startExperiment(REGION, mapper.readTree("""
                 {"clientToken":"%s","experimentTemplateId":"%s"}
                 """.formatted(UUID.randomUUID(), templateId)))
                 .path("experiment").deepCopy();
 
-        assertEquals("failed", experiment.path("state").path("status").asText());
+        assertEquals("failed", experiment.path("state").path("status").asString());
         assertEquals("failed", experiment.path("actions").path("stop")
-                .path("state").path("status").asText());
-        assertTrue(service.listExperimentResolvedTargets(REGION, experiment.path("id").asText(),
+                .path("state").path("status").asString());
+        assertTrue(service.listExperimentResolvedTargets(REGION, experiment.path("id").asString(),
                 100, null, null).path("resolvedTargets").isEmpty());
     }
 
@@ -144,7 +145,7 @@ class FisCatalogTargetValidationTest {
                 [{"path":"State.Name","values":["running"]}]
                 """));
         String filterOnlyId = service.createExperimentTemplate(REGION, filterOnly)
-                .path("experimentTemplate").path("id").asText();
+                .path("experimentTemplate").path("id").asString();
         assertEquals(1, service.getExperimentTemplate(REGION, filterOnlyId)
                 .path("experimentTemplate").path("targets").path("instances").path("filters").size());
 
@@ -187,11 +188,11 @@ class FisCatalogTargetValidationTest {
     void percentSelectionRoundsDown() throws Exception {
         ObjectNode request = ec2Template("PERCENT(50)");
         String templateId = service.createExperimentTemplate(REGION, request)
-                .path("experimentTemplate").path("id").asText();
+                .path("experimentTemplate").path("id").asString();
         String experimentId = service.startExperiment(REGION, mapper.readTree("""
                 {"clientToken":"%s","experimentTemplateId":"%s","experimentOptions":{"actionsMode":"skip-all"}}
                 """.formatted(UUID.randomUUID(), templateId)))
-                .path("experiment").path("id").asText();
+                .path("experiment").path("id").asString();
 
         assertEquals(2, service.listExperimentResolvedTargets(REGION, experimentId, 100, null, null)
                 .path("resolvedTargets").size());
@@ -204,18 +205,18 @@ class FisCatalogTargetValidationTest {
                 FisStores.inMemory(), mapper, resolver, catalog, new Random(12345L));
         ObjectNode request = ec2Template("COUNT(1)");
         String firstArn = request.path("targets").path("instances")
-                .path("resourceArns").path(0).asText();
+                .path("resourceArns").path(0).asString();
         String templateId = service.createExperimentTemplate(REGION, request)
-                .path("experimentTemplate").path("id").asText();
+                .path("experimentTemplate").path("id").asString();
         String experimentId = service.startExperiment(REGION, mapper.readTree("""
                 {"clientToken":"%s","experimentTemplateId":"%s","experimentOptions":{"actionsMode":"skip-all"}}
                 """.formatted(UUID.randomUUID(), templateId)))
-                .path("experiment").path("id").asText();
+                .path("experiment").path("id").asString();
 
         JsonNode resolved = service.listExperimentResolvedTargets(
                 REGION, experimentId, 100, null, "instances").path("resolvedTargets");
         assertEquals(1, resolved.size());
-        assertNotEquals(firstArn, resolved.path(0).path("targetInformation").path("arn").asText());
+        assertNotEquals(firstArn, resolved.path(0).path("targetInformation").path("arn").asString());
     }
 
     @Test
@@ -226,16 +227,16 @@ class FisCatalogTargetValidationTest {
         ObjectNode unresolvedArn = ec2Template("PERCENT(5)");
         unresolvedArn.putObject("experimentOptions").put("emptyTargetResolutionMode", "skip");
         String templateId = service.createExperimentTemplate(REGION, unresolvedArn)
-                .path("experimentTemplate").path("id").asText();
-        ObjectNode experiment = service.startExperiment(REGION, mapper.readTree("""
+                .path("experimentTemplate").path("id").asString();
+        ObjectNode experiment = (ObjectNode) service.startExperiment(REGION, mapper.readTree("""
                 {"clientToken":"%s","experimentTemplateId":"%s"}
                 """.formatted(UUID.randomUUID(), templateId)))
                 .path("experiment").deepCopy();
 
-        assertEquals("failed", experiment.path("state").path("status").asText());
+        assertEquals("failed", experiment.path("state").path("status").asString());
         assertEquals("failed", experiment.path("actions").path("stop")
-                .path("state").path("status").asText());
-        assertTrue(service.listExperimentResolvedTargets(REGION, experiment.path("id").asText(),
+                .path("state").path("status").asString());
+        assertTrue(service.listExperimentResolvedTargets(REGION, experiment.path("id").asString(),
                 100, null, null).path("resolvedTargets").isEmpty());
     }
 
@@ -301,7 +302,7 @@ class FisCatalogTargetValidationTest {
                 .put("bucketName", "fis-log-bucket")
                 .put("prefix", "experiment logs/");
         String templateId = service.createExperimentTemplate(REGION, valid)
-                .path("experimentTemplate").path("id").asText();
+                .path("experimentTemplate").path("id").asString();
 
         ObjectNode emptyUpdate = mapper.createObjectNode();
         emptyUpdate.putObject("logConfiguration");
@@ -332,10 +333,10 @@ class FisCatalogTargetValidationTest {
                 .addObject().put("dashboardIdentifier",
                         "arn:aws:cloudwatch::000000000000:dashboard/fis-dashboard");
         String templateId = service.createExperimentTemplate(REGION, valid)
-                .path("experimentTemplate").path("id").asText();
+                .path("experimentTemplate").path("id").asString();
         assertEquals("PT5M", service.getExperimentTemplate(REGION, templateId)
                 .path("experimentTemplate").path("experimentReportConfiguration")
-                .path("preExperimentDuration").asText());
+                .path("preExperimentDuration").asString());
 
         ObjectNode validUpdate = mapper.createObjectNode();
         validUpdate.putObject("experimentReportConfiguration")
@@ -343,7 +344,7 @@ class FisCatalogTargetValidationTest {
                 .putObject("dataSources").putArray("cloudWatchDashboards").addObject();
         assertEquals("PT15M", service.updateExperimentTemplate(REGION, templateId, validUpdate)
                 .path("experimentTemplate").path("experimentReportConfiguration")
-                .path("postExperimentDuration").asText());
+                .path("postExperimentDuration").asString());
 
         ObjectNode spacedDuration = waitTemplate(false);
         spacedDuration.putObject("experimentReportConfiguration")
@@ -428,13 +429,13 @@ class FisCatalogTargetValidationTest {
         ObjectNode emptyReason = service.updateSafetyLeverState(REGION, "default", mapper.readTree("""
                 {"state":{"status":"engaged","reason":""}}
                 """));
-        assertEquals("", emptyReason.path("safetyLever").path("state").path("reason").asText());
+        assertEquals("", emptyReason.path("safetyLever").path("state").path("reason").asString());
 
         String longReason = "x".repeat(1024);
         ObjectNode longReasonResponse = service.updateSafetyLeverState(REGION, "default", mapper.readTree("""
                 {"state":{"status":"disengaged","reason":"%s"}}
                 """.formatted(longReason)));
-        assertEquals(longReason, longReasonResponse.path("safetyLever").path("state").path("reason").asText());
+        assertEquals(longReason, longReasonResponse.path("safetyLever").path("state").path("reason").asString());
 
         assertValidation(() -> service.updateSafetyLeverState(
                 REGION, "default", mapper.readTree("""
@@ -456,11 +457,11 @@ class FisCatalogTargetValidationTest {
         assertValidation(() -> service.listExperiments(REGION, 100, null, "template id"));
 
         String templateId = service.createExperimentTemplate(REGION, waitTemplate(false))
-                .path("experimentTemplate").path("id").asText();
+                .path("experimentTemplate").path("id").asString();
         String experimentId = service.startExperiment(REGION, mapper.readTree("""
                 {"clientToken":"%s","experimentTemplateId":"%s","experimentOptions":{"actionsMode":"skip-all"}}
                 """.formatted(UUID.randomUUID(), templateId)))
-                .path("experiment").path("id").asText();
+                .path("experiment").path("id").asString();
         assertValidation(() -> service.listExperimentResolvedTargets(
                 REGION, experimentId, 100, null, "target name"));
     }
@@ -487,14 +488,14 @@ class FisCatalogTargetValidationTest {
 
         ObjectNode noTargetAccount = waitTemplate(true);
         String noTargetAccountId = service.createExperimentTemplate(REGION, noTargetAccount)
-                .path("experimentTemplate").path("id").asText();
+                .path("experimentTemplate").path("id").asString();
         assertValidation(() -> service.startExperiment(REGION, mapper.readTree("""
                 {"clientToken":"%s","experimentTemplateId":"%s"}
                 """.formatted(UUID.randomUUID(), noTargetAccountId))));
 
         ObjectNode targetAccountQuota = waitTemplate(true);
         String templateId = service.createExperimentTemplate(REGION, targetAccountQuota)
-                .path("experimentTemplate").path("id").asText();
+                .path("experimentTemplate").path("id").asString();
         for (int index = 0; index < 40; index++) {
             String accountId = "%012d".formatted(index + 1L);
             service.createTargetAccountConfiguration(REGION, templateId, accountId, mapper.readTree("""
@@ -514,13 +515,13 @@ class FisCatalogTargetValidationTest {
     void enforcesExperimentTemplateQuotaWithoutBreakingIdempotency() throws Exception {
         ObjectNode firstRequest = waitTemplate(false);
         ObjectNode firstResponse = service.createExperimentTemplate(REGION, firstRequest);
-        String firstId = firstResponse.path("experimentTemplate").path("id").asText();
+        String firstId = firstResponse.path("experimentTemplate").path("id").asString();
         for (int index = 1; index < 500; index++) {
             service.createExperimentTemplate(REGION, waitTemplate(false));
         }
 
         assertEquals(firstId, service.createExperimentTemplate(REGION, firstRequest)
-                .path("experimentTemplate").path("id").asText());
+                .path("experimentTemplate").path("id").asString());
         ObjectNode rejected = waitTemplate(false);
         assertQuota(() -> service.createExperimentTemplate(REGION, rejected));
 
@@ -531,14 +532,14 @@ class FisCatalogTargetValidationTest {
     @Test
     void enforcesActiveExperimentQuotaAndReleasesStoppedCapacity() throws Exception {
         String templateId = service.createExperimentTemplate(REGION, ec2Template("ALL"))
-                .path("experimentTemplate").path("id").asText();
+                .path("experimentTemplate").path("id").asString();
         List<String> experimentIds = new ArrayList<>();
         for (int index = 0; index < 5; index++) {
-            ObjectNode experiment = service.startExperiment(REGION, mapper.readTree("""
+            ObjectNode experiment = (ObjectNode) service.startExperiment(REGION, mapper.readTree("""
                     {"clientToken":"%s","experimentTemplateId":"%s"}
                     """.formatted(UUID.randomUUID(), templateId))).path("experiment").deepCopy();
-            assertEquals("running", experiment.path("state").path("status").asText());
-            experimentIds.add(experiment.path("id").asText());
+            assertEquals("running", experiment.path("state").path("status").asString());
+            experimentIds.add(experiment.path("id").asString());
         }
 
         ObjectNode rejected = (ObjectNode) mapper.readTree("""
@@ -548,7 +549,7 @@ class FisCatalogTargetValidationTest {
 
         service.stopExperiment(REGION, experimentIds.getFirst());
         assertEquals("running", service.startExperiment(REGION, rejected)
-                .path("experiment").path("state").path("status").asText());
+                .path("experiment").path("state").path("status").asString());
     }
 
     @Test
@@ -556,7 +557,7 @@ class FisCatalogTargetValidationTest {
         ObjectNode tenIndependent = waitTemplate(false);
         setWaitActions(tenIndependent, 10, false);
         String validTemplateId = service.createExperimentTemplate(REGION, tenIndependent)
-                .path("experimentTemplate").path("id").asText();
+                .path("experimentTemplate").path("id").asString();
 
         ObjectNode elevenIndependent = waitTemplate(false);
         setWaitActions(elevenIndependent, 11, false);
@@ -791,7 +792,7 @@ class FisCatalogTargetValidationTest {
         assertEquals(expected,
                 catalogEntry.path("parameters").path(parameter).path("required").asBoolean(),
                 parameter);
-        assertFalse(catalogEntry.path("parameters").path(parameter).path("description").asText().isBlank());
+        assertFalse(catalogEntry.path("parameters").path(parameter).path("description").asString().isBlank());
     }
 
     private void assertValidation(ThrowingOperation operation) {

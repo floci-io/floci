@@ -1,7 +1,6 @@
 package io.floci.aws.services.verifiedpermissions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PublicKeys;
 import io.floci.aws.core.common.SsrfProtection;
 import jakarta.annotation.PreDestroy;
@@ -20,6 +19,9 @@ import org.apache.hc.core5.http.HttpStatus;
 import org.apache.hc.core5.http.io.support.ClassicRequestBuilder;
 import org.apache.hc.core5.util.Timeout;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -88,11 +90,11 @@ public class VerifiedPermissionsOidcSignatureVerifier implements AutoCloseable {
             throw new VerificationException("Token is not a well-formed JWT");
         }
         JsonNode header = decodeJson(parts[0]);
-        String alg = header.path("alg").asText("");
+        String alg = JsonNodes.asText(header.path("alg"), "");
         if (!"RS256".equals(alg)) {
             throw new VerificationException("Unsupported token signing algorithm: " + (alg.isEmpty() ? "none" : alg));
         }
-        String kid = header.path("kid").asText(null);
+        String kid = JsonNodes.asText(header.path("kid"), null);
         if (kid == null || kid.isBlank()) {
             throw new VerificationException("Token header has no kid");
         }
@@ -138,7 +140,7 @@ public class VerifiedPermissionsOidcSignatureVerifier implements AutoCloseable {
     Map<String, RSAPublicKey> fetchJwks(String issuer) throws VerificationException {
         String discoveryUrl = issuer.replaceAll("/+$", "") + "/.well-known/openid-configuration";
         JsonNode discovery = getJson(discoveryUrl, "OIDC discovery document");
-        String jwksUri = discovery.path("jwks_uri").asText(null);
+        String jwksUri = JsonNodes.asText(discovery.path("jwks_uri"), null);
         if (jwksUri == null || jwksUri.isBlank()) {
             throw new VerificationException("OIDC discovery document has no jwks_uri");
         }
@@ -150,13 +152,13 @@ public class VerifiedPermissionsOidcSignatureVerifier implements AutoCloseable {
         }
         Map<String, RSAPublicKey> result = new ConcurrentHashMap<>();
         for (JsonNode jwk : keys) {
-            String kty = jwk.path("kty").asText("");
-            String keyId = jwk.path("kid").asText(null);
+            String kty = JsonNodes.asText(jwk.path("kty"), "");
+            String keyId = JsonNodes.asText(jwk.path("kid"), null);
             if (!"RSA".equals(kty) || keyId == null || keyId.isBlank()) {
                 continue;
             }
-            String modulus = jwk.path("n").asText(null);
-            String exponent = jwk.path("e").asText(null);
+            String modulus = JsonNodes.asText(jwk.path("n"), null);
+            String exponent = JsonNodes.asText(jwk.path("e"), null);
             if (modulus == null || exponent == null) {
                 continue;
             }
@@ -255,7 +257,7 @@ public class VerifiedPermissionsOidcSignatureVerifier implements AutoCloseable {
                 throw new VerificationException("Token header is not valid JSON");
             }
             return node;
-        } catch (IllegalArgumentException | IOException e) {
+        } catch (IllegalArgumentException | JacksonException e) {
             throw new VerificationException("Token header is not valid JSON", e);
         }
     }

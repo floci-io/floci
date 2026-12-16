@@ -1,15 +1,16 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.restassured.response.Response;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import static io.restassured.RestAssured.given;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class CognitoRestAssuredUtils {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = JacksonConfig.jsonMapper();
 
     private CognitoRestAssuredUtils(){}
 
@@ -25,6 +26,6 @@ public class CognitoRestAssuredUtils {
         JsonNode messages = JSON.readTree(given().queryParam("phone", phone).get("/_aws/sns")
                 .then().statusCode(200).extract().asString()).path("messages");
         assertTrue(messages.isArray() && !messages.isEmpty(), "an SMS should have been sent to " + phone);
-        return messages.get(messages.size() - 1).path("Message").asText();
+        return messages.get(messages.size() - 1).path("Message").asString();
     }
 }

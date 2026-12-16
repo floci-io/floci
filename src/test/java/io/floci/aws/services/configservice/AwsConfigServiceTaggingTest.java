@@ -3,13 +3,14 @@ package io.floci.aws.services.configservice;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.InMemoryStorage;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.services.configservice.model.ConfigRule;
 import io.floci.aws.services.configservice.model.ConfigRuleSource;
 import io.floci.aws.services.configservice.model.ConfigurationRecorder;
+import io.floci.aws.services.configservice.model.ConformancePack;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.aws.testing.ParkingStore;
+import io.floci.core.storage.InMemoryStorage;
+import io.floci.core.storage.StorageBackend;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
@@ -269,7 +270,7 @@ class AwsConfigServiceTaggingTest {
     @Test
     void anArnOfAKindFlociDoesNotModelIsPassedThrough() {
         AwsConfigService service = service();
-        String arn = "arn:aws:config:us-east-1:000000000000:config-aggregator/config-aggregator-abc123";
+        String arn = "arn:aws:config:us-east-1:000000000000:stored-query/q-abc123";
 
         service.tagResource(REGION, arn, ENV_PROD);
 
@@ -302,16 +303,7 @@ class AwsConfigServiceTaggingTest {
      */
     @Test
     void aRetryAfterAFailedCreationTagWriteEndsWithTheTags() {
-        AtomicBoolean failNextWrite = new AtomicBoolean(true);
-        AwsConfigService service = serviceWithTagStore(new InMemoryStorage<String, Map<String, String>>() {
-            @Override
-            public void put(String key, Map<String, String> value) {
-                if (failNextWrite.getAndSet(false)) {
-                    throw new IllegalStateException("tag store unavailable");
-                }
-                super.put(key, value);
-            }
-        });
+        AwsConfigService service = serviceWithTagStore(tagStoreThatFailsItsFirstWrite());
 
         assertThrows(IllegalStateException.class, () -> service.putConfigRule(REGION, rule("retried"), ENV_PROD));
         String arn = service.putConfigRule(REGION, rule("retried"), ENV_PROD).configRuleArn();
@@ -321,16 +313,7 @@ class AwsConfigServiceTaggingTest {
 
     @Test
     void aRecorderPutRetriedAfterAFailedCreationTagWriteEndsWithTheTags() {
-        AtomicBoolean failNextWrite = new AtomicBoolean(true);
-        AwsConfigService service = serviceWithTagStore(new InMemoryStorage<String, Map<String, String>>() {
-            @Override
-            public void put(String key, Map<String, String> value) {
-                if (failNextWrite.getAndSet(false)) {
-                    throw new IllegalStateException("tag store unavailable");
-                }
-                super.put(key, value);
-            }
-        });
+        AwsConfigService service = serviceWithTagStore(tagStoreThatFailsItsFirstWrite());
 
         assertThrows(IllegalStateException.class,
                 () -> service.putConfigurationRecorder(REGION, recorder("default"), ENV_PROD));
@@ -339,11 +322,35 @@ class AwsConfigServiceTaggingTest {
         assertEquals(ENV_PROD, service.listTagsForResource(REGION, recorderArn(service)));
     }
 
+    @Test
+    void aPackPutRetriedAfterAFailedCreationTagWriteEndsWithTheTags() {
+        AwsConfigService service = serviceWithTagStore(tagStoreThatFailsItsFirstWrite());
+        ConformancePack pack = new ConformancePack("pack", null, null, "s3://bucket/t.yaml", null, null, null, null);
+
+        assertThrows(IllegalStateException.class, () -> service.putConformancePack(REGION, pack, ENV_PROD));
+        String arn = service.putConformancePack(REGION, pack, ENV_PROD).conformancePackArn();
+
+        assertEquals(ENV_PROD, service.listTagsForResource(REGION, arn));
+    }
+
     private static AwsConfigService serviceWithTagStore(StorageBackend<String, Map<String, String>> tagStore) {
         AwsConfigService service = new AwsConfigService(new RegionResolver(REGION, ACCOUNT),
                 new InMemoryStorageFactory(ACCOUNT).withStore("config-tags.json", tagStore));
         service.initializeStorage();
         return service;
+    }
+
+    private static StorageBackend<String, Map<String, String>> tagStoreThatFailsItsFirstWrite() {
+        AtomicBoolean failNextWrite = new AtomicBoolean(true);
+        return new InMemoryStorage<>() {
+            @Override
+            public void put(String key, Map<String, String> value) {
+                if (failNextWrite.getAndSet(false)) {
+                    throw new IllegalStateException("tag store unavailable");
+                }
+                super.put(key, value);
+            }
+        };
     }
 
     private static AwsConfigService serviceWithARecorderSavedWithoutAnArn() {

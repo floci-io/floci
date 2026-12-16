@@ -1,8 +1,7 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.emr.EmrHandler;
 import io.floci.aws.services.emr.EmrService;
@@ -14,6 +13,8 @@ import io.floci.aws.services.emr.model.EmrInstanceGroup;
 import io.floci.aws.services.emr.model.SecurityConfiguration;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -41,7 +42,7 @@ import static org.mockito.Mockito.when;
 /** Amazon EMR's own CloudFormation types over {@link EmrService} in isolation, with EMR mocked. */
 class EmrCfnProvisionerTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String ENCRYPTION = """
             {"EncryptionConfiguration": {"EnableInTransitEncryption": false, "EnableAtRestEncryption": false}}""";
 
@@ -197,12 +198,12 @@ class EmrCfnProvisionerTest {
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(handler).clusterFrom(request.capture(), eq("us-east-1"));
         JsonNode sent = request.getValue();
-        assertEquals("etl", sent.path("Name").asText());
+        assertEquals("etl", sent.path("Name").asString());
         assertEquals(json("{\"spark.executor.cores\": \"2\"}"), sent.path("Configurations").get(0).get("Properties"));
         JsonNode groups = sent.path("Instances").path("InstanceGroups");
         assertEquals(List.of("MASTER", "CORE", "TASK"),
-                List.of(groups.get(0).path("InstanceRole").asText(), groups.get(1).path("InstanceRole").asText(),
-                        groups.get(2).path("InstanceRole").asText()));
+                List.of(groups.get(0).path("InstanceRole").asString(), groups.get(1).path("InstanceRole").asString(),
+                        groups.get(2).path("InstanceRole").asString()));
         assertEquals(2, groups.get(1).path("InstanceCount").asInt());
         assertTrue(sent.path("Instances").path("TerminationProtected").asBoolean());
         assertFalse(sent.path("Instances").has("CoreInstanceGroup"));
@@ -400,7 +401,7 @@ class EmrCfnProvisionerTest {
         JsonNode step = steps.getValue().get(0);
         assertEquals(json("[{\"Key\": \"k\", \"Value\": \"v\"}]"), step.path("HadoopJarStep").get("Properties"));
         assertEquals("s3://logs/steps/",
-                step.path("StepMonitoringConfiguration").path("S3MonitoringConfiguration").path("LogUri").asText());
+                step.path("StepMonitoringConfiguration").path("S3MonitoringConfiguration").path("LogUri").asString());
         assertEquals("s-STEP1", r.getPhysicalId());
         assertEquals("s-STEP1", r.getAttributes().get("Id"));
         verify(emr, never()).cancelSteps(any(), any(), any());
@@ -413,9 +414,9 @@ class EmrCfnProvisionerTest {
         provisioner.provision(r, json(groupProps(1, null)), ctx(null, null));
         ArgumentCaptor<JsonNode> groups = ArgumentCaptor.forClass(JsonNode.class);
         verify(handler).instanceGroupsFrom(groups.capture());
-        assertEquals("TASK", groups.getValue().get(0).path("InstanceRole").asText());
+        assertEquals("TASK", groups.getValue().get(0).path("InstanceRole").asString());
         assertEquals("false", groups.getValue().get(0).path("Configurations").get(0).path("Properties")
-                .path("yarn.nodemanager.vmem-check-enabled").asText());
+                .path("yarn.nodemanager.vmem-check-enabled").asString());
         assertEquals("ig-TASK", r.getAttributes().get("InstanceGroupId"));
 
         when(emr.describeCluster(CLUSTER_ID)).thenReturn(emrCluster(CLUSTER_ID, "WAITING"));

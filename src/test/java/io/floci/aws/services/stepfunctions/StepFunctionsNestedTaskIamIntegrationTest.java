@@ -1,7 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.EnforcementFixtures;
 import io.floci.aws.testing.IamEnforcementProfile;
 import io.floci.aws.testing.PartitionCleanup;
@@ -17,6 +16,8 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
 import java.util.Map;
@@ -36,7 +37,7 @@ import static org.mockito.Mockito.verify;
 class StepFunctionsNestedTaskIamIntegrationTest {
     private static final String SOURCE = "000000000431";
     private static final String TARGET = "000000000432";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String PASS = """
             {"StartAt":"Done","States":{"Done":{"Type":"Pass","End":true}}}
             """;
@@ -69,8 +70,8 @@ class StepFunctionsNestedTaskIamIntegrationTest {
         assertEquals("SUCCEEDED", completed.jsonPath().getString("status"), completed.asString());
         if (integration.endsWith("startSyncExecution")) {
             JsonNode output = MAPPER.readTree(completed.jsonPath().getString("output"));
-            assertEquals(fixture.child(), output.path("StateMachineArn").asText());
-            assertEquals("SUCCEEDED", output.path("Status").asText());
+            assertEquals(fixture.child(), output.path("StateMachineArn").asString());
+            assertEquals("SUCCEEDED", output.path("Status").asString());
         } else {
             request(TARGET, "ListExecutions", Map.of("stateMachineArn", fixture.child()))
                     .then().statusCode(200).body("executions.size()", equalTo(1));

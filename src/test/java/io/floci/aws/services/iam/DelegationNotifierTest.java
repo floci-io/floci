@@ -1,8 +1,7 @@
 package io.floci.aws.services.iam;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServiceCallAuthorizer;
 import io.floci.aws.services.iam.model.DelegationRequest;
 import io.floci.aws.services.iam.model.DelegationRequestState;
@@ -10,6 +9,7 @@ import io.floci.aws.services.sns.SnsService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -56,7 +56,7 @@ class DelegationNotifierTest {
         authorizer = mock(ServiceCallAuthorizer.class);
         when(authorizer.authorize(anyString(), anyString(), anyString(), any(), any()))
                 .thenReturn(IamPolicyEvaluator.Decision.ALLOW);
-        notifier = new DelegationNotifier(sns, authorizer, new ObjectMapper());
+        notifier = new DelegationNotifier(sns, authorizer, JacksonConfig.jsonMapper());
     }
 
     private static DelegationRequest request(DelegationRequestState state, String ownerAccountId) {
@@ -83,12 +83,12 @@ class DelegationNotifierTest {
     private JsonNode message() throws Exception {
         ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
         verify(sns).publish(eq(TOPIC), isNull(), message.capture(), isNull(), eq("us-east-1"));
-        return new ObjectMapper().readTree(message.getValue());
+        return JacksonConfig.jsonMapper().readTree(message.getValue());
     }
 
     private static List<String> fieldsOf(JsonNode message) {
         List<String> names = new ArrayList<>();
-        Iterator<String> fields = message.fieldNames();
+        Iterator<String> fields = message.propertyNames().iterator();
         while (fields.hasNext()) {
             names.add(fields.next());
         }
@@ -103,12 +103,12 @@ class DelegationNotifierTest {
         JsonNode message = message();
         assertEquals(List.of("Type", "RequestId", "RequestorWorkflowId", "State", "OwnerAccountId",
                 "UpdatedAt"), fieldsOf(message));
-        assertEquals("StateChange", message.path("Type").asText());
-        assertEquals(REQUEST_ID, message.path("RequestId").asText());
-        assertEquals("workflow-12345", message.path("RequestorWorkflowId").asText());
-        assertEquals("ACCEPTED", message.path("State").asText());
-        assertEquals(CUSTOMER, message.path("OwnerAccountId").asText());
-        assertEquals("2026-01-15T10:30:00.123Z", message.path("UpdatedAt").asText());
+        assertEquals("StateChange", message.path("Type").asString());
+        assertEquals(REQUEST_ID, message.path("RequestId").asString());
+        assertEquals("workflow-12345", message.path("RequestorWorkflowId").asString());
+        assertEquals("ACCEPTED", message.path("State").asString());
+        assertEquals(CUSTOMER, message.path("OwnerAccountId").asString());
+        assertEquals("2026-01-15T10:30:00.123Z", message.path("UpdatedAt").asString());
     }
 
     @Test
@@ -118,13 +118,13 @@ class DelegationNotifierTest {
         JsonNode message = message();
         assertEquals(List.of("Type", "RequestId", "RequestorWorkflowId", "State", "OwnerAccountId",
                 "UpdatedAt", "ExchangeToken", "ExpiresAt"), fieldsOf(message));
-        assertEquals("ExchangeToken", message.path("Type").asText());
-        assertEquals("FINALIZED", message.path("State").asText());
+        assertEquals("ExchangeToken", message.path("Type").asString());
+        assertEquals("FINALIZED", message.path("State").asString());
         assertEquals("eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9",
-                message.path("ExchangeToken").asText());
+                message.path("ExchangeToken").asString());
         // The release instant plus SessionDuration, which is when every credential the token
         // buys expires, however late it is exchanged.
-        assertEquals("2026-01-15T18:30:00.123Z", message.path("ExpiresAt").asText());
+        assertEquals("2026-01-15T18:30:00.123Z", message.path("ExpiresAt").asString());
     }
 
     /**

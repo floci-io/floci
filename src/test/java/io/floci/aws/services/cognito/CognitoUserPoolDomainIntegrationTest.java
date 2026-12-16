@@ -1,6 +1,5 @@
 package io.floci.aws.services.cognito;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
@@ -10,6 +9,7 @@ import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+import tools.jackson.databind.JsonNode;
 
 import java.util.UUID;
 
@@ -56,7 +56,7 @@ class CognitoUserPoolDomainIntegrationTest {
                   "PoolName": "DomainTestPool"
                 }
                 """);
-        poolId = poolResponse.path("UserPool").path("Id").asText();
+        poolId = poolResponse.path("UserPool").path("Id").asString();
         assertNull(poolResponse.path("UserPool").get("Domain"));
         assertNull(poolResponse.path("UserPool").get("CustomDomain"));
         prefixDomain = "floci-test-" + UUID.randomUUID().toString().substring(0, 8);
@@ -71,7 +71,7 @@ class CognitoUserPoolDomainIntegrationTest {
                   "DomainName": "%s",
                   "ValidationMethod": "DNS"
                 }
-                """.formatted(domainName)).path("CertificateArn").asText();
+                """.formatted(domainName)).path("CertificateArn").asString();
     }
 
     private static Response acm(String action, String certificateArn) {
@@ -107,9 +107,9 @@ class CognitoUserPoolDomainIntegrationTest {
                 """.formatted(prefixDomain));
 
         JsonNode description = response.path("DomainDescription");
-        assertEquals(prefixDomain, description.path("Domain").asText());
-        assertEquals(poolId, description.path("UserPoolId").asText());
-        assertEquals("ACTIVE", description.path("Status").asText());
+        assertEquals(prefixDomain, description.path("Domain").asString());
+        assertEquals(poolId, description.path("UserPoolId").asString());
+        assertEquals("ACTIVE", description.path("Status").asString());
         assertNull(description.get("CustomDomainConfig"));
 
         JsonNode userPool = cognitoJson("DescribeUserPool", """
@@ -117,7 +117,7 @@ class CognitoUserPoolDomainIntegrationTest {
                   "UserPoolId": "%s"
                 }
                 """.formatted(poolId)).path("UserPool");
-        assertEquals(prefixDomain, userPool.path("Domain").asText());
+        assertEquals(prefixDomain, userPool.path("Domain").asString());
         assertNull(userPool.get("CustomDomain"));
     }
 
@@ -167,8 +167,8 @@ class CognitoUserPoolDomainIntegrationTest {
                 }
                 """.formatted(customDomain, poolId, CERTIFICATE_ARN));
 
-        Assertions.assertTrue(response.path("CloudFrontDomain").isTextual());
-        Assertions.assertFalse(response.path("CloudFrontDomain").asText().isBlank());
+        Assertions.assertTrue(response.path("CloudFrontDomain").isString());
+        Assertions.assertFalse(response.path("CloudFrontDomain").asString().isBlank());
     }
 
     @Test
@@ -181,11 +181,11 @@ class CognitoUserPoolDomainIntegrationTest {
                 """.formatted(customDomain));
 
         JsonNode description = response.path("DomainDescription");
-        assertEquals(customDomain, description.path("Domain").asText());
-        assertEquals(poolId, description.path("UserPoolId").asText());
-        assertEquals(CERTIFICATE_ARN, description.path("CustomDomainConfig").path("CertificateArn").asText());
-        assertEquals("ACTIVE", description.path("Status").asText());
-        Assertions.assertNotNull(description.path("CloudFrontDistribution").asText(null));
+        assertEquals(customDomain, description.path("Domain").asString());
+        assertEquals(poolId, description.path("UserPoolId").asString());
+        assertEquals(CERTIFICATE_ARN, description.path("CustomDomainConfig").path("CertificateArn").asString());
+        assertEquals("ACTIVE", description.path("Status").asString());
+        Assertions.assertNotNull(description.path("CloudFrontDistribution").asString(null));
 
         String secondPrefixDomain = prefixDomain + "-again";
         cognitoJson("CreateUserPoolDomain", """
@@ -200,8 +200,8 @@ class CognitoUserPoolDomainIntegrationTest {
                       "UserPoolId": "%s"
                     }
                     """.formatted(poolId)).path("UserPool");
-            assertEquals(secondPrefixDomain, userPool.path("Domain").asText());
-            assertEquals(customDomain, userPool.path("CustomDomain").asText());
+            assertEquals(secondPrefixDomain, userPool.path("Domain").asString());
+            assertEquals(customDomain, userPool.path("CustomDomain").asString());
 
         } finally {
             cognitoAction("DeleteUserPoolDomain", """
@@ -237,7 +237,7 @@ class CognitoUserPoolDomainIntegrationTest {
                 {
                   "Domain": "%s"
                 }
-                """.formatted(customDomain)).path("DomainDescription").path("CloudFrontDistribution").asText();
+                """.formatted(customDomain)).path("DomainDescription").path("CloudFrontDistribution").asString();
 
         JsonNode response = cognitoJson("UpdateUserPoolDomain", """
                 {
@@ -251,7 +251,7 @@ class CognitoUserPoolDomainIntegrationTest {
                 """.formatted(customDomain, poolId, RENEWED_CERTIFICATE_ARN));
 
         // As on AWS, the distribution survives a certificate change, so a DNS alias stays valid.
-        assertEquals(cloudFront, response.path("CloudFrontDomain").asText());
+        assertEquals(cloudFront, response.path("CloudFrontDomain").asString());
         assertEquals(2, response.path("ManagedLoginVersion").asInt());
 
         JsonNode description = cognitoJson("DescribeUserPoolDomain", """
@@ -259,8 +259,8 @@ class CognitoUserPoolDomainIntegrationTest {
                   "Domain": "%s"
                 }
                 """.formatted(customDomain)).path("DomainDescription");
-        assertEquals(RENEWED_CERTIFICATE_ARN, description.path("CustomDomainConfig").path("CertificateArn").asText());
-        assertEquals(cloudFront, description.path("CloudFrontDistribution").asText());
+        assertEquals(RENEWED_CERTIFICATE_ARN, description.path("CustomDomainConfig").path("CertificateArn").asString());
+        assertEquals(cloudFront, description.path("CloudFrontDistribution").asString());
         assertEquals(2, description.path("ManagedLoginVersion").asInt());
     }
 
@@ -442,8 +442,8 @@ class CognitoUserPoolDomainIntegrationTest {
                     CognitoCustomDomainFixtures.COGNITO, "DescribeUserPool", """
                             { "UserPoolId": "%s" }
                             """.formatted(sharedPoolId)).path("UserPool");
-            assertEquals(defaultDomain, defaultPool.path("Domain").asText());
-            assertEquals(accountBDomain, accountBPool.path("Domain").asText());
+            assertEquals(defaultDomain, defaultPool.path("Domain").asString());
+            assertEquals(accountBDomain, accountBPool.path("Domain").asString());
         } finally {
             CognitoCustomDomainFixtures.awsActionAs(accountB, CognitoCustomDomainFixtures.COGNITO,
                     "DeleteUserPoolDomain", """
@@ -484,7 +484,7 @@ class CognitoUserPoolDomainIntegrationTest {
 
             assertEquals(resetDomain, cognitoJson("DescribeUserPool", """
                     { "UserPoolId": "%s" }
-                    """.formatted(pinnedPoolId)).path("UserPool").path("Domain").asText());
+                    """.formatted(pinnedPoolId)).path("UserPool").path("Domain").asString());
 
             given().when().post("/_floci/state/reset").then().statusCode(200);
 

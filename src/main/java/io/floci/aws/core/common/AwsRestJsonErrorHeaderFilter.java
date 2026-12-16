@@ -1,6 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.inject.Inject;
 import jakarta.ws.rs.container.ContainerRequestContext;
 import jakarta.ws.rs.container.ContainerResponseContext;
@@ -8,6 +7,7 @@ import jakarta.ws.rs.container.ContainerResponseFilter;
 import jakarta.ws.rs.container.ResourceInfo;
 import jakarta.ws.rs.core.Context;
 import jakarta.ws.rs.ext.Provider;
+import tools.jackson.databind.JsonNode;
 
 import java.util.Optional;
 
@@ -67,7 +67,7 @@ public class AwsRestJsonErrorHeaderFilter implements ContainerResponseFilter {
             return Optional.ofNullable(error.type());
         }
         if (entity instanceof JsonNode node && node.hasNonNull("__type")) {
-            return Optional.of(node.path("__type").asText());
+            return Optional.of(JsonNodes.asText(node.path("__type")));
         }
         return Optional.empty();
     }

@@ -1,7 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.LambdaExecutorService;
 import io.floci.aws.services.lambda.LambdaFunctionStore;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -15,6 +14,8 @@ import io.vertx.mutiny.core.Vertx;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -42,7 +43,7 @@ class AslExecutorCatchTest {
     private static final String ERROR_PAYLOAD =
             "{\"errorType\":\"ContractFailure\",\"errorMessage\":\"forced failure\"}";
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private LambdaExecutorService lambdaExecutor;
     private LambdaFunctionStore functionStore;
     private LambdaFunction failingFunction;
@@ -114,7 +115,7 @@ class AslExecutorCatchTest {
         assertEquals("SUCCEEDED", execution.getStatus());
         JsonNode output = objectMapper.readTree(execution.getOutput());
         assertTrue(output.path("cleanup").asBoolean());
-        assertEquals("token-1", output.path("input").path("cleanupToken").asText());
+        assertEquals("token-1", output.path("input").path("cleanupToken").asString());
         assertTrue(output.path("input").path("fail").asBoolean());
 
         verify(lambdaExecutor).invoke(eq(failingFunction), any(byte[].class), eq(InvocationType.RequestResponse));

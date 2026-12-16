@@ -2,8 +2,9 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SshPublicKeys;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.iam.model.IamRole;
+import io.floci.aws.testing.SamlMetadata;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.enterprise.inject.Instance;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -20,17 +21,20 @@ import static org.mockito.Mockito.when;
 
 /**
  * What IAM gives the request-resources table of its own resources: the ARN a name names, path included, the user a key
- * or a credential belongs to, the role a deletion task deleted, the user who signs a request and the tags of a user or
- * a role.
+ * or a credential belongs to, the role a deletion task deleted, the user who signs a request and the tags of each IAM
+ * resource type the request-resources table gives resource tag keys.
  */
 class IamStoredResourceArnsTest {
 
     private static final String ACCOUNT = "000000000000";
     private static final String TRUST_POLICY = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
             + "\"Principal\":{\"Service\":\"ec2.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"}]}";
+    private static final String POLICY_DOCUMENT = "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+            + "\"Action\":\"s3:ListAllMyBuckets\",\"Resource\":\"*\"}]}";
 
     private IamService iam;
     private IamStoredResourceArns stored;
+    private SAMLProviderService saml;
 
     @BeforeEach
     void setUp() {
@@ -49,7 +53,38 @@ class IamStoredResourceArnsTest {
         @SuppressWarnings("unchecked")
         Instance<DelegationRequestOwnership> delegations = mock(Instance.class);
         when(delegations.isUnsatisfied()).thenReturn(true);
-        stored = new IamStoredResourceArns(delegations, service, new RegionResolver("us-east-1", ACCOUNT));
+        saml = new SAMLProviderService(new InMemoryStorage<>());
+        @SuppressWarnings("unchecked")
+        Instance<SAMLProviderService> samlProviders = mock(Instance.class);
+        when(samlProviders.get()).thenReturn(saml);
+        stored = new IamStoredResourceArns(delegations, service, samlProviders, new RegionResolver("us-east-1", ACCOUNT));
+    }
+
+    /**
+     * A customer managed policy, an instance profile, an OpenID Connect provider, a virtual MFA device and a SAML
+     * provider have the tags IAM holds on them, read by their ARN; an instance profile, stored by its name, only by the
+     * ARN its stored path gives.
+     */
+    @Test
+    void theTagsOfEachIamResourceTypeAreReadByItsArn() {
+        iam.createPolicy("tagged", "/", null, POLICY_DOCUMENT, Map.of("team", "blue"));
+        iam.createInstanceProfile("profile", "/apps/");
+        iam.tagInstanceProfile("profile", Map.of("team", "green"));
+        iam.createOpenIDConnectProvider("https://idp.example.com", List.of("sts.amazonaws.com"), List.of(),
+                Map.of("team", "red"));
+        iam.createVirtualMfaDevice("token", "/", Map.of("team", "gold"));
+        saml.create("aws", ACCOUNT, "corp", SamlMetadata.forEntity("https://idp.example.test/corp", "c2NvcGVk"),
+                Map.of("team", "teal"));
+
+        assertEquals(Map.of("team", "blue"), stored.storedTags("arn:aws:iam::000000000000:policy/tagged"));
+        assertEquals(Map.of("team", "green"),
+                stored.storedTags("arn:aws:iam::000000000000:instance-profile/apps/profile"));
+        assertEquals(Map.of(), stored.storedTags("arn:aws:iam::000000000000:instance-profile/profile"));
+        assertEquals(Map.of("team", "red"),
+                stored.storedTags("arn:aws:iam::000000000000:oidc-provider/idp.example.com"));
+        assertEquals(Map.of("team", "gold"), stored.storedTags("arn:aws:iam::000000000000:mfa/token"));
+        assertEquals(Map.of("team", "teal"), stored.storedTags("arn:aws:iam::000000000000:saml-provider/corp"));
+        assertEquals(Map.of(), stored.storedTags("arn:aws:iam::000000000000:policy/missing"));
     }
 
     @Test

@@ -1,6 +1,5 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.core.type.TypeReference;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
@@ -22,6 +21,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.core.type.TypeReference;
 
 import java.nio.file.Path;
 import java.time.Clock;
@@ -634,7 +634,8 @@ class ProvisionedConcurrencyPoolTest {
         assertEquals("IN_PROGRESS", get().status());
         assertEquals(0, get().allocated());
         assertEquals(2, get().requested());
-        assertEquals("ResourceConflictException", assertThrows(AwsException.class, () -> put(2)).getErrorCode());
+        assertEquals("ResourceConflictException",
+                assertThrows(ProvisionedAllocationRetiringException.class, () -> put(2)).getErrorCode());
 
         pool.reconcileSafely();
         assertTrue(first.alive);

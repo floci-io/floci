@@ -1,17 +1,14 @@
 package io.floci.aws.services.codedeploy;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
-import io.floci.aws.core.storage.StorageBackedMap;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.codedeploy.model.Application;
 import io.floci.aws.services.codedeploy.model.Deployment;
@@ -29,13 +26,18 @@ import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
 import io.floci.aws.services.lambda.model.InvokeResult;
 import io.floci.aws.services.ssm.SsmCommandService;
+import io.floci.core.storage.StorageBackedMap;
 import jakarta.annotation.PostConstruct;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -92,7 +94,7 @@ public class CodeDeployService {
         this.ssmCommandService = ssmCommandService;
         this.ec2Service = ec2Service;
         this.mapper = mapper;
-        this.yamlMapper = new ObjectMapper(new YAMLFactory());
+        this.yamlMapper = JacksonConfig.yamlMapper();
         this.regionResolver = regionResolver;
         this.storageFactory = storageFactory;
         this.hookCallbackTimeout = hookCallbackTimeout;
@@ -428,8 +430,14 @@ public class CodeDeployService {
     }
 
     public PaginatedResult<String> listApplications(String region, String nextToken) {
-        return Pagination.paginate(listApplications(region), name -> name, 100, nextToken,
-                "codedeploy:ListApplications:" + regionResolver.getAccountId() + ":" + region,
+        return page("ListApplications", region, "", listApplications(region), nextToken);
+    }
+
+    /** {@code filter} names the request inputs that select the list, so a token is refused for another selection. */
+    public PaginatedResult<String> page(String operation, String region, String filter, List<String> all,
+                                        String nextToken) {
+        return Pagination.paginate(all, name -> name, 100, nextToken,
+                "codedeploy:" + operation + ":" + regionResolver.getAccountId() + ":" + region + ":" + filter,
                 token -> new AwsException("InvalidNextTokenException", "Invalid nextToken.", 400));
     }
 
@@ -519,6 +527,33 @@ public class CodeDeployService {
         return group;
     }
 
+    /**
+     * Sets a deployment group's whole configuration, the way CloudFormation's update handler writes
+     * it: every optional setting {@code fields} leaves out is cleared, and an omitted deployment
+     * configuration goes back to the default. The group keeps its id, name and compute platform. The
+     * new configuration is built apart and swapped in, so a concurrent read never sees it half written.
+     */
+    public DeploymentGroup replaceDeploymentGroupSettings(String region, String appName, String groupName,
+                                                          String deploymentConfigName, String serviceRoleArn,
+                                                          Map<String, Object> fields) {
+        DeploymentGroup existing = getDeploymentGroup(region, appName, groupName);
+        DeploymentGroup group = new DeploymentGroup();
+        group.setApplicationName(existing.getApplicationName());
+        group.setDeploymentGroupId(existing.getDeploymentGroupId());
+        group.setDeploymentGroupName(existing.getDeploymentGroupName());
+        group.setComputePlatform(existing.getComputePlatform());
+        group.setDeploymentConfigName(deploymentConfigName != null ? deploymentConfigName : "CodeDeployDefault.OneAtATime");
+        group.setServiceRoleArn(serviceRoleArn);
+        applyGroupFields(group, fields);
+        Map<String, DeploymentGroup> groupStore = deploymentGroupsFor(region).get(appName);
+        if (groupStore == null || !groupStore.replace(groupName, existing, group)) {
+            throw new AwsException("DeploymentGroupDoesNotExistException",
+                    "Deployment group does not exist: " + groupName, 400);
+        }
+        persistRegion(deploymentGroups, region);
+        return group;
+    }
+
     public void deleteDeploymentGroup(String region, String appName, String groupName) {
         getApplication(region, appName);
         Map<String, Map<String, DeploymentGroup>> appGroups = deploymentGroupsFor(region);
@@ -553,11 +588,11 @@ public class CodeDeployService {
 
     // ---- Deployment Configs ----
 
-    public DeploymentConfig createDeploymentConfig(String region, String name,
-                                                    Map<String, Object> minimumHealthyHosts,
-                                                    String computePlatform,
-                                                    Map<String, Object> trafficRoutingConfig,
-                                                    Map<String, Object> zonalConfig) {
+    public synchronized DeploymentConfig createDeploymentConfig(String region, String name,
+                                                                Map<String, Object> minimumHealthyHosts,
+                                                                String computePlatform,
+                                                                Map<String, Object> trafficRoutingConfig,
+                                                                Map<String, Object> zonalConfig) {
         Map<String, DeploymentConfig> store = deploymentConfigsFor(region);
         if (store.containsKey(name)) {
             throw new AwsException("DeploymentConfigAlreadyExistsException",
@@ -566,6 +601,10 @@ public class CodeDeployService {
         if (name.startsWith("CodeDeployDefault.")) {
             throw new AwsException("InvalidDeploymentConfigNameException",
                     "Cannot create a deployment configuration starting with 'CodeDeployDefault.'", 400);
+        }
+        if (trafficRoutingConfig != null) {
+            validateTrafficStep(trafficRoutingConfig.get("timeBasedCanary"), "canaryPercentage", "canaryInterval");
+            validateTrafficStep(trafficRoutingConfig.get("timeBasedLinear"), "linearPercentage", "linearInterval");
         }
         DeploymentConfig cfg = new DeploymentConfig();
         cfg.setDeploymentConfigId(UUID.randomUUID().toString());
@@ -580,6 +619,27 @@ public class CodeDeployService {
         return cfg;
     }
 
+    private static void validateTrafficStep(Object step, String percentageField, String intervalField) {
+        if (step == null) {
+            return;
+        }
+        if (!(step instanceof Map<?, ?> fields)) {
+            throw invalidTrafficRouting("A traffic shift must be an object");
+        }
+        Object percentage = fields.get(percentageField);
+        if (percentage != null && (!(percentage instanceof Integer value) || value < 1 || value > 99)) {
+            throw invalidTrafficRouting(percentageField + " must be between 1 and 99");
+        }
+        Object interval = fields.get(intervalField);
+        if (interval != null && (!(interval instanceof Integer value) || value < 0)) {
+            throw invalidTrafficRouting(intervalField + " must be a nonnegative integer");
+        }
+    }
+
+    private static AwsException invalidTrafficRouting(String message) {
+        return new AwsException("InvalidTrafficRoutingConfigurationException", message, 400);
+    }
+
     public DeploymentConfig getDeploymentConfig(String region, String name) {
         DeploymentConfig cfg = deploymentConfigsFor(region).get(name);
         if (cfg == null) {
@@ -589,7 +649,7 @@ public class CodeDeployService {
         return cfg;
     }
 
-    public void deleteDeploymentConfig(String region, String name) {
+    public synchronized void deleteDeploymentConfig(String region, String name) {
         if (name.startsWith("CodeDeployDefault.")) {
             throw new AwsException("InvalidDeploymentConfigNameException",
                     "Cannot delete a built-in deployment configuration.", 400);
@@ -707,13 +767,28 @@ public class CodeDeployService {
         return d;
     }
 
-    public List<String> listDeployments(String region, String appName, String groupName, List<String> statuses) {
+    /** A null {@code createdFrom} or {@code createdTo} leaves that end of the creation time range open. */
+    public List<String> listDeployments(String region, String appName, String groupName, List<String> statuses,
+                                        Instant createdFrom, Instant createdTo) {
         return deploymentsFor(region).values().stream()
                 .filter(d -> appName == null || appName.equals(d.getApplicationName()))
                 .filter(d -> groupName == null || groupName.equals(d.getDeploymentGroupName()))
                 .filter(d -> statuses == null || statuses.isEmpty() || statuses.contains(d.getStatus()))
+                .filter(d -> createdWithin(d, createdFrom, createdTo))
                 .map(Deployment::getDeploymentId)
                 .collect(Collectors.toList());
+    }
+
+    private static boolean createdWithin(Deployment deployment, Instant from, Instant to) {
+        if (from == null && to == null) {
+            return true;
+        }
+        if (deployment.getCreateTime() == null) {
+            return false;
+        }
+        double created = deployment.getCreateTime();
+        return (from == null || created >= EpochSeconds.fromInstant(from))
+                && (to == null || created <= EpochSeconds.fromInstant(to));
     }
 
     public Map<String, String> stopDeployment(String region, String deploymentId) {
@@ -1093,27 +1168,27 @@ public class CodeDeployService {
         try {
             JsonNode root = yamlMapper.readTree(content);
             if (root.has("os")) {
-                info.os = root.get("os").asText("linux");
+                info.os = JsonNodes.asText(root.get("os"), "linux");
             }
             JsonNode hooksNode = root.get("hooks");
             if (hooksNode != null && hooksNode.isObject()) {
-                hooksNode.fields().forEachRemaining(entry -> {
+                hooksNode.properties().iterator().forEachRemaining(entry -> {
                     String hookName = entry.getKey();
                     JsonNode steps = entry.getValue();
                     List<Map<String, Object>> stepList = new ArrayList<>();
                     if (steps.isArray()) {
                         steps.forEach(s -> {
                             Map<String, Object> step = new java.util.LinkedHashMap<>();
-                            if (s.has("location")) { step.put("location", s.get("location").asText()); }
+                            if (s.has("location")) { step.put("location", JsonNodes.asText(s.get("location"))); }
                             if (s.hasNonNull("timeout")) {
                                 JsonNode value = s.get("timeout");
-                                int timeout = value.asInt(0);
-                                if ((!value.isNumber() && !value.isTextual()) || timeout <= 0) {
+                                int timeout = JsonNodes.asInt(value, 0);
+                                if ((!value.isNumber() && !value.isString()) || timeout <= 0) {
                                     throw new IllegalArgumentException("Invalid script timeout");
                                 }
                                 step.put("timeout", timeout);
                             }
-                            if (s.has("runas")) { step.put("runas", s.get("runas").asText("root")); }
+                            if (s.has("runas")) { step.put("runas", JsonNodes.asText(s.get("runas"), "root")); }
                             stepList.add(step);
                         });
                     }
@@ -1230,22 +1305,22 @@ public class CodeDeployService {
             if (resources != null && resources.isArray() && !resources.isEmpty()) {
                 JsonNode firstResource = resources.get(0);
                 if (firstResource.isObject()) {
-                    JsonNode resourceNode = firstResource.fields().next().getValue();
+                    JsonNode resourceNode = firstResource.properties().iterator().next().getValue();
                     JsonNode props = resourceNode.path("Properties");
-                    info.functionName = props.path("Name").asText(null);
-                    info.aliasName = props.path("Alias").asText(null);
-                    info.currentVersion = props.path("CurrentVersion").asText(null);
-                    info.targetVersion = props.path("TargetVersion").asText(null);
+                    info.functionName = JsonNodes.asText(props.path("Name"), null);
+                    info.aliasName = JsonNodes.asText(props.path("Alias"), null);
+                    info.currentVersion = JsonNodes.asText(props.path("CurrentVersion"), null);
+                    info.targetVersion = JsonNodes.asText(props.path("TargetVersion"), null);
                 }
             }
             JsonNode hooks = root.get("Hooks");
             if (hooks != null && hooks.isArray()) {
                 for (JsonNode hook : hooks) {
                     if (hook.has("BeforeAllowTraffic")) {
-                        info.beforeAllowTraffic = hook.get("BeforeAllowTraffic").asText(null);
+                        info.beforeAllowTraffic = JsonNodes.asText(hook.get("BeforeAllowTraffic"), null);
                     }
                     if (hook.has("AfterAllowTraffic")) {
-                        info.afterAllowTraffic = hook.get("AfterAllowTraffic").asText(null);
+                        info.afterAllowTraffic = JsonNodes.asText(hook.get("AfterAllowTraffic"), null);
                     }
                 }
             }
@@ -1281,13 +1356,13 @@ public class CodeDeployService {
             if (resources != null && resources.isArray() && !resources.isEmpty()) {
                 JsonNode firstResource = resources.get(0);
                 if (firstResource.isObject()) {
-                    JsonNode resourceNode = firstResource.fields().next().getValue();
+                    JsonNode resourceNode = firstResource.properties().iterator().next().getValue();
                     JsonNode props = resourceNode.path("Properties");
-                    info.taskDefinition = props.path("TaskDefinition").asText(null);
+                    info.taskDefinition = JsonNodes.asText(props.path("TaskDefinition"), null);
                     JsonNode lbInfo = props.path("LoadBalancerInfo");
                     if (!lbInfo.isMissingNode()) {
-                        info.containerName = lbInfo.path("ContainerName").asText(null);
-                        info.containerPort = lbInfo.path("ContainerPort").asInt(80);
+                        info.containerName = JsonNodes.asText(lbInfo.path("ContainerName"), null);
+                        info.containerPort = JsonNodes.asInt(lbInfo.path("ContainerPort"), 80);
                     }
                 }
             }
@@ -1295,16 +1370,16 @@ public class CodeDeployService {
             if (hooks != null && hooks.isArray()) {
                 for (JsonNode hook : hooks) {
                     if (hook.has("BeforeInstall")) {
-                        info.beforeInstall = hook.get("BeforeInstall").asText(null);
+                        info.beforeInstall = JsonNodes.asText(hook.get("BeforeInstall"), null);
                     }
                     if (hook.has("AfterInstall")) {
-                        info.afterInstall = hook.get("AfterInstall").asText(null);
+                        info.afterInstall = JsonNodes.asText(hook.get("AfterInstall"), null);
                     }
                     if (hook.has("BeforeAllowTraffic")) {
-                        info.beforeAllowTraffic = hook.get("BeforeAllowTraffic").asText(null);
+                        info.beforeAllowTraffic = JsonNodes.asText(hook.get("BeforeAllowTraffic"), null);
                     }
                     if (hook.has("AfterAllowTraffic")) {
-                        info.afterAllowTraffic = hook.get("AfterAllowTraffic").asText(null);
+                        info.afterAllowTraffic = JsonNodes.asText(hook.get("AfterAllowTraffic"), null);
                     }
                 }
             }
@@ -1958,7 +2033,10 @@ public class CodeDeployService {
         }
         Object asg = fields.get("autoScalingGroups");
         if (asg instanceof List<?> list) {
-            group.setAutoScalingGroups((List<Map<String, Object>>) list);
+            // A request names the groups; a read answers each as an AutoScalingGroup object.
+            group.setAutoScalingGroups(list.stream()
+                    .map(entry -> entry instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.<String, Object>of("name", String.valueOf(entry)))
+                    .toList());
         }
         setMapField(group, fields, "deploymentStyle", DeploymentGroup::setDeploymentStyle);
         setMapField(group, fields, "blueGreenDeploymentConfiguration", DeploymentGroup::setBlueGreenDeploymentConfiguration);

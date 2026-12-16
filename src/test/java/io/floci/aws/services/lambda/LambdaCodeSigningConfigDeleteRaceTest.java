@@ -1,8 +1,7 @@
 package io.floci.aws.services.lambda;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
@@ -13,8 +12,11 @@ import io.floci.aws.services.lambda.zip.ZipExtractor;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
@@ -46,31 +48,19 @@ class LambdaCodeSigningConfigDeleteRaceTest {
 
     @Test
     void deleteWaitsForValidatedPutAndRejectsAttachedConfig(@TempDir Path codePath) throws Exception {
-        StorageFactory factory = mock(StorageFactory.class);
-        when(factory.create(anyString(), anyString(), any()))
-                .thenAnswer(invocation -> AccountAwareStorageBackend.inMemory(ACCOUNT));
-        RegionResolver regions = new RegionResolver(REGION, ACCOUNT);
-        LambdaCodeSigningConfigService configs = spy(new LambdaCodeSigningConfigService(factory, regions));
-        CodeSigningConfig.AllowedPublishers publishers = new CodeSigningConfig.AllowedPublishers();
-        publishers.setSigningProfileVersionArns(List.of(
-                "arn:aws:signer:us-east-1:111111111111:/signing-profiles/prof/AbCdEfGhIj"));
-        String configArn = configs.create(REGION, ACCOUNT, null, publishers, null).getCodeSigningConfigArn();
-
-        LambdaFunctionStore functions = new LambdaFunctionStore(AccountAwareStorageBackend.inMemory(ACCOUNT));
+        Fixture fixture = fixture(codePath);
+        String configArn = fixture.configArn();
         LambdaFunction function = new LambdaFunction();
         function.setAccountId(ACCOUNT);
         function.setFunctionName(NAME);
         function.setFunctionArn("arn:aws:lambda:" + REGION + ":" + ACCOUNT + ":function:" + NAME);
         function.setVersion("$LATEST");
-        functions.saveForAccount(ACCOUNT, REGION, function);
-        LambdaService lambda = new LambdaService(functions, null, new LambdaConcurrencyLimiter(),
-                new WarmPool(), new CodeStore(codePath), new ZipExtractor(), null, regions, null, null,
-                new LambdaTargetResolver(functions, null), null, null, null, null, null, factory,
-                null, null, null, null, new ObjectMapper(), configs);
-        ObjectMapper mapper = new ObjectMapper();
-        LambdaCodeSigningController attachments = new LambdaCodeSigningController(lambda, regions, mapper);
-        LambdaCodeSigningConfigFunctionsController configController =
-                new LambdaCodeSigningConfigFunctionsController(configs, lambda, regions, mapper);
+        fixture.functions().saveForAccount(ACCOUNT, REGION, function);
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        LambdaCodeSigningController attachments =
+                new LambdaCodeSigningController(fixture.lambda(), fixture.regions(), mapper);
+        LambdaCodeSigningConfigFunctionsController configController = new LambdaCodeSigningConfigFunctionsController(
+                fixture.configs(), fixture.lambda(), fixture.regions(), mapper);
 
         CountDownLatch validated = new CountDownLatch(1);
         CountDownLatch releasePut = new CountDownLatch(1);
@@ -82,7 +72,7 @@ class LambdaCodeSigningConfigDeleteRaceTest {
                 assertTrue(releasePut.await(15, TimeUnit.SECONDS));
             }
             return result;
-        }).when(configs).get(REGION, ACCOUNT, configArn);
+        }).when(fixture.configs()).get(REGION, ACCOUNT, configArn);
 
         ExecutorService workers = Executors.newFixedThreadPool(2);
         try {
@@ -108,8 +98,8 @@ class LambdaCodeSigningConfigDeleteRaceTest {
             AwsException conflict = assertInstanceOf(AwsException.class, failure.getCause());
             assertEquals("ResourceConflictException", conflict.getErrorCode());
             assertEquals(409, conflict.getHttpStatus());
-            assertEquals(configArn, configs.get(REGION, ACCOUNT, configArn).getCodeSigningConfigArn());
-            assertEquals(configArn, functions.getForAccount(ACCOUNT, REGION, NAME)
+            assertEquals(configArn, fixture.configs().get(REGION, ACCOUNT, configArn).getCodeSigningConfigArn());
+            assertEquals(configArn, fixture.functions().getForAccount(ACCOUNT, REGION, NAME)
                     .orElseThrow().getCodeSigningConfigArn());
         } finally {
             releasePut.countDown();
@@ -119,23 +109,10 @@ class LambdaCodeSigningConfigDeleteRaceTest {
 
     @Test
     void deleteWaitsForValidatedCreateAndRejectsAttachedConfig(@TempDir Path codePath) throws Exception {
-        StorageFactory factory = mock(StorageFactory.class);
-        when(factory.create(anyString(), anyString(), any()))
-                .thenAnswer(invocation -> AccountAwareStorageBackend.inMemory(ACCOUNT));
-        RegionResolver regions = new RegionResolver(REGION, ACCOUNT);
-        LambdaCodeSigningConfigService configs = spy(new LambdaCodeSigningConfigService(factory, regions));
-        CodeSigningConfig.AllowedPublishers publishers = new CodeSigningConfig.AllowedPublishers();
-        publishers.setSigningProfileVersionArns(List.of(
-                "arn:aws:signer:us-east-1:111111111111:/signing-profiles/prof/AbCdEfGhIj"));
-        String configArn = configs.create(REGION, ACCOUNT, null, publishers, null).getCodeSigningConfigArn();
-
-        LambdaFunctionStore functions = new LambdaFunctionStore(AccountAwareStorageBackend.inMemory(ACCOUNT));
-        LambdaService lambda = new LambdaService(functions, null, new LambdaConcurrencyLimiter(),
-                new WarmPool(), new CodeStore(codePath), new ZipExtractor(), null, regions, null, null,
-                new LambdaTargetResolver(functions, null), null, null, null, null, null, factory,
-                null, null, null, null, new ObjectMapper(), configs);
-        LambdaCodeSigningConfigFunctionsController configController =
-                new LambdaCodeSigningConfigFunctionsController(configs, lambda, regions, new ObjectMapper());
+        Fixture fixture = fixture(codePath);
+        String configArn = fixture.configArn();
+        LambdaCodeSigningConfigFunctionsController configController = new LambdaCodeSigningConfigFunctionsController(
+                fixture.configs(), fixture.lambda(), fixture.regions(), JacksonConfig.jsonMapper());
 
         CountDownLatch validated = new CountDownLatch(1);
         CountDownLatch releaseCreate = new CountDownLatch(1);
@@ -147,7 +124,7 @@ class LambdaCodeSigningConfigDeleteRaceTest {
                 assertTrue(releaseCreate.await(15, TimeUnit.SECONDS));
             }
             return result;
-        }).when(configs).requireForAttachment(REGION, ACCOUNT, configArn);
+        }).when(fixture.configs()).requireForAttachment(REGION, ACCOUNT, configArn);
 
         String functionName = "create-config-delete-race";
         Map<String, Object> request = Map.of(
@@ -160,7 +137,7 @@ class LambdaCodeSigningConfigDeleteRaceTest {
         try {
             Future<LambdaFunction> create = workers.submit(() -> {
                 createThread.set(Thread.currentThread());
-                return lambda.createFunction(REGION, request);
+                return fixture.lambda().createFunction(REGION, request);
             });
             assertTrue(validated.await(5, TimeUnit.SECONDS));
 
@@ -179,11 +156,80 @@ class LambdaCodeSigningConfigDeleteRaceTest {
             AwsException conflict = assertInstanceOf(AwsException.class, failure.getCause());
             assertEquals("ResourceConflictException", conflict.getErrorCode());
             assertEquals(409, conflict.getHttpStatus());
-            assertEquals(configArn, functions.getForAccount(ACCOUNT, REGION, functionName)
+            assertEquals(configArn, fixture.functions().getForAccount(ACCOUNT, REGION, functionName)
                     .orElseThrow().getCodeSigningConfigArn());
         } finally {
             releaseCreate.countDown();
             workers.shutdownNow();
         }
+    }
+
+    @Test
+    void deleteWaitsForAValidatedTagWriteAndDropsItsTags(@TempDir Path codePath) throws Exception {
+        Fixture fixture = fixture(codePath);
+        String configArn = fixture.configArn();
+
+        CountDownLatch validated = new CountDownLatch(1);
+        CountDownLatch releaseTag = new CountDownLatch(1);
+        AtomicReference<Thread> tagThread = new AtomicReference<>();
+        doAnswer(invocation -> {
+            CodeSigningConfig result = (CodeSigningConfig) invocation.callRealMethod();
+            if (Thread.currentThread() == tagThread.get()) {
+                validated.countDown();
+                assertTrue(releaseTag.await(15, TimeUnit.SECONDS));
+            }
+            return result;
+        }).when(fixture.configs()).get(REGION, ACCOUNT, configArn);
+
+        ExecutorService workers = Executors.newFixedThreadPool(2);
+        try {
+            Future<?> tag = workers.submit(() -> {
+                tagThread.set(Thread.currentThread());
+                fixture.lambda().tagResource(configArn, Map.of("team", "data"));
+            });
+            assertTrue(validated.await(5, TimeUnit.SECONDS));
+
+            AtomicReference<Thread> deleteThread = new AtomicReference<>();
+            Future<?> delete = workers.submit(() -> {
+                deleteThread.set(Thread.currentThread());
+                fixture.lambda().deleteCodeSigningConfig(REGION, ACCOUNT, configArn);
+            });
+            awaitBlockedOrDone(deleteThread, delete);
+            assertFalse(delete.isDone(), "config deletion must wait for the validated tag write");
+
+            releaseTag.countDown();
+            tag.get(5, TimeUnit.SECONDS);
+            delete.get(5, TimeUnit.SECONDS);
+            assertTrue(fixture.stores().get("lambda-code-signing-config-tags.json").isEmptyInAllAccounts(),
+                    "the deleted config's tags must not stay behind");
+        } finally {
+            releaseTag.countDown();
+            workers.shutdownNow();
+        }
+    }
+
+    private static Fixture fixture(Path codePath) {
+        Map<String, AccountAwareStorageBackend<Object>> stores = new HashMap<>();
+        StorageFactory factory = mock(StorageFactory.class);
+        when(factory.create(anyString(), anyString(), any())).thenAnswer(invocation -> stores.computeIfAbsent(
+                invocation.getArgument(1), file -> AccountAwareStorageBackend.inMemory(ACCOUNT)));
+        RegionResolver regions = new RegionResolver(REGION, ACCOUNT);
+        LambdaCodeSigningConfigService configs = spy(new LambdaCodeSigningConfigService(factory, regions));
+        CodeSigningConfig.AllowedPublishers publishers = new CodeSigningConfig.AllowedPublishers();
+        publishers.setSigningProfileVersionArns(List.of(
+                "arn:aws:signer:us-east-1:111111111111:/signing-profiles/prof/AbCdEfGhIj"));
+        String configArn = configs.create(REGION, ACCOUNT, null, publishers, null).getCodeSigningConfigArn();
+
+        LambdaFunctionStore functions = new LambdaFunctionStore(AccountAwareStorageBackend.inMemory(ACCOUNT));
+        LambdaService lambda = new LambdaService(functions, null, new LambdaConcurrencyLimiter(),
+                new WarmPool(), new CodeStore(codePath), new ZipExtractor(), null, regions, null, null,
+                new LambdaTargetResolver(functions, null), null, null, null, null, null, factory,
+                null, null, null, null, JacksonConfig.jsonMapper(), configs);
+        return new Fixture(stores, regions, configs, configArn, functions, lambda);
+    }
+
+    private record Fixture(Map<String, AccountAwareStorageBackend<Object>> stores, RegionResolver regions,
+                           LambdaCodeSigningConfigService configs, String configArn,
+                           LambdaFunctionStore functions, LambdaService lambda) {
     }
 }

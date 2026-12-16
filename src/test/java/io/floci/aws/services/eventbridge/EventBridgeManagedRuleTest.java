@@ -1,18 +1,19 @@
 package io.floci.aws.services.eventbridge;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsErrorResponse;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.InMemoryStorage;
 import io.floci.aws.services.eventbridge.model.Rule;
 import io.floci.aws.services.eventbridge.model.RuleState;
 import io.floci.aws.services.eventbridge.model.Target;
 import io.floci.aws.services.resourcegroupstagging.ResourceGroupsTaggingService;
+import io.floci.core.storage.InMemoryStorage;
 import jakarta.ws.rs.core.Response;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Map;
@@ -22,16 +23,22 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 class EventBridgeManagedRuleTest {
     private static final String REGION = "us-east-1";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final String PRINCIPAL = "events.amazonaws.com";
     private static final String RULE = "abcdefghijklmnopqrstuvwxy";
     private static final String RULE_ARN = "arn:aws:events:us-east-1:000000000000:rule/" + RULE;
     private static final String BUS_ARN = "arn:aws:events:us-east-1:000000000000:event-busv2/orders/zzzzzzzzzzzzzzzzzzzzzzzzz";
 
+    private final TargetDispatcher dispatcher = mock(TargetDispatcher.class);
     private EventBridgeService service;
     private EventBridgeHandler handler;
 
@@ -40,7 +47,7 @@ class EventBridgeManagedRuleTest {
         service = new EventBridgeService(new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(), new InMemoryStorage<>(),
                 new InMemoryStorage<>(), new RegionResolver(REGION, "000000000000"), MAPPER, null,
-                mock(TargetDispatcher.class), mock(ReplayDispatcher.class), new ResourceGroupsTaggingService(null),
+                dispatcher, mock(ReplayDispatcher.class), new ResourceGroupsTaggingService(null),
                 mock(AppSyncTargetValidator.class), null);
         handler = new EventBridgeHandler(service, MAPPER);
         service.putManagedRule(RULE, PRINCIPAL, "{\"source\":[\"aws.ssm\"]}", new Target(RULE, BUS_ARN, null, null),
@@ -50,11 +57,11 @@ class EventBridgeManagedRuleTest {
     @Test
     void describeAndListAnswerManagedBy() throws Exception {
         JsonNode described = call("DescribeRule", "{\"Name\":\"" + RULE + "\"}");
-        assertEquals(PRINCIPAL, described.path("ManagedBy").textValue());
-        assertEquals("{\"source\":[\"aws.ssm\"]}", described.path("EventPattern").textValue());
+        assertEquals(PRINCIPAL, described.path("ManagedBy").stringValue());
+        assertEquals("{\"source\":[\"aws.ssm\"]}", described.path("EventPattern").stringValue());
 
         JsonNode listed = call("ListRules", "{}");
-        assertEquals(PRINCIPAL, listed.path("Rules").get(0).path("ManagedBy").textValue());
+        assertEquals(PRINCIPAL, listed.path("Rules").get(0).path("ManagedBy").stringValue());
     }
 
     @Test
@@ -169,6 +176,31 @@ class EventBridgeManagedRuleTest {
         service.putManagedRule(RULE, PRINCIPAL, "{\"source\":[\"aws.s3\"]}", new Target(RULE, BUS_ARN, null, null),
                 REGION);
         assertNull(service.listTargetsByRule(RULE, null, REGION).getFirst().getDeadLetterConfig());
+    }
+
+    @Test
+    void aServiceEventMeetsTheManagedRule() {
+        service.putEvents(List.of(EventBridgeService.serviceEventEntry("aws.ssm", "Parameter Store Change", "{}",
+                null)), REGION);
+
+        verify(dispatcher).dispatch(eq(RULE_ARN), any(), any(), eq(REGION), any());
+    }
+
+    @Test
+    void aCallersEventWithAnAwsSourceMeetsOnlyItsOwnRules() throws Exception {
+        Rule plain = service.putRule("plain", null, "{\"source\":[\"aws.ssm\"]}", null, RuleState.ENABLED, null,
+                null, null, REGION);
+        service.putTargets("plain", null, List.of(new Target("t", "arn:aws:sqs:us-east-1:000000000000:q", null,
+                null)), REGION);
+
+        call("PutEvents", "{\"Entries\":[{\"Source\":\"aws.ssm\",\"DetailType\":\"d\",\"Detail\":\"{}\","
+                + "\"ServiceEvent\":true}]}");
+        service.putEvents(List.of(Map.<String, Object>of("Source", "aws.ssm", "DetailType", "d", "Detail", "{}")),
+                REGION);
+
+        verify(dispatcher, never()).dispatch(eq(RULE_ARN), any(), any(), any(), any());
+        verify(dispatcher, times(2)).dispatch(eq(plain.getArn()), any(), any(), eq(REGION),
+                any());
     }
 
     private JsonNode call(String action, String body) throws Exception {

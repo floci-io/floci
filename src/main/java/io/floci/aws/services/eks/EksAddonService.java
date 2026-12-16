@@ -1,15 +1,12 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.EpochSeconds;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
-import io.floci.aws.core.storage.StorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.eks.model.Addon;
 import io.floci.aws.services.eks.model.AddonHealth;
@@ -25,10 +22,14 @@ import io.floci.aws.services.eks.model.UpdateAddonRequest;
 import io.floci.aws.services.eks.model.UpdateClusterConfigRequest;
 import io.floci.aws.services.eks.model.UpdateParam;
 import io.floci.aws.services.iam.IamService;
+import io.floci.core.storage.StorageBackend;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -47,7 +48,7 @@ public class EksAddonService {
     static final String TOKEN_REUSED = "clientRequestToken was already used with different parameters";
 
     private static final Logger LOG = Logger.getLogger(EksAddonService.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final int DEFAULT_PAGE_SIZE = 100;
     private static final int MAX_PAGE_SIZE = 100;
 
@@ -387,7 +388,8 @@ public class EksAddonService {
                                UpdateClusterConfigRequest request) {
         Update update = new Update(UUID.randomUUID().toString(), "Successful", type, params,
                 EpochSeconds.fromInstant(Instant.now()), List.of());
-        updatesStorage.put(prefix(cluster) + update.id(), new StoredUpdate(update, addonName, request));
+        updatesStorage.put(prefix(cluster) + update.id(),
+                new StoredUpdate(update, addonName == null ? null : addonName.trim(), request));
         return update;
     }
 
@@ -399,10 +401,35 @@ public class EksAddonService {
                 .findFirst();
     }
 
+    /**
+     * The ids of the updates made to the cluster itself (no {@code addonName}) or to one add-on, oldest first.
+     * Updates to node groups are not recorded, so a node group filter matches none.
+     */
+    public PaginatedResult<String> listUpdateIds(Cluster cluster, String addonName, String nodegroupName,
+                                                 Integer maxResults, String nextToken) {
+        String p = prefix(cluster);
+        boolean clusterLevel = addonName == null || addonName.isBlank();
+        List<Update> updates = nodegroupName != null && !nodegroupName.isBlank() ? List.of()
+                : updatesStorage.scan(key -> key.startsWith(p)).stream()
+                        .filter(u -> clusterLevel ? u.addonName() == null
+                                : u.addonName() != null && addonName.trim().equalsIgnoreCase(u.addonName().trim()))
+                        .map(StoredUpdate::update)
+                        .toList();
+        // Pagination orders by cursor, so the cursor leads with the fixed-width creation time to keep oldest first.
+        PaginatedResult<Update> page = Pagination.paginate(updates,
+                u -> String.format("%020.6f|%s", u.createdAt(), u.id()), maxResults, nextToken, DEFAULT_PAGE_SIZE,
+                MAX_PAGE_SIZE, "InvalidParameterException");
+        return new PaginatedResult<>(page.items().stream().map(Update::id).toList(), page.nextToken());
+    }
+
+    public boolean hasAddon(Cluster cluster, String addonName) {
+        return storage.get(prefix(cluster) + addonName.trim().toLowerCase(Locale.ROOT)).isPresent();
+    }
+
     public Update describeUpdate(Cluster cluster, String updateId, String addonName) {
         StoredUpdate stored = storedUpdate(cluster, updateId);
         if (addonName != null && !addonName.isBlank()
-                && (stored.addonName() == null || !stored.addonName().equalsIgnoreCase(addonName.trim()))) {
+                && (stored.addonName() == null || !stored.addonName().trim().equalsIgnoreCase(addonName.trim()))) {
             throw new AwsException("ResourceNotFoundException",
                     "No update: " + updateId + " found for addon: " + addonName, 404);
         }
@@ -463,7 +490,7 @@ public class EksAddonService {
         }
         try {
             return MAPPER.writeValueAsString(associations);
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             return "[]";
         }
     }

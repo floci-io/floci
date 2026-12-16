@@ -1,23 +1,27 @@
 package io.floci.aws.services.cloudwatch.logs;
 
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.PaginatedResult;
+import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
-import io.floci.aws.core.storage.StorageBackend;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.cloudwatch.logs.model.AccountPolicy;
 import io.floci.aws.services.cloudwatch.logs.model.LogDestination;
+import io.floci.core.storage.StorageBackend;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -81,6 +85,31 @@ public class CloudWatchLogsCrossAccountService {
         return destination;
     }
 
+    public synchronized PaginatedResult<LogDestination> describeDestinations(String namePrefix, int limit,
+                                                                           String nextToken, String region) {
+        if (namePrefix != null && !DESTINATION_NAME.matcher(namePrefix).matches()) {
+            throw invalid("DestinationNamePrefix is invalid.");
+        }
+        if (nextToken != null && nextToken.isEmpty()) {
+            throw CloudWatchLogsService.invalidNextToken();
+        }
+        String keyPrefix = destinationKey(region, namePrefix == null ? "" : namePrefix);
+        List<LogDestination> matching = destinations.scan(key -> key.startsWith(keyPrefix)).stream()
+                .sorted(Comparator.comparing(LogDestination::getDestinationName))
+                .toList();
+        return Pagination.paginate(matching, LogDestination::getDestinationName, limit, nextToken,
+                "DescribeDestinations:" + keyPrefix, token -> CloudWatchLogsService.invalidNextToken());
+    }
+
+    public synchronized void deleteDestination(String destinationName, String region) {
+        validateDestinationName(destinationName);
+        String key = destinationKey(region, destinationName);
+        if (destinations.get(key).isEmpty()) {
+            throw destinationNotFound();
+        }
+        destinations.delete(key);
+    }
+
     public static boolean isCrossAccountDestinationArn(String arn) {
         if (!AwsArnUtils.isArn(arn)) {
             return false;
@@ -103,6 +132,22 @@ public class CloudWatchLogsCrossAccountService {
         LogDestination destination = destinationByArn(arn, region);
         tagKeys.forEach(destination.getTags()::remove);
         destinations.put(destinationKey(region, destination.getDestinationName()), destination);
+    }
+
+    /**
+     * The access policy of the destination {@code arn} names, read in the account and Region the ARN names, whichever
+     * account asks: the one that lets another account subscribe its log groups to it; empty for another ARN, a
+     * destination Logs does not hold, or one with no policy.
+     */
+    public Optional<String> storedDestinationPolicy(String arn) {
+        if (!isCrossAccountDestinationArn(arn)) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        return AccountAwareStorageBackend.readInAccount(destinations, parsed.accountId(),
+                        destinationKey(parsed.region(), parsed.resource().substring("destination:".length())))
+                .filter(destination -> arn.equals(destination.getArn()))
+                .map(LogDestination::getAccessPolicy);
     }
 
     private LogDestination destinationByArn(String arn, String region) {
@@ -174,6 +219,33 @@ public class CloudWatchLogsCrossAccountService {
             throw new AwsException("ResourceNotFoundException", "The specified account policy does not exist.", 400);
         }
         return result;
+    }
+
+    public synchronized void deleteAccountPolicy(String policyName, String policyType, boolean dryRun,
+                                                 String region) {
+        if (policyName == null || policyName.isBlank()) {
+            throw invalid("policyName is required.");
+        }
+        if (policyType == null || !POLICY_TYPES.contains(policyType)) {
+            throw invalid("policyType is required and must be valid.");
+        }
+        if (dryRun) {
+            throw invalid("dryRun is valid only for RETENTION_POLICY.");
+        }
+        String key = policyKey(region, policyType, policyName);
+        if (accountPolicies.get(key).isEmpty()) {
+            throw new AwsException("ResourceNotFoundException", deleteNotFoundMessage(policyType), 400);
+        }
+        accountPolicies.delete(key);
+    }
+
+    private static String deleteNotFoundMessage(String policyType) {
+        // AWS answers these two types with its own wording, the data protection one misspelled as sent.
+        return switch (policyType) {
+            case "FIELD_INDEX_POLICY" -> "Specified resource does not exist!";
+            case "DATA_PROTECTION_POLICY" -> "Specified resource does not exists!";
+            default -> "The specified account policy does not exist.";
+        };
     }
 
     private void validatePolicyQuota(String region, String type, String policyName, String selectionCriteria) {
@@ -301,7 +373,7 @@ public class CloudWatchLogsCrossAccountService {
                 throw invalid("Metric extraction selectionCriteria must contain between 1 and 50 values.");
             }
             for (JsonNode value : values) {
-                if (!value.isTextual() || value.textValue().isBlank()) {
+                if (!value.isString() || value.stringValue(null).isBlank()) {
                     throw invalid("Metric extraction selectionCriteria values must be non-empty strings.");
                 }
             }

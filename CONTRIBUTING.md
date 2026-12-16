@@ -140,6 +140,13 @@ ln -s AGENTS.md GEMINI.md
 ln -s AGENTS.md COPILOT.md
 ```
 
+## Shared code lives in floci-core
+
+Storage (`io.floci.core.storage`) and the Docker container labels (`io.floci.core.docker`) come
+from [floci-core](https://github.com/floci-io/floci-core), the library every Floci emulator
+builds on. Fix a bug in those classes there, not with a local copy; floci-aws keeps only its own
+side (`core/storage/`: account and Region scoping, its settings and the factory producer).
+
 ## Code Style
 
 [AGENTS.md](AGENTS.md#code-style) carries the full list. The rules worth knowing
@@ -249,9 +256,12 @@ service you need already has a `*CfnProvisioner`, add your type there; otherwise
     `CfnSchemaCoverageTest` requires every unset attribute to be either fixed or recorded, so
     "not emulated" stays distinguishable from "forgotten".
     A new type also needs its row in `schema-surface.tsv` (same directory): run
-    `make cfn-schema-surface-sync`. A writable property the provisioner never reads goes in
-    `writable-property-gaps.tsv`. A provisioner arm that calls `droppedProperties` records, for each
-    writable property it reads, what a drop does in `drop-policy.tsv` (same directory).
+    `make cfn-schema-surface-sync`. A provisioner arm that decides drops (reads `ctx.changes(...).dropped()`)
+    records, for each writable property it reads, what a drop does in `drop-policy.tsv` (same
+    directory). A writable property the provisioner never reads goes in
+    `src/main/resources/cloudformation/writable-property-gaps.tsv`, which Floci reads to name it in the
+    resource's stack event; start its reason with "rejected" only when the provisioner refuses it with
+    a ValidationError, which leaves it out of that.
 
 `SqsCfnProvisioner` is the smallest reference implementation; `Ec2LaunchTemplateCfnProvisioner`
 shows update-in-place and replacement handling; `LogsCfnProvisioner` shows a full reconcile-vs-replace

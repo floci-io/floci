@@ -1,7 +1,6 @@
 package io.floci.aws.services.pipes;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.sqs.SqsService;
 import io.floci.aws.testing.DockerAvailability;
 import io.floci.aws.testing.DynamoDbRequests;
@@ -14,6 +13,8 @@ import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -36,7 +37,7 @@ class PipesStreamEnrichmentDockerIntegrationTest {
     private static final String ACCOUNT = "000000000000";
     private static final String ROLE = "arn:aws:iam::" + ACCOUNT + ":role/pipe-role";
     private static final Duration DEADLINE = Duration.ofSeconds(90);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Inject
     SqsService sqsService;
@@ -105,10 +106,10 @@ class PipesStreamEnrichmentDockerIntegrationTest {
             List<JsonNode> events = List.of(matched.awaitJson(DEADLINE), matched.awaitJson(DEADLINE));
 
             for (JsonNode event : events) {
-                assertEquals("orders", event.path("source").asText(), event.toString());
-                assertEquals("Order Written", event.path("detail-type").asText(), event.toString());
+                assertEquals("orders", event.path("source").asString(), event.toString());
+                assertEquals("Order Written", event.path("detail-type").asString(), event.toString());
                 assertTrue(event.path("detail").isObject(), event.toString());
-                assertEquals("r1", event.at("/detail/rowId").asText(), event.toString());
+                assertEquals("r1", event.at("/detail/rowId").asString(), event.toString());
             }
             assertEquals(3, events.get(0).at("/detail/part").asInt() + events.get(1).at("/detail/part").asInt(),
                     "one event per entry the function answered");

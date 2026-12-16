@@ -50,8 +50,8 @@ class CloudTrailSourceAddressIntegrationTest {
         writer.flushNow();
 
         String recorded = CloudTrailLogFiles.records(logs).stream()
-                .filter(r -> "forwarded.txt".equals(r.path("requestParameters").path("key").asText()))
-                .map(r -> r.path("sourceIPAddress").asText())
+                .filter(r -> "forwarded.txt".equals(r.path("requestParameters").path("key").asString()))
+                .map(r -> r.path("sourceIPAddress").asString())
                 .findFirst()
                 .orElseThrow(() -> new AssertionError("no record of the forwarded write in " + logs));
         assertThat(recorded, equalTo("127.0.0.1"));

@@ -1,6 +1,5 @@
 package io.floci.aws.services.emrcontainers;
 
-import com.fasterxml.jackson.databind.JsonNode;
 import io.floci.aws.core.common.ServiceConfigAccess;
 import io.floci.aws.testing.ParallelLocks;
 import io.vertx.core.Future;
@@ -18,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceAccessMode;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
 
 import java.util.concurrent.TimeUnit;
 
@@ -74,7 +74,7 @@ class EmrContainersKernelContainersRouteTest {
         assertEquals(201, started.status);
         ArgumentCaptor<JsonNode> body = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).startKernelContainer(eq(ENDPOINT), eq(KERNEL), eq("a-secret"), body.capture());
-        assertEquals("python3", body.getValue().path("kernel").textValue());
+        assertEquals("python3", body.getValue().path("kernel").stringValue());
     }
 
     @Test

@@ -1,6 +1,6 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Clock;
 import java.time.Duration;
@@ -50,14 +50,24 @@ public final class Pagination {
                                                     Integer maxResults, String nextToken,
                                                     int defaultPageSize, int maxResultsLimit,
                                                     String errorCode, String tokenName) {
+        int limit = validatePageSize(maxResults, defaultPageSize, maxResultsLimit, errorCode);
+        return slice(all, cursorOf, limit,
+                decodeCursor(nextToken, "", token -> new AwsException(errorCode, "Invalid " + tokenName + ".", 400)),
+                "", Pagination::encodeToken);
+    }
+
+    /**
+     * Validates a requested page size without slicing items or interpreting a cursor. An absent
+     * value uses the caller's default; an explicit value outside {@code 1..maxResultsLimit}
+     * receives the same validation error as the bounded {@link #paginate} overload.
+     */
+    public static int validatePageSize(Integer maxResults, int defaultPageSize, int maxResultsLimit,
+                                       String errorCode) {
         if (maxResults != null && (maxResults < 1 || maxResults > maxResultsLimit)) {
             throw new AwsException(errorCode,
                     "maxResults must be between 1 and " + maxResultsLimit, 400);
         }
-        int limit = maxResults != null ? maxResults : defaultPageSize;
-        return slice(all, cursorOf, limit,
-                decodeCursor(nextToken, "", token -> new AwsException(errorCode, "Invalid " + tokenName + ".", 400)),
-                "", Pagination::encodeToken);
+        return maxResults != null ? maxResults : defaultPageSize;
     }
 
     /**
@@ -200,10 +210,10 @@ public final class Pagination {
         if (value == null || value.isNull()) {
             return null;
         }
-        if (!value.isIntegralNumber() || !value.canConvertToInt()) {
+        if (!value.isIntegralNumber() || !JsonNodes.canConvertToInt(value)) {
             throw new AwsException(errorCode, field + " must be an integer.", 400);
         }
-        return value.intValue();
+        return JsonNodes.intValue(value);
     }
 
     /** Reads an optional JSON cursor; bounds and scope are checked by the namespaced pager. */
@@ -212,10 +222,10 @@ public final class Pagination {
         if (value == null || value.isNull()) {
             return null;
         }
-        if (!value.isTextual()) {
+        if (!value.isString()) {
             throw new AwsException(errorCode, field + " must be a string.", 400);
         }
-        return value.textValue();
+        return value.stringValue(null);
     }
 
     private static <T> PaginatedResult<T> slice(List<T> all, Function<T, String> cursorOf, int limit,

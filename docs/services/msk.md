@@ -27,9 +27,9 @@ Floci emulates Amazon MSK by orchestrating **Redpanda** containers. This provide
 | `UpdateConfiguration` | Create a new revision of a configuration |
 | `ListConfigurationRevisions` | List all revisions of a configuration |
 | `DescribeConfigurationRevision` | Get a specific revision, including its `server.properties` |
-| `ListTagsForResource` | List the tags on a cluster or configuration |
-| `TagResource` | Add tags to a cluster or configuration |
-| `UntagResource` | Remove tags from a cluster or configuration |
+| `ListTagsForResource` | List the tags on a cluster |
+| `TagResource` | Add tags to a cluster |
+| `UntagResource` | Remove tags from a cluster |
 
 ## Configuration
 
@@ -37,10 +37,11 @@ Floci emulates Amazon MSK by orchestrating **Redpanda** containers. This provide
 |---|---|---|
 | `FLOCI_SERVICES_MSK_ENABLED` | `true` | Enable or disable the service |
 | `FLOCI_SERVICES_MSK_MOCK` | `false` | `true` = metadata-only CRUD, no Docker containers |
-| `FLOCI_SERVICES_MSK_DEFAULT_IMAGE` | `redpandadata/redpanda:latest` | Docker image for Redpanda (Kafka) containers |
+| `FLOCI_SERVICES_MSK_DEFAULT_IMAGE` | `redpandadata/redpanda:v26.3.1` | Docker image for Redpanda (Kafka) containers |
 | `FLOCI_SERVICES_MSK_KAFKA_HOST_PORT_BASE` | `9300` | First host port a broker's Kafka listener can be published on |
 | `FLOCI_SERVICES_MSK_KAFKA_HOST_PORT_MAX` | `9399` | Last host port a broker's Kafka listener can be published on |
 | `FLOCI_SERVICES_MSK_SCRAM_RECONCILIATION_INTERVAL_MS` | `5000` | SCRAM secret reconciliation interval (ms) |
+| `FLOCI_SERVICES_MSK_CONFIGURATION_TAGS` | `false` | AWS tags no configuration and refuses its ARN on the tag operations (`BadRequestException`, "Invalid input resource arn"), as Floci does by default; `true` keeps Floci's earlier tagging of configurations |
 | `FLOCI_SERVICES_MSK_BOOTSTRAP_HOSTNAME` | _(unset)_ | Floci in a container only: hostname the host listener advertises, and when set, `GetBootstrapBrokers` returns `<container-name>:9092,<hostname>:<host port>` instead of `<container-name>:9092` alone |
 
 ## How it works

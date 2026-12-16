@@ -1,20 +1,21 @@
 package io.floci.aws.services.eks;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.services.eks.model.Cluster;
+import jakarta.annotation.PostConstruct;
+import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.ObjectMapper;
 
 import java.net.URI;
-import java.time.Clock;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashSet;
@@ -28,6 +29,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
@@ -48,7 +50,8 @@ import java.util.function.Supplier;
  * <p>A pod that does not get that mutation gets the IAM roles for service accounts one when its service account
  * carries {@value #ANNOTATION_ROLE_ARN}: a projected token for STS and the web identity environment variables, read
  * from the service account's annotations and the pod's, as the upstream webhook reads them. The webhook is handed
- * only the pod, so the service account is read from the cluster; the upstream webhook keeps a cache of them instead.
+ * only the pod, so it answers from the cluster's service accounts as Floci last read them, which it reads again in
+ * the background, as the upstream webhook answers from the cache its informer keeps.
  * Pod Identity takes precedence, as the upstream webhook's container credentials do, and the two are never injected
  * together.
  *
@@ -64,7 +67,7 @@ import java.util.function.Supplier;
 public class EksPodIdentityWebhook {
 
     private static final Logger LOG = Logger.getLogger(EksPodIdentityWebhook.class);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
     private static final TypeReference<Map<String, Object>> MAP_TYPE = new TypeReference<>() {};
 
     /** Real EKS only injects when the pod identity agent is installed on the cluster. */
@@ -110,27 +113,43 @@ public class EksPodIdentityWebhook {
     static final String ENV_REGION = "AWS_REGION";
     static final String ENV_DEFAULT_REGION = "AWS_DEFAULT_REGION";
 
-    /** How long the service account lookup may take, inside the webhook's own three-second timeout. */
-    static final int SERVICE_ACCOUNT_LOOKUP_SECONDS = 2;
     /**
-     * How long a service account read is reused, so a burst of pods, and the cluster's own pods of service accounts
-     * with no role, cost one read each: the upstream webhook's informer cache is current within moments instead.
+     * How long a pod waits for a service account Floci has not read yet, inside the webhook's own three-second
+     * timeout.
      */
-    static final Duration SERVICE_ACCOUNT_CACHE_TTL = Duration.ofSeconds(10);
+    static final int SERVICE_ACCOUNT_LOOKUP_SECONDS = 2;
+    /** How long a read of a cluster's service accounts may take: it runs in the background, where no pod waits. */
+    static final int SERVICE_ACCOUNTS_READ_SECONDS = 30;
+    /**
+     * How often a cluster's service accounts are read again, so a change to one reaches the pods created after the
+     * next read: the upstream webhook's informer cache is current within moments instead.
+     */
+    static final Duration SERVICE_ACCOUNT_REFRESH = Duration.ofSeconds(10);
 
     private static final String DEFAULT_API_VERSION = "admission.k8s.io/v1";
     private static final String DEFAULT_SERVICE_ACCOUNT = "default";
 
-    /** Reads a service account of a cluster. */
+    /** Reads every service account of a cluster, as {@code kubectl get serviceaccounts --output json} lists them. */
     @FunctionalInterface
     interface ServiceAccountReader {
-        EksClusterManager.ServiceAccountRead read(Cluster cluster, String namespace, String name);
+        EksClusterManager.ServiceAccountRead read(Cluster cluster);
     }
 
-    private record ServiceAccountKey(String cluster, String namespace, String name) {}
+    /**
+     * A cluster's service accounts as last read: their annotations by {@code namespace/name}, null until a read
+     * succeeds. {@code running} is the read in flight and {@code queued} the one that follows it, which is the first
+     * to start after a pod asked for a service account the last read did not hold.
+     */
+    private static final class KnownAccounts {
+        private final Supplier<Optional<Cluster>> cluster;
+        private volatile Map<String, Map<String, String>> annotations;
+        private CompletableFuture<Void> running;
+        private CompletableFuture<Void> queued;
 
-    /** A read of a service account, in flight or done, which pods created before {@code expiresAt} reuse. */
-    private record CachedRead(Instant expiresAt, CompletableFuture<EksClusterManager.ServiceAccountRead> read) {}
+        private KnownAccounts(Supplier<Optional<Cluster>> cluster) {
+            this.cluster = cluster;
+        }
+    }
 
     /** What the service account's and the pod's annotations ask of the IAM roles for service accounts mutation. */
     record WebIdentity(String roleArn, String audience, long tokenExpiration, boolean regionalSts) {}
@@ -141,12 +160,13 @@ public class EksPodIdentityWebhook {
     private final Supplier<String> flociEndpoint;
     private final ServiceAccountReader serviceAccounts;
     private final Function<Cluster, String> regionOf;
-    private final Clock clock;
     private final Duration lookupTimeout;
-    private final Map<ServiceAccountKey, CachedRead> serviceAccountReads = new ConcurrentHashMap<>();
+    private final Map<String, KnownAccounts> knownAccounts = new ConcurrentHashMap<>();
     // A read runs apart from the admission request, so a Docker call that hangs before kubectl even starts still
     // leaves the webhook answering within lookupTimeout.
     private final ExecutorService lookups = Executors.newVirtualThreadPerTaskExecutor();
+    private final ScheduledExecutorService refresher = Executors.newSingleThreadScheduledExecutor(
+            r -> new Thread(r, "eks-pod-identity-service-accounts"));
 
     /** The endpoint is the Docker host address a launched container gets, when a pod can reach it. */
     @Inject
@@ -154,14 +174,13 @@ public class EksPodIdentityWebhook {
                                  EksPodIdentityAssociationService associations,
                                  ContainerReachableEndpoint endpoint, EksClusterManager clusterManager) {
         this(eks, addons, associations, () -> podReachableEndpoint(endpoint.baseUrl(false)),
-                (cluster, namespace, name) -> clusterManager.serviceAccount(cluster, namespace, name,
-                        SERVICE_ACCOUNT_LOOKUP_SECONDS),
-                clusterManager::clusterRegion, Clock.systemUTC(), Duration.ofSeconds(SERVICE_ACCOUNT_LOOKUP_SECONDS));
+                cluster -> clusterManager.serviceAccounts(cluster, SERVICE_ACCOUNTS_READ_SECONDS),
+                clusterManager::clusterRegion, Duration.ofSeconds(SERVICE_ACCOUNT_LOOKUP_SECONDS));
     }
 
     EksPodIdentityWebhook(EksService eks, EksAddonService addons,
                           EksPodIdentityAssociationService associations, Supplier<String> flociEndpoint,
-                          ServiceAccountReader serviceAccounts, Function<Cluster, String> regionOf, Clock clock,
+                          ServiceAccountReader serviceAccounts, Function<Cluster, String> regionOf,
                           Duration lookupTimeout) {
         this.eks = eks;
         this.addons = addons;
@@ -169,7 +188,6 @@ public class EksPodIdentityWebhook {
         this.flociEndpoint = flociEndpoint;
         this.serviceAccounts = serviceAccounts;
         this.regionOf = regionOf;
-        this.clock = clock;
         this.lookupTimeout = lookupTimeout;
     }
 
@@ -217,9 +235,10 @@ public class EksPodIdentityWebhook {
         }
         // A route without a Region was registered by a cluster created before cluster names became
         // Regional, so that cluster answers it, not a same-named one created since.
-        Optional<Cluster> cluster = region == null
+        Supplier<Optional<Cluster>> lookup = () -> region == null
                 ? eks.findPreRegionalCluster(accountId, clusterName)
                 : eks.findAuthenticationCluster(accountId, region, clusterName);
+        Optional<Cluster> cluster = lookup.get();
         if (cluster.isEmpty()) {
             return List.of();
         }
@@ -228,7 +247,7 @@ public class EksPodIdentityWebhook {
             if (podIdentityAgentInstalled(cluster.get()) && hasAssociation(cluster.get(), namespace, serviceAccount)) {
                 return buildPatch(pod, flociEndpoint.get());
             }
-            Optional<WebIdentity> webIdentity = webIdentity(cluster.get(), namespace, serviceAccount, pod);
+            Optional<WebIdentity> webIdentity = webIdentity(cluster.get(), lookup, namespace, serviceAccount, pod);
             return webIdentity.isEmpty() ? List.<Map<String, Object>>of()
                     : buildWebIdentityPatch(pod, webIdentity.get(), regionOf.apply(cluster.get()), flociEndpoint.get());
         });
@@ -240,10 +259,10 @@ public class EksPodIdentityWebhook {
      * {@code sts.amazonaws.com}, which Floci's STS takes no other audience for a cluster's tokens in place of, could
      * never be exchanged, so its pod is left as it is, with a warning.
      */
-    private Optional<WebIdentity> webIdentity(Cluster cluster, String namespace, String serviceAccount,
-                                              Map<String, Object> pod) {
-        String json = readServiceAccount(cluster, namespace, serviceAccount);
-        Optional<WebIdentity> identity = webIdentity(json == null ? Map.of() : annotationsOf(json), annotationsOf(pod));
+    private Optional<WebIdentity> webIdentity(Cluster cluster, Supplier<Optional<Cluster>> lookup, String namespace,
+                                              String serviceAccount, Map<String, Object> pod) {
+        Optional<WebIdentity> identity = webIdentity(
+                serviceAccountAnnotations(cluster, lookup, namespace, serviceAccount), annotationsOf(pod));
         if (identity.isPresent() && !EksOidcService.STS_AUDIENCE.equals(identity.get().audience())) {
             LOG.warnv("EKS pod-identity-webhook: service account {0}/{1} of cluster {2} asks for audience {3}, which "
                     + "Floci''s STS does not exchange a cluster''s tokens for, so its pods get no IAM role injected",
@@ -254,49 +273,127 @@ public class EksPodIdentityWebhook {
     }
 
     /**
-     * The service account as the cluster has it, null for none, read at most once per
-     * {@link #SERVICE_ACCOUNT_CACHE_TTL}: pods created meanwhile, a read still in flight included, share it. A read
-     * that fails is dropped from the cache once it ends, so the next pod reads again, and one that outlasts
-     * {@code lookupTimeout} leaves this pod unchanged while it goes on for later ones.
+     * The annotations of the service account as Floci last read the cluster's, without asking the cluster: reading
+     * them is what a busy node is slow at, and the pod is created unchanged when its admission takes too long. Only
+     * a service account that read did not hold, created since or asked for before the first read ended, waits, up
+     * to {@code lookupTimeout}, for a read that starts now; one that still holds none leaves the pod unchanged.
      */
-    private String readServiceAccount(Cluster cluster, String namespace, String name) {
-        ServiceAccountKey key = new ServiceAccountKey(cluster.getArn() != null ? cluster.getArn() : cluster.getName(),
-                namespace, name);
-        Instant now = clock.instant();
-        serviceAccountReads.values().removeIf(read -> !read.expiresAt().isAfter(now) && read.read().isDone());
-        CachedRead[] started = new CachedRead[1];
-        CachedRead cached = serviceAccountReads.compute(key, (ignored, existing) -> {
-            if (existing != null && existing.expiresAt().isAfter(now)) {
-                return existing;
-            }
-            started[0] = new CachedRead(now.plus(SERVICE_ACCOUNT_CACHE_TTL),
-                    CompletableFuture.supplyAsync(() -> serviceAccounts.read(cluster, namespace, name), lookups));
-            return started[0];
-        });
-        if (cached == started[0]) {
-            cached.read().whenComplete((read, failure) -> {
-                if (failure != null || !read.succeeded()) {
-                    serviceAccountReads.remove(key, cached);
-                }
-            });
+    private Map<String, String> serviceAccountAnnotations(Cluster cluster, Supplier<Optional<Cluster>> lookup,
+                                                          String namespace, String name) {
+        KnownAccounts known = knownAccounts.computeIfAbsent(
+                cluster.getArn() != null ? cluster.getArn() : cluster.getName(), ignored -> new KnownAccounts(lookup));
+        String account = namespace + "/" + name;
+        Map<String, Map<String, String>> read = known.annotations;
+        if (read != null && read.containsKey(account)) {
+            return read.get(account);
         }
         try {
-            EksClusterManager.ServiceAccountRead read = cached.read()
-                    .get(lookupTimeout.toMillis(), TimeUnit.MILLISECONDS);
-            return read.json();
+            readAgain(known).get(lookupTimeout.toMillis(), TimeUnit.MILLISECONDS);
         } catch (TimeoutException e) {
-            LOG.warnv("EKS pod-identity-webhook: reading service account {0}/{1} of cluster {2} took over {3} ms, "
-                    + "so this pod gets no IAM role injected", namespace, name, cluster.getName(),
-                    lookupTimeout.toMillis());
-            return null;
+            LOG.warnv("EKS pod-identity-webhook: reading the service accounts of cluster {0} took over {1} ms, so "
+                    + "this pod of {2} gets no IAM role injected", cluster.getName(), lookupTimeout.toMillis(),
+                    account);
+            return Map.of();
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            return null;
+            return Map.of();
         } catch (ExecutionException e) {
-            LOG.warnv(e.getCause(), "EKS pod-identity-webhook: could not read service account {0}/{1} of cluster {2}",
-                    namespace, name, cluster.getName());
-            return null;
+            LOG.warnv(e.getCause(), "EKS pod-identity-webhook: could not read the service accounts of cluster {0}",
+                    cluster.getName());
+            return Map.of();
         }
+        read = known.annotations;
+        return read == null ? Map.of() : read.getOrDefault(account, Map.of());
+    }
+
+    /**
+     * A read of the cluster's service accounts that starts from now on: the one this call starts, or, with one in
+     * flight, the single read that follows it, which every caller arriving meanwhile shares. So a cluster is never
+     * asked twice at once, however many pods are waiting.
+     */
+    private CompletableFuture<Void> readAgain(KnownAccounts known) {
+        synchronized (known) {
+            if (known.running != null && known.running.isDone() && known.queued != null) {
+                known.running = known.queued;
+                known.queued = null;
+            }
+            if (known.running == null || known.running.isDone()) {
+                known.running = CompletableFuture.runAsync(() -> read(known), lookups);
+                return known.running;
+            }
+            if (known.queued == null) {
+                known.queued = known.running.handle((done, failure) -> null)
+                        .thenRunAsync(() -> read(known), lookups);
+            }
+            return known.queued;
+        }
+    }
+
+    /** A read that fails keeps what the last one held; a cluster that is gone is no longer read. */
+    private void read(KnownAccounts known) {
+        Optional<Cluster> cluster = known.cluster.get();
+        if (cluster.isEmpty()) {
+            knownAccounts.values().remove(known);
+            return;
+        }
+        EksClusterManager.ServiceAccountRead read = serviceAccounts.read(cluster.get());
+        if (!read.succeeded()) {
+            return;
+        }
+        if (read.json() == null) {
+            known.annotations = Map.of();
+            return;
+        }
+        try {
+            known.annotations = annotationsByAccount(MAPPER.readValue(read.json(), MAP_TYPE));
+        } catch (JacksonException e) {
+            LOG.warnv(e, "EKS pod-identity-webhook: could not parse the service accounts of cluster {0}",
+                    cluster.get().getName());
+        }
+    }
+
+    private static Map<String, Map<String, String>> annotationsByAccount(Map<String, Object> serviceAccounts) {
+        Map<String, Map<String, String>> byAccount = new LinkedHashMap<>();
+        if (serviceAccounts.get("items") instanceof List<?> items) {
+            for (Object item : items) {
+                Map<String, Object> account = asMap(item);
+                Map<String, Object> metadata = account == null ? null : asMap(account.get("metadata"));
+                if (metadata != null && metadata.get("namespace") instanceof String namespace
+                        && metadata.get("name") instanceof String name) {
+                    byAccount.put(namespace + "/" + name, annotationsOf(account));
+                }
+            }
+        }
+        return byAccount;
+    }
+
+    /**
+     * Reads again the service accounts of every cluster a pod was reviewed for. The returned future ends with the
+     * reads.
+     */
+    CompletableFuture<Void> readKnownAccounts() {
+        List<CompletableFuture<Void>> reads = new ArrayList<>();
+        for (KnownAccounts known : knownAccounts.values()) {
+            reads.add(readAgain(known));
+        }
+        return CompletableFuture.allOf(reads.toArray(CompletableFuture[]::new));
+    }
+
+    @PostConstruct
+    void start() {
+        refresher.scheduleWithFixedDelay(() -> {
+            try {
+                readKnownAccounts();
+            } catch (RuntimeException e) {
+                LOG.warnv(e, "EKS pod-identity-webhook: could not read the clusters'' service accounts again");
+            }
+        }, SERVICE_ACCOUNT_REFRESH.toSeconds(), SERVICE_ACCOUNT_REFRESH.toSeconds(), TimeUnit.SECONDS);
+    }
+
+    @PreDestroy
+    void stop() {
+        refresher.shutdownNow();
+        lookups.shutdownNow();
     }
 
     /**
@@ -340,16 +437,6 @@ public class EksPodIdentityWebhook {
             case "0", "f", "F", "FALSE", "false", "False" -> Boolean.FALSE;
             default -> null;
         };
-    }
-
-    private static Map<String, String> annotationsOf(String serviceAccountJson) {
-        try {
-            return annotationsOf(MAPPER.readValue(serviceAccountJson, MAP_TYPE));
-        } catch (JsonProcessingException e) {
-            LOG.warnv(e, "EKS pod-identity-webhook: could not parse a service account, so its pods get no IAM role "
-                    + "injected");
-            return Map.of();
-        }
     }
 
     private static Map<String, String> annotationsOf(Map<String, Object> object) {
@@ -635,7 +722,7 @@ public class EksPodIdentityWebhook {
     private static String encodePatch(List<Map<String, Object>> patch) {
         try {
             return Base64.getEncoder().encodeToString(MAPPER.writeValueAsBytes(patch));
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Could not serialize the pod identity JSONPatch", e);
         }
     }

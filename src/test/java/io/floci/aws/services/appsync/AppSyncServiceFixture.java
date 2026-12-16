@@ -1,7 +1,7 @@
 package io.floci.aws.services.appsync;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
@@ -65,7 +65,7 @@ public final class AppSyncServiceFixture {
                 schemaRegistry,
                 mock(SchemaCreationWorker.class),
                 requestContext,
-                new ObjectMapper(),
+                JacksonConfig.jsonMapper(),
                 AccountAwareStorageBackend.inMemory("000000000000"),
                 AccountAwareStorageBackend.inMemory("000000000000"),
                 clock,

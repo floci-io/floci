@@ -1,9 +1,8 @@
 package io.floci.aws.services.apigatewayv2;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.PublicKeys;
 import io.floci.aws.core.common.SsrfProtection;
 import jakarta.annotation.PreDestroy;
@@ -22,10 +21,11 @@ import org.apache.hc.core5.http.io.entity.EntityUtils;
 import org.apache.hc.core5.http.io.support.ClassicRequestBuilder;
 import org.apache.hc.core5.util.Timeout;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import javax.net.ssl.SSLContext;
-
-import java.io.IOException;
 import java.math.BigInteger;
 import java.net.InetAddress;
 import java.net.URI;
@@ -36,7 +36,9 @@ import java.security.Signature;
 import java.security.interfaces.RSAPublicKey;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
@@ -142,20 +144,64 @@ public class JwtSignatureVerifier implements AutoCloseable {
         }
     }
 
-    private record CachedJwks(Map<String, RSAPublicKey> keysByKid, Instant fetchedAt) {
+    /**
+     * An entry of an issuer's key set: the {@code kid} it gives, or null where it gives none, and its RS256 signing
+     * key, or null where the entry is none ({@link #fetchJwks}).
+     */
+    record PublishedKey(String kid, RSAPublicKey key) {}
+
+    private record CachedJwks(List<PublishedKey> keys, Instant fetchedAt) {
         boolean isExpired() {
             return Instant.now().isAfter(fetchedAt.plus(CACHE_TTL));
+        }
+
+        /**
+         * The signing key published under {@code kid}, the last where several share it, as when the set was read
+         * into a map by id. For none, the set's key when it holds only one: OpenID Connect Core 1.0 (section 10.1)
+         * requires a {@code kid} "If there are multiple keys in the referenced JWK Set document".
+         */
+        RSAPublicKey key(String kid) {
+            if (kid == null) {
+                return keys.size() == 1 ? keys.getFirst().key() : null;
+            }
+            RSAPublicKey found = null;
+            for (PublishedKey published : keys) {
+                if (kid.equals(published.kid()) && published.key() != null) {
+                    found = published.key();
+                }
+            }
+            return found;
+        }
+
+        /** Whether the set gives {@code kid} to any of its keys, one that verifies RS256 signatures or not. */
+        boolean publishes(String kid) {
+            return keys.stream().anyMatch(published -> kid.equals(published.kid()));
         }
     }
 
     /**
-     * Verifies {@code token}'s signature against {@code issuer}'s published JWKS.
+     * Verifies {@code token}'s signature against {@code issuer}'s published JWKS, with the key its {@code kid} names,
+     * as API Gateway's JWT authorizer does: "The token must have a header claim that matches the key in the jwks_uri
+     * that signed the token."
      *
      * @throws JwtVerificationException if the token is not RS256, the issuer's discovery/JWKS
      *                                   endpoints are unreachable or malformed, no key matches the
      *                                   token's {@code kid}, or the signature does not verify.
      */
     public void verify(String token, String issuer) throws JwtVerificationException {
+        verify(token, issuer, false);
+    }
+
+    /**
+     * As {@link #verify(String, String)}, except that a token naming no key (no {@code kid}, or a null one) is verified
+     * with the key {@code issuer} publishes when its set holds only one, as OpenID Connect Core 1.0 (section 10.1) lets
+     * a token name none then, a {@code kid} being required only where the key set holds several.
+     */
+    public void verifyAllowingNoKid(String token, String issuer) throws JwtVerificationException {
+        verify(token, issuer, true);
+    }
+
+    private void verify(String token, String issuer, boolean soleKeyWithoutKid) throws JwtVerificationException {
         if (issuer == null || issuer.isBlank()) {
             throw new JwtVerificationException("JWT authorizer has no configured issuer");
         }
@@ -166,20 +212,26 @@ public class JwtSignatureVerifier implements AutoCloseable {
 
         JsonNode header = decodeJson(parts[0])
                 .orElseThrow(() -> new JwtVerificationException("Token header is not valid JSON"));
-        String alg = header.path("alg").asText("");
+        String alg = JsonNodes.asText(header.path("alg"), "");
         if (!"RS256".equals(alg)) {
             throw new JwtVerificationException(
                     "Unsupported token signing algorithm: " + (alg.isEmpty() ? "none" : alg));
         }
-        String kid = header.path("kid").asText(null);
-        if (kid == null || kid.isBlank()) {
-            throw new JwtVerificationException("Token header has no kid");
+        JsonNode kidMember = header.path("kid");
+        String kid = JsonNodes.asText(kidMember, null);
+        boolean named = kid != null && !kid.isBlank();
+        // Only a header without a kid, or with a null one, names no key; one whose kid is no key id (an object, an
+        // array, a blank string) names a key the issuer cannot publish, so it never falls back to the issuer's key.
+        if (!named && !(soleKeyWithoutKid && undeclared(kidMember))) {
+            throw new JwtVerificationException(undeclared(kidMember) ? "Token header has no kid"
+                    : "Token header's kid is no key id");
         }
 
-        RSAPublicKey key = resolveKey(issuer, kid);
+        RSAPublicKey key = resolveKey(issuer, named ? kid : null);
         if (key == null) {
-            throw new JwtVerificationException(
-                    "No JWKS key matches kid '" + kid + "' for issuer " + issuer);
+            throw new JwtVerificationException(named
+                    ? "No JWKS key matches kid '" + kid + "' for issuer " + issuer
+                    : "Token header has no kid, and the key set of issuer " + issuer + " holds other than one key");
         }
 
         if (!signatureValid(parts[0] + "." + parts[1], parts[2], key)) {
@@ -189,7 +241,8 @@ public class JwtSignatureVerifier implements AutoCloseable {
 
     /**
      * The key {@code issuer} publishes under {@code kid}, read from its discovery document's
-     * {@code jwks_uri}, or empty when it publishes none under that id.
+     * {@code jwks_uri}, or empty when it publishes none under that id. For a null {@code kid}, a token naming no key,
+     * the key it publishes when its set holds only one ({@link #verifyAllowingNoKid}).
      *
      * @throws JwtVerificationException if the discovery document or the key set cannot be fetched.
      */
@@ -200,20 +253,28 @@ public class JwtSignatureVerifier implements AutoCloseable {
     private RSAPublicKey resolveKey(String issuer, String kid) throws JwtVerificationException {
         CachedJwks cached = jwksCache.get(issuer);
         if (cached != null && !cached.isExpired()) {
-            RSAPublicKey key = cached.keysByKid().get(kid);
-            if (key != null) {
+            RSAPublicKey key = cached.key(kid);
+            // A key the token names that the cached set does not publish (e.g. the issuer rotated keys) is worth one
+            // refetch before giving up, rather than waiting out the full TTL: OpenID Connect Core 1.0 (section
+            // 10.1.1) has the verifier fetch the keys again "when it sees an unfamiliar kid value". A token naming
+            // none, or naming a key the set publishes for another purpose, gives no such sign.
+            if (key != null || kid == null || cached.publishes(kid)) {
                 return key;
             }
-            // A cached-but-stale key set (e.g. the issuer rotated keys) is worth one refetch
-            // before giving up, rather than waiting out the full TTL.
         }
 
-        Map<String, RSAPublicKey> fetched = fetchJwks(issuer);
-        jwksCache.put(issuer, new CachedJwks(fetched, Instant.now()));
-        return fetched.get(kid);
+        CachedJwks fetched = new CachedJwks(List.copyOf(fetchJwks(issuer)), Instant.now());
+        jwksCache.put(issuer, fetched);
+        return fetched.key(kid);
     }
 
-    Map<String, RSAPublicKey> fetchJwks(String issuer) throws JwtVerificationException {
+    /**
+     * Every entry of {@code issuer}'s key set, with its RS256 signing key. An entry that is no RSA key, or that the set
+     * declares for another use ({@code use} other than {@code sig}, RFC 7517 section 4.2), for other operations
+     * ({@code key_ops} without {@code verify}, section 4.3) or for another algorithm ({@code alg} other than
+     * {@code RS256}, section 4.4), has none.
+     */
+    List<PublishedKey> fetchJwks(String issuer) throws JwtVerificationException {
         String jwksUri = fetchJwksUri(issuer);
         JsonNode jwks = httpGetJson(jwksUri, "JWKS document");
 
@@ -222,32 +283,52 @@ public class JwtSignatureVerifier implements AutoCloseable {
             throw new JwtVerificationException("JWKS document at " + jwksUri + " has no keys array");
         }
 
-        Map<String, RSAPublicKey> result = new ConcurrentHashMap<>();
+        List<PublishedKey> result = new ArrayList<>();
         for (JsonNode jwk : keys) {
-            String kty = jwk.path("kty").asText("");
-            String kid = jwk.path("kid").asText(null);
-            if (!"RSA".equals(kty) || kid == null || kid.isBlank()) {
-                continue; // non-RSA or unidentifiable keys can't back an RS256 check
-            }
-            String n = jwk.path("n").asText(null);
-            String e = jwk.path("e").asText(null);
-            if (n == null || e == null) {
-                continue;
-            }
-            try {
-                result.put(kid, toRsaPublicKey(n, e));
-            } catch (GeneralSecurityException | IllegalArgumentException ex) {
-                LOG.debugv("Skipping unparsable JWKS entry for issuer {0}, kid {1}: {2}",
-                        issuer, kid, ex.getMessage());
-            }
+            String kid = JsonNodes.asText(jwk.path("kid"), null);
+            result.add(new PublishedKey(kid == null || kid.isBlank() ? null : kid, rs256Key(issuer, kid, jwk)));
         }
         return result;
+    }
+
+    /** The RSA public key of {@code jwk} where nothing keeps it from verifying an RS256 signature, else null. */
+    private RSAPublicKey rs256Key(String issuer, String kid, JsonNode jwk) {
+        if (!"RSA".equals(JsonNodes.asText(jwk.path("kty"), "")) || !signsRs256(jwk)) {
+            return null;
+        }
+        String n = JsonNodes.asText(jwk.path("n"), null);
+        String e = JsonNodes.asText(jwk.path("e"), null);
+        if (n == null || e == null) {
+            return null;
+        }
+        try {
+            return toRsaPublicKey(n, e);
+        } catch (GeneralSecurityException | IllegalArgumentException ex) {
+            LOG.debugv("Skipping unparsable JWKS entry for issuer {0}, kid {1}: {2}", issuer, kid, ex.getMessage());
+            return null;
+        }
+    }
+
+    /** Whether nothing {@code jwk} declares keeps it from verifying an RS256 signature. */
+    private static boolean signsRs256(JsonNode jwk) {
+        JsonNode use = jwk.path("use");
+        JsonNode operations = jwk.path("key_ops");
+        JsonNode alg = jwk.path("alg");
+        return (undeclared(use) || "sig".equals(JsonNodes.asText(use, null)))
+                && (undeclared(operations) || (operations.isArray() && operations.valueStream()
+                        .anyMatch(operation -> "verify".equals(JsonNodes.asText(operation, null)))))
+                && (undeclared(alg) || "RS256".equals(JsonNodes.asText(alg, null)));
+    }
+
+    /** Whether a key's member is absent or null, which declares nothing. */
+    private static boolean undeclared(JsonNode member) {
+        return member.isMissingNode() || member.isNull();
     }
 
     String fetchJwksUri(String issuer) throws JwtVerificationException {
         String discoveryUrl = issuer.replaceAll("/+$", "") + "/.well-known/openid-configuration";
         JsonNode discovery = httpGetJson(discoveryUrl, "OIDC discovery document");
-        String jwksUri = discovery.path("jwks_uri").asText(null);
+        String jwksUri = JsonNodes.asText(discovery.path("jwks_uri"), null);
         if (jwksUri == null || jwksUri.isBlank()) {
             throw new JwtVerificationException(
                     "OIDC discovery document at " + discoveryUrl + " has no jwks_uri");
@@ -296,11 +377,20 @@ public class JwtSignatureVerifier implements AutoCloseable {
         if (!"https".equalsIgnoreCase(scheme) && !privateHttp) {
             throw new JwtVerificationException("JWT " + description + " must use HTTPS: " + url);
         }
-        if (!allowPrivateNetworkTargets && privateLiteral) {
+        if (literalAddress != null && refuses(literalAddress, allowPrivateNetworkTargets)) {
             throw new JwtVerificationException(
                     "JWT " + description + " resolves to a private or local address: " + target.getHost());
         }
         return target;
+    }
+
+    /**
+     * Whether no JWT document is fetched from the address: any that is not public, or with private targets allowed
+     * the link-local and instance metadata ones alone, on which no issuer lives.
+     */
+    private static boolean refuses(InetAddress address, boolean allowPrivateNetworkTargets) {
+        return allowPrivateNetworkTargets ? SsrfProtection.isMetadataAddress(address)
+                : SsrfProtection.isBlockedAddress(address);
     }
 
     private static InetAddress literalAddress(String host) {
@@ -334,12 +424,10 @@ public class JwtSignatureVerifier implements AutoCloseable {
             if (addresses == null || addresses.length == 0) {
                 throw new UnknownHostException("JWT target host has no addresses: " + host);
             }
-            if (!allowPrivateNetworkTargets) {
-                for (InetAddress address : addresses) {
-                    if (SsrfProtection.isBlockedAddress(address)) {
-                        throw new UnknownHostException(
-                                "JWT target host resolves to a private or local address: " + host);
-                    }
+            for (InetAddress address : addresses) {
+                if (refuses(address, allowPrivateNetworkTargets)) {
+                    throw new UnknownHostException(
+                            "JWT target host resolves to a private or local address: " + host);
                 }
             }
             return addresses.clone();
@@ -373,7 +461,7 @@ public class JwtSignatureVerifier implements AutoCloseable {
             byte[] decoded = Base64.getUrlDecoder().decode(padBase64(base64UrlSegment));
             JsonNode node = objectMapper.readTree(decoded);
             return node != null && node.isObject() ? Optional.of(node) : Optional.empty();
-        } catch (IllegalArgumentException | IOException e) {
+        } catch (IllegalArgumentException | JacksonException e) {
             return Optional.empty();
         }
     }

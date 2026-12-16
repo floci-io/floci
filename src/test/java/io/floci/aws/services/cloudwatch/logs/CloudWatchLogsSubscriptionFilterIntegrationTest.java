@@ -1,12 +1,13 @@
 package io.floci.aws.services.cloudwatch.logs;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -29,7 +30,7 @@ class CloudWatchLogsSubscriptionFilterIntegrationTest {
 
     private static final String KINESIS_CONTENT_TYPE = "application/x-amz-json-1.1";
     private static final String LOGS_CONTENT_TYPE = "application/x-amz-json-1.1";
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @BeforeAll
     static void configureRestAssured() {
@@ -115,16 +116,16 @@ class CloudWatchLogsSubscriptionFilterIntegrationTest {
         byte[] decompressed = decompress(compressed);
         JsonNode root = MAPPER.readTree(decompressed);
 
-        assertEquals("DATA_MESSAGE", root.path("messageType").asText());
-        assertEquals(group, root.path("logGroup").asText());
-        assertEquals(stream, root.path("logStream").asText());
+        assertEquals("DATA_MESSAGE", root.path("messageType").asString());
+        assertEquals(group, root.path("logGroup").asString());
+        assertEquals(stream, root.path("logStream").asString());
         assertEquals(1, root.path("subscriptionFilters").size());
-        assertEquals("kinesis-sink", root.path("subscriptionFilters").get(0).asText());
+        assertEquals("kinesis-sink", root.path("subscriptionFilters").get(0).asString());
 
         JsonNode logEvents = root.path("logEvents");
         assertEquals(1, logEvents.size());
-        assertEquals("ERROR: database connection timed out", logEvents.get(0).path("message").asText());
+        assertEquals("ERROR: database connection timed out", logEvents.get(0).path("message").asString());
         assertEquals(timestamp, logEvents.get(0).path("timestamp").asLong());
-        assertNotNull(logEvents.get(0).path("id").asText());
+        assertNotNull(logEvents.get(0).path("id").asString());
     }
 }

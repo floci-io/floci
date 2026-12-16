@@ -1,10 +1,5 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.core.JsonToken;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.dataformat.cbor.CBORFactory;
-import com.fasterxml.jackson.dataformat.cbor.CBORParser;
 import io.floci.aws.testing.AwsTestClients;
 import io.quarkus.test.common.http.TestHTTPResource;
 import io.quarkus.test.junit.QuarkusTest;
@@ -24,6 +19,10 @@ import software.amazon.awssdk.services.secretsmanager.SecretsManagerClient;
 import software.amazon.awssdk.services.secretsmanager.model.GetSecretValueResponse;
 import software.amazon.awssdk.services.translate.TranslateClient;
 import software.amazon.awssdk.services.translate.model.TranslateDocumentResponse;
+import tools.jackson.core.JsonToken;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.dataformat.cbor.CBORParser;
 
 import java.net.URI;
 import java.time.Instant;
@@ -44,7 +43,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @QuarkusTest
 class AwsJsonCborTypedShapesIntegrationTest {
 
-    private static final ObjectMapper CBOR = new ObjectMapper(new CBORFactory());
+    private static final ObjectMapper CBOR = JacksonConfig.cborMapper();
     private static final byte[] PAYLOAD = {0, (byte) 255, 1, 127, 0};
 
     @TestHTTPResource("/")
@@ -115,7 +114,7 @@ class AwsJsonCborTypedShapesIntegrationTest {
                 Instant createdDate = gateway.getApi(request -> request.apiId(apiId)).createdDate();
                 byte[] body = cborCall("AmazonApiGatewayV2", "GetApi", Map.of("ApiId", apiId)).asByteArray();
                 JsonNode decoded = CBOR.readTree(body);
-                assertEquals(apiId, decoded.path("ApiId").asText());
+                assertEquals(apiId, decoded.path("ApiId").asString());
                 assertFalse(decoded.has("apiId"), "JSON facade members retain their uppercase spelling");
                 assertTrue(decoded.path("CreatedDate").isNumber(), "facade timestamps use numeric epoch seconds");
                 assertEquals(1, tagOf(body, "CreatedDate"));
@@ -133,7 +132,7 @@ class AwsJsonCborTypedShapesIntegrationTest {
             byte[] request = CBOR.writeValueAsBytes(Map.of("Name", "cbor-create-" + UUID.randomUUID(),
                     "ProtocolType", "HTTP"));
             Response response = rawCborCall("AmazonApiGatewayV2", "CreateApi", request);
-            String apiId = CBOR.readTree(response.asByteArray()).path("ApiId").asText();
+            String apiId = CBOR.readTree(response.asByteArray()).path("ApiId").asString();
             try {
                 assertFalse(apiId.isBlank(), "CreateApi must return the created API identifier");
                 assertEquals(apiId, gateway.getApi(builder -> builder.apiId(apiId)).apiId());
@@ -217,9 +216,9 @@ class AwsJsonCborTypedShapesIntegrationTest {
     }
 
     private static byte[] byteString(byte[] body, String member) throws Exception {
-        try (CBORParser parser = (CBORParser) CBOR.getFactory().createParser(body)) {
+        try (CBORParser parser = (CBORParser) CBOR.createParser(body)) {
             while (parser.nextToken() != null) {
-                if (parser.currentToken() == JsonToken.FIELD_NAME && member.equals(parser.currentName())) {
+                if (parser.currentToken() == JsonToken.PROPERTY_NAME && member.equals(parser.currentName())) {
                     assertEquals(JsonToken.VALUE_EMBEDDED_OBJECT, parser.nextToken(), member + " must be binary");
                     int offset = (int) parser.currentTokenLocation().getByteOffset();
                     assertEquals(2, (body[offset] & 0xff) >>> 5, member + " must use CBOR major type 2");

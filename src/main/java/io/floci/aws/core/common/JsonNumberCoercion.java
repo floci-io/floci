@@ -1,6 +1,6 @@
 package io.floci.aws.core.common;
 
-import com.fasterxml.jackson.databind.JsonNode;
+import tools.jackson.databind.JsonNode;
 
 import java.math.BigDecimal;
 
@@ -29,7 +29,7 @@ public final class JsonNumberCoercion {
             throw new IllegalArgumentException("Expected a JSON number");
         }
 
-        double doubleValue = value.doubleValue();
+        double doubleValue = JsonNodes.doubleValue(value);
         if (!Double.isFinite(doubleValue)) {
             if (Double.isNaN(doubleValue)) {
                 return 0;
@@ -37,7 +37,7 @@ public final class JsonNumberCoercion {
             return doubleValue > 0 ? Integer.MAX_VALUE : Integer.MIN_VALUE;
         }
 
-        BigDecimal decimalValue = value.decimalValue();
+        BigDecimal decimalValue = JsonNodes.decimalValue(value);
         if (decimalValue.compareTo(INT_MAX) >= 0) {
             return Integer.MAX_VALUE;
         }

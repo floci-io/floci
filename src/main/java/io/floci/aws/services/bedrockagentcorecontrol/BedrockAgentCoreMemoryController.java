@@ -1,10 +1,8 @@
 package io.floci.aws.services.bedrockagentcorecontrol;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ArrayNode;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JsonNodes;
+import io.floci.aws.core.common.MediaTypes;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
@@ -28,6 +26,10 @@ import jakarta.ws.rs.core.HttpHeaders;
 import jakarta.ws.rs.core.MediaType;
 import jakarta.ws.rs.core.Response;
 import org.jboss.logging.Logger;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -39,7 +41,7 @@ import java.util.Map;
  * ({@code /memories/create}, {@code /memories/{id}/details}, …).
  */
 @Path("/memories")
-@Produces(MediaType.APPLICATION_JSON)
+@Produces(MediaTypes.APPLICATION_JSON_UTF8)
 @Consumes(MediaType.APPLICATION_JSON)
 public class BedrockAgentCoreMemoryController {
 
@@ -66,7 +68,7 @@ public class BedrockAgentCoreMemoryController {
         String region = regionResolver.resolveRegion(headers);
         try {
             JsonNode req = objectMapper.readTree(body != null && !body.isBlank() ? body : "{}");
-            Integer expiry = req.hasNonNull("eventExpiryDuration") ? req.get("eventExpiryDuration").asInt() : null;
+            Integer expiry = req.hasNonNull("eventExpiryDuration") ? JsonNodes.asInt(req.get("eventExpiryDuration"), 0) : null;
             Memory memory = service.create(text(req, "name"), expiry, text(req, "description"),
                     text(req, "encryptionKeyArn"), text(req, "memoryExecutionRoleArn"),
                     stringMap(req.get("tags")), text(req, "clientToken"), region);
@@ -94,7 +96,7 @@ public class BedrockAgentCoreMemoryController {
         String region = regionResolver.resolveRegion(headers);
         try {
             JsonNode req = objectMapper.readTree(body != null && !body.isBlank() ? body : "{}");
-            Integer expiry = req.hasNonNull("eventExpiryDuration") ? req.get("eventExpiryDuration").asInt() : null;
+            Integer expiry = req.hasNonNull("eventExpiryDuration") ? JsonNodes.asInt(req.get("eventExpiryDuration"), 0) : null;
             Memory memory = service.update(id, text(req, "description"), expiry,
                     text(req, "memoryExecutionRoleArn"), region);
             return Response.status(202).entity(wrapped(memory, region)).build();
@@ -200,7 +202,7 @@ public class BedrockAgentCoreMemoryController {
     @POST
     @Path("/{memoryId}/events")
     @Consumes(MediaType.APPLICATION_JSON)
-    @Produces(MediaType.APPLICATION_JSON)
+    @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     public Response createEvent(@Context HttpHeaders headers,
                                 @PathParam("memoryId") String memoryId,
                                 CreateEventRequest request) {
@@ -222,7 +224,7 @@ public class BedrockAgentCoreMemoryController {
     @POST
     @Path("/{memoryId}/actor/{actorId}/sessions/{sessionId}")
     @Consumes(MediaType.APPLICATION_JSON)
-    @Produces(MediaType.APPLICATION_JSON)
+    @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     public Response listEvents(@Context HttpHeaders headers,
                                @PathParam("memoryId") String memoryId,
                                @PathParam("actorId") String actorId,
@@ -247,7 +249,7 @@ public class BedrockAgentCoreMemoryController {
 
     @GET
     @Path("/{memoryId}/actor/{actorId}/sessions/{sessionId}/events/{eventId}")
-    @Produces(MediaType.APPLICATION_JSON)
+    @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     public Response getEvent(@Context HttpHeaders headers,
                              @PathParam("memoryId") String memoryId,
                              @PathParam("actorId") String actorId,
@@ -264,7 +266,7 @@ public class BedrockAgentCoreMemoryController {
 
     @DELETE
     @Path("/{memoryId}/actor/{actorId}/sessions/{sessionId}/events/{eventId}")
-    @Produces(MediaType.APPLICATION_JSON)
+    @Produces(MediaTypes.APPLICATION_JSON_UTF8)
     public Response deleteEvent(@Context HttpHeaders headers,
                                 @PathParam("memoryId") String memoryId,
                                 @PathParam("actorId") String actorId,

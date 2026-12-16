@@ -5,8 +5,9 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.FileTrees;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
-import io.floci.aws.core.common.docker.LaunchedContainerAwsEnv;
+import io.floci.aws.services.common.container.LaunchedContainerAwsEnv;
 import io.floci.aws.services.iam.model.SessionCreds;
+import io.floci.aws.services.lambda.HotReloadPathPolicy;
 import io.floci.aws.services.lambda.LambdaLogDestinations;
 import io.floci.aws.services.lambda.model.ContainerState;
 import io.floci.aws.services.lambda.model.LambdaFunction;
@@ -105,7 +106,7 @@ public class ProcessLauncher implements LambdaRuntimeLauncher {
 
     @Override
     public ContainerHandle launch(LambdaFunction fn) {
-        Path code = codeDirectory(fn);
+        Path code = codeDirectory(config, fn);
         Path taskRoot = fn.isHotReload() ? code : copyOf(fn, code);
         Path codeCopy = fn.isHotReload() ? null : taskRoot;
         Path bootstrap = taskRoot.resolve("bootstrap");
@@ -222,7 +223,7 @@ public class ProcessLauncher implements LambdaRuntimeLauncher {
         return process != null && process.isAlive();
     }
 
-    private static Path codeDirectory(LambdaFunction fn) {
+    private static Path codeDirectory(EmulatorConfig config, LambdaFunction fn) {
         if ("Image".equals(fn.getPackageType())) {
             throw new RuntimeException("Function '" + fn.getFunctionName() + "' is a container image; the process "
                     + "Lambda executor runs .zip packages only. Use the docker or kubernetes executor.");
@@ -239,7 +240,7 @@ public class ProcessLauncher implements LambdaRuntimeLauncher {
             throw new RuntimeException("Function '" + fn.getFunctionName() + "' mounts a file system, which the "
                     + "process Lambda executor does not support.");
         }
-        String location = fn.isHotReload() ? fn.getHotReloadHostPath() : fn.getCodeLocalPath();
+        String location = fn.isHotReload() ? HotReloadPathPolicy.launchPath(config, fn) : fn.getCodeLocalPath();
         if (location == null) {
             throw new RuntimeException("No code location for function '" + fn.getFunctionName()
                     + "' (function has no deployed code)");

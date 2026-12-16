@@ -1,9 +1,7 @@
 package io.floci.aws.services.appsync.graphql.datasource;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.appsync.model.DataSource;
 import io.floci.aws.services.appsync.model.DataSourceType;
@@ -11,6 +9,9 @@ import io.floci.aws.services.rdsdata.RdsDataService;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -39,7 +40,7 @@ class RelationalDataSourceInvokerTest {
 
     private final RdsDataService rdsData = mock(RdsDataService.class);
     private final RegionResolver regionResolver = mock(RegionResolver.class);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final RelationalDataSourceInvoker invoker =
             new RelationalDataSourceInvoker(rdsData, regionResolver, mapper);
 
@@ -83,16 +84,16 @@ class RelationalDataSourceInvokerTest {
                 "parameters", List.of("556677", 10)), "eu-west-1");
 
         JsonNode sent = captureRequest();
-        assertEquals("accountdb", sent.path("database").asText());
+        assertEquals("accountdb", sent.path("database").asString());
         // The Data API needs a cluster ARN; the data source records only the identifier.
         assertEquals("arn:aws:rds:eu-west-1:000000000000:cluster:ls-db-cluster",
-                sent.path("resourceArn").asText());
+                sent.path("resourceArn").asString());
         assertTrue(sent.path("includeResultMetadata").asBoolean(),
                 "without metadata toJsonObject cannot name a column");
-        assertEquals("param1", sent.path("parameters").get(0).path("name").asText());
-        assertEquals("556677", sent.path("parameters").get(0).path("value").path("stringValue").asText());
+        assertEquals("param1", sent.path("parameters").get(0).path("name").asString());
+        assertEquals("556677", sent.path("parameters").get(0).path("value").path("stringValue").asString());
         // An integer must not arrive as a string, or a numeric comparison in SQL fails.
-        assertEquals("param2", sent.path("parameters").get(1).path("name").asText());
+        assertEquals("param2", sent.path("parameters").get(1).path("name").asString());
         assertEquals(10, sent.path("parameters").get(1).path("value").path("longValue").asLong());
     }
 
@@ -123,8 +124,8 @@ class RelationalDataSourceInvokerTest {
 
         JsonNode sent = captureRequest();
         // AppSync's own variableMap names its placeholders with a colon; the Data API does not.
-        assertEquals("orgNo", sent.path("parameters").get(0).path("name").asText());
-        assertEquals("556677", sent.path("parameters").get(0).path("value").path("stringValue").asText());
+        assertEquals("orgNo", sent.path("parameters").get(0).path("name").asString());
+        assertEquals("556677", sent.path("parameters").get(0).path("value").path("stringValue").asString());
     }
 
     @Test
@@ -137,8 +138,8 @@ class RelationalDataSourceInvokerTest {
         InOrder order = inOrder(rdsData);
         ArgumentCaptor<JsonNode> statements = ArgumentCaptor.forClass(JsonNode.class);
         order.verify(rdsData, times(2)).executeStatement(statements.capture(), anyString());
-        assertEquals("UPDATE t SET value = 1", statements.getAllValues().get(0).path("sql").asText());
-        assertEquals("UPDATE t SET value = 2", statements.getAllValues().get(1).path("sql").asText());
+        assertEquals("UPDATE t SET value = 1", statements.getAllValues().get(0).path("sql").asString());
+        assertEquals("UPDATE t SET value = 2", statements.getAllValues().get(1).path("sql").asString());
         assertFalse(statements.getAllValues().get(0).has("transactionId"));
         assertFalse(statements.getAllValues().get(1).has("transactionId"));
         verify(rdsData, never()).beginTransaction(any(), anyString());
@@ -162,8 +163,8 @@ class RelationalDataSourceInvokerTest {
         ArgumentCaptor<JsonNode> statements = ArgumentCaptor.forClass(JsonNode.class);
         InOrder order = inOrder(rdsData);
         order.verify(rdsData, times(2)).executeStatement(statements.capture(), anyString());
-        assertEquals("UPDATE t SET value = 1", statements.getAllValues().get(0).path("sql").asText());
-        assertEquals("BAD SQL", statements.getAllValues().get(1).path("sql").asText());
+        assertEquals("UPDATE t SET value = 1", statements.getAllValues().get(0).path("sql").asString());
+        assertEquals("BAD SQL", statements.getAllValues().get(1).path("sql").asString());
         verify(rdsData, never()).beginTransaction(any(), anyString());
         verify(rdsData, never()).commitTransaction(any(), anyString());
         verify(rdsData, never()).rollbackTransaction(any(), anyString());
@@ -182,11 +183,11 @@ class RelationalDataSourceInvokerTest {
 
         JsonNode parameters = captureRequest().path("parameters");
         Map<String, JsonNode> byName = new LinkedHashMap<>();
-        parameters.forEach(parameter -> byName.put(parameter.path("name").asText(), parameter));
+        parameters.forEach(parameter -> byName.put(parameter.path("name").asString(), parameter));
         // Without the hint the value binds as text and PostgreSQL refuses the comparison outright:
         // "operator does not exist: timestamp with time zone >= character varying".
-        assertEquals("TIMESTAMP", byName.get("v0").path("typeHint").asText());
-        assertEquals("2026-09-01 00:00:00", byName.get("v0").path("value").path("stringValue").asText());
+        assertEquals("TIMESTAMP", byName.get("v0").path("typeHint").asString());
+        assertEquals("2026-09-01 00:00:00", byName.get("v0").path("value").path("stringValue").asString());
         // A parameter with no declared hint carries none, so it binds as its own JSON type.
         assertFalse(byName.get("v1").has("typeHint"));
     }
@@ -200,7 +201,7 @@ class RelationalDataSourceInvokerTest {
                 "parameters", List.of("2026-09-01"),
                 "variableTypeHintMap", Map.of(":param1", "DATE")), "eu-west-1");
 
-        assertEquals("DATE", captureRequest().path("parameters").get(0).path("typeHint").asText());
+        assertEquals("DATE", captureRequest().path("parameters").get(0).path("typeHint").asString());
     }
 
     @Test
@@ -209,7 +210,7 @@ class RelationalDataSourceInvokerTest {
 
         invoker.invoke(dataSource(), "SELECT 1", "eu-west-1");
 
-        assertEquals("SELECT 1", captureRequest().path("sql").asText());
+        assertEquals("SELECT 1", captureRequest().path("sql").asString());
         assertFalse(captureRequest().has("parameters"));
     }
 
@@ -234,7 +235,7 @@ class RelationalDataSourceInvokerTest {
 
         JsonNode parameters = captureRequest().path("parameters");
         // A structured parameter binds as its JSON text, which is what a json/jsonb column takes.
-        assertEquals("{\"a\":1}", parameters.get(0).path("value").path("stringValue").asText());
+        assertEquals("{\"a\":1}", parameters.get(0).path("value").path("stringValue").asString());
         assertTrue(parameters.get(1).path("value").path("booleanValue").asBoolean());
     }
 
@@ -250,7 +251,7 @@ class RelationalDataSourceInvokerTest {
         invoker.invoke(ds, "SELECT 1", "eu-west-1");
 
         assertEquals("arn:aws:rds:eu-west-1:000000000000:cluster:given",
-                captureRequest().path("resourceArn").asText());
+                captureRequest().path("resourceArn").asString());
     }
 
     @Test

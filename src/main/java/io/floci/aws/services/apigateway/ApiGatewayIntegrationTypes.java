@@ -1,7 +1,9 @@
 package io.floci.aws.services.apigateway;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -30,19 +32,19 @@ final class ApiGatewayIntegrationTypes {
             if (input == null) {
                 throw new IllegalStateException("Missing API Gateway integration types: " + RESOURCE_NAME);
             }
-            JsonNode values = new ObjectMapper().readTree(input).path("integrationTypes");
+            JsonNode values = JacksonConfig.jsonMapper().readTree(input).path("integrationTypes");
             if (!values.isArray() || values.isEmpty()) {
                 throw new IllegalStateException(RESOURCE_NAME + " carries no integrationTypes");
             }
             Map<String, String> types = new HashMap<>();
             for (JsonNode value : values) {
-                if (!value.isTextual() || value.asText().isBlank()) {
+                if (!value.isString() || JsonNodes.asText(value).isBlank()) {
                     throw new IllegalStateException(RESOURCE_NAME + " carries an invalid integration type");
                 }
-                types.put(value.asText().toLowerCase(Locale.ROOT), value.asText());
+                types.put(JsonNodes.asText(value).toLowerCase(Locale.ROOT), JsonNodes.asText(value));
             }
             return Map.copyOf(types);
-        } catch (IOException error) {
+        } catch (JacksonException | IOException error) {
             throw new IllegalStateException("Failed to read " + RESOURCE_NAME, error);
         }
     }

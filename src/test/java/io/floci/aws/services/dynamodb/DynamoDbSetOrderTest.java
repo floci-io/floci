@@ -1,10 +1,11 @@
 package io.floci.aws.services.dynamodb;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.Base64;
@@ -15,7 +16,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 
 class DynamoDbSetOrderTest {
 
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     @Test
     void stringsOrderByCodePoint() {
@@ -61,12 +62,12 @@ class DynamoDbSetOrderTest {
             """)
     void aRepeatStopsTheSortAndLeavesTheRestAsSent(String setType, String sent, String held) {
         List<JsonNode> order = DynamoDbSetOrder.orderAtFirstRepeat(setType, MAPPER.valueToTree(sent.split(",")));
-        assertEquals(held, order == null ? null : String.join(",", order.stream().map(JsonNode::asText).toList()));
+        assertEquals(held, order == null ? null : String.join(",", order.stream().map(JsonNode::asString).toList()));
     }
 
     private static List<String> sorted(String setType, List<String> members) {
         List<String> result = new ArrayList<>();
-        DynamoDbSetOrder.sorted(setType, MAPPER.valueToTree(members)).forEach(node -> result.add(node.asText()));
+        DynamoDbSetOrder.sorted(setType, MAPPER.valueToTree(members)).forEach(node -> result.add(node.asString()));
         return result;
     }
 

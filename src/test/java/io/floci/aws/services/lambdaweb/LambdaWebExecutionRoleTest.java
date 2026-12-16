@@ -1,12 +1,13 @@
 package io.floci.aws.services.lambdaweb;
 
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.iam.AssumeRolePolicyEvaluator;
 import io.floci.aws.services.iam.IamPolicyEvaluator;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.model.IamRole;
 import org.junit.jupiter.api.Test;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.List;
 import java.util.Optional;
@@ -26,7 +27,7 @@ class LambdaWebExecutionRoleTest {
     private static final String LAMBDA = "{\"Service\":\"lambda.amazonaws.com\"}";
 
     private final IamService iamService = mock(IamService.class);
-    private final ObjectMapper mapper = new ObjectMapper();
+    private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private final LambdaWebExecutionRole executionRole = new LambdaWebExecutionRole(iamService,
             new AssumeRolePolicyEvaluator(mapper, new IamPolicyEvaluator(mapper)));
 

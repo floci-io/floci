@@ -1,7 +1,6 @@
 package io.floci.aws.services.stepfunctions;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.lambda.LambdaAliasStore;
 import io.floci.aws.services.lambda.LambdaExecutorService;
 import io.floci.aws.services.lambda.LambdaFunctionStore;
@@ -21,6 +20,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -54,7 +55,7 @@ class AslExecutorLambdaInvokeResultTest {
     private static final String FUNCTION_ARN =
             "arn:aws:lambda:%s:%s:function:%s".formatted(REGION, ACCOUNT, FUNCTION_NAME);
 
-    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final ObjectMapper objectMapper = JacksonConfig.jsonMapper();
     private AslExecutor executor;
     private LambdaExecutorService lambdaExecutor;
     private LambdaFunctionStore functionStore;
@@ -109,10 +110,10 @@ class AslExecutorLambdaInvokeResultTest {
 
         assertEquals("SUCCEEDED", execution.getStatus());
         JsonNode output = objectMapper.readTree(execution.getOutput());
-        assertEquals("$LATEST", output.path("ExecutedVersion").asText());
+        assertEquals("$LATEST", output.path("ExecutedVersion").asString());
         assertTrue(output.path("StatusCode").isInt());
         assertEquals(200, output.path("StatusCode").asInt());
-        assertEquals("RET", output.path("Payload").path("marker").asText());
+        assertEquals("RET", output.path("Payload").path("marker").asString());
         assertEquals(1, output.path("Payload").path("echo").path("in").asInt());
         assertFalse(output.has("marker"));
         assertEquals(3, output.size());
@@ -135,7 +136,7 @@ class AslExecutorLambdaInvokeResultTest {
 
         assertEquals("SUCCEEDED", execution.getStatus());
         JsonNode output = objectMapper.readTree(execution.getOutput());
-        assertEquals("RET", output.path("marker").asText());
+        assertEquals("RET", output.path("marker").asString());
         assertEquals(1, output.path("echo").path("in").asInt());
         assertFalse(output.has("Payload"));
         assertFalse(output.has("StatusCode"));
@@ -162,7 +163,7 @@ class AslExecutorLambdaInvokeResultTest {
 
         assertEquals("SUCCEEDED", execution.getStatus());
         JsonNode output = objectMapper.readTree(execution.getOutput());
-        assertEquals("RET", output.path("lambda").path("marker").asText());
+        assertEquals("RET", output.path("lambda").path("marker").asString());
         assertEquals(200, output.path("lambda").path("status").asInt());
         assertEquals(1, output.path("in").asInt());
     }
@@ -189,7 +190,7 @@ class AslExecutorLambdaInvokeResultTest {
         assertEquals("SUCCEEDED", execution.getStatus());
         JsonNode output = objectMapper.readTree(execution.getOutput());
         assertTrue(output.path("unwrapped").isObject(), "$.Payload must resolve to the function output");
-        assertEquals("RET", output.path("unwrapped").path("marker").asText());
+        assertEquals("RET", output.path("unwrapped").path("marker").asString());
         assertEquals(1, output.path("unwrapped").path("echo").path("in").asInt());
         assertEquals(1, output.size());
     }
@@ -213,7 +214,7 @@ class AslExecutorLambdaInvokeResultTest {
 
         assertEquals("SUCCEEDED", execution.getStatus());
         JsonNode output = objectMapper.readTree(execution.getOutput());
-        assertEquals("RET", output.path("marker").asText());
+        assertEquals("RET", output.path("marker").asString());
         assertEquals(1, output.path("echo").path("in").asInt());
     }
 
@@ -237,7 +238,7 @@ class AslExecutorLambdaInvokeResultTest {
 
         assertEquals("SUCCEEDED", execution.getStatus());
         JsonNode output = objectMapper.readTree(execution.getOutput());
-        assertEquals("RET", output.path("marker").asText());
+        assertEquals("RET", output.path("marker").asString());
         assertEquals(1, output.path("echo").path("in").asInt());
     }
 
@@ -259,7 +260,7 @@ class AslExecutorLambdaInvokeResultTest {
                 """.formatted(FUNCTION_ARN));
 
         assertEquals("SUCCEEDED", execution.getStatus());
-        assertEquals("V1", objectMapper.readTree(execution.getOutput()).path("marker").asText());
+        assertEquals("V1", objectMapper.readTree(execution.getOutput()).path("marker").asString());
         verify(lambdaExecutor).invoke(any(LambdaFunction.class), any(byte[].class),
                 eq(InvocationType.RequestResponse), eq(0), eq("1"));
     }
@@ -289,8 +290,8 @@ class AslExecutorLambdaInvokeResultTest {
 
         assertEquals("SUCCEEDED", execution.getStatus());
         JsonNode output = objectMapper.readTree(execution.getOutput());
-        assertEquals("V2", output.path("Payload").path("marker").asText());
-        assertEquals("2", output.path("ExecutedVersion").asText());
+        assertEquals("V2", output.path("Payload").path("marker").asString());
+        assertEquals("2", output.path("ExecutedVersion").asString());
         verify(lambdaExecutor).invoke(any(LambdaFunction.class), any(byte[].class),
                 eq(InvocationType.RequestResponse), eq(0), eq("live"));
     }
@@ -310,8 +311,8 @@ class AslExecutorLambdaInvokeResultTest {
 
         assertEquals("SUCCEEDED", execution.getStatus());
         JsonNode output = objectMapper.readTree(execution.getOutput());
-        assertEquals("V2", output.path("Payload").path("marker").asText());
-        assertEquals("2", output.path("ExecutedVersion").asText());
+        assertEquals("V2", output.path("Payload").path("marker").asString());
+        assertEquals("2", output.path("ExecutedVersion").asString());
         verify(lambdaExecutor).invoke(any(LambdaFunction.class), any(byte[].class),
                 eq(InvocationType.RequestResponse), eq(0), eq("live"));
     }
@@ -324,7 +325,7 @@ class AslExecutorLambdaInvokeResultTest {
         Execution execution = run(optimizedInvocation(reference, "2"));
 
         assertEquals("SUCCEEDED", execution.getStatus());
-        assertEquals("V2", objectMapper.readTree(execution.getOutput()).path("Payload").path("marker").asText());
+        assertEquals("V2", objectMapper.readTree(execution.getOutput()).path("Payload").path("marker").asString());
         verify(lambdaExecutor).invoke(any(LambdaFunction.class), any(byte[].class),
                 eq(InvocationType.RequestResponse), eq(0), eq("2"));
     }

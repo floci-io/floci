@@ -1,10 +1,12 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
-import com.fasterxml.jackson.core.JsonProcessingException;
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import com.fasterxml.jackson.databind.node.ObjectNode;
+import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.services.cloudformation.model.StackResource;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -24,7 +26,7 @@ import java.util.function.Function;
  */
 final class CognitoPoolScopedLifecycle {
 
-    static final ObjectMapper MAPPER = new ObjectMapper();
+    static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
 
     /** A pool-scoped entity's address. */
     record Identity(String poolId, String name) {
@@ -147,11 +149,11 @@ final class CognitoPoolScopedLifecycle {
         try {
             JsonNode address = MAPPER.readTree(physicalId);
             if (address != null && address.isArray() && address.size() == 2
-                    && address.get(0).isTextual() && !address.get(0).asText().isBlank()
-                    && address.get(1).isTextual() && !address.get(1).asText().isBlank()) {
-                return new Identity(address.get(0).asText(), address.get(1).asText());
+                    && address.get(0).isString() && !JsonNodes.asText(address.get(0)).isBlank()
+                    && address.get(1).isString() && !JsonNodes.asText(address.get(1)).isBlank()) {
+                return new Identity(JsonNodes.asText(address.get(0)), JsonNodes.asText(address.get(1)));
             }
-        } catch (JsonProcessingException invalid) {
+        } catch (JacksonException invalid) {
             throw new IllegalStateException("Invalid Cognito " + label + " cleanup address", invalid);
         }
         throw new IllegalStateException("Invalid Cognito " + label + " cleanup address");
@@ -212,20 +214,20 @@ final class CognitoPoolScopedLifecycle {
             throw new IllegalStateException("Invalid Cognito " + label + " cleanup entries");
         }
         for (JsonNode entry : cleanup.path("displaced")) {
-            if (!entry.isObject() || !entry.path("physicalId").isTextual()
-                    || entry.path("cleanupAttempts").asInt(0) < 0) {
+            if (!entry.isObject() || !entry.path("physicalId").isString()
+                    || JsonNodes.asInt(entry.path("cleanupAttempts"), 0) < 0) {
                 throw new IllegalStateException("Invalid Cognito " + label + " cleanup entry");
             }
-            decode(entry.path("physicalId").asText());
+            decode(JsonNodes.asText(entry.path("physicalId")));
         }
         if (cleanup.hasNonNull("priorPhysicalId")) {
             if (!cleanup.path("priorAttributes").isObject()) {
                 throw new IllegalStateException("Invalid Cognito " + label + " rollback attributes");
             }
             Map<String, String> priorAttributes = new HashMap<>();
-            cleanup.path("priorAttributes").fields()
-                    .forEachRemaining(entry -> priorAttributes.put(entry.getKey(), entry.getValue().asText()));
-            String priorPhysicalId = cleanup.path("priorPhysicalId").asText();
+            cleanup.path("priorAttributes").properties().iterator()
+                    .forEachRemaining(entry -> priorAttributes.put(entry.getKey(), JsonNodes.asText(entry.getValue())));
+            String priorPhysicalId = JsonNodes.asText(cleanup.path("priorPhysicalId"));
             if (!CfnResourceDispatcher.isStub(priorPhysicalId, priorAttributes)) {
                 decode(priorPhysicalId);
             }
@@ -260,7 +262,7 @@ final class CognitoPoolScopedLifecycle {
             if (snapshot == null) {
                 return false;
             }
-            Identity prior = new Identity(snapshot.path("poolId").asText(), snapshot.path(snapshotNameKey).asText());
+            Identity prior = new Identity(JsonNodes.asText(snapshot.path("poolId")), JsonNodes.asText(snapshot.path(snapshotNameKey)));
             requireIdentity(prior);
             restorer.restore(prior, snapshot);
             projected.setPhysicalId(encode(prior));
@@ -361,7 +363,7 @@ final class CognitoPoolScopedLifecycle {
             if (node instanceof ObjectNode object) {
                 return object;
             }
-        } catch (JsonProcessingException e) {
+        } catch (JacksonException e) {
             throw new IllegalStateException("Invalid Cognito " + label + " lifecycle record", e);
         }
         throw new IllegalStateException("Invalid Cognito " + label + " lifecycle record");
