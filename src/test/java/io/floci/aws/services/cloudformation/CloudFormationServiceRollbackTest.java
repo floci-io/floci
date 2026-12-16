@@ -392,8 +392,8 @@ class CloudFormationServiceRollbackTest {
 
     @Test
     void createStack_rollsBackQueuePolicyWritesWhenASecondWriteFails() throws Exception {
-        String queueA = "http://localhost:4566/000000000000/queue-a";
-        String queueB = "http://localhost:4566/000000000000/queue-b";
+        String queueA = "https://sqs.us-east-1.amazonaws.com/000000000000/queue-a";
+        String queueB = "https://sqs.us-east-1.amazonaws.com/000000000000/queue-b";
         String policy = "{\"Version\":\"2012-10-17\"}";
         SqsService sqs = mock(SqsService.class);
         doThrow(new AwsException("InternalFailure", "injected failure", 500))
