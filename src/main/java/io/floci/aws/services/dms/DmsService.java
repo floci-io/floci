@@ -184,7 +184,13 @@ public class DmsService implements Resettable {
         attributes.put("SslMode", "none");
         putText(attributes, request, "KmsKeyId");
         applyEndpointMembers(attributes, request, false);
-        return create(endpoints, region, identifier, attributes, request);
+        DmsResource created = create(endpoints, region, identifier, attributes, request);
+        String password = text(request, "Password");
+        if (password != null) {
+            created.setPassword(password);
+            endpoints.store().put(storageKey(region, parseArn(arnOf(endpoints, created), region)[1]), created);
+        }
+        return created;
     }
 
     public PaginatedResult<DmsResource> describeEndpoints(JsonNode request, String region) {
@@ -204,6 +210,10 @@ public class DmsService implements Resettable {
             attributes.put("EndpointType", requireEndpointType(request));
         }
         applyEndpointMembers(attributes, request, bool(request, "ExactSettings", false));
+        String password = text(request, "Password");
+        if (password != null) {
+            found.resource().setPassword(password);
+        }
         return save(found, attributes);
     }
 
@@ -537,6 +547,8 @@ public class DmsService implements Resettable {
                 arnOf(tasks, task), member(task, "MigrationType"),
                 endpointAttributes(member(task, "SourceEndpointArn"), region),
                 endpointAttributes(member(task, "TargetEndpointArn"), region),
+                endpointPassword(member(task, "SourceEndpointArn"), region),
+                endpointPassword(member(task, "TargetEndpointArn"), region),
                 member(task, "TableMappings"), member(task, "ReplicationTaskSettings"), previousTables),
                 worker, journal);
     }
@@ -614,6 +626,14 @@ public class DmsService implements Resettable {
         ObjectNode target = endpointAttributes(JsonNodes.asText(task.path("TargetEndpointArn"), null), region);
         return taskRunner.workerFor(JsonNodes.asText(source.path("EngineName"), null),
                 JsonNodes.asText(target.path("EngineName"), null));
+    }
+
+    private String endpointPassword(String arn, String region) {
+        if (arn == null) {
+            return null;
+        }
+        String[] parsed = parseArn(arn, region);
+        return endpoints.store().get(storageKey(region, parsed[1])).map(DmsResource::getPassword).orElse(null);
     }
 
     private ObjectNode endpointAttributes(String arn, String region) {

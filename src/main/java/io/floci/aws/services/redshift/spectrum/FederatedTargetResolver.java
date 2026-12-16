@@ -1,9 +1,7 @@
 package io.floci.aws.services.redshift.spectrum;
 
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.DatabaseSecretCredentials;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
@@ -12,28 +10,22 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.core.common.jdbc.JdbcConnections;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
-import io.floci.aws.services.rds.RdsService;
+import io.floci.aws.services.rds.RdsEndpointLocator;
 import io.floci.aws.services.rds.container.RdsBackendConnector;
 import io.floci.aws.services.rds.container.RdsBackendConnector.BackendConnection;
 import io.floci.aws.services.rds.container.RdsBackendEndpointResolver;
 import io.floci.aws.services.rds.container.RdsBackendGate;
 import io.floci.aws.services.rds.model.DatabaseEngine;
-import io.floci.aws.services.rds.model.DbCluster;
-import io.floci.aws.services.rds.model.DbClusterEndpoint;
-import io.floci.aws.services.rds.model.DbEndpoint;
-import io.floci.aws.services.rds.model.DbInstance;
 import io.floci.aws.services.secretsmanager.SecretsManagerService;
 import io.floci.aws.services.secretsmanager.model.SecretVersion;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import org.jboss.logging.Logger;
 import tools.jackson.databind.ObjectMapper;
 
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.Optional;
 import java.util.Properties;
 
@@ -43,10 +35,9 @@ import java.util.Properties;
  */
 @ApplicationScoped
 public class FederatedTargetResolver {
-    private static final Logger LOG = Logger.getLogger(FederatedTargetResolver.class);
     private static final String REDSHIFT_PRINCIPAL = ServicePrincipals.of("redshift");
 
-    private final RdsService rdsService;
+    private final RdsEndpointLocator endpointLocator;
     private final SecretsManagerService secretsManagerService;
     private final ServiceRoleAuthorizer authorizer;
     private final ObjectMapper objectMapper;
@@ -63,21 +54,21 @@ public class FederatedTargetResolver {
                            String username, String password) { }
 
     @Inject
-    public FederatedTargetResolver(RdsService rdsService, RdsBackendGate backendGate,
+    public FederatedTargetResolver(RdsEndpointLocator endpointLocator, RdsBackendGate backendGate,
                                    RdsBackendEndpointResolver backendEndpointResolver,
                                    SecretsManagerService secretsManagerService,
                                    ServiceRoleAuthorizer authorizer, ObjectMapper objectMapper,
                                    RegionResolver regionResolver) {
-        this(rdsService, backendGate, backendEndpointResolver, secretsManagerService, authorizer, objectMapper,
+        this(endpointLocator, backendGate, backendEndpointResolver, secretsManagerService, authorizer, objectMapper,
                 regionResolver.getDefaultRegion(), JdbcConnections::open);
     }
 
-    FederatedTargetResolver(RdsService rdsService, RdsBackendGate backendGate,
+    FederatedTargetResolver(RdsEndpointLocator endpointLocator, RdsBackendGate backendGate,
                             RdsBackendEndpointResolver backendEndpointResolver,
                             SecretsManagerService secretsManagerService,
                             ServiceRoleAuthorizer authorizer, ObjectMapper objectMapper,
                             String defaultRegion, ConnectionOpener connectionOpener) {
-        this.rdsService = rdsService;
+        this.endpointLocator = endpointLocator;
         this.secretsManagerService = secretsManagerService;
         this.authorizer = authorizer;
         this.objectMapper = objectMapper;
@@ -96,7 +87,7 @@ public class FederatedTargetResolver {
 
         String secretRegion = secretRegion(binding.secretArn(), clusterRegion, defaultRegion);
         DatabaseSecretCredentials credentials = readSecret(binding.secretArn(), accountId, secretRegion);
-        String endpointRegion = endpointRegion(binding.uri());
+        String endpointRegion = RdsEndpointLocator.regionOfHost(binding.uri());
 
         for (String region : candidateRegions(clusterRegion, endpointRegion, secretRegion, defaultRegion)) {
             Optional<ResolvedBackend> found = RequestScopes.callAs(accountId, region,
@@ -157,106 +148,26 @@ public class FederatedTargetResolver {
 
     private Optional<ResolvedBackend> findInRegion(FederatedSchemaBinding binding, String accountId,
                                                    String region, DatabaseSecretCredentials credentials) {
-        for (DbInstance instance : rdsService.listDbInstances(null, region)) {
-            if (matchesInstance(instance, accountId, region, binding.uri(), binding.port())) {
-                requireEngine(binding, instance.getEngine());
-                DbInstance resolved = hasRuntime(instance.getContainerHost(), instance.getContainerPort())
-                        ? instance
-                        : rdsService.ensureInstanceBackend(instance.getDbInstanceIdentifier(), region);
-                requireRuntime(resolved.getContainerHost(), resolved.getContainerPort(),
-                        binding.uri(), binding.port());
-                return Optional.of(new ResolvedBackend(rdsService.instanceBackendRuntimeId(resolved),
-                        resolved.getEngine(), binding.federatedDatabase(),
-                        credentials.username(), credentials.password()));
-            }
-        }
-        for (DbCluster cluster : rdsService.listDbClusters(null, region)) {
-            if (matchesCluster(cluster, accountId, region, binding.uri(), binding.port())) {
-                requireEngine(binding, cluster.getEngine());
-                DbCluster resolved = hasRuntime(cluster.getContainerHost(), cluster.getContainerPort())
-                        ? cluster
-                        : rdsService.ensureClusterBackend(cluster.getDbClusterIdentifier(), region);
-                requireRuntime(resolved.getContainerHost(), resolved.getContainerPort(),
-                        binding.uri(), binding.port());
-                return Optional.of(new ResolvedBackend(resolved.getDbClusterArn(),
-                        resolved.getEngine(), binding.federatedDatabase(),
-                        credentials.username(), credentials.password()));
-            }
-        }
-        return Optional.empty();
-    }
-
-    private boolean matchesInstance(DbInstance instance, String accountId, String region, String uri, int port) {
-        int connectablePort = safeConnectablePort(instance);
-        if (matchesEndpoint(instance.getEndpoint(), connectablePort, uri, port)) {
-            return true;
-        }
-        String awsHost = AwsEndpoints.rdsInstanceHost(instance.getDbInstanceIdentifier(), accountId, region);
-        return awsHost.equalsIgnoreCase(uri) && matchesPort(instance.getEndpoint(), connectablePort, port);
-    }
-
-    private boolean matchesCluster(DbCluster cluster, String accountId, String region, String uri, int port) {
-        int connectablePort = safeConnectablePort(cluster);
-        if (matchesEndpoint(cluster.getEndpoint(), connectablePort, uri, port)
-                || matchesEndpoint(cluster.getReaderEndpoint(), connectablePort, uri, port)) {
-            return true;
-        }
-        String writerHost = AwsEndpoints.rdsClusterEndpointHost(
-                cluster.getDbClusterIdentifier(), "cluster", accountId, region);
-        String readerHost = AwsEndpoints.rdsClusterEndpointHost(
-                cluster.getDbClusterIdentifier(), "cluster-ro", accountId, region);
-        if ((writerHost.equalsIgnoreCase(uri) || readerHost.equalsIgnoreCase(uri))
-                && matchesPort(cluster.getEndpoint(), connectablePort, port)) {
-            return true;
-        }
-        RdsService.ClusterEndpointPage customEndpoints;
+        Optional<RdsEndpointLocator.Match> match;
         try {
-            customEndpoints = rdsService.describeDbClusterEndpoints(
-                    region, cluster.getDbClusterIdentifier(), null, null, null, null);
+            match = endpointLocator.find(accountId, region, binding.uri(), binding.port());
         } catch (AwsException exception) {
             String errorCode = exception.getErrorCode();
-            if ("DBClusterNotFoundFault".equals(errorCode) || "DBClusterEndpointNotFoundFault".equals(errorCode)) {
-                LOG.debugv(exception, "Cluster {0} in {1} has no custom endpoints",
-                        cluster.getDbClusterIdentifier(), region);
-                return false;
-            }
-            LOG.warnv(exception, "Failed to describe custom endpoints for cluster {0} in {1}",
-                    cluster.getDbClusterIdentifier(), region);
             String sqlState = ("AccessDenied".equals(errorCode) || "AccessDeniedException".equals(errorCode))
                     ? "42501"
                     : "58030";
             throw new SpectrumSqlException(sqlState,
-                    "Failed to describe RDS cluster endpoints for '" + cluster.getDbClusterIdentifier()
-                            + "': " + exception.getMessage());
+                    "Failed to describe RDS cluster endpoints: " + exception.getMessage());
         }
-        if (customEndpoints != null && customEndpoints.endpoints() != null) {
-            for (DbClusterEndpoint custom : customEndpoints.endpoints()) {
-                if (custom.getEndpoint() != null && custom.getEndpoint().equalsIgnoreCase(uri)
-                        && matchesPort(cluster.getEndpoint(), connectablePort, port)) {
-                    return true;
-                }
-            }
+        if (match.isEmpty()) {
+            return Optional.empty();
         }
-        return false;
-    }
-
-    private int safeConnectablePort(DbInstance instance) {
-        return instance.getEndpoint() == null ? -1 : rdsService.connectablePort(instance);
-    }
-
-    private int safeConnectablePort(DbCluster cluster) {
-        return cluster.getEndpoint() == null ? -1 : rdsService.connectablePort(cluster);
-    }
-
-    private static boolean matchesEndpoint(DbEndpoint endpoint, int connectablePort, String uri, int port) {
-        return endpoint != null && endpoint.address() != null
-                && endpoint.address().equalsIgnoreCase(uri)
-                && matchesPort(endpoint, connectablePort, port);
-    }
-
-    private static boolean matchesPort(DbEndpoint endpoint, int connectablePort, int port) {
-        return (endpoint != null && endpoint.port() == port)
-                || (connectablePort > 0 && connectablePort == port);
+        requireEngine(binding, match.get().engine());
+        String runtimeId = endpointLocator.ensureRuntime(match.get(), region)
+                .orElseThrow(() -> new SpectrumSqlException("08001", "Federated RDS backend for '"
+                        + binding.uri() + ":" + binding.port() + "' is not running"));
+        return Optional.of(new ResolvedBackend(runtimeId, match.get().engine(), binding.federatedDatabase(),
+                credentials.username(), credentials.password()));
     }
 
     private static void requireEngine(FederatedSchemaBinding binding, DatabaseEngine actual) {
@@ -271,16 +182,6 @@ public class FederatedTargetResolver {
         }
     }
 
-    private static boolean hasRuntime(String host, int port) {
-        return host != null && !host.isBlank() && port > 0;
-    }
-
-    private static void requireRuntime(String host, int port, String uri, int targetPort) {
-        if (!hasRuntime(host, port)) {
-            throw new SpectrumSqlException("08001",
-                    "Federated RDS backend for '" + uri + ":" + targetPort + "' is not running");
-        }
-    }
 
     private static String secretRegion(String secretArn, String fallbackRegion, String defaultRegion) {
         try {
@@ -294,29 +195,6 @@ public class FederatedTargetResolver {
         return fallbackRegion != null && !fallbackRegion.isBlank() ? fallbackRegion : defaultRegion;
     }
 
-    private static String endpointRegion(String uri) {
-        if (uri == null || uri.isBlank()) {
-            return null;
-        }
-        String normalized = uri.trim().toLowerCase(Locale.ROOT);
-        if (normalized.endsWith(".")) {
-            normalized = normalized.substring(0, normalized.length() - 1);
-        }
-        int rdsMarker = normalized.lastIndexOf(".rds.");
-        if (rdsMarker <= 0) {
-            return null;
-        }
-        int prevDot = normalized.lastIndexOf('.', rdsMarker - 1);
-        if (prevDot < 0) {
-            return null;
-        }
-        String candidate = normalized.substring(prevDot + 1, rdsMarker);
-        if (!AwsRegions.isRegionId(candidate)) {
-            return null;
-        }
-        String suffix = normalized.substring(rdsMarker + ".rds.".length());
-        return suffix.equals(AwsRegions.dnsSuffixFor(candidate)) ? candidate : null;
-    }
 
     private static List<String> candidateRegions(String clusterRegion, String endpointRegion, String secretRegion,
                                                  String defaultRegion) {

@@ -5,6 +5,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager.EndpointInfo;
 import io.floci.aws.services.iam.ServiceRoleAuthorizer;
+import io.floci.aws.services.rds.RdsEndpointLocator;
 import io.floci.aws.services.rds.RdsService;
 import io.floci.aws.services.rds.container.RdsBackendConnector;
 import io.floci.aws.services.rds.container.RdsBackendEndpointResolver;
@@ -70,7 +71,7 @@ class FederatedTargetResolverTest {
         when(rdsService.listDbInstances(isNull(), eq(REGION))).thenReturn(List.of());
         when(rdsService.listDbClusters(isNull(), eq(REGION))).thenReturn(List.of());
 
-        resolver = new FederatedTargetResolver(rdsService, backendGate, endpointResolver, secretsManager,
+        resolver = new FederatedTargetResolver(new RdsEndpointLocator(rdsService), backendGate, endpointResolver, secretsManager,
                 authorizer, JacksonConfig.jsonMapper(), REGION, (String url, Properties props) -> {
                     openedUrl.set(url);
                     openedProps.set(props);
