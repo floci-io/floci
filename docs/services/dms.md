@@ -35,7 +35,6 @@ those subnets actually have. No data is migrated: the resources are control-plan
 | `DeleteReplicationTask` | Deletes a replication task that is not running. |
 | `StartReplicationTask` | Starts a task: `running`, or `starting` while a migration worker loads its tables. |
 | `StopReplicationTask` | Stops a running task: `stopped`, through `stopping` while a migration worker is loading. |
-| `DescribeTableStatistics` | Lists the statistics of each table a task's latest run selected, filtered by `schema-name`, `table-name` or `table-state`. |
 | `CreateReplicationConfig` | Creates a DMS Serverless replication config between two existing endpoints; its replication is `created`. |
 | `DescribeReplicationConfigs` | Lists replication configs, filtered by `replication-config-arn` or `replication-config-id`. |
 | `ModifyReplicationConfig` | Updates a replication config whose replication is not running. |
@@ -43,6 +42,7 @@ those subnets actually have. No data is migrated: the resources are control-plan
 | `DescribeReplications` | Lists the replication of each config, filtered by `replication-config-arn` or `replication-config-id`. |
 | `StartReplication` | Moves a config's replication to `running`. |
 | `StopReplication` | Moves a running replication to `stopped`. |
+| `DescribeTableStatistics` | Lists the statistics of each table a task's latest run selected, filtered by `schema-name`, `table-name` or `table-state`. |
 | `ImportCertificate` | Imports a PEM certificate or an Oracle wallet. |
 | `DescribeCertificates` | Lists certificates, filtered by `certificate-arn` or `certificate-id`. |
 | `DeleteCertificate` | Deletes a certificate that no endpoint uses. |
