@@ -846,6 +846,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         snapshot.put("ttlAttributeName", ttl.attributeName());
         if (policyApplies) {
             snapshot.put(RESOURCE_POLICY, resourcePolicy);
+            snapshot.put(APPLIED_POLICY_ATTR, r.getAttributes().get(APPLIED_POLICY_ATTR));
         }
         if (!PAY_PER_REQUEST.equals(table.getBillingMode()) && table.getProvisionedThroughput() != null) {
             snapshot.set("tableCapacity", capacityNode(table.getProvisionedThroughput()));
@@ -969,7 +970,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             } else {
                 dynamoDb.tables().deleteResourcePolicy(scope, tableName);
             }
-            recordAppliedPolicy(resource, priorPolicy);
+            recordAppliedPolicy(resource, snapshot.path(APPLIED_POLICY_ATTR).stringValue(null));
         }
 
         if (snapshot.has("kinesisDestinations")) {

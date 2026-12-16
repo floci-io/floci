@@ -176,6 +176,29 @@ class CloudFormationDynamoDbResourcePolicyIntegrationTest {
     }
 
     @Test
+    void aRollbackKeepsTheDocumentTheTemplateLastAttachedNotTheOneRestored() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String stack = "cfn-ddb-policy-mark-" + suffix;
+        String table = "policy-mark-table-" + suffix;
+
+        try {
+            deploy("CreateStack", stack, TEMPLATE.formatted(table, POLICY.formatted("First", table), ""),
+                    "CREATE_COMPLETE");
+            putResourcePolicy(table, "Outside");
+
+            deploy("UpdateStack", stack, TEMPLATE.formatted(table, POLICY.formatted("Second", table),
+                    FAILING_RESOURCE.formatted(suffix)), "UPDATE_ROLLBACK_COMPLETE");
+            getResourcePolicy(table).body("Policy", containsString("\"Sid\":\"Outside\""));
+
+            deploy("UpdateStack", stack, TEMPLATE.formatted(table, POLICY.formatted("First", table)
+                    + TAGS.formatted("prod"), ""), "UPDATE_COMPLETE");
+            getResourcePolicy(table).body("Policy", containsString("\"Sid\":\"Outside\""));
+        } finally {
+            deleteStack(stack);
+        }
+    }
+
+    @Test
     void anUpdateThatFailsOnALaterResourcePutsThePreviousPolicyBack() {
         String suffix = Long.toString(System.nanoTime(), 36);
         String stack = "cfn-ddb-policy-rb-" + suffix;
