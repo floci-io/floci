@@ -168,6 +168,8 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
     private final Map<String, TokenBucket> throttleBuckets = new HashMap<>();
     /** Guards the usage counts and the token buckets: metering a call is a read-modify-write of both. */
     private final Object usageLock = new Object();
+    /** The stages' cached integration responses; in memory only, as a cache cluster keeps nothing across restarts. */
+    private final StageResponseCache responseCache = new StageResponseCache();
     private final Clock clock;
     private final TlsCertificateManager certificateManager;
     private final EmulatorConfig config;
@@ -566,6 +568,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         deploymentStore.keys().stream().filter(k -> k.startsWith(prefix)).forEach(deploymentStore::delete);
         deploymentModelStore.keys().stream().filter(k -> k.startsWith(prefix)).forEach(deploymentModelStore::delete);
         stageStore.keys().stream().filter(k -> k.startsWith(prefix)).forEach(stageStore::delete);
+        responseCache.dropApi(regionResolver.getAccountId(), region, apiId);
         modelStore.keys().stream().filter(k -> k.startsWith(prefix)).forEach(modelStore::delete);
         Set<String> documentationPartKeys = new HashSet<>(documentationPartStore.keys());
         documentationPartKeys.removeIf(key -> !key.startsWith(prefix));
@@ -1149,9 +1152,11 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         if (variables != null) {
             stage.setVariables(variables);
         }
+        CacheCluster cacheCluster = CacheCluster.of(stage);
         applyCacheClusterAndTracing(stage, request);
 
         stageStore.put(key, stage);
+        dropResponsesOfAReplacedCache(region, apiId, stage, cacheCluster);
         LOG.infov("Deployed stage {0} of API {1} to deployment {2}", stageName, apiId, deploymentId);
     }
 
@@ -1356,6 +1361,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
                              List<Map<String, String>> patchOperations) {
         Stage stage = getStage(region, apiId, stageName);
         LOG.infov("Updating stage {0} with {1} operations", stageName, patchOperations != null ? patchOperations.size() : 0);
+        CacheCluster cacheCluster = CacheCluster.of(stage);
         if (patchOperations != null) {
             requireValidCacheCluster(stage, patchOperations);
             for (Map<String, String> op : patchOperations) {
@@ -1395,7 +1401,34 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         }
         stage.setLastUpdatedDate(System.currentTimeMillis() / 1000L);
         stageStore.put(stageKey(region, apiId, stageName), stage);
+        dropResponsesOfAReplacedCache(region, apiId, stage, cacheCluster);
         return stage;
+    }
+
+    /** A stage's cache cluster as far as its cached data goes: whether it is on, and its size. */
+    private record CacheCluster(boolean enabled, String size) {
+        static CacheCluster of(Stage stage) {
+            return new CacheCluster(stage.isCacheClusterEnabled(), stage.getCacheClusterSize());
+        }
+    }
+
+    /**
+     * Drops the stage's cached responses when the cache cluster that held them is gone: turned off, or resized
+     * while on, which AWS does by replacing the cluster ("All existing cached data is deleted").
+     */
+    private void dropResponsesOfAReplacedCache(String region, String apiId, Stage stage, CacheCluster before) {
+        if (before.enabled() && !before.equals(CacheCluster.of(stage))) {
+            responseCache.drop(responseCacheScope(region, apiId, stage.getStageName()));
+        }
+    }
+
+    /** The entries of the stage's current response cache, for the execute path. */
+    Map<String, StageResponseCache.CachedResponse> responseCacheEntries(String region, String apiId, String stageName) {
+        return responseCache.entries(responseCacheScope(region, apiId, stageName));
+    }
+
+    private StageResponseCache.Scope responseCacheScope(String region, String apiId, String stageName) {
+        return new StageResponseCache.Scope(regionResolver.getAccountId(), region, apiId, stageName);
     }
 
     /**
@@ -1634,6 +1667,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
             requireUnmapped(region, apiId, stageName);
             stageStore.delete(stageKey(region, apiId, stageName));
         }
+        responseCache.drop(responseCacheScope(region, apiId, stageName));
     }
 
     /**
@@ -2539,6 +2573,7 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         synchronized (usageLock) {
             throttleBuckets.clear();
         }
+        responseCache.clear();
     }
 
     private long usedBetween(String meterKey, LocalDate from, LocalDate to) {
