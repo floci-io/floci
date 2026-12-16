@@ -241,4 +241,17 @@ class ApiGatewayErrorMessagesIntegrationTest {
                 .post("/restapis?mode=import").then().statusCode(400)
                 .body("message", equalTo("Invalid OpenAPI input."));
     }
+
+    @Test
+    void unparseableSwaggerYamlIsRecognizedPastADocumentMarkerOrALeadingComment() {
+        given().contentType("text/plain").body("---\nswagger: \"2.0\"\ninfo: [unclosed")
+                .post("/restapis?mode=import").then().statusCode(400)
+                .body("message", equalTo("Invalid OpenAPI input."));
+        given().contentType("text/plain").body("# specification\nswagger: \"2.0\"\ninfo: [unclosed")
+                .post("/restapis?mode=import").then().statusCode(400)
+                .body("message", equalTo("Invalid OpenAPI input."));
+        given().contentType("text/plain").body("# specification\n---\nswagger: \"2.0\"\ninfo: [unclosed")
+                .post("/restapis?mode=import").then().statusCode(400)
+                .body("message", equalTo("Invalid OpenAPI input."));
+    }
 }

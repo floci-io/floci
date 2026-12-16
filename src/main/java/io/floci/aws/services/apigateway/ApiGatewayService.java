@@ -4744,8 +4744,12 @@ public class ApiGatewayService implements ResourceProvider, Resettable, PassedRo
         entries.forEach(store::put);
     }
 
-    /** A document whose first key is {@code swagger}, as JSON or YAML. */
-    private static final Pattern SWAGGER_FIRST_KEY = Pattern.compile("\\A\\s*\\{?\\s*[\"']?swagger[\"']?\\s*:");
+    /**
+     * A document whose first key is {@code swagger}, as JSON or YAML. Skips any leading YAML
+     * document marker ({@code ---}) and {@code #} comment lines, in either order, before the key.
+     */
+    private static final Pattern SWAGGER_FIRST_KEY = Pattern.compile(
+            "\\A(?:\\s*(?:---(?:\\r\\n|\\r|\\n)|#[^\\r\\n]*(?:\\r\\n|\\r|\\n)))*\\s*\\{?\\s*[\"']?swagger[\"']?\\s*:");
 
     private record ParsedOpenApi(OpenAPI openAPI, List<String> warnings) {}
 
