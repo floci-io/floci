@@ -3794,17 +3794,20 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     private AwsException taggedResourceNotFound(String resourceArn) {
         try {
             AwsArnUtils.Arn arn = AwsArnUtils.parse(resourceArn);
+            if (!"ecs".equals(arn.service())) {
+                return new AwsException("InvalidParameterException", "Resource not found: " + resourceArn, 400);
+            }
             if (!arn.accountId().isEmpty() && !arn.accountId().equals(regionResolver.getAccountId())) {
                 return new AwsException("InvalidParameterException", "The ARN provided is invalid.", 400);
             }
             if (arn.resource().startsWith("cluster/")) {
-                return new AwsException("ClusterNotFoundException", "Cluster not found.", 400);
+                return clusterNotFound();
             }
             if (arn.resource().startsWith("task-definition/")) {
-                return new AwsException("ClientException", "Unable to describe task definition.", 400);
+                return taskDefinitionMiss("Unable to describe task definition.");
             }
-        } catch (IllegalArgumentException notAnArn) {
-            // falls through to the generic refusal
+        } catch (IllegalArgumentException expected) {
+            // a malformed ARN safely gets the generic refusal below
         }
         return new AwsException("InvalidParameterException", "Resource not found: " + resourceArn, 400);
     }
@@ -6644,13 +6647,21 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         });
     }
 
+    private static AwsException clusterNotFound() {
+        return new AwsException("ClusterNotFoundException", "Cluster not found.", 400);
+    }
+
+    private static AwsException taskDefinitionMiss(String message) {
+        return new AwsException("ClientException", message, 400);
+    }
+
     private EcsCluster resolveClusterOrDefault(String clusterRef, String region) {
         if (clusterRef == null || clusterRef.isBlank() || DEFAULT_CLUSTER.equals(clusterRef)) {
             return getOrCreateDefaultCluster(region);
         }
         EcsCluster cluster = resolveCluster(clusterRef, region);
         if (cluster == null) {
-            throw new AwsException("ClusterNotFoundException", "Cluster not found.", 400);
+            throw clusterNotFound();
         }
         return cluster;
     }
@@ -6668,7 +6679,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     private EcsCluster resolveClusterOrThrow(String clusterRef, String region) {
         EcsCluster cluster = resolveCluster(clusterRef, region);
         if (cluster == null) {
-            throw new AwsException("ClusterNotFoundException", "Cluster not found.", 400);
+            throw clusterNotFound();
         }
         return cluster;
     }
@@ -6682,7 +6693,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     private TaskDefinition resolveTaskDefinitionOrThrow(String ref, String region) {
         TaskDefinition td = findTaskDefinition(ref, region);
         if (td == null) {
-            throw new AwsException("ClientException", "Unable to describe task definition.", 400);
+            throw taskDefinitionMiss("Unable to describe task definition.");
         }
         return td;
     }
@@ -6833,7 +6844,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         TaskDefinition td = findTaskDefinition(ref, region);
         if (td == null) {
             // a call that puts the revision to work words the miss differently from a read of it
-            throw new AwsException("ClientException", "TaskDefinition not found.", 400);
+            throw taskDefinitionMiss("TaskDefinition not found.");
         }
         if (STATUS_DELETE_IN_PROGRESS.equals(td.getStatus())) {
             throw new AwsException("ClientException",

@@ -143,6 +143,7 @@ class EcsErrorMessagesIntegrationTest {
         String missingCluster = arnBase + "cluster/errmsg-tag-missing";
         String missingTaskDef = arnBase + "task-definition/errmsg-tag-missing:5001";
         String foreign = "arn:aws:ecs:us-east-1:111111111111:cluster/errmsg-tag-missing";
+        String otherService = "arn:aws:s3:us-east-1:000000000000:cluster/errmsg-tag-missing";
         for (String op : new String[] {"TagResource", "UntagResource", "ListTagsForResource"}) {
             String tail = op.equals("TagResource") ? ",\"tags\":[{\"key\":\"a\",\"value\":\"b\"}]"
                     : op.equals("UntagResource") ? ",\"tagKeys\":[\"a\"]" : "";
@@ -152,6 +153,8 @@ class EcsErrorMessagesIntegrationTest {
                     400, "ClientException", "Unable to describe task definition.");
             expectError(op, "{\"resourceArn\":\"" + foreign + "\"" + tail + "}",
                     400, "InvalidParameterException", "The ARN provided is invalid.");
+            expectError(op, "{\"resourceArn\":\"" + otherService + "\"" + tail + "}",
+                    400, "InvalidParameterException", "Resource not found: " + otherService);
         }
     }
 }
