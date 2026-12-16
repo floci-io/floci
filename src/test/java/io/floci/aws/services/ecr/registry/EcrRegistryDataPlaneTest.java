@@ -58,6 +58,8 @@ import static org.mockito.Mockito.when;
 class EcrRegistryDataPlaneTest {
 
     private Vertx vertx;
+    // A field, not inline: since Vert.x 5 a Cleaner can close a client nothing references mid-request.
+    private HttpClient httpClient;
     private EcrService ecrService;
     private Semaphore repositoryWriteLock;
     private CountDownLatch repositoryWriteLockRefused;
@@ -65,6 +67,7 @@ class EcrRegistryDataPlaneTest {
     @BeforeEach
     void setUp() {
         vertx = Vertx.vertx();
+        httpClient = vertx.createHttpClient();
     }
 
     @AfterEach
@@ -462,7 +465,7 @@ class EcrRegistryDataPlaneTest {
                     "application/vnd.docker.distribution.manifest.list.v2+json",
                     "application/vnd.oci.image.manifest.v1+json",
                     "application/vnd.oci.image.index.v1+json");
-            int status = vertx.createHttpClient().request(new RequestOptions()
+            int status = httpClient.request(new RequestOptions()
                             .setHost("127.0.0.1")
                             .setPort(dataPlane.actualPort())
                             .setMethod(HttpMethod.GET)
@@ -1248,8 +1251,7 @@ class EcrRegistryDataPlaneTest {
     }
 
     private ManifestResponse putManifest(int port, String host) throws Exception {
-        HttpClient client = vertx.createHttpClient();
-        return client.request(new RequestOptions()
+        return httpClient.request(new RequestOptions()
                         .setHost("127.0.0.1")
                         .setPort(port)
                         .setMethod(HttpMethod.PUT)
@@ -1268,7 +1270,7 @@ class EcrRegistryDataPlaneTest {
     }
 
     private RegistryResponse request(int port, HttpMethod method, String path) throws Exception {
-        return vertx.createHttpClient().request(new RequestOptions().setHost("127.0.0.1").setPort(port)
+        return httpClient.request(new RequestOptions().setHost("127.0.0.1").setPort(port)
                         .setMethod(method).setURI(path))
                 .compose(request -> request.putHeader("Host", "000000000000.dkr.ecr.us-east-1.localhost:4566").send())
                 .compose(response -> response.body().map(body -> new RegistryResponse(response.statusCode(),
