@@ -928,6 +928,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         ResolvedStateMachine resolved = resolveStateMachineForExecution(selection.stateMachineArn());
         StateMachine sm = resolved.stateMachine();
         MockedTestCase mockedTestCase = resolveMockedTestCase(sm, selection);
+        validateExecutionInput(input);
         String execName = (name != null && !name.isBlank()) ? name : UUID.randomUUID().toString();
         boolean express = "EXPRESS".equals(sm.getType());
         // An EXPRESS name is not unique on AWS: every start is its own execution that runs alongside
@@ -1054,6 +1055,7 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
             throw new AwsException("StateMachineTypeNotSupported",
                     "StartSyncExecution is only supported for EXPRESS state machines", 400);
         }
+        validateExecutionInput(input);
         DataKeyRenewal dataKey = dataKeyRenewal(sm, RoleUse.SYNCHRONOUS_EXPRESS, "StartSyncExecution");
         encryptionKey(sm).ifPresent(keyCheck);
         dataKey.request().run();
@@ -2680,6 +2682,17 @@ public class StepFunctionsService implements Resettable, ResourceProvider, Store
         }
         return new Diagnostic("ERROR", code,
                 message.substring(0, locationMatcher.start()).trim(), locationMatcher.group(1));
+    }
+
+    private void validateExecutionInput(String input) {
+        if (input == null) {
+            return;
+        }
+        try {
+            objectMapper.readTree(input);
+        } catch (JacksonException e) {
+            throw new AwsException("InvalidExecutionInput", "The provided JSON input data is not valid.", 400);
+        }
     }
 
     private static void validateStateMachineName(String name) {
