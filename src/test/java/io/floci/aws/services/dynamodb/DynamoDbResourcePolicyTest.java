@@ -94,14 +94,12 @@ class DynamoDbResourcePolicyTest {
     }
 
     private static String policyRaw(String actionJson) {
-        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\""
-                + ROOT + "\"},\"Action\":" + actionJson + ",\"Resource\":\"" + TABLE_ARN + "\"}]}";
+        return conditionPolicy("\"" + ROOT + "\"", actionJson, null);
     }
 
     private static String policyWithCondition(String value) {
-        return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":\""
-                + ROOT + "\"},\"Action\":\"dynamodb:GetItem\",\"Resource\":\"" + TABLE_ARN
-                + "\",\"Condition\":{\"StringEquals\":{\"aws:PrincipalTag/a\":" + value + "}}}]}";
+        return conditionPolicy("\"" + ROOT + "\"", "\"dynamodb:GetItem\"",
+                "{\"StringEquals\":{\"aws:PrincipalTag/a\":" + value + "}}");
     }
 
     private static String pretty(ObjectMapper mapper, String json) throws Exception {
@@ -110,7 +108,8 @@ class DynamoDbResourcePolicyTest {
 
     private static String conditionPolicy(String principal, String action, String condition) {
         return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"AWS\":" + principal
-                + "},\"Action\":" + action + ",\"Resource\":\"" + TABLE_ARN + "\",\"Condition\":" + condition + "}]}";
+                + "},\"Action\":" + action + ",\"Resource\":\"" + TABLE_ARN + "\""
+                + (condition == null ? "" : ",\"Condition\":" + condition) + "}]}";
     }
 
     private String stored() throws Exception {
