@@ -48,11 +48,19 @@ class FirehoseListTagsLimitIntegrationTest {
                     .post("/")
                     .then().statusCode(400).body("__type", equalTo("ValidationException"));
         }
+        for (int limit : List.of(1, 50)) {
+            given()
+                    .header("X-Amz-Target", TARGET_PREFIX + "ListTagsForDeliveryStream")
+                    .contentType(CONTENT_TYPE)
+                    .body(Map.of("DeliveryStreamName", name, "Limit", limit))
+                    .post("/")
+                    .then().statusCode(200).body("Tags", hasSize(1));
+        }
         given()
-                .header("X-Amz-Target", TARGET_PREFIX + "ListTagsForDeliveryStream")
+                .header("X-Amz-Target", TARGET_PREFIX + "DeleteDeliveryStream")
                 .contentType(CONTENT_TYPE)
-                .body(Map.of("DeliveryStreamName", name, "Limit", 50))
+                .body(Map.of("DeliveryStreamName", name))
                 .post("/")
-                .then().statusCode(200).body("Tags", hasSize(1));
+                .then().statusCode(200);
     }
 }

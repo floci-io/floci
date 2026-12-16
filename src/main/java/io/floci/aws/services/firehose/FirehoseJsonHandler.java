@@ -148,13 +148,8 @@ public class FirehoseJsonHandler {
                 yield Response.ok(Map.of("DeliveryStreamDescription", withoutSecrets(desc))).build();
             }
             case "ListDeliveryStreams" -> {
-                JsonNode limitNode = request.get("Limit");
-                int limit = limitNode == null || limitNode.isNull() ? 10 : JsonNodes.asInt(limitNode, 0);
-                if (limitNode != null && !limitNode.isNull()
-                        && (!limitNode.isIntegralNumber() || !JsonNodes.canConvertToInt(limitNode)
-                        || limit < 1 || limit > 10000)) {
-                    throw new AwsException("ValidationException", "Limit must be between 1 and 10000.", 400);
-                }
+                Integer requestedLimit = optionalLimit(request, 10000);
+                int limit = requestedLimit == null ? 10 : requestedLimit;
                 JsonNode startNode = request.get("ExclusiveStartDeliveryStreamName");
                 String startName = startNode == null || startNode.isNull() ? null : JsonNodes.asText(startNode);
                 if (startNode != null && !startNode.isNull()
@@ -222,15 +217,7 @@ public class FirehoseJsonHandler {
             case "ListTagsForDeliveryStream" -> {
                 String name = getDeliveryStreamName(request);
                 String exclusiveStartTagKey = request.has("ExclusiveStartTagKey") ? JsonNodes.asText(request.get("ExclusiveStartTagKey")) : null;
-                JsonNode limitNode = request.get("Limit");
-                Integer limit = null;
-                if (limitNode != null && !limitNode.isNull()) {
-                    if (!limitNode.isIntegralNumber() || !JsonNodes.canConvertToInt(limitNode)
-                            || limitNode.asInt() < 1 || limitNode.asInt() > 50) {
-                        throw new AwsException("ValidationException", "Limit must be between 1 and 50.", 400);
-                    }
-                    limit = limitNode.asInt();
-                }
+                Integer limit = optionalLimit(request, 50);
 
                 List<DeliveryStreamDescription.Tag> tags = firehoseService.listTagsForDeliveryStream(name, exclusiveStartTagKey, limit);
                 boolean hasMore = false;
@@ -301,6 +288,18 @@ public class FirehoseJsonHandler {
             s3.setDataFormatConversionConfiguration(null);
             s3.setProcessingConfiguration(null);
         }
+    }
+
+    private static Integer optionalLimit(JsonNode request, int max) {
+        JsonNode limitNode = request.get("Limit");
+        if (limitNode == null || limitNode.isNull()) {
+            return null;
+        }
+        if (!limitNode.isIntegralNumber() || !JsonNodes.canConvertToInt(limitNode)
+                || limitNode.asInt() < 1 || limitNode.asInt() > max) {
+            throw new AwsException("ValidationException", "Limit must be between 1 and " + max + ".", 400);
+        }
+        return limitNode.asInt();
     }
 
     /** DeliveryStreamType values the 2015-08-04 model enumerates. */
