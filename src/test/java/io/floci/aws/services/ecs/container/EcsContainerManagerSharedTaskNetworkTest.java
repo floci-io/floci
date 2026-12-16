@@ -2,9 +2,11 @@ package io.floci.aws.services.ecs.container;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.command.CopyArchiveToContainerCmd;
+import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.command.InspectVolumeCmd;
 import com.github.dockerjava.api.command.InspectVolumeResponse;
 import com.github.dockerjava.api.command.RemoveContainerCmd;
+import com.github.dockerjava.api.model.ContainerNetwork;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.dns.DnsClientVpcSource.ClientVpc;
@@ -485,7 +487,16 @@ class EcsContainerManagerSharedTaskNetworkTest {
                 new ServiceConnectAlias("orders.shop", 80, "127.255.0.1", "srv-orders"));
         List<ServiceConnectAlias> bridgeAliases = EcsServiceConnectProxy.bridgeAliases(aliases);
         when(proxy.startBridge(TASK_ARN, "helper-id", "172.18.0.9", bridgeAliases)).thenReturn(List.of(61000));
-        when(dockerClient.inspectContainerCmd("docker-id").exec().getState().getRunning()).thenReturn(true);
+        // The container is running with its address when first inspected, and gone by any later inspect.
+        InspectContainerResponse running = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(running.getState().getRunning()).thenReturn(true);
+        ContainerNetwork network = mock(ContainerNetwork.class);
+        when(network.getIpAddress()).thenReturn("172.18.0.5");
+        when(running.getNetworkSettings().getNetworks()).thenReturn(Map.of("floci", network));
+        InspectContainerResponse gone = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
+        when(gone.getState().getRunning()).thenReturn(false);
+        when(gone.getNetworkSettings().getNetworks()).thenReturn(Map.of());
+        when(dockerClient.inspectContainerCmd("docker-id").exec()).thenReturn(running, gone);
         when(lifecycleManager.createAndStartEphemeral(any(), any())).thenAnswer(invocation -> {
             verify(proxy).startBridge(TASK_ARN, "helper-id", "172.18.0.9", bridgeAliases);
             verify(proxy, never()).redirectBridge(any(), any(), any(), any(), any(), any(), any());
@@ -503,8 +514,9 @@ class EcsContainerManagerSharedTaskNetworkTest {
                 any(), eq(Map.of()), any(), any(), eq(List.of()), eq(List.of()));
         verify(builder).withExtraHost("orders.shop", "240.255.0.1");
         verify(builder, never()).withNetworkMode(anyString());
-        verify(proxy).redirectBridge(eq(TASK_ARN), eq("helper-id"), eq("docker-id"), any(), eq(bridgeAliases),
-                eq("172.18.0.9"), eq(List.of(61000)));
+        // Its state and address come from one inspect, so they agree.
+        verify(proxy).redirectBridge(TASK_ARN, "helper-id", "docker-id", "172.18.0.5", bridgeAliases, "172.18.0.9",
+                List.of(61000));
         verify(proxy, never()).start(any(), any(), any(), any());
 
         managerWith(proxy).cleanupStoppedTask(handle);

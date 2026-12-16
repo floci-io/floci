@@ -719,14 +719,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 if (namespace == null && dnsVpc != null) {
                     registerContainerDnsAddresses(task.getTaskArn(), dnsVpc, dockerId);
                 }
-                if (bridgeProxy != null && exited(dockerId)) {
-                    // A one-shot container, such as an init container, that is done has no address and opens
-                    // no more connections: it needs no rule.
-                    LOG.debugv("Container {0} of ECS task {1} exited before its Service Connect rule was added; "
-                            + "it needs none", def.getName(), task.getTaskArn());
-                } else if (bridgeProxy != null) {
-                    serviceConnectProxy.redirectBridge(task.getTaskArn(), bridgeProxy.helperId(), dockerId,
-                            inspectContainerIp(dockerId), bridgeAliases, bridgeProxy.transportAddress(),
+                if (bridgeProxy != null) {
+                    redirectBridgeContainer(task.getTaskArn(), def.getName(), dockerId, bridgeProxy, bridgeAliases,
                             bridgeListenerPorts);
                 }
 
@@ -2255,42 +2249,66 @@ public class EcsContainerManager implements DnsClientVpcSource {
         tar.closeArchiveEntry();
     }
 
-    /** Whether Docker reports the container {@code dockerId} as no longer running; false when it can't say. */
-    private boolean exited(String dockerId) {
+    /**
+     * Sends a started container of a {@code bridge} task to the task's Service Connect proxy, with the state and
+     * address of one inspect, so the two agree. A one-shot container, such as an init container, that is done by then
+     * has no address and opens no more connections: it needs no rule.
+     */
+    private void redirectBridgeContainer(String taskArn, String containerName, String dockerId,
+                                         SecurityGroupFirewallManager.Namespace proxy,
+                                         List<ServiceConnectAlias> aliases, List<Integer> listenerPorts) {
+        String address = null;
         try {
-            InspectContainerResponse.ContainerState state = lifecycleManager.getDockerClient()
-                    .inspectContainerCmd(dockerId).exec().getState();
-            return state != null && Boolean.FALSE.equals(state.getRunning());
+            InspectContainerResponse inspect = lifecycleManager.getDockerClient().inspectContainerCmd(dockerId).exec();
+            InspectContainerResponse.ContainerState state = inspect.getState();
+            if (state != null && Boolean.FALSE.equals(state.getRunning())) {
+                LOG.debugv("Container {0} of ECS task {1} exited before its Service Connect rule was added; it "
+                        + "needs none", containerName, taskArn);
+                return;
+            }
+            address = containerIp(inspect);
         } catch (RuntimeException e) {
-            return false;
+            LOG.debugv("Could not inspect container {0} of ECS task {1}: {2}", containerName, taskArn,
+                    e.getMessage());
         }
+        serviceConnectProxy.redirectBridge(taskArn, proxy.helperId(), dockerId, address, aliases,
+                proxy.transportAddress(), listenerPorts);
     }
 
     private String inspectContainerIp(String dockerId) {
         try {
-            InspectContainerResponse inspect = lifecycleManager.getDockerClient().inspectContainerCmd(dockerId).exec();
-            Map<String, ContainerNetwork> networks = inspect.getNetworkSettings().getNetworks();
-            String configured = config.services().ecs().dockerNetwork().orElse(null);
-            if (configured != null && networks.get(configured) != null
-                    && isUsableIp(networks.get(configured).getIpAddress())) {
-                return networks.get(configured).getIpAddress();
-            }
-            for (Map.Entry<String, ContainerNetwork> entry : networks.entrySet()) {
-                if (!isDefaultDockerNetwork(entry.getKey())
-                        && isUsableIp(entry.getValue().getIpAddress())) {
-                    return entry.getValue().getIpAddress();
-                }
-            }
-            for (ContainerNetwork net : networks.values()) {
-                if (isUsableIp(net.getIpAddress())) {
-                    return net.getIpAddress();
-                }
+            String address = containerIp(lifecycleManager.getDockerClient().inspectContainerCmd(dockerId).exec());
+            if (address != null) {
+                return address;
             }
         } catch (Exception e) {
             LOG.warnv("Could not resolve FireLens container IP for {0}: {1}", dockerId, e.getMessage());
         }
         return "127.0.0.1";
     }
+
+    /** The container's address: on the configured network first, then any other but Docker's own, then any. */
+    private String containerIp(InspectContainerResponse inspect) {
+        Map<String, ContainerNetwork> networks = inspect.getNetworkSettings().getNetworks();
+        String configured = config.services().ecs().dockerNetwork().orElse(null);
+        if (configured != null && networks.get(configured) != null
+                && isUsableIp(networks.get(configured).getIpAddress())) {
+            return networks.get(configured).getIpAddress();
+        }
+        for (Map.Entry<String, ContainerNetwork> entry : networks.entrySet()) {
+            if (!isDefaultDockerNetwork(entry.getKey())
+                    && isUsableIp(entry.getValue().getIpAddress())) {
+                return entry.getValue().getIpAddress();
+            }
+        }
+        for (ContainerNetwork net : networks.values()) {
+            if (isUsableIp(net.getIpAddress())) {
+                return net.getIpAddress();
+            }
+        }
+        return null;
+    }
+
     /**
      * Issues the task's role credentials and makes sure the endpoint that serves them is up,
      * before any of its containers start.

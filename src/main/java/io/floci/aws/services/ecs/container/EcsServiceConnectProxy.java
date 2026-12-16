@@ -173,12 +173,15 @@ public class EcsServiceConnectProxy {
                                   List<Integer> listenerPorts) {
         String failure;
         RuntimeException cause = null;
+        // Loopback is the container lookup's fallback when it found no address: never the container's own.
+        if (containerAddress == null || !IPV4.matcher(containerAddress).matches()
+                || containerAddress.startsWith("127.")) {
+            LOG.warnv("Could not send the Service Connect aliases of {0} to its proxy from container {1}, which has "
+                    + "no IPv4 address on the task's network; that container's aliases go nowhere", taskArn,
+                    containerId);
+            return false;
+        }
         try {
-            // Loopback is the container lookup's fallback when it found no address: never the container's own.
-            if (containerAddress == null || !IPV4.matcher(containerAddress).matches()
-                    || containerAddress.startsWith("127.")) {
-                throw new IllegalStateException("the container has no IPv4 address on the task's network");
-            }
             // Before the rule, so the container's first connection through it is served.
             exec(helperId, new String[]{"sh", "-c", "echo \"$PEER\" >> " + PEERS_FILE},
                     List.of("PEER=" + containerAddress));
