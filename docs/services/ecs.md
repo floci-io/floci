@@ -582,6 +582,15 @@ services are created when `CreateService` or `UpdateService` sets the configurat
 namespace it joins then, so a configuration whose namespace Cloud Map does not hold at that point
 gets none.
 
+An endpoint's `clientAliases` are refused the same way, with ECS's messages and in its order (as
+measured on AWS): an alias on port 0 ("Port 0 is an invalid value for
+ServiceConnectClientAlias#port"); then a list of other than one alias ("clientAliases must have 1
+element.", "2 clientAliases exceeds the max limit of 1"); then a `dnsName` that is not up to 127
+lowercase letters, numbers, underscores, hyphens and periods in labels, beginning with no hyphen and
+ending with no period ("The DNS name that you provided is invalid. [...]"). An empty `dnsName` is
+ECS's default name. A port above 65535 is not refused, as ECS answers it with a `ServerException`
+rather than a validation error. A configuration with `enabled` false is not checked, as on AWS.
+
 In Docker mode each running task of the service is an instance of the Cloud Map service of each of
 its endpoints, registered when the task starts and deregistered when it stops, as ECS registers its
 tasks. The instance has the task's id and ECS's attributes (as measured on AWS):

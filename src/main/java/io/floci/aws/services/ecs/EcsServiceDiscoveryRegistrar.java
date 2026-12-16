@@ -83,13 +83,24 @@ public class EcsServiceDiscoveryRegistrar {
     static final String ECS_MANAGED_TAG = "AmazonECSManaged";
     /** A discovery name ECS takes: up to 64 lowercase letters, numbers, underscores and hyphens, no hyphen first. */
     private static final Pattern DISCOVERY_NAME = Pattern.compile("[a-z0-9_][a-z0-9_-]{0,63}");
-    /** A client alias name a hosts file entry can carry. */
-    private static final Pattern HOST_NAME = Pattern.compile("[A-Za-z0-9_]([A-Za-z0-9_.-]{0,252}[A-Za-z0-9_])?");
+    /**
+     * A client alias name a hosts file entry can carry: any {@link #ALIAS_DNS_NAME} takes, a trailing hyphen
+     * included, and uppercase, which a configuration stored before ECS's rule was checked may hold.
+     */
+    private static final Pattern HOST_NAME = Pattern.compile("[A-Za-z0-9_]([A-Za-z0-9_.-]{0,252}[A-Za-z0-9_-])?");
     /** ECS's answer for a discovery name outside {@link #DISCOVERY_NAME} (measured on AWS). */
     static final String INVALID_DISCOVERY_NAME = "The discovery name that you provided is invalid. This must be "
             + "unique within the AWS Cloud Map namespace. Up to 64 characters are allowed. The characters can "
             + "include lowercase letters, numbers, underscores (_), and hyphens (-). A hyphen can\u2019t be the "
             + "first character.";
+    /** A client alias {@code dnsName} ECS takes: up to 127 lowercase letters, numbers, underscores, hyphens and
+     * periods, in labels, no hyphen first and no period last (measured on AWS). */
+    private static final Pattern ALIAS_DNS_NAME = Pattern.compile("(?=.{1,127}$)[a-z0-9_][a-z0-9_-]*(\\.[a-z0-9_-]+)*");
+    /** ECS's answer for a client alias {@code dnsName} outside {@link #ALIAS_DNS_NAME} (measured on AWS). */
+    static final String INVALID_ALIAS_DNS_NAME = "The DNS name that you provided is invalid. The name must be a "
+            + "valid DNS name but doesn\u2019t need to be fully-qualified. Up to 127 characters are allowed. The "
+            + "characters can include lowercase letters, numbers, underscores (_), hyphens (-), and periods (.). A "
+            + "hyphen can\u2019t be the first character.";
 
     @Inject
     public EcsServiceDiscoveryRegistrar(CloudMapService cloudMapService, EcsContainerManager containerManager,
@@ -419,9 +430,9 @@ public class EcsServiceDiscoveryRegistrar {
 
     /**
      * Refuses, with {@code errorCode}, a Service Connect configuration ECS refuses before it looks in the
-     * namespace, with ECS's messages (measured on AWS): a {@code discoveryName} outside the naming rule, or a
-     * name its entries give more than once. CreateService answers {@code ClientException} and UpdateService
-     * {@code InvalidParameterException}.
+     * namespace, with ECS's messages (measured on AWS): a {@code discoveryName} outside the naming rule, a
+     * name its entries give more than once, or {@code clientAliases} ECS refuses ({@link #validateClientAliases}).
+     * CreateService answers {@code ClientException} and UpdateService {@code InvalidParameterException}.
      */
     public static void validateDiscoveryNames(Map<String, Object> configuration, String errorCode) {
         if (configuration == null || !Boolean.TRUE.equals(configuration.get("enabled"))
@@ -435,6 +446,36 @@ public class EcsServiceDiscoveryRegistrar {
             }
         }
         refuseRepeatedNames(discoveryNames(configuration, null), false, errorCode);
+        validateClientAliases(services, errorCode);
+    }
+
+    /**
+     * Refuses an entry's {@code clientAliases} ECS refuses, with ECS's messages, in ECS's order (measured on AWS): an
+     * alias on port 0, the first one when several are; then a list of other than one alias; then a {@code dnsName}
+     * outside {@link #ALIAS_DNS_NAME}. An empty {@code dnsName} is ECS's default, {@code <discoveryName>.<namespace>}.
+     * A port above 65535 isn't refused here: ECS answers it with a {@code ServerException}, not a validation error.
+     */
+    private static void validateClientAliases(List<?> services, String errorCode) {
+        for (Object entry : services) {
+            if (!(entry instanceof Map<?, ?> service) || !(service.get("clientAliases") instanceof List<?> aliases)) {
+                continue;
+            }
+            for (Object alias : aliases) {
+                if (alias instanceof Map<?, ?> fields && fields.get("port") instanceof Number port
+                        && port.doubleValue() == 0) {
+                    throw new AwsException(errorCode,
+                            "Port 0 is an invalid value for ServiceConnectClientAlias#port", 400);
+                }
+            }
+            if (aliases.size() != 1) {
+                throw new AwsException(errorCode, aliases.isEmpty() ? "clientAliases must have 1 element."
+                        : aliases.size() + " clientAliases exceeds the max limit of 1", 400);
+            }
+            if (aliases.getFirst() instanceof Map<?, ?> alias && alias.get("dnsName") instanceof String dnsName
+                    && !dnsName.isEmpty() && !ALIAS_DNS_NAME.matcher(dnsName).matches()) {
+                throw new AwsException(errorCode, INVALID_ALIAS_DNS_NAME, 400);
+            }
+        }
     }
 
     /**

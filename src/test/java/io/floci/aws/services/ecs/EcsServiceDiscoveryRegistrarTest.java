@@ -579,6 +579,24 @@ class EcsServiceDiscoveryRegistrarTest {
                 registrar.clientAliases(namespaceArn, List.of(svc), REGION));
     }
 
+    /** A name ECS takes, as CreateService checks it, resolves: a trailing hyphen included. */
+    @Test
+    void anAliasNameEndingInAHyphenResolves() {
+        String namespaceName = uniqueName("scns");
+        Service web = createHttpService(namespaceName, "web");
+        String namespaceArn = registrar.namespaceArn(namespaceName, REGION);
+        EcsServiceModel svc = serviceConnectService("web-svc", "http", "web", web);
+        svc.setServiceArn("arn:aws:ecs:" + REGION + ":000000000000:service/c/web-svc");
+        svc.setServiceConnectConfiguration(Map.of("enabled", true, "services", List.of(Map.of(
+                "portName", "http", "discoveryName", "web",
+                "clientAliases", List.of(Map.of("port", 80, "dnsName", "web-"))))));
+        EcsServiceDiscoveryRegistrar.validateDiscoveryNames(svc.getServiceConnectConfiguration(), "ClientException");
+        svc.setServiceConnectNamespaceArn(namespaceArn);
+
+        assertEquals(List.of(new ServiceConnectAlias("web-", 80, "127.255.0.1", web.getId())),
+                registrar.clientAliases(namespaceArn, List.of(svc), REGION));
+    }
+
     @Test
     void theAliasAddressesFollowEcsRangeAcrossItsThirdOctet() {
         assertEquals("127.255.0.1", EcsServiceConnectProxy.aliasAddress(0));
