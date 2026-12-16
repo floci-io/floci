@@ -1751,8 +1751,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             if (owningServiceArn != null) {
                 // A service's task is started by its deployment, and registers in Cloud Map under it before returning.
                 task.setDeploymentId(request.getStartedBy());
-                if (taskDef.getNetworkMode() == NetworkMode.awsvpc) {
-                    // Only an awsvpc task gets the one namespace the proxy runs in.
+                if (taskDef.getNetworkMode() != NetworkMode.host && taskDef.getNetworkMode() != NetworkMode.none) {
+                    // An awsvpc task's proxy runs in its one namespace, a bridge task's in a helper of its own, as
+                    // ECS runs Service Connect in both; a host or none task has neither.
                     task.setServiceConnectAliases(serviceConnectAliases(owningServiceArn, region));
                 }
             }
@@ -6231,6 +6232,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         }
         EcsTaskHandle recovered = new EcsTaskHandle(task.getTaskArn(), containerIds, Map.of(),
                 null, task.getNetworkInterfaceId(), region, stopTimeouts, taskVolumeNames);
+        // A bridge task with aliases ran its Service Connect proxy in a helper of its own, which goes with it.
+        recovered.recordServiceConnectHelper(task.getNetworkInterfaceId() == null
+                && task.getServiceConnectAliases() != null && !task.getServiceConnectAliases().isEmpty());
         EcsTaskHandle existing = taskHandles.putIfAbsent(task.getTaskArn(), recovered);
         return existing != null ? existing : recovered;
     }

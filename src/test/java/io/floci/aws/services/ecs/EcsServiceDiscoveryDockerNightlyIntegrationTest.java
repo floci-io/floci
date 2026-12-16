@@ -35,6 +35,7 @@ import java.util.UUID;
 
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -284,6 +285,68 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
             assertEquals("", fetch(clientContainer, "http://orders." + namespaceName + ":8080/"),
                     "the alias of a deleted endpoint must reach no task");
             assertEquals("payments", fetch(clientContainer, "http://payments." + namespaceName + ":8080/"));
+        } finally {
+            for (String service : services) {
+                ecsService.deleteService(clusterName, service, true, REGION);
+            }
+        }
+    }
+
+    /**
+     * A bridge task of a Service Connect service resolves the namespace's aliases too, as ECS runs Service Connect in
+     * bridge tasks on EC2: its container, in a namespace of its own, reaches an awsvpc endpoint through its alias.
+     */
+    @Test
+    void aBridgeClientTaskReachesAnEndpointThroughItsAlias() {
+        String namespaceName = unique("ecsscb");
+        cloudMapService.createHttpNamespace(namespaceName, null, null, Map.of(), REGION);
+        String clusterName = unique("scb-cluster");
+        ecsService.createCluster(clusterName, REGION);
+        List<String> services = new ArrayList<>();
+        try {
+            ContainerDefinition app = new ContainerDefinition();
+            app.setName(CONTAINER_NAME);
+            app.setImage(BUSYBOX_IMAGE);
+            app.setCommand(List.of("sh", "-c", "mkdir -p /www && echo orders > /www/index.html"
+                    + " && exec httpd -f -p 8080 -h /www"));
+            app.setPortMappings(List.of(new PortMapping(8080, 0, "tcp", "http", "http", null)));
+            TaskDefinition endpoint = ecsService.registerTaskDefinition(unique("orders"), List.of(app),
+                    NetworkMode.awsvpc, null, null, null, null, null, REGION);
+            CreateServiceRequest orders = createServiceRequest(clusterName, endpoint, null);
+            orders.setServiceName("orders-svc");
+            orders.setServiceConnectConfiguration(Map.of("enabled", true, "namespace", namespaceName,
+                    "services", List.of(Map.of("portName", "http", "discoveryName", "orders",
+                            "clientAliases", List.of(Map.of("port", 80))))));
+            ecsService.createService(orders, REGION);
+            services.add("orders-svc");
+            ecsService.reconcile();
+
+            ContainerDefinition clientApp = new ContainerDefinition();
+            clientApp.setName(CONTAINER_NAME);
+            clientApp.setImage(BUSYBOX_IMAGE);
+            clientApp.setCommand(List.of("sh", "-c", "trap 'exit 0' TERM; sleep 120 & wait"));
+            TaskDefinition bridge = ecsService.registerTaskDefinition(unique("client"), List.of(clientApp),
+                    NetworkMode.bridge, null, null, null, null, null, REGION);
+            CreateServiceRequest client = new CreateServiceRequest();
+            client.setCluster(clusterName);
+            client.setServiceName("client-svc");
+            client.setTaskDefinition(bridge.getTaskDefinitionArn());
+            client.setDesiredCount(1);
+            client.setServiceConnectConfiguration(Map.of("enabled", true, "namespace", namespaceName));
+            ecsService.createService(client, REGION);
+            services.add("client-svc");
+            ecsService.reconcile();
+
+            EcsTask clientTask = ecsService.describeTasks(clusterName,
+                    ecsService.listTasks(clusterName, null, null, "client-svc", REGION), REGION).getFirst();
+            assertEquals("RUNNING", clientTask.getLastStatus(), "the client must be up: "
+                    + clientTask.getStoppedReason());
+            String clientContainer = clientTask.getContainers().getFirst().getDockerId();
+            assertFalse(dockerClient.inspectContainerCmd(clientContainer).exec().getHostConfig().getNetworkMode()
+                    .startsWith("container:"), "a bridge task's container keeps a namespace of its own");
+            await().atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofMillis(500)).untilAsserted(() ->
+                    assertEquals("orders", fetch(clientContainer, "http://orders." + namespaceName + "/"),
+                            "the alias must reach the orders endpoint's task"));
         } finally {
             for (String service : services) {
                 ecsService.deleteService(clusterName, service, true, REGION);

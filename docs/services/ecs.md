@@ -629,7 +629,16 @@ instance, or whose Cloud Map service is gone, closes the connection.
 
 For this an `awsvpc` task of a service with Service Connect always shares one network namespace,
 as on Fargate, whatever [`shared-task-network`](#same-task-localhost-for-awsvpc-tasks) says. Its
-helper runs the proxy with `socat`, so no Envoy image is pulled. Limits:
+helper runs the proxy with `socat`, so no Envoy image is pulled.
+
+A `bridge` task of a service with Service Connect gets the aliases too, as ECS runs Service Connect
+in bridge tasks on EC2, where it gives the Service Connect container a namespace of its own and each
+container another. Floci starts the task's proxy in a helper of its own on the task's Docker network
+before any container starts, listening on the helper's address there. Each container keeps its own
+namespace, with the aliases in its hosts file at addresses in 240.255.0.0/16 (a container's own
+namespace can't send loopback traffic to another, so the reserved 240.0.0.0/4 takes the place of
+127.255.0.0/16), and once it starts a `nat` rule in its namespace sends each alias address and port
+to the proxy's listener. A `host` mode task gets no proxy and resolves no alias. Limits:
 
 - Endpoints of `bridge` or `host` mode services are not routed when Floci registered their tasks on
   the Docker host's loopback (`127.0.0.1`, when Floci runs natively): those instances are left out
@@ -642,7 +651,11 @@ helper runs the proxy with `socat`, so no Envoy image is pulled. Limits:
 - A task resolves the aliases of the endpoints its namespace has when it starts. A task started
   before another service's endpoint existed doesn't resolve that endpoint's alias until it is
   replaced.
-- Bridge and host mode tasks get no proxy and resolve no alias, and neither does a `RunTask` task.
+- A `host` mode task gets no proxy and resolves no alias, and neither does a `RunTask` task.
+- A `bridge` task's container gets its `nat` rule just after it starts, as its namespace exists only
+  then: a connection it makes to an alias before that goes nowhere. Where the rule can't be added,
+  as on a rootless engine or a kernel without `nft_chain_nat`, Floci logs a warning and that
+  container's aliases go nowhere; the task runs on.
 - Floci follows only the instances ECS registers. An instance registered by `RegisterInstance` in an
   endpoint's Cloud Map service reaches the proxies at the next registration ECS makes there.
 - The proxy only forwards TCP: no health-based balancing, outlier detection, retries, timeouts,

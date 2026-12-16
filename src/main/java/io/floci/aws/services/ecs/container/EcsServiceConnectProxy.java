@@ -59,6 +59,8 @@ public class EcsServiceConnectProxy {
     static final String LISTENERS_FILE = DIRECTORY + "/listeners";
     /** How long the listeners get to answer before the task's start fails, in tenths of a second. */
     private static final int LISTEN_TRIES = 50;
+    /** Where a bridge task's alias addresses are: 240.255.0.0/16, as its loopback ones are in 127.255.0.0/16. */
+    static final String BRIDGE_ALIAS_PREFIX = "240.255.";
     private static final int EXEC_TIMEOUT_SECONDS = 30;
     private static final Pattern IPV4 = Pattern.compile(
             "(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(\\.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}");
@@ -89,6 +91,19 @@ public class EcsServiceConnectProxy {
         return "127.255." + (index / 254) + "." + (index % 254 + 1);
     }
 
+    /**
+     * {@code aliases} as a {@code bridge} task resolves them: each at the same place in 240.255.0.0/16 as its loopback
+     * address in 127.255.0.0/16. A container of a bridge task has a namespace of its own, which can't send loopback
+     * traffic to the task's proxy in another namespace; an address of the reserved 240.0.0.0/4 leaves the container
+     * by its default route, to which its {@code nat} rule ({@link #bridgeNatScript}) sends it to the proxy before it
+     * goes anywhere.
+     */
+    public static List<ServiceConnectAlias> bridgeAliases(List<ServiceConnectAlias> aliases) {
+        return aliases.stream().map(alias -> new ServiceConnectAlias(alias.dnsName(), alias.port(),
+                alias.address().replaceFirst("^127\\.255\\.", BRIDGE_ALIAS_PREFIX), alias.cloudMapServiceId()))
+                .toList();
+    }
+
     /** The hosts file entries, {@code name:address}, that resolve a task's aliases to its proxy. */
     public static List<String> hostEntries(List<ServiceConnectAlias> aliases) {
         return aliases.stream().map(alias -> alias.dnsName() + ":" + alias.address()).distinct().toList();
@@ -115,6 +130,54 @@ public class EcsServiceConnectProxy {
             writeTargets(helperId, aliases);
             started.add(taskArn);
         }
+    }
+
+    /**
+     * Starts the listeners of a {@code bridge} task's {@code aliases} ({@link #bridgeAliases}) in its proxy's helper
+     * {@code helperId}, on {@code listenAddress}, the helper's address on the task's Docker network, where each of the
+     * task's containers reaches them by the {@code nat} rule {@link #redirectBridge} gives it. Called before any
+     * container of the task starts; throws when a listener doesn't answer.
+     *
+     * @return the port each alias's listener took, in the order of {@code aliases}
+     */
+    public List<Integer> startBridge(String taskArn, String helperId, String listenAddress,
+                                     List<ServiceConnectAlias> aliases) {
+        synchronized (taskLocks.lockFor(taskArn)) {
+            List<Integer> listenerPorts = listenerPorts(aliases, List.of());
+            List<String> listenAddresses = aliases.stream().map(alias -> listenAddress).toList();
+            exec(helperId, new String[]{"sh", "-c", startScript(aliases, listenAddresses, listenerPorts, false)},
+                    List.of());
+            writeTargets(helperId, aliases);
+            started.add(taskArn);
+            return listenerPorts;
+        }
+    }
+
+    /**
+     * Sends a {@code bridge} task's alias addresses and ports, in the namespace of its container {@code containerId},
+     * to the listeners {@link #startBridge} started on {@code proxyAddress}, by a {@code nat} rule. Run once the
+     * container started, as its namespace exists only then: a connection it makes before the rule is in place goes
+     * nowhere. Without the rule, as on a rootless engine or a kernel without {@code nft_chain_nat}, the container's
+     * aliases resolve to addresses nothing answers; that is logged, and the task runs on.
+     *
+     * @return whether the rule is in place
+     */
+    public boolean redirectBridge(String taskArn, String containerId, List<ServiceConnectAlias> aliases,
+                                  String proxyAddress, List<Integer> listenerPorts) {
+        String failure;
+        try {
+            ContainerExec.Result nat = firewallManager.runInNamespace(containerId,
+                    bridgeNatScript(aliases, proxyAddress, listenerPorts), EXEC_TIMEOUT_SECONDS);
+            if (!nat.timedOut() && nat.exitCode() == 0) {
+                return true;
+            }
+            failure = nat.timedOut() ? "timed out" : nat.summary();
+        } catch (RuntimeException e) {
+            failure = e.getMessage();
+        }
+        LOG.warnv("Could not send the Service Connect aliases of {0} to its proxy from container {1} ({2}); that "
+                + "container's aliases go nowhere", taskArn, containerId, failure);
+        return false;
     }
 
     /** Called before the helper of the task {@code taskArn} goes: a later refresh leaves the task alone. */
@@ -217,6 +280,13 @@ public class EcsServiceConnectProxy {
 
     /** As above; with {@code stopEarlier}, it first stops the listeners an earlier start left, which these replace. */
     static String startScript(List<ServiceConnectAlias> aliases, List<Integer> listenerPorts, boolean stopEarlier) {
+        return startScript(aliases, aliases.stream().map(ServiceConnectAlias::address).toList(), listenerPorts,
+                stopEarlier);
+    }
+
+    /** As above; each alias's listener on its address in {@code listenAddresses}, not on the alias's own. */
+    static String startScript(List<ServiceConnectAlias> aliases, List<String> listenAddresses,
+                              List<Integer> listenerPorts, boolean stopEarlier) {
         StringBuilder script = new StringBuilder()
                 .append("set -e; mkdir -p ").append(DIRECTORY).append("; ");
         if (stopEarlier) {
@@ -230,14 +300,14 @@ public class EcsServiceConnectProxy {
             ServiceConnectAlias alias = aliases.get(i);
             String targets = targetFile(i);
             script.append(": > ").append(targets).append("; ")
-                    .append("setsid socat '").append(SocatTcpRelay.listen(listenerPorts.get(i), alias.address()))
+                    .append("setsid socat '").append(SocatTcpRelay.listen(listenerPorts.get(i), listenAddresses.get(i)))
                     .append("' 'EXEC:").append(CONNECT_SCRIPT).append(' ').append(targets).append("'")
                     .append(" </dev/null >/dev/null 2>&1 & echo $! >> ").append(LISTENERS_FILE).append("; ");
         }
         script.append("for try in $(seq ").append(LISTEN_TRIES).append("); do up=1; ");
         for (int i = 0; i < aliases.size(); i++) {
             script.append("socat -u /dev/null '")
-                    .append(SocatTcpRelay.connect(aliases.get(i).address(), listenerPorts.get(i)))
+                    .append(SocatTcpRelay.connect(listenAddresses.get(i), listenerPorts.get(i)))
                     .append("' 2>/dev/null || up=0; ");
         }
         return script.append("[ $up = 1 ] && exit 0; sleep 0.1; done; ")
@@ -246,6 +316,21 @@ public class EcsServiceConnectProxy {
 
     /** The {@code nft} rules, run in the task's namespace, that send each alias's port to its listener. */
     static String natScript(List<ServiceConnectAlias> aliases, List<Integer> listenerPorts) {
+        return natScript(aliases, aliases.stream().map(ServiceConnectAlias::address).toList(), listenerPorts);
+    }
+
+    /**
+     * The {@code nft} rules, run in the namespace of a {@code bridge} task's container, that send each alias's address
+     * and port to its listener at {@code proxyAddress}.
+     */
+    static String bridgeNatScript(List<ServiceConnectAlias> aliases, String proxyAddress,
+                                  List<Integer> listenerPorts) {
+        return natScript(aliases, aliases.stream().map(alias -> proxyAddress).toList(), listenerPorts);
+    }
+
+    /** The rules sending each alias's address and port to its listener's port on its address in {@code targets}. */
+    private static String natScript(List<ServiceConnectAlias> aliases, List<String> targets,
+                                    List<Integer> listenerPorts) {
         StringBuilder rules = new StringBuilder()
                 .append("add table ip ").append(NAT_TABLE).append("\\n")
                 .append("add chain ip ").append(NAT_TABLE)
@@ -253,7 +338,7 @@ public class EcsServiceConnectProxy {
         for (int i = 0; i < aliases.size(); i++) {
             ServiceConnectAlias alias = aliases.get(i);
             rules.append("add rule ip ").append(NAT_TABLE).append(" output ip daddr ").append(alias.address())
-                    .append(" tcp dport ").append(alias.port()).append(" dnat to ").append(alias.address())
+                    .append(" tcp dport ").append(alias.port()).append(" dnat to ").append(targets.get(i))
                     .append(':').append(listenerPorts.get(i)).append("\\n");
         }
         return "printf '" + rules + "' | nft -f -";

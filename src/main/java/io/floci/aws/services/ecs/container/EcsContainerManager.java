@@ -56,6 +56,7 @@ import io.floci.aws.services.ecs.model.NetworkBinding;
 import io.floci.aws.services.ecs.model.NetworkMode;
 import io.floci.aws.services.ecs.model.PortMapping;
 import io.floci.aws.services.ecs.model.Secret;
+import io.floci.aws.services.ecs.model.ServiceConnectAlias;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.ecs.model.TaskNetworkInterface;
 import io.floci.aws.services.ecs.model.Volume;
@@ -460,6 +461,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
         SecurityGroupFirewallManager.Namespace namespace = null;
         // The ENI a namespace helper is built around, which is how teardown finds the helper again.
         String namespaceEniId = null;
+        // A bridge task's Service Connect proxy: its helper, its aliases' addresses and its listeners' ports.
+        SecurityGroupFirewallManager.Namespace bridgeProxy = null;
+        List<ServiceConnectAlias> bridgeAliases = List.of();
+        List<Integer> bridgeListenerPorts = List.of();
 
         try {
             // Either helper is started inside the launch cleanup, with the ENI id set before it starts, so
@@ -486,6 +491,16 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 // Listening before any container starts, as ECS's proxy is, so the task's first connection finds it.
                 serviceConnectProxy.start(task.getTaskArn(), namespace.helperId(), task.getServiceConnectAliases(),
                         mappedPorts(taskDef));
+            }
+            if (namespace == null && routesBridgeServiceConnect(task, taskDef)) {
+                // Its own helper on the task's network, as ECS gives the Service Connect container a pause container
+                // of its own in a bridge task, listening before any container starts.
+                bridgeAliases = EcsServiceConnectProxy.bridgeAliases(task.getServiceConnectAliases());
+                bridgeProxy = firewallManager.createSharedNamespace("ecs", taskId, regionResolver.getAccountId(),
+                        region, config.services().ecs().dockerNetwork(), Map.of(), Map.of(RUN_LABEL, runId),
+                        hostPortBindAddress(), List.of(), List.of());
+                bridgeListenerPorts = serviceConnectProxy.startBridge(task.getTaskArn(), bridgeProxy.helperId(),
+                        bridgeProxy.transportAddress(), bridgeAliases);
             }
             if (firelensRouter != null && namespace != null) {
                 // Known before the router starts, so a container started ahead of it gets it too.
@@ -531,6 +546,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 }
                 if (protectedNetwork != null) {
                     specBuilder.withLabels(Map.of(ContainerStorageHelper.SECURITY_GROUP_WORKLOAD_LABEL, "true"));
+                }
+                // Each container of a bridge task has its own hosts file, as each ECS pause container does.
+                for (ServiceConnectAlias alias : bridgeProxy == null ? List.<ServiceConnectAlias>of() : bridgeAliases) {
+                    specBuilder.withExtraHost(alias.dnsName(), alias.address());
                 }
                 // Its own address in the credential endpoint's range, so this container has a
                 // connected route to 169.254.170.2 at all. One per container, not per task: each
@@ -700,6 +719,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 if (namespace == null && dnsVpc != null) {
                     registerContainerDnsAddresses(task.getTaskArn(), dnsVpc, dockerId);
                 }
+                if (bridgeProxy != null) {
+                    serviceConnectProxy.redirectBridge(task.getTaskArn(), dockerId, bridgeAliases,
+                            bridgeProxy.transportAddress(), bridgeListenerPorts);
+                }
 
                 LOG.infov("Created ECS container {0} for task {1} container {2}", dockerId, taskId, def.getName());
 
@@ -748,6 +771,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
         } catch (Exception e) {
             EcsTaskHandle partial = new EcsTaskHandle(task.getTaskArn(), containerIds, logStreamsByContainerId,
                     firelensVolumeName, namespaceEniId, region, stopTimeouts, taskVolumeNames);
+            partial.recordServiceConnectHelper(routesBridgeServiceConnect(task, taskDef));
             cleanupStoppedTask(partial);
             if (protectedNetwork != null) {
                 releaseTaskNetwork(task, region);
@@ -784,8 +808,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
         }
         task.setContainers(containersInDefinitionOrder);
 
-        return new EcsTaskHandle(task.getTaskArn(), containerIds, logStreamsByContainerId,
+        EcsTaskHandle handle = new EcsTaskHandle(task.getTaskArn(), containerIds, logStreamsByContainerId,
                 firelensVolumeName, namespaceEniId, region, stopTimeouts, taskVolumeNames);
+        handle.recordServiceConnectHelper(bridgeProxy != null);
+        return handle;
     }
 
     private String taskContainerName(String taskId, String name) {
@@ -1583,6 +1609,16 @@ public class EcsContainerManager implements DnsClientVpcSource {
         return task.getServiceConnectAliases() != null && serviceConnectProxy != null;
     }
 
+    /**
+     * Whether the task is a {@code bridge} one of a service with Service Connect, whose aliases its proxy's own helper
+     * answers, as ECS runs Service Connect in bridge tasks on EC2. A task without an alias has nothing to answer.
+     */
+    private boolean routesBridgeServiceConnect(EcsTask task, TaskDefinition definition) {
+        NetworkMode mode = definition.getNetworkMode() != null ? definition.getNetworkMode() : NetworkMode.bridge;
+        return mode == NetworkMode.bridge && routesServiceConnect(task) && !task.getServiceConnectAliases().isEmpty()
+                && firewallManager != null;
+    }
+
     /** The hosts file entries that resolve the task's Service Connect aliases to its proxy; none without them. */
     private List<String> serviceConnectHostEntries(EcsTask task) {
         return routesServiceConnect(task)
@@ -1601,7 +1637,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
             return;
         }
         String taskId = extractTaskId(task.getTaskArn());
-        String helper = firewallManager.enabled()
+        // A bridge task's proxy is in a shared helper, whatever the enforcement: no ENI is built around it.
+        String helper = firewallManager.enabled() && task.getNetworkInterfaceId() != null
                 ? firewallManager.protectedNamespaceName(taskId) : firewallManager.sharedNamespaceName(taskId);
         try {
             serviceConnectProxy.refresh(task.getTaskArn(), helper, task.getServiceConnectAliases());
@@ -1638,12 +1675,29 @@ public class EcsContainerManager implements DnsClientVpcSource {
      * the task's cleanup is retried. A shared helper is also taken off the VPC network, so the ENI address
      * it holds there is free when the ENI is released.
      */
+    /** Removes a bridge task's Service Connect helper, which holds no ENI, ports or link-local address. */
+    private void removeServiceConnectHelper(EcsTaskHandle handle) {
+        try {
+            firewallManager.removeSharedNamespaceStrict(extractTaskId(handle.getTaskArn()));
+            handle.recordNamespaceHelperPending(false);
+        } catch (RuntimeException e) {
+            handle.recordNamespaceHelperPending(true);
+            throw e;
+        }
+    }
+
     private void removeNamespaceHelper(EcsTaskHandle handle) {
         if (serviceConnectProxy != null) {
             // Before the helper goes, so no refresh of its proxy's targets runs into a removed helper.
             serviceConnectProxy.forget(handle.getTaskArn());
         }
-        if (handle.getNetworkInterfaceId() == null || firewallManager == null) {
+        if (firewallManager == null) {
+            return;
+        }
+        if (handle.getNetworkInterfaceId() == null) {
+            if (handle.hasServiceConnectHelper()) {
+                removeServiceConnectHelper(handle);
+            }
             return;
         }
         boolean shared = sharedTaskNetworkOn();

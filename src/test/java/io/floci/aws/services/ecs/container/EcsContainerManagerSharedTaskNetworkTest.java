@@ -472,19 +472,78 @@ class EcsContainerManagerSharedTaskNetworkTest {
         assertEquals(Set.of(8080, 14999, 15000, 15001), EcsContainerManager.mappedPorts(definition));
     }
 
+    /**
+     * A bridge task's proxy has a helper of its own on the task's network, listening before any container starts; each
+     * container keeps its own namespace, resolves the aliases by its own hosts file and is sent to the proxy once it
+     * runs, as ECS gives each container of a bridge task a pause container and the Service Connect container its own.
+     */
     @Test
-    void aServiceConnectTaskOfABridgeDefinitionGetsNoProxy() {
+    void aServiceConnectTaskOfABridgeDefinitionGetsAProxyOfItsOwnThatEachContainerIsSentTo() {
         when(config.services().ecs().sharedTaskNetwork()).thenReturn(false);
         EcsServiceConnectProxy proxy = mock(EcsServiceConnectProxy.class);
+        List<ServiceConnectAlias> aliases = List.of(
+                new ServiceConnectAlias("orders.shop", 80, "127.255.0.1", "srv-orders"));
+        List<ServiceConnectAlias> bridgeAliases = EcsServiceConnectProxy.bridgeAliases(aliases);
+        when(proxy.startBridge(TASK_ARN, "helper-id", "172.18.0.9", bridgeAliases)).thenReturn(List.of(61000));
+        when(lifecycleManager.createAndStartEphemeral(any(), any())).thenAnswer(invocation -> {
+            verify(proxy).startBridge(TASK_ARN, "helper-id", "172.18.0.9", bridgeAliases);
+            verify(proxy, never()).redirectBridge(any(), any(), any(), any(), any());
+            return new ContainerInfo("docker-id", Map.of());
+        });
         EcsTask task = awsvpcTask();
-        task.setServiceConnectAliases(List.of(new ServiceConnectAlias("orders.shop", 80, "127.255.0.1", "srv-orders")));
+        task.setNetworkInterfaceId(null);
+        task.setServiceConnectAliases(aliases);
         TaskDefinition bridge = taskDef(null, container("app", 80));
         bridge.setNetworkMode(NetworkMode.bridge);
 
-        managerWith(proxy).startTask(task, bridge, List.of(), "us-east-1");
+        EcsTaskHandle handle = managerWith(proxy).startTask(task, bridge, List.of(), "us-east-1");
 
-        verify(proxy, never()).start(any(), any(), any(), any());
+        verify(firewallManager).createSharedNamespace(eq("ecs"), eq("abc123"), eq("000000000000"), eq("us-east-1"),
+                any(), eq(Map.of()), any(), any(), eq(List.of()), eq(List.of()));
+        verify(builder).withExtraHost("orders.shop", "240.255.0.1");
         verify(builder, never()).withNetworkMode(anyString());
+        verify(proxy).redirectBridge(TASK_ARN, "docker-id", bridgeAliases, "172.18.0.9", List.of(61000));
+        verify(proxy, never()).start(any(), any(), any(), any());
+
+        managerWith(proxy).cleanupStoppedTask(handle);
+
+        verify(firewallManager).removeSharedNamespaceStrict("abc123");
+        assertFalse(handle.isNamespaceHelperPending());
+    }
+
+    /** A bridge task's aliases are rewritten in its proxy's helper, a shared one, even under enforcement. */
+    @Test
+    void theTargetsOfABridgeTasksAliasesAreRewrittenInItsProxysHelper() {
+        when(firewallManager.enabled()).thenReturn(true);
+        when(firewallManager.sharedNamespaceName("abc123")).thenReturn("floci-ecs-shared-abc123");
+        EcsServiceConnectProxy proxy = mock(EcsServiceConnectProxy.class);
+        List<ServiceConnectAlias> aliases = List.of(
+                new ServiceConnectAlias("orders.shop", 80, "127.255.0.1", "srv-orders"));
+        EcsTask task = awsvpcTask();
+        task.setNetworkInterfaceId(null);
+        task.setServiceConnectAliases(aliases);
+
+        managerWith(proxy).refreshServiceConnectTargets(task, Set.of("srv-orders"));
+
+        verify(proxy).refresh(TASK_ARN, "floci-ecs-shared-abc123", aliases);
+    }
+
+    /** A bridge task of a service without Service Connect stays as it was: no proxy, no helper. */
+    @Test
+    void aBridgeTaskWithoutAliasesGetsNoProxy() {
+        EcsServiceConnectProxy proxy = mock(EcsServiceConnectProxy.class);
+        EcsTask task = awsvpcTask();
+        task.setNetworkInterfaceId(null);
+        task.setServiceConnectAliases(List.of());
+        TaskDefinition bridge = taskDef(null, container("app", 80));
+        bridge.setNetworkMode(NetworkMode.bridge);
+
+        EcsTaskHandle handle = managerWith(proxy).startTask(task, bridge, List.of(), "us-east-1");
+        managerWith(proxy).cleanupStoppedTask(handle);
+
+        verify(proxy, never()).startBridge(any(), any(), any(), any());
+        verify(builder, never()).withExtraHost(anyString(), anyString());
+        verify(firewallManager, never()).removeSharedNamespaceStrict(anyString());
     }
 
     @Test
