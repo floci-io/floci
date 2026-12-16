@@ -236,7 +236,10 @@ Beyond the members' names, botocore's shapes and documentation say what a member
   `project/default`; and a member it says names the resources the action the operation is checked as denies inference on
   ("To deny all inference access to resources that you specify in the modelId field, ..."), names the action's types no
   other member names through it (`through`), which the reader asks the service for: the model or inference profile a
-  Converse's `modelId` gives.
+  Converse's `modelId` gives; and a member the vendored user guide says a request gives the ARN or ID of what it reads
+  in ("specify the Amazon Resource Name (ARN) or ID of the inference profile in the inferenceProfileIdentifier field")
+  names the same way the action's types no other member names: the inference profile, system-defined or an application
+  one, GetInferenceProfile reads.
 A URI or query member can carry the same name-or-ARN alternative as a body member. An integer shape
 whose name matches an otherwise unfilled ARN variable (optionally ending in `Number`) supplies that variable, and a
 label of a REST path holding an integer fills a variable as a string member does, whatever its shape is named
@@ -4736,6 +4739,9 @@ def entry_for(operation: str, upstream: dict, formats: dict[str, str], models: d
         if specified:
             resources = with_specified_resources(operation, upstream["action"], resources, types, formats, specified,
                                                  models)
+        identified = member_sentences(operation, "identified")
+        if identified:
+            resources = with_identified_resources(operation, resources, types, formats, identified, models)
         if source is not None and "partiql" in source:
             each = item_resources(operation, item_actions(source, namespace_of(operation)), known, formats, models) \
                 or statement_resources(operation, source, known, formats, models)
@@ -5873,16 +5879,19 @@ def _left_out(resource: dict, variable: str, value: str) -> dict:
 # inference access to resources that you specify in the modelId field, you need to deny access to the
 # bedrock:InvokeModel and bedrock:InvokeModelWithResponseStream actions", `specified`); and the user guide's page on
 # inference, which of the APIs the operations are need no resource of a type ("The Converse, Invoke, and Chat
-# Completions APIs don't require a project resource", `unrequired`).
+# Completions APIs don't require a project resource", `unrequired`), and its page on viewing an inference profile,
+# which member a GetInferenceProfile request names the profile in by its ARN or ID ("specify the Amazon Resource Name
+# (ARN) or ID of the inference profile in the inferenceProfileIdentifier field", `identified`).
 # tools/aws/fetch_bedrock_runtime_required_actions.py vendors each sentence with what it names, and
-# `with_omitted_values` and `with_specified_resources` read them.
+# `with_omitted_values`, `with_specified_resources` and `with_identified_resources` read them.
 MEMBER_SOURCES = {"bedrock": fetch_bedrock_runtime_required_actions.OUTPUT}
 MEMBER_FETCHERS = {"bedrock": fetch_bedrock_runtime_required_actions}
 
 
 def member_sentences(operation: str, kind: str) -> list[dict]:
-    """The sentences of a kind (`omitted`, `specified`) the operation's namespace's vendored API reference gives on a
-    member of its request (`MEMBER_SOURCES`), each read again in the wording its fetcher takes."""
+    """The sentences of a kind (`omitted`, `specified`, `unrequired`, `identified`) the operation's namespace's vendored
+    pages give on a member of its request (`MEMBER_SOURCES`), each read again in the wording its fetcher takes: what it
+    says must be what the file records, the operation too where the sentence names it."""
     namespace, name = operation.split(":", 1)
     source = MEMBER_SOURCES.get(namespace)
     if source is None:
@@ -5891,7 +5900,8 @@ def member_sentences(operation: str, kind: str) -> list[dict]:
     fetcher = MEMBER_FETCHERS[namespace]
     for row in found:
         said = fetcher.SENTENCES[kind](row["sentence"])
-        if said is None or said != {key: value for key, value in row.items() if key not in fetcher.ROW_KEYS}:
+        if said is None or said != {key: value for key, value in row.items()
+                                    if key not in fetcher.ROW_KEYS or key in said}:
             raise ValueError(f"{operation}: the vendored sentence '{row['sentence']}' does not say what the file "
                              f"records of {row.get('member', row.get('type'))}")
     return found
@@ -5920,7 +5930,29 @@ def with_specified_resources(operation: str, checked_as: str, resources: list[di
     found = [resource for resource in resources
              if not (set(resource) == {"type", "fill"} and not resource["fill"] and resource["type"] in types
                      and not [v for v in VARIABLE_RE.findall(formats[resource["type"]]) if v not in KNOWN_VARIABLES])]
-    for row in specified:
+    return _through_unnamed(found, specified, types, formats)
+
+
+def with_identified_resources(operation: str, resources: list[dict], types: list[str], formats: dict[str, str],
+                              identified: list[dict], models: dict[str, dict]) -> list[dict]:
+    """The resources, and the types the operation's action acts on that no resource names yet, named through the member
+    the vendored user guide says a request specifies the ARN or ID of what it reads in ("To get information about an
+    inference profile, send a GetInferenceProfile request with an Amazon Bedrock control plane endpoint and specify
+    the Amazon Resource Name (ARN) or ID of the inference profile in the inferenceProfileIdentifier field"), which
+    the reader asks the service for: the profile it holds of that ARN or ID, a system-defined or an application one,
+    each of a type of its own whose ARNs share the member. A sentence naming a member the request does not have is
+    refused."""
+    members = list(_request_shapes(models, operation.split(":", 1)[1]))
+    for row in identified:
+        if row["member"] not in members:
+            raise ValueError(f"{operation}: the vendored user guide says a request names what it reads in "
+                             f"{row['member']}, but the request has no such member")
+    return _through_unnamed(list(resources), identified, types, formats)
+
+
+def _through_unnamed(found: list[dict], rows: list[dict], types: list[str], formats: dict[str, str]) -> list[dict]:
+    """The resources, and the types the action acts on that none of them names, named through each row's member."""
+    for row in rows:
         kinds = [kind for kind in types if kind in formats and not any(kind in _kinds(resource) for resource in found)]
         if kinds:
             found.append({"types": kinds, "through": row["member"]})
