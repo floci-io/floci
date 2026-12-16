@@ -1,6 +1,7 @@
 package io.floci.aws.services.bedrockruntime;
 
 import io.floci.aws.core.common.AwsArnUtils;
+import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.services.bedrockruntime.backend.InvokeModelStreamEvents;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.ScopedServiceSettingsProfile;
@@ -10,23 +11,49 @@ import io.restassured.RestAssured;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.DisabledOnOs;
 import org.junit.jupiter.api.condition.OS;
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.core.document.Document;
+import software.amazon.awssdk.http.Protocol;
+import software.amazon.awssdk.http.nio.netty.NettyNioAsyncHttpClient;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeAsyncClient;
 import software.amazon.awssdk.services.bedrockruntime.BedrockRuntimeClient;
 import software.amazon.awssdk.services.bedrockruntime.model.ContentBlock;
+import software.amazon.awssdk.services.bedrockruntime.model.ContentBlockDeltaEvent;
+import software.amazon.awssdk.services.bedrockruntime.model.ContentBlockStartEvent;
+import software.amazon.awssdk.services.bedrockruntime.model.ContentBlockStopEvent;
 import software.amazon.awssdk.services.bedrockruntime.model.ConversationRole;
 import software.amazon.awssdk.services.bedrockruntime.model.ConverseResponse;
+import software.amazon.awssdk.services.bedrockruntime.model.ConverseStreamOutput;
+import software.amazon.awssdk.services.bedrockruntime.model.ConverseStreamResponseHandler;
 import software.amazon.awssdk.services.bedrockruntime.model.Message;
+import software.amazon.awssdk.services.bedrockruntime.model.MessageStopEvent;
+import software.amazon.awssdk.services.bedrockruntime.model.StopReason;
+import software.amazon.awssdk.services.bedrockruntime.model.Tool;
+import software.amazon.awssdk.services.bedrockruntime.model.ToolConfiguration;
+import software.amazon.awssdk.services.bedrockruntime.model.ToolInputSchema;
+import software.amazon.awssdk.services.bedrockruntime.model.ToolResultBlock;
+import software.amazon.awssdk.services.bedrockruntime.model.ToolResultContentBlock;
+import software.amazon.awssdk.services.bedrockruntime.model.ToolResultStatus;
+import software.amazon.awssdk.services.bedrockruntime.model.ToolSpecification;
+import software.amazon.awssdk.services.bedrockruntime.model.ToolUseBlock;
 import software.amazon.awssdk.services.bedrockruntime.model.ValidationException;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.Socket;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 import static io.floci.aws.testing.ProcessAssertions.assertProcessGone;
@@ -42,8 +69,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
- * Bedrock Runtime with {@code backend=cli}, end to end over HTTP: configuration, routing, error
- * mapping and caller disconnects, against the fixture command in {@code bedrock-runtime/cli-fixture.sh}.
+ * Bedrock Runtime with {@code backend=cli}, end to end over HTTP: configuration, routing, tool use,
+ * error mapping and caller disconnects, against the fixture command in {@code bedrock-runtime/cli-fixture.sh}.
  */
 @QuarkusTest
 @TestProfile(ScopedServiceSettingsProfile.class)
@@ -63,6 +90,14 @@ class BedrockRuntimeCliIntegrationTest {
             """;
     private static final String CLAUDE_MODEL = "anthropic.claude-sonnet-4-5-20250929-v1:0";
     private static final String CLAUDE_SYSTEM_PROFILE = "us." + CLAUDE_MODEL;
+    private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
+    /** The model for which the fixture calls {@link #WEATHER_TOOL}, or answers once a turn carries its result. */
+    private static final String TOOL_MODEL = "cli-tool";
+    private static final String WEATHER_TOOL = "get_weather";
+    private static final String WEATHER_TOOL_USE_ID = "tooluse_fixture_1";
+    /** Where the fixture keeps the request of a {@link #TOOL_MODEL} turn that carries a tool result. */
+    private static final Path TOOL_RESULT_REQUEST_FILE =
+            ScopedServiceSettingsProfile.BEDROCK_CLI_CHILD_PID_FILE.resolveSibling("tool-result-request.json");
     private static final String ANTHROPIC_REQUEST = """
             {"anthropic_version": "bedrock-2023-05-31", "max_tokens": 64,
              "messages": [{"role": "user", "content": "hi"}]}
@@ -474,6 +509,107 @@ class BedrockRuntimeCliIntegrationTest {
         assertConverseInvalidModelIdentifier(Region.US_WEST_2, profileArn);
     }
 
+    @Test
+    void converse_returnsTheCommandsToolUseThroughTheSdk() {
+        try (BedrockRuntimeClient client = bedrockRuntime(Region.US_EAST_1)) {
+            ConverseResponse response = client.converse(request -> request.modelId(TOOL_MODEL)
+                    .toolConfig(weatherToolConfig())
+                    .messages(weatherQuestion()));
+
+            assertEquals(StopReason.TOOL_USE, response.stopReason());
+            List<ContentBlock> content = response.output().message().content();
+            assertEquals(1, content.size());
+            ToolUseBlock toolUse = content.get(0).toolUse();
+            assertEquals(WEATHER_TOOL_USE_ID, toolUse.toolUseId());
+            assertEquals(WEATHER_TOOL, toolUse.name());
+            assertEquals(Document.mapBuilder().putString("city", "Taipei").build(), toolUse.input());
+            assertEquals(7, response.usage().inputTokens());
+            assertEquals(4, response.usage().outputTokens());
+        }
+    }
+
+    @Test
+    void converseStream_forwardsTheCommandsToolUseEventsThroughTheSdk() throws Exception {
+        List<ConverseStreamOutput> events = new CopyOnWriteArrayList<>();
+        ConverseStreamResponseHandler handler = ConverseStreamResponseHandler.builder()
+                .subscriber(events::add)
+                .build();
+
+        try (BedrockRuntimeAsyncClient client = bedrockRuntimeAsync()) {
+            client.converseStream(request -> request.modelId(TOOL_MODEL)
+                    .toolConfig(weatherToolConfig())
+                    .messages(weatherQuestion()), handler)
+                    .get(30, TimeUnit.SECONDS);
+        }
+
+        assertThat(events.stream().map(ConverseStreamOutput::sdkEventType).toList(), contains(
+                ConverseStreamOutput.EventType.MESSAGE_START,
+                ConverseStreamOutput.EventType.CONTENT_BLOCK_START,
+                ConverseStreamOutput.EventType.CONTENT_BLOCK_DELTA,
+                ConverseStreamOutput.EventType.CONTENT_BLOCK_DELTA,
+                ConverseStreamOutput.EventType.CONTENT_BLOCK_STOP,
+                ConverseStreamOutput.EventType.MESSAGE_STOP,
+                ConverseStreamOutput.EventType.METADATA));
+        ContentBlockStartEvent start = (ContentBlockStartEvent) events.get(1);
+        assertEquals(0, start.contentBlockIndex());
+        assertEquals(WEATHER_TOOL_USE_ID, start.start().toolUse().toolUseId());
+        assertEquals(WEATHER_TOOL, start.start().toolUse().name());
+        String input = events.stream()
+                .filter(ContentBlockDeltaEvent.class::isInstance)
+                .map(event -> ((ContentBlockDeltaEvent) event).delta().toolUse().input())
+                .collect(Collectors.joining());
+        assertEquals("{\"city\":\"Taipei\"}", input);
+        assertEquals(0, ((ContentBlockStopEvent) events.get(4)).contentBlockIndex());
+        assertEquals(StopReason.TOOL_USE, ((MessageStopEvent) events.get(5)).stopReason());
+    }
+
+    @Test
+    void converse_sendsTheToolConfigToolUseAndToolResultOfTheNextTurnToTheCommand() throws Exception {
+        Files.createDirectories(TOOL_RESULT_REQUEST_FILE.getParent());
+        Files.deleteIfExists(TOOL_RESULT_REQUEST_FILE);
+
+        try (BedrockRuntimeClient client = bedrockRuntime(Region.US_EAST_1)) {
+            Message question = weatherQuestion();
+            Message toolCall = client.converse(request -> request.modelId(TOOL_MODEL)
+                    .toolConfig(weatherToolConfig())
+                    .messages(question)).output().message();
+            Message toolResult = Message.builder().role(ConversationRole.USER)
+                    .content(ContentBlock.fromToolResult(ToolResultBlock.builder()
+                            .toolUseId(WEATHER_TOOL_USE_ID)
+                            .status(ToolResultStatus.SUCCESS)
+                            .content(ToolResultContentBlock.fromJson(Document.mapBuilder()
+                                    .putNumber("temperature", 22)
+                                    .putString("conditions", "sunny")
+                                    .build()))
+                            .build()))
+                    .build();
+
+            ConverseResponse answer = client.converse(request -> request.modelId(TOOL_MODEL)
+                    .toolConfig(weatherToolConfig())
+                    .messages(question, toolCall, toolResult));
+
+            assertEquals(StopReason.END_TURN, answer.stopReason());
+            assertEquals("It is sunny in Taipei.", answer.output().message().content().get(0).text());
+        }
+
+        JsonNode sent = MAPPER.readTree(TOOL_RESULT_REQUEST_FILE.toFile());
+        assertEquals(1, sent.path("protocolVersion").intValue());
+        assertEquals("Converse", sent.path("operation").stringValue());
+        assertEquals(TOOL_MODEL, sent.path("modelId").stringValue());
+        assertThat(sent.path("request").path("toolConfig"), equalTo(MAPPER.readTree("""
+                {"tools": [{"toolSpec": {"name": "get_weather", "description": "Current weather in a city.",
+                  "inputSchema": {"json": {"type": "object",
+                    "properties": {"city": {"type": "string"}}, "required": ["city"]}}}}]}
+                """)));
+        assertThat(sent.path("request").path("messages"), equalTo(MAPPER.readTree("""
+                [{"role": "user", "content": [{"text": "What is the weather in Taipei?"}]},
+                 {"role": "assistant", "content": [{"toolUse": {"toolUseId": "tooluse_fixture_1",
+                   "name": "get_weather", "input": {"city": "Taipei"}}}]},
+                 {"role": "user", "content": [{"toolResult": {"toolUseId": "tooluse_fixture_1",
+                   "content": [{"json": {"temperature": 22, "conditions": "sunny"}}], "status": "success"}}]}]
+                """)));
+    }
+
     /**
      * Converse through the AWS SDK in {@code region} answers {@code modelId} with Bedrock's invalid
      * model identifier.
@@ -537,6 +673,38 @@ class BedrockRuntimeCliIntegrationTest {
 
     private static BedrockRuntimeClient bedrockRuntime(Region region) {
         return AwsTestClients.create(BedrockRuntimeClient.builder(), ACCESS_KEY, "test", region);
+    }
+
+    /** ConverseStream needs the async client; HTTP/1.1, as Floci serves the event stream over it. */
+    private static BedrockRuntimeAsyncClient bedrockRuntimeAsync() {
+        return BedrockRuntimeAsyncClient.builder()
+                .endpointOverride(URI.create("http://localhost:" + RestAssured.port))
+                .region(Region.US_EAST_1)
+                .credentialsProvider(StaticCredentialsProvider.create(AwsBasicCredentials.create(ACCESS_KEY, "test")))
+                .httpClientBuilder(NettyNioAsyncHttpClient.builder().protocol(Protocol.HTTP1_1))
+                .build();
+    }
+
+    private static ToolConfiguration weatherToolConfig() {
+        Document schema = Document.mapBuilder()
+                .putString("type", "object")
+                .putDocument("properties", Document.mapBuilder()
+                        .putDocument("city", Document.mapBuilder().putString("type", "string").build())
+                        .build())
+                .putList("required", list -> list.addString("city"))
+                .build();
+        return ToolConfiguration.builder()
+                .tools(Tool.fromToolSpec(ToolSpecification.builder()
+                        .name(WEATHER_TOOL)
+                        .description("Current weather in a city.")
+                        .inputSchema(ToolInputSchema.fromJson(schema))
+                        .build()))
+                .build();
+    }
+
+    private static Message weatherQuestion() {
+        return Message.builder().role(ConversationRole.USER)
+                .content(ContentBlock.fromText("What is the weather in Taipei?")).build();
     }
 
     /** An application inference profile ARN in this account and Region that names no profile. */
