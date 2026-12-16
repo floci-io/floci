@@ -719,7 +719,12 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 if (namespace == null && dnsVpc != null) {
                     registerContainerDnsAddresses(task.getTaskArn(), dnsVpc, dockerId);
                 }
-                if (bridgeProxy != null) {
+                if (bridgeProxy != null && exited(dockerId)) {
+                    // A one-shot container, such as an init container, that is done has no address and opens
+                    // no more connections: it needs no rule.
+                    LOG.debugv("Container {0} of ECS task {1} exited before its Service Connect rule was added; "
+                            + "it needs none", def.getName(), task.getTaskArn());
+                } else if (bridgeProxy != null) {
                     serviceConnectProxy.redirectBridge(task.getTaskArn(), bridgeProxy.helperId(), dockerId,
                             inspectContainerIp(dockerId), bridgeAliases, bridgeProxy.transportAddress(),
                             bridgeListenerPorts);
@@ -2248,6 +2253,17 @@ public class EcsContainerManager implements DnsClientVpcSource {
         tar.putArchiveEntry(entry);
         tar.write(content);
         tar.closeArchiveEntry();
+    }
+
+    /** Whether Docker reports the container {@code dockerId} as no longer running; false when it can't say. */
+    private boolean exited(String dockerId) {
+        try {
+            InspectContainerResponse.ContainerState state = lifecycleManager.getDockerClient()
+                    .inspectContainerCmd(dockerId).exec().getState();
+            return state != null && Boolean.FALSE.equals(state.getRunning());
+        } catch (RuntimeException e) {
+            return false;
+        }
     }
 
     private String inspectContainerIp(String dockerId) {

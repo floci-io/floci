@@ -485,6 +485,7 @@ class EcsContainerManagerSharedTaskNetworkTest {
                 new ServiceConnectAlias("orders.shop", 80, "127.255.0.1", "srv-orders"));
         List<ServiceConnectAlias> bridgeAliases = EcsServiceConnectProxy.bridgeAliases(aliases);
         when(proxy.startBridge(TASK_ARN, "helper-id", "172.18.0.9", bridgeAliases)).thenReturn(List.of(61000));
+        when(dockerClient.inspectContainerCmd("docker-id").exec().getState().getRunning()).thenReturn(true);
         when(lifecycleManager.createAndStartEphemeral(any(), any())).thenAnswer(invocation -> {
             verify(proxy).startBridge(TASK_ARN, "helper-id", "172.18.0.9", bridgeAliases);
             verify(proxy, never()).redirectBridge(any(), any(), any(), any(), any(), any(), any());
@@ -510,6 +511,31 @@ class EcsContainerManagerSharedTaskNetworkTest {
 
         verify(firewallManager).removeSharedNamespaceStrict("abc123");
         assertFalse(handle.isNamespaceHelperPending());
+    }
+
+    /**
+     * A container of a bridge task that is done by the time it would get its rule, such as an init container, gets
+     * none: it has no address left to list, and no connection left to send.
+     */
+    @Test
+    void aBridgeContainerThatAlreadyExitedGetsNoRule() {
+        when(config.services().ecs().sharedTaskNetwork()).thenReturn(false);
+        EcsServiceConnectProxy proxy = mock(EcsServiceConnectProxy.class);
+        List<ServiceConnectAlias> aliases = List.of(
+                new ServiceConnectAlias("orders.shop", 80, "127.255.0.1", "srv-orders"));
+        when(proxy.startBridge(any(), any(), any(), any())).thenReturn(List.of(61000));
+        when(lifecycleManager.createAndStartEphemeral(any(), any()))
+                .thenReturn(new ContainerInfo("docker-id", Map.of()));
+        when(dockerClient.inspectContainerCmd("docker-id").exec().getState().getRunning()).thenReturn(false);
+        EcsTask task = awsvpcTask();
+        task.setNetworkInterfaceId(null);
+        task.setServiceConnectAliases(aliases);
+        TaskDefinition bridge = taskDef(null, container("init", 80));
+        bridge.setNetworkMode(NetworkMode.bridge);
+
+        managerWith(proxy).startTask(task, bridge, List.of(), "us-east-1");
+
+        verify(proxy, never()).redirectBridge(any(), any(), any(), any(), any(), any(), any());
     }
 
     /** A bridge task's aliases are rewritten in its proxy's helper, a shared one, even under enforcement. */
