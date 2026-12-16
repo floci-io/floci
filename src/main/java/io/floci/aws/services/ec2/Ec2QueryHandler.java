@@ -10,6 +10,7 @@ import io.floci.aws.core.common.AwsRegionFacts;
 import io.floci.aws.core.common.Ec2ErrorResponses;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestResources;
 import io.floci.aws.core.common.SshPublicKeys;
 import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.services.ec2.Ec2InstanceTypeCatalog.CatalogDisk;
@@ -1180,9 +1181,10 @@ public class Ec2QueryHandler {
      * resource: an instant fleet is represented by the instances it launches, which keeps
      * DescribeInstances and termination behavior consistent with RunInstances.
      *
-     * <p>The EC2 Query model calls this member {@code LaunchTemplateConfigs}, while the wire
-     * location name emitted by SDK serializers is {@code LaunchTemplateConfig.N}. Accept both
-     * spellings because callers in the ecosystem use both forms.</p>
+     * <p>Its configs are read under the wire name botocore gives the operation's
+     * {@code LaunchTemplateConfigs}, as the generated IAM table reads them
+     * ({@link RequestResources#ec2WireName}), so a fleet launches from no template its
+     * authorization has not read.</p>
      */
     private Response handleCreateFleet(MultivaluedMap<String, String> p, String region) {
         String fleetType = firstNonBlank(p.getFirst("Type"), "instant");
@@ -1338,11 +1340,11 @@ public class Ec2QueryHandler {
 
     private List<FleetLaunch> parseFleetLaunches(MultivaluedMap<String, String> p, String region) {
         List<FleetLaunch> launches = new ArrayList<>();
-        for (int i = 1; ; i++) {
-            String base = fleetConfigBase(p, i);
-            if (base == null) {
-                break;
-            }
+        String configs = RequestResources.ec2WireName("ec2:CreateFleet", "LaunchTemplateConfigs")
+                .orElseThrow(() -> new IllegalStateException(
+                        "The IAM request resources table gives CreateFleet's LaunchTemplateConfigs no wire name"));
+        for (int i = 1; anyParamStartsWith(p, configs + "." + i + "."); i++) {
+            String base = configs + "." + i;
             String launchTemplateId = p.getFirst(base + ".LaunchTemplateSpecification.LaunchTemplateId");
             String launchTemplateName = p.getFirst(base + ".LaunchTemplateSpecification.LaunchTemplateName");
             String version = p.getFirst(base + ".LaunchTemplateSpecification.Version");
@@ -1434,18 +1436,6 @@ public class Ec2QueryHandler {
         }
         if (isSet(templateSubnetId)) {
             return service.requireSubnet(region, templateSubnetId).getAvailabilityZone();
-        }
-        return null;
-    }
-
-    private String fleetConfigBase(MultivaluedMap<String, String> p, int index) {
-        String singular = "LaunchTemplateConfig." + index;
-        String plural = "LaunchTemplateConfigs." + index;
-        if (anyParamStartsWith(p, singular + ".")) {
-            return singular;
-        }
-        if (anyParamStartsWith(p, plural + ".")) {
-            return plural;
         }
         return null;
     }

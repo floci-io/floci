@@ -1405,6 +1405,31 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
+     * A fleet's configs are read under the wire name botocore gives CreateFleet's list, by its handler as by its
+     * authorization: configs sent as {@code LaunchTemplateConfig.N}, ModifyFleet's name for its list, launch nothing,
+     * where they launched from a template the authorization had not read.
+     */
+    @Test
+    void createFleetLaunchesFromNoConfigItsAuthorizationDoesNotRead() {
+        String template = admin("ec2").formParam("Action", "CreateLaunchTemplate").formParam("Version", "2016-11-15")
+                .formParam("LaunchTemplateName", "res-fleet-wire-" + suffix())
+                .formParam("LaunchTemplateData.ImageId", "ami-0abcdef1234567890")
+                .formParam("LaunchTemplateData.InstanceType", "t3.micro")
+                .post("/").then().statusCode(200).extract()
+                .path("CreateLaunchTemplateResponse.launchTemplate.launchTemplateId");
+        cleanup.register(() -> admin("ec2").formParam("Action", "DeleteLaunchTemplate")
+                .formParam("Version", "2016-11-15").formParam("LaunchTemplateId", template).post("/").then()
+                .statusCode(200));
+
+        User denied = user("res-fleet-wire");
+        denied.policy(allowOn("ec2:CreateFleet", "*") + ","
+                + denyOn("ec2:CreateFleet", "arn:aws:ec2:" + REGION + ":" + ACCOUNT + ":launch-template/" + template));
+        refused(fleetDryRun(denied, "LaunchTemplateConfigs", template).post("/").then(), "ec2:CreateFleet");
+        fleetDryRun(denied, "LaunchTemplateConfig", template).post("/").then().statusCode(400)
+                .body(containsString("MissingParameter"));
+    }
+
+    /**
      * A launch is checked on what RunInstances uses beside what it names, as the Service Authorization Reference's
      * scenarios of the action require: the network interface and the root volume it makes, and the VPC's default
      * security group where it names none. The EC2 user guide's policy allowing launches from two AMIs lists
@@ -1712,6 +1737,19 @@ class IamRequestResourceEnforcementIntegrationTest {
         return user.query("ec2", "RunInstances").formParam("Version", "2016-11-15")
                 .formParam("LaunchTemplate.LaunchTemplateId", template).formParam("InstanceType", "t3.micro")
                 .formParam("MinCount", "1").formParam("MaxCount", "1").formParam("DryRun", "true");
+    }
+
+    /**
+     * A dry run of an instant CreateFleet launching one instance from {@code template}, its config sent under
+     * {@code list}.
+     */
+    private static RequestSpecification fleetDryRun(User user, String list, String template) {
+        return user.query("ec2", "CreateFleet").formParam("Version", "2016-11-15").formParam("Type", "instant")
+                .formParam(list + ".1.LaunchTemplateSpecification.LaunchTemplateId", template)
+                .formParam(list + ".1.LaunchTemplateSpecification.Version", "1")
+                .formParam("TargetCapacitySpecification.TotalTargetCapacity", "1")
+                .formParam("TargetCapacitySpecification.DefaultTargetCapacityType", "on-demand")
+                .formParam("DryRun", "true");
     }
 
     /** A dry run of a RunInstances launching one instance, as {@code user}. */

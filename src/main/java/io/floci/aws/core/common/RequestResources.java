@@ -127,6 +127,21 @@ public final class RequestResources {
         return List.copyOf(found);
     }
 
+    /**
+     * The EC2 Query wire name the generated table gives a top-level member of an EC2 operation's request, from botocore:
+     * {@code LaunchTemplateConfigs} for CreateFleet's {@code LaunchTemplateConfigs}, {@code LaunchTemplateConfig} for
+     * ModifyFleet's. A handler reading the member under it reads what the authorization reads; empty where the table
+     * reads nothing of the member.
+     */
+    public static Optional<String> ec2WireName(String operation, String member) {
+        Map<RequestResourceMembers.Member, String> members =
+                RequestResourceMembers.table().ec2Query().getOrDefault(operation, Map.of());
+        return members.entrySet().stream()
+                .filter(entry -> entry.getKey().name().equals(member))
+                .map(entry -> entry.getValue().split("\\.", 2)[0])
+                .findFirst();
+    }
+
     /** Whether {@code table} reads the operation's requests: it has an entry for it, and not an unread one. */
     static boolean readable(RequestResourceMembers.Table table, String operation) {
         return operation != null && table.operations().containsKey(operation) && !table.unread().contains(operation);
