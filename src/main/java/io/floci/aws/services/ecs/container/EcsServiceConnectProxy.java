@@ -172,6 +172,7 @@ public class EcsServiceConnectProxy {
                                   List<ServiceConnectAlias> aliases, String proxyAddress,
                                   List<Integer> listenerPorts) {
         String failure;
+        RuntimeException cause = null;
         try {
             // Loopback is the container lookup's fallback when it found no address: never the container's own.
             if (containerAddress == null || !IPV4.matcher(containerAddress).matches()
@@ -188,10 +189,12 @@ public class EcsServiceConnectProxy {
             }
             failure = nat.timedOut() ? "timed out" : nat.summary();
         } catch (RuntimeException e) {
+            // As for an awsvpc task's rules, the task runs on without them: its other containers' aliases may work.
+            cause = e;
             failure = e.getMessage();
         }
-        LOG.warnv("Could not send the Service Connect aliases of {0} to its proxy from container {1} ({2}); that "
-                + "container's aliases go nowhere", taskArn, containerId, failure);
+        LOG.warnv(cause, "Could not send the Service Connect aliases of {0} to its proxy from container {1} ({2}); "
+                + "that container's aliases go nowhere", taskArn, containerId, failure);
         return false;
     }
 
