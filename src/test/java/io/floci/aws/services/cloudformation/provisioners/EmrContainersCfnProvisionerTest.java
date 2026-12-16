@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnProvisionerFixture;
 import io.floci.aws.services.cloudformation.CloudFormationTemplateEngine;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.emrcontainers.EmrContainersService;
@@ -201,9 +202,9 @@ class EmrContainersCfnProvisionerTest {
     void aNewNamespaceReplacesTheVirtualClusterAndLeavesTheOldOneForTheCleanup() {
         when(service.createVirtualCluster(any())).thenReturn(MAPPER.createObjectNode().put("id", "vcnew")
                 .put("name", "spark").put("arn", ARN.replace(ID, "vcnew")));
-        StackResource r = provisioned();
 
-        provisioner.provision(r, json(TEMPLATE.replace("\"jobs\"", "\"etl\"")), ctx(ID, PRIOR));
+        StackResource r = CfnProvisionerFixture.provisionUpdate(provisioner, provisioned(),
+                json(TEMPLATE.replace("\"jobs\"", "\"etl\"")), ctx(ID, PRIOR));
 
         assertEquals("vcnew", r.getPhysicalId());
         assertTrue(provisioner.hasReplacementUpdate(r));

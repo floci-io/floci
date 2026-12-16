@@ -16,6 +16,7 @@ import io.floci.aws.services.batch.BatchService;
 import io.floci.aws.services.bedrock.BedrockService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreControlService;
 import io.floci.aws.services.bedrockagentcorecontrol.BedrockAgentCoreMemoryService;
+import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.AcmCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayAccountCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.ApiGatewayApiKeyCfnProvisioner;
@@ -113,6 +114,7 @@ import io.floci.aws.services.cloudformation.provisioners.LogsMetricFilterCfnProv
 import io.floci.aws.services.cloudformation.provisioners.ObservabilityAdminTelemetryEnrichmentCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.OrganizationsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.PipesCfnProvisioner;
+import io.floci.aws.services.cloudformation.provisioners.ProvisionContext;
 import io.floci.aws.services.cloudformation.provisioners.RdsCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftClusterCfnProvisioner;
 import io.floci.aws.services.cloudformation.provisioners.RedshiftEventSubscriptionCfnProvisioner;
@@ -212,6 +214,7 @@ import io.floci.aws.services.transfer.TransferService;
 import io.floci.aws.services.verifiedpermissions.VerifiedPermissionsService;
 import io.floci.aws.services.wafv2.WafV2Service;
 import org.mockito.Mockito;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.ArrayList;
@@ -234,7 +237,7 @@ import java.util.function.Function;
  * migrated type reaches the provisioner's default arm and is stubbed with a fake ARN and
  * CREATE_COMPLETE, so the test passes while provisioning nothing.
  */
-final class CfnProvisionerFixture {
+public final class CfnProvisionerFixture {
 
     private CfnProvisionerFixture() {
     }
@@ -244,6 +247,15 @@ final class CfnProvisionerFixture {
         return new CloudFormationTemplateEngine("000000000000", region, "test-stack", "stack/id",
                 Map.of(), Map.of(), Map.of(), conditions, Map.of(), mapper,
                 (Function<String, String>) name -> null);
+    }
+
+    /** Runs an update through the dispatcher with the provisioner under test as the resource's owner. */
+    public static StackResource provisionUpdate(CfnResourceProvisioner owner, StackResource previous, JsonNode props,
+                                                ProvisionContext ctx) {
+        return builder().provisioners(owner).build().provision(previous.getLogicalId(), previous.getResourceType(),
+                props, ctx.engine(), ctx.region(), ctx.accountId(), ctx.stackName(), previous.getPhysicalId(),
+                previous.getAttributes(), ctx.progress(), ctx.priorProperties(), ctx.changes(),
+                ctx.delegatedRoleBoundaryArn(), ctx.priorEngine());
     }
 
     static Builder builder() {

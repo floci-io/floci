@@ -1367,6 +1367,14 @@ it, for that reason. `unchecked:<reason>`: not decided yet, so they are not prov
 nothing restores is left `UPDATE_FAILED`. A nested stack is not in the table. A new type needs a row, and
 `CfnSchemaCoverageTest` fails without it.
 
+`src/main/resources/cloudformation/replacement-policy.tsv` records for the same types who records a replaced
+resource, so that its old physical id is deleted after the update commits and restored when it rolls back.
+`engine`: the dispatcher records it once the provisioner returns. `provisioner`: the provisioner records it itself.
+`own:<reason>`: the provisioner handles the replacement itself, for that reason. `inline:<reason>`: the provisioner still
+deletes the old resource during the update, so a later failure cannot bring it back. `unchecked:<reason>`: not read
+yet. `CfnSchemaCoverageTest` needs a row per type and pins the number of `provisioner`, `inline` and `unchecked`
+rows, which only goes down.
+
 An `AWS::Route53::RecordSetGroup` whose zone-change rollback cannot delete the records it wrote into
 the new zone first points back at its old records, so the group already matches the template the
 stack rolls back to. `ContinueUpdateRollback` retries that delete, and `DeleteStack` deletes those

@@ -2,6 +2,7 @@ package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
+import io.floci.aws.services.cloudformation.CfnProvisionerFixture;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.emr.EmrHandler;
 import io.floci.aws.services.emr.EmrService;
@@ -280,12 +281,12 @@ class EmrCfnProvisionerTest {
 
     @Test
     void anotherCoreInstanceTypeReplacesTheCluster() {
-        StackResource r = created();
+        StackResource previous = created();
         when(emr.runJobFlow(any(), eq("us-east-1"))).thenReturn(emrCluster("j-REPLACEMENT", "STARTING"));
         when(emr.describeCluster("j-REPLACEMENT")).thenReturn(emrCluster("j-REPLACEMENT", "WAITING"));
 
-        provisioner.provision(r, json(clusterProps(2, "m5.2xlarge", "")), ctx(CLUSTER_ID, clusterProps(2, "m5.xlarge",
-                "")));
+        StackResource r = CfnProvisionerFixture.provisionUpdate(provisioner, previous,
+                json(clusterProps(2, "m5.2xlarge", "")), ctx(CLUSTER_ID, clusterProps(2, "m5.xlarge", "")));
 
         assertEquals("j-REPLACEMENT", r.getPhysicalId());
         assertEquals(CLUSTER_ID, provisioner.updateCleanupPhysicalId(r));
