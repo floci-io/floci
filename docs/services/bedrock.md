@@ -180,8 +180,10 @@ pages say they require: none of them is an IAM action of its own, so a policy na
 `bedrock:Converse` or `bedrock:StartAsyncInvoke` grants nothing. A `Converse`,
 `ConverseStream`, `InvokeModel` or `InvokeModelWithResponseStream` is also checked on the
 project it names, `Converse`'s in its `projectIdentifier` and `InvokeModel`'s in its
-`X-Amzn-Bedrock-ProjectIdentifier` header, and one leaving it out on the account's default
-project, `project/default`, as their pages say. The guardrail
+`X-Amzn-Bedrock-ProjectIdentifier` header, as their pages say; one naming no project is checked
+on none, as the Bedrock user guide says "The Converse, Invoke, and Chat Completions APIs don't
+require a project resource", so a deny on `project/default` refuses only a request naming that
+project. The guardrail
 an `InvokeModel`, `InvokeModelWithResponseStream`, `Converse` or `ConverseStream` applies is its
 `bedrock:GuardrailIdentifier` condition key, its ARN followed by `:` and a numeric version or its
 ARN alone for `DRAFT`, so a policy can require a guardrail (see [IAM](iam.md)). Floci checks the
@@ -191,7 +193,7 @@ and `StartAsyncInvoke`, is checked on the foundation model or inference profile 
 names, as their pages' notes say, and an inference profile on the foundation model of each
 Region it routes to as well, as the Bedrock guide says. They are not checked on the account's
 `marketplace/model-endpoint/all-access`, which a request naming a model or a profile does not
-use, so a grant of the model and the project covers them.
+use, so a grant of the model covers them.
 
 A Bedrock or Bedrock Runtime call may also authenticate with an Amazon Bedrock API key, short-term
 or long-term, sent as `Authorization: Bearer <key>`. Under enforcement the key acts as the principal

@@ -5440,15 +5440,39 @@ OMITTED_PROJECT = {"operation": "Converse", "sentence": "If you omit projectIden
 def test_a_member_the_api_reference_says_a_request_may_leave_out_names_the_default_it_stands_for():
     project = {"type": "project", "fill": {"ResourceId": "projectIdentifier"}, "apis": ["rest-json/2023-09-30"]}
     endpoint = {"type": "bedrock-marketplace-model-endpoint", "fill": {}, "apis": ["rest-json/2023-09-30"]}
-    assert r.with_omitted_values("bedrock:Converse", [endpoint, project], [OMITTED_PROJECT]) == [endpoint, project, {
+    assert r.with_omitted_values("bedrock:Converse", [endpoint, project], [OMITTED_PROJECT], [],
+                                 CONVERSE_TYPES) == [endpoint, project, {
         "type": "project", "apis": ["rest-json/2023-09-30"], "fill": {}, "fixed": {"ResourceId": "default"},
         "when": {"projectIdentifier": [None]}}]
     # A sentence naming a member no resource of its type is filled from alone is refused, not dropped.
     with pytest.raises(ValueError, match="read no project the member alone names"):
-        r.with_omitted_values("bedrock:Converse", [endpoint], [OMITTED_PROJECT])
+        r.with_omitted_values("bedrock:Converse", [endpoint], [OMITTED_PROJECT], [], CONVERSE_TYPES)
     with pytest.raises(ValueError, match="read no project the member alone names"):
         r.with_omitted_values("bedrock:Converse", [dict(project, fill={"ResourceId": "projectIdentifier",
-                                                                       "Other": "other"})], [OMITTED_PROJECT])
+                                                                       "Other": "other"})], [OMITTED_PROJECT], [],
+                              CONVERSE_TYPES)
+
+
+CONVERSE_TYPES = ["bedrock-marketplace-model-endpoint", "foundation-model", "project"]
+UNREQUIRED_PROJECT = {"operation": "Converse", "sentence": "The Converse, Invoke, and Chat Completions APIs don't "
+                                                           "require a project resource.",
+                      "api": "Converse", "apis": ["Converse", "Invoke", "Chat Completions"], "type": "project"}
+
+
+def test_an_api_the_user_guide_says_needs_no_resource_of_a_type_acts_on_no_default_of_it():
+    # The user guide: "The Converse, Invoke, and Chat Completions APIs don't require a project resource", so a
+    # Converse naming no project acts on none, while one naming a project is still checked on it.
+    project = {"type": "project", "fill": {"ResourceId": "projectIdentifier"}, "apis": ["rest-json/2023-09-30"]}
+    endpoint = {"type": "bedrock-marketplace-model-endpoint", "fill": {}, "apis": ["rest-json/2023-09-30"]}
+    assert r.with_omitted_values("bedrock:Converse", [endpoint, project], [OMITTED_PROJECT], [UNREQUIRED_PROJECT],
+                                 CONVERSE_TYPES) == [endpoint, project]
+    # An API needing no resource of another type leaves the default the API reference gives.
+    other = dict(UNREQUIRED_PROJECT, type="guardrail")
+    assert r.with_omitted_values("bedrock:Converse", [endpoint, project], [OMITTED_PROJECT], [other],
+                                 CONVERSE_TYPES + ["guardrail"])[2]["fixed"] == {"ResourceId": "default"}
+    # A type the operation's action does not act on is refused, rather than read as nothing to leave out.
+    with pytest.raises(ValueError, match="needs no \\['guardrail'\\] resource, a type its action does not act on"):
+        r.with_omitted_values("bedrock:Converse", [endpoint, project], [OMITTED_PROJECT], [other], CONVERSE_TYPES)
 
 
 SPECIFIED_MODEL = {"operation": "Converse", "sentence": "To deny all inference access to resources that you specify in "
@@ -5472,6 +5496,21 @@ def test_the_vendored_sentences_on_a_member_are_read_again_as_their_fetcher_read
     source.write_text(json.dumps({"specified": [dict(SPECIFIED_MODEL, actions=["bedrock:InvokeModel"])]}))
     with pytest.raises(ValueError, match="does not say what the file records of modelId"):
         r.member_sentences("bedrock:Converse", "specified")
+    # The guide's sentence on the APIs needing no resource is read again too, the API it is recorded for aside.
+    source.write_text(json.dumps({"unrequired": [UNREQUIRED_PROJECT]}))
+    assert r.member_sentences("bedrock:Converse", "unrequired") == [UNREQUIRED_PROJECT]
+    source.write_text(json.dumps({"unrequired": [dict(UNREQUIRED_PROJECT, type="guardrail")]}))
+    with pytest.raises(ValueError, match="does not say what the file records of guardrail"):
+        r.member_sentences("bedrock:Converse", "unrequired")
+
+
+def test_the_vendored_table_checks_converse_and_invoke_on_the_project_they_name_and_no_default():
+    operations = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
+    for operation in ("bedrock:Converse", "bedrock:ConverseStream", "bedrock:InvokeModel",
+                      "bedrock:InvokeModelWithResponseStream"):
+        projects = [resource for resource in operations[operation]["resources"] if resource.get("type") == "project"]
+        assert projects == [{"type": "project", "fill": {"ResourceId": "projectIdentifier"},
+                             "apis": ["rest-json/2023-09-30"]}], operation
 
 
 def test_the_member_the_api_reference_says_names_what_inference_actions_deny_names_the_rest_through_its_service():
