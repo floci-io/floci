@@ -3252,7 +3252,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         synchronized (serviceLock(key)) {
             EcsServiceModel svc = services.get(key);
             if (svc == null) {
-                throw new AwsException("ServiceNotFoundException", "Service not found.", 400);
+                throw serviceNotFound();
             }
             synchronized (svc) {
                 if ("INACTIVE".equals(svc.getStatus())) {
@@ -3276,7 +3276,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         synchronized (serviceLock(key)) {
             EcsServiceModel svc = services.get(key);
             if (svc == null) {
-                throw new AwsException("ServiceNotFoundException", "Service not found.", 400);
+                throw serviceNotFound();
             }
             synchronized (svc) {
                 if ("INACTIVE".equals(svc.getStatus())) {
@@ -3804,7 +3804,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                 return clusterNotFound();
             }
             if (arn.resource().startsWith("task-definition/")) {
-                return taskDefinitionMiss("Unable to describe task definition.");
+                return taskDefinitionNotFound();
             }
         } catch (IllegalArgumentException expected) {
             // a malformed ARN safely gets the generic refusal below
@@ -6651,6 +6651,14 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return new AwsException("ClusterNotFoundException", "Cluster not found.", 400);
     }
 
+    private static AwsException serviceNotFound() {
+        return new AwsException("ServiceNotFoundException", "Service not found.", 400);
+    }
+
+    private static AwsException taskDefinitionNotFound() {
+        return taskDefinitionMiss("Unable to describe task definition.");
+    }
+
     private static AwsException taskDefinitionMiss(String message) {
         return new AwsException("ClientException", message, 400);
     }
@@ -6693,7 +6701,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     private TaskDefinition resolveTaskDefinitionOrThrow(String ref, String region) {
         TaskDefinition td = findTaskDefinition(ref, region);
         if (td == null) {
-            throw taskDefinitionMiss("Unable to describe task definition.");
+            throw taskDefinitionNotFound();
         }
         return td;
     }
@@ -6889,7 +6897,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
     private EcsServiceModel resolveServiceOrThrow(String clusterName, String serviceId, String region) {
         EcsServiceModel svc = resolveService(clusterName, serviceId, region);
         if (svc == null) {
-            throw new AwsException("ServiceNotFoundException", "Service not found.", 400);
+            throw serviceNotFound();
         }
         return svc;
     }

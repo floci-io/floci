@@ -6,7 +6,6 @@ import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
-import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 
 /**
@@ -17,8 +16,7 @@ import static org.hamcrest.Matchers.equalTo;
 @QuarkusTest
 class EcsErrorMessagesIntegrationTest {
 
-    private static final String TARGET = "AmazonEC2ContainerServiceV20141113.";
-    private static final String CT = "application/x-amz-json-1.1";
+    private static final String TARGET = "AmazonEC2ContainerServiceV20141113";
     private static final String CONTAINERS =
             "[{\"name\":\"web\",\"image\":\"nginx\",\"memory\":128}]";
 
@@ -28,8 +26,7 @@ class EcsErrorMessagesIntegrationTest {
     }
 
     private static Response call(String action, String body) {
-        return given().contentType(CT).header("X-Amz-Target", TARGET + action).body(body)
-                .when().post("/").then().extract().response();
+        return RestAssuredJsonUtils.awsAction(TARGET, action, body);
     }
 
     private static void ok(String action, String body) {
