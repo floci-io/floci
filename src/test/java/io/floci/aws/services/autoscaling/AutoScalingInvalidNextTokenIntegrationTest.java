@@ -46,6 +46,16 @@ class AutoScalingInvalidNextTokenIntegrationTest {
     }
 
     @Test
+    void aTokenWithAnXmlForbiddenCharacterStillGetsAParseableError() {
+        withGroup("515151515155", client -> {
+            AutoScalingException e = assertThrows(AutoScalingException.class,
+                    () -> client.describeScalingActivities(r -> r.nextToken("bad\u0001token")));
+            assertEquals("InvalidNextToken", e.awsErrorDetails().errorCode());
+            assertEquals("The token 'bad\uFFFDtoken' was invalid", e.awsErrorDetails().errorMessage());
+        });
+    }
+
+    @Test
     void aBlankTokenIsTakenAsAbsent() {
         withGroup("515151515153", client -> {
             assertNotNull(client.describeScalingActivities(r -> r.nextToken(" ")).activities());
