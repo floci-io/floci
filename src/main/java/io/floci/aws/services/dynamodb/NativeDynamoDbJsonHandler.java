@@ -3830,14 +3830,10 @@ public class NativeDynamoDbJsonHandler {
         return target;
     }
 
-    private static String optionalText(JsonNode request, String member) {
-        return request.hasNonNull(member) ? JsonNodes.asText(request.get(member)) : null;
-    }
-
     private Response handlePutResourcePolicy(JsonNode request, String region) {
-        String resourceArn = optionalText(request, "ResourceArn");
-        String policy = optionalText(request, "Policy");
-        String expectedRevisionId = optionalText(request, "ExpectedRevisionId");
+        String resourceArn = textOrNull(request, "ResourceArn");
+        String policy = textOrNull(request, "Policy");
+        String expectedRevisionId = textOrNull(request, "ExpectedRevisionId");
         DynamoDbResourcePolicies.requirePutConstraints(expectedRevisionId, resourceArn, policy);
         DynamoDbResourcePolicies.Target target = resourcePolicyTarget(resourceArn, region);
         JsonNode document = DynamoDbResourcePolicies.requirePolicyDocument(policy);
@@ -3851,7 +3847,7 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleGetResourcePolicy(JsonNode request, String region) {
-        String resourceArn = optionalText(request, "ResourceArn");
+        String resourceArn = textOrNull(request, "ResourceArn");
         DynamoDbResourcePolicies.requireConstraints(null, resourceArn);
         DynamoDbResourcePolicies.Target target = resourcePolicyTarget(resourceArn, region);
         DynamoDbService.ResourcePolicyResult result =
@@ -3864,8 +3860,8 @@ public class NativeDynamoDbJsonHandler {
     }
 
     private Response handleDeleteResourcePolicy(JsonNode request, String region) {
-        String resourceArn = optionalText(request, "ResourceArn");
-        String expectedRevisionId = optionalText(request, "ExpectedRevisionId");
+        String resourceArn = textOrNull(request, "ResourceArn");
+        String expectedRevisionId = textOrNull(request, "ExpectedRevisionId");
         DynamoDbResourcePolicies.requireConstraints(expectedRevisionId, resourceArn);
         DynamoDbResourcePolicies.Target target = resourcePolicyTarget(resourceArn, region);
 
