@@ -1,0 +1,243 @@
+AWS::ApiGateway::Account	unchecked:not read yet
+AWS::ApiGateway::ApiKey	unchecked:not read yet
+AWS::ApiGateway::Authorizer	own:Recreating a missing authorizer changes its id without displacing an authorizer.
+AWS::ApiGateway::BasePathMapping	inline:Provision deletes the previous mapping using its domain and base path.
+AWS::ApiGateway::Deployment	unchecked:not read yet
+AWS::ApiGateway::DomainName	inline:Provision deletes the previous domain after creating its replacement.
+AWS::ApiGateway::GatewayResponse	unchecked:not read yet
+AWS::ApiGateway::Method	provisioner
+AWS::ApiGateway::Model	provisioner
+AWS::ApiGateway::RequestValidator	provisioner
+AWS::ApiGateway::Resource	provisioner
+AWS::ApiGateway::RestApi	provisioner
+AWS::ApiGateway::Stage	own:Moving a stage to another REST API can keep its name. Cleanup also needs the prior REST API id.
+AWS::ApiGateway::UsagePlan	unchecked:not read yet
+AWS::ApiGateway::UsagePlanKey	unchecked:not read yet
+AWS::ApiGatewayV2::Api	unchecked:not read yet
+AWS::ApiGatewayV2::ApiMapping	own:The mapping checks the new cleanup record before discarding displaced domain names.
+AWS::ApiGatewayV2::Authorizer	unchecked:not read yet
+AWS::ApiGatewayV2::Deployment	unchecked:not read yet
+AWS::ApiGatewayV2::DomainName	provisioner
+AWS::ApiGatewayV2::Integration	unchecked:not read yet
+AWS::ApiGatewayV2::Route	unchecked:not read yet
+AWS::ApiGatewayV2::Stage	unchecked:not read yet
+AWS::ApiGatewayV2::VpcLink	provisioner
+AWS::AppConfig::Application	provisioner
+AWS::AppConfig::ConfigurationProfile	provisioner
+AWS::AppConfig::DeploymentStrategy	provisioner
+AWS::AppConfig::Environment	provisioner
+AWS::AppSync::ApiKey	unchecked:not read yet
+AWS::AppSync::DataSource	unchecked:not read yet
+AWS::AppSync::FunctionConfiguration	unchecked:not read yet
+AWS::AppSync::GraphQLApi	unchecked:not read yet
+AWS::AppSync::GraphQLSchema	unchecked:not read yet
+AWS::AppSync::Resolver	unchecked:not read yet
+AWS::ApplicationAutoScaling::ScalableTarget	provisioner
+AWS::ApplicationAutoScaling::ScalingPolicy	provisioner
+AWS::AutoScaling::AutoScalingGroup	own:Only an existing group is displaced on rename.
+AWS::AutoScaling::LaunchConfiguration	own:Reusing a live configuration returns before recording, even if it has the same name as a prior dispatcher stub.
+AWS::AutoScaling::LifecycleHook	unchecked:not read yet
+AWS::AutoScaling::ScalingPolicy	unchecked:not read yet
+AWS::Backup::BackupVault	unchecked:not read yet
+AWS::Batch::ComputeEnvironment	provisioner
+AWS::Batch::JobDefinition	own:A new revision of the same definition changes the ARN and keeps the prior revision active.
+AWS::Batch::JobQueue	provisioner
+AWS::Bedrock::ApplicationInferenceProfile	provisioner
+AWS::BedrockAgentCore::Memory	provisioner
+AWS::BedrockAgentCore::Runtime	provisioner
+AWS::BedrockAgentCore::RuntimeEndpoint	provisioner
+AWS::CDK::Metadata	unchecked:not read yet
+AWS::CertificateManager::Certificate	provisioner
+AWS::CloudFormation::CustomResource	own:The provider receives a Delete request with the displaced physical id and its properties.
+AWS::CloudFormation::StackSet	own:The replacement is recorded before stack instances are created, which can still fail.
+AWS::CloudFormation::WaitCondition	unchecked:not read yet
+AWS::CloudFormation::WaitConditionHandle	unchecked:not read yet
+AWS::CloudFront::CachePolicy	provisioner
+AWS::CloudFront::ConnectionGroup	provisioner
+AWS::CloudFront::Distribution	provisioner
+AWS::CloudFront::DistributionTenant	provisioner
+AWS::CloudFront::Function	provisioner
+AWS::CloudFront::KeyGroup	provisioner
+AWS::CloudFront::OriginAccessControl	provisioner
+AWS::CloudFront::OriginRequestPolicy	provisioner
+AWS::CloudFront::PublicKey	provisioner
+AWS::CloudFront::ResponseHeadersPolicy	provisioner
+AWS::CloudTrail::Trail	unchecked:not read yet
+AWS::CloudWatch::Alarm	unchecked:not read yet
+AWS::CloudWatch::CompositeAlarm	provisioner
+AWS::CloudWatch::Dashboard	provisioner
+AWS::CloudWatch::OTelEnrichment	unchecked:not read yet
+AWS::CloudWatch::ResourceMetricsConfiguration	provisioner
+AWS::CodeBuild::Project	unchecked:not read yet
+AWS::CodeDeploy::Application	provisioner
+AWS::CodeDeploy::DeploymentConfig	provisioner
+AWS::CodeDeploy::DeploymentGroup	provisioner
+AWS::CodePipeline::CustomActionType	inline:Provision deletes the previous category, provider and version after creating the new action type.
+AWS::CodePipeline::Pipeline	inline:Provision deletes the previous pipeline on rename.
+AWS::CodePipeline::Webhook	inline:Provision deletes the previous webhook on rename.
+AWS::Cognito::UserPool	provisioner
+AWS::Cognito::UserPoolClient	provisioner
+AWS::Cognito::UserPoolDomain	inline:Provision deletes the previous domain after creating its replacement.
+AWS::Cognito::UserPoolGroup	own:Moving pools can keep the group name. The group records the pool for each owed delete.
+AWS::Cognito::UserPoolIdentityProvider	own:Cleanup uses the encoded pool and provider name.
+AWS::Cognito::UserPoolResourceServer	own:Cleanup uses the encoded pool and resource server identifier.
+AWS::Cognito::UserPoolUser	own:The user reads the new cleanup record to retain the pool for each displaced user.
+AWS::Cognito::UserPoolUserToGroupAttachment	own:The attachment reads the new cleanup record to retain displaced memberships.
+AWS::Config::ConfigRule	inline:Provision attempts to delete the previous rule on rename.
+AWS::DSQL::Cluster	unchecked:not read yet
+AWS::DynamoDB::GlobalTable	own:Only the ordinary table arm sets the replacement flag. Both table arms track adoption.
+AWS::DynamoDB::Table	own:The create-only change decides replacement and rollback preserves an adopted table.
+AWS::EC2::EIP	provisioner
+AWS::EC2::EgressOnlyInternetGateway	provisioner
+AWS::EC2::FlowLog	unchecked:not read yet
+AWS::EC2::Instance	provisioner
+AWS::EC2::InternetGateway	provisioner
+AWS::EC2::KeyPair	provisioner
+AWS::EC2::LaunchTemplate	inline:Provision attempts to delete the previous template on rename.
+AWS::EC2::NatGateway	provisioner
+AWS::EC2::NetworkAcl	unchecked:not read yet
+AWS::EC2::NetworkAclEntry	unchecked:not read yet
+AWS::EC2::PrefixList	provisioner
+AWS::EC2::Route	provisioner
+AWS::EC2::RouteTable	provisioner
+AWS::EC2::SecurityGroup	unchecked:not read yet
+AWS::EC2::SecurityGroupEgress	inline:Provision revokes the previous rule after authorizing the new one.
+AWS::EC2::SecurityGroupIngress	inline:Provision revokes the previous rule after authorizing the new one.
+AWS::EC2::Subnet	provisioner
+AWS::EC2::SubnetNetworkAclAssociation	unchecked:not read yet
+AWS::EC2::SubnetRouteTableAssociation	provisioner
+AWS::EC2::VPC	provisioner
+AWS::EC2::VPCEndpoint	inline:Provision deletes the previous endpoint after creating its replacement.
+AWS::EC2::VPCGatewayAttachment	unchecked:not read yet
+AWS::ECR::Repository	provisioner
+AWS::ECS::CapacityProvider	unchecked:not read yet
+AWS::ECS::Cluster	provisioner
+AWS::ECS::ClusterCapacityProviderAssociations	unchecked:not read yet
+AWS::ECS::Service	provisioner
+AWS::ECS::TaskDefinition	provisioner
+AWS::EFS::AccessPoint	provisioner
+AWS::EFS::FileSystem	provisioner
+AWS::EFS::MountTarget	provisioner
+AWS::EKS::Cluster	own:Recreating a missing cluster records the engine's replacement decision even if the resolved name differs.
+AWS::EKS::Nodegroup	own:Updating a nodegroup with a legacy name-only id publishes the composite id for the same nodegroup.
+AWS::EMR::Cluster	engine
+AWS::EMR::InstanceFleetConfig	provisioner
+AWS::EMR::InstanceGroupConfig	provisioner
+AWS::EMR::SecurityConfiguration	provisioner
+AWS::EMR::Step	provisioner
+AWS::EMR::Studio	engine
+AWS::EMR::StudioSessionMapping	provisioner
+AWS::EMRContainers::VirtualCluster	engine
+AWS::EMRServerless::Application	engine
+AWS::ElastiCache::CacheCluster	provisioner
+AWS::ElastiCache::ReplicationGroup	provisioner
+AWS::ElastiCache::ServerlessCache	provisioner
+AWS::ElastiCache::SubnetGroup	provisioner
+AWS::ElastiCache::User	provisioner
+AWS::ElastiCache::UserGroup	provisioner
+AWS::ElasticLoadBalancingV2::Listener	provisioner
+AWS::ElasticLoadBalancingV2::ListenerCertificate	provisioner
+AWS::ElasticLoadBalancingV2::ListenerRule	provisioner
+AWS::ElasticLoadBalancingV2::LoadBalancer	provisioner
+AWS::ElasticLoadBalancingV2::TargetGroup	provisioner
+AWS::Events::ApiDestination	unchecked:not read yet
+AWS::Events::Archive	provisioner
+AWS::Events::Connection	unchecked:not read yet
+AWS::Events::EventBus	unchecked:not read yet
+AWS::Events::EventBusPolicy	unchecked:not read yet
+AWS::Events::Rule	own:Cleanup uses the bus-qualified identity and tracks adoption before applying target changes.
+AWS::EventsV2::EventBus	provisioner
+AWS::EventsV2::Subscriber	provisioner
+AWS::GuardDuty::MalwareProtectionPlan	unchecked:not read yet
+AWS::IAM::AccessKey	provisioner
+AWS::IAM::InstanceProfile	provisioner
+AWS::IAM::ManagedPolicy	unchecked:not read yet
+AWS::IAM::Policy	unchecked:not read yet
+AWS::IAM::Role	unchecked:not read yet
+AWS::IAM::User	unchecked:not read yet
+AWS::IoT::Authorizer	provisioner
+AWS::IoT::DomainConfiguration	inline:Provision disables and deletes the previous domain configuration.
+AWS::IoT::Policy	provisioner
+AWS::IoT::Thing	own:Rollback preserves a thing that already existed when CreateThing returned it.
+AWS::IoT::TopicRule	provisioner
+AWS::KMS::Alias	unchecked:not read yet
+AWS::KMS::Key	unchecked:not read yet
+AWS::Kinesis::Stream	own:Only an existing stream is displaced on rename.
+AWS::KinesisFirehose::DeliveryStream	unchecked:not read yet
+AWS::Lambda::Alias	unchecked:not read yet
+AWS::Lambda::CodeSigningConfig	provisioner
+AWS::Lambda::EventInvokeConfig	provisioner
+AWS::Lambda::EventSourceMapping	unchecked:not read yet
+AWS::Lambda::Function	inline:Provision deletes the previously named function on replacement.
+AWS::Lambda::LayerVersion	unchecked:not read yet
+AWS::Lambda::MicrovmImage	own:A reused image can change its physical id from a name to an ARN.
+AWS::Lambda::NetworkConnector	own:A reused connector can change its physical id from an id to an ARN.
+AWS::Lambda::Permission	inline:Provision removes the previous statement before adding its replacement.
+AWS::Lambda::Url	inline:Moving the URL deletes the configuration on the previous function during provision.
+AWS::Lambda::Version	unchecked:not read yet
+AWS::Lambda::WebFunction	provisioner
+AWS::Lambda::WebFunctionEndpoint	provisioner
+AWS::Lambda::WebFunctionRevision	provisioner
+AWS::Logs::LogGroup	provisioner
+AWS::Logs::LogStream	own:Cleanup addresses the stream by both group and stream name.
+AWS::Logs::MetricFilter	unchecked:not read yet
+AWS::ObservabilityAdmin::TelemetryEnrichment	unchecked:not read yet
+AWS::Organizations::Account	unchecked:not read yet
+AWS::Organizations::Organization	unchecked:not read yet
+AWS::Organizations::OrganizationalUnit	unchecked:not read yet
+AWS::Organizations::Policy	unchecked:not read yet
+AWS::Organizations::ResourcePolicy	unchecked:not read yet
+AWS::Pipes::Pipe	own:The pipe rename record tracks the prior pipe, region and cleanup attempts.
+AWS::RDS::DBCluster	provisioner
+AWS::RDS::DBClusterParameterGroup	inline:Provision deletes the previous cluster parameter group on rename.
+AWS::RDS::DBInstance	inline:Provision deletes the previous instance on rename. A storage encryption change has a separate replacement record.
+AWS::RDS::DBParameterGroup	inline:Provision deletes the previous parameter group on rename.
+AWS::RDS::DBProxy	unchecked:not read yet
+AWS::RDS::DBProxyTargetGroup	unchecked:not read yet
+AWS::RDS::DBSubnetGroup	inline:Provision deletes the previous subnet group on rename.
+AWS::Redshift::Cluster	provisioner
+AWS::Redshift::ClusterParameterGroup	provisioner
+AWS::Redshift::ClusterSecurityGroup	unchecked:not read yet
+AWS::Redshift::ClusterSubnetGroup	unchecked:not read yet
+AWS::Redshift::EventSubscription	provisioner
+AWS::RedshiftServerless::Namespace	provisioner
+AWS::RedshiftServerless::Workgroup	provisioner
+AWS::Route53::HealthCheck	provisioner
+AWS::Route53::HostedZone	own:Recreating a missing zone changes its id without displacing a zone.
+AWS::Route53::RecordSet	own:Rollback restores the prior record in its hosted zone.
+AWS::Route53::RecordSetGroup	own:A zone move keeps the group Ref and records all prior records for cleanup.
+AWS::S3::Bucket	own:Rollback preserves a bucket the account already owned.
+AWS::S3::BucketPolicy	unchecked:not read yet
+AWS::S3Vectors::Index	provisioner
+AWS::S3Vectors::VectorBucket	provisioner
+AWS::SES::ConfigurationSet	own:Recovery restores the prior tag keys before taking the replacement snapshot.
+AWS::SES::ConfigurationSetEventDestination	own:Cleanup addresses the destination by configuration set and name.
+AWS::SES::EmailIdentity	own:Recovery can restore the prior physical id and attributes before recording the new attempt.
+AWS::SES::ReceiptRule	own:Cleanup addresses the rule by rule set and name.
+AWS::SNS::Subscription	own:Subscribe can return an existing subscription ARN. Rollback uses the creation result.
+AWS::SNS::Topic	own:Rollback preserves a topic the update adopted.
+AWS::SNS::TopicPolicy	unchecked:not read yet
+AWS::SQS::Queue	provisioner
+AWS::SQS::QueuePolicy	unchecked:not read yet
+AWS::SSM::Parameter	provisioner
+AWS::SSO::Instance	provisioner
+AWS::Scheduler::Schedule	own:Cleanup addresses a schedule by group and name. Moving groups can keep the name.
+AWS::Scheduler::ScheduleGroup	provisioner
+AWS::SecretsManager::Secret	unchecked:not read yet
+AWS::SecretsManager::SecretTargetAttachment	unchecked:not read yet
+AWS::ServiceDiscovery::HttpNamespace	provisioner
+AWS::ServiceDiscovery::PrivateDnsNamespace	provisioner
+AWS::ServiceDiscovery::PublicDnsNamespace	provisioner
+AWS::ServiceDiscovery::Service	provisioner
+AWS::Signer::SigningProfile	provisioner
+AWS::StepFunctions::StateMachine	own:The state machine snapshot tracks the previous ARN and cleanup attempts.
+AWS::Transfer::Server	unchecked:not read yet
+AWS::Transfer::User	provisioner
+AWS::VerifiedPermissions::Policy	provisioner
+AWS::VerifiedPermissions::PolicyStore	unchecked:not read yet
+AWS::VerifiedPermissions::PolicyTemplate	provisioner
+AWS::WAFv2::IPSet	own:An in-place update returns before recording and preserves any pending rollback delete retry.
+AWS::WAFv2::LoggingConfiguration	provisioner
+AWS::WAFv2::WebACL	inline:Provision attempts to delete the previous ACL after creating its replacement.
+AWS::WAFv2::WebACLAssociation	provisioner
+Custom::DynamoDBReplica	unchecked:not read yet
