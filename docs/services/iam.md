@@ -641,8 +641,8 @@ resources, so the elements an identity statement must carry are not asked of one
 on `PutUserPolicy`, `PutGroupPolicy` and `PutRolePolicy`, is held to that grammar under the identity
 validator's one sentence for both cases, `Syntax errors in policy.`, and to the values the policy
 language defines: a `Version` outside `2012-10-17` and `2008-10-17` answers that same sentence, a
-statement whose `Effect` is not literally `Allow` or `Deny` answers `Syntax errors in policy.`,
-an action that no vendor prefaces answers `Actions/Conditions must be prefaced by a
+statement whose `Effect` is a string no effect spells in any case, such as `"Maybe"`, answers
+`Syntax errors in policy.`, an action that no vendor prefaces answers `Actions/Conditions must be prefaced by a
 vendor, e.g., iam, sdb, ec2, etc.`, and a resource named neither by ARN nor by `*` answers
 `Resource <value> must be in ARN format or "*".` A value that is no string names the text of that value, as the `Version` and the
 `Effect` already do, so `"Resource": 123` answers that sentence exactly as `"Resource": "123"`

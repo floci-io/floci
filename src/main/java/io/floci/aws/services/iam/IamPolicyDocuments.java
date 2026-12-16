@@ -73,10 +73,11 @@ final class IamPolicyDocuments {
     private static final String STATEMENT_WITHOUT_RESOURCES = "Policy statement must contain resources.";
 
     /**
-     * What an INLINE write refuses a statement declaring an effect the language does not define
-     * with. The managed validator words that same clause {@link #SYNTAX_ERRORS_IN_POLICY}, which is
-     * the one clause of an identity-based document the two validators do not word alike, so each
-     * passes the sentence its own callers are owed.
+     * What an INLINE write refuses a statement with whose effect is a case variant or no string
+     * ("allow", true). The managed validator words that clause {@link #SYNTAX_ERRORS_IN_POLICY},
+     * the one clause of an identity-based document the two validators still do not word alike, so
+     * each passes the sentence its own callers are owed. A string no effect spells in any case
+     * ("Maybe") is {@link #SYNTAX_ERRORS_IN_POLICY} on both.
      */
     private static final String POLICY_PARSE_FAILED = "The policy failed legacy parsing";
 
