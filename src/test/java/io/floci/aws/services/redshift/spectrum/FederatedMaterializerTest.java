@@ -17,6 +17,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.Statement;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -35,23 +36,28 @@ import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-class FederatedPostgresMaterializerTest {
+class FederatedMaterializerTest {
     private static final String ACCOUNT = "000000000000";
     private static final String CLUSTER = ACCOUNT + ":c";
     private static final String ROLE = "arn:aws:iam::000000000000:role/R";
     private static final FederatedSchemaBinding BINDING = new FederatedSchemaBinding(ACCOUNT, CLUSTER, "dev", "apg",
             FederatedEngine.POSTGRES, "orders", "sales", "localhost", 15432,
             ROLE, "arn:aws:secretsmanager:us-east-1:000000000000:secret:s");
+    private static final FederatedSchemaBinding MYSQL_BINDING = new FederatedSchemaBinding(ACCOUNT, CLUSTER, "dev",
+            "ams", FederatedEngine.MYSQL, "shop", null, "localhost", 13306,
+            ROLE, "arn:aws:secretsmanager:us-east-1:000000000000:secret:s");
 
     private FederatedTargetResolver targetResolver;
     private RecordingBackend backend;
-    private FederatedPostgresMaterializer materializer;
+    private FederatedMaterializer materializer;
     private Connection connection;
     private Statement txStatement;
     private PreparedStatement catalogStatement;
@@ -98,7 +104,7 @@ class FederatedPostgresMaterializerTest {
         backend = new RecordingBackend();
         ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class),
                 JacksonConfig.jsonMapper());
-        materializer = new FederatedPostgresMaterializer(targetResolver, metadata);
+        materializer = new FederatedMaterializer(targetResolver, metadata);
 
         connection = mock(Connection.class);
         txStatement = mock(Statement.class);
@@ -248,7 +254,7 @@ class FederatedPostgresMaterializerTest {
     void enforcesRowLimitAndCleansUpTempStagingTableOnFailure() throws Exception {
         ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class),
                 JacksonConfig.jsonMapper());
-        FederatedPostgresMaterializer limited = new FederatedPostgresMaterializer(targetResolver, metadata, 1L);
+        FederatedMaterializer limited = new FederatedMaterializer(targetResolver, metadata, 1L);
         stubSingleTableCatalog("items", "int4", "integer");
         stubDataRows(1, 2);
 
@@ -297,13 +303,13 @@ class FederatedPostgresMaterializerTest {
 
     @Test
     void swapSqlSeparatesStatementsWithoutATrailingSemicolonSoTheDoBlockParses() {
-        List<FederatedPostgresMaterializer.StagedTable> staged = List.of(
-                new FederatedPostgresMaterializer.StagedTable("k1", "\"id\" INTEGER", "pg_temp.\"s1\"",
+        List<FederatedMaterializer.StagedTable> staged = List.of(
+                new FederatedMaterializer.StagedTable("k1", "\"id\" INTEGER", "pg_temp.\"s1\"",
                         "\"apg\".\"a\"", false),
-                new FederatedPostgresMaterializer.StagedTable("k2", "\"id\" INTEGER", "pg_temp.\"s2\"",
+                new FederatedMaterializer.StagedTable("k2", "\"id\" INTEGER", "pg_temp.\"s2\"",
                         "\"apg\".\"b\"", true));
 
-        String swapSql = FederatedPostgresMaterializer.swapSql(staged);
+        String swapSql = FederatedMaterializer.swapSql(staged);
 
         assertThat(swapSql, equalTo("DROP TABLE IF EXISTS \"apg\".\"a\"; "
                 + "CREATE TABLE \"apg\".\"a\" (\"id\" INTEGER); "
@@ -498,5 +504,152 @@ class FederatedPostgresMaterializerTest {
         stubDataRows(2);
         materializer.materialize(backend, session("dev", false), BINDING, Set.of("items"), "us-east-1");
         assertThat(backend.statements.get(1), containsString("TRUNCATE \"apg\".\"items\""));
+    }
+
+    @Test
+    void materializesMysqlTableInReadCommittedReadOnlyTransactionWithStreamingFetch() throws Exception {
+        FederatedSchemaBinding mysql = new FederatedSchemaBinding(ACCOUNT, CLUSTER, "dev", "ams",
+                FederatedEngine.MYSQL, "shop", null, "localhost", 13306,
+                ROLE, "arn:aws:secretsmanager:us-east-1:000000000000:secret:s");
+        when(targetResolver.resolve(any(), anyString(), any())).thenReturn(
+                new ResolvedBackend("runtime-2", DatabaseEngine.MYSQL, "shop", "u", "p"));
+        ResultSet catalogRows = mock(ResultSet.class);
+        when(catalogRows.next()).thenReturn(true, true, true, true, false);
+        when(catalogRows.getString(1)).thenReturn("customers", "customers", "customers", "customers");
+        when(catalogRows.getString(2)).thenReturn("BASE TABLE", "BASE TABLE", "BASE TABLE", "BASE TABLE");
+        when(catalogRows.getString(3)).thenReturn("id", "active", "born", "note");
+        when(catalogRows.getString(4)).thenReturn("int", "tinyint", "date", "enum");
+        when(catalogRows.getString(5)).thenReturn("int unsigned", "tinyint(1)", "date", "enum('a','b')");
+        when(catalogRows.getString(6)).thenReturn("NO", "YES", "YES", "YES");
+        when(catalogRows.getObject(7)).thenReturn(null, null, null, 1L);
+        when(catalogRows.getObject(8)).thenReturn(10L, 3L, null, null);
+        when(catalogRows.getObject(9)).thenReturn(0L, 0L, null, null);
+        when(catalogStatement.executeQuery()).thenReturn(catalogRows);
+        ResultSet dataRows = mock(ResultSet.class);
+        when(dataRows.next()).thenReturn(true, false);
+        when(dataRows.getObject(1)).thenReturn(4294967295L);
+        when(dataRows.getObject(2)).thenReturn(1L);
+        when(dataRows.getObject(3)).thenReturn(null);
+        when(dataRows.getObject(4)).thenReturn("a");
+        when(queryStatement.executeQuery(anyString())).thenReturn(dataRows);
+
+        materializer.materialize(backend, session("dev", false), mysql, Set.of("customers"), "us-east-1");
+
+        verify(txStatement).execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED, READ ONLY");
+        verify(connection).prepareStatement(contains("information_schema.COLUMNS"));
+        verify(catalogStatement).setString(1, "shop");
+        verify(queryStatement).setFetchSize(Integer.MIN_VALUE);
+        verify(queryStatement).executeQuery("SELECT `id`, (`active` <> 0), CASE WHEN CAST(`born` AS CHAR) "
+                + "LIKE '0000-00-00%' THEN NULL ELSE CAST(`born` AS CHAR) END, CAST(`note` AS CHAR) "
+                + "FROM `shop`.`customers`");
+        verify(connection).rollback();
+        assertThat(backend.statements.get(0), containsString(
+                "(\"id\" BIGINT, \"active\" BOOLEAN, \"born\" DATE, \"note\" VARCHAR(65535))"));
+        assertThat(backend.copyPayloads.get(0), equalTo("4294967295,1,\\N,a\n"));
+        assertThat(backend.statements.get(1), containsString("CREATE TABLE \"ams\".\"customers\""));
+        assertThat(backend.statements.get(2), containsString("refresh_external_catalog(E'ams'"));
+    }
+
+    @Test
+    void refusesMysqlTimeOutsideRedshiftRange() throws Exception {
+        FederatedSchemaBinding mysql = new FederatedSchemaBinding(ACCOUNT, CLUSTER, "dev", "ams",
+                FederatedEngine.MYSQL, "shop", null, "localhost", 13306,
+                ROLE, "arn:aws:secretsmanager:us-east-1:000000000000:secret:s");
+        ResultSet catalogRows = mock(ResultSet.class);
+        when(catalogRows.next()).thenReturn(true, false);
+        when(catalogRows.getString(1)).thenReturn("shifts");
+        when(catalogRows.getString(2)).thenReturn("BASE TABLE");
+        when(catalogRows.getString(3)).thenReturn("length");
+        when(catalogRows.getString(4)).thenReturn("time");
+        when(catalogRows.getString(5)).thenReturn("time");
+        when(catalogRows.getString(6)).thenReturn("YES");
+        when(catalogStatement.executeQuery()).thenReturn(catalogRows);
+        stubDataRows("838:59:59");
+
+        SpectrumSqlException error = assertThrows(SpectrumSqlException.class,
+                () -> materializer.materialize(backend, session("dev", false), mysql, Set.of("shifts"), "us-east-1"));
+
+        assertThat(error.sqlState(), equalTo("22008"));
+        assertThat(error.getMessage(), containsString("838:59:59"));
+        verify(connection).abort(any());
+        assertThat(backend.statements.get(1), containsString("DROP TABLE IF EXISTS pg_temp.\"floci_fed_stg_"));
+    }
+
+    private void stubMysqlCatalog(String tableName, String columnName) throws Exception {
+        ResultSet catalogRows = mock(ResultSet.class);
+        when(catalogRows.next()).thenReturn(true, false);
+        when(catalogRows.getString(1)).thenReturn(tableName);
+        when(catalogRows.getString(2)).thenReturn("BASE TABLE");
+        when(catalogRows.getString(3)).thenReturn(columnName);
+        when(catalogRows.getString(4)).thenReturn("int");
+        when(catalogRows.getString(5)).thenReturn("int");
+        when(catalogRows.getString(6)).thenReturn("YES");
+        when(catalogStatement.executeQuery()).thenReturn(catalogRows);
+    }
+
+    @Test
+    void abortsTheMysqlConnectionWhenTheRowLimitIsExceededSoTheStreamIsNotDrained() throws Exception {
+        ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class),
+                JacksonConfig.jsonMapper());
+        FederatedMaterializer limited = new FederatedMaterializer(targetResolver, metadata, 1L);
+        stubMysqlCatalog("big", "id");
+        stubDataRows(1, 2, 3);
+
+        SpectrumReadException error = assertThrows(SpectrumReadException.class,
+                () -> limited.materialize(backend, session("dev", false), MYSQL_BINDING, Set.of("big"), "us-east-1"));
+
+        assertThat(error.sqlState(), equalTo("58030"));
+        verify(connection).abort(any());
+    }
+
+    @Test
+    void stopsALoadThatOutlastsTheLoadTimeout() throws Exception {
+        ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class),
+                JacksonConfig.jsonMapper());
+        FederatedMaterializer hurried = new FederatedMaterializer(targetResolver, metadata, 10L, Duration.ZERO);
+        stubMysqlCatalog("slow", "id");
+        stubDataRows(1);
+
+        SpectrumReadException error = assertThrows(SpectrumReadException.class,
+                () -> hurried.materialize(backend, session("dev", false), MYSQL_BINDING, Set.of("slow"), "us-east-1"));
+
+        assertThat(error.sqlState(), equalTo("57014"));
+        assertThat(error.getMessage(), containsString("ams.slow"));
+        verify(connection).abort(any());
+        assertThat(backend.statements.get(1), containsString("DROP TABLE IF EXISTS pg_temp.\"floci_fed_stg_"));
+    }
+
+    @Test
+    void doesNotAbortAPostgresConnectionOnFailure() throws Exception {
+        ExternalMetadataWriter metadata = new ExternalMetadataWriter(mock(GlueService.class),
+                JacksonConfig.jsonMapper());
+        FederatedMaterializer limited = new FederatedMaterializer(targetResolver, metadata, 1L);
+        stubSingleTableCatalog("items", "int4", "integer");
+        stubDataRows(1, 2);
+
+        assertThrows(SpectrumReadException.class,
+                () -> limited.materialize(backend, session("dev", false), BINDING, Set.of("items"), "us-east-1"));
+
+        verify(connection, never()).abort(any());
+    }
+
+    @Test
+    void refusesSourceNamesPostgresWouldTruncateBeforeStagingAnything() throws Exception {
+        String longTable = "t".repeat(64);
+        stubMysqlCatalog(longTable, "id");
+        SpectrumSqlException tableError = assertThrows(SpectrumSqlException.class,
+                () -> materializer.materialize(backend, session("dev", false), MYSQL_BINDING, Set.of(longTable),
+                        "us-east-1"));
+        assertThat(tableError.sqlState(), equalTo("42622"));
+
+        String longColumn = "é".repeat(32);
+        stubMysqlCatalog("wide", longColumn);
+        SpectrumSqlException columnError = assertThrows(SpectrumSqlException.class,
+                () -> materializer.materialize(backend, session("dev", false), MYSQL_BINDING, Set.of("wide"),
+                        "us-east-1"));
+        assertThat(columnError.sqlState(), equalTo("42622"));
+        assertThat(columnError.getMessage(), containsString("ams.wide"));
+
+        assertThat(backend.statements, hasSize(0));
     }
 }

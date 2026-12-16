@@ -2,7 +2,7 @@
   "_source": {
     "generator": "tools/aws/regen_iam_authorized_actions.py",
     "reference": "https://servicereference.us-east-1.amazonaws.com/",
-    "retrieved": "2026-12-14",
+    "retrieved": "2026-12-16",
     "note": "make iam-authorized-actions-verify checks every entry against AWS."
   },
   "authorizedActions": {
@@ -121,7 +121,9 @@
       "UpdateUsagePlan": "apigateway:PATCH"
     },
     "aws-marketplace": {
-      "BatchDescribeEntities": "aws-marketplace:DescribeEntity"
+      "BatchDescribeEntities": "aws-marketplace:DescribeEntity",
+      "BatchGetOffer": "aws-marketplace:GetOffer",
+      "BatchGetProduct": "aws-marketplace:GetProduct"
     },
     "batch": {
       "CancelJobs": "batch:CancelJob",
@@ -499,56 +501,21 @@
     ],
     "appsync": [
       "CreateApi",
-      "CreateApiCache",
-      "CreateApiKey",
-      "CreateDataSource",
-      "CreateFunction",
       "CreateGraphqlApi",
-      "CreateResolver",
-      "CreateType",
-      "DeleteApiCache",
-      "DeleteApiKey",
-      "DeleteDataSource",
-      "DeleteFunction",
-      "DeleteResolver",
       "DeleteResourcePolicy",
-      "DeleteType",
       "EvaluateCode",
       "EvaluateMappingTemplate",
-      "FlushApiCache",
-      "GetApiCache",
-      "GetDataSource",
       "GetDataSourceIntrospection",
-      "GetFunction",
-      "GetGraphqlApiEnvironmentVariables",
-      "GetIntrospectionSchema",
-      "GetResolver",
       "GetResourcePolicy",
-      "GetSchemaCreationStatus",
-      "GetType",
-      "ListApiKeys",
       "ListApis",
-      "ListDataSources",
       "ListDomainNames",
-      "ListFunctions",
       "ListGraphqlApis",
-      "ListResolvers",
-      "ListResolversByFunction",
       "ListResourcesForWebACL",
       "ListSourceApiAssociations",
-      "ListTypes",
       "ListTypesByAssociation",
-      "PutGraphqlApiEnvironmentVariables",
       "PutResourcePolicy",
       "SetWebACL",
-      "StartDataSourceIntrospection",
-      "StartSchemaCreation",
-      "UpdateApiCache",
-      "UpdateApiKey",
-      "UpdateDataSource",
-      "UpdateFunction",
-      "UpdateResolver",
-      "UpdateType"
+      "StartDataSourceIntrospection"
     ],
     "aps": [
       "CreateWorkspace",

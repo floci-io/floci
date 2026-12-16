@@ -4,7 +4,9 @@ import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.async.ResultCallback;
 import com.github.dockerjava.api.command.InspectContainerResponse;
 import com.github.dockerjava.api.exception.ConflictException;
+import com.github.dockerjava.api.model.Bind;
 import com.github.dockerjava.api.model.Frame;
+import com.github.dockerjava.api.model.HostConfig;
 import com.github.dockerjava.core.command.BuildImageResultCallback;
 import com.github.dockerjava.core.command.ExecStartResultCallback;
 import io.floci.aws.config.EmulatorConfig;
@@ -16,6 +18,7 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerLogStreamer;
 import io.floci.aws.core.common.docker.ContainerReachableEndpoint;
 import io.floci.aws.core.common.docker.DockerHostResolver;
+import io.floci.aws.core.common.docker.ImageCacheService;
 import io.floci.aws.core.common.docker.PortAllocator;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
@@ -77,6 +80,9 @@ class Ec2SystemdGuestDockerIntegrationTest {
 
     @Inject
     DockerHostResolver dockerHostResolver;
+
+    @Inject
+    ImageCacheService imageCacheService;
 
     @Inject
     PortAllocator portAllocator;
@@ -221,7 +227,7 @@ class Ec2SystemdGuestDockerIntegrationTest {
     }
 
     @Test
-    void systemdGuestSeesHostModulesReadOnlyInPrivateCgroupNamespace() {
+    void systemdGuestSeesHostModulesReadOnlyInPrivateCgroupNamespace() throws Exception {
         Ec2ContainerManager manager = new Ec2ContainerManager(containerBuilder, lifecycleManager,
                 mock(ContainerLogStreamer.class), mock(ContainerDetector.class), dockerHostResolver, docker,
                 portAllocator, privilegedInstancesAllowed(), mock(Ec2MetadataServer.class),
@@ -231,6 +237,9 @@ class Ec2SystemdGuestDockerIntegrationTest {
         instance.setInstanceId("i-systemd" + UUID.randomUUID().toString().replace("-", "").substring(0, 8));
         instance.setRegion(REGION);
         String modulesDir = "/lib/modules/" + docker.infoCmd().exec().getKernelVersion();
+        // Only the modprobe check depends on the host's account: a Docker VM with no module tree has nothing
+        // to modprobe, but a guest that cannot see a tree the host has is the bug under test.
+        String modulePath = hostModulePath();
         try {
             manager.launch(instance,
                     new ResolvedAmiImage(TestImages.PYTHON_ALPINE, ResolvedAmiImage.SYSTEMD_RUNTIME, false, null),
@@ -257,6 +266,17 @@ class Ec2SystemdGuestDockerIntegrationTest {
                     new String[]{"sh", "-c", "touch /lib/modules/.floci-w && rm /lib/modules/.floci-w"}, 30);
             assertEquals(0, writable.exitCode(),
                     "guest's /lib/modules outside " + modulesDir + " is not writable: " + writable.summary());
+
+            if (modulePath != null) {
+                // The bound tree is usable, not just present: modprobe resolves a module from the host's
+                // modules.dep, and the module file it lists must open (-D never touches the file).
+                String module = modulePath.replaceAll(".*/", "").replaceAll("\\..*", "");
+                ContainerExec.Result probe = ContainerExec.runMerged(docker, containerId,
+                        new String[]{"sh", "-c", "modprobe -D " + module + " && test -r " + modulesDir + "/" + modulePath},
+                        30);
+                assertEquals(0, probe.exitCode(),
+                        "guest cannot resolve and read " + modulePath + ": " + probe.summary());
+            }
 
             // A privileged guest gets its own cgroup namespace: it sits at the namespace root, and
             // Docker mounts that cgroupfs read-write so the guest's systemd can create slices.
@@ -287,6 +307,33 @@ class Ec2SystemdGuestDockerIntegrationTest {
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             }
+        }
+    }
+
+    /**
+     * The first module path in the Docker host's modules.dep for its running kernel, or null when the host has
+     * no index or an empty one. Any other failure to read it fails the test rather than skipping the check.
+     */
+    private String hostModulePath() {
+        imageCacheService.ensureImageExists(TestImages.PYTHON_ALPINE);
+        String id = docker.createContainerCmd(TestImages.PYTHON_ALPINE)
+                .withCmd("sleep", "60")
+                .withHostConfig(HostConfig.newHostConfig().withBinds(Bind.parse("/lib/modules:/m:ro")))
+                .exec().getId();
+        try {
+            docker.startContainerCmd(id).exec();
+            // Exit 3 is the explicit "no modules.dep" outcome; any other nonzero exit is a read error.
+            ContainerExec.Result dep = ContainerExec.run(docker, id, new String[]{"sh", "-c",
+                    "f=/m/$(uname -r)/modules.dep; [ -f \"$f\" ] || exit 3; sed -n '1s/:.*//p' \"$f\""}, 30);
+            assertFalse(dep.timedOut(), "host modules probe timed out: " + dep.summary());
+            if (dep.exitCode() == 3) {
+                return null;
+            }
+            assertEquals(0, dep.exitCode(), "host modules probe failed: " + dep.summary());
+            String path = dep.stdout().trim();
+            return path.isEmpty() ? null : path;
+        } finally {
+            docker.removeContainerCmd(id).withForce(true).exec();
         }
     }
 

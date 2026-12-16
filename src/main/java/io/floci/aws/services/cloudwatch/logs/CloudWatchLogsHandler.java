@@ -734,7 +734,7 @@ public class CloudWatchLogsHandler {
     private Response handlePutRetentionPolicy(JsonNode request, String region) {
         String groupName = JsonNodes.asText(request.path("logGroupName"));
         requireLogGroupName(groupName);
-        int days = JsonNodes.asInt(request.path("retentionInDays"), 0);
+        int days = Math.clamp(JsonNodes.asLong(request.path("retentionInDays"), 0), -1, Integer.MAX_VALUE);
         logsService.putRetentionPolicy(groupName, days, region);
         return Response.ok(objectMapper.createObjectNode()).build();
     }

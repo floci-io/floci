@@ -461,12 +461,12 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             "This policy has more than one version. Before you delete a policy, you must delete"
                     + " the policy's versions. The default version is deleted with the policy.";
     /**
-     * What a managed policy delete answers while an entity still has it attached, Floci's own
-     * wording rather than a recording. It is also what clearing the policy's other versions
-     * answers, since the clearing is only ever on the way to the delete.
+     * What a managed policy delete answers while an entity still has it attached, AWS's own
+     * sentence. It is also what clearing the policy's other versions answers, since the clearing
+     * is only ever on the way to the delete.
      */
     private static final String POLICY_STILL_ATTACHED =
-            "Cannot delete a policy attached to entities. Detach it first.";
+            "Cannot delete a policy attached to entities.";
     public static final String FEATURE_ROOT_CREDENTIALS = "RootCredentialsManagement";
     public static final String FEATURE_ROOT_SESSIONS = "RootSessions";
 
@@ -1177,7 +1177,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             }
             if (!user.getGroupNames().isEmpty()) {
                 throw new AwsException("DeleteConflict",
-                        "Cannot delete entity, must remove from all groups first.", 409);
+                        "Cannot delete entity, must remove users from group first.", 409);
             }
             if (loginProfiles.get(userName).isPresent()) {
                 throw new AwsException("DeleteConflict",
@@ -1448,7 +1448,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             }
             if (!group.getUserNames().isEmpty()) {
                 throw new AwsException("DeleteConflict",
-                        "Cannot delete entity, must remove all users from group first.", 409);
+                        "Cannot delete entity, must remove users from group first.", 409);
             }
             groups.delete(groupName);
             LOG.infov("Deleted IAM group: {0}", groupName);
@@ -5356,8 +5356,7 @@ public class IamService implements SessionAccountLookup, ResourceProvider {
             VirtualMfaDevice device = getVirtualMfaDevice(serialNumber);
             if (device.isAssigned()) {
                 throw new AwsException("DeleteConflict",
-                        "Cannot delete entity, must deactivate the MFA device from user "
-                                + device.getUserName() + " first.", 409);
+                        "MFA VirtualDevice in use. Must deactivate first.", 409);
             }
             virtualMfaDevices.delete(serialNumber);
         }

@@ -17,6 +17,7 @@ import io.floci.aws.services.cognito.model.UserPool;
 import io.floci.aws.services.cognito.model.UserPoolClient;
 import io.floci.aws.services.cognito.model.UserPoolDomain;
 import io.floci.aws.testing.ParallelLocks;
+import io.floci.aws.testing.SamlMetadata;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -538,6 +539,60 @@ class CognitoFederationServiceTest {
     }
 
     @Test
+    void signInKeepsTheLinkedIdentityAsRecorded() {
+        IdentityProvider provider = createProvider("ExampleSaml", "SAML",
+                Map.of("MetadataFile", SamlMetadata.forEntity("https://idp.example.test")), Map.of());
+        cognitoService.adminCreateUser(pool.getId(), "alice", Map.of("email", "alice@example.test"), "Password123!");
+        cognitoService.adminLinkProviderForUser(pool.getId(), "alice", "ExampleSaml", "saml-subject");
+        String linked = cognitoService.adminGetUser(pool.getId(), "alice").getAttributes().get("identities");
+
+        CognitoUser signedIn = cognitoService.provisionFederatedUser(pool.getId(), provider, "saml-subject",
+                "https://idp.example.test", Map.of());
+
+        assertEquals("alice", signedIn.getUsername());
+        assertEquals(linked, signedIn.getAttributes().get("identities"));
+        JsonNode identity = MAPPER.readTree(linked).get(0);
+        assertEquals("SAML", identity.path("providerType").asString());
+        assertTrue(identity.path("issuer").isNull());
+        assertEquals("false", identity.path("primary").stringValue());
+    }
+
+    @Test
+    void signInFillsInTheProviderTypeOfAnIdentityLinkedBeforeTheProviderWasRegistered() {
+        cognitoService.adminCreateUser(pool.getId(), "alice", Map.of("email", "alice@example.test"), "Password123!");
+        cognitoService.adminLinkProviderForUser(pool.getId(), "alice", "ExampleSaml", "saml-subject");
+        IdentityProvider provider = createProvider("ExampleSaml", "SAML",
+                Map.of("MetadataFile", SamlMetadata.forEntity("https://idp.example.test")), Map.of());
+
+        CognitoUser signedIn = cognitoService.provisionFederatedUser(pool.getId(), provider, "saml-subject",
+                "https://idp.example.test", Map.of());
+
+        JsonNode identities = MAPPER.readTree(signedIn.getAttributes().get("identities"));
+        assertEquals(1, identities.size());
+        assertEquals("SAML", identities.get(0).path("providerType").asString());
+        assertTrue(identities.get(0).path("issuer").isNull());
+    }
+
+    @Test
+    void signInKeepsTheValuesOfAnIdentityStoredWithBooleanAndNumber() {
+        IdentityProvider provider = createProvider("Google", "Google", Map.of("client_id", "google-client"), Map.of());
+        String username = cognitoService.provisionFederatedUser(pool.getId(), provider, "google-subject", null,
+                Map.of()).getUsername();
+        cognitoService.adminUpdateUserAttributes(pool.getId(), username, Map.of("identities", """
+                [{"userId":"google-subject","providerName":"Google","providerType":"Google","issuer":null,
+                  "primary":false,"dateCreated":1642699117273}]
+                """));
+
+        CognitoUser signedIn = cognitoService.provisionFederatedUser(pool.getId(), provider, "google-subject", null,
+                Map.of());
+
+        assertEquals(MAPPER.readTree("""
+                [{"userId":"google-subject","providerName":"Google","providerType":"Google","issuer":null,
+                  "primary":"false","dateCreated":"1642699117273"}]
+                """), MAPPER.readTree(signedIn.getAttributes().get("identities")));
+    }
+
+    @Test
     void googleProvisioningReconcilesUserLinkedViaAdminLinkProviderForUser() throws Exception {
         IdentityProvider provider = createProvider("Google", "Google", Map.of("client_id", "google-client"), Map.of());
         cognitoService.adminCreateUser(pool.getId(), "alice", Map.of("email", "alice@example.test"), "Password123!");
@@ -744,14 +799,14 @@ class CognitoFederationServiceTest {
         List<String> fieldNames = new ArrayList<>();
         identity.propertyNames().iterator().forEachRemaining(fieldNames::add);
 
-        assertEquals(List.of("userId", "providerName", "providerType", "issuer", "primary", "dateCreated"),
+        assertEquals(List.of("dateCreated", "userId", "providerName", "providerType", "issuer", "primary"),
                 fieldNames);
         assertEquals("provider-subject", identity.path("userId").asString());
         assertEquals("ExampleOidc", identity.path("providerName").asString());
         assertEquals("OIDC", identity.path("providerType").asString());
         assertEquals("https://issuer.example.test", identity.path("issuer").asString());
-        assertFalse(identity.path("primary").asBoolean());
-        assertTrue(identity.path("dateCreated").asLong() > 0L);
+        assertEquals("true", identity.path("primary").stringValue());
+        assertTrue(Long.parseLong(identity.path("dateCreated").stringValue()) > 0L);
     }
 
     private IdentityProvider createDefaultProvider() {

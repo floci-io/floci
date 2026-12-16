@@ -1,21 +1,31 @@
 package io.floci.aws.services.ecs;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudmap.CloudMapService;
 import io.floci.aws.services.cloudmap.model.Instance;
 import io.floci.aws.services.cloudmap.model.Operation;
 import io.floci.aws.services.cloudmap.model.Service;
+import io.floci.aws.services.ecs.container.EcsServiceConnectProxy;
 import io.floci.aws.services.ecs.model.Container;
+import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.EcsServiceModel;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.EcsTaskAddress;
 import io.floci.aws.services.ecs.model.NetworkBinding;
+import io.floci.aws.services.ecs.model.PortMapping;
+import io.floci.aws.services.ecs.model.ServiceConnectAlias;
+import io.floci.aws.services.ecs.model.ServiceConnectServiceResource;
+import io.floci.aws.services.ecs.model.TaskDefinition;
+import io.floci.aws.testing.ThreadStates;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.mockito.InjectSpy;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.Test;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -24,6 +34,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 /**
  * Component test for {@link EcsServiceDiscoveryRegistrar}: drives register/deregister directly
@@ -196,9 +209,10 @@ class EcsServiceDiscoveryRegistrarTest {
         EcsTask documentTask = task("172.31.0.21", "document", 8080, 8080);
         registrar.registerTask(documentTask, serviceWithRegistry(document.getArn(), "document", 8080), REGION);
 
-        registrar.evictUnrecordedInstances(documentTask, List.of(auth.getId(), document.getId()),
-                List.of(new EcsTaskAddress("172.31.0.21", null)), REGION);
+        Set<String> evicted = registrar.evictUnrecordedInstances(documentTask,
+                List.of(auth.getId(), document.getId()), List.of(new EcsTaskAddress("172.31.0.21", null)), REGION);
 
+        assertEquals(Set.of(auth.getId()), evicted, "only the service an instance left changed");
         assertEquals(List.of("elsewhere"), cloudMapService.listInstances(auth.getId()).stream()
                 .map(Instance::getInstanceId).toList());
         assertEquals(1, cloudMapService.listInstances(document.getId()).size(),
@@ -240,6 +254,338 @@ class EcsServiceDiscoveryRegistrarTest {
                 "an instance at the task's ENI address in its own VPC should be evicted");
     }
 
+    @Test
+    void registerTaskRegistersAServiceConnectEndpointWithTheAttributesEcsGives() {
+        Service endpoint = createHttpService(uniqueName("scns"), "http");
+        EcsTask task = task("172.31.25.159", "web", 80, 80);
+        task.setAvailabilityZone("us-east-1b");
+        task.setClusterArn("arn:aws:ecs:" + REGION + ":000000000000:cluster/payments");
+        task.setDeploymentId("ecs-svc/7f3a");
+        EcsServiceModel svc = serviceConnectService("web-svc", "http", null, endpoint);
+
+        registrar.registerTask(task, svc, taskDefinition("web", "http", 80), REGION);
+
+        Instance instance = cloudMapService.listInstances(endpoint.getId()).getFirst();
+        assertEquals(task.getTaskArn().substring(task.getTaskArn().lastIndexOf('/') + 1), instance.getInstanceId());
+        assertEquals(Map.of(
+                "AWS_INSTANCE_IPV4", "172.31.25.159",
+                "AWS_INSTANCE_PORT", "80",
+                "AvailabilityZone", "us-east-1b",
+                "AvailabilityZoneId", "use1-az2",
+                "DeploymentId", "arn:aws:ecs:" + REGION + ":000000000000:task-set/payments/web-svc/ecs-svc/7f3a"),
+                instance.getAttributes());
+        assertEquals(List.of(endpoint.getId()), task.getServiceDiscoveryServiceIds());
+
+        registrar.deregisterTask(task, REGION);
+        assertTrue(cloudMapService.listInstances(endpoint.getId()).isEmpty());
+    }
+
+    @Test
+    void aServiceConnectEndpointNamedByItsDiscoveryNameAdvertisesThePublishedHostPortInBridgeMode() {
+        Service endpoint = createHttpService(uniqueName("scns"), "orders");
+        EcsTask task = task(null, "api", 8080, 32771);
+        EcsServiceModel svc = serviceConnectService("api-svc", "api-port", "orders", endpoint);
+
+        registrar.registerTask(task, svc, taskDefinition("api", "api-port", 8080), REGION);
+
+        assertEquals("32771", cloudMapService.listInstances(endpoint.getId()).getFirst()
+                .getAttributes().get("AWS_INSTANCE_PORT"));
+    }
+
+    @Test
+    void aServiceConnectEntryWhosePortNameNamesNoPortMappingRegistersNothing() {
+        Service endpoint = createHttpService(uniqueName("scns"), "http");
+        EcsTask task = task("172.31.0.40", "web", 80, 80);
+        EcsServiceModel svc = serviceConnectService("web-svc", "http", null, endpoint);
+
+        assertTrue(!registrar.registersTasks(svc, taskDefinition("web", "other", 80)));
+        registrar.registerTask(task, svc, taskDefinition("web", "other", 80), REGION);
+        registrar.registerTask(task, svc, null, REGION);
+
+        assertTrue(cloudMapService.listInstances(endpoint.getId()).isEmpty());
+        assertTrue(task.getServiceDiscoveryServiceIds().isEmpty());
+    }
+
+    @Test
+    void deletingAServiceConnectEndpointDeregistersTheTasksInstancesFirst() {
+        Service endpoint = createHttpService(uniqueName("scns"), "http");
+        EcsServiceModel svc = serviceConnectService("web-svc", "http", null, endpoint);
+        EcsTask task = task("172.31.0.41", "web", 80, 80);
+        registrar.registerTask(task, svc, taskDefinition("web", "http", 80), REGION);
+
+        registrar.deleteServiceConnectServices(svc.getServiceConnectResources());
+
+        assertTrue(cloudMapService.listServices(REGION, endpoint.getNamespaceId()).isEmpty(),
+                "the Cloud Map service should be deleted while the task still runs, as ECS deletes it");
+        registrar.deregisterTask(task, REGION);
+        registrar.releaseRecordedInstances();
+    }
+
+    @Test
+    void aTaskRegisteringWhileItsEndpointIsDeletedLeavesNothingThatKeepsTheServiceFromBeingDeleted() throws Exception {
+        Service endpoint = createHttpService(uniqueName("scns"), "http");
+        EcsServiceModel svc = serviceConnectService("web-svc", "http", null, endpoint);
+        EcsTask task = task("172.31.0.42", "web", 80, 80);
+        Thread[] registering = new Thread[1];
+        // A task starts after the endpoint's instances were released and before the endpoint is deleted.
+        doAnswer(invocation -> {
+            registering[0] = new Thread(() -> registrar.registerTask(task, svc, taskDefinition("web", "http", 80),
+                    REGION));
+            registering[0].start();
+            ThreadStates.awaitBlockedOrDone(registering[0]);
+            return invocation.callRealMethod();
+        }).when(cloudMapService).deleteService(endpoint.getId());
+
+        registrar.deleteServiceConnectServices(svc.getServiceConnectResources());
+        registering[0].join(10_000);
+
+        assertTrue(cloudMapService.listServices(REGION, endpoint.getNamespaceId()).isEmpty(),
+                "the endpoint should be deleted, not kept by the starting task's instance");
+        assertTrue(task.getServiceDiscoveryServiceIds().isEmpty());
+    }
+
+    @Test
+    void reregisterTaskUpdatesARemappedEndpointWithoutEverDeregisteringIt() {
+        Service endpoint = createHttpService(uniqueName("scns"), "http");
+        Service dropped = cloudMapService.createService("dropped", endpoint.getNamespaceId(), null, null, null, null,
+                null, null, Map.of(), REGION);
+        EcsTask task = task("172.31.0.43", "web", 80, 80);
+        EcsServiceModel svc = serviceConnectService("web-svc", "http", "orders", endpoint);
+        svc.setServiceRegistries(List.of(Map.of("registryArn", dropped.getArn(), "containerName", "web",
+                "containerPort", 80)));
+        TaskDefinition taskDefinition = taskDefinition("web", "http", 80);
+        taskDefinition.getContainerDefinitions().getFirst().setPortMappings(List.of(
+                new PortMapping(80, 0, "tcp", "http", "http", null),
+                new PortMapping(9000, 0, "tcp", "admin", "http", null)));
+        registrar.registerTask(task, svc, taskDefinition, REGION);
+
+        // The same discovery name now offers the admin port, and the registry is gone.
+        svc.setServiceConnectConfiguration(Map.of("enabled", true, "services", List.of(Map.of(
+                "portName", "admin", "discoveryName", "orders", "clientAliases", List.of(Map.of("port", 8080))))));
+        svc.setServiceRegistries(List.of());
+        registrar.reregisterTask(task, svc, taskDefinition, REGION);
+
+        assertEquals("9000", cloudMapService.listInstances(endpoint.getId()).getFirst()
+                .getAttributes().get("AWS_INSTANCE_PORT"));
+        assertTrue(cloudMapService.listInstances(dropped.getId()).isEmpty());
+        verify(cloudMapService, never()).deregisterInstance(eq(endpoint.getId()), any(), any());
+        assertEquals(List.of(endpoint.getId()), task.getServiceDiscoveryServiceIds());
+    }
+
+    @Test
+    void anInstanceThatCouldNotBeDeregisteredKeepsItsRecordForTheNextRelease() {
+        Service endpoint = createHttpService(uniqueName("scns"), "http");
+        EcsServiceModel svc = serviceConnectService("web-svc", "http", null, endpoint);
+        EcsTask task = task("172.31.0.44", "web", 80, 80);
+        registrar.registerTask(task, svc, taskDefinition("web", "http", 80), REGION);
+        doThrow(new AwsException("ThrottlingException", "Rate exceeded", 400)).doCallRealMethod()
+                .when(cloudMapService).deregisterInstance(eq(endpoint.getId()), any(), any());
+
+        registrar.deleteServiceConnectServices(svc.getServiceConnectResources());
+        registrar.releaseRecordedInstances();
+
+        assertTrue(cloudMapService.listInstances(endpoint.getId()).isEmpty(),
+                "the record kept after the failed deregistration should let the next release remove the instance");
+    }
+
+    @Test
+    void reregisterTaskKeepsAnInstanceItCouldNotDeregisterForTheTasksStop() {
+        Service endpoint = createHttpService(uniqueName("scns"), "http");
+        Service dropped = cloudMapService.createService("dropped", endpoint.getNamespaceId(), null, null, null, null,
+                null, null, Map.of(), REGION);
+        EcsTask task = task("172.31.0.45", "web", 80, 80);
+        EcsServiceModel svc = serviceConnectService("web-svc", "http", null, endpoint);
+        svc.setServiceRegistries(List.of(Map.of("registryArn", dropped.getArn(), "containerName", "web",
+                "containerPort", 80)));
+        registrar.registerTask(task, svc, taskDefinition("web", "http", 80), REGION);
+        doThrow(new AwsException("ThrottlingException", "Rate exceeded", 400)).doCallRealMethod()
+                .when(cloudMapService).deregisterInstance(eq(dropped.getId()), any(), any());
+
+        svc.setServiceRegistries(List.of());
+        registrar.reregisterTask(task, svc, taskDefinition("web", "http", 80), REGION);
+        registrar.deregisterTask(task, REGION);
+
+        assertTrue(cloudMapService.listInstances(dropped.getId()).isEmpty(),
+                "the instance left behind by the failed deregistration should go when the task stops");
+    }
+
+    @Test
+    void reregisterTaskKeepsATaskInAnEndpointOnlyANewerTaskDefinitionServes() {
+        Service endpoint = createHttpService(uniqueName("scns"), "http");
+        EcsTask task = task("172.31.0.46", "web", 80, 80);
+        EcsServiceModel svc = serviceConnectService("web-svc", "http", "orders", endpoint);
+        registrar.registerTask(task, svc, taskDefinition("web", "http", 80), REGION);
+
+        // The new configuration names a port mapping only the next task definition has.
+        svc.setServiceConnectConfiguration(Map.of("enabled", true, "services", List.of(Map.of(
+                "portName", "http2", "discoveryName", "orders", "clientAliases", List.of(Map.of("port", 8080))))));
+        registrar.reregisterTask(task, svc, taskDefinition("web", "http", 80), REGION);
+
+        assertEquals(1, cloudMapService.listInstances(endpoint.getId()).size(),
+                "the old task should keep serving the endpoint until a task of the new definition replaces it");
+    }
+
+    @Test
+    void anUnexpectedFailureDeregisteringAnEndpointsInstanceDoesNotAbortTheDeletion() {
+        Service endpoint = createHttpService(uniqueName("scns"), "http");
+        EcsServiceModel svc = serviceConnectService("web-svc", "http", null, endpoint);
+        registrar.registerTask(task("172.31.0.47", "web", 80, 80), svc, taskDefinition("web", "http", 80), REGION);
+        doThrow(new IllegalStateException("storage unavailable")).doCallRealMethod()
+                .when(cloudMapService).deregisterInstance(eq(endpoint.getId()), any(), any());
+
+        registrar.deleteServiceConnectServices(svc.getServiceConnectResources());
+        registrar.releaseRecordedInstances();
+
+        assertTrue(cloudMapService.listInstances(endpoint.getId()).isEmpty());
+    }
+
+    @Test
+    void aFailedRegistrationAgainKeepsTheEarlierInstanceRecordedForTheNextRelease() {
+        Service endpoint = createHttpService(uniqueName("scns"), "http");
+        EcsServiceModel svc = serviceConnectService("web-svc", "http", null, endpoint);
+        EcsTask task = task("172.31.0.48", "web", 80, 80);
+        registrar.registerTask(task, svc, taskDefinition("web", "http", 80), REGION);
+        doThrow(new AwsException("InvalidInput", "Rejected", 400)).doCallRealMethod()
+                .when(cloudMapService).registerInstance(eq(endpoint.getId()), any(), any(), any(), any());
+
+        // A re-registration whose new instance is refused, and a process that dies before anything else runs.
+        registrar.registerTask(task, svc, taskDefinition("web", "http", 80), REGION);
+        registrar.releaseRecordedInstances();
+
+        assertTrue(cloudMapService.listInstances(endpoint.getId()).isEmpty(),
+                "the earlier instance, still registered, should stay recorded and be released");
+    }
+
+    @Test
+    void clientAliasesGivesEachAliasOfTheNamespaceItsOwnLoopbackAddress() {
+        String namespaceName = uniqueName("scns");
+        Service orders = createHttpService(namespaceName, "orders");
+        Service payments = cloudMapService.createService("payments", orders.getNamespaceId(), null, null, null, null,
+                null, null, Map.of(EcsServiceDiscoveryRegistrar.ECS_MANAGED_TAG, "true"), REGION);
+        Service elsewhere = createHttpService(uniqueName("scns"), "elsewhere");
+        String namespaceArn = registrar.namespaceArn(namespaceName, REGION);
+        // Both on port 80: one by its default name, one by the dnsName it gives.
+        EcsServiceModel ordersSvc = serviceConnectService("orders-svc", "http", "orders", orders);
+        ordersSvc.setServiceArn("arn:aws:ecs:" + REGION + ":000000000000:service/c/orders-svc");
+        ordersSvc.setServiceConnectConfiguration(Map.of("enabled", true, "services", List.of(Map.of(
+                "portName", "http", "discoveryName", "orders", "clientAliases", List.of(Map.of("port", 80))))));
+        ordersSvc.setServiceConnectNamespaceArn(namespaceArn);
+        EcsServiceModel paymentsSvc = serviceConnectService("payments-svc", "http", "payments", payments);
+        paymentsSvc.setServiceArn("arn:aws:ecs:" + REGION + ":000000000000:service/c/payments-svc");
+        paymentsSvc.setServiceConnectConfiguration(Map.of("enabled", true, "services", List.of(Map.of(
+                "portName", "http", "discoveryName", "payments",
+                "clientAliases", List.of(Map.of("port", 80, "dnsName", "pay"))))));
+        paymentsSvc.setServiceConnectNamespaceArn(namespaceArn);
+        // A client-only service, and a service of another namespace, offer no alias.
+        EcsServiceModel clientSvc = new EcsServiceModel();
+        clientSvc.setServiceArn("arn:aws:ecs:" + REGION + ":000000000000:service/c/client-svc");
+        clientSvc.setServiceConnectConfiguration(Map.of("enabled", true));
+        clientSvc.setServiceConnectNamespaceArn(namespaceArn);
+        EcsServiceModel otherSvc = serviceConnectService("other-svc", "http", "elsewhere", elsewhere);
+        otherSvc.setServiceArn("arn:aws:ecs:" + REGION + ":000000000000:service/c/other-svc");
+        otherSvc.setServiceConnectNamespaceArn(registrar.namespaceArn(
+                cloudMapService.getNamespace(elsewhere.getNamespaceId()).getName(), REGION));
+
+        List<ServiceConnectAlias> aliases = registrar.clientAliases(namespaceArn,
+                List.of(paymentsSvc, otherSvc, clientSvc, ordersSvc), REGION);
+
+        assertEquals(List.of(
+                new ServiceConnectAlias("orders." + namespaceName, 80, "127.255.0.1", orders.getId()),
+                new ServiceConnectAlias("pay", 80, "127.255.0.2", payments.getId())), aliases);
+    }
+
+    @Test
+    void aNameAliasedOnTwoPortsKeepsOneAddress() {
+        String namespaceName = uniqueName("scns");
+        Service web = createHttpService(namespaceName, "web");
+        Service admin = cloudMapService.createService("admin", web.getNamespaceId(), null, null, null, null,
+                null, null, Map.of(EcsServiceDiscoveryRegistrar.ECS_MANAGED_TAG, "true"), REGION);
+        String namespaceArn = registrar.namespaceArn(namespaceName, REGION);
+        EcsServiceModel svc = serviceConnectService("web-svc", "http", "web", web);
+        svc.setServiceArn("arn:aws:ecs:" + REGION + ":000000000000:service/c/web-svc");
+        svc.setServiceConnectConfiguration(Map.of("enabled", true, "services", List.of(
+                Map.of("portName", "http", "discoveryName", "web",
+                        "clientAliases", List.of(Map.of("port", 80, "dnsName", "app"))),
+                Map.of("portName", "admin", "discoveryName", "admin",
+                        "clientAliases", List.of(Map.of("port", 9000, "dnsName", "app"))))));
+        svc.setServiceConnectResources(List.of(new ServiceConnectServiceResource("web", web.getArn()),
+                new ServiceConnectServiceResource("admin", admin.getArn())));
+        svc.setServiceConnectNamespaceArn(namespaceArn);
+
+        assertEquals(List.of(
+                new ServiceConnectAlias("app", 80, "127.255.0.1", web.getId()),
+                new ServiceConnectAlias("app", 9000, "127.255.0.1", admin.getId())),
+                registrar.clientAliases(namespaceArn, List.of(svc), REGION));
+    }
+
+    @Test
+    void aNameInAnotherCaseIsTheSameAlias() {
+        String namespaceName = uniqueName("scns");
+        Service web = createHttpService(namespaceName, "web");
+        Service admin = cloudMapService.createService("admin", web.getNamespaceId(), null, null, null, null,
+                null, null, Map.of(EcsServiceDiscoveryRegistrar.ECS_MANAGED_TAG, "true"), REGION);
+        String namespaceArn = registrar.namespaceArn(namespaceName, REGION);
+        EcsServiceModel svc = serviceConnectService("web-svc", "http", "web", web);
+        svc.setServiceArn("arn:aws:ecs:" + REGION + ":000000000000:service/c/web-svc");
+        svc.setServiceConnectConfiguration(Map.of("enabled", true, "services", List.of(
+                Map.of("portName", "http", "discoveryName", "web",
+                        "clientAliases", List.of(Map.of("port", 80, "dnsName", "App"))),
+                Map.of("portName", "admin", "discoveryName", "admin",
+                        "clientAliases", List.of(Map.of("port", 80, "dnsName", "app"),
+                                Map.of("port", 9000, "dnsName", "app"))))));
+        svc.setServiceConnectResources(List.of(new ServiceConnectServiceResource("web", web.getArn()),
+                new ServiceConnectServiceResource("admin", admin.getArn())));
+        svc.setServiceConnectNamespaceArn(namespaceArn);
+
+        // app:80 is App:80 already; app:9000 shares App's address.
+        assertEquals(List.of(
+                new ServiceConnectAlias("App", 80, "127.255.0.1", web.getId()),
+                new ServiceConnectAlias("app", 9000, "127.255.0.1", admin.getId())),
+                registrar.clientAliases(namespaceArn, List.of(svc), REGION));
+    }
+
+    @Test
+    void anAliasOnAPortOutOfRangeResolvesNowhere() {
+        String namespaceName = uniqueName("scns");
+        Service web = createHttpService(namespaceName, "web");
+        String namespaceArn = registrar.namespaceArn(namespaceName, REGION);
+        EcsServiceModel svc = serviceConnectService("web-svc", "http", "web", web);
+        svc.setServiceArn("arn:aws:ecs:" + REGION + ":000000000000:service/c/web-svc");
+        svc.setServiceConnectConfiguration(Map.of("enabled", true, "services", List.of(Map.of(
+                "portName", "http", "discoveryName", "web",
+                "clientAliases", List.of(Map.of("port", 70000, "dnsName", "big"), Map.of("port", 0, "dnsName", "zero"),
+                        // Neither is port 80, though intValue() would make both 80.
+                        Map.of("port", 4294967376L, "dnsName", "wrapped"), Map.of("port", 80.5, "dnsName", "half"),
+                        Map.of("port", 81))))));
+        svc.setServiceConnectNamespaceArn(namespaceArn);
+
+        assertEquals(List.of(new ServiceConnectAlias("web." + namespaceName, 81, "127.255.0.1", web.getId())),
+                registrar.clientAliases(namespaceArn, List.of(svc), REGION));
+    }
+
+    @Test
+    void anAliasNameNoHostsFileCanHoldResolvesNowhere() {
+        String namespaceName = uniqueName("scns");
+        Service web = createHttpService(namespaceName, "web");
+        String namespaceArn = registrar.namespaceArn(namespaceName, REGION);
+        EcsServiceModel svc = serviceConnectService("web-svc", "http", "web", web);
+        svc.setServiceArn("arn:aws:ecs:" + REGION + ":000000000000:service/c/web-svc");
+        svc.setServiceConnectConfiguration(Map.of("enabled", true, "services", List.of(Map.of(
+                "portName", "http", "discoveryName", "web",
+                "clientAliases", List.of(Map.of("port", 80, "dnsName", "bad:name"), Map.of("port", 81))))));
+        svc.setServiceConnectNamespaceArn(namespaceArn);
+
+        assertEquals(List.of(new ServiceConnectAlias("web." + namespaceName, 81, "127.255.0.1", web.getId())),
+                registrar.clientAliases(namespaceArn, List.of(svc), REGION));
+    }
+
+    @Test
+    void theAliasAddressesFollowEcsRangeAcrossItsThirdOctet() {
+        assertEquals("127.255.0.1", EcsServiceConnectProxy.aliasAddress(0));
+        assertEquals("127.255.0.254", EcsServiceConnectProxy.aliasAddress(253));
+        assertEquals("127.255.1.1", EcsServiceConnectProxy.aliasAddress(254));
+    }
+
     /** Stands in for the process dying between the registration and anything after it. */
     private static final class ProcessKilled extends Error {
     }
@@ -250,6 +596,40 @@ class EcsServiceDiscoveryRegistrarTest {
         String namespaceId = operation.getTargets().get("NAMESPACE");
         return cloudMapService.createService(serviceName, namespaceId, null, null,
                 null, null, null, null, Map.of(), REGION);
+    }
+
+    private Service createHttpService(String namespaceName, String serviceName) {
+        Operation operation = cloudMapService.createHttpNamespace(namespaceName, null, null, Map.of(), REGION);
+        String namespaceId = operation.getTargets().get("NAMESPACE");
+        return cloudMapService.createService(serviceName, namespaceId, null, null,
+                null, null, null, null, Map.of(EcsServiceDiscoveryRegistrar.ECS_MANAGED_TAG, "true"), REGION);
+    }
+
+    /** A client-server service whose one Service Connect entry offers {@code portName} through {@code endpoint}. */
+    private static EcsServiceModel serviceConnectService(String serviceName, String portName, String discoveryName,
+                                                         Service endpoint) {
+        EcsServiceModel svc = new EcsServiceModel();
+        svc.setServiceName(serviceName);
+        svc.setServiceArn("arn:aws:ecs:" + REGION + ":000000000000:service/payments/" + serviceName);
+        Map<String, Object> entry = new LinkedHashMap<>();
+        entry.put("portName", portName);
+        if (discoveryName != null) {
+            entry.put("discoveryName", discoveryName);
+        }
+        entry.put("clientAliases", List.of(Map.of("port", 8080)));
+        svc.setServiceConnectConfiguration(Map.of("enabled", true, "services", List.of(entry)));
+        svc.setServiceConnectResources(List.of(new ServiceConnectServiceResource(
+                discoveryName != null ? discoveryName : portName, endpoint.getArn())));
+        return svc;
+    }
+
+    private static TaskDefinition taskDefinition(String containerName, String portName, int containerPort) {
+        ContainerDefinition container = new ContainerDefinition();
+        container.setName(containerName);
+        container.setPortMappings(List.of(new PortMapping(containerPort, 0, "tcp", portName, "http", null)));
+        TaskDefinition taskDefinition = new TaskDefinition();
+        taskDefinition.setContainerDefinitions(List.of(container));
+        return taskDefinition;
     }
 
     private EcsServiceModel serviceWithRegistry(String registryArn, String containerName, int containerPort) {

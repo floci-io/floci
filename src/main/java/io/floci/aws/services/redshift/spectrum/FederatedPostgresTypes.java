@@ -26,18 +26,7 @@ final class FederatedPostgresTypes {
     record SourceColumn(String name, String typeName, String typeType, String category,
                         String formattedType, boolean nullable) { }
 
-    record MappedColumn(String name, String redshiftType, boolean readAsText, boolean nullable) {
-        String selectExpression() {
-            String quoted = PostgresWire.quoteIdentifier(name);
-            return readAsText ? quoted + "::text" : quoted;
-        }
-
-        String columnDefinition() {
-            return PostgresWire.quoteIdentifier(name) + " " + redshiftType;
-        }
-    }
-
-    static MappedColumn map(SourceColumn column) {
+    static FederatedColumn map(SourceColumn column) {
         if ("A".equals(column.category()) || !"b".equals(column.typeType())) {
             return textColumn(column);
         }
@@ -59,7 +48,7 @@ final class FederatedPostgresTypes {
         };
     }
 
-    private static MappedColumn mapNumeric(SourceColumn column) {
+    private static FederatedColumn mapNumeric(SourceColumn column) {
         if (column.formattedType() != null) {
             Matcher matcher = NUMERIC_PRECISION.matcher(column.formattedType());
             if (matcher.matches()) {
@@ -73,7 +62,7 @@ final class FederatedPostgresTypes {
         return textColumn(column);
     }
 
-    private static MappedColumn mapBpchar(SourceColumn column) {
+    private static FederatedColumn mapBpchar(SourceColumn column) {
         if (column.formattedType() != null) {
             Matcher matcher = CHAR_LENGTH.matcher(column.formattedType());
             if (matcher.matches()) {
@@ -82,14 +71,14 @@ final class FederatedPostgresTypes {
                     return nativeColumn(column, "CHAR(" + length + ")");
                 }
                 if (length > MAX_CHAR_BYTES && length <= MAX_VARCHAR_BYTES) {
-                    return new MappedColumn(column.name(), "VARCHAR(" + length + ")", true, column.nullable());
+                    return textColumn(column, "VARCHAR(" + length + ")");
                 }
             }
         }
         return textColumn(column);
     }
 
-    private static MappedColumn mapVarchar(SourceColumn column) {
+    private static FederatedColumn mapVarchar(SourceColumn column) {
         if (column.formattedType() != null) {
             Matcher matcher = VARCHAR_LENGTH.matcher(column.formattedType());
             if (matcher.matches()) {
@@ -102,15 +91,17 @@ final class FederatedPostgresTypes {
         return textColumn(column);
     }
 
-    private static MappedColumn nativeColumn(SourceColumn column, String redshiftType) {
-        return new MappedColumn(column.name(), redshiftType, false, column.nullable());
+    private static FederatedColumn nativeColumn(SourceColumn column, String redshiftType) {
+        return new FederatedColumn(column.name(), redshiftType, PostgresWire.quoteIdentifier(column.name()), false,
+                column.nullable());
     }
 
-    private static MappedColumn textColumn(SourceColumn column) {
+    private static FederatedColumn textColumn(SourceColumn column) {
         return textColumn(column, "VARCHAR(" + MAX_VARCHAR_BYTES + ")");
     }
 
-    private static MappedColumn textColumn(SourceColumn column, String redshiftType) {
-        return new MappedColumn(column.name(), redshiftType, true, column.nullable());
+    private static FederatedColumn textColumn(SourceColumn column, String redshiftType) {
+        return new FederatedColumn(column.name(), redshiftType,
+                PostgresWire.quoteIdentifier(column.name()) + "::text", true, column.nullable());
     }
 }

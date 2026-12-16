@@ -598,11 +598,16 @@ public class EventBridgeHandler {
         String namePrefix = JsonNodes.asText(request.path("NamePrefix"), null);
         String eventSourceArn = JsonNodes.asText(request.path("EventSourceArn"), null);
         ArchiveState state = parseArchiveState(JsonNodes.asText(request.path("State"), null));
-        List<Archive> archives = eventBridgeService.listArchives(namePrefix, eventSourceArn, state, region);
+        PaginatedResult<Archive> page = eventBridgeService.listArchives(namePrefix, eventSourceArn, state,
+                readLimit(request.path("Limit")),
+                Pagination.parseNextToken(request, "NextToken", "SerializationException"), region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode archivesArray = response.putArray("Archives");
-        for (Archive archive : archives) {
+        for (Archive archive : page.items()) {
             archivesArray.add(buildArchiveNode(archive, false));
+        }
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
         }
         return Response.ok(response).build();
     }
@@ -820,11 +825,16 @@ public class EventBridgeHandler {
         String namePrefix = JsonNodes.asText(request.path("NamePrefix"), null);
         String eventSourceArn = JsonNodes.asText(request.path("EventSourceArn"), null);
         ReplayState state = parseReplayState(JsonNodes.asText(request.path("State"), null));
-        List<Replay> replays = eventBridgeService.listReplays(namePrefix, eventSourceArn, state, region);
+        PaginatedResult<Replay> page = eventBridgeService.listReplays(namePrefix, eventSourceArn, state,
+                readLimit(request.path("Limit")),
+                Pagination.parseNextToken(request, "NextToken", "SerializationException"), region);
         ObjectNode response = objectMapper.createObjectNode();
         ArrayNode replaysArray = response.putArray("Replays");
-        for (Replay replay : replays) {
+        for (Replay replay : page.items()) {
             replaysArray.add(buildReplayNode(replay, false));
+        }
+        if (page.nextToken() != null) {
+            response.put("NextToken", page.nextToken());
         }
         return Response.ok(response).build();
     }

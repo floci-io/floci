@@ -16,7 +16,7 @@
         <maven.compiler.release>25</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <quarkus.platform.version>4.0.1</quarkus.platform.version>
-        <floci-core.version>0.1.0</floci-core.version>
+        <floci-core.version>0.2.0</floci-core.version>
         <jackson.version>3.1.9</jackson.version>
         <!-- Jackson 2 stays on the classpath for libraries built on it (docker-java, swagger-parser,
              apicurio, the Kubernetes client); this keeps it at the version those were tested with. -->
@@ -162,6 +162,13 @@
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
             <artifactId>quicksight</artifactId>
+            <version>${aws.sdk.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <!-- BedrockRuntimeCliIntegrationTest streams ConverseStream through the SDK's async client. -->
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>netty-nio-client</artifactId>
             <version>${aws.sdk.version}</version>
             <scope>test</scope>
         </dependency>

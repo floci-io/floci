@@ -59,7 +59,11 @@ delivers the default notification AWS sends: an EventBridge-style event with
 `detail-type` `Scheduled Event`, `source` `aws.scheduler`, the schedule's
 account, region, and ARN (in `resources`), the occurrence time, and `detail`
 set to the string `"{}"`. The event `id` is stable per occurrence, so retries
-and the dead-letter body carry the same event. A Step Functions target starts
+and the dead-letter body carry the same event. An EventBridge target without
+`Input` gets the detail `{}` instead, and an ECS target runs its task without
+overrides. An ECS target's `Input` is the RunTask `overrides`, in the ECS API's
+camelCase form. Its tasks are started by `chronos-schedule/<schedule name>`, in
+the configured `Group`. A Step Functions target starts
 an asynchronous execution with that payload as its input. Scheduler delivery
 succeeds when `StartExecution` is accepted; a later workflow failure does not
 trigger Scheduler retries.
@@ -129,8 +133,10 @@ request in alphabetical order, as AWS writes it: SQS `MessageBody`,
 `MessageGroupId` for FIFO queues and `QueueUrl`, Lambda `FunctionName`,
 `InvocationType` and `Payload`, SNS `Message` and `TopicArn`, Step Functions
 `Input`, `Name` and `StateMachineArn`, EventBridge `Entries` with the event bus
-ARN as `EventBusName`, and ECS `Cluster`, `Count` and `TaskDefinition` with the
-configured `Group`, `LaunchType` and `NetworkConfiguration`. Non-JSON input of
+ARN as `EventBusName`, and ECS `Cluster`, `Count`, `StartedBy` and
+`TaskDefinition` with the configured `Group`, `LaunchType` and
+`NetworkConfiguration`. An ECS `Input` is written as `Overrides`, its members
+capitalized and in alphabetical order. Non-JSON input of
 a universal target is encoded as a JSON string field.
 
 ## CloudFormation

@@ -1,5 +1,6 @@
 package io.floci.aws.services.ecs;
 
+import io.floci.aws.core.common.AvailabilityZoneIds;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RequestScopes;
@@ -11,13 +12,18 @@ import io.floci.aws.services.cloudmap.model.Instance;
 import io.floci.aws.services.cloudmap.model.Namespace;
 import io.floci.aws.services.cloudmap.model.Service;
 import io.floci.aws.services.ecs.container.EcsContainerManager;
+import io.floci.aws.services.ecs.container.EcsServiceConnectProxy;
 import io.floci.aws.services.ecs.model.Container;
+import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.EcsRegisteredInstances;
 import io.floci.aws.services.ecs.model.EcsServiceModel;
 import io.floci.aws.services.ecs.model.EcsTask;
 import io.floci.aws.services.ecs.model.EcsTaskAddress;
 import io.floci.aws.services.ecs.model.NetworkBinding;
+import io.floci.aws.services.ecs.model.PortMapping;
+import io.floci.aws.services.ecs.model.ServiceConnectAlias;
 import io.floci.aws.services.ecs.model.ServiceConnectServiceResource;
+import io.floci.aws.services.ecs.model.TaskDefinition;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -26,12 +32,15 @@ import tools.jackson.core.type.TypeReference;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -49,7 +58,8 @@ import java.util.regex.Pattern;
  * three members read here are the ones AWS uses to place the instance.
  * <p>
  * It also creates and deletes the Cloud Map services behind a Service Connect configuration's
- * endpoints, in the namespace the ECS service joined.
+ * endpoints, in the namespace the ECS service joined, and registers each running task of the
+ * service as an instance of them, as ECS does.
  */
 @ApplicationScoped
 public class EcsServiceDiscoveryRegistrar {
@@ -62,6 +72,10 @@ public class EcsServiceDiscoveryRegistrar {
     private final AccountAwareStorageBackend<EcsRegisteredInstances> ledger;
     // namespace ARN → held while a service's Service Connect discovery names are checked and taken
     private final StripedLocks serviceConnectNamespaceLocks = new StripedLocks(256);
+    // Cloud Map service id → held while a task registers in it, and while its instances are released and it is deleted
+    private final StripedLocks cloudMapServiceLocks = new StripedLocks(256);
+    // task ARN → held while its ledger record is read and written back
+    private final StripedLocks ledgerLocks = new StripedLocks(256);
 
     /** The most characters a label of a Cloud Map service name holds. */
     private static final int MAX_LABEL = 63;
@@ -69,6 +83,8 @@ public class EcsServiceDiscoveryRegistrar {
     static final String ECS_MANAGED_TAG = "AmazonECSManaged";
     /** A discovery name ECS takes: up to 64 lowercase letters, numbers, underscores and hyphens, no hyphen first. */
     private static final Pattern DISCOVERY_NAME = Pattern.compile("[a-z0-9_][a-z0-9_-]{0,63}");
+    /** A client alias name a hosts file entry can carry. */
+    private static final Pattern HOST_NAME = Pattern.compile("[A-Za-z0-9_]([A-Za-z0-9_.-]{0,252}[A-Za-z0-9_])?");
     /** ECS's answer for a discovery name outside {@link #DISCOVERY_NAME} (measured on AWS). */
     static final String INVALID_DISCOVERY_NAME = "The discovery name that you provided is invalid. This must be "
             + "unique within the AWS Cloud Map namespace. Up to 64 characters are allowed. The characters can "
@@ -84,12 +100,22 @@ public class EcsServiceDiscoveryRegistrar {
                 new TypeReference<Map<String, EcsRegisteredInstances>>() {});
     }
 
-    /**
-     * Registers the task as a Cloud Map instance of every service registry the ECS service declares.
-     * The registrations are recorded before they are made, so a process killed in between still
-     * leaves a record for the next run to release; releasing one that never registered is harmless.
-     */
+    /** As below, without the task definition, so without the Service Connect endpoints. */
     public void registerTask(EcsTask task, EcsServiceModel svc, String region) {
+        registerTask(task, svc, null, region);
+    }
+
+    /**
+     * Registers the task as a Cloud Map instance of every service registry the ECS service declares,
+     * and of the Cloud Map service behind each of its Service Connect endpoints ({@link
+     * #serviceConnectEndpoints}). The registrations are recorded before they are made, so a process
+     * killed in between still leaves a record for the next run to release; releasing one that never
+     * registered is harmless.
+     *
+     * @return the Cloud Map services the task was to register in
+     */
+    public Set<String> registerTask(EcsTask task, EcsServiceModel svc, TaskDefinition taskDefinition,
+                                    String region) {
         String instanceId = instanceId(task);
         Map<String, Map<String, String>> planned = new LinkedHashMap<>();
         for (Map<String, Object> registry : registries(svc)) {
@@ -105,16 +131,35 @@ public class EcsServiceDiscoveryRegistrar {
             }
             planned.putIfAbsent(cloudMapServiceId, attributes);
         }
+        for (ServiceConnectEndpoint endpoint : serviceConnectEndpoints(svc, taskDefinition)) {
+            Map<String, String> attributes = serviceConnectAttributes(task, svc, endpoint, region);
+            if (attributes.isEmpty()) {
+                LOG.warnv("ECS task {0} has no address to register into Cloud Map service {1}",
+                        task.getTaskArn(), endpoint.cloudMapServiceId());
+                continue;
+            }
+            planned.putIfAbsent(endpoint.cloudMapServiceId(), attributes);
+        }
         String taskArn = task.getTaskArn();
+        // Registering only ever adds: what the task's record and list already hold stays in them, since its instance
+        // is still there. Only reregisterTask takes a Cloud Map service out, once the task is deregistered from it.
+        Set<String> recordedBefore = new LinkedHashSet<>();
         if (!planned.isEmpty() && taskArn != null) {
-            ledger.put(taskArn, new EcsRegisteredInstances(region, instanceId, List.copyOf(planned.keySet())));
+            synchronized (ledgerLocks.lockFor(taskArn)) {
+                ledger.get(taskArn).map(EcsRegisteredInstances::cloudMapServiceIds).ifPresent(recordedBefore::addAll);
+                Set<String> recorded = new LinkedHashSet<>(planned.keySet());
+                recorded.addAll(recordedBefore);
+                ledger.put(taskArn, new EcsRegisteredInstances(region, instanceId, List.copyOf(recorded)));
+            }
         }
         Set<String> registered = new LinkedHashSet<>();
         for (Map.Entry<String, Map<String, String>> entry : planned.entrySet()) {
             String cloudMapServiceId = entry.getKey();
             Map<String, String> attributes = entry.getValue();
             try {
-                cloudMapService.registerInstance(cloudMapServiceId, instanceId, null, attributes, region);
+                synchronized (cloudMapServiceLocks.lockFor(cloudMapServiceId)) {
+                    cloudMapService.registerInstance(cloudMapServiceId, instanceId, null, attributes, region);
+                }
                 registered.add(cloudMapServiceId);
                 LOG.infov("Registered ECS task {0} as a Cloud Map instance of {1} at {2}",
                         task.getTaskArn(), cloudMapServiceId, attributes.get("AWS_INSTANCE_IPV4"));
@@ -123,14 +168,68 @@ public class EcsServiceDiscoveryRegistrar {
                         task.getTaskArn(), cloudMapServiceId, e.getMessage());
             }
         }
-        task.setServiceDiscoveryServiceIds(List.copyOf(registered));
+        Set<String> held = new LinkedHashSet<>(task.getServiceDiscoveryServiceIds());
+        held.addAll(registered);
+        task.setServiceDiscoveryServiceIds(List.copyOf(held));
         if (taskArn == null || registered.size() == planned.size()) {
-            return;
+            return planned.keySet();
         }
-        if (registered.isEmpty()) {
-            ledger.delete(taskArn);
-        } else {
-            ledger.put(taskArn, new EcsRegisteredInstances(region, instanceId, List.copyOf(registered)));
+        synchronized (ledgerLocks.lockFor(taskArn)) {
+            Set<String> recorded = new LinkedHashSet<>(registered);
+            recorded.addAll(recordedBefore);
+            recorded.addAll(held);
+            if (recorded.isEmpty()) {
+                ledger.delete(taskArn);
+            } else {
+                ledger.put(taskArn, new EcsRegisteredInstances(region, instanceId, List.copyOf(recorded)));
+            }
+        }
+        return planned.keySet();
+    }
+
+    /**
+     * Registers a running task again for what the ECS service now declares, as after its registries or endpoints
+     * changed: each instance is registered anew first, which Cloud Map takes as an update of the one already there,
+     * and only then is the task deregistered from the Cloud Map services it no longer belongs in, so an unchanged
+     * one never goes without the task meanwhile. One whose new registration failed keeps the instance it had, and so
+     * does one the ECS service still has, as an endpoint whose port mapping only a newer task definition names; a
+     * deregistration that fails keeps the instance recorded, for the task's stop or the next release.
+     */
+    public void reregisterTask(EcsTask task, EcsServiceModel svc, TaskDefinition taskDefinition, String region) {
+        List<String> before = List.copyOf(task.getServiceDiscoveryServiceIds());
+        Set<String> planned = registerTask(task, svc, taskDefinition, region);
+        Set<String> registered = new LinkedHashSet<>(task.getServiceDiscoveryServiceIds());
+        List<String> stillOffered = cloudMapServiceIds(svc);
+        String instanceId = instanceId(task);
+        for (String cloudMapServiceId : before) {
+            if (planned.contains(cloudMapServiceId) || stillOffered.contains(cloudMapServiceId)) {
+                continue;
+            }
+            try {
+                cloudMapService.deregisterInstance(cloudMapServiceId, instanceId, region);
+                registered.remove(cloudMapServiceId);
+            } catch (AwsException e) {
+                if ("InstanceNotFound".equals(e.getErrorCode()) || "ServiceNotFound".equals(e.getErrorCode())) {
+                    registered.remove(cloudMapServiceId);
+                } else {
+                    LOG.warnv("Could not deregister ECS task {0} from Cloud Map service {1}: {2}",
+                            task.getTaskArn(), cloudMapServiceId, e.getMessage());
+                }
+            } catch (RuntimeException e) {
+                LOG.warnv("Could not deregister ECS task {0} from Cloud Map service {1}: {2}",
+                        task.getTaskArn(), cloudMapServiceId, e.getMessage());
+            }
+        }
+        task.setServiceDiscoveryServiceIds(List.copyOf(registered));
+        if (task.getTaskArn() != null) {
+            synchronized (ledgerLocks.lockFor(task.getTaskArn())) {
+                if (registered.isEmpty()) {
+                    ledger.delete(task.getTaskArn());
+                } else {
+                    ledger.put(task.getTaskArn(), new EcsRegisteredInstances(region, instanceId,
+                            List.copyOf(registered)));
+                }
+            }
         }
     }
 
@@ -151,7 +250,9 @@ public class EcsServiceDiscoveryRegistrar {
         }
         task.setServiceDiscoveryServiceIds(List.of());
         if (task.getTaskArn() != null) {
-            ledger.delete(task.getTaskArn());
+            synchronized (ledgerLocks.lockFor(task.getTaskArn())) {
+                ledger.delete(task.getTaskArn());
+            }
         }
     }
 
@@ -192,11 +293,14 @@ public class EcsServiceDiscoveryRegistrar {
      * that is gone, as one registered by a Floci version that kept no record, and would now resolve
      * the service's name to this task. An instance a live task recorded stays, and an address
      * scoped to a VPC counts only in a Cloud Map service whose namespace is in that VPC.
+     *
+     * @return the Cloud Map services an instance was deregistered from
      */
-    public void evictUnrecordedInstances(EcsTask task, Collection<String> cloudMapServiceIds,
-                                         Collection<EcsTaskAddress> addresses, String region) {
+    public Set<String> evictUnrecordedInstances(EcsTask task, Collection<String> cloudMapServiceIds,
+                                                Collection<EcsTaskAddress> addresses, String region) {
+        Set<String> evicted = new LinkedHashSet<>();
         if (cloudMapServiceIds.isEmpty() || addresses.isEmpty()) {
-            return;
+            return evicted;
         }
         Set<String> recorded = new HashSet<>();
         for (EcsRegisteredInstances entry : ledger.scan(key -> true)) {
@@ -228,6 +332,7 @@ public class EcsServiceDiscoveryRegistrar {
                 }
                 try {
                     cloudMapService.deregisterInstance(cloudMapServiceId, instance.getInstanceId(), region);
+                    evicted.add(cloudMapServiceId);
                     LOG.warnv("Deregistered stale Cloud Map instance {0} of {1} at {2}: no ECS task registered it,"
                             + " and its address now belongs to ECS task {3}", instance.getInstanceId(),
                             cloudMapServiceId, ip, task.getTaskArn());
@@ -237,6 +342,7 @@ public class EcsServiceDiscoveryRegistrar {
                 }
             }
         }
+        return evicted;
     }
 
     /** The ARN of the Region's Cloud Map namespace that a name or ARN gives; null when there is none. */
@@ -271,15 +377,31 @@ public class EcsServiceDiscoveryRegistrar {
         if (configuration.get("services") instanceof List<?> services) {
             for (Object entry : services) {
                 if (entry instanceof Map<?, ?> service) {
-                    Object name = service.get("discoveryName") instanceof String discoveryName
-                            && !discoveryName.isBlank() ? discoveryName : service.get("portName");
-                    if (name instanceof String named && !named.isBlank()) {
-                        names.add(named);
+                    String name = discoveryNameOf(service);
+                    if (name != null && !name.isBlank()) {
+                        names.add(name);
                     }
                 }
             }
         }
         return client && serviceArn != null ? List.of(clientDiscoveryName(serviceArn)) : names;
+    }
+
+    /** The Cloud Map service name of a Service Connect {@code services[]} entry: its discoveryName, else its portName. */
+    private static String discoveryNameOf(Map<?, ?> service) {
+        if (service.get("discoveryName") instanceof String discoveryName && !discoveryName.isBlank()) {
+            return discoveryName;
+        }
+        return service.get("portName") instanceof String portName ? portName : null;
+    }
+
+    /** The id of the Cloud Map service named {@code discoveryName} among {@code resources}; null when ECS made none. */
+    private static String cloudMapServiceIdNamed(List<ServiceConnectServiceResource> resources, String discoveryName) {
+        return resources.stream()
+                .filter(resource -> discoveryName.equals(resource.discoveryName()))
+                .map(resource -> serviceIdOf(resource.discoveryArn()))
+                .filter(Objects::nonNull)
+                .findFirst().orElse(null);
     }
 
     /**
@@ -428,9 +550,11 @@ public class EcsServiceDiscoveryRegistrar {
     }
 
     /**
-     * Deletes the Cloud Map services behind Service Connect endpoints a service no longer offers.
-     * One already gone is skipped; one Cloud Map refuses to delete, because instances were registered
-     * in it through the Cloud Map API, is left in place, and its name stays taken.
+     * Deletes the Cloud Map services behind Service Connect endpoints a service no longer offers,
+     * after deregistering the instances ECS registered in them for its tasks, as ECS deletes them
+     * while its tasks still run. One already gone is skipped; one Cloud Map refuses to delete,
+     * because instances were registered in it through the Cloud Map API, is left in place, and its
+     * name stays taken.
      */
     public void deleteServiceConnectServices(List<ServiceConnectServiceResource> resources) {
         for (ServiceConnectServiceResource resource : resources) {
@@ -438,14 +562,55 @@ public class EcsServiceDiscoveryRegistrar {
             if (id == null) {
                 continue;
             }
-            try {
-                cloudMapService.deleteService(id);
-            } catch (AwsException e) {
-                if ("ServiceNotFound".equals(e.getErrorCode())) {
+            // Under the service's lock, so a task starting meanwhile registers before the release or fails after the
+            // deletion, and never leaves an instance that keeps the service from being deleted.
+            synchronized (cloudMapServiceLocks.lockFor(id)) {
+                releaseRecordedInstancesOf(id);
+                try {
+                    cloudMapService.deleteService(id);
+                } catch (AwsException e) {
+                    if (!"ServiceNotFound".equals(e.getErrorCode())) {
+                        LOG.warnv("Could not delete Cloud Map service {0} of Service Connect endpoint {1}: {2}",
+                                id, resource.discoveryName(), e.getMessage());
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Deregisters, from the Cloud Map service {@code cloudMapServiceId}, every instance ECS recorded
+     * for a task there, and drops the service from those records.
+     */
+    private void releaseRecordedInstancesOf(String cloudMapServiceId) {
+        for (String taskArn : ledger.keys()) {
+            synchronized (ledgerLocks.lockFor(taskArn)) {
+                EcsRegisteredInstances recorded = ledger.get(taskArn).orElse(null);
+                if (recorded == null || recorded.cloudMapServiceIds() == null
+                        || !recorded.cloudMapServiceIds().contains(cloudMapServiceId)) {
                     continue;
                 }
-                LOG.warnv("Could not delete Cloud Map service {0} of Service Connect endpoint {1}: {2}",
-                        id, resource.discoveryName(), e.getMessage());
+                try {
+                    cloudMapService.deregisterInstance(cloudMapServiceId, recorded.instanceId(), recorded.region());
+                } catch (AwsException e) {
+                    if (!"InstanceNotFound".equals(e.getErrorCode()) && !"ServiceNotFound".equals(e.getErrorCode())) {
+                        // Left registered, the instance keeps Cloud Map from deleting the service: keep the record.
+                        LOG.warnv("Could not deregister Cloud Map instance {0} of {1}: {2}", recorded.instanceId(),
+                                cloudMapServiceId, e.getMessage());
+                        continue;
+                    }
+                } catch (RuntimeException e) {
+                    LOG.warnv("Could not deregister Cloud Map instance {0} of {1}: {2}", recorded.instanceId(),
+                            cloudMapServiceId, e.getMessage());
+                    continue;
+                }
+                List<String> left = recorded.cloudMapServiceIds().stream()
+                        .filter(id -> !id.equals(cloudMapServiceId)).toList();
+                if (left.isEmpty()) {
+                    ledger.delete(taskArn);
+                } else {
+                    ledger.put(taskArn, new EcsRegisteredInstances(recorded.region(), recorded.instanceId(), left));
+                }
             }
         }
     }
@@ -454,7 +619,12 @@ public class EcsServiceDiscoveryRegistrar {
         return !registries(svc).isEmpty();
     }
 
-    /** The Cloud Map services the ECS service's registries name. */
+    /** Whether the task of the ECS service registers in Cloud Map: for a service registry, or a Service Connect endpoint. */
+    public boolean registersTasks(EcsServiceModel svc, TaskDefinition taskDefinition) {
+        return hasRegistries(svc) || !serviceConnectEndpoints(svc, taskDefinition).isEmpty();
+    }
+
+    /** The Cloud Map services the ECS service's registries name, and those behind its Service Connect endpoints. */
     public List<String> cloudMapServiceIds(EcsServiceModel svc) {
         List<String> ids = new ArrayList<>();
         for (Map<String, Object> registry : registries(svc)) {
@@ -463,7 +633,131 @@ public class EcsServiceDiscoveryRegistrar {
                 ids.add(id);
             }
         }
+        if (svc.getServiceConnectResources() != null) {
+            for (ServiceConnectServiceResource resource : svc.getServiceConnectResources()) {
+                String id = serviceIdOf(resource.discoveryArn());
+                if (id != null && !ids.contains(id)) {
+                    ids.add(id);
+                }
+            }
+        }
         return ids;
+    }
+
+    /**
+     * The client aliases a task of a service in the namespace {@code namespaceArn} resolves: each {@code
+     * clientAliases} entry of each Service Connect endpoint of the services among {@code services} that joined it,
+     * by its {@code dnsName}, or {@code <discoveryName>.<namespace name>} when it names none, as ECS defaults it, on its
+     * {@code port}, each name at a loopback address of its own ({@link EcsServiceConnectProxy#aliasAddress}), which
+     * its aliases on several ports share. An endpoint without its Cloud Map service yet offers none.
+     */
+    public List<ServiceConnectAlias> clientAliases(String namespaceArn, Collection<EcsServiceModel> services,
+                                                   String region) {
+        Namespace namespace = namespaceArn == null ? null : namespace(namespaceArn, region);
+        if (namespace == null) {
+            return List.of();
+        }
+        List<ServiceConnectAlias> aliases = new ArrayList<>();
+        Set<String> taken = new HashSet<>();
+        Map<String, String> addresses = new LinkedHashMap<>();
+        List<EcsServiceModel> members = services.stream()
+                .filter(svc -> namespaceArn.equals(svc.getServiceConnectNamespaceArn()))
+                .filter(svc -> !"INACTIVE".equals(svc.getStatus()))
+                .sorted(Comparator.comparing(EcsServiceModel::getServiceArn))
+                .toList();
+        for (EcsServiceModel svc : members) {
+            Map<String, Object> configuration = svc.getServiceConnectConfiguration();
+            if (configuration == null || !Boolean.TRUE.equals(configuration.get("enabled"))
+                    || !(configuration.get("services") instanceof List<?> entries)) {
+                continue;
+            }
+            for (Object entry : entries) {
+                if (!(entry instanceof Map<?, ?> service) || !(service.get("portName") instanceof String)
+                        || !(service.get("clientAliases") instanceof List<?> clientAliases)) {
+                    continue;
+                }
+                String discoveryName = discoveryNameOf(service);
+                String cloudMapServiceId = cloudMapServiceIdNamed(serviceConnectResourcesOf(svc), discoveryName);
+                if (cloudMapServiceId == null) {
+                    continue;
+                }
+                for (Object clientAlias : clientAliases) {
+                    if (!(clientAlias instanceof Map<?, ?> alias) || !(alias.get("port") instanceof Number port)) {
+                        continue;
+                    }
+                    if (port.doubleValue() != port.longValue() || port.longValue() < 1 || port.longValue() > 65535) {
+                        // Not a whole number in a port's range: no listener can answer it.
+                        continue;
+                    }
+                    String dnsName = alias.get("dnsName") instanceof String named && !named.isBlank()
+                            ? named : discoveryName + "." + namespace.getName();
+                    // A name the hosts file can't hold, as ECS's own validation would refuse, resolves nowhere.
+                    // Names resolve case-insensitively, so one in another case is the same name.
+                    String key = dnsName.toLowerCase(Locale.ROOT);
+                    if (HOST_NAME.matcher(dnsName).matches() && taken.add(key + ":" + port.intValue())) {
+                        String address = addresses.computeIfAbsent(key,
+                                name -> EcsServiceConnectProxy.aliasAddress(addresses.size()));
+                        aliases.add(new ServiceConnectAlias(dnsName, port.intValue(), address, cloudMapServiceId));
+                    }
+                }
+            }
+        }
+        return aliases;
+    }
+
+    /** A service stored before the field existed reads back with none. */
+    static List<ServiceConnectServiceResource> serviceConnectResourcesOf(EcsServiceModel svc) {
+        return svc.getServiceConnectResources() == null ? List.of() : svc.getServiceConnectResources();
+    }
+
+    /** A Service Connect endpoint a task offers: the Cloud Map service behind it, and the port mapping it names. */
+    record ServiceConnectEndpoint(String cloudMapServiceId, String containerName, int containerPort) {
+    }
+
+    /**
+     * The Service Connect endpoints a task of {@code svc} running {@code taskDefinition} offers: for each {@code
+     * services[]} entry of its configuration, the Cloud Map service ECS created for its discovery name, and the
+     * container and {@code containerPort} of the port mapping its {@code portName} names. An entry whose port mapping
+     * or Cloud Map service is missing offers none; a client configuration, with no entries, none at all.
+     */
+    List<ServiceConnectEndpoint> serviceConnectEndpoints(EcsServiceModel svc, TaskDefinition taskDefinition) {
+        Map<String, Object> configuration = svc.getServiceConnectConfiguration();
+        List<ServiceConnectServiceResource> resources = svc.getServiceConnectResources();
+        if (taskDefinition == null || taskDefinition.getContainerDefinitions() == null || configuration == null
+                || !Boolean.TRUE.equals(configuration.get("enabled")) || resources == null || resources.isEmpty()
+                || !(configuration.get("services") instanceof List<?> services)) {
+            return List.of();
+        }
+        List<ServiceConnectEndpoint> endpoints = new ArrayList<>();
+        for (Object entry : services) {
+            if (!(entry instanceof Map<?, ?> service) || !(service.get("portName") instanceof String portName)) {
+                continue;
+            }
+            String cloudMapServiceId = cloudMapServiceIdNamed(resources, discoveryNameOf(service));
+            if (cloudMapServiceId == null) {
+                continue;
+            }
+            portMapping(taskDefinition, portName).ifPresent(named -> endpoints.add(
+                    new ServiceConnectEndpoint(cloudMapServiceId, named.container(), named.containerPort())));
+        }
+        return endpoints;
+    }
+
+    private record NamedPort(String container, int containerPort) {
+    }
+
+    private static Optional<NamedPort> portMapping(TaskDefinition taskDefinition, String portName) {
+        for (ContainerDefinition definition : taskDefinition.getContainerDefinitions()) {
+            if (definition.getPortMappings() == null) {
+                continue;
+            }
+            for (PortMapping mapping : definition.getPortMappings()) {
+                if (portName.equals(mapping.name())) {
+                    return Optional.of(new NamedPort(definition.getName(), mapping.containerPort()));
+                }
+            }
+        }
+        return Optional.empty();
     }
 
     private static Integer parsePort(String port) {
@@ -500,20 +794,14 @@ public class EcsServiceDiscoveryRegistrar {
     private Map<String, String> instanceAttributes(EcsTask task, EcsServiceModel svc,
                                                    Map<String, Object> registry, String region) {
         Container container = containerFor(task, string(registry, "containerName"));
-        String address = task.getPrivateIpAddress();
-        boolean awsvpc = address != null && !address.isBlank();
-        if (awsvpc) {
-            address = containerManager.resolvePeerAddress(container).orElse(address);
-        } else if (container != null) {
-            address = containerManager.resolveContainerHost(container);
-        }
+        String address = address(task, container);
         if (address == null || address.isBlank()) {
             return Map.of();
         }
 
         Map<String, String> attributes = new LinkedHashMap<>();
         attributes.put("AWS_INSTANCE_IPV4", address);
-        Integer port = instancePort(container, registry, awsvpc);
+        Integer port = instancePort(container, registry, address);
         if (port != null) {
             attributes.put("AWS_INSTANCE_PORT", String.valueOf(port));
         }
@@ -523,6 +811,65 @@ public class EcsServiceDiscoveryRegistrar {
         putIfPresent(attributes, "ECS_CLUSTER_NAME", nameFromArn(task.getClusterArn()));
         putIfPresent(attributes, "ECS_TASK_DEFINITION_FAMILY", familyFromArn(task.getTaskDefinitionArn()));
         return attributes;
+    }
+
+    /**
+     * The attributes ECS gives the instance of a Service Connect endpoint (measured on AWS): the address and
+     * port where the task answers, {@code AvailabilityZone}, {@code AvailabilityZoneId}, and {@code DeploymentId},
+     * the ARN of the task set of the deployment that started the task. On AWS the port is the port mapping's
+     * {@code containerPort}, where the task's Service Connect proxy listens; Floci runs no proxy on the serving side,
+     * and the application listens there itself. The address is chosen as for a service registry ({@link
+     * #address}), and a bridge-mode task advertises the host port its {@code containerPort} was published
+     * on.
+     */
+    private Map<String, String> serviceConnectAttributes(EcsTask task, EcsServiceModel svc,
+                                                         ServiceConnectEndpoint endpoint, String region) {
+        Container container = containerFor(task, endpoint.containerName());
+        String address = address(task, container);
+        if (address == null || address.isBlank()) {
+            return Map.of();
+        }
+        Map<String, String> attributes = new LinkedHashMap<>();
+        attributes.put("AWS_INSTANCE_IPV4", address);
+        attributes.put("AWS_INSTANCE_PORT", String.valueOf(publishedPort(container, endpoint.containerPort(), address)));
+        if (task.getAvailabilityZone() != null && !task.getAvailabilityZone().isBlank()) {
+            attributes.put("AvailabilityZone", task.getAvailabilityZone());
+            attributes.put("AvailabilityZoneId", AvailabilityZoneIds.forZoneName(region, task.getAvailabilityZone()));
+        }
+        putIfPresent(attributes, "DeploymentId", taskSetArn(task, svc));
+        return attributes;
+    }
+
+    /**
+     * {@code arn:<partition>:ecs:<region>:<account>:task-set/<cluster>/<service>/<deployment id>}, from the service's
+     * ARN; null for a task without a deployment or a service without a {@code service/<cluster>/<service>} ARN.
+     */
+    private static String taskSetArn(EcsTask task, EcsServiceModel svc) {
+        if (task.getDeploymentId() == null || !AwsArnUtils.isArnFor(svc.getServiceArn(), "ecs", "service")
+                || AwsArnUtils.parse(svc.getServiceArn()).resourceAfterType().indexOf('/') < 0) {
+            return null;
+        }
+        return EcsService.taskSetArn(svc.getServiceArn(), task.getDeploymentId());
+    }
+
+    /** What {@link EcsContainerManager#resolveContainerHost} answers for the Docker host's published ports. */
+    private static final String PUBLISHED_HOST = "127.0.0.1";
+
+    /** Whether the task has an ENI address, as an awsvpc task does. */
+    private static boolean isAwsvpc(EcsTask task) {
+        return task.getPrivateIpAddress() != null && !task.getPrivateIpAddress().isBlank();
+    }
+
+    /**
+     * Where a peer reaches the task's {@code container}: an awsvpc task at the address the container holds on the
+     * network it was created on, or its ENI address when no running container can say; a bridge-mode task at the
+     * container's host. Null when there is none.
+     */
+    private String address(EcsTask task, Container container) {
+        if (isAwsvpc(task)) {
+            return containerManager.resolvePeerAddress(container).orElse(task.getPrivateIpAddress());
+        }
+        return container != null ? containerManager.resolveContainerHost(container) : null;
     }
 
     private static void putIfPresent(Map<String, String> attributes, String key, String value) {
@@ -569,13 +916,22 @@ public class EcsServiceDiscoveryRegistrar {
      * {@code containerPort} was published on, falling back to the {@code containerPort} when
      * there is no matching binding.
      */
-    private Integer instancePort(Container container, Map<String, Object> registry, boolean awsvpc) {
+    private Integer instancePort(Container container, Map<String, Object> registry, String address) {
         Integer port = integer(registry, "port");
         if (port != null) {
             return port;
         }
         Integer containerPort = integer(registry, "containerPort");
-        if (awsvpc || container == null || containerPort == null || container.getNetworkBindings() == null) {
+        return containerPort == null ? null : publishedPort(container, containerPort, address);
+    }
+
+    /**
+     * The port a peer reaches {@code containerPort} on at {@code address}: at the Docker host, the host port it was
+     * published on, or the port itself without a matching binding; at an address of the container's own, as an
+     * awsvpc task's, or a bridge-mode task's when Floci runs in Docker and reaches it on its network, the port itself.
+     */
+    private static int publishedPort(Container container, int containerPort, String address) {
+        if (!PUBLISHED_HOST.equals(address) || container == null || container.getNetworkBindings() == null) {
             return containerPort;
         }
         return container.getNetworkBindings().stream()
@@ -605,7 +961,7 @@ public class EcsServiceDiscoveryRegistrar {
     }
 
     /** The service id in a Cloud Map service ARN, {@code ...:service/srv-xxxxxxxx}; null for any other value. */
-    private static String serviceIdOf(String serviceArn) {
+    static String serviceIdOf(String serviceArn) {
         String serviceId = AwsArnUtils.resourceIfArnFor(serviceArn, "servicediscovery")
                 .filter(resource -> resource.startsWith("service/"))
                 .map(resource -> resource.substring("service/".length()))

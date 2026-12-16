@@ -580,9 +580,64 @@ service is already used by" the namespace's ARN); or one a Cloud Map service cre
 holds, refused with Cloud Map's "Service already exists.", which ECS passes on. The Cloud Map
 services are created when `CreateService` or `UpdateService` sets the configuration, in the
 namespace it joins then, so a configuration whose namespace Cloud Map does not hold at that point
-gets none. Floci registers
-no task in them and does not route the `clientAliases`: a task reaches another service's tasks
-through `serviceRegistries` and DNS, not through Service Connect's names.
+gets none.
+
+In Docker mode each running task of the service is an instance of the Cloud Map service of each of
+its endpoints, registered when the task starts and deregistered when it stops, as ECS registers its
+tasks. The instance has the task's id and ECS's attributes (as measured on AWS):
+`AWS_INSTANCE_IPV4`, `AWS_INSTANCE_PORT`, `AvailabilityZone`, `AvailabilityZoneId`, and
+`DeploymentId`, the ARN of the task set of the deployment that started the task
+(`task-set/<cluster>/<service>/<deployment id>`). The port is the `containerPort` of the port mapping
+the endpoint's `portName` names, where on AWS the task's Service Connect proxy listens; Floci runs
+no proxy on the serving side, so the application answers there itself. The address is chosen as for
+`serviceRegistries`: an awsvpc task's container address, and for a bridge-mode task its host and the
+host port the `containerPort` is published on, or, when Floci itself runs in Docker and reaches the
+task on its network, the container's address and the `containerPort` (for `serviceRegistries` too). `DiscoverInstances` finds them. A client
+configuration's Cloud Map service gets no instances, as on AWS. An `UpdateService` or a rollback
+that changes the endpoints or the service registries registers the running tasks again, in the
+ones then in place: each instance is registered anew before the task leaves a Cloud Map service it
+no longer belongs in, so an unchanged one keeps it throughout. A rollback registers only the restored
+deployment's tasks again, not those of the failed deployment still draining. Deleting an endpoint's Cloud Map service, by `UpdateService`, a rollback or
+`DeleteService`, first deregisters the instances ECS registered for its tasks, since AWS deletes it
+while the tasks still run.
+
+In Docker mode a task of a service with Service Connect also resolves the `clientAliases` of its
+namespace, as ECS's Service Connect proxy makes it. Every `clientAliases` entry of every endpoint in
+the namespace, the task's own service's included, is a name in the task's hosts file: its `dnsName`,
+or `<discoveryName>.<namespace name>` when it gives none, as ECS defaults it. Each name is at a
+loopback address of its own in 127.255.0.0/16, so two aliases on the same port stay apart; names are
+compared case-insensitively, as DNS compares them. A proxy in the task answers each address and the
+alias's `port`, and hands each connection to one of the endpoint's instances, picked at random, at
+its `AWS_INSTANCE_IPV4` and `AWS_INSTANCE_PORT`. The proxy listens on ports of its own on those
+addresses, from 61000 up (above Linux's ephemeral port range; from 15000 up once a task maps
+those) and neither a port the task's port mappings use (`containerPortRange` included) nor an alias
+port, and a `nat` rule in the task's namespace sends the alias ports there, so an application of the
+task still listens on its alias's port on every address. A task starts its containers once every
+listener answers, and fails to start when one doesn't. Floci
+points the proxies of the running tasks at an endpoint's instances again whenever ECS registers or
+deregisters one, so a connection goes to a task running at that moment. An endpoint with no
+instance, or whose Cloud Map service is gone, closes the connection.
+
+For this an `awsvpc` task of a service with Service Connect always shares one network namespace,
+as on Fargate, whatever [`shared-task-network`](#same-task-localhost-for-awsvpc-tasks) says. Its
+helper runs the proxy with `socat`, so no Envoy image is pulled. Limits:
+
+- Endpoints of `bridge` or `host` mode services are not routed when Floci registered their tasks on
+  the Docker host's loopback (`127.0.0.1`, when Floci runs natively): those instances are left out
+  of the proxies' targets.
+- Where the `nat` rule can't be added, as on a rootless engine or a kernel without
+  `nft_chain_nat`, Floci logs a warning, deletes any rule whose outcome it doesn't know, and the
+  proxy listens on the alias ports themselves. An
+  application of the task listening on every address on its own alias's port then fails to bind
+  it; listening on the task's address works.
+- A task resolves the aliases of the endpoints its namespace has when it starts. A task started
+  before another service's endpoint existed doesn't resolve that endpoint's alias until it is
+  replaced.
+- Bridge and host mode tasks get no proxy and resolve no alias, and neither does a `RunTask` task.
+- Floci follows only the instances ECS registers. An instance registered by `RegisterInstance` in an
+  endpoint's Cloud Map service reaches the proxies at the next registration ECS makes there.
+- The proxy only forwards TCP: no health-based balancing, outlier detection, retries, timeouts,
+  TLS (`tls`), `ingressPortOverride` or Service Connect metrics and logs.
 
 With persistent storage, services survive a restart but their tasks do not: task state is
 held in memory. The service scheduler starts at boot, so within a few seconds of startup every

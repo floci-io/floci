@@ -406,6 +406,50 @@ class RequestResourcesTest {
                 .operations().get("ec2:Configure").getFirst();
     }
 
+    /**
+     * A spot fleet is checked on what each of its launch specifications names, as a launch is: its image, key pair,
+     * placement group, security groups and subnet, the subnet of each of its network interfaces too.
+     */
+    @Test
+    void aSpotFleetIsCheckedOnWhatEachLaunchSpecificationNames() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        String specs = "SpotFleetRequestConfig.LaunchSpecifications.";
+        String fleet = "Action=RequestSpotFleet&SpotFleetRequestConfig.TargetCapacity=2"
+                + "&" + specs + "1.ImageId=ami-0one&" + specs + "1.KeyName=deploy&" + specs + "1.SubnetId=subnet-0one"
+                + "&" + specs + "1.Placement.GroupName=cluster&" + specs + "1.GroupSet.1.GroupId=sg-0one"
+                + "&" + specs + "2.ImageId=ami-0two&" + specs + "2.NetworkInterfaceSet.1.SubnetId=subnet-0two";
+        assertEquals(Set.of("arn:aws:ec2:us-east-1::image/ami-0one", "arn:aws:ec2:us-east-1::image/ami-0two",
+                prefix + "key-pair/deploy", prefix + "placement-group/cluster", prefix + "security-group/sg-0one",
+                prefix + "subnet/subnet-0one", prefix + "subnet/subnet-0two", prefix + "spot-fleet-request/*"),
+                Set.copyOf(of("ec2:RequestSpotFleet", form(fleet))));
+    }
+
+    /**
+     * A spot fleet's template configs are read as a fleet's are, inside its request's config: each config's template
+     * by its id or by its name where it gives no id, and each override's subnet, from a form or a JSON body alike.
+     */
+    @Test
+    void aSpotFleetIsCheckedOnEachConfigsTemplateByItsIdOrItsName() {
+        String prefix = "arn:aws:ec2:us-east-1:000000000000:";
+        String configs = "SpotFleetRequestConfig.LaunchTemplateConfigs.";
+        String fleet = "Action=RequestSpotFleet&SpotFleetRequestConfig.TargetCapacity=1"
+                + "&" + configs + "1.LaunchTemplateSpecification.LaunchTemplateId=lt-0first"
+                + "&" + configs + "1.Overrides.1.SubnetId=subnet-0override"
+                + "&" + configs + "2.LaunchTemplateSpecification.LaunchTemplateName=second"
+                + "&" + configs + "3.LaunchTemplateSpecification.LaunchTemplateId=lt-0third"
+                + "&" + configs + "3.LaunchTemplateSpecification.LaunchTemplateName=ignored";
+        assertEquals(Set.of(prefix + "launch-template/lt-0first", prefix + "launch-template/lt-second",
+                prefix + "launch-template/lt-0third", prefix + "subnet/subnet-0override",
+                prefix + "spot-fleet-request/*"),
+                Set.copyOf(of("ec2:RequestSpotFleet", form(fleet), templatesByName(prefix))));
+        assertEquals(Set.of(prefix + "launch-template/lt-0first", prefix + "launch-template/lt-second",
+                prefix + "spot-fleet-request/*"), Set.copyOf(of("ec2:RequestSpotFleet", json("""
+                {"SpotFleetRequestConfig":{"TargetCapacity":1,"LaunchTemplateConfigs":[
+                  {"LaunchTemplateSpecification":{"LaunchTemplateId":"lt-0first","LaunchTemplateName":"ignored"}},
+                  {"LaunchTemplateSpecification":{"LaunchTemplateName":"second"}}]}}
+                """), templatesByName(prefix))));
+    }
+
     /** EC2's launch templates, each found by its id, or by its name as {@code lt-<name>}. */
     private static StoredResourceArns templatesByName(String prefix) {
         return new StoredResourceArns() {

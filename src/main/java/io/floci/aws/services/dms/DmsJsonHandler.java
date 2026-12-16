@@ -105,6 +105,17 @@ public class DmsJsonHandler {
                     replication(service.startReplication(request, region)));
             case "StopReplication" -> single("Replication",
                     replication(service.stopReplication(request, region)));
+            case "DescribeTableStatistics" -> {
+                PaginatedResult<ObjectNode> page = service.describeTableStatistics(request, region);
+                ObjectNode response = objectMapper.createObjectNode();
+                response.put("ReplicationTaskArn", JsonNodes.asText(request.path("ReplicationTaskArn")));
+                ArrayNode items = response.putArray("TableStatistics");
+                page.items().forEach(items::add);
+                if (page.nextToken() != null) {
+                    response.put("Marker", page.nextToken());
+                }
+                yield Response.ok(response).build();
+            }
             case "ImportCertificate" -> single("Certificate",
                     service.importCertificate(request, region).getAttributes());
             case "DescribeCertificates" -> page("Certificates",
