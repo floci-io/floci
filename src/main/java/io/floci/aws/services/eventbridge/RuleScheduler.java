@@ -102,7 +102,9 @@ public class RuleScheduler implements Resettable {
         long intervalMs = ScheduleExpressionParser.parseRateToMillis(scheduleExpr);
 
         long timerId = vertx.setPeriodic(intervalMs, id -> tick(ruleArn, id, dataSupplier));
-        scheduleContexts.put(ruleArn, new ScheduleContext(timerId, scheduleExpr));
+        if (!claimTimer(ruleArn, new ScheduleContext(timerId, scheduleExpr))) {
+            return;
+        }
         currentScheduleData(ruleArn, timerId, dataSupplier);
         LOG.debugv("Started rate scheduler for rule {0} with interval {1}ms", ruleArn, intervalMs);
     }
@@ -133,7 +135,9 @@ public class RuleScheduler implements Resettable {
         });
         ScheduleContext next = new ScheduleContext(timerId, scheduleExpr);
         if (previous == null) {
-            scheduleContexts.put(ruleArn, next);
+            if (!claimTimer(ruleArn, next)) {
+                return;
+            }
         } else if (!scheduleContexts.replace(ruleArn, previous, next)) {
             // DeleteRule, DisableRule or a restart replaced this fire's context while it was
             // delivering. Swapping in one step means a stop is either seen here or cancels next.
@@ -141,6 +145,14 @@ public class RuleScheduler implements Resettable {
             return;
         }
         LOG.debugv("Scheduled cron fire for rule {0} in {1}ms", ruleArn, delayMs);
+    }
+
+    private boolean claimTimer(String ruleArn, ScheduleContext candidate) {
+        if (scheduleContexts.putIfAbsent(ruleArn, candidate) == null) {
+            return true;
+        }
+        vertx.cancelTimer(candidate.timerId());
+        return false;
     }
 
     public void stopScheduler(String ruleArn) {
@@ -167,7 +179,8 @@ public class RuleScheduler implements Resettable {
 
     private void tick(String ruleArn, long timerId, Supplier<ScheduleData> dataSupplier) {
         ScheduleData data = currentScheduleData(ruleArn, timerId, dataSupplier);
-        if (data == null) {
+        ScheduleContext current = scheduleContexts.get(ruleArn);
+        if (data == null || current == null || current.timerId() != timerId) {
             return;
         }
 
