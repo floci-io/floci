@@ -23,7 +23,9 @@ import java.util.Set;
  * {@code SWBExternalService} target opens none of the SSO portal's operations, which are REST. A Query
  * operation is kept by its name alone, since an unsigned Query request has no credential scope to name
  * its service, and the generation fails when another Query model signs an operation of the same name.
- * The REST operations it also lists are not read here, since no unsigned REST request is refused.
+ * A REST operation is kept by the botocore client whose route a request takes, its model in
+ * {@code rest-routes.json}, as are the REST operations AWS also serves to a request carrying a bearer
+ * token in its {@code Authorization} header, as a Bedrock API key is sent.
  * {@code make aws-data-check} fails when the file is stale against the pinned botocore.
  *
  * <p>A missing or malformed resource is a build defect, not a runtime condition, so loading fails
@@ -33,8 +35,12 @@ final class NoAuthOperations {
 
     static final String RESOURCE_NAME = "aws/iam-no-auth-operations.json";
 
-    /** The operations of each {@code X-Amz-Target} prefix, and the Query operations, served unsigned. */
-    record Table(Map<String, Set<String>> targets, Set<String> query) {
+    /**
+     * The operations of each {@code X-Amz-Target} prefix, the Query operations, and each REST model's operations
+     * served unsigned, with each REST model's operations served to a bearer token.
+     */
+    record Table(Map<String, Set<String>> targets, Set<String> query, Map<String, Set<String>> rest,
+                 Map<String, Set<String>> bearer) {
     }
 
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapper();
@@ -63,16 +69,46 @@ final class NoAuthOperations {
         return action != null && Holder.TABLE.query().contains(action);
     }
 
+    /** Whether AWS serves the operation of the REST model, a botocore client's name, without credentials. */
+    static boolean rest(String model, String operation) {
+        return listed(Holder.TABLE.rest(), model, operation);
+    }
+
+    /**
+     * Whether AWS serves the operation of the REST model, a botocore client's name, to a request carrying a bearer
+     * token in its {@code Authorization} header.
+     */
+    static boolean bearer(String model, String operation) {
+        return listed(Holder.TABLE.bearer(), model, operation);
+    }
+
+    private static boolean listed(Map<String, Set<String>> byModel, String model, String operation) {
+        return model != null && byModel.getOrDefault(model, Set.of()).contains(operation);
+    }
+
     static Table parse(InputStream in) throws IOException {
         JsonNode document = MAPPER.readTree(in);
         JsonNode targets = document.path("targets");
         if (!targets.isObject() || targets.isEmpty()) {
             throw new IllegalStateException(RESOURCE_NAME + " carries no targets");
         }
-        Map<String, Set<String>> byTarget = new LinkedHashMap<>();
-        targets.properties().forEach(target -> byTarget.put(target.getKey(),
-                names("target " + target.getKey(), target.getValue())));
-        return new Table(Map.copyOf(byTarget), names("query", document.path("query")));
+        return new Table(byName("target", targets), names("query", document.path("query")),
+                byName("model", models("rest", document.path("rest"))),
+                byName("model", models("bearer", document.path("bearer"))));
+    }
+
+    private static JsonNode models(String field, JsonNode models) {
+        if (!models.isObject() || models.isEmpty()) {
+            throw new IllegalStateException(RESOURCE_NAME + " carries no " + field + " models");
+        }
+        return models;
+    }
+
+    private static Map<String, Set<String>> byName(String kind, JsonNode object) {
+        Map<String, Set<String>> byName = new LinkedHashMap<>();
+        object.properties().forEach(entry -> byName.put(entry.getKey(),
+                names(kind + " " + entry.getKey(), entry.getValue())));
+        return Map.copyOf(byName);
     }
 
     private static Set<String> names(String field, JsonNode array) {

@@ -1,0 +1,169 @@
+{
+  "_source": {
+    "generator": "tools/aws/regen_s3vectors_shapes.py",
+    "botocore": "botocore 1.44.22 (local/aws/botocore)"
+  },
+  "operations": {
+    "CreateIndex": "CreateIndexInput",
+    "CreateVectorBucket": "CreateVectorBucketInput"
+  },
+  "shapes": {
+    "AnalyzerStatus": {
+      "type": "string",
+      "enum": [
+        "ACTIVE",
+        "BUILDING"
+      ]
+    },
+    "CreateIndexInput": {
+      "type": "structure",
+      "required": [
+        "indexName",
+        "dataType",
+        "dimension",
+        "distanceMetric"
+      ],
+      "members": {
+        "vectorBucketName": "VectorBucketName",
+        "vectorBucketArn": "VectorBucketArn",
+        "indexName": "IndexName",
+        "dataType": "DataType",
+        "dimension": "Dimension",
+        "distanceMetric": "DistanceMetric",
+        "metadataConfiguration": "MetadataConfiguration",
+        "encryptionConfiguration": "EncryptionConfiguration",
+        "tags": "TagsMap"
+      }
+    },
+    "CreateVectorBucketInput": {
+      "type": "structure",
+      "required": [
+        "vectorBucketName"
+      ],
+      "members": {
+        "vectorBucketName": "VectorBucketName",
+        "encryptionConfiguration": "EncryptionConfiguration",
+        "tags": "TagsMap"
+      }
+    },
+    "DataType": {
+      "type": "string",
+      "enum": [
+        "float32"
+      ]
+    },
+    "Dimension": {
+      "type": "integer",
+      "min": 1,
+      "max": 4096
+    },
+    "DistanceMetric": {
+      "type": "string",
+      "enum": [
+        "euclidean",
+        "cosine"
+      ]
+    },
+    "EncryptionConfiguration": {
+      "type": "structure",
+      "members": {
+        "sseType": "SseType",
+        "kmsKeyArn": "KmsKeyArn"
+      }
+    },
+    "IndexName": {
+      "type": "string",
+      "min": 3,
+      "max": 63
+    },
+    "KmsKeyArn": {
+      "type": "string",
+      "min": 1,
+      "max": 2048,
+      "pattern": "(arn:aws[-a-z0-9]*:kms:[-a-z0-9]*:[0-9]{12}:key/.+)"
+    },
+    "LanguageCode": {
+      "type": "string",
+      "enum": [
+        "en",
+        "fr",
+        "es",
+        "pt",
+        "it",
+        "de",
+        "nl",
+        "zh",
+        "ja",
+        "ko"
+      ]
+    },
+    "MetadataConfiguration": {
+      "type": "structure",
+      "members": {
+        "nonFilterableMetadataKeys": "NonFilterableMetadataKeys",
+        "textSearchConfigurations": "MetadataConfigurationTextSearchConfigurationsList"
+      }
+    },
+    "MetadataConfigurationTextSearchConfigurationsList": {
+      "type": "list",
+      "min": 0,
+      "max": 10,
+      "member": "TextSearchConfiguration"
+    },
+    "MetadataKey": {
+      "type": "string",
+      "min": 1,
+      "max": 63
+    },
+    "NonFilterableMetadataKeys": {
+      "type": "list",
+      "min": 0,
+      "max": 10,
+      "member": "MetadataKey"
+    },
+    "SseType": {
+      "type": "string",
+      "enum": [
+        "AES256",
+        "aws:kms"
+      ]
+    },
+    "TagKey": {
+      "type": "string",
+      "min": 1,
+      "max": 128,
+      "pattern": "([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)"
+    },
+    "TagValue": {
+      "type": "string",
+      "min": 0,
+      "max": 256,
+      "pattern": "([\\p{L}\\p{Z}\\p{N}_.:/=+\\-@]*)"
+    },
+    "TagsMap": {
+      "type": "map",
+      "key": "TagKey",
+      "value": "TagValue"
+    },
+    "TextSearchConfiguration": {
+      "type": "structure",
+      "required": [
+        "metadataKey"
+      ],
+      "members": {
+        "metadataKey": "MetadataKey",
+        "language": "LanguageCode",
+        "status": "AnalyzerStatus"
+      }
+    },
+    "VectorBucketArn": {
+      "type": "string",
+      "pattern": "arn:aws[-a-z0-9]*:s3vectors:[a-z0-9-]+:[0-9]{12}:bucket/[a-z0-9][a-z0-9-.]{1,61}[a-z0-9]"
+    },
+    "VectorBucketName": {
+      "type": "string",
+      "min": 3,
+      "max": 63
+    }
+  }
+}

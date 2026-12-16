@@ -10,6 +10,7 @@ import io.floci.aws.services.apigateway.ApiGatewayAwsExecuteController;
 import io.floci.aws.services.apigateway.ApiGatewayExecuteController;
 import io.floci.aws.services.apigateway.ApiGatewayUserRequestController;
 import io.floci.aws.services.appsync.graphql.AppSyncExecutionController;
+import io.floci.aws.services.cloudfront.CloudFrontServingController;
 import io.floci.aws.services.iam.IamService;
 import io.floci.aws.services.iam.RequestBodyReader;
 import io.floci.aws.services.s3.S3ControlController;
@@ -77,7 +78,12 @@ import static io.floci.aws.core.common.auth.SigV4RequestValidator.LEGACY_SECRET_
  * through {@code S3HeaderSignatureFilter}, one for the API Gateway execute controllers through
  * {@code ExecuteApiSigV4Authorizer}, which decides per method whether IAM auth applies at all, and
  * one for {@code AppSyncExecutionController} (GraphQL) through AppSync's {@code IamAuthValidator},
- * which answers in the {@code UnauthorizedException} envelope AppSync clients parse.
+ * which answers in the {@code UnauthorizedException} envelope AppSync clients parse. The query
+ * signature of a viewer request a distribution serves ({@code CloudFrontServingController}) is not
+ * checked here: CloudFront verifies no SigV4 signature, and passes on to the origin only the query
+ * string and headers the matched behavior's policies forward, so S3 verifies a presigned URL against
+ * its own host. A viewer {@code Authorization} header is still verified here, because the in-process
+ * S3 origin's OAC {@code no-override} reads take their principal from it.
  * Everything else is verified here, S3 Control included, whatever service its scope names.
  *
  * <p>As with S3, signature verification is authentication only, and an unsigned request is let
@@ -106,13 +112,21 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
 
     private static final Logger LOG = Logger.getLogger(SigV4HeaderSignatureFilter.class);
 
-    private static final Duration MAX_CLOCK_SKEW = Duration.ofMinutes(15);
+    /**
+     * How far a signing time may be from Floci's clock: a later one is refused as "Signature not yet current", and a
+     * header-signed request's earlier one as "Signature expired", the messages the IAM User Guide's "Troubleshoot
+     * SigV4" gives.
+     */
+    public static final Duration MAX_CLOCK_SKEW = Duration.ofMinutes(15);
     private static final long MAX_EXPIRY_SECONDS = 604800;
     private static final DateTimeFormatter AMZ_DATE =
             DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC);
 
-    /** Resources whose signatures another verifier owns; see the class comment. */
-    private static final Set<Class<?>> VERIFIED_ELSEWHERE = Set.of(S3Controller.class,
+    /**
+     * Resources that verify a signature themselves, once every request filter has run: until then a
+     * request for one of them has not been authenticated.
+     */
+    private static final Set<Class<?>> VERIFIED_BY_RESOURCE = Set.of(
             ApiGatewayExecuteController.class, ApiGatewayAwsExecuteController.class,
             ApiGatewayUserRequestController.class, AppSyncExecutionController.class);
 
@@ -154,10 +168,10 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
             return;
         }
         Class<?> resource = resourceInfo != null ? resourceInfo.getResourceClass() : null;
-        if (resource != null && VERIFIED_ELSEWHERE.contains(resource)) {
+        String authorization = ctx.getHeaderString("Authorization");
+        if (resource == S3Controller.class || unauthenticatedByFilters(resource, authorization)) {
             return;
         }
-        String authorization = ctx.getHeaderString("Authorization");
         MultivaluedMap<String, String> query = ctx.getUriInfo().getQueryParameters();
         boolean presigned = isBlank(authorization) && query.containsKey("X-Amz-Credential");
         SigV4AuthorizationHeader signed;
@@ -471,7 +485,7 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
         String contentType = requestContentType(ctx);
         if (isCbor(ctx, contentType)) {
             ctx.abortWith(CborErrorResponses.of(new AwsException(jsonCode, message, status),
-                    CborErrorResponses.mediaTypeFor(contentType)));
+                    CborErrorResponses.mediaTypeFor(contentType), ProtocolClaim.serviceOf(ctx)));
             return;
         }
         if (isFormEncoded(ResteasyRequests.mediaType(ctx))
@@ -519,6 +533,17 @@ public class SigV4HeaderSignatureFilter implements ContainerRequestFilter {
         return mediaType != null
                 && "application".equalsIgnoreCase(mediaType.getType())
                 && "x-www-form-urlencoded".equalsIgnoreCase(mediaType.getSubtype());
+    }
+
+    /**
+     * Whether no request filter authenticates a request for {@code resource}, signed or not: the resource verifies
+     * the signature itself once the filters have run ({@link #VERIFIED_BY_RESOURCE}), or the request is a CloudFront
+     * viewer request with no {@code Authorization} header, whose query signature S3 verifies when the distribution
+     * forwards it (see the class comment).
+     */
+    static boolean unauthenticatedByFilters(Class<?> resource, String authorization) {
+        return resource != null && (VERIFIED_BY_RESOURCE.contains(resource)
+                || resource == CloudFrontServingController.class && isBlank(authorization));
     }
 
     private static boolean isBlank(String value) {

@@ -213,10 +213,14 @@ public final class ContainerCaBundle {
      * without a value), so a value from a function or task definition always wins.
      */
     public static List<String> appendEnv(List<String> env) {
+        return appendEnv(env, CONTAINER_DIR);
+    }
+
+    public static List<String> appendEnv(List<String> env, String directory) {
         List<String> merged = new ArrayList<>(env == null ? List.of() : env);
         for (String key : ENV_KEYS) {
             if (merged.stream().noneMatch(entry -> entry.equals(key) || entry.startsWith(key + "="))) {
-                merged.add(key + "=" + CONTAINER_PATH);
+                merged.add(key + "=" + directory + "/" + FILE_NAME);
             }
         }
         return merged;
@@ -265,11 +269,16 @@ public final class ContainerCaBundle {
      * which a container's value replaces. Options after Floci's win, so a trust store they name replaces it.
      */
     public static List<String> appendJavaTrustEnv(List<String> env, List<String> imageEnv) {
+        return appendJavaTrustEnv(env, imageEnv, CONTAINER_DIR);
+    }
+
+    public static List<String> appendJavaTrustEnv(List<String> env, List<String> imageEnv, String directory) {
+        String option = "-Djavax.net.ssl.trustStore=" + directory + "/" + JAVA_TRUST_STORE_FILE_NAME;
         List<String> merged = new ArrayList<>(env);
         boolean set = false;
         for (int i = 0; i < merged.size(); i++) {
             if (isJavaToolOptions(merged.get(i))) {
-                merged.set(i, javaToolOptionsAfterFloci(merged.get(i)));
+                merged.set(i, javaToolOptionsAfterFloci(merged.get(i), option));
                 set = true;
             }
         }
@@ -278,7 +287,7 @@ public final class ContainerCaBundle {
             merged.add(javaToolOptionsAfterFloci(imageEnv.stream()
                     .filter(ContainerCaBundle::isJavaToolOptions)
                     .reduce((earlier, later) -> later)
-                    .orElse(JAVA_TOOL_OPTIONS)));
+                    .orElse(JAVA_TOOL_OPTIONS), option));
         }
         return merged;
     }
@@ -288,10 +297,10 @@ public final class ContainerCaBundle {
     }
 
     // The JAVA_TOOL_OPTIONS entry with Floci's option ahead of the options in entry, which a bare key gives none.
-    private static String javaToolOptionsAfterFloci(String entry) {
+    private static String javaToolOptionsAfterFloci(String entry, String option) {
         String options = entry.length() > JAVA_TOOL_OPTIONS.length()
                 ? entry.substring(JAVA_TOOL_OPTIONS.length() + 1) : "";
-        return JAVA_TOOL_OPTIONS + "=" + JAVA_TRUST_OPTIONS + (options.isBlank() ? "" : " " + options);
+        return JAVA_TOOL_OPTIONS + "=" + option + (options.isBlank() ? "" : " " + options);
     }
 
     /**

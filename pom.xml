@@ -6,7 +6,7 @@
 
     <groupId>io.floci</groupId>
     <artifactId>floci</artifactId>
-    <version>2.6.0</version>
+    <version>2.7.0</version>
     <packaging>jar</packaging>
 
     <name>Floci</name>
@@ -16,7 +16,7 @@
         <maven.compiler.release>25</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <quarkus.platform.version>4.0.1</quarkus.platform.version>
-        <floci-core.version>0.1.0</floci-core.version>
+        <floci-core.version>0.2.0</floci-core.version>
         <jackson.version>3.1.9</jackson.version>
         <!-- Jackson 2 stays on the classpath for libraries built on it (docker-java, swagger-parser,
              apicurio, the Kubernetes client); this keeps it at the version those were tested with. -->
@@ -165,6 +165,13 @@
             <version>${aws.sdk.version}</version>
             <scope>test</scope>
         </dependency>
+        <dependency>
+            <!-- BedrockRuntimeCliIntegrationTest streams ConverseStream through the SDK's async client. -->
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>netty-nio-client</artifactId>
+            <version>${aws.sdk.version}</version>
+            <scope>test</scope>
+        </dependency>
         <!-- Quarkus REST (RESTEasy Reactive) -->
         <dependency>
           <groupId>io.quarkus</groupId>
@@ -261,6 +268,13 @@
             <groupId>com.cronutils</groupId>
             <artifactId>cron-utils</artifactId>
             <version>9.2.1</version>
+        </dependency>
+
+        <!-- Joda-Time for IoT rule SQL parse_time, whose pattern language is Joda-Time's -->
+        <dependency>
+            <groupId>joda-time</groupId>
+            <artifactId>joda-time</artifactId>
+            <version>2.15.2</version>
         </dependency>
 
         <!-- Snappy for Firehose Snappy/HADOOP_SNAPPY delivery to S3: the only Java
@@ -484,6 +498,12 @@
         </dependency>
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
+            <artifactId>firehose</artifactId>
+            <version>${aws.sdk.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
             <artifactId>eventbridgev2</artifactId>
             <version>${aws.sdk.version}</version>
             <scope>test</scope>
@@ -533,6 +553,12 @@
         <dependency>
             <groupId>software.amazon.awssdk</groupId>
             <artifactId>bedrock</artifactId>
+            <version>${aws.sdk.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>bedrockruntime</artifactId>
             <version>${aws.sdk.version}</version>
             <scope>test</scope>
         </dependency>

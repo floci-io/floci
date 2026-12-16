@@ -9,6 +9,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.Answers;
 import org.mockito.ArgumentCaptor;
+import tools.jackson.databind.JsonNode;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -53,6 +54,14 @@ class EmrMetricsPublisherTest {
         cluster.setTags(Map.of("team", "data"));
         cluster.setState("WAITING");
         return new EmrService.MetricTarget(ACCOUNT, REGION, cluster, false, false, 0, false);
+    }
+
+    // A cluster of emr-7.5.0 whose ManagedScalingPolicy enables managed scaling.
+    private static EmrService.MetricTarget scaled(String id) {
+        EmrCluster cluster = target(id).cluster();
+        cluster.setReleaseLabel("emr-7.5.0");
+        cluster.setManagedScalingPolicy("{}");
+        return new EmrService.MetricTarget(ACCOUNT, REGION, cluster, false, false, 0, true);
     }
 
     private EmrMetricsPublisher publisher() {
@@ -234,13 +243,12 @@ class EmrMetricsPublisherTest {
      */
     @Test
     void aClusterWithManagedScalingHasItsCapacityAndUsageMetricsEachMinute() {
-        EmrCluster cluster = target("j-SCALED").cluster();
-        cluster.setReleaseLabel("emr-7.5.0");
+        EmrService.MetricTarget target = scaled("j-SCALED");
+        EmrCluster cluster = target.cluster();
         cluster.setInstanceCollectionType("INSTANCE_GROUP");
         cluster.getInstanceGroups().add(group("CORE", 2));
         cluster.setManagedScalingPolicy("{\"ComputeLimits\":{\"UnitType\":\"Instances\","
                 + "\"MinimumCapacityUnits\":1,\"MaximumCapacityUnits\":4}}");
-        EmrService.MetricTarget target = new EmrService.MetricTarget(ACCOUNT, REGION, cluster, false, false, 0, true);
         when(emr.metricTargets(false)).thenReturn(List.of(target));
         when(emr.metricTargets(true)).thenReturn(List.of(target));
         EmrMetricsPublisher publisher = publisher();
@@ -276,15 +284,67 @@ class EmrMetricsPublisherTest {
     }
 
     /**
+     * Its YARN containers' and nodes' resources over each minute come with the minute's other metrics, not with the
+     * five minutes', and its nodes are sampled for the minute alone.
+     */
+    @Test
+    void aClusterWithManagedScalingHasItsYarnContainersAndNodesOverEachMinute() {
+        EmrService.MetricTarget target = scaled("j-SCALED");
+        when(emr.metricTargets(true)).thenReturn(List.of(target));
+        JsonNode yarn = EmrService.SNAPSHOT_MAPPER.readTree("{\"allocatedMB\":5632,\"totalMB\":8192,"
+                + "\"allocatedVirtualCores\":3,\"totalVirtualCores\":8}");
+        when(emr.onClusterMetrics(eq(target), any(), any(), anyBoolean()))
+                .thenReturn(new ClusterStorage.OnClusterMetrics(yarn, List.of(), List.of(), List.of(), null));
+        when(emr.yarnNodes(target)).thenReturn(new EmrService.YarnNodes(4096, 4,
+                new ClusterStorage.NodesInUse(2, 3072, 1.5)));
+
+        publisher().publish(Instant.parse("2026-12-06T15:05:01Z"));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<MetricDatum>> written = ArgumentCaptor.forClass(List.class);
+        verify(cloudWatch, times(2)).putVendedMetricData(eq(ACCOUNT), eq("AWS/ElasticMapReduce"), written.capture(),
+                eq(REGION), any());
+        List<MetricDatum> fiveMinutes = written.getAllValues().getFirst();
+        List<MetricDatum> minute = written.getAllValues().getLast();
+        assertTrue(fiveMinutes.stream().noneMatch(datum -> datum.getMetricName().startsWith("Yarn")),
+                fiveMinutes.toString());
+        List<MetricDatum> yarnSeconds = minute.stream().filter(datum -> datum.getMetricName().startsWith("Yarn"))
+                .toList();
+        assertEquals(8, yarnSeconds.size());
+        assertEquals(90, yarnSeconds.stream().filter(datum -> datum.getMetricName().equals("YarnNodesUsedVCPUSeconds"))
+                .findFirst().orElseThrow().getValue(), 1e-9);
+        verify(emr, times(1)).yarnNodes(target);
+    }
+
+    /** Where sampling its nodes fails, the minute still has its other metrics, the containers' among them. */
+    @Test
+    void aClusterWhoseNodesCannotBeSampledKeepsItsMinutesOtherMetrics() {
+        EmrService.MetricTarget target = scaled("j-SCALED");
+        when(emr.metricTargets(false)).thenReturn(List.of(target));
+        JsonNode yarn = EmrService.SNAPSHOT_MAPPER.readTree("{\"allocatedMB\":1024,\"totalMB\":4096}");
+        when(emr.onClusterMetrics(eq(target), any(), any(), anyBoolean()))
+                .thenReturn(new ClusterStorage.OnClusterMetrics(yarn, List.of(), List.of(), List.of(), null));
+        when(emr.yarnNodes(target)).thenThrow(new IllegalStateException("Docker could not tell whether it runs"));
+
+        publisher().publish(Instant.parse("2026-12-06T15:04:01Z"));
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<MetricDatum>> written = ArgumentCaptor.forClass(List.class);
+        verify(cloudWatch).putVendedMetricData(eq(ACCOUNT), eq("AWS/ElasticMapReduce"), written.capture(),
+                eq(REGION), any());
+        List<String> names = written.getValue().stream().map(MetricDatum::getMetricName).toList();
+        assertTrue(names.containsAll(List.of("IsIdle", "MemoryAvailableMB", "YarnContainersUsedMemoryGBSeconds",
+                "YarnContainersTotalVCPUSeconds")), names.toString());
+        assertTrue(names.stream().noneMatch(name -> name.startsWith("YarnNodes")), names.toString());
+    }
+
+    /**
      * A minute whose read would wait on the last minute's, not yet done, has none, and once that one is done the next
      * minute is read again.
      */
     @Test
     void aMinuteWhoseReadWouldWaitOnTheLastOnesHasNone() {
-        EmrCluster cluster = target("j-SLOW").cluster();
-        cluster.setReleaseLabel("emr-7.5.0");
-        cluster.setManagedScalingPolicy("{}");
-        EmrService.MetricTarget target = new EmrService.MetricTarget(ACCOUNT, REGION, cluster, false, false, 0, true);
+        EmrService.MetricTarget target = scaled("j-SLOW");
         when(emr.metricTargets(false)).thenReturn(List.of(target));
         List<Runnable> reads = new ArrayList<>();
         EmrMetricsPublisher publisher = new EmrMetricsPublisher(emr, cloudWatch, type -> Optional.empty(),
@@ -312,10 +372,7 @@ class EmrMetricsPublisherTest {
      */
     @Test
     void aMinuteReadDoesNotWaitOnTheFiveMinuteReads() {
-        EmrCluster cluster = target("j-SCALED").cluster();
-        cluster.setReleaseLabel("emr-7.5.0");
-        cluster.setManagedScalingPolicy("{}");
-        EmrService.MetricTarget target = new EmrService.MetricTarget(ACCOUNT, REGION, cluster, false, false, 0, true);
+        EmrService.MetricTarget target = scaled("j-SCALED");
         when(emr.metricTargets(true)).thenReturn(List.of(target));
         List<Runnable> fiveMinuteReads = new ArrayList<>();
         EmrMetricsPublisher publisher = new EmrMetricsPublisher(emr, cloudWatch, type -> Optional.empty(),

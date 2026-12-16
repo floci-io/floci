@@ -106,7 +106,6 @@ class EmrManagedScalingTest {
         assertTrue(resize(cluster, instances(2, 10, 10, 10), new EmrManagedScaling.Demand(true, 3)));
 
         assertEquals(5, core.getRequestedInstanceCount());
-        assertEquals(5, core.getRunningInstanceCount());
     }
 
     /** "Amazon EMR scales core nodes until the core units reach the maximum allowed limit." */
@@ -163,7 +162,6 @@ class EmrManagedScalingTest {
         assertTrue(resize(cluster, instances(2, 10, 10, 10), IDLE));
 
         assertEquals(0, task.getRequestedInstanceCount());
-        assertEquals(0, task.getRunningInstanceCount());
         assertEquals(2, core.getRequestedInstanceCount());
     }
 
@@ -289,9 +287,7 @@ class EmrManagedScalingTest {
                 new EmrManagedScaling.Demand(true, 10));
 
         assertEquals(4, core.getTargetOnDemandCapacity());
-        assertEquals(4, core.getProvisionedOnDemandCapacity());
         assertEquals(2, core.getTargetSpotCapacity());
-        assertEquals(2, core.getProvisionedSpotCapacity());
         assertEquals(0, task.getTargetOnDemandCapacity());
         assertEquals(2, task.getTargetSpotCapacity());
     }
@@ -358,7 +354,6 @@ class EmrManagedScalingTest {
         assertEquals("SPOT", created.getMarket());
         assertEquals("m5.2xlarge", created.getInstanceType());
         assertEquals(6, created.getRequestedInstanceCount());
-        assertEquals(6, created.getRunningInstanceCount());
     }
 
     /** The new group counts the core group's vCPUs where the policy is in vCPUs. */

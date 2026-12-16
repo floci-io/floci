@@ -42,6 +42,7 @@ public class OpenSearchDomainManager {
     private final ContainerLifecycleManager lifecycleManager;
     private final ContainerDetector containerDetector;
     private final PortAllocator portAllocator;
+    private final OpenSearchSecurityFronts securityFronts;
     private final EmulatorConfig config;
     private volatile boolean dockerUnavailableLogged;
     private boolean shuttingDown;
@@ -58,11 +59,13 @@ public class OpenSearchDomainManager {
                                    ContainerLifecycleManager lifecycleManager,
                                    ContainerDetector containerDetector,
                                    PortAllocator portAllocator,
+                                   OpenSearchSecurityFronts securityFronts,
                                    EmulatorConfig config) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.containerDetector = containerDetector;
         this.portAllocator = portAllocator;
+        this.securityFronts = securityFronts;
         this.config = config;
     }
 
@@ -176,7 +179,8 @@ public class OpenSearchDomainManager {
         // Docker name; this container follows the same pattern below.
         //
         // Unlike those services, OpenSearch has no floci-internal proxy fronting the
-        // backend, so the Docker host-port binding is the ONLY way a client outside
+        // backend, but for the SigV4 front of a domain with fine-grained access
+        // control, so the Docker host-port binding is the ONLY way a client outside
         // the Docker network (e.g. on the host, with floci itself containerized)
         // can reach the domain. Publish it in both topologies: dropping it for the
         // in-container case cut off host clients entirely (#2746 follow-up).
@@ -235,9 +239,42 @@ public class OpenSearchDomainManager {
 
         EndpointInfo endpoint = info.getEndpoint(OPENSEARCH_PORT);
         domain.setEndpoint("http://" + endpoint.host() + ":" + endpoint.port());
+        if (securityPlugin && OpenSearchSecurityPlugin.hasFront(domain)) {
+            try {
+                startSecurityFront(domain);
+            } catch (RuntimeException e) {
+                // A domain its endpoint can't reach is no domain: its container goes, as for a start that failed.
+                stopDomain(domain);
+                throw e;
+            }
+        }
 
         LOG.infov("OpenSearch container {0} started for domain {1} at {2} (host port {3})",
                 info.containerId(), domain.getDomainName(), endpoint, String.valueOf(hostPort));
+    }
+
+    /**
+     * Starts the domain's SigV4 front, which its endpoint then names. A shutdown that overtook it, having stopped the
+     * domain's front before it listened, finds it stopped again here.
+     */
+    private void startSecurityFront(Domain domain) {
+        securityFronts.start(domain);
+        if (isShuttingDown()) {
+            securityFronts.stop(domain);
+            throw new ShuttingDownException(domain.getDomainName());
+        }
+    }
+
+    /**
+     * The endpoint a client reaches the domain at, as {@code host:port} or a URL: for a domain with a SigV4 front, the
+     * front's, and none until the front has a port, so it never names the node behind the front; otherwise the one
+     * its record names.
+     */
+    public String clientEndpoint(Domain domain) {
+        if (Boolean.TRUE.equals(domain.getSecurityPluginEnabled()) && OpenSearchSecurityPlugin.hasFront(domain)) {
+            return securityFronts.endpoint(domain).orElse(null);
+        }
+        return domain.getEndpoint();
     }
 
     /**
@@ -277,6 +314,18 @@ public class OpenSearchDomainManager {
             domain.setHostPort(hostPort.getAsInt());
             domain.setEndpoint("http://" + endpoint.host() + ":" + endpoint.port());
         }
+        if (Boolean.TRUE.equals(domain.getSecurityPluginEnabled()) && OpenSearchSecurityPlugin.hasFront(domain)) {
+            try {
+                startSecurityFront(domain);
+            } catch (ShuttingDownException e) {
+                return false;
+            } catch (RuntimeException e) {
+                // Not kept: the restart that follows starts the domain afresh, on a container of its own.
+                LOG.warnv("Not keeping the running container {0} of OpenSearch domain {1}: {2}", containerId,
+                        domain.getDomainName(), e.getMessage());
+                return false;
+            }
+        }
         LOG.infov("Kept the running container {0} of OpenSearch domain {1} at {2}", containerId,
                 domain.getDomainName(), domain.getEndpoint());
         return true;
@@ -288,6 +337,7 @@ public class OpenSearchDomainManager {
      * this throws while Docker keeps the container, and the record still names it.
      */
     public void removeDomainContainers(Domain domain) {
+        securityFronts.stop(domain);
         if (domain.getContainerId() != null && !domain.getContainerId().isBlank()) {
             lifecycleManager.removeIfExistsStrict(domain.getContainerId());
         }
@@ -302,6 +352,11 @@ public class OpenSearchDomainManager {
             portAllocator.release(domain.getHostPort());
             domain.setHostPort(null);
         }
+    }
+
+    /** Stops every domain's SigV4 front: Floci is shutting down, whether its containers keep running or not. */
+    public void stopSecurityFronts() {
+        securityFronts.stopAll();
     }
 
     /** Stops any domain container from starting or being kept: shutdown is removing them. */
@@ -383,6 +438,7 @@ public class OpenSearchDomainManager {
     }
 
     public void stopDomain(Domain domain) {
+        securityFronts.stop(domain);
         if (domain.getContainerId() == null) {
             return;
         }

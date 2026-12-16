@@ -196,16 +196,10 @@ public class GlobalAcceleratorService implements StoredResourceArns {
     }
 
     public PaginatedResult<Accelerator> listAccelerators(Integer maxResults, String nextToken) {
-        int limit = maxResults != null ? maxResults : 10;
-        if (limit < 1 || limit > 100) {
-            throw new AwsException("InvalidArgumentException", "MaxResults must be between 1 and 100", 400);
-        }
-        if (nextToken != null && nextToken.length() > 255) {
-            throw new AwsException("InvalidNextTokenException", "Invalid NextToken", 400);
-        }
+        checkPageRequest(maxResults, nextToken);
         String namespace = "ListAccelerators:" + regionResolver.getPartition() + ":" + regionResolver.getAccountId();
-        return Pagination.paginate(listAccelerators(), Accelerator::getAcceleratorArn, limit, nextToken, namespace,
-                token -> new AwsException("InvalidNextTokenException", "Invalid NextToken", 400));
+        return Pagination.paginate(listAccelerators(), Accelerator::getAcceleratorArn, pageSize(maxResults),
+                nextToken, namespace, GlobalAcceleratorService::invalidNextToken);
     }
 
     public AcceleratorAttributes describeAcceleratorAttributes(String acceleratorArn) {
@@ -293,6 +287,14 @@ public class GlobalAcceleratorService implements StoredResourceArns {
     public List<Listener> listListeners(String acceleratorArn) {
         describeAccelerator(acceleratorArn);
         return listenersOf(acceleratorArn);
+    }
+
+    public PaginatedResult<Listener> listListeners(String acceleratorArn, Integer maxResults, String nextToken) {
+        checkPageRequest(maxResults, nextToken);
+        describeAccelerator(acceleratorArn);
+        return Pagination.paginate(listenersOf(acceleratorArn), listener -> idOf(listener.getListenerArn()),
+                pageSize(maxResults), nextToken, "ListListeners:" + idOf(acceleratorArn),
+                GlobalAcceleratorService::invalidNextToken);
     }
 
     public EndpointGroup createEndpointGroup(String listenerArn, String endpointGroupRegion,
@@ -385,6 +387,15 @@ public class GlobalAcceleratorService implements StoredResourceArns {
     public List<EndpointGroup> listEndpointGroups(String listenerArn) {
         describeListener(listenerArn);
         return endpointGroupsOf(listenerArn);
+    }
+
+    public PaginatedResult<EndpointGroup> listEndpointGroups(String listenerArn, Integer maxResults,
+                                                             String nextToken) {
+        checkPageRequest(maxResults, nextToken);
+        describeListener(listenerArn);
+        return Pagination.paginate(endpointGroupsOf(listenerArn), group -> idOf(group.getEndpointGroupArn()),
+                pageSize(maxResults), nextToken, "ListEndpointGroups:" + idOf(listenerArn),
+                GlobalAcceleratorService::invalidNextToken);
     }
 
     public EndpointGroup addEndpoints(String endpointGroupArn, JsonNode endpointConfigurations) {
@@ -485,6 +496,38 @@ public class GlobalAcceleratorService implements StoredResourceArns {
 
     private List<EndpointGroup> endpointGroupsOf(String listenerArn) {
         return endpointGroups.scan(key -> key.startsWith(listenerArn + ENDPOINT_GROUP_SEGMENT));
+    }
+
+    /**
+     * A listing cursor carries ids, not ARNs. Two full ARNs inside one token run past the 255 characters
+     * the API allows for {@code NextToken}, so the longest listing would refuse the token it just issued.
+     * Every ARN of one parent shares that parent's prefix, so ordering the children by their own id orders
+     * them the same way their ARNs would.
+     */
+    private static String idOf(String arn) {
+        return arn.substring(arn.lastIndexOf('/') + 1);
+    }
+
+    /**
+     * Bounds the three list operations share: the API model declares {@code MaxResults} from 1 to 100
+     * and an opaque {@code NextToken} of at most 255 characters, and both violations surface as the
+     * operation's own exception rather than a generic malformed-request error.
+     */
+    private static void checkPageRequest(Integer maxResults, String nextToken) {
+        if (maxResults != null && (maxResults < 1 || maxResults > 100)) {
+            throw new AwsException("InvalidArgumentException", "MaxResults must be between 1 and 100", 400);
+        }
+        if (nextToken != null && nextToken.length() > 255) {
+            throw new AwsException("InvalidNextTokenException", "Invalid NextToken", 400);
+        }
+    }
+
+    private static int pageSize(Integer maxResults) {
+        return maxResults != null ? maxResults : 10;
+    }
+
+    private static AwsException invalidNextToken(String token) {
+        return new AwsException("InvalidNextTokenException", "Invalid NextToken", 400);
     }
 
     private void requireResourceExists(String resourceArn) {

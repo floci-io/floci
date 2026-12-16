@@ -68,7 +68,7 @@ format. Validation runs before pool or client lookup.
 |--------|-------------|
 | CreateUserPool | Creates a local user pool, applying supported `floci:*` creation-time overrides from tags. |
 | DescribeUserPool | Returns the stored user pool configuration. |
-| ListUserPools | Lists local user pools visible in the request region. |
+| ListUserPools | Lists local user pools visible in the request region, ordered by pool id. Returns up to `MaxResults` pools (1 to 60, required) and a `NextToken` while more remain. |
 | UpdateUserPool | Updates mutable user pool settings and persisted user-pool tags. |
 | DeleteUserPool | Deletes a local user pool and everything it owns: users, groups, app clients, resource servers, identity providers, revoked tokens and verification codes. Refused with `InvalidParameterException` while `DeletionProtection` is `ACTIVE` (switch it to `INACTIVE` with `UpdateUserPool` first, as on AWS) or while a domain is still configured. |
 | GetUserPoolMfaConfig | Returns the pool's MFA mode and, once configured, its software-token, SMS and email MFA, and passkey (`WebAuthnConfiguration`) settings. |
@@ -115,7 +115,7 @@ pool's Region rather than the `SourceArn` Region, and does not apply `ReplyToEma
 |--------|-------------|
 | CreateUserPoolClient | Creates an app client for a user pool, including optional generated secret handling. |
 | DescribeUserPoolClient | Returns the stored app client configuration. |
-| ListUserPoolClients | Lists app clients for a user pool. |
+| ListUserPoolClients | Lists app clients for a user pool, ordered by client id. Returns up to `MaxResults` clients (1 to 60; 60 when omitted) and a `NextToken` while more remain. |
 | UpdateUserPoolClient | Updates an app client's settings. As on AWS, a setting the request omits is reset to its default, the one a new client gets. An omitted `ClientName` keeps the client's name, since the API documents no default for it. |
 | DeleteUserPoolClient | Deletes an app client from a user pool. |
 | AddUserPoolClientSecret | Adds a client secret to an app client, up to 2. A supplied `ClientSecret` must be 24 to 64 word characters; without one Floci generates the secret and returns its value. |
@@ -128,7 +128,7 @@ pool's Region rather than the `SourceArn` Region, and does not apply `ReplyToEma
 |--------|-------------|
 | CreateResourceServer | Registers a resource server and scopes for a user pool. |
 | DescribeResourceServer | Returns a registered resource server. |
-| ListResourceServers | Lists resource servers for a user pool. |
+| ListResourceServers | Lists resource servers for a user pool, ordered by identifier. Returns up to `MaxResults` servers (1 to 50; 50 when omitted) and a `NextToken` while more remain. |
 | UpdateResourceServer | Updates a resource server's name and scopes. |
 | DeleteResourceServer | Deletes a resource server from a user pool. |
 
@@ -138,7 +138,7 @@ pool's Region rather than the `SourceArn` Region, and does not apply `ReplyToEma
 |--------|-------------|
 | CreateIdentityProvider | Registers a federated identity provider on a user pool. |
 | DescribeIdentityProvider | Returns a registered identity provider. |
-| ListIdentityProviders | Lists a user pool's providers as name/type/date summaries. |
+| ListIdentityProviders | Lists a user pool's providers as name/type/date summaries, ordered by provider name. Returns up to `MaxResults` providers (0 to 60; 60 when omitted or 0) and a `NextToken` while more remain. |
 | UpdateIdentityProvider | Updates a provider's details, attribute mapping or identifiers. |
 | DeleteIdentityProvider | Deletes an identity provider from a user pool. |
 
@@ -151,6 +151,25 @@ This flow supports `ProviderType=OIDC`, `ProviderType=Google` and `ProviderType=
 [SAML sign-in](#saml-sign-in)). Facebook, Login with Amazon and SignInWithApple are not
 implemented. The pool's own users sign in through managed login instead (see
 [Managed login](#managed-login)).
+
+#### Identity provider endpoint addresses
+
+During OIDC and Google sign-in, Floci itself requests the provider's token endpoint
+(`token_url`), its userinfo endpoint (`attributes_url`) and, with a Google issuer override, its
+discovery document. On AWS those requests come from Cognito's own network, so Floci keeps them
+from reaching addresses that only make sense on the machine Floci runs on:
+
+- An endpoint whose host is, or resolves to, a link-local or instance-metadata address
+  (`169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`, and their IPv4-mapped forms) is refused with
+  `InvalidParameterException`, which `/oauth2/idpresponse` answers as `invalid_request`.
+- Loopback and private addresses stay reachable, so a local identity provider (Keycloak, dex,
+  a mock OIDC server, a neighbouring container) keeps working. No setting refuses them.
+- A redirect from any of these endpoints is not followed: configure the endpoint's final URL.
+- Floci connects to the address it checked, over HTTP and HTTPS alike, so a name that answers
+  differently on a second lookup cannot lead the request elsewhere.
+- An endpoint URL with user info (`https://user:password@host/...`) is refused.
+- Each request has 15 seconds to complete, and an answer whose body is larger than 1 MiB fails
+  sign-in rather than being cut short.
 
 #### SAML sign-in
 
@@ -190,7 +209,8 @@ name in lower case in a case-insensitive pool), maps attributes by their SAML `N
 attribute with several values is mapped as AWS maps it: in square brackets, separated by `, `,
 each value percent-encoded except for letters, digits, spaces and `. - * _`, as in
 `[admins, read only]`. The `identities` attribute records `providerType` `SAML` and the
-provider's entity ID as `issuer`.
+provider's entity ID as `issuer`. An identity added by `AdminLinkProviderForUser` keeps a null
+`issuer` after a sign-in, as on AWS.
 
 An unknown or already used `RelayState` is answered with a 400 JSON error, where AWS redirects to
 its own error or sign-in page.
@@ -221,7 +241,8 @@ For an offline test provider, set `floci.services.cognito.google-issuer` or
 `FLOCI_SERVICES_COGNITO_GOOGLE_ISSUER` to its issuer URL. The default is
 `https://accounts.google.com`. When overridden, Floci resolves the authorization, token, and
 userinfo endpoints from `<issuer>/.well-known/openid-configuration` during sign-in. The discovery
-document must return the configured `issuer` and all three endpoints. Local test issuers may
+document must return the configured `issuer` and all three endpoints, and is fetched without
+following redirects. Local test issuers may
 use HTTP. Google endpoint overrides in `ProviderDetails` are not used: endpoint selection is
 controlled by the server configuration.
 
@@ -345,7 +366,7 @@ further divergences, both deliberate:
 | AdminConfirmSignUp | Confirms a user's sign-up without a confirmation code. |
 | AdminDisableUser | Disables a user, whose sign-in then fails with `NotAuthorizedException` (`User is disabled.`). Tokens already issued keep working, where AWS revokes the user's access tokens. |
 | AdminEnableUser | Re-enables a disabled user. |
-| AdminResetUserPassword | Clears a user's password and sets the status to `RESET_REQUIRED`, so sign-in fails with `PasswordResetRequiredException`. Floci sends no reset code: finish with `ForgotPassword` and `ConfirmForgotPassword`, or `AdminSetUserPassword`. Refused when the pool's account recovery is `admin_only`, for a user still in `FORCE_CHANGE_PASSWORD` (`NotAuthorizedException`), and for a user with no verified email or phone number to send the code to (`InvalidParameterException`, as `ForgotPassword`). |
+| AdminResetUserPassword | Clears a user's password and sets the status to `RESET_REQUIRED`, so sign-in fails with `PasswordResetRequiredException`. Sends a reset code to the verified email or phone number, as `ForgotPassword` does, through the CustomMessage trigger (`CustomMessage_ForgotPassword`, with the request's `ClientMetadata`) or the Custom Email Sender; the user finishes with `ConfirmForgotPassword`, or an administrator with `AdminSetUserPassword`. Refused when the pool's account recovery is `admin_only`, for a user still in `FORCE_CHANGE_PASSWORD` (`NotAuthorizedException`), and for a user with no verified email or phone number to send the code to (`InvalidParameterException`, as `ForgotPassword`). |
 | AdminSetUserMFAPreference | Sets a user's SMS, email and software-token MFA preferences from `SMSMfaSettings`, `EmailMfaSettings` and `SoftwareTokenMfaSettings`, and passkey MFA from `WebAuthnMfaSettings` (see [Passkeys](#passkeys)). See [MFA preferences](#mfa-preferences). |
 | AdminDeleteSoftwareToken | Removes the user's verified TOTP authenticator and turns software-token MFA off for them, so a pool that requires it asks for a new authenticator (`MFA_SETUP`) at the next sign-in. A user with no verified authenticator, including one whose association still waits for its first code, fails with `ResourceNotFoundException` (`Software token MFA has not been configured for this user.`). |
 | AdminListDevices | Lists the user's remembered devices. Floci does not track devices: sign-in returns no `NewDeviceMetadata` and `ConfirmDevice` is not served, so `Devices` is always empty. A pool without `DeviceConfiguration` fails with `InvalidUserPoolConfigurationException` (`Device tracking not currently enabled for this pool.`). `Limit` is 0 to 60 and `PaginationToken` must be non-empty with no whitespace, as on AWS. No page carries a `PaginationToken`, so a token sent back fails as one AWS cannot decode. |
@@ -579,7 +600,7 @@ check is `NotAuthorizedException`.
 
 | Action | Description |
 |--------|-------------|
-| ListUsers | Lists users stored in a user pool, ordered by username. Returns up to `Limit` users (0 to 60; 60 when omitted or 0) and a `PaginationToken` while more remain. |
+| ListUsers | Lists users stored in a user pool, ordered by username. Returns up to `Limit` users (0 to 60; 60 when omitted or 0) and a `PaginationToken` while more remain. `Filter` matches one attribute with `=` or `^=`: `status` is the user's enabled flag (`Enabled` or `Disabled`, case-sensitive), and `cognito:user_status` matches its value case-insensitively. |
 
 ## Supported AuthFlow Values
 
@@ -673,7 +694,7 @@ as in the [AWS example](https://docs.aws.amazon.com/cognito/latest/developerguid
 |---|---|
 | `CustomEmailSender_SignUp` | `SignUp` |
 | `CustomEmailSender_ResendCode` | `ResendConfirmationCode` |
-| `CustomEmailSender_ForgotPassword` | `ForgotPassword` |
+| `CustomEmailSender_ForgotPassword` | `ForgotPassword`, `AdminResetUserPassword` |
 | `CustomEmailSender_UpdateUserAttribute` | `UpdateUserAttributes` changing `email` |
 | `CustomEmailSender_VerifyUserAttribute` | `GetUserAttributeVerificationCode` for `email` |
 | `CustomEmailSender_Authentication` | the `EMAIL_OTP` sign-in code of `USER_AUTH` and managed login |
@@ -732,8 +753,8 @@ value or change its verified state.
 | CreateGroup | Creates a group in a user pool. |
 | GetGroup | Returns a user-pool group. |
 | UpdateGroup | Updates a user-pool group's stored settings. |
-| ListGroups | Lists groups in a user pool. |
-| ListUsersInGroup | Lists users assigned to a group. |
+| ListGroups | Lists groups in a user pool, ordered by group name. Returns up to `Limit` groups (0 to 60; 60 when omitted or 0) and a `NextToken` while more remain. |
+| ListUsersInGroup | Lists users assigned to a group, ordered by username. Returns up to `Limit` users (0 to 60; 60 when omitted or 0) and a `NextToken` while more remain. |
 | DeleteGroup | Deletes a group from a user pool. |
 | AdminAddUserToGroup | Adds a user to a group. |
 | AdminRemoveUserFromGroup | Removes a user from a group. |
@@ -1060,7 +1081,8 @@ Floci mirrors AWS's access-token / ID-token split:
   `jti`/`origin_jti`. It does **not** carry `cognito:username` or user attributes like `email`.
 - **ID token:** `sub`, `cognito:username`, `aud`, and readable user attributes (`email`,
   `email_verified`, `phone_number`, `custom:*`, ...). Attribute claims are filtered by the app client's
-  `ReadAttributes` (an unset/empty list means all attributes are readable).
+  `ReadAttributes` (an unset/empty list means all attributes are readable). `identities` is an array
+  of objects in the token, where the user attribute holds the same array as JSON text.
 - **Both tokens:** `auth_time` is when the user signed in, as on AWS. Tokens from an authorization
   code carry the time the user signed in at the login page or the identity provider, also when a
   managed login session skipped the form, and tokens from `REFRESH_TOKEN_AUTH`,

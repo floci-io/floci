@@ -75,6 +75,16 @@ Use this only when the socket's permissions require root. Without the option, Fl
 
 The entrypoint needs to start as root to read the socket's group and to honour this option. A container started as a non-root user, with `--user 1001` or a Kubernetes `runAsUser`, skips both, so give it the socket's group yourself: `--group-add "$(stat -c '%g' /var/run/docker.sock)"`.
 
+!!! warning "The mounted socket is root on the host"
+    Whoever controls a Docker daemon can start a container with the host's `/` mounted in it. Access to the socket of a rootful daemon is therefore access to the host as root, and Docker's own guidance is that [only trusted users should control the daemon](https://docs.docker.com/engine/security/#docker-daemon-attack-surface).
+
+    Floci drives that daemon for whoever calls its API, and it accepts any credentials. That includes code running in the containers it starts: a Lambda function or an ECS task reaches Floci over the Docker network, whichever host address port 4566 is published on. Some services also start privileged containers, among them EKS in real mode, [EC2 instances](../services/ec2.md#instance-execution-model) once `FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES` is set and security-group enforcement is off, CodeBuild builds with `privilegedMode` once `FLOCI_SERVICES_CODEBUILD_ALLOW_PRIVILEGED_CONTAINERS` is set, and ECS tasks once `FLOCI_SERVICES_ECS_ALLOW_PRIVILEGED_CONTAINERS` is set.
+
+    To limit who gets that access:
+
+    - Publish Floci's port on loopback only, as [Network Exposure](environment-variables.md#network-exposure) describes. The ports Floci publishes for the containers it starts then stay on loopback too: see [Published Port Address](#published-port-address).
+    - Run only code you would run as root on that machine, or mount the socket of a daemon that is not root: see [Running on Rootless Docker](#running-on-rootless-docker).
+
 ## Connection Pool
 
 Floci's short Docker calls (create, start, stop, remove and the like) go through one client with a bounded connection pool. When it is full, every other Docker call waits for a connection to free up, and Floci stops making progress. Streams that stay open while they run use the separate streaming pool below, so this pool only fills under a burst of short calls.
@@ -216,7 +226,7 @@ Any service that pulls a container image from a private registry (Lambda image f
 
 ### Mount the host Docker config
 
-Reuses existing `docker login` sessions and credential helpers from the host machine. Mount the host `~/.docker` directory and point Floci at it:
+Reuses `docker login` sessions that the host's Docker config stores inline. Mount the host `~/.docker` directory and point Floci at it:
 
 ```yaml
 services:
@@ -236,7 +246,13 @@ floci:
     docker-config-path: /root/.docker
 ```
 
-This works with any credential helper configured on the host (`docker-credential-desktop`, `ecr-credential-helper`, etc.) as long as the helper binary is also available inside the Floci container.
+Floci reads only the inline `auths` entries of the `config.json` in that directory. Credential helpers are not supported: the `credsStore` and `credHelpers` settings are ignored, so a login that Docker Desktop keeps in the OS keychain (`"credsStore": "desktop"`) is not found. For such a host, either use [explicit per-registry credentials](#explicit-per-registry-credentials), or log in with a separate config directory that has no credential store and mount that one instead:
+
+```bash
+DOCKER_CONFIG=$HOME/.docker-floci docker login
+```
+
+Use an access token, since the credentials end up base64-encoded in `config.json`.
 
 ### Explicit per-registry credentials
 
@@ -269,7 +285,20 @@ floci:
         password: otherpassword
 ```
 
-The `server` field must match the registry hostname exactly as it appears in the image URI (e.g. `myregistry.example.com` for `myregistry.example.com/repo:tag`). Docker Hub images (e.g. `ubuntu:22.04`) have an empty hostname and are not matched by any explicit credential entry — use the Docker config mount approach for Docker Hub authentication.
+The `server` field must match the registry hostname as it appears in the image URI (e.g. `myregistry.example.com` for `myregistry.example.com/repo:tag`). The comparison ignores case.
+
+Images without a registry in their reference, such as `ubuntu:22.04` or `floci/floci-ui:0.11.0`, live on Docker Hub. Use `docker.io` as the `server` for them:
+
+```yaml
+floci:
+  docker:
+    registry-credentials:
+      - server: docker.io
+        username: myuser
+        password: my-access-token
+```
+
+`index.docker.io` and `registry-1.docker.io` are accepted as aliases for `docker.io`, and the image reference may also spell out `docker.io/` or `index.docker.io/`. Prefer a Docker Hub access token over your account password.
 
 ### Precedence
 
@@ -418,6 +447,54 @@ A network mode of `host`, `none` or `container:<id>` places the spawned containe
 !!! tip
     In Docker Compose, the default network name is `<project-name>_default`. If your compose file is in a directory named `myapp`, the network is `myapp_default`.
 
+## Published Port Address
+
+Some containers Floci starts have their port published on the host by Docker: OpenSearch domains, Amazon MQ brokers, EKS API servers, MSK brokers, the web console, EC2 instance SSH and the ports their security groups open, and, when Floci runs outside a container, the database and cache backends behind its proxies. Several of them have no authentication of their own, so Docker publishes them only as widely as Floci's own API is reachable:
+
+- Floci outside a container: on `127.0.0.1` while Floci listens on loopback, which is the default, and on every interface once `QUARKUS_HTTP_HOST` names another address.
+- Floci in a container: on `127.0.0.1` when its port `4566` is published on loopback only (`"127.0.0.1:4566:4566"`) or not published at all, and on every interface otherwise, as with the usual `"4566:4566"`. Otherwise includes `4566` published on one LAN address (`"192.168.1.20:4566:4566"`) or on IPv4 only (`"0.0.0.0:4566:4566"`): the endpoints services report name `localhost`, which a port bound on one LAN address wouldn't answer, and a single binding can't tell an IPv4-only mapping from the usual one on a daemon without IPv6. Set the address below to narrow them. Floci finds its own container by the id in `/etc/hostname`; when it can't inspect it (a `hostname:` set on the service replaces that id), it publishes on every interface and logs a warning naming the setting below.
+- Floci on a Docker daemon reached over `ssh://`: on every interface of that host, because a port on its loopback would be out of Floci's reach. Floci logs a warning naming the setting below.
+
+Floci logs the address it chose, and why, when it publishes its first port. Set it yourself with `FLOCI_DOCKER_PUBLISHED_PORT_BIND_ADDRESS` (`floci.docker.published-port-bind-address`), an IP address. An address other than loopback needs `FLOCI_SECURITY_ALLOW_UNSAFE_NETWORK_EXPOSURE=true`, as for Floci's own listener, wherever Floci runs. Floci reaches a port bound on one address at that address, and MSK brokers advertise it, but the other endpoints services report still name `localhost`, so clients need that address instead. An EC2 port that a security group opens to one address family only is published on that family's form of the address, and isn't published when the address is of the other family.
+
+```yaml
+environment:
+  FLOCI_DOCKER_PUBLISHED_PORT_BIND_ADDRESS: "0.0.0.0"
+```
+
+!!! warning
+    Before Docker Engine 28.0.0, hosts on the same local network could reach a port Docker published on a loopback address, and before 28.3.3 they could again after a firewalld reload. On an older engine, a loopback binding keeps these ports off the other interfaces but not out of a neighbour's reach: upgrade Docker, or keep the host off networks you don't trust.
+
+A setting of its own still wins for its port: `FLOCI_SERVICES_UI_BIND_ADDRESS` for the web console, `FLOCI_SERVICES_ECS_HOST_PORT_BIND_ADDRESS` for ECS. A container that an earlier Floci started and kept running keeps the binding it was created with until it is recreated; the web console is recreated when Floci adopts it.
+
+## Running on Rootless Docker
+
+A [rootless Docker daemon](https://docs.docker.com/engine/security/rootless/) runs as an unprivileged user, and so do the containers it starts, privileged ones included. Mounting its socket instead of the system daemon's limits what a caller of Floci can do on the host to what that user can do.
+
+Floci needs no extra settings for it. Mount the rootless daemon's socket where the examples above mount `/var/run/docker.sock`:
+
+```bash
+export DOCKER_HOST="unix://$XDG_RUNTIME_DIR/docker.sock"
+
+docker run -d --name floci \
+  -p 127.0.0.1:4566:4566 \
+  -v "$XDG_RUNTIME_DIR/docker.sock:/var/run/docker.sock" \
+  floci/floci:latest
+```
+
+Leave `FLOCI_RUN_AS_ROOT` unset: inside the container the socket belongs to group `0`, which is the `floci` user's primary group. The default bridge network works too, so the named network of the [Podman setup](#running-on-podman-rootless) is optional here.
+
+The following was measured with Docker Engine 29.9.2 in rootless mode on Ubuntu 26.04 (cgroup v2):
+
+- Lambda, RDS, Aurora, ElastiCache, MemoryDB, ECS, CodeBuild and EC2 instances (UserData and IMDS) worked.
+- A privileged container could not read or mount the host's disk, create a device node, read `/etc/shadow` through a bind mount of `/`, or write to the host's system directories. On the host, container processes belonged to the daemon's user or to its subordinate IDs.
+- The daemon user's own files, its home directory included, were readable from a container. Give the daemon a dedicated user that owns nothing else.
+- EKS real mode needs the cgroup v2 controllers delegated to the daemon's user, as Docker's [Limiting resources](https://docs.docker.com/engine/security/rootless/tips/#limiting-resources) section describes (`Delegate=cpu cpuset io memory pids` for `user@.service`). Without `cpuset`, k3s exits with `failed to find cpuset cgroup (v2)`. The node came up with those five controllers; fewer were not tested.
+
+Current limits on a rootless daemon:
+
+- EBS volumes cannot be attached as block devices: `losetup` is denied in a rootless daemon's containers, so `AttachVolume` fails with `InternalError`. With `FLOCI_SERVICES_EC2_VOLUME_BLOCK_DEVICES=false` the attachment is recorded as [metadata only](../services/ec2.md#volumes).
+
 ## Running on Podman (rootless)
 
 Floci runs under rootless Podman, but Podman's network topology needs a few
@@ -492,6 +569,7 @@ caller keeps its existing failure handling after retries are exhausted.
 |---|---|---|
 | `FLOCI_DOCKER_DOCKER_HOST` | `unix:///var/run/docker.sock` | Docker daemon socket |
 | `FLOCI_DOCKER_ALLOW_SSH_HOST` | `false` | Allow an `ssh://` Docker host (off by default because each Docker connection runs an `ssh` process; refused at startup until enabled) |
+| `FLOCI_DOCKER_PUBLISHED_PORT_BIND_ADDRESS` | _(unset)_ | Host address container ports Floci publishes bind; unset follows Floci's own listener. See [Published Port Address](#published-port-address) |
 | `FLOCI_DOCKER_DOCKER_CONFIG_PATH` | _(unset)_ | Path to directory containing Docker's `config.json` |
 | `FLOCI_DOCKER_MAX_CONNECTIONS` | `1024` | Connection pool size for Floci's short Docker calls |
 | `FLOCI_DOCKER_BREAKER_FAILURE_THRESHOLD` | `3` | Docker call attempts in a row (each retry counts) that fail before the daemon answers, after which a failed ping makes every Docker call fail at once until the daemon answers again; `0` turns this off |

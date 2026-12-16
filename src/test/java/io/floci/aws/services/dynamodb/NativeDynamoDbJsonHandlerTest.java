@@ -25,6 +25,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -567,6 +568,8 @@ class NativeDynamoDbJsonHandlerTest {
         AwsException ex = assertThrows(AwsException.class,
                 () -> handler.handle("PutResourcePolicy", putRequest, "eu-west-1"));
         assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals("One or more parameter values were invalid: ARNs must start with 'arn:': not-an-arn",
+                ex.getMessage());
     }
 
     // A GSI created with an explicit OnDemandThroughput never had the value stored, so
@@ -3901,9 +3904,9 @@ class NativeDynamoDbJsonHandlerTest {
             BatchGetItem       | {"RequestItems":{"":{"Keys":[]}}} | 2 validation errors detected: Value at 'RequestItems.' failed to satisfy constraint: Member must have length greater than or equal to 1; Value at 'RequestItems..member.Keys' failed to satisfy constraint: Member must have length greater than or equal to 1
             BatchGetItem       | {"RequestItems":{"arn:aws:dynamodb:us-east-1:123456789012:table/abc":{"Keys":[{"pk":{"S":"a"}}]}}} | 1 validation error detected: Value '{"arn:aws:dynamodb:us-east-1:123456789012:table/abc":{"Keys":[{"pk":{"S":"a"}}]}}' at 'requestItems' failed to satisfy constraint: Map keys must satisfy constraint: [Valid resource name or resource arn must be given. Valid resource arn format is 'arn:<awsPartition>:<vendor>:<region>:<subscriber>:resourceType/resourceName', where Resource name must have length less than or equal to 255, Resource name must have length greater than or equal to 3, Resource name must satisfy regular expression pattern: [a-zA-Z0-9_.-]+]
             BatchGetItem       | {"RequestItems":{"a!b":{"Keys":[{"pk":{"S":"a"}}]},"arn:aws:dynamodb:eu-west-1:123456789012:table/a!b":{"Keys":[{"pk":{"S":"a"}}]}}} | 1 validation error detected: Value '{"a!b":{"Keys":[{"pk":{"S":"a"}}]},"arn:aws:dynamodb:eu-west-1:123456789012:table/a!b":{"Keys":[{"pk":{"S":"a"}}]}}' at 'requestItems' failed to satisfy constraint: Map keys must satisfy constraint: [Member must have length less than or equal to 255, Member must have length greater than or equal to 3, Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+]
-            BatchWriteItem     | {"RequestItems":{"bad!name":[{"PutRequest":{"Item":{"pk":{"S":"x"}},"Foo":1},"DeleteRequest":{"Key":{"pk":{"S":"y"}}}},{}]},"ReturnConsumedCapacity":"BOGUS","ReturnItemCollectionMetrics":""} | 3 validation errors detected: Value '{"bad!name":[{"DeleteRequest":{"Key":{"pk":{"S":"y"}}},"PutRequest":{"Item":{"pk":{"S":"x"}}}},{}]}' at 'requestItems' failed to satisfy constraint: Map keys must satisfy constraint: [Member must have length less than or equal to 255, Member must have length greater than or equal to 3, Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+]; Value 'BOGUS' at 'returnConsumedCapacity' failed to satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]; Value '' at 'returnItemCollectionMetrics' failed to satisfy constraint: Member must satisfy enum value set: [SIZE, NONE]
-            BatchWriteItem     | {"RequestItems":{"Missing":[]},"ReturnConsumedCapacity":"BOGUS"} | 1 validation error detected: Value at 'RequestItems.Missing.member' failed to satisfy constraint: Member must have length greater than or equal to 1
-            BatchWriteItem     | {"RequestItems":{},"ReturnItemCollectionMetrics":"BOGUS2"} | 1 validation error detected: Value at 'RequestItems' failed to satisfy constraint: Member must have length greater than or equal to 1
+            BatchWriteItem     | {"RequestItems":{"bad!name":[{"PutRequest":{"Item":{"pk":{"S":"x"}},"Foo":1},"DeleteRequest":{"Key":{"pk":{"S":"y"}}}},{}]},"ReturnConsumedCapacity":"BOGUS","ReturnItemCollectionMetrics":""} | 2 validation errors detected: Value 'BOGUS' at 'returnConsumedCapacity' failed to satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]; Value '' at 'returnItemCollectionMetrics' failed to satisfy constraint: Member must satisfy enum value set: [SIZE, NONE]
+            BatchWriteItem     | {"RequestItems":{"Missing":[]},"ReturnConsumedCapacity":"BOGUS"} | 2 validation errors detected: Value '{Missing=[]}' at 'requestItems' failed to satisfy constraint: Map value must satisfy constraint: [Member must have length less than or equal to 25, Member must have length greater than or equal to 1]; Value 'BOGUS' at 'returnConsumedCapacity' failed to satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]
+            BatchWriteItem     | {"RequestItems":{},"ReturnItemCollectionMetrics":"BOGUS2"} | The requestItems parameter is required for BatchWriteItem
             TransactWriteItems | {"TransactItems":[{"Delete":{"TableName":"Tbl","Key":{},"ReturnValuesOnConditionCheckFailure":"BOGUS"}},{"Put":{"TableName":"Tbl"}}]} | 2 validation errors detected: Value 'BOGUS' at 'transactItems.1.member.delete.returnValuesOnConditionCheckFailure' failed to satisfy constraint: Member must satisfy enum value set: [ALL_OLD, NONE]; Value null at 'transactItems.2.member.put.item' failed to satisfy constraint: Member must not be null
             """)
     void aTransactionOrBatchReportsItsMemberErrorsTogether(String operation, String request, String message)
@@ -3915,13 +3918,200 @@ class NativeDynamoDbJsonHandlerTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"BatchGetItem", "BatchWriteItem"})
-    void aBatchThatSkippedTheShapeCheckFindsNoTablesInAnArray(String operation) throws Exception {
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            BatchGetItem       | {"RequestItems":{"tbl1":{}}} | 1 validation error detected: Value null at 'requestItems.tbl1.member.keys' failed to satisfy constraint: Member must not be null
+            BatchGetItem       | {"RequestItems":{"ab":{"Keys":null}},"ReturnConsumedCapacity":"BAD"} | 2 validation errors detected: Value null at 'requestItems.ab.member.keys' failed to satisfy constraint: Member must not be null; Value 'BAD' at 'returnConsumedCapacity' failed to satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]
+            BatchGetItem       | {"RequestItems":{"tbl1":{"AttributesToGet":[],"Keys":[]},"tbl2":{}}} | 3 validation errors detected: Value '[]' at 'requestItems.tbl1.member.keys' failed to satisfy constraint: Member must have length greater than or equal to 1; Value '[]' at 'requestItems.tbl1.member.attributesToGet' failed to satisfy constraint: Member must have length greater than or equal to 1; Value null at 'requestItems.tbl2.member.keys' failed to satisfy constraint: Member must not be null
+            BatchGetItem       | {"RequestItems":{"tbl1":{},"zeta":{},"alpha":{},"xyz":{}}} | 4 validation errors detected: Value null at 'requestItems.zeta.member.keys' failed to satisfy constraint: Member must not be null; Value null at 'requestItems.xyz.member.keys' failed to satisfy constraint: Member must not be null; Value null at 'requestItems.tbl1.member.keys' failed to satisfy constraint: Member must not be null; Value null at 'requestItems.alpha.member.keys' failed to satisfy constraint: Member must not be null
+            BatchGetItem       | {"RequestItems":{"tbl1":null}} | The list of keys in RequestItems for BatchGetItem is required: tbl1 has empty list
+            BatchGetItem       | {"RequestItems":{"tbl1":{"Keys":[null]}}} | The list of keys in RequestItems for BatchGetItem may not contain null or empty values: tbl1 has one or more empty keys
+            BatchGetItem       | {"RequestItems":{"tbl1":null},"ReturnConsumedCapacity":"BAD"} | 1 validation error detected: Value 'BAD' at 'returnConsumedCapacity' failed to satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]
+            BatchGetItem       | {"RequestItems":{"xyz":null,"alpha":null,"zeta":null,"tbl1":null}} | The list of keys in RequestItems for BatchGetItem is required: xyz has empty list
+            BatchWriteItem     | {"RequestItems":{"tbl1":[{"PutRequest":{}},{"PutRequest":{"Item":{"pk":{"S":"x"}}}},{"DeleteRequest":{}}]}} | 2 validation errors detected: Value null at 'requestItems.tbl1.member.1.member.putRequest.item' failed to satisfy constraint: Member must not be null; Value null at 'requestItems.tbl1.member.3.member.deleteRequest.key' failed to satisfy constraint: Member must not be null
+            BatchWriteItem     | {"RequestItems":{"ab":[{"PutRequest":{"Item":null}}]}} | 1 validation error detected: Value null at 'requestItems.ab.member.1.member.putRequest.item' failed to satisfy constraint: Member must not be null
+            BatchWriteItem     | {"RequestItems":{"tbl1":[{"PutRequest":{}}]},"ReturnConsumedCapacity":"BAD","ReturnItemCollectionMetrics":"BAD"} | 3 validation errors detected: Value null at 'requestItems.tbl1.member.1.member.putRequest.item' failed to satisfy constraint: Member must not be null; Value 'BAD' at 'returnConsumedCapacity' failed to satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]; Value 'BAD' at 'returnItemCollectionMetrics' failed to satisfy constraint: Member must satisfy enum value set: [SIZE, NONE]
+            BatchWriteItem     | {"RequestItems":{"users":[{"PutRequest":{}}],"mid":[{"PutRequest":{}}],"zeta":[{"PutRequest":{}}],"tbl1":[{"PutRequest":{}}]}} | 4 validation errors detected: Value null at 'requestItems.zeta.member.1.member.putRequest.item' failed to satisfy constraint: Member must not be null; Value null at 'requestItems.mid.member.1.member.putRequest.item' failed to satisfy constraint: Member must not be null; Value null at 'requestItems.tbl1.member.1.member.putRequest.item' failed to satisfy constraint: Member must not be null; Value null at 'requestItems.users.member.1.member.putRequest.item' failed to satisfy constraint: Member must not be null
+            BatchWriteItem     | {"RequestItems":{"tbl1":null}} | The batch write request list for a table cannot be null or empty: tbl1
+            BatchWriteItem     | {"RequestItems":{"tbl1":[null,{}]}} | The batch write request list for a table cannot be null or empty
+            BatchWriteItem     | {"RequestItems":{"tbl1":[{},null]}} | Supplied AttributeValue has more than one datatypes set, must contain exactly one of the supported datatypes
+            BatchWriteItem     | {"RequestItems":{"tbl1":[{"PutRequest":null}]}} | Supplied AttributeValue has more than one datatypes set, must contain exactly one of the supported datatypes
+            BatchWriteItem     | {"RequestItems":{"tbl1":[{"PutRequest":{"Item":{"pk":{"S":"x"}}},"DeleteRequest":{"Key":{"pk":{"S":"x"}}}}]}} | Supplied AttributeValue has more than one datatypes set, must contain exactly one of the supported datatypes
+            BatchWriteItem     | {"RequestItems":{"tbl1":[{"PutRequest":null,"DeleteRequest":null}]}} | Supplied AttributeValue has more than one datatypes set, must contain exactly one of the supported datatypes
+            BatchWriteItem     | {"RequestItems":{"tbl1":[{"PutRequest":{},"DeleteRequest":null}]}} | 1 validation error detected: Value null at 'requestItems.tbl1.member.1.member.putRequest.item' failed to satisfy constraint: Member must not be null
+            BatchWriteItem     | {"RequestItems":{"tbl1":null},"ReturnConsumedCapacity":"BAD"} | 1 validation error detected: Value 'BAD' at 'returnConsumedCapacity' failed to satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]
+            BatchWriteItem     | {"RequestItems":{"tbl2":[{}],"tbl1":null}} | The batch write request list for a table cannot be null or empty: tbl1
+            BatchGetItem       | {"RequestItems":null} | The requestItems parameter is required for BatchGetItem
+            BatchWriteItem     | {} | The requestItems parameter is required for BatchWriteItem
+            """)
+    void aBatchRefusesNullMembersBeforeTheTableLookup(String operation, String request, String message)
+            throws Exception {
+        AwsException ex = assertThrows(AwsException.class,
+                () -> handler.handle(operation, mapper.readTree(request), "eu-west-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals(message, ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            {"RequestItems":{"tbl1":[],"tbl2":[{"PutRequest":{"Item":{"pk":{"N":"1.50"}}}}]}} | 1 validation error detected: Value '{tbl1=[], tbl2=[WriteRequest(putRequest=PutRequest(item={pk=AttributeValue(s=null, n=1.50, b=null, iNT=null, dECIMAL=null, dOUBLE=null, sS=null, nS=null, bS=null, iNTSET=null, dECIMALSET=null, dOUBLESET=null, m=null, l=null, nULL=null, bOOL=null)}, workloadProfileName=null), deleteRequest=null)]}' at 'requestItems' failed to satisfy constraint: Map value must satisfy constraint: [Member must have length less than or equal to 25, Member must have length greater than or equal to 1]
+            {"RequestItems":{"tbl1":[],"tbl2":[{"PutRequest":{"Item":{"pk":{"B":"YWJj"}}}}]}} | 1 validation error detected: Value '{tbl1=[], tbl2=[WriteRequest(putRequest=PutRequest(item={pk=AttributeValue(s=null, n=null, b=java.nio.HeapByteBuffer[pos=0 lim=3 cap=3], iNT=null, dECIMAL=null, dOUBLE=null, sS=null, nS=null, bS=null, iNTSET=null, dECIMALSET=null, dOUBLESET=null, m=null, l=null, nULL=null, bOOL=null)}, workloadProfileName=null), deleteRequest=null)]}' at 'requestItems' failed to satisfy constraint: Map value must satisfy constraint: [Member must have length less than or equal to 25, Member must have length greater than or equal to 1]
+            {"RequestItems":{"tbl1":[],"tbl2":[{"PutRequest":{"Item":{"pk":{"SS":["b","a"]}}}}]}} | 1 validation error detected: Value '{tbl1=[], tbl2=[WriteRequest(putRequest=PutRequest(item={pk=AttributeValue(s=null, n=null, b=null, iNT=null, dECIMAL=null, dOUBLE=null, sS=[b, a], nS=null, bS=null, iNTSET=null, dECIMALSET=null, dOUBLESET=null, m=null, l=null, nULL=null, bOOL=null)}, workloadProfileName=null), deleteRequest=null)]}' at 'requestItems' failed to satisfy constraint: Map value must satisfy constraint: [Member must have length less than or equal to 25, Member must have length greater than or equal to 1]
+            {"RequestItems":{"tbl1":[],"tbl2":[{"PutRequest":{"Item":{"pk":{"BS":["YQ==","Yg=="]}}}}]}} | 1 validation error detected: Value '{tbl1=[], tbl2=[WriteRequest(putRequest=PutRequest(item={pk=AttributeValue(s=null, n=null, b=null, iNT=null, dECIMAL=null, dOUBLE=null, sS=null, nS=null, bS=[java.nio.HeapByteBuffer[pos=0 lim=1 cap=1], java.nio.HeapByteBuffer[pos=0 lim=1 cap=1]], iNTSET=null, dECIMALSET=null, dOUBLESET=null, m=null, l=null, nULL=null, bOOL=null)}, workloadProfileName=null), deleteRequest=null)]}' at 'requestItems' failed to satisfy constraint: Map value must satisfy constraint: [Member must have length less than or equal to 25, Member must have length greater than or equal to 1]
+            {"RequestItems":{"tbl1":[],"tbl2":[{"PutRequest":{"Item":{"pk":{"M":{"x":{"S":"y"},"a":{"N":"1"}}}}}}]}} | 1 validation error detected: Value '{tbl1=[], tbl2=[WriteRequest(putRequest=PutRequest(item={pk=AttributeValue(s=null, n=null, b=null, iNT=null, dECIMAL=null, dOUBLE=null, sS=null, nS=null, bS=null, iNTSET=null, dECIMALSET=null, dOUBLESET=null, m={x=AttributeValue(s=y, n=null, b=null, iNT=null, dECIMAL=null, dOUBLE=null, sS=null, nS=null, bS=null, iNTSET=null, dECIMALSET=null, dOUBLESET=null, m=null, l=null, nULL=null, bOOL=null), a=AttributeValue(s=null, n=1, b=null, iNT=null, dECIMAL=null, dOUBLE=null, sS=null, nS=null, bS=null, iNTSET=null, dECIMALSET=null, dOUBLESET=null, m=null, l=null, nULL=null, bOOL=null)}, l=null, nULL=null, bOOL=null)}, workloadProfileName=null), deleteRequest=null)]}' at 'requestItems' failed to satisfy constraint: Map value must satisfy constraint: [Member must have length less than or equal to 25, Member must have length greater than or equal to 1]
+            {"RequestItems":{"tbl1":[],"tbl2":[{"PutRequest":{"Item":{"pk":{"L":[{"S":"y"},{"N":"1"}]}}}}]}} | 1 validation error detected: Value '{tbl1=[], tbl2=[WriteRequest(putRequest=PutRequest(item={pk=AttributeValue(s=null, n=null, b=null, iNT=null, dECIMAL=null, dOUBLE=null, sS=null, nS=null, bS=null, iNTSET=null, dECIMALSET=null, dOUBLESET=null, m=null, l=[AttributeValue(s=y, n=null, b=null, iNT=null, dECIMAL=null, dOUBLE=null, sS=null, nS=null, bS=null, iNTSET=null, dECIMALSET=null, dOUBLESET=null, m=null, l=null, nULL=null, bOOL=null), AttributeValue(s=null, n=1, b=null, iNT=null, dECIMAL=null, dOUBLE=null, sS=null, nS=null, bS=null, iNTSET=null, dECIMALSET=null, dOUBLESET=null, m=null, l=null, nULL=null, bOOL=null)], nULL=null, bOOL=null)}, workloadProfileName=null), deleteRequest=null)]}' at 'requestItems' failed to satisfy constraint: Map value must satisfy constraint: [Member must have length less than or equal to 25, Member must have length greater than or equal to 1]
+            {"RequestItems":{"tbl1":[],"tbl2":[{"PutRequest":{"Item":{"pk":{"NULL":true}}}}]}} | 1 validation error detected: Value '{tbl1=[], tbl2=[WriteRequest(putRequest=PutRequest(item={pk=AttributeValue(s=null, n=null, b=null, iNT=null, dECIMAL=null, dOUBLE=null, sS=null, nS=null, bS=null, iNTSET=null, dECIMALSET=null, dOUBLESET=null, m=null, l=null, nULL=true, bOOL=null)}, workloadProfileName=null), deleteRequest=null)]}' at 'requestItems' failed to satisfy constraint: Map value must satisfy constraint: [Member must have length less than or equal to 25, Member must have length greater than or equal to 1]
+            {"RequestItems":{"tbl1":[],"tbl2":[{"PutRequest":{"Item":{"pk":{"BOOL":false}}}}]}} | 1 validation error detected: Value '{tbl1=[], tbl2=[WriteRequest(putRequest=PutRequest(item={pk=AttributeValue(s=null, n=null, b=null, iNT=null, dECIMAL=null, dOUBLE=null, sS=null, nS=null, bS=null, iNTSET=null, dECIMALSET=null, dOUBLESET=null, m=null, l=null, nULL=null, bOOL=false)}, workloadProfileName=null), deleteRequest=null)]}' at 'requestItems' failed to satisfy constraint: Map value must satisfy constraint: [Member must have length less than or equal to 25, Member must have length greater than or equal to 1]
+            {"RequestItems":{"tbl1":[],"tbl2":[{"PutRequest":{"Item":{"pk":{"S":"x"},"zeta":{"S":"z"},"alpha":{"S":"a"},"mid":{"S":"m"}}}}]}} | 1 validation error detected: Value '{tbl1=[], tbl2=[WriteRequest(putRequest=PutRequest(item={zeta=AttributeValue(s=z, n=null, b=null, iNT=null, dECIMAL=null, dOUBLE=null, sS=null, nS=null, bS=null, iNTSET=null, dECIMALSET=null, dOUBLESET=null, m=null, l=null, nULL=null, bOOL=null), mid=AttributeValue(s=m, n=null, b=null, iNT=null, dECIMAL=null, dOUBLE=null, sS=null, nS=null, bS=null, iNTSET=null, dECIMALSET=null, dOUBLESET=null, m=null, l=null, nULL=null, bOOL=null), pk=AttributeValue(s=x, n=null, b=null, iNT=null, dECIMAL=null, dOUBLE=null, sS=null, nS=null, bS=null, iNTSET=null, dECIMALSET=null, dOUBLESET=null, m=null, l=null, nULL=null, bOOL=null), alpha=AttributeValue(s=a, n=null, b=null, iNT=null, dECIMAL=null, dOUBLE=null, sS=null, nS=null, bS=null, iNTSET=null, dECIMALSET=null, dOUBLESET=null, m=null, l=null, nULL=null, bOOL=null)}, workloadProfileName=null), deleteRequest=null)]}' at 'requestItems' failed to satisfy constraint: Map value must satisfy constraint: [Member must have length less than or equal to 25, Member must have length greater than or equal to 1]
+            {"RequestItems":{"tbl1":[],"tbl2":[{"DeleteRequest":{"Key":{"pk":{"S":"x"}}}}]}} | 1 validation error detected: Value '{tbl1=[], tbl2=[WriteRequest(putRequest=null, deleteRequest=DeleteRequest(key={pk=AttributeValue(s=x, n=null, b=null, iNT=null, dECIMAL=null, dOUBLE=null, sS=null, nS=null, bS=null, iNTSET=null, dECIMALSET=null, dOUBLESET=null, m=null, l=null, nULL=null, bOOL=null)}, workloadProfileName=null))]}' at 'requestItems' failed to satisfy constraint: Map value must satisfy constraint: [Member must have length less than or equal to 25, Member must have length greater than or equal to 1]
+            {"RequestItems":{"tbl1":[],"tbl2":[{"PutRequest":{"Item":{"pk":{"S":"x"}},"Foo":1},"Bar":2}]}} | 1 validation error detected: Value '{tbl1=[], tbl2=[WriteRequest(putRequest=PutRequest(item={pk=AttributeValue(s=x, n=null, b=null, iNT=null, dECIMAL=null, dOUBLE=null, sS=null, nS=null, bS=null, iNTSET=null, dECIMALSET=null, dOUBLESET=null, m=null, l=null, nULL=null, bOOL=null)}, workloadProfileName=null), deleteRequest=null)]}' at 'requestItems' failed to satisfy constraint: Map value must satisfy constraint: [Member must have length less than or equal to 25, Member must have length greater than or equal to 1]
+            {"RequestItems":{"tbl1":[]},"ReturnConsumedCapacity":"BAD","ReturnItemCollectionMetrics":"BAD"} | 3 validation errors detected: Value '{tbl1=[]}' at 'requestItems' failed to satisfy constraint: Map value must satisfy constraint: [Member must have length less than or equal to 25, Member must have length greater than or equal to 1]; Value 'BAD' at 'returnConsumedCapacity' failed to satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]; Value 'BAD' at 'returnItemCollectionMetrics' failed to satisfy constraint: Member must satisfy enum value set: [SIZE, NONE]
+            {"RequestItems":{"tbl1":[],"tbl2":[{"PutRequest":{}}]},"ReturnConsumedCapacity":"BAD"} | 3 validation errors detected: Value '{tbl1=[], tbl2=[WriteRequest(putRequest=PutRequest(item=null, workloadProfileName=null), deleteRequest=null)]}' at 'requestItems' failed to satisfy constraint: Map value must satisfy constraint: [Member must have length less than or equal to 25, Member must have length greater than or equal to 1]; Value null at 'requestItems.tbl2.member.1.member.putRequest.item' failed to satisfy constraint: Member must not be null; Value 'BAD' at 'returnConsumedCapacity' failed to satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]
+            {"RequestItems":{"ab":[{"PutRequest":{"Item":{"pk":{"S":"x"}}}}],"tbl2":[{"DeleteRequest":{"Key":{"pk":{"S":"x"}}}}]}} | 1 validation error detected: Value '{ab=[WriteRequest(putRequest=PutRequest(item={pk=AttributeValue(s=x, n=null, b=null, iNT=null, dECIMAL=null, dOUBLE=null, sS=null, nS=null, bS=null, iNTSET=null, dECIMALSET=null, dOUBLESET=null, m=null, l=null, nULL=null, bOOL=null)}, workloadProfileName=null), deleteRequest=null)], tbl2=[WriteRequest(putRequest=null, deleteRequest=DeleteRequest(key={pk=AttributeValue(s=x, n=null, b=null, iNT=null, dECIMAL=null, dOUBLE=null, sS=null, nS=null, bS=null, iNTSET=null, dECIMALSET=null, dOUBLESET=null, m=null, l=null, nULL=null, bOOL=null)}, workloadProfileName=null))]}' at 'requestItems' failed to satisfy constraint: Map keys must satisfy constraint: [Member must have length less than or equal to 255, Member must have length greater than or equal to 3, Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+]
+            {"RequestItems":{}} | The requestItems parameter is required for BatchWriteItem
+            {"RequestItems":{},"ReturnConsumedCapacity":"BAD"} | The requestItems parameter is required for BatchWriteItem
+            {"RequestItems":{"":[{"PutRequest":{"Item":{"pk":{"S":"x"}}}}]},"ReturnConsumedCapacity":"BAD"} | 2 validation errors detected: Value '{=[WriteRequest(putRequest=PutRequest(item={pk=AttributeValue(s=x, n=null, b=null, iNT=null, dECIMAL=null, dOUBLE=null, sS=null, nS=null, bS=null, iNTSET=null, dECIMALSET=null, dOUBLESET=null, m=null, l=null, nULL=null, bOOL=null)}, workloadProfileName=null), deleteRequest=null)]}' at 'requestItems' failed to satisfy constraint: Map keys must satisfy constraint: [Member must have length less than or equal to 1024, Member must have length greater than or equal to 1]; Value 'BAD' at 'returnConsumedCapacity' failed to satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]
+            {"RequestItems":{"":[{"PutRequest":{"Item":{"pk":{"S":"x"}}}}],"tbl2":[]}} | 2 validation errors detected: Value '{=[WriteRequest(putRequest=PutRequest(item={pk=AttributeValue(s=x, n=null, b=null, iNT=null, dECIMAL=null, dOUBLE=null, sS=null, nS=null, bS=null, iNTSET=null, dECIMALSET=null, dOUBLESET=null, m=null, l=null, nULL=null, bOOL=null)}, workloadProfileName=null), deleteRequest=null)], tbl2=[]}' at 'requestItems' failed to satisfy constraint: Map keys must satisfy constraint: [Member must have length less than or equal to 1024, Member must have length greater than or equal to 1]; Value '{=[WriteRequest(putRequest=PutRequest(item={pk=AttributeValue(s=x, n=null, b=null, iNT=null, dECIMAL=null, dOUBLE=null, sS=null, nS=null, bS=null, iNTSET=null, dECIMALSET=null, dOUBLESET=null, m=null, l=null, nULL=null, bOOL=null)}, workloadProfileName=null), deleteRequest=null)], tbl2=[]}' at 'requestItems' failed to satisfy constraint: Map value must satisfy constraint: [Member must have length less than or equal to 25, Member must have length greater than or equal to 1]
+            {"RequestItems":{"":[{"PutRequest":{}}]}} | 2 validation errors detected: Value '{=[WriteRequest(putRequest=PutRequest(item=null, workloadProfileName=null), deleteRequest=null)]}' at 'requestItems' failed to satisfy constraint: Map keys must satisfy constraint: [Member must have length less than or equal to 1024, Member must have length greater than or equal to 1]; Value null at 'requestItems..member.1.member.putRequest.item' failed to satisfy constraint: Member must not be null
+            {"RequestItems":{"tbl1":[],"tbl2":[{"PutRequest":{"Item":{"pk":null}}}]}} | 1 validation error detected: Value '{tbl1=[], tbl2=[WriteRequest(putRequest=PutRequest(item={pk=null}, workloadProfileName=null), deleteRequest=null)]}' at 'requestItems' failed to satisfy constraint: Map value must satisfy constraint: [Member must have length less than or equal to 25, Member must have length greater than or equal to 1]
+            {"RequestItems":{"tbl1":[],"tbl2":[null]}} | 1 validation error detected: Value '{tbl1=[], tbl2=[null]}' at 'requestItems' failed to satisfy constraint: Map value must satisfy constraint: [Member must have length less than or equal to 25, Member must have length greater than or equal to 1]
+            {"RequestItems":{"tbl1":[],"tbl2":[{}]}} | 1 validation error detected: Value '{tbl1=[], tbl2=[WriteRequest(putRequest=null, deleteRequest=null)]}' at 'requestItems' failed to satisfy constraint: Map value must satisfy constraint: [Member must have length less than or equal to 25, Member must have length greater than or equal to 1]
+            {"RequestItems":{"tbl1":[],"tbl2":[{"PutRequest":{"Item":{}}}]}} | 1 validation error detected: Value '{tbl1=[], tbl2=[WriteRequest(putRequest=PutRequest(item={}, workloadProfileName=null), deleteRequest=null)]}' at 'requestItems' failed to satisfy constraint: Map value must satisfy constraint: [Member must have length less than or equal to 25, Member must have length greater than or equal to 1]
+            {"RequestItems":{"tbl1":[],"tbl2":[{"PutRequest":{"Item":{"pk":{"S":"x"}},"WorkloadProfileName":"w"}}]}} | 1 validation error detected: Value '{tbl1=[], tbl2=[WriteRequest(putRequest=PutRequest(item={pk=AttributeValue(s=x, n=null, b=null, iNT=null, dECIMAL=null, dOUBLE=null, sS=null, nS=null, bS=null, iNTSET=null, dECIMALSET=null, dOUBLESET=null, m=null, l=null, nULL=null, bOOL=null)}, workloadProfileName=w), deleteRequest=null)]}' at 'requestItems' failed to satisfy constraint: Map value must satisfy constraint: [Member must have length less than or equal to 25, Member must have length greater than or equal to 1]
+            {"RequestItems":{"tbl1":[],"tbl2":[{"PutRequest":{"Item":{"pk":{"M":{}}}}}]}} | 1 validation error detected: Value '{tbl1=[], tbl2=[WriteRequest(putRequest=PutRequest(item={pk=AttributeValue(s=null, n=null, b=null, iNT=null, dECIMAL=null, dOUBLE=null, sS=null, nS=null, bS=null, iNTSET=null, dECIMALSET=null, dOUBLESET=null, m={}, l=null, nULL=null, bOOL=null)}, workloadProfileName=null), deleteRequest=null)]}' at 'requestItems' failed to satisfy constraint: Map value must satisfy constraint: [Member must have length less than or equal to 25, Member must have length greater than or equal to 1]
+            {"RequestItems":{"tbl1":[],"tbl2":[{"PutRequest":{"Item":{"pk":{"N":"1e2"}}}}]}} | 1 validation error detected: Value '{tbl1=[], tbl2=[WriteRequest(putRequest=PutRequest(item={pk=AttributeValue(s=null, n=1e2, b=null, iNT=null, dECIMAL=null, dOUBLE=null, sS=null, nS=null, bS=null, iNTSET=null, dECIMALSET=null, dOUBLESET=null, m=null, l=null, nULL=null, bOOL=null)}, workloadProfileName=null), deleteRequest=null)]}' at 'requestItems' failed to satisfy constraint: Map value must satisfy constraint: [Member must have length less than or equal to 25, Member must have length greater than or equal to 1]
+            {"RequestItems":{"tbl1":null,"tbl2":[]}} | 1 validation error detected: Value '{tbl1=null, tbl2=[]}' at 'requestItems' failed to satisfy constraint: Map value must satisfy constraint: [Member must have length less than or equal to 25, Member must have length greater than or equal to 1]
+            {"RequestItems":{"ab":[{}]}} | 1 validation error detected: Value '{ab=[WriteRequest(putRequest=null, deleteRequest=null)]}' at 'requestItems' failed to satisfy constraint: Map keys must satisfy constraint: [Member must have length less than or equal to 255, Member must have length greater than or equal to 3, Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+]
+            {"RequestItems":{"ab":null}} | 1 validation error detected: Value '{ab=null}' at 'requestItems' failed to satisfy constraint: Map keys must satisfy constraint: [Member must have length less than or equal to 255, Member must have length greater than or equal to 3, Member must satisfy regular expression pattern: [a-zA-Z0-9_.-]+]
+            {"RequestItems":{"ab":[{"PutRequest":{"Item":{"pk":{"S":"x"}}}}]},"ReturnConsumedCapacity":"BAD"} | 1 validation error detected: Value 'BAD' at 'returnConsumedCapacity' failed to satisfy constraint: Member must satisfy enum value set: [INDEXES, TOTAL, NONE]
+            """)
+    void aBatchWriteListsItsRequestItemsFaultsWithAJavaEcho(String request, String message) throws Exception {
+        AwsException ex = assertThrows(AwsException.class,
+                () -> handler.handle("BatchWriteItem", mapper.readTree(request), "eu-west-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals(message, ex.getMessage());
+    }
+
+    @Test
+    void aBatchWriteOfTooManyTablesListsThemInTheOrderOfAJavaHashMap() throws Exception {
+        StringBuilder request = new StringBuilder("{\"RequestItems\":{");
+        for (int i = 0; i <= 25; i++) {
+            request.append(i > 0 ? "," : "").append(String.format("\"t%02dx\"", i))
+                    .append(":[{\"PutRequest\":{\"Item\":{\"pk\":{\"S\":\"x\"}}}}]");
+        }
+        request.append("}}");
+
+        AwsException ex = assertThrows(AwsException.class,
+                () -> handler.handle("BatchWriteItem", mapper.readTree(request.toString()), "eu-west-1"));
+
+        String message = ex.getMessage();
+        assertTrue(message.startsWith("1 validation error detected: Value '{t18x=[WriteRequest("), message);
+        assertTrue(message.endsWith("' at 'requestItems' failed to satisfy constraint: "
+                + "Member must have length less than or equal to 25"), message);
+        List<String> names = new ArrayList<>();
+        Matcher matcher = Pattern.compile("(?:\\{|, )(t\\d\\dx)=\\[WriteRequest\\(").matcher(message);
+        while (matcher.find()) {
+            names.add(matcher.group(1));
+        }
+        assertEquals(List.of("t18x", "t08x", "t16x", "t06x", "t21x", "t11x", "t03x", "t25x", "t15x", "t01x", "t23x",
+                "t13x", "t07x", "t19x", "t05x", "t17x", "t09x", "t10x", "t00x", "t22x", "t20x", "t14x", "t04x", "t12x",
+                "t02x", "t24x"), names);
+    }
+
+    private static final String JAVA_ECHO_PUT = "WriteRequest(putRequest=PutRequest(item={pk=AttributeValue(s=x, n=null, "
+            + "b=null, iNT=null, dECIMAL=null, dOUBLE=null, sS=null, nS=null, bS=null, iNTSET=null, dECIMALSET=null, "
+            + "dOUBLESET=null, m=null, l=null, nULL=null, bOOL=null)}, workloadProfileName=null), deleteRequest=null)";
+
+    @Test
+    void aBatchWriteListsAnOverlongTableNameBeforeTheNameRules() throws Exception {
+        String name = "a".repeat(1025);
+        String put = "[{\"PutRequest\":{\"Item\":{\"pk\":{\"S\":\"x\"}}}}]";
+
+        AwsException ex = assertThrows(AwsException.class, () -> handler.handle("BatchWriteItem",
+                mapper.readTree("{\"RequestItems\":{\"" + name + "\":" + put + ",\"ab\":" + put + "}}"), "eu-west-1"));
+
+        assertEquals("1 validation error detected: Value '{ab=[" + JAVA_ECHO_PUT + "], " + name + "=[" + JAVA_ECHO_PUT
+                + "]}' at 'requestItems' failed to satisfy constraint: Map keys must satisfy constraint: [Member must have "
+                + "length less than or equal to 1024, Member must have length greater than or equal to 1]", ex.getMessage());
+    }
+
+    @Test
+    void aBatchWriteListsALongListBeforeTheNameRules() throws Exception {
+        String puts = String.join(",", Collections.nCopies(26, "{\"PutRequest\":{\"Item\":{\"pk\":{\"S\":\"x\"}}}}"));
+
+        AwsException ex = assertThrows(AwsException.class, () -> handler.handle("BatchWriteItem",
+                mapper.readTree("{\"RequestItems\":{\"ab\":[" + puts + "]}}"), "eu-west-1"));
+
+        assertEquals("1 validation error detected: Value '{ab=[" + String.join(", ", Collections.nCopies(26, JAVA_ECHO_PUT))
+                + "]}' at 'requestItems' failed to satisfy constraint: Map value must satisfy constraint: [Member must have "
+                + "length less than or equal to 25, Member must have length greater than or equal to 1]", ex.getMessage());
+    }
+
+    @Test
+    void aBatchWriteEchoesAContainerWhereTextBelongsWithoutFailing() throws Exception {
+        AwsException ex = assertThrows(AwsException.class, () -> handler.handle("BatchWriteItem", mapper.readTree("""
+                {"RequestItems":{"tbl1":[],"tbl2":[{"PutRequest":{"Item":{"pk":{"S":"x","INT":{"a":1}}},
+                 "WorkloadProfileName":["w"]}}]}}
+                """), "eu-west-1"));
+
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertTrue(ex.getMessage().contains("item={pk=AttributeValue(s=x, n=null, b=null, iNT=, "), ex.getMessage());
+        assertTrue(ex.getMessage().contains("workloadProfileName=), deleteRequest=null)]}"), ex.getMessage());
+    }
+
+    @Test
+    void aBatchWriteRequestReadsANullSiblingAsAbsent() throws Exception {
+        createUsersTable("eu-west-1");
+        service.putItem("Users", item("userId", "u1"), "eu-west-1");
+
+        handler.handle("BatchWriteItem", mapper.readTree("""
+                {"RequestItems":{"Users":[{"PutRequest":null,"DeleteRequest":{"Key":{"userId":{"S":"u1"}}}},
+                 {"PutRequest":{"Item":{"userId":{"S":"u2"}}},"DeleteRequest":null}]},
+                 "ReturnConsumedCapacity":"TOTAL"}
+                """), "eu-west-1");
+
+        assertNull(service.getItem("Users", item("userId", "u1"), "eu-west-1"));
+        assertNotNull(service.getItem("Users", item("userId", "u2"), "eu-west-1"));
+    }
+
+    @Test
+    void aBatchWriteWithoutAnItemIsRefusedOnAnExistingTable() throws Exception {
+        createUsersTable("eu-west-1");
+
+        AwsException ex = assertThrows(AwsException.class, () -> handler.handle("BatchWriteItem",
+                mapper.readTree("{\"RequestItems\":{\"Users\":[{\"PutRequest\":{}}]}}"), "eu-west-1"));
+
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals("1 validation error detected: Value null at 'requestItems.Users.member.1.member.putRequest.item' "
+                + "failed to satisfy constraint: Member must not be null", ex.getMessage());
+    }
+
+    @Test
+    void aBatchGetWithoutKeysIsRefusedOnAnExistingTable() throws Exception {
+        createUsersTable("eu-west-1");
+
+        AwsException ex = assertThrows(AwsException.class, () -> handler.handle("BatchGetItem",
+                mapper.readTree("{\"RequestItems\":{\"Users\":{}}}"), "eu-west-1"));
+
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals("1 validation error detected: Value null at 'requestItems.Users.member.keys' failed to satisfy "
+                + "constraint: Member must not be null", ex.getMessage());
+    }
+
+    @Test
+    void aBatchGetThatSkippedTheShapeCheckFindsNoTablesInAnArray() throws Exception {
         JsonNode request = mapper.readTree("{\"RequestItems\":[{}]}");
 
-        AwsException ex = assertThrows(AwsException.class, () -> handler.handle(operation, request, "eu-west-1"));
+        AwsException ex = assertThrows(AwsException.class, () -> handler.handle("BatchGetItem", request, "eu-west-1"));
         assertEquals("1 validation error detected: Value at 'RequestItems' failed to satisfy constraint: "
                 + "Member must have length greater than or equal to 1", ex.getMessage());
+    }
+
+    @Test
+    void aBatchWriteWithAnArrayAsRequestItemsIsMissingItsTables() throws Exception {
+        JsonNode request = mapper.readTree("{\"RequestItems\":[{}]}");
+
+        AwsException ex = assertThrows(AwsException.class, () -> handler.handle("BatchWriteItem", request, "eu-west-1"));
+        assertEquals("The requestItems parameter is required for BatchWriteItem", ex.getMessage());
     }
 
     @ParameterizedTest
@@ -3938,6 +4128,43 @@ class NativeDynamoDbJsonHandlerTest {
                 () -> handler.handle("ListTables", mapper.readTree(request), "eu-west-1"));
         assertEquals("ValidationException", ex.getErrorCode());
         assertEquals(message, ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            GetItem      | {"TableName":"Users","Key":{"userId":{"S":"a"}},"ProjectionExpression":""} | Invalid ProjectionExpression: The expression can not be empty;
+            Query        | {"TableName":"Users","KeyConditionExpression":"userId = :u","ExpressionAttributeValues":{":u":{"S":"a"}},"FilterExpression":""} | Invalid FilterExpression: The expression can not be empty;
+            Query        | {"TableName":"Users","KeyConditionExpression":"userId = :u","ExpressionAttributeValues":{":u":{"S":"a"}},"ProjectionExpression":""} | Invalid ProjectionExpression: The expression can not be empty;
+            Scan         | {"TableName":"Users","FilterExpression":""} | Invalid FilterExpression: The expression can not be empty;
+            Scan         | {"TableName":"Users","ProjectionExpression":""} | Invalid ProjectionExpression: The expression can not be empty;
+            BatchGetItem | {"RequestItems":{"Users":{"Keys":[{"userId":{"S":"a"}}],"ProjectionExpression":""}}} | Invalid ProjectionExpression: The expression can not be empty;
+            BatchGetItem | {"RequestItems":{"Users":{"Keys":[{"userId":{"S":"a"}},{"userId":{"S":"a"}}],"ProjectionExpression":""}}} | Invalid ProjectionExpression: The expression can not be empty;
+            """)
+    void aReadRefusesAnEmptyFilterOrProjectionExpression(String operation, String request, String message)
+            throws Exception {
+        createUsersTable("eu-west-1");
+        service.putItem("Users", item("userId", "a"), "eu-west-1");
+
+        AwsException ex = assertThrows(AwsException.class,
+                () -> handler.handle(operation, mapper.readTree(request), "eu-west-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertEquals(message, ex.getMessage());
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', quoteCharacter = '`', textBlock = """
+            Query | {"TableName":"Users","KeyConditionExpression":"userId = :u","ExpressionAttributeValues":{":u":{"S":"a"}},"FilterExpression":"a = :missing","ProjectionExpression":""} | Invalid FilterExpression:
+            Query | {"TableName":"Users","KeyConditionExpression":"userId = :missing","ProjectionExpression":""} | Invalid KeyConditionExpression:
+            Scan  | {"TableName":"Users","FilterExpression":"a = :missing","ProjectionExpression":""} | Invalid FilterExpression:
+            """)
+    void anEmptyProjectionIsReportedAfterTheOtherExpressions(String operation, String request, String prefix)
+            throws Exception {
+        createUsersTable("eu-west-1");
+
+        AwsException ex = assertThrows(AwsException.class,
+                () -> handler.handle(operation, mapper.readTree(request), "eu-west-1"));
+        assertEquals("ValidationException", ex.getErrorCode());
+        assertTrue(ex.getMessage().startsWith(prefix), ex.getMessage());
     }
 
     @ParameterizedTest

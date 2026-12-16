@@ -1640,7 +1640,7 @@ class Ec2IntegrationTest {
                 .body(not(containsString("<nextToken>")));
         }
 
-        for (String maxResults : List.of("4", Integer.toString(maximum + 1), "not-a-number")) {
+        for (String maxResults : List.of("4", Integer.toString(maximum + 1))) {
             given()
                 .formParam("Action", action)
                 .formParam("MaxResults", maxResults)
@@ -1651,6 +1651,16 @@ class Ec2IntegrationTest {
                 .statusCode(400)
                 .body("Response.Errors.Error.Code", equalTo("InvalidMaxResults"));
         }
+        given()
+            .formParam("Action", action)
+            .formParam("MaxResults", "not-a-number")
+            .header("Authorization", AUTH_HEADER)
+        .when()
+            .post("/")
+        .then()
+            .statusCode(400)
+            .body("Response.Errors.Error.Code", equalTo("InvalidParameterValue"))
+            .body("Response.Errors.Error.Message", equalTo("Invalid integer value not-a-number"));
 
         given()
             .formParam("Action", action)
@@ -4374,7 +4384,8 @@ class Ec2IntegrationTest {
             .post("/")
         .then()
             .statusCode(400)
-            .body("Response.Errors.Error.Code", equalTo("InvalidMaxResults"));
+            .body("Response.Errors.Error.Code", equalTo("InvalidParameterValue"))
+            .body("Response.Errors.Error.Message", equalTo("Invalid integer value abc"));
     }
 
     @Test

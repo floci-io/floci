@@ -52,7 +52,8 @@ import java.util.concurrent.ScheduledExecutorService;
  *       SNS, EventBridge, ECS). Unsupported targets count as failed invocations.</li>
  *   <li>Failures: each occurrence (schedule ARN + scheduled time) is retried on
  *       later ticks until its {@code RetryPolicy} is exhausted, using the AWS
- *       defaults (86400 seconds, 185 retries) for missing fields. Exhausted
+ *       defaults (86400 seconds, 185 retries) for missing fields. A request the
+ *       target refuses with a permanent error is not retried. Exhausted
  *       occurrences are sent to the standard SQS queue named by
  *       {@code DeadLetterConfig} with the AWS dead-letter message attributes.
  *       Pending retries do not delay later occurrences and are dropped when the
@@ -266,6 +267,8 @@ public class ScheduleDispatcher implements Resettable {
             Delivery failed = delivery.failedWith(e, now);
             if (failed.retryAttempts() >= maximumRetryAttempts(schedule)) {
                 exhaust(schedule, occurrence, failed, EXHAUSTED_BY_ATTEMPTS);
+            } else if (isPermanent(e)) {
+                exhaust(schedule, occurrence, failed, null);
             } else if (hasExpired(schedule, occurrence, now)) {
                 exhaust(schedule, occurrence, failed, EXHAUSTED_BY_AGE);
             } else {
@@ -277,9 +280,18 @@ public class ScheduleDispatcher implements Resettable {
         resolve(schedule, occurrence, delivery);
     }
 
+    private static boolean isPermanent(Exception e) {
+        return e instanceof AwsException aws && aws.getHttpStatus() < 500 && !aws.isThrottling();
+    }
+
     private void exhaust(Schedule schedule, Occurrence occurrence, Delivery delivery, String condition) {
-        LOG.warnv("Schedule {0} occurrence {1} exhausted by {2} after {3} retries",
-                schedule.getArn(), occurrence.scheduledAt(), condition, delivery.retryAttempts());
+        if (condition == null) {
+            LOG.warnv("Schedule {0} occurrence {1} failed with permanent error {2} after {3} retries",
+                    schedule.getArn(), occurrence.scheduledAt(), delivery.errorCode(), delivery.retryAttempts());
+        } else {
+            LOG.warnv("Schedule {0} occurrence {1} exhausted by {2} after {3} retries",
+                    schedule.getArn(), occurrence.scheduledAt(), condition, delivery.retryAttempts());
+        }
         sendToDeadLetter(schedule, occurrence, delivery, condition);
         resolve(schedule, occurrence, delivery);
     }
@@ -312,10 +324,13 @@ public class ScheduleDispatcher implements Resettable {
         }
 
         Map<String, MessageAttributeValue> attributes = new LinkedHashMap<>();
+        attributes.put("CONTAINS_INVALID_PAYLOAD", stringAttribute("false"));
         attributes.put("ERROR_CODE", stringAttribute(delivery.errorCode()));
         attributes.put("ERROR_MESSAGE", stringAttribute(delivery.errorMessage()));
         attributes.put("EXECUTION_ID", stringAttribute(delivery.executionId()));
-        attributes.put("EXHAUSTED_RETRY_CONDITION", stringAttribute(condition));
+        if (condition != null) {
+            attributes.put("EXHAUSTED_RETRY_CONDITION", stringAttribute(condition));
+        }
         attributes.put("IS_PAYLOAD_TRUNCATED", stringAttribute("false"));
         attributes.put("RETRY_ATTEMPTS", stringAttribute(String.valueOf(delivery.retryAttempts())));
         attributes.put("SCHEDULED_TIME", stringAttribute(

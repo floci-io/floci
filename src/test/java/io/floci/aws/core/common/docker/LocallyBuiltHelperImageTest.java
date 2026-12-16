@@ -5,6 +5,7 @@ import com.github.dockerjava.api.command.BuildImageCmd;
 import com.github.dockerjava.api.command.BuildImageResultCallback;
 import com.github.dockerjava.api.command.InfoCmd;
 import com.github.dockerjava.api.command.InspectImageCmd;
+import com.github.dockerjava.api.exception.DockerClientException;
 import com.github.dockerjava.api.exception.NotFoundException;
 import com.github.dockerjava.api.model.Info;
 import io.floci.aws.core.common.Digests;
@@ -23,6 +24,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -204,6 +206,22 @@ class LocallyBuiltHelperImageTest {
         verify(build).withPlatform(expected);
     }
 
+    // Catches: a build that waits for its image without a deadline, so one stalled stream holds the build lock, and
+    // every caller that needs the image, for good.
+    @Test
+    void aBuildThatOutlastsItsDeadlineFails() throws Exception {
+        stubMissingImage();
+        BuildImageCmd build = stubBuildReturning("sha256:late");
+        BuildImageResultCallback stalled = mock(BuildImageResultCallback.class);
+        when(stalled.awaitImageId(LocallyBuiltHelperImage.BUILD_TIMEOUT.toSeconds(), TimeUnit.SECONDS))
+                .thenThrow(new DockerClientException("Awaiting image id timeout."));
+        when(build.exec(any())).thenReturn(stalled);
+
+        assertThrows(DockerClientException.class, () -> LocallyBuiltHelperImage.ensureBuilt(dockerClient,
+                containerBuilder, DEFAULT_IMAGE, DEFAULT_IMAGE, DOCKERFILE));
+        verify(stalled, never()).awaitImageId();
+    }
+
     @Test
     void failsWhenTheBuildProducesNoImageId() {
         stubMissingImage();
@@ -251,7 +269,8 @@ class LocallyBuiltHelperImageTest {
         BuildImageCmd buildCmd = mock(BuildImageCmd.class, RETURNS_SELF);
         when(dockerClient.buildImageCmd(any(InputStream.class))).thenReturn(buildCmd);
         BuildImageResultCallback result = mock(BuildImageResultCallback.class);
-        when(result.awaitImageId()).thenReturn(imageId);
+        when(result.awaitImageId(LocallyBuiltHelperImage.BUILD_TIMEOUT.toSeconds(), TimeUnit.SECONDS))
+                .thenReturn(imageId);
         when(buildCmd.exec(any())).thenReturn(result);
         return buildCmd;
     }

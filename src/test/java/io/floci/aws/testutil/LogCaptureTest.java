@@ -173,6 +173,22 @@ class LogCaptureTest {
         assertEquals("broker orders is now RUNNING", LogCapture.formatted(messageFormat));
     }
 
+    /** Warnings and errors are kept, formatted and in order, whichever logging backend's Level they carry. */
+    @Test
+    void warningsKeepsTheFormattedRecordsAtWarnOrAbove() {
+        LogRecord info = new LogRecord(Level.INFO, "started {0}");
+        info.setParameters(new Object[]{"helper"});
+        LogRecord warning = new LogRecord(Level.WARNING, "loop {0} is marked");
+        warning.setParameters(new Object[]{"/dev/loop3"});
+        ExtLogRecord jbossWarn = new ExtLogRecord(org.jboss.logmanager.Level.WARN, "volume {0} lost",
+                ExtLogRecord.FormatStyle.MESSAGE_FORMAT, LogCaptureTest.class.getName());
+        jbossWarn.setParameters(new Object[]{"vol-1"});
+        LogRecord severe = new LogRecord(Level.SEVERE, "failed");
+
+        assertEquals(List.of("loop /dev/loop3 is marked", "volume vol-1 lost", "failed"),
+                LogCapture.warnings(List.of(info, warning, jbossWarn, severe)));
+    }
+
     /** A pattern MessageFormat cannot read, an empty parameter list and no message at all don't throw. */
     @Test
     void formattedLeavesWhatItCannotFormatAsItIs() {

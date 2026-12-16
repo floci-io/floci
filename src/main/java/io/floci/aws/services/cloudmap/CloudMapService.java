@@ -197,9 +197,51 @@ public class CloudMapService implements StoredResourceArns {
         return result;
     }
 
-    public PaginatedResult<Namespace> listNamespaces(String region, Integer maxResults, String nextToken) {
-        return paginate(listNamespaces(region), Namespace::getId, maxResults, nextToken,
-                "ListNamespaces", region, null);
+    public PaginatedResult<Namespace> listNamespaces(String region, List<NamespaceFilter> filters,
+                                                     Integer maxResults, String nextToken) {
+        for (NamespaceFilter filter : filters) {
+            if (!NAMESPACE_FILTER_NAMES.contains(filter.name())) {
+                throw new AwsException("InvalidInput", "Namespace filter name " + filter.name()
+                        + " is not one of TYPE, NAME, HTTP_NAME, RESOURCE_OWNER.", 400);
+            }
+        }
+        List<List<String>> query = null;
+        if (!filters.isEmpty()) {
+            query = filters.stream().map(filter -> {
+                List<String> entry = new ArrayList<>(List.of(filter.name(), filter.condition()));
+                entry.addAll(filter.values().stream().distinct().sorted().toList());
+                return entry;
+            }).sorted(Comparator.comparing(List::toString)).toList();
+        }
+        PaginatedResult<Namespace> page = paginate(listNamespaces(region), Namespace::getId, maxResults, nextToken,
+                "ListNamespaces", region, query);
+        List<Namespace> items = page.items().stream().filter(ns -> matchesNamespaceFilters(ns, filters)).toList();
+        return new PaginatedResult<>(items, page.nextToken());
+    }
+
+    private static final Set<String> NAMESPACE_FILTER_NAMES = Set.of("TYPE", "NAME", "HTTP_NAME", "RESOURCE_OWNER");
+
+    public record NamespaceFilter(String name, String condition, List<String> values) {
+    }
+
+    private boolean matchesNamespaceFilters(Namespace ns, List<NamespaceFilter> filters) {
+        for (NamespaceFilter filter : filters) {
+            boolean prefix = "BEGINS_WITH".equals(filter.condition());
+            boolean ok = switch (filter.name()) {
+                case "TYPE" -> matchesNamespaceValue(ns.getType(), filter.values(), prefix);
+                case "NAME", "HTTP_NAME" -> matchesNamespaceValue(ns.getName(), filter.values(), prefix);
+                case "RESOURCE_OWNER" -> filter.values().contains("SELF");
+                default -> true;
+            };
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean matchesNamespaceValue(String actual, List<String> values, boolean prefix) {
+        return values.stream().anyMatch(value -> prefix ? actual.startsWith(value) : actual.equals(value));
     }
 
     public void updateNamespace(String id, String description) {
@@ -985,10 +1027,38 @@ public class CloudMapService implements StoredResourceArns {
         return SERVICE;
     }
 
-    /** A request names a namespace or a service by the id its ARN ends in: nothing to find. */
+    /**
+     * A request names a namespace or a service by the id its ARN ends in: nothing to find. A name is never looked up
+     * here, as the id a request gives may be another namespace's name.
+     */
     @Override
     public Optional<String> find(String type, List<String> names, String region) {
         return Optional.empty();
+    }
+
+    /**
+     * The ARN of the caller's namespace in the Region that another service's request names by its name, as ECS's
+     * Service Connect configuration does ({@code ecs:namespace}), where ECS looks it up; empty for any other type and
+     * for a name that matches none of the caller's namespaces in the Region.
+     */
+    @Override
+    public Optional<String> findNamedByOtherService(String type, String name, String region) {
+        return findNamedByOtherServiceInAccount(type, name, regionResolver.getAccountId(), region);
+    }
+
+    /**
+     * As {@link #findNamedByOtherService}, in {@code account}: the caller's, for a request another service sends as
+     * the caller.
+     */
+    @Override
+    public Optional<String> findNamedByOtherServiceInAccount(String type, String name, String account, String region) {
+        if (!"namespace".equals(type)) {
+            return Optional.empty();
+        }
+        return AccountAwareStorageBackend.readAllInAccount(namespaceStore, account, key -> true).stream()
+                .filter(namespace -> region.equals(namespace.getRegion()) && name.equals(namespace.getName()))
+                .map(Namespace::getArn)
+                .findFirst();
     }
 
     /**

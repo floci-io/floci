@@ -162,6 +162,11 @@ floci:
       enabled: true
       vector-index-allocation-seconds: 0
       vector-index-backfill-seconds: 0
+      table-creating-ms: 0
+      table-deleting-ms: 0
+      table-updating-ms: 0
+      gsi-allocation-ms: 0
+      gsi-backfill-ms: 0
       latest-restorable-lag-seconds: 0
       randomize-attribute-order: true
       backend: native
@@ -172,6 +177,7 @@ floci:
       reconcile-containers-on-startup: true
       container-drain-timeout-seconds: 15
       docker-flags: ""
+      scale-cpu-with-memory: false
       honour-architectures: false
       zip-max-entries: 100000
       async-retry-delay-seconds: 1
@@ -217,6 +223,7 @@ floci:
       default-image: "valkey/valkey:8"
       default-memcached-image: "memcached:1.6"
       shell-less-backend: false
+      shell-less-backend-dbfilename: dump.rdb
     memorydb:
       enabled: true
       mock: false
@@ -359,6 +366,9 @@ floci:
     ec2:
       # Opt-in Standard On-Demand vCPU admission. FLOCI_SERVICES_EC2_ENFORCE_VCPU_QUOTAS
       enforce-vcpu-quotas: false
+      # Run instance containers privileged (when security groups are not enforced) and allow systemd and kubelet
+      # images. Privileged guest code controls the Docker host. FLOCI_SERVICES_EC2_ALLOW_PRIVILEGED_INSTANCES
+      allow-privileged-instances: false
       enforce-security-group-rule-quota: true
       # Optional complete catalog override for locally built guest images.
       image-catalog-path: ${FLOCI_SERVICES_EC2_IMAGE_CATALOG_PATH:}
@@ -379,6 +389,20 @@ floci:
       mock: true
       mock-public-addresses: none
       instance-resource-limits: true
+      gpu:
+        # Off by default: an existing deployment keeps launching CPU-only
+        # containers. How many GPUs an EC2 type has is shipped in
+        # ec2/instance-type-gpus.yaml; this is only about which of this
+        # machine's devices Floci may hand out.
+        enabled: false
+        # cdi | device-ids | count. Podman resolves only cdi, and accepts
+        # count while attaching no device, so cdi fails loudly instead.
+        mode: cdi
+        # Required for cdi and device-ids modes; unset allows no device.
+        # Each device is given to one instance at a time. Name them all the
+        # same way (all by index or all by UUID): a mixed list is refused.
+        # devices:
+        #   - nvidia.com/gpu=GPU-<uuid>
       aws-faithful-private-ip: false
       # container-ips-routable: true  # see src/main/resources/application.yml
       # Off explicitly, not merely by implication of mock: true above. Tests must not create or
@@ -436,6 +460,7 @@ floci:
     codebuild:
       enabled: true
       # docker-network: floci-network
+      allow-privileged-containers: false
     sagemaker:
       enabled: true
       # docker-network: floci-network

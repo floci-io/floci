@@ -370,6 +370,21 @@ class ContainerLifecycleManagerNetworkTest {
         assertEquals(new EndpointInfo("localhost", 55037), info.getEndpoint(5432));
     }
 
+    // Catches: a native Floci dialing localhost for a port bound on one LAN address, where nothing answers.
+    @Test
+    void createAndStartDialsAPortPublishedOnOneAddressAtThatAddress() {
+        when(dockerClient.startContainerCmd("container-id")).thenReturn(mock(StartContainerCmd.class));
+        Ports published = new Ports();
+        published.bind(ExposedPort.tcp(5432), Ports.Binding.bindIpAndPort("192.168.1.20", 55037));
+        NetworkSettings networks = mock(NetworkSettings.class);
+        when(networks.getPorts()).thenReturn(published);
+        when(inspectOf("container-id").getNetworkSettings()).thenReturn(networks);
+
+        ContainerInfo info = manager().createAndStart(spec(null, Map.of(5432, 0), List.of(5432)));
+
+        assertEquals(new EndpointInfo("192.168.1.20", 55037), info.getEndpoint(5432));
+    }
+
     @Test
     void createAndStartDoesNotConnectHostNetworkAfterStart() {
         when(dockerClient.startContainerCmd("container-id")).thenReturn(mock(StartContainerCmd.class));

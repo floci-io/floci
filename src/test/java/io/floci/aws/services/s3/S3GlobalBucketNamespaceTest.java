@@ -91,6 +91,29 @@ class S3GlobalBucketNamespaceTest {
     }
 
     @SuppressWarnings("unchecked")
+    @Test
+    void aBucketsAccessLogIsItsOwnersWhenAnotherAccountReachesIt() {
+        Instance<RequestContext> context = mutableContext();
+        AccountAwareStorageBackend<Bucket> buckets =
+                new AccountAwareStorageBackend<>(new InMemoryStorage<>(), context, DEFAULT_ACCT);
+        AccountAwareStorageBackend<S3Object> objects =
+                new AccountAwareStorageBackend<>(new InMemoryStorage<>(), context, DEFAULT_ACCT);
+        S3Service service = new S3Service(buckets, objects, Path.of("s3-gns-access-log-test"), true, true);
+        caller.set(ACCOUNT_A);
+        service.createBucket("logged-source", "eu-west-1");
+        service.createBucket("logged-target", "eu-west-1");
+        service.putBucketLogging("logged-source", "<BucketLoggingStatus><LoggingEnabled>"
+                + "<TargetBucket>logged-target</TargetBucket><TargetPrefix>p/</TargetPrefix>"
+                + "</LoggingEnabled></BucketLoggingStatus>");
+
+        caller.set(ACCOUNT_B);
+        S3AccessLogs.Log log = service.accessLog("logged-source").orElseThrow();
+
+        assertEquals(new S3AccessLogs.Log(ACCOUNT_A, "eu-west-1", "logged-source",
+                new S3AccessLogTarget("logged-target", "p/", S3AccessLogTarget.KeyFormat.SIMPLE)), log);
+        assertFalse(service.ownsBucket("logged-target"));
+    }
+
     private Instance<RequestContext> mutableContext() {
         RequestContext rc = mock(RequestContext.class);
         when(rc.getAccountId()).thenAnswer(inv -> caller.get());

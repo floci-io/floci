@@ -221,8 +221,8 @@ public final class S3CopySimulator {
 
     /**
      * The session a COPY or UNLOAD reaches S3 as: the role's, or the one the statement's own access keys name.
-     * Keys are only checked when S3 authorization is on, since with it off every request is allowed and a
-     * statement may carry placeholder keys.
+     * Keys are only checked when S3 checks access, under {@code enforce-auth} or IAM enforcement, since with
+     * neither on every request is allowed and a statement may carry placeholder keys.
      */
     private static RedshiftRoleAccess.RoleSession resolveS3Session(
             String iamRoleArn, CopyStatementParser.AccessKeys accessKeys, S3Service s3, IamService iamService,
@@ -230,7 +230,7 @@ public final class S3CopySimulator {
         if (iamRoleArn != null) {
             return RedshiftRoleAccess.resolveRoleSession(iamRoleArn, iamService, clusterAccountId, associatedRoleArns);
         }
-        if (accessKeys != null && s3.isAuthEnforced()) {
+        if (accessKeys != null && s3.checksAccess()) {
             return RedshiftRoleAccess.resolveKeySession(accessKeys, iamService);
         }
         return null;
@@ -251,7 +251,7 @@ public final class S3CopySimulator {
     /**
      * Runs {@code body} in the account that owns the statement's access key, since IAM and S3 look a key up in
      * the current account and the proxy's connection thread carries none. A role-based or keyless COPY, or one
-     * whose keys are ignored because S3 authorization is off, runs as is.
+     * whose keys are ignored because S3 checks no access, runs as is.
      */
     private static <T> T asKeyAccount(CopyStatementParser.S3CopyFrom spec, S3Service s3, IamService iamService,
                                       Supplier<T> body) {
@@ -261,7 +261,7 @@ public final class S3CopySimulator {
     /** Null when no key is in play, which {@link RequestScopes} reads as "stay in the current account". */
     static String keyAccount(String iamRoleArn, CopyStatementParser.AccessKeys accessKeys, S3Service s3,
                              IamService iamService) {
-        if (iamRoleArn != null || accessKeys == null || !s3.isAuthEnforced()) {
+        if (iamRoleArn != null || accessKeys == null || !s3.checksAccess()) {
             return null;
         }
         return iamService.findAccountForAccessKeyId(accessKeys.accessKeyId()).orElse(null);

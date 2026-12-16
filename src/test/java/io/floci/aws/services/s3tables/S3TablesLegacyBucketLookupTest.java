@@ -42,7 +42,7 @@ class S3TablesLegacyBucketLookupTest {
                 .thenReturn(new AccountAwareStorageBackend<>(raw, contexts, OWNER));
         RegionResolver resolver = mock(RegionResolver.class);
         when(resolver.getAccountId()).thenAnswer(invocation -> context.getAccountId());
-        service = new S3TablesService(factory, resolver, mock(S3Service.class));
+        service = new S3TablesService(factory, resolver, mock(S3Service.class), mock(IcebergTableMetadataWriter.class));
         bucket = new TableBucket("legacy-bucket", ARN, "2026-01-01T00:00:00Z", OWNER,
                 CONFIGURATION, null, Map.of());
         raw.put(KEY, bucket);

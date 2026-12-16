@@ -18,6 +18,7 @@ import org.mockito.Mockito;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
@@ -52,6 +53,7 @@ class OpenSearchServiceTest {
     private static final String US_EAST_1 = "us-east-1";
     private static final String EU_WEST_1 = "eu-west-1";
     private static final String OTHER_ACCOUNT = "111111111111";
+    private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/LambdaRole";
 
     private OpenSearchService service;
     private AccountAwareStorageBackend<Domain> domainStore;
@@ -86,12 +88,17 @@ class OpenSearchServiceTest {
         assertEquals("master", domain.getSecurityPluginMasterUser());
         assertTrue(OpenBSDBCrypt.checkPassword(domain.getMasterUserPasswordHash(), "Master-Pass1!".toCharArray()));
         assertNull(domain.getAdvancedSecurityOptions().getMasterUserOptions().getMasterUserPassword());
+        assertEquals(32, Base64.getDecoder().decode(domain.getSecurityPluginSigningKey()).length,
+                "the key its SigV4 front signs with");
+        assertNull(domain.getSecurityPluginMasterArn());
 
         String hash = domain.getMasterUserPasswordHash();
+        String signingKey = domain.getSecurityPluginSigningKey();
         service.updateDomainConfig("secured", null, null, null, null,
                 new OpenSearchService.DomainOptions(null, fineGrained("Other-Pass2!"), null, null, null), US_EAST_1);
         Domain updated = service.describeDomain("secured", US_EAST_1);
         assertEquals(hash, updated.getMasterUserPasswordHash(), "the plugin's user database is written once");
+        assertEquals(signingKey, updated.getSecurityPluginSigningKey());
         assertEquals("master", updated.getSecurityPluginMasterUser());
         assertNull(updated.getAdvancedSecurityOptions().getMasterUserOptions().getMasterUserPassword());
 
@@ -110,7 +117,32 @@ class OpenSearchServiceTest {
 
         assertNull(domain.getSecurityPluginMasterUser());
         assertNull(domain.getMasterUserPasswordHash());
+        assertNull(domain.getSecurityPluginSigningKey());
         assertNull(domain.getAdvancedSecurityOptions().getMasterUserOptions().getMasterUserPassword());
+
+        Domain iamMaster = service.createDomain("open-iam", "OpenSearch_2.19", null, null, null, null,
+                new OpenSearchService.DomainOptions(null, iamMaster(ROLE_ARN), null, null, null), US_EAST_1);
+        assertNull(iamMaster.getSecurityPluginMasterArn());
+        assertNull(iamMaster.getSecurityPluginSigningKey());
+    }
+
+    @Test
+    void anOptedInDomainWithAnIamMasterKeepsItsArnAndTheKeyItsFrontSignsWith() {
+        when(fineGrainedAccessControl.enabled()).thenReturn(true);
+
+        Domain domain = service.createDomain("iam-secured", "OpenSearch_2.19", null, null, null, null,
+                new OpenSearchService.DomainOptions(null, iamMaster(ROLE_ARN), null, null, null), US_EAST_1);
+
+        assertEquals(ROLE_ARN, domain.getSecurityPluginMasterArn());
+        assertEquals(32, Base64.getDecoder().decode(domain.getSecurityPluginSigningKey()).length);
+        assertNull(domain.getSecurityPluginMasterUser());
+        assertNull(domain.getMasterUserPasswordHash());
+        assertTrue(OpenSearchSecurityPlugin.hasFront(domain));
+
+        service.updateDomainConfig("iam-secured", null, null, null, null, new OpenSearchService.DomainOptions(null,
+                iamMaster("arn:aws:iam::000000000000:role/Other"), null, null, null), US_EAST_1);
+        assertEquals(ROLE_ARN, service.describeDomain("iam-secured", US_EAST_1).getSecurityPluginMasterArn(),
+                "the plugin's role mappings are written once");
     }
 
     @Test
@@ -123,6 +155,7 @@ class OpenSearchServiceTest {
         assertTrue(domain.getAdvancedSecurityOptions().isEnabled());
         assertNull(domain.getSecurityPluginMasterUser());
         assertNull(domain.getMasterUserPasswordHash());
+        assertNull(domain.getSecurityPluginSigningKey());
     }
 
     @Test
@@ -786,6 +819,16 @@ class OpenSearchServiceTest {
         domain.setContainerId("old-" + name);
         domainStore.putForAccount(account, region + "::" + name, domain);
         return domain;
+    }
+
+    private static AdvancedSecurityOptions iamMaster(String masterArn) {
+        AdvancedSecurityOptions.MasterUserOptions master = new AdvancedSecurityOptions.MasterUserOptions();
+        master.setMasterUserArn(masterArn);
+        AdvancedSecurityOptions options = new AdvancedSecurityOptions();
+        options.setEnabled(true);
+        options.setInternalUserDatabaseEnabled(false);
+        options.setMasterUserOptions(master);
+        return options;
     }
 
     private static AdvancedSecurityOptions fineGrained(String masterPassword) {

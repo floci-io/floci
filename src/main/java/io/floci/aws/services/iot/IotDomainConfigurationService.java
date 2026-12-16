@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iot.model.IotDomainConfiguration;
 import io.floci.aws.services.iot.model.IotDomainConfiguration.AuthorizerConfig;
@@ -23,8 +24,10 @@ import tools.jackson.databind.node.JsonNodeFactory;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
@@ -451,6 +454,40 @@ public class IotDomainConfigurationService {
 
     private static AwsException invalid(String message) {
         return new AwsException("InvalidRequestException", message, 400);
+    }
+
+    /**
+     * The ARN of the caller's domain configuration of the name in the Region, its minted suffix included, read in place;
+     * empty when there is none. IAM checks a request naming a configuration by its name alone on it.
+     */
+    Optional<String> findArn(String name, String region) {
+        if (name == null || name.isBlank()) {
+            return Optional.empty();
+        }
+        return AccountAwareStorageBackend.readInAccount(store, regionResolver.getAccountId(), key(region, name))
+                .map(IotDomainConfiguration::getDomainConfigurationArn);
+    }
+
+    /**
+     * The tags IoT keeps on the domain configuration an ARN names, its minted suffix included, read in place in the
+     * ARN's account and Region, which IAM's {@code aws:ResourceTag} keys take; empty for any other ARN or one IoT does
+     * not hold.
+     */
+    Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "iot")) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        if (!parsed.resource().startsWith("domainconfiguration/")) {
+            return Map.of();
+        }
+        String rest = parsed.resource().substring("domainconfiguration/".length());
+        int slash = rest.indexOf('/');
+        String name = slash < 0 ? rest : rest.substring(0, slash);
+        return AccountAwareStorageBackend.readInAccount(store, parsed.accountId(), key(parsed.region(), name))
+                .filter(configuration -> arn.equals(configuration.getDomainConfigurationArn()))
+                .<Map<String, String>>map(configuration -> new LinkedHashMap<>(configuration.getTags()))
+                .orElse(Map.of());
     }
 
     private static String key(String region, String name) {

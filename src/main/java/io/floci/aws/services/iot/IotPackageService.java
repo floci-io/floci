@@ -6,6 +6,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.iot.model.IotPackage;
 import io.floci.aws.services.iot.model.IotPackageConfiguration;
@@ -24,7 +25,6 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.function.UnaryOperator;
@@ -296,6 +296,34 @@ public class IotPackageService {
         throw notFound("Resource " + arn + " not found");
     }
 
+    /**
+     * The tags IoT keeps on the package or package version an ARN names, matched on the whole ARN and read in place in
+     * the ARN's account and Region, which IAM's {@code aws:ResourceTag} keys take; empty for any other ARN or one IoT
+     * does not hold.
+     */
+    Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "iot")) {
+            return Map.of();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String[] segments = parsed.resource().split("/");
+        if (segments.length == 2 && "package".equals(segments[0])) {
+            return AccountAwareStorageBackend.readInAccount(packageStore, parsed.accountId(),
+                            packageKey(parsed.region(), segments[1]))
+                    .filter(stored -> arn.equals(stored.packageArn()))
+                    .<Map<String, String>>map(stored -> new LinkedHashMap<>(stored.tags()))
+                    .orElse(Map.of());
+        }
+        if (segments.length == 4 && "package".equals(segments[0]) && "version".equals(segments[2])) {
+            return AccountAwareStorageBackend.readInAccount(versionStore, parsed.accountId(),
+                            versionKey(parsed.region(), segments[1], segments[3]))
+                    .filter(stored -> arn.equals(stored.packageVersionArn()))
+                    .<Map<String, String>>map(stored -> new LinkedHashMap<>(stored.tags()))
+                    .orElse(Map.of());
+        }
+        return Map.of();
+    }
+
     public void tagResource(String arn, Map<String, String> tags) {
         updateTags(arn, current -> {
             Map<String, String> merged = new TreeMap<>(current);
@@ -348,9 +376,7 @@ public class IotPackageService {
 
     /** A key whose ascending order is newest first, then version name, for listing and its page tokens. */
     private static String newestFirstKey(IotPackageVersion version) {
-        Instant created = version.creationDate();
-        return String.format(Locale.ROOT, "%019d.%09d/%s", Long.MAX_VALUE - created.getEpochSecond(),
-                999_999_999 - created.getNano(), version.versionName());
+        return IotSortKeys.byTime(version.creationDate(), version.versionName(), false);
     }
 
     private static String transition(String status, String action) {

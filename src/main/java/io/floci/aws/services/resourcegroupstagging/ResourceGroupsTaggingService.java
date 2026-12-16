@@ -4,6 +4,7 @@ import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.Resettable;
+import io.floci.aws.core.common.SmithyValidationErrors;
 import io.floci.aws.core.common.TagHandler;
 import io.floci.aws.core.resource.ExplorerResource;
 import io.floci.aws.core.resource.ResourceProvider;
@@ -45,6 +46,10 @@ public class ResourceGroupsTaggingService implements Resettable {
     private static final Pattern TYPE_DELIMITER = Pattern.compile("[/:]");
     private static final String WILDCARD_SUFFIX = ":*";
     private static final String GLOBAL_REGION = "global";
+    /** The size the AWS model gives {@code ResourceARNList} for both writes. */
+    private static final int MAX_TAGGED_RESOURCES = 20;
+    /** The size the AWS model gives the {@code Tags} map and the {@code TagKeys} list for both writes. */
+    private static final int MAX_TAG_ENTRIES = 50;
 
     private final StorageFactory storageFactory;
     private final Iterable<ResourceProvider> providers;
@@ -189,10 +194,12 @@ public class ResourceGroupsTaggingService implements Resettable {
      * @return the owning service's rejection per ARN, empty when every ARN was tagged; an ARN whose
      *         owner could not be read is reported as {@code InternalServiceException}, and one from
      *         another account as {@code AccessDeniedException}
-     * @throws AwsException {@code InvalidParameterException} when an ARN names another region;
+     * @throws AwsException {@code ValidationException} when a member is outside the sizes the AWS model
+     *                      declares, or {@code InvalidParameterException} when an ARN names another region;
      *                      nothing is tagged then
      */
     public Map<String, AwsException> applyTags(List<String> resourceArns, Map<String, String> tags, String region) {
+        rejectUnsupportedTagSizes(resourceArns, tags);
         rejectOtherRegion(resourceArns, region, "TagResources");
         Map<String, AwsException> failures = new LinkedHashMap<>();
         Map<String, TagHandler> owners = listedOwners(resourceArns, region, failures);
@@ -223,10 +230,12 @@ public class ResourceGroupsTaggingService implements Resettable {
      * @return the owning service's rejection per ARN, empty when every ARN was untagged; an ARN whose
      *         owner could not be read is reported as {@code InternalServiceException}, and one from
      *         another account as {@code AccessDeniedException}
-     * @throws AwsException {@code InvalidParameterException} when an ARN names another region;
+     * @throws AwsException {@code ValidationException} when a member is outside the sizes the AWS model
+     *                      declares, or {@code InvalidParameterException} when an ARN names another region;
      *                      nothing is untagged then
      */
     public Map<String, AwsException> removeTags(List<String> resourceArns, List<String> tagKeys, String region) {
+        rejectUnsupportedUntagSizes(resourceArns, tagKeys);
         rejectOtherRegion(resourceArns, region, "UntagResources");
         Map<String, AwsException> failures = new LinkedHashMap<>();
         Map<String, TagHandler> owners = listedOwners(resourceArns, region, failures);
@@ -243,6 +252,61 @@ public class ResourceGroupsTaggingService implements Resettable {
         }
         untagResources(resolved, tagKeys, region);
         return failures;
+    }
+
+    /**
+     * Both writes declare their members as required collections the AWS model bounds in size: 1 to 20 ARNs,
+     * and 1 to 50 tags or tag keys. AWS answers outside those bounds from Smithy's validation layer rather
+     * than with the {@code InvalidParameterException} the operations declare. A null collection is how the
+     * handler reports a member the body did not carry, which takes the not-null violation.
+     *
+     * <p>The tags map is quoted inside its violation, the form a recorded 51-tag refusal carries, while a list
+     * is answered without echoing its members, as this repo answers its other bounded lists.
+     */
+    private static void rejectUnsupportedTagSizes(List<String> resourceArns, Map<String, String> tags) {
+        List<String> violations = new ArrayList<>();
+        addArnListViolation(violations, resourceArns);
+        if (tags == null) {
+            violations.add(SmithyValidationErrors.notNull("tags"));
+        } else {
+            addIfPresent(violations, SmithyValidationErrors.Violations.QUOTED
+                    .sizeOutOfRange("tags", tags.toString(), tags.size(), 1, MAX_TAG_ENTRIES));
+        }
+        throwIfAny(violations);
+    }
+
+    /** The TagResources counterpart of {@link #rejectUnsupportedTagSizes}, with the keys as its second member. */
+    private static void rejectUnsupportedUntagSizes(List<String> resourceArns, List<String> tagKeys) {
+        List<String> violations = new ArrayList<>();
+        addArnListViolation(violations, resourceArns);
+        if (tagKeys == null) {
+            violations.add(SmithyValidationErrors.notNull("tagKeys"));
+        } else {
+            addIfPresent(violations, SmithyValidationErrors
+                    .sizeOutOfRange("tagKeys", tagKeys.size(), 1, MAX_TAG_ENTRIES));
+        }
+        throwIfAny(violations);
+    }
+
+    private static void addArnListViolation(List<String> violations, List<String> resourceArns) {
+        if (resourceArns == null) {
+            violations.add(SmithyValidationErrors.notNull("resourceARNList"));
+        } else {
+            addIfPresent(violations, SmithyValidationErrors
+                    .sizeOutOfRange("resourceARNList", resourceArns.size(), 1, MAX_TAGGED_RESOURCES));
+        }
+    }
+
+    private static void addIfPresent(List<String> violations, String violation) {
+        if (violation != null) {
+            violations.add(violation);
+        }
+    }
+
+    private static void throwIfAny(List<String> violations) {
+        if (!violations.isEmpty()) {
+            throw SmithyValidationErrors.validationException(violations);
+        }
     }
 
     private static void rejectOtherRegion(List<String> resourceArns, String region, String operation) {

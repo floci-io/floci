@@ -24,6 +24,7 @@ import jakarta.enterprise.inject.Instance;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -209,19 +210,17 @@ public class LambdaTaskAuthorizer {
         AwsArnUtils.Arn callerId = AwsArnUtils.parse(callerRoleArn);
         String roleAccount = AwsArnUtils.parse(targetRoleArn).accountId();
         List<List<String>> scpLevels = access.scpLevels(callerId.accountId());
-        Map<String, List<String>> context = IamConditionContextResolver.withResourceTags(
+        Map<String, List<String>> context = new LinkedHashMap<>(IamConditionContextResolver.withResourceTags(
                 IamConditionContextResolver.withGlobalContext(
                         Map.of("aws:PrincipalArn", List.of(callerRoleArn), "sts:ExternalId", List.of(stateMachineArn)),
                         targetRoleArn, AwsArnUtils.parse(stateMachineArn).region(), callerId.accountId(), roleAccount),
-                IamConditionContextResolver.resourceTagKeys(targetRoleArn, target.get().getTags()));
+                IamConditionContextResolver.resourceTagKeys(targetRoleArn, target.get().getTags())));
 
         // Step Functions assumes the execution role on the state machine's behalf, so the caller
-        // is a session of it and carries AssumedRole as its aws:PrincipalType. That path mints no
-        // session name, and a session's aws:userid is role-id:session-name, so it and aws:username
-        // stay absent, which is what makes a condition on either of them not match.
-        CallerArns trustCaller = new CallerArns(RoleResourceAccessAuthorizer.sessionArn(callerRoleArn), callerRoleArn,
-                CallerArns.TYPE_ASSUMED_ROLE, null, null)
-                .withOrganization(iamService.organizationContextOf(callerId.accountId()).orElse(null));
+        // is the session of it every service's call as a role is checked as. Its keys are in the one
+        // request context, which the role's own policies, boundary and SCPs read as the trust policy does.
+        CallerArns trustCaller = access.serviceSession(executionRole.get());
+        trustCaller.putPrincipalKeys(context);
         TrustDecision trust = trustEvaluator.decide(target.get().getAssumeRolePolicyDocument(), trustCaller,
                 callerId.accountId(), context);
         ResourceAccountRelationship relationship = RoleResourceAccessAuthorizer.relationship(callerId.accountId(), roleAccount);

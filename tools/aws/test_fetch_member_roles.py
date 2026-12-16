@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import urllib.error
+import urllib.request
 
 import pytest
 
@@ -365,10 +367,21 @@ def test_a_member_naming_a_task_definition_takes_its_roles_services_from_their_p
          "rolePage": GUIDE + "service-role.html", "roleTitle": r"^Create the service role - "},)})
     built = f.build("svc", pages.__getitem__)
     (member,) = built["members"]
-    assert member["namesTaskDefinition"] is True
+    # The kind of definition is the resource the member's name gives, which its sentence names.
+    assert member["namesTaskDefinition"] == "definition"
     assert member["trustedBy"] == ["svc.amazonaws.com"]
     assert member["guideSentence"] == "You must add iam:PassRole permissions for each role of the definition."
     assert "namesTaskDefinition" in built["_source"]["note"]
+    # A daemon's daemonTaskDefinitionArn names a daemon-task-definition; a sentence not naming one fails.
+    pages[API + "API_RunThing.html"] = api(entry("svc-RunThing-request-definition", "daemonDefinitionArn",
+                                                 "The family and revision of the definition to run."))
+    monkeypatch.setattr(f, "DECLARATIONS", {"svc": (
+        {"operation": "RunThing", "member": "daemonDefinitionArn", "reads": "namesTaskDefinition",
+         "page": API + "API_RunThing.html", "entry": "svc-RunThing-request-definition",
+         "says": r"The family and revision of the definition to run\.",
+         "rolePage": GUIDE + "service-role.html", "roleTitle": r"^Create the service role - "},)})
+    with pytest.raises(ValueError, match="does not name a daemon definition"):
+        f.build("svc", pages.__getitem__)
 
 
 def sns_like(name: str, items: str) -> str:
@@ -438,6 +451,416 @@ def test_a_document_key_its_sentence_does_not_name_or_a_value_not_listed_is_refu
     monkeypatch.setattr(f, "DECLARATIONS", {"svc": (policy_declaration(**changes),)})
     with pytest.raises(ValueError, match=refusal):
         f.build("svc", {POLICY_PAGE: POLICY}.__getitem__)
+
+
+CHANGE_PAGE = API + "API_Change.html"
+PRODUCTS_PAGE = API + "products.html"
+EXAMPLE = """{
+  "ChangeSet": [
+    {"ChangeType": "AddDeliveryOptions",
+     "DetailsDocument": {"DeliveryOptions": [{"Details": {"AmiSource": {
+       "AccessRoleArn": "arn:aws:iam::123456789012:role/Ingestion", //Optional
+       "UserName": "ec2-user"}}}]}},
+    {"ChangeType": "RestrictRegions", "DetailsDocument": {"Regions": ["us-east-1"]}}
+  ]
+}"""
+CHANGE_PAGES = {
+    CHANGE_PAGE: api(entry("svc-Type-Change-DetailsDocument", "DetailsDocument",
+                           "A JSON value holding the change type's details.")),
+    PRODUCTS_PAGE: guide("Products", f"<pre class=\"programlisting\"><code>{EXAMPLE}</code></pre>"
+                                     "<p>AccessRoleArn (string) – IAM role used to access the provided AMI.</p>")}
+
+
+def change_declaration(document="DeliveryOptions[].Details.AmiSource.AccessRoleArn", value="AddDeliveryOptions"):
+    return {"type": "Change", "member": "DetailsDocument", "reads": "namesRole", "page": CHANGE_PAGE,
+            "entry": "svc-Type-Change-DetailsDocument", "says": r"A JSON value holding the change type's details\.",
+            "document": document,
+            "documentIn": {"page": PRODUCTS_PAGE, "says": r"AccessRoleArn \(string\) – IAM role used to access the "
+                                                          r"provided AMI\."},
+            "when": {"member": "ChangeType", "value": value,
+                     "example": {"page": PRODUCTS_PAGE, "document": "DetailsDocument"}}}
+
+
+def test_a_document_key_a_page_of_its_own_describes_is_read_where_a_request_example_holds_it(monkeypatch):
+    # A change's details document names an AMI's role where the products page's request example for the change type
+    # holds AccessRoleArn, the page's own entry for the key saying what it names; the example's comment is left out.
+    monkeypatch.setattr(f, "DECLARATIONS", {"svc": (change_declaration(),)})
+    built = f.build("svc", CHANGE_PAGES.__getitem__)
+    (member,) = built["members"]
+    assert member["document"] == "DeliveryOptions[].Details.AmiSource.AccessRoleArn"
+    assert member["when"] == {"ChangeType": "AddDeliveryOptions"}
+    assert member["documentSentence"] == "AccessRoleArn (string) – IAM role used to access the provided AMI."
+    assert member["whenExample"] == "DetailsDocument" and member["whenPage"] == PRODUCTS_PAGE
+    assert PRODUCTS_PAGE in built["_source"]["pages"]
+    assert "(documentPage, documentSentence)" in built["_source"]["note"]
+    assert "(whenExample)" in built["_source"]["note"]
+
+
+@pytest.mark.parametrize("changes", [{"value": "RestrictRegions"},
+                                     {"document": "DeliveryOptions[].AmiSource.AccessRoleArn"}])
+def test_a_document_key_no_request_example_holds_for_the_value_is_refused(monkeypatch, changes):
+    monkeypatch.setattr(f, "DECLARATIONS", {"svc": (change_declaration(**changes),)})
+    with pytest.raises(ValueError, match="request examples give no ChangeType"):
+        f.build("svc", CHANGE_PAGES.__getitem__)
+
+
+CREATE_DOC_PAGE = API + "API_CreateDoc.html"
+DOC_VARIABLES_PAGE = GUIDE + "doc-variables.html"
+DOC_PAGES = {
+    CREATE_DOC_PAGE: api(entry("svc-CreateDoc-request-Content", "Content", "The content, in JSON or YAML format."),
+                         '<dt id="svc-CreateDoc-request-DocumentType"><b><code class="code">DocumentType</code></b>'
+                         '</dt><dd><p>The type.</p><p>Type: String</p><p>Valid Values: Command | Automation</p></dd>',
+                         '<dt id="svc-CreateDoc-request-DocumentFormat"><b><code class="code">DocumentFormat</code></b>'
+                         '</dt><dd><p>The format can be JSON or YAML. JSON is the default.</p><p>Type: String</p>'
+                         '<p>Valid Values: YAML | JSON</p></dd>'),
+    DOC_VARIABLES_PAGE: guide("Variables", "<p>Constant ARN assumeRole at creation. The caller must be able to pass "
+                                           "the given assumeRole.</p>"),
+    GUIDE + "service-role.html": PAGES[GUIDE + "service-role.html"]}
+
+
+def doc_declaration(**changes) -> dict:
+    return {"operation": "CreateDoc", "member": "Content", "reads": "namesRole", "page": CREATE_DOC_PAGE,
+            "entry": "svc-CreateDoc-request-Content", "says": r"The content, in JSON or YAML format\.",
+            "document": "assumeRole",
+            "documentIn": {"page": DOC_VARIABLES_PAGE,
+                           "says": r"Constant ARN assumeRole at creation\. The caller must be able to pass the given "
+                                   r"assumeRole\."},
+            "when": {"member": "DocumentType", "value": "Automation", "entry": "svc-CreateDoc-request-DocumentType"},
+            "documentYamlWhen": {"member": "DocumentFormat", "value": "YAML",
+                                 "entry": "svc-CreateDoc-request-DocumentFormat",
+                                 "says": r"The format can be JSON or YAML\. JSON is the default\."},
+            "rolePage": GUIDE + "service-role.html", "roleSays": r"You must create a service role for your thing\.",
+            **changes}
+
+
+def test_a_document_is_yaml_where_its_format_member_says_so_and_its_role_goes_where_its_page_trusts(monkeypatch):
+    # A runbook's content is in the format another member names, JSON by default, and names its role by assumeRole for
+    # an Automation document, a role going to the service its page's trust policy is for, though the rule reads no
+    # member named for a role.
+    monkeypatch.setattr(f, "DECLARATIONS", {"svc": (doc_declaration(),)})
+    built = f.build("svc", DOC_PAGES.__getitem__)
+    (member,) = built["members"]
+    assert member["document"] == "assumeRole" and member["when"] == {"DocumentType": "Automation"}
+    assert member["documentYamlWhen"] == {"DocumentFormat": "YAML"}
+    assert member["documentYamlWhenSentence"] == "The format can be JSON or YAML. JSON is the default."
+    assert member["namesRole"] is True and member["trustedBy"] == ["svc.amazonaws.com"]
+    assert member["roleSentence"] == "You must create a service role for your thing."
+    assert "(documentYamlWhen, documentYamlWhenSentence)" in built["_source"]["note"]
+    assert "(namesRole, trustedBy)" in built["_source"]["note"]
+    # With no role page its role goes where the reference says, and with no format member it is JSON alone.
+    declared = doc_declaration()
+    del declared["rolePage"], declared["roleSays"], declared["documentYamlWhen"]
+    monkeypatch.setattr(f, "DECLARATIONS", {"svc": (declared,)})
+    (member,) = f.build("svc", DOC_PAGES.__getitem__)["members"]
+    assert "documentYamlWhen" not in member and "trustedBy" not in member
+
+
+@pytest.mark.parametrize("changes, refusal", [
+    ({"says": r"The content, in JSON or YAML format\.", "documentYamlWhen": {
+        "member": "DocumentFormat", "value": "TEXT", "entry": "svc-CreateDoc-request-DocumentFormat",
+        "says": r"The format can be JSON or YAML\. JSON is the default\."}}, "does not list TEXT"),
+    ({"says": r"The content, in JSON or YAML format\.", "documentYamlWhen": {
+        "member": "DocumentFormat", "value": "YAML", "entry": "svc-CreateDoc-request-DocumentFormat",
+        "says": r"YAML is the default\."}}, "YAML is the default"),
+])
+def test_a_yaml_format_its_entry_does_not_list_or_say_is_refused(monkeypatch, changes, refusal):
+    monkeypatch.setattr(f, "DECLARATIONS", {"svc": (doc_declaration(**changes),)})
+    with pytest.raises(ValueError, match=refusal):
+        f.build("svc", DOC_PAGES.__getitem__)
+
+
+def test_a_document_its_own_sentence_does_not_say_may_be_yaml_is_never_read_as_yaml(monkeypatch):
+    pages = {**DOC_PAGES, CREATE_DOC_PAGE: DOC_PAGES[CREATE_DOC_PAGE].replace("JSON or YAML format", "JSON format")}
+    monkeypatch.setattr(f, "DECLARATIONS", {"svc": (doc_declaration(says=r"The content, in JSON format\."),)})
+    with pytest.raises(ValueError, match="does not say the document may be YAML"):
+        f.build("svc", pages.__getitem__)
+
+
+START_PAGE = API + "API_StartThing.html"
+VALUES_PAGE = API + "API_StaticValue.html"
+RUNBOOK_PAGE = GUIDE + "variables.html"
+CHECK_PAGE = GUIDE + "troubleshooting.html"
+RUNBOOK_PAGES = {
+    START_PAGE: api(entry("svc-StartThing-request-DocumentName", "DocumentName", "The name of the runbook to run."),
+                    entry("svc-StartThing-request-DocumentVersion", "DocumentVersion", "The version of the runbook."),
+                    entry("svc-StartThing-request-Parameters", "Parameters", "The runbook's parameters.")),
+    VALUES_PAGE: api(entry("svc-Type-StaticValue-Values", "Values", "A list of values, the ARN of the assumed role.")),
+    RUNBOOK_PAGE: guide("Variables", "<p>A constant ARN at creation.</p><p>A runbook parameter must be declared.</p>"),
+    CHECK_PAGE: guide("Troubleshooting", "<p>The user starting it may not pass the assume role.</p>")}
+
+
+def runbook_declaration(**changes) -> dict:
+    return {"operation": "StartThing", "member": "DocumentName", "reads": "namesRunbook", "page": START_PAGE,
+            "entry": "svc-StartThing-request-DocumentName", "says": r"The name of the runbook to run\.",
+            "runbook": {"version": ("DocumentVersion", r"The version of the runbook\."),
+                        "parameters": ("Parameters", r"The runbook's parameters\."),
+                        "values": {"path": "StaticValue.Values", "page": VALUES_PAGE,
+                                   "entry": "svc-Type-StaticValue-Values",
+                                   "says": r"A list of values, the ARN of the assumed role\."}}, **changes}
+
+
+def test_a_member_naming_a_runbook_takes_the_members_beside_it_by_their_entries(monkeypatch):
+    # An automation names its runbook, whose version and parameters the members beside it give, whose assumeRole takes
+    # the forms the guide's variables page names, and which its troubleshooting page says the caller must pass.
+    monkeypatch.setattr(f, "RUNBOOK", {"page": RUNBOOK_PAGE, "constant": r"A constant ARN at creation\.",
+                                       "parameter": r"A runbook parameter must be declared\.",
+                                       "check": {"page": CHECK_PAGE,
+                                                 "says": r"The user starting it may not pass the assume role\."}})
+    monkeypatch.setattr(f, "DECLARATIONS", {"svc": (runbook_declaration(),)})
+    built = f.build("svc", RUNBOOK_PAGES.__getitem__)
+    (member,) = built["members"]
+    assert member["namesRunbook"] is True
+    assert member["runbook"] == {
+        "version": "DocumentVersion", "versionSentence": "The version of the runbook.",
+        "parameters": "Parameters", "parametersSentence": "The runbook's parameters.",
+        "values": "StaticValue.Values", "valuesPage": VALUES_PAGE,
+        "valuesSentence": "A list of values, the ARN of the assumed role.", "page": RUNBOOK_PAGE,
+        "constantSentence": "A constant ARN at creation.", "parameterSentence": "A runbook parameter must be declared.",
+        "checkPage": CHECK_PAGE, "checkSentence": "The user starting it may not pass the assume role."}
+    assert {VALUES_PAGE, RUNBOOK_PAGE, CHECK_PAGE} <= set(built["_source"]["pages"])
+    assert "(namesRunbook, runbook)" in built["_source"]["note"]
+    # A runbook's members without a member naming one, or a version entry saying something else, fails.
+    for changes, refusal in (({"reads": "namesRole"}, "names a runbook without"),
+                             ({"runbook": {**runbook_declaration()["runbook"],
+                                           "version": ("DocumentVersion", r"The runbook's version\.")}},
+                              "DocumentVersion")):
+        monkeypatch.setattr(f, "DECLARATIONS", {"svc": (runbook_declaration(**changes),)})
+        with pytest.raises(ValueError, match=refusal):
+            f.build("svc", RUNBOOK_PAGES.__getitem__)
+
+
+REFERENCE = "https://docs.aws.amazon.com/svc-runbooks/latest/userguide/"
+CONTENTS = REFERENCE + "toc-contents.json"
+INTRO_PAGE = REFERENCE + "reference.html"
+ROLE_EXAMPLE = ("<pre class=\"programlisting\"><code class=\"yaml\">schemaVersion: '0.3'\nassumeRole: "
+                "'<span>{</span><span>{</span>AutomationAssumeRole}}'\nparameters:\n  AutomationAssumeRole:\n"
+                "    type: String\n    description: &gt;-\n      (Required) The ARN of the role that allows\n"
+                "      Automation to act for you.\n  InstanceId:\n    type: String\n    description: The instance."
+                "</code></pre>")
+LISTED = ("<p><b>Parameters</b></p><ul class=\"itemizedlist\"><li class=\"listitem\"><p>AutomationAssumeRole</p>"
+          "<p>Type: String</p><p>Description: (Optional) The Amazon Resource Name (ARN) of the AWS Identity and Access "
+          "Management (IAM) role that allows Systems Manager Automation to perform the actions on your behalf. If no "
+          "role is specified, Systems Manager Automation uses the permissions of the user that starts this runbook."
+          "</p></li><li class=\"listitem\"><p>InstanceId</p><p>Description: (Required) The instances.</p></li></ul>")
+
+
+VARIABLES = ("<h6>System variables</h6><table><thead><tr><th>Variable</th><th>Details</th></tr></thead>"
+             "<tr><td><p><code class=\"code\">global:ACCOUNT_ID</code></p></td><td><p>The AWS account ID of the user "
+             "or role in which Automation\n    runs.</p></td></tr>"
+             "<tr><td><p><code class=\"code\">global:DATE</code></p></td><td><p>The date (at run time).</p></td></tr>"
+             "<tr><td><p><code class=\"code\">global:AWS_PARTITION</code></p></td><td><p>The partition that the "
+             "resource is in. For standard AWS Regions, the partition is <code class=\"code\">aws</code>.</p></td>"
+             "</tr></table>")
+
+
+def runbook_page(name: str, content: str) -> str:
+    return guide(name, f'<h1 class="topictitle"><code class="code">{name}</code></h1>{content}')
+
+
+OWNED_PAGES = {
+    CONTENTS: json.dumps({"contents": [
+        {"title": "Reference", "href": "reference.html"},
+        {"title": "Amazon EC2", "href": "ec2.html", "contents": [
+            {"title": "AWS-RestartThing", "href": "restart.html"}, {"title": "AWSSupport-FixThing", "href": "fix.html"},
+            {"title": "AWSPremiumSupport-CollectThing", "href": "collect.html"},
+            {"title": "AWS-BackUpThing", "href": "back-up.html"}]},
+        # A runbook listed under two services is read once.
+        {"title": "Amazon S3", "href": "s3.html", "contents": [{"title": "AWS-RestartThing", "href": "restart.html"}]}]}),
+    INTRO_PAGE: guide("Reference", "<p>This reference describes each of the runbooks owned by AWS.</p>"),
+    RUNBOOK_PAGE: guide("Variables", "<p>A constant ARN at creation.</p><p>A runbook parameter must be declared.</p>"
+                        + ROLE_EXAMPLE + VARIABLES),
+    REFERENCE + "ec2.html": guide("Amazon EC2", "<h1>Amazon EC2</h1><p>The runbooks for Amazon EC2.</p>"),
+    REFERENCE + "s3.html": guide("Amazon S3", "<h1>Amazon S3</h1><p>The runbooks for Amazon S3.</p>"),
+    # Its parameter list.
+    REFERENCE + "restart.html": runbook_page("AWS-RestartThing", LISTED),
+    # Its instructions, the description in a list below the parameter's own item.
+    REFERENCE + "fix.html": runbook_page("AWSSupport-FixThing", (
+        "<ol><li><p>For the input parameters, enter the following:</p><ul class=\"itemizedlist\">"
+        "<li class=\"listitem\"><p><b>AutomationAssumeRole (Optional):</b></p><ul><li><p>Description: (Optional) The "
+        "Amazon Resource Name (ARN) of the IAM role that allows SSM Automation to perform the actions on your behalf."
+        "</p></li></ul></li></ul></li></ol>")),
+    # A definition list, naming the parameter as the runbook's schema does.
+    REFERENCE + "collect.html": runbook_page("AWSPremiumSupport-CollectThing", (
+        "<dl><dt><span class=\"term\"><code class=\"code\">assumeRole</code></span></dt><dd><p><b>Description:</b> "
+        "(Optional) The ARN of the role that allows the Automation runbook to perform the actions on your behalf.</p>"
+        "</dd></dl>")),
+    # The role of a function the runbook creates is not the one it runs with.
+    REFERENCE + "back-up.html": runbook_page("AWS-BackUpThing", (
+        "<ul><li><p>LambdaAssumeRole</p><p>Description: (Optional) The ARN of the role that allows Lambda created by "
+        "Automation to perform the actions on your behalf.</p></li></ul>")),
+}
+
+
+def owned_declaration(**changes) -> dict:
+    return {**f.OWNED_RUNBOOKS["ssm"], "contents": CONTENTS, "page": INTRO_PAGE,
+            "says": r"This reference describes each of the runbooks owned by AWS\.", "rolePage": RUNBOOK_PAGE,
+            "roleSays": r"The ARN of the role that allows Automation to act for you\.", **changes}
+
+
+@pytest.fixture
+def owned(monkeypatch):
+    monkeypatch.setattr(f, "RUNBOOK", {"page": RUNBOOK_PAGE, "constant": r"A constant ARN at creation\.",
+                                       "parameter": r"A runbook parameter must be declared\.",
+                                       "check": {"page": CHECK_PAGE,
+                                                 "says": r"The user starting it may not pass the assume role\."}})
+    monkeypatch.setattr(f, "DECLARATIONS", {"svc": (runbook_declaration(),)})
+    monkeypatch.setattr(f, "OWNED_RUNBOOKS", {"svc": owned_declaration()})
+    return {**RUNBOOK_PAGES, **OWNED_PAGES}
+
+
+def test_the_runbooks_aws_owns_are_read_with_the_parameter_their_pages_describe_as_their_role(owned):
+    # Each runbook page the reference's contents list names its role parameter in its parameter list, its instructions
+    # or a definition list, in the words of the example runbook whose assumeRole names such a parameter.
+    built = f.build("svc", owned.__getitem__)
+    runbooks = built["ownedRunbooks"]
+    assert {key: value for key, value in runbooks.items() if key != "runbooks"} == {
+        "page": INTRO_PAGE, "sentence": "This reference describes each of the runbooks owned by AWS.",
+        "contents": CONTENTS, "rolePage": RUNBOOK_PAGE, "roleExample": "assumeRole: '{{AutomationAssumeRole}}'",
+        "roleSentence": "The ARN of the role that allows Automation to act for you."}
+    assert runbooks["runbooks"] == [
+        {"runbook": "AWS-RestartThing", "page": REFERENCE + "restart.html", "parameter": "AutomationAssumeRole",
+         "sentence": "The Amazon Resource Name (ARN) of the AWS Identity and Access Management (IAM) role that allows "
+                     "Systems Manager Automation to perform the actions on your behalf."},
+        {"runbook": "AWSPremiumSupport-CollectThing", "page": REFERENCE + "collect.html", "parameter": "assumeRole",
+         "sentence": "The ARN of the role that allows the Automation runbook to perform the actions on your behalf."},
+        {"runbook": "AWSSupport-FixThing", "page": REFERENCE + "fix.html", "parameter": "AutomationAssumeRole",
+         "sentence": "The Amazon Resource Name (ARN) of the IAM role that allows SSM Automation to perform the actions "
+                     "on your behalf."}]
+    assert {CONTENTS, INTRO_PAGE, RUNBOOK_PAGE} <= set(built["_source"]["pages"])
+    assert "(ownedRunbooks)" in built["_source"]["note"]
+    # The variables page's table gives the system variables a runbook names its account and partition by.
+    assert built["runbookVariables"] == {"page": RUNBOOK_PAGE, "variables": [
+        {"variable": "global:ACCOUNT_ID", "value": "account",
+         "sentence": "The AWS account ID of the user or role in which Automation runs."},
+        {"variable": "global:AWS_PARTITION", "value": "partition", "sentence": "The partition that the resource is in."}]}
+    assert "(runbookVariables)" in built["_source"]["note"]
+    assert not f.stale(built, owned)
+    # A runbook page AWS rewords is a source to fetch again, and so is a variable AWS renames.
+    reworded = {**owned, REFERENCE + "restart.html": owned[REFERENCE + "restart.html"].replace(
+        "Systems Manager Automation to perform", "SSM Automation to perform")}
+    assert f.stale(built, reworded)
+    assert f.stale(built, {**owned, RUNBOOK_PAGE: owned[RUNBOOK_PAGE].replace("global:ACCOUNT_ID", "global:ACCOUNT")})
+
+
+@pytest.mark.parametrize("change, refusal", [
+    # A page naming two parameters as its role.
+    (lambda pages: pages.update({REFERENCE + "restart.html": runbook_page("AWS-RestartThing", LISTED.replace(
+        "<p>InstanceId</p><p>Description: (Required) The instances.</p>", "<p>OtherRole</p><p>Description: The "
+        "ARN of the role that allows Automation to perform actions on your behalf.</p>"))}), "not one runbook's one"),
+    # An example whose assumeRole names a parameter it does not describe so.
+    (lambda pages: pages.update({RUNBOOK_PAGE: pages[RUNBOOK_PAGE].replace("{</span>AutomationAssumeRole}}",
+                                                                            "{</span>InstanceId}}")}),
+     "has no example runbook"),
+    (lambda pages: pages.update({INTRO_PAGE: guide("Reference", "<p>Runbooks.</p>")}), "0 times"),
+    (lambda pages: pages.update({CONTENTS: json.dumps({"contents": [{"href": "ec2.html"}]})}), "lists no runbook"),
+    # A page listing a parameter other pages describe as a runbook's role, in other words.
+    (lambda pages: pages.update({REFERENCE + "fix.html": pages[REFERENCE + "fix.html"].replace(
+        "allows SSM Automation to perform the actions on your behalf", "Automation runs with")}), "in other words"),
+    # A table of contents that does not parse, or lists a page outside the reference.
+    (lambda pages: pages.update({CONTENTS: "<html>Service Unavailable</html>"}), "is no table of contents"),
+    (lambda pages: pages.update({CONTENTS: json.dumps({"contents": [
+        {"href": "restart.html"}, {"href": "https://elsewhere.example/restart.html"}]})}), "which is no page of"),
+    (lambda pages: pages.update({CONTENTS: json.dumps({"contents": [{"href": "../../other/restart.html"}]})}),
+     "which is no page of"),
+    # A variables table describing the account in other words.
+    (lambda pages: pages.update({RUNBOOK_PAGE: pages[RUNBOOK_PAGE].replace("in which Automation", "Automation")}),
+     "describes 0 system variables"),
+])
+def test_runbook_pages_whose_wording_changed_are_refused(owned, change, refusal):
+    change(owned)
+    with pytest.raises(ValueError, match=refusal):
+        f.build("svc", owned.__getitem__)
+
+
+def test_the_runbooks_aws_owns_are_read_only_beside_a_member_naming_a_runbook(owned, monkeypatch):
+    monkeypatch.setattr(f, "DECLARATIONS", {"svc": ({key: value for key, value in runbook_declaration().items()
+                                                      if key != "runbook"} | {"reads": "namesRole"},)})
+    with pytest.raises(ValueError, match="declares no member naming a runbook"):
+        f.build("svc", owned.__getitem__)
+
+
+def test_a_runbook_already_vendored_is_dropped_only_where_aws_retired_it_or_its_role(owned, monkeypatch, tmp_path):
+    # The vendored file holds AWS-RestartThing, and AWS-GoneThing, whose page the contents no longer list.
+    monkeypatch.setattr(f, "SOURCES", tmp_path)
+    (tmp_path / "svc-roles.json").write_text(json.dumps({"ownedRunbooks": {"runbooks": [
+        {"runbook": "AWS-GoneThing", "page": REFERENCE + "gone.html", "parameter": "AutomationAssumeRole",
+         "sentence": "s"},
+        {"runbook": "AWS-RestartThing", "page": REFERENCE + "restart.html", "parameter": "AutomationAssumeRole",
+         "sentence": "s"}]}}), encoding="utf-8")
+    names = [runbook["runbook"] for runbook in f.build("svc", owned.__getitem__)["ownedRunbooks"]["runbooks"]]
+    assert "AWS-GoneThing" not in names and "AWS-RestartThing" in names
+    # A page laid out anew, which still names the parameter but no longer as a role the script reads, fails it.
+    relaid = {**owned, REFERENCE + "restart.html": runbook_page("AWS-RestartThing", (
+        "<table><tr><td>AutomationAssumeRole</td><td>The role Automation takes.</td></tr></table>"))}
+    with pytest.raises(ValueError, match="still names AutomationAssumeRole, the role of AWS-RestartThing"):
+        f.build("svc", relaid.__getitem__)
+    # A page no longer naming it is a runbook that no longer takes that role.
+    retired = {**owned, REFERENCE + "restart.html": runbook_page("AWS-RestartThing", "<p>It takes no role.</p>")}
+    names = [runbook["runbook"] for runbook in f.build("svc", retired.__getitem__)["ownedRunbooks"]["runbooks"]]
+    assert "AWS-RestartThing" not in names
+
+
+def test_documentation_the_script_cannot_read_as_it_expects_fails_it_plainly(owned, capsys):
+    owned[CONTENTS] = "<html>Service Unavailable</html>"
+    assert f.main([], fetch=owned.__getitem__) == 2
+    assert "is no table of contents" in capsys.readouterr().err
+
+
+def test_a_redirect_is_followed_only_within_the_site_asked():
+    redirects = f._SameSiteRedirects()
+    asked = urllib.request.Request(INTRO_PAGE)
+    assert redirects.redirect_request(asked, None, 301, "Moved", {}, REFERENCE + "moved.html").full_url == (
+        REFERENCE + "moved.html")
+    for elsewhere in ("https://elsewhere.example/reference.html", "http://docs.aws.amazon.com/reference.html"):
+        with pytest.raises(urllib.error.HTTPError, match="redirects off its site"):
+            redirects.redirect_request(asked, None, 301, "Moved", {}, elsewhere)
+
+
+def test_a_page_failing_now_and_then_is_asked_for_again(monkeypatch):
+    answers = iter([OSError("HTTP Error 404"), OSError("timed out"), "<html/>"])
+    slept: list[int] = []
+
+    def once(url):
+        answer = next(answers)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(f, "_fetch_once", once)
+    monkeypatch.setattr(f.time, "sleep", slept.append)
+    assert f.fetch_url(INTRO_PAGE) == "<html/>"
+    assert slept == [2, 4]
+    # A page failing every time fails the script.
+    monkeypatch.setattr(f, "_fetch_once", lambda url: (_ for _ in ()).throw(OSError("HTTP Error 404")))
+    with pytest.raises(OSError, match="404"):
+        f.fetch_url(INTRO_PAGE)
+
+
+SETTING_PAGE = API + "API_UpdateSetting.html"
+SETTING = api(
+    entry("svc-UpdateSetting-request-SettingValue", "SettingValue",
+          "The new value. For <code class=\"code\">/svc/managed/default-role</code> , enter the name of an IAM role."),
+    '<dt id="svc-UpdateSetting-request-SettingId"><b><code class="code">SettingId</code></b></dt><dd><p>The id.</p>'
+    '<ul class="itemizedlist"><li class="listitem"><p><code class="code">/svc/managed/activation-tier</code></p></li>'
+    '<li class="listitem"><p><code class="code">/svc/managed/default-role</code></p></li></ul>'
+    "<p>Type: String</p></dd>")
+
+
+@pytest.mark.parametrize("value, refusal", [("/svc/managed/default-role", None),
+                                            ("/svc/managed/other-role", "does not list /svc/managed/other-role")])
+def test_a_setting_id_an_entry_lists_as_a_path_is_a_value_it_lists(monkeypatch, value, refusal):
+    # SSM's UpdateServiceSetting SettingId entry lists each setting's id, a path, as an item of its own.
+    monkeypatch.setattr(f, "DECLARATIONS", {"svc": (
+        {"operation": "UpdateSetting", "member": "SettingValue", "reads": "namesRole", "page": SETTING_PAGE,
+         "entry": "svc-UpdateSetting-request-SettingValue",
+         "says": r"For /svc/managed/default-role ?, enter the name of an IAM role\.",
+         "when": {"member": "SettingId", "value": value, "entry": "svc-UpdateSetting-request-SettingId"}},)})
+    if refusal is not None:
+        with pytest.raises(ValueError, match=refusal):
+            f.build("svc", {SETTING_PAGE: SETTING}.__getitem__)
+        return
+    (member,) = f.build("svc", {SETTING_PAGE: SETTING}.__getitem__)["members"]
+    assert member["when"] == {"SettingId": "/svc/managed/default-role"}
 
 
 CREATE_PAGE = API + "API_CreateThing.html"
@@ -523,7 +946,9 @@ def test_the_vendored_sources_hold_exactly_the_declared_members():
             (d.get("type") or d["operation"], d["member"], d.get("key")) for d in declared]
         for member, declaration in zip(vendored["members"], declared):
             kind = declaration["reads"]
-            assert {"trustedBy": lambda: member["trustedBy"], "sameRoleAs": lambda: member["sameRoleAs"]["operation"]}.get(
+            assert {"trustedBy": lambda: member["trustedBy"], "sameRoleAs": lambda: member["sameRoleAs"]["operation"],
+                    "namesTaskDefinition": lambda: member["namesTaskDefinition"] in ("task-definition",
+                                                                                     "daemon-task-definition")}.get(
                 kind, lambda: member.get(kind) is True)()
             assert member["page"] in vendored["_source"]["pages"]
     # Auto Scaling's guide names the operations checking iam:PassRole for the launch templates they name, whose

@@ -2,8 +2,10 @@ package io.floci.aws.services.ec2;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AvailabilityZoneIds;
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.dns.DnsClientVpcSource;
+import io.floci.aws.services.ec2.Ec2InstanceCredentials.RoleDelivery;
 import io.floci.aws.services.ec2.model.GroupIdentifier;
 import io.floci.aws.services.ec2.model.Instance;
 import io.floci.aws.services.ec2.model.InstanceNetworkInterface;
@@ -570,7 +572,12 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         if (inst == null) {
             return;
         }
-        Optional<SessionCredential> result = credentials.get(inst, ctx.pathParam("role"), Instant.now());
+        // A request resolved to an instance with a token presented one that is valid: any other token
+        // was refused above, so the token's presence is what tells IMDSv2 from IMDSv1.
+        String token = ctx.request().getHeader("x-aws-ec2-metadata-token");
+        RoleDelivery delivery = token != null && !token.isBlank()
+                ? RoleDelivery.IMDS_V2 : RoleDelivery.IMDS_V1;
+        Optional<SessionCredential> result = credentials.get(inst, ctx.pathParam("role"), delivery, Instant.now());
         if (result.isEmpty()) {
             ctx.response().setStatusCode(404).end();
             return;
@@ -611,9 +618,10 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         ctx.response().putHeader("content-type", "application/json").end(credentialsJson(result.get()));
     }
 
-    /** The instance's zone; one without a placement is in the configured default zone. */
+    /** The instance's zone; one without a placement is in the default zone of its Region. */
     private String availabilityZone(Instance inst) {
-        return inst.getPlacement() != null ? inst.getPlacement().getAvailabilityZone() : config.defaultAvailabilityZone();
+        return inst.getPlacement() != null ? inst.getPlacement().getAvailabilityZone()
+                : AvailabilityZones.defaultFor(inst.getRegion(), config);
     }
 
     /** The account that launched the instance; instances persisted before it was recorded belong to the default one. */
@@ -693,14 +701,15 @@ public class Ec2MetadataServer implements DnsClientVpcSource {
         if (inst == null) {
             return;
         }
-        String body = instanceIdentityDocument(inst, ownerAccount(inst), config.defaultAvailabilityZone());
+        String body = instanceIdentityDocument(inst, ownerAccount(inst),
+                AvailabilityZones.defaultFor(inst.getRegion(), config));
         ctx.response().setStatusCode(200)
                 .putHeader("content-type", "application/json")
                 .end(body);
     }
 
     /**
-     * {@code defaultAvailabilityZone} answers for an instance with no placement, the same configured
+     * {@code defaultAvailabilityZone} answers for an instance with no placement, the same
      * zone {@code /latest/meta-data/placement/availability-zone} reports for it.
      */
     static String instanceIdentityDocument(Instance inst, String accountId, String defaultAvailabilityZone) {

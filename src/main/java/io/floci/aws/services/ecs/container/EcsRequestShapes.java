@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RequestShapeCheck;
 import io.floci.aws.core.common.RequestShapeCheck.ByPosition;
 import io.floci.aws.core.common.RequestShapeModel;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import java.util.Set;
@@ -15,11 +16,13 @@ import java.util.Set;
  * {@code aws/ecs-request-shapes.json}, generated from botocore's ECS model by
  * {@code tools/aws/regen_ecs_shapes.py}, and are walked by {@link RequestShapeCheck}.
  *
- * <p>It checks the members Floci keeps unparsed, a container's {@code linuxParameters}, whose
- * scalars are strings, integers and booleans. A list where none is expected is refused with no
- * message at all.
+ * <p>It checks a RegisterTaskDefinition request's container definitions, every member of every
+ * container, before the handler reads them, so a {@code privileged} of {@code 1} is refused as
+ * AWS refuses it rather than read as true; and the members Floci keeps unparsed, a container's
+ * {@code linuxParameters}, wherever a task definition is registered from. A list where none is
+ * expected is refused with no message at all.
  */
-final class EcsRequestShapes {
+public final class EcsRequestShapes {
 
     static final String RESOURCE_NAME = "aws/ecs-request-shapes.json";
 
@@ -47,6 +50,11 @@ final class EcsRequestShapes {
     }
 
     private EcsRequestShapes() {
+    }
+
+    /** Checks a RegisterTaskDefinition request's {@code containerDefinitions} against ECS's model. */
+    public static void checkContainerDefinitions(JsonNode containerDefinitions) {
+        check("ContainerDefinitions", containerDefinitions);
     }
 
     /** Checks {@code value}, a structure member, against the shape {@code shapeName}. */

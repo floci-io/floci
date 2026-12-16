@@ -1,9 +1,12 @@
 package io.floci.aws.testing;
 
+import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.core.storage.WriteProfile;
+import io.floci.core.storage.InMemoryStorage;
 import io.floci.core.storage.StorageBackend;
+import jakarta.enterprise.inject.Instance;
 import tools.jackson.core.type.TypeReference;
 
 import java.util.HashMap;
@@ -24,17 +27,27 @@ import java.util.Map;
 public final class InMemoryStorageFactory extends StorageFactory {
 
     private final String accountId;
+    private final Instance<RequestContext> requestContexts;
     private final Map<String, StorageBackend<String, ?>> stores = new HashMap<>();
 
     public InMemoryStorageFactory(String accountId) {
+        this(accountId, null);
+    }
+
+    /**
+     * Stores read and written in the account of the request {@code requestContexts} resolves to, as under the
+     * emulator, for a test that calls a service as several accounts; outside a request, in {@code accountId}.
+     */
+    public InMemoryStorageFactory(String accountId, Instance<RequestContext> requestContexts) {
         super(null, null);
         this.accountId = accountId;
+        this.requestContexts = requestContexts;
     }
 
     /** Registers a backing store before constructing the services that use this factory. */
     public <V> InMemoryStorageFactory withStore(String fileName, StorageBackend<String, V> store) {
         stores.put(fileName, store instanceof AccountAwareStorageBackend<V> scoped
-                ? scoped : new AccountAwareStorageBackend<>(store, null, accountId));
+                ? scoped : new AccountAwareStorageBackend<>(store, requestContexts, accountId));
         return this;
     }
 
@@ -50,6 +63,6 @@ public final class InMemoryStorageFactory extends StorageFactory {
                                                     TypeReference<Map<String, V>> typeReference,
                                                     WriteProfile profile) {
         return (AccountAwareStorageBackend<V>) stores.computeIfAbsent(fileName,
-                ignored -> AccountAwareStorageBackend.inMemory(accountId));
+                ignored -> new AccountAwareStorageBackend<>(new InMemoryStorage<>(), requestContexts, accountId));
     }
 }

@@ -39,7 +39,9 @@ import tools.jackson.databind.node.NullNode;
 import tools.jackson.databind.node.ObjectNode;
 import tools.jackson.databind.node.StringNode;
 
+import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.math.MathContext;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -59,6 +61,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.SortedMap;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.Predicate;
@@ -93,6 +96,7 @@ public class CloudWatchMetricsService implements Resettable {
     /** The most StateReasonData can hold, in Unicode code points as SetAlarmState's length check counts them. */
     private static final int MAX_STATE_REASON_DATA = 4000;
     private static final int LIST_METRICS_PAGE_SIZE = 500;
+    private static final int DESCRIBE_ALARMS_PAGE_SIZE = 50;
     private static final ObjectMapper MAPPER = JacksonConfig.jsonMapperBuilder()
             .changeDefaultPropertyInclusion(incl -> incl.withContentInclusion(JsonInclude.Include.NON_NULL).withValueInclusion(JsonInclude.Include.NON_NULL))
             .enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
@@ -430,6 +434,148 @@ public class CloudWatchMetricsService implements Resettable {
                                                 int periodSeconds,
                                                 List<String> statistics,
                                                 String unit, String region) {
+        Map<Long, List<MetricDatum>> buckets = periodBuckets(namespace, metricName, dimensions,
+                startTime, endTime, periodSeconds, unit, region);
+
+        List<Datapoint> result = new ArrayList<>();
+        for (Map.Entry<Long, List<MetricDatum>> entry : buckets.entrySet()) {
+            List<MetricDatum> group = entry.getValue();
+            double sc = group.stream().mapToDouble(MetricDatum::getSampleCount).sum();
+            double sum = group.stream().mapToDouble(MetricDatum::getSum).sum();
+            double min = group.stream().mapToDouble(MetricDatum::getMinimum).min().orElse(0);
+            double max = group.stream().mapToDouble(MetricDatum::getMaximum).max().orElse(0);
+            double avg = sc > 0 ? sum / sc : 0;
+            String resolvedUnit = group.stream()
+                    .map(MetricDatum::getUnit)
+                    .filter(u -> u != null && !u.isBlank())
+                    .findFirst().orElse("None");
+            result.add(new Datapoint(
+                    Instant.ofEpochSecond(entry.getKey()),
+                    sc, sum, avg, min, max, resolvedUnit
+            ));
+        }
+        result.sort(Comparator.comparing(Datapoint::timestamp));
+        return result;
+    }
+
+    /** A percentile statistic, p0 to p100 with up to ten decimal places. */
+    private static final Pattern PERCENTILE = Pattern.compile("p(\\d{1,2}(\\.\\d{1,10})?|100(\\.0{1,10})?)");
+
+    /** The percentile a {@code pNN} statistic names, or null when the statistic is not a percentile. */
+    public static BigDecimal percentileOf(String statistic) {
+        if (statistic == null || !PERCENTILE.matcher(statistic).matches()) {
+            return null;
+        }
+        return new BigDecimal(statistic.substring(1));
+    }
+
+    /**
+     * Each period's value for the {@code pNN} statistics among those given, by period start and then by statistic
+     * as the request spelled it. A period that has no percentile (see {@link #getMetricPercentiles}) has no entry.
+     */
+    public Map<Instant, Map<String, Double>> getMetricExtendedStatistics(String namespace, String metricName,
+                                                                         List<Dimension> dimensions,
+                                                                         Instant startTime, Instant endTime,
+                                                                         int periodSeconds,
+                                                                         List<String> extendedStatistics,
+                                                                         String unit, String region) {
+        Map<String, BigDecimal> percentiles = new LinkedHashMap<>();
+        for (String statistic : extendedStatistics) {
+            BigDecimal percentile = percentileOf(statistic);
+            if (percentile != null) {
+                percentiles.put(statistic, percentile);
+            }
+        }
+        Map<Instant, Map<String, Double>> result = new TreeMap<>();
+        if (percentiles.isEmpty()) {
+            return result;
+        }
+        // The samples are read and sorted once, however many percentiles are asked for.
+        for (PeriodSamples period : percentileSamples(periodBuckets(namespace, metricName, dimensions,
+                startTime, endTime, periodSeconds, unit, region))) {
+            Map<String, Double> values = new LinkedHashMap<>();
+            percentiles.forEach((statistic, percentile) -> values.put(statistic, period.nearestRank(percentile)));
+            result.put(Instant.ofEpochSecond(period.bucket()), values);
+        }
+        return result;
+    }
+
+    /** One period's percentile and the number of samples it was taken over. */
+    public record PercentileDatapoint(Instant timestamp, double value, double sampleCount) {}
+
+    /**
+     * The given percentile (0 to 100) of each period's samples. A period has none when one of its
+     * values is negative, or when it holds a statistic set whose samples cannot be recovered: AWS
+     * computes percentiles only from raw values, or from a set whose Minimum equals its Maximum and
+     * whose Sum is Minimum times SampleCount.
+     */
+    public List<PercentileDatapoint> getMetricPercentiles(String namespace, String metricName,
+                                                          List<Dimension> dimensions,
+                                                          Instant startTime, Instant endTime,
+                                                          int periodSeconds, BigDecimal percentile,
+                                                          String unit, String region) {
+        List<PercentileDatapoint> result = new ArrayList<>();
+        for (PeriodSamples period : percentileSamples(periodBuckets(namespace, metricName, dimensions,
+                startTime, endTime, periodSeconds, unit, region))) {
+            result.add(new PercentileDatapoint(Instant.ofEpochSecond(period.bucket()),
+                    period.nearestRank(percentile), period.count().doubleValue()));
+        }
+        result.sort(Comparator.comparing(PercentileDatapoint::timestamp));
+        return result;
+    }
+
+    /** One period's samples in ascending order of value, and their total weight. */
+    private record PeriodSamples(long bucket, List<MetricDatum> sorted, BigDecimal count) {
+
+        /**
+         * Nearest rank: the smallest value whose cumulative weight reaches the percentile's share of the total,
+         * computed in decimal so p99.9 of 10,000 samples is exactly 9,990.
+         */
+        double nearestRank(BigDecimal percentile) {
+            BigDecimal target = percentile.multiply(count).divide(BigDecimal.valueOf(100), MathContext.DECIMAL128);
+            BigDecimal seen = BigDecimal.ZERO;
+            for (MetricDatum sample : sorted) {
+                seen = seen.add(BigDecimal.valueOf(sample.getSampleCount()));
+                if (seen.compareTo(target) >= 0) {
+                    return sample.getMinimum();
+                }
+            }
+            return sorted.getLast().getMinimum();
+        }
+    }
+
+    /** The periods that have a percentile, each with its samples sorted once for every percentile asked of it. */
+    private static List<PeriodSamples> percentileSamples(Map<Long, List<MetricDatum>> buckets) {
+        List<PeriodSamples> periods = new ArrayList<>();
+        for (Map.Entry<Long, List<MetricDatum>> entry : buckets.entrySet()) {
+            // A value published with a zero count was never observed.
+            List<MetricDatum> samples = new ArrayList<>(entry.getValue().stream()
+                    .filter(sample -> sample.getSampleCount() != 0)
+                    .toList());
+            if (samples.isEmpty() || !samples.stream().allMatch(CloudWatchMetricsService::hasRecoverableSamples)) {
+                continue;
+            }
+            samples.sort(Comparator.comparingDouble(MetricDatum::getMinimum));
+            // Summed in decimal, as the ranks are: a double sum drops a weight too small to move it.
+            BigDecimal count = samples.stream().map(sample -> BigDecimal.valueOf(sample.getSampleCount()))
+                    .reduce(BigDecimal.ZERO, BigDecimal::add);
+            periods.add(new PeriodSamples(entry.getKey(), samples, count));
+        }
+        return periods;
+    }
+
+    private static boolean hasRecoverableSamples(MetricDatum datum) {
+        double count = datum.getSampleCount();
+        double value = datum.getMinimum();
+        double expected = value * count;
+        return count > 0 && value >= 0 && value == datum.getMaximum()
+                && Math.abs(datum.getSum() - expected) <= 1e-9 * Math.max(Math.abs(datum.getSum()), Math.abs(expected));
+    }
+
+    private Map<Long, List<MetricDatum>> periodBuckets(String namespace, String metricName,
+                                                       List<Dimension> dimensions,
+                                                       Instant startTime, Instant endTime,
+                                                       int periodSeconds, String unit, String region) {
         String dimKey = dimensions != null ? buildDimKey(dimensions) : "";
         String prefix = region + "::" + namespace + "::" + metricName + "::" + dimKey + "::";
 
@@ -454,26 +600,7 @@ public class CloudWatchMetricsService implements Resettable {
             long bucket = (d.getTimestamp() / periodSeconds) * periodSeconds;
             buckets.computeIfAbsent(bucket, k -> new ArrayList<>()).add(d);
         }
-
-        List<Datapoint> result = new ArrayList<>();
-        for (Map.Entry<Long, List<MetricDatum>> entry : buckets.entrySet()) {
-            List<MetricDatum> group = entry.getValue();
-            double sc = group.stream().mapToDouble(MetricDatum::getSampleCount).sum();
-            double sum = group.stream().mapToDouble(MetricDatum::getSum).sum();
-            double min = group.stream().mapToDouble(MetricDatum::getMinimum).min().orElse(0);
-            double max = group.stream().mapToDouble(MetricDatum::getMaximum).max().orElse(0);
-            double avg = sc > 0 ? sum / sc : 0;
-            String resolvedUnit = group.stream()
-                    .map(MetricDatum::getUnit)
-                    .filter(u -> u != null && !u.isBlank())
-                    .findFirst().orElse("None");
-            result.add(new Datapoint(
-                    Instant.ofEpochSecond(entry.getKey()),
-                    sc, sum, avg, min, max, resolvedUnit
-            ));
-        }
-        result.sort(Comparator.comparing(Datapoint::timestamp));
-        return result;
+        return buckets;
     }
 
     private List<MetricDatum> indexedDatapoints(String prefix, long startEpoch, long endExclusive) {
@@ -519,16 +646,24 @@ public class CloudWatchMetricsService implements Resettable {
                 MetricStat stat = query.metricStat();
                 int period = stat.period() > 0 ? stat.period() : 60;
 
-                List<Datapoint> datapoints = getMetricStatistics(
-                        stat.namespace(), stat.metricName(), stat.dimensions(),
-                        startTime, endTime, period,
-                        List.of(stat.stat()), stat.unit(), region);
-
                 List<Instant> timestamps = new ArrayList<>();
                 List<Double> values = new ArrayList<>();
-                for (Datapoint dp : datapoints) {
-                    timestamps.add(dp.timestamp());
-                    values.add(resolveStatValue(dp, stat.stat()));
+                BigDecimal percentile = percentileOf(stat.stat());
+                if (percentile != null) {
+                    for (PercentileDatapoint dp : getMetricPercentiles(
+                            stat.namespace(), stat.metricName(), stat.dimensions(),
+                            startTime, endTime, period, percentile, stat.unit(), region)) {
+                        timestamps.add(dp.timestamp());
+                        values.add(dp.value());
+                    }
+                } else {
+                    for (Datapoint dp : getMetricStatistics(
+                            stat.namespace(), stat.metricName(), stat.dimensions(),
+                            startTime, endTime, period,
+                            List.of(stat.stat()), stat.unit(), region)) {
+                        timestamps.add(dp.timestamp());
+                        values.add(resolveStatValue(dp, stat.stat()));
+                    }
                 }
 
                 String label = query.label() != null ? query.label() : stat.metricName();
@@ -548,10 +683,7 @@ public class CloudWatchMetricsService implements Resettable {
             case "Minimum" -> dp.minimum();
             case "Maximum" -> dp.maximum();
             case "SampleCount" -> dp.sampleCount();
-            default -> {
-                if (stat.startsWith("p")) yield dp.maximum();
-                else yield dp.average();
-            }
+            default -> dp.average();
         };
     }
 
@@ -851,13 +983,44 @@ public class CloudWatchMetricsService implements Resettable {
                 .map(MetricAlarm.class::cast).toList();
     }
 
+    /**
+     * The DescribeAlarmsForMetric members: the metric by namespace, name and dimensions, and a null statistic,
+     * extended statistic, period or unit when the request leaves that filter out.
+     */
+    public record MetricAlarmFilter(String namespace, String metricName, List<Dimension> dimensions, String statistic,
+                                    String extendedStatistic, Integer period, String unit) {}
+
+    /**
+     * The alarms on one metric, by name: only standard alarms, so none defined with {@code Metrics} or with a
+     * PromQL query, and no composite alarm. The metric is its namespace, name and whole set of dimensions; an
+     * alarm on the same name with other dimensions watches another metric.
+     */
+    public List<MetricAlarm> describeAlarmsForMetric(MetricAlarmFilter filter, String region) {
+        Set<Dimension> dimensions = Set.copyOf(filter.dimensions());
+        return matchingAlarms(List.of(), null, region).stream()
+                .filter(MetricAlarm.class::isInstance).map(MetricAlarm.class::cast)
+                .filter(alarm -> alarm.getMetrics().isEmpty() && alarm.promQlCriteria() == null)
+                .filter(alarm -> Objects.equals(filter.namespace(), alarm.getNamespace())
+                        && Objects.equals(filter.metricName(), alarm.getMetricName())
+                        && dimensions.equals(alarm.getDimensions() == null
+                                ? Set.of() : Set.copyOf(alarm.getDimensions())))
+                .filter(alarm -> filter.statistic() == null || filter.statistic().equals(alarm.getStatistic()))
+                .filter(alarm -> filter.extendedStatistic() == null
+                        || filter.extendedStatistic().equals(alarm.getExtendedStatistic()))
+                .filter(alarm -> filter.period() == null || filter.period().equals(alarm.getPeriod()))
+                .filter(alarm -> filter.unit() == null || filter.unit().equals(alarm.getUnit()))
+                .sorted(Comparator.comparing(MetricAlarm::getAlarmName))
+                .toList();
+    }
+
     /** The DescribeAlarms members that choose the alarms it lists: a null string or an empty list when left out. */
     public record AlarmFilter(List<String> alarmNames, String alarmNamePrefix, List<String> alarmTypes,
                               String stateValue, String actionPrefix, String childrenOfAlarmName,
                               String parentsOfAlarmName) {}
 
-    /** The metric and composite alarms a DescribeAlarms request lists. */
-    public record DescribedAlarms(List<MetricAlarm> metricAlarms, List<CompositeAlarm> compositeAlarms) {}
+    /** The metric and composite alarms one DescribeAlarms page lists, and the token of the next page, if any. */
+    public record DescribedAlarms(List<MetricAlarm> metricAlarms, List<CompositeAlarm> compositeAlarms,
+                                  String nextToken) {}
 
     /**
      * The alarms a DescribeAlarms request lists: the kinds {@code AlarmTypes} names, metric alarms when it
@@ -865,10 +1028,38 @@ public class CloudWatchMetricsService implements Resettable {
      * insufficient-data action may start with. {@code ChildrenOfAlarmName} lists instead the alarms a
      * composite alarm's rule names, and {@code ParentsOfAlarmName} the composite alarms whose rules name the
      * alarm; neither lists the alarm it names, and either one is refused with any other member except
-     * {@code MaxRecords} and {@code NextToken}.
+     * {@code MaxRecords} and {@code NextToken}. The alarms of every kind come back together in name order, at
+     * most {@code maxRecords} of them, 50 when it is null. AWS never refuses a DescribeAlarms {@code NextToken}: one it
+     * did not issue lists the first page, as does a token Floci issued for a request with other filters here.
      */
-    public DescribedAlarms describeAlarms(AlarmFilter filter, String region) {
-        validate(filter);
+    public DescribedAlarms describeAlarms(AlarmFilter filter, Integer maxRecords, String nextToken, String region) {
+        validate(filter, maxRecords);
+        String namespace = "describe-alarms-" + Digests.sha256Hex(alarmFilterScope(filter, region));
+        String token = nextToken != null && Pagination.tokenStartsWith(nextToken, namespace + ":") ? nextToken : null;
+        PaginatedResult<Alarm> page = Pagination.paginate(describedAlarms(filter, region), Alarm::getAlarmName,
+                maxRecords == null ? DESCRIBE_ALARMS_PAGE_SIZE : maxRecords, token, namespace,
+                invalid -> new AwsException("InvalidNextToken", "Invalid NextToken : " + invalid, 400));
+        List<Alarm> alarms = page.items();
+        return new DescribedAlarms(
+                alarms.stream().filter(MetricAlarm.class::isInstance).map(MetricAlarm.class::cast).toList(),
+                alarms.stream().filter(CompositeAlarm.class::isInstance).map(CompositeAlarm.class::cast).toList(),
+                page.nextToken());
+    }
+
+    /** The filters a DescribeAlarms token is minted for, with nulls, strings and list entries kept apart. */
+    private static String alarmFilterScope(AlarmFilter filter, String region) {
+        ArrayNode scope = MAPPER.createArrayNode().add(region);
+        ArrayNode names = scope.addArray();
+        filter.alarmNames().forEach(names::add);
+        scope.add(filter.alarmNamePrefix());
+        ArrayNode types = scope.addArray();
+        filter.alarmTypes().forEach(types::add);
+        scope.add(filter.stateValue()).add(filter.actionPrefix()).add(filter.childrenOfAlarmName())
+                .add(filter.parentsOfAlarmName());
+        return scope.toString();
+    }
+
+    private List<Alarm> describedAlarms(AlarmFilter filter, String region) {
         if (filter.childrenOfAlarmName() != null) {
             return childrenOf(filter.childrenOfAlarmName(), region);
         }
@@ -877,21 +1068,21 @@ public class CloudWatchMetricsService implements Resettable {
         }
         List<String> types = filter.alarmTypes().isEmpty() ? List.of("MetricAlarm") : filter.alarmTypes();
         String actionPrefix = filter.actionPrefix();
-        return byKind(matchingAlarms(filter.alarmNames(), filter.alarmNamePrefix(), region).stream()
+        return matchingAlarms(filter.alarmNames(), filter.alarmNamePrefix(), region).stream()
                 .filter(alarm -> types.contains(alarm.getAlarmType()))
                 .filter(alarm -> filter.stateValue() == null || filter.stateValue().equals(alarm.getStateValue()))
                 .filter(alarm -> actionPrefix == null || Stream.of(alarm.getAlarmActions(), alarm.getOkActions(),
                         alarm.getInsufficientDataActions()).flatMap(List::stream)
                         .anyMatch(action -> action.startsWith(actionPrefix)))
-                .toList());
+                .toList();
     }
 
     /**
      * Refuses an {@code AlarmTypes}, {@code ChildrenOfAlarmName}, {@code ParentsOfAlarmName}, {@code StateValue}
-     * or {@code ActionPrefix} outside its modeled shape, all reported together as Smithy does, and then
-     * ChildrenOfAlarmName or ParentsOfAlarmName given with another filter.
+     * or {@code ActionPrefix} outside its modeled shape, and a {@code MaxRecords} outside 1 to 100, all reported
+     * together as Smithy does, and then ChildrenOfAlarmName or ParentsOfAlarmName given with another filter.
      */
-    private static void validate(AlarmFilter filter) {
+    private static void validate(AlarmFilter filter, Integer maxRecords) {
         List<String> violations = Stream.of(
                 ALARM_TYPES.containsAll(filter.alarmTypes()) ? null
                         : SmithyValidationErrors.notAllInEnum(filter.alarmTypes(), "alarmTypes", ALARM_TYPES),
@@ -902,7 +1093,8 @@ public class CloudWatchMetricsService implements Resettable {
                 filter.stateValue() == null || STATE_VALUES.contains(filter.stateValue()) ? null
                         : SmithyValidationErrors.notInEnum(filter.stateValue(), "stateValue", STATE_VALUES),
                 filter.actionPrefix() == null ? null
-                        : SmithyValidationErrors.lengthOutOfRange("actionPrefix", filter.actionPrefix(), 1, 1024))
+                        : SmithyValidationErrors.lengthOutOfRange("actionPrefix", filter.actionPrefix(), 1, 1024),
+                maxRecords == null ? null : SmithyValidationErrors.outOfRange("maxRecords", maxRecords, 1, 100))
                 .filter(Objects::nonNull).toList();
         if (!violations.isEmpty()) {
             throw SmithyValidationErrors.validationError(violations);
@@ -919,29 +1111,23 @@ public class CloudWatchMetricsService implements Resettable {
     }
 
     /** The alarms a composite alarm's rule names, by name or ARN; none for a metric alarm or a missing one. */
-    private DescribedAlarms childrenOf(String name, String region) {
+    private List<Alarm> childrenOf(String name, String region) {
         if (!(alarmStore.get(region + "::" + name).orElse(null) instanceof CompositeAlarm parent)) {
-            return new DescribedAlarms(List.of(), List.of());
+            return List.of();
         }
         Set<String> children = alarmReferences(parent, region);
-        return byKind(alarmStore.scan(k -> k.startsWith(region + "::")).stream()
+        return alarmStore.scan(k -> k.startsWith(region + "::")).stream()
                 .filter(alarm -> !alarm.getAlarmName().equals(name) && children.contains(alarm.getAlarmArn()))
-                .toList());
+                .toList();
     }
 
     /** The composite alarms whose rules name the alarm, by name or ARN, whether or not it still exists. */
-    private DescribedAlarms parentsOf(String name, String region) {
+    private List<Alarm> parentsOf(String name, String region) {
         String arn = regionResolver.buildArn("cloudwatch", region, "alarm:" + name);
-        return byKind(alarmStore.scan(k -> k.startsWith(region + "::")).stream()
+        return alarmStore.scan(k -> k.startsWith(region + "::")).stream()
                 .filter(alarm -> alarm instanceof CompositeAlarm composite && !composite.getAlarmName().equals(name)
                         && alarmReferences(composite, region).contains(arn))
-                .toList());
-    }
-
-    private static DescribedAlarms byKind(List<Alarm> alarms) {
-        return new DescribedAlarms(
-                alarms.stream().filter(MetricAlarm.class::isInstance).map(MetricAlarm.class::cast).toList(),
-                alarms.stream().filter(CompositeAlarm.class::isInstance).map(CompositeAlarm.class::cast).toList());
+                .toList();
     }
 
     public List<CompositeAlarm> describeCompositeAlarms(List<String> names, String prefix, String region) {

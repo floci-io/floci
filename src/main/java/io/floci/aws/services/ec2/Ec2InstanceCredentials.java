@@ -139,7 +139,16 @@ final class Ec2InstanceCredentials {
         return IamService.instanceProfileNamed(iam, parsed.accountId(), arn);
     }
 
-    synchronized Optional<SessionCredential> get(Instance instance, String roleName, Instant now) {
+    /**
+     * The credentials of the instance's role, as the metadata service version {@code delivery}
+     * hands them out. Each version has credentials of its own, which carry it: "API calls made with
+     * EC2 Role credentials obtained from IMDSv1" are the ones a policy testing {@code ec2:RoleDelivery}
+     * for 2.0 refuses
+     * (https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-metadata-transition-to-version-2.html),
+     * so a session fetched with a token is never the one handed to a request without one.
+     */
+    synchronized Optional<SessionCredential> get(Instance instance, String roleName, RoleDelivery delivery,
+                                                 Instant now) {
         List<Issued> history = sessions.get(instance);
         if (history == null) {
             return Optional.empty();
@@ -158,10 +167,13 @@ final class Ec2InstanceCredentials {
         if (resolved.isEmpty() || !resolved.get().getRoleName().equals(roleName)) {
             return Optional.empty();
         }
-        if (!history.isEmpty()) {
-            SessionCredential current = history.getLast().session();
-            if (current.getExpiration().isAfter(now.plusSeconds(300))) {
-                return Optional.of(current);
+        for (int i = history.size() - 1; i >= 0; i--) {
+            Issued issued = history.get(i);
+            if (issued.delivery() == delivery) {
+                if (issued.session().getExpiration().isAfter(now.plusSeconds(300))) {
+                    return Optional.of(issued.session());
+                }
+                break;
             }
         }
         IamRole role = resolved.get();
@@ -171,8 +183,9 @@ final class Ec2InstanceCredentials {
         session.setEc2InstanceId(instance.getInstanceId());
         session.setEc2RoleId(role.getRoleId());
         session.setAssumedRoleId(role.getRoleId() + ":" + instance.getInstanceId());
+        session.setEc2RoleDelivery(delivery.version());
         iam.registerEc2InstanceSession(session);
-        history.add(new Issued(session, role.getRoleId(), instance.getIamInstanceProfileArn()));
+        history.add(new Issued(session, role.getRoleId(), instance.getIamInstanceProfileArn(), delivery));
         return Optional.of(session);
     }
 
@@ -196,7 +209,28 @@ final class Ec2InstanceCredentials {
         iam.unregisterSession(session.getOriginAccountId(), session.getAccessKeyId());
     }
 
-    private record Issued(SessionCredential session, String roleId, String profileArn) {}
+    private record Issued(SessionCredential session, String roleId, String profileArn, RoleDelivery delivery) {}
+
+    /**
+     * The metadata service version that delivers role credentials, as CloudTrail records it in
+     * {@code ec2RoleDelivery}: "The value is 1.0 if the credentials were provided by Amazon EC2
+     * Instance Metadata Service Version 1 (IMDSv1). The value is 2.0 if the credentials were provided
+     * using the new IMDS scheme."
+     */
+    enum RoleDelivery {
+        IMDS_V1("1.0"),
+        IMDS_V2("2.0");
+
+        private final String version;
+
+        RoleDelivery(String version) {
+            this.version = version;
+        }
+
+        String version() {
+            return version;
+        }
+    }
 
     private record AttachedProfile(InstanceProfile profile, IamRole role) {}
 }

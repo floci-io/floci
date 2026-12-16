@@ -6,6 +6,7 @@ import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.ProtocolClaim;
 import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.RequestChecks;
 import io.floci.aws.core.common.RequestContext;
 import io.floci.aws.core.common.RequestPathLabels;
 import io.floci.aws.core.common.RequestResources;
@@ -55,6 +56,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -1507,6 +1509,26 @@ class ResourceArnBuilderTest {
         return builder.buildResources("kms", "kms:" + operation, ctx, "us-east-1", ACCOUNT, "aws");
     }
 
+    /**
+     * A request a service sends to another as a role is checked as the same request made directly: the action the
+     * generated table gives its operation, on what it names as its namespace's stored state finds it, and on every
+     * resource of the type in the account when that holds nothing it names.
+     */
+    @Test
+    void aRequestSentAsARoleIsCheckedOnWhatItsNamespaceFindsItNames() {
+        String url = "http://localhost:4566/" + ACCOUNT + "/orders";
+        String arn = "arn:aws:sqs:us-east-1:" + ACCOUNT + ":orders";
+        String everyQueue = "arn:aws:sqs:us-east-1:" + ACCOUNT + ":*";
+        ResourceArnBuilder builder = reading(stored("sqs", "queue", url, arn));
+        ObjectNode request = JacksonConfig.jsonMapper().createObjectNode().put("QueueUrl", url);
+
+        assertEquals(List.of(new RequestChecks.Check("sqs:SendMessage", arn, Map.of())),
+                builder.requestChecks("sqs:SendMessageBatch", request, "aws", "us-east-1", ACCOUNT));
+        assertEquals(List.of(new RequestChecks.Check("sqs:SendMessage", everyQueue, Map.of())),
+                builder.requestChecks("sqs:SendMessageBatch", request.put("QueueUrl", url + "-gone"), "aws",
+                        "us-east-1", ACCOUNT));
+    }
+
     /** A builder reading the stored ARNs of a namespace, for every request of that namespace. */
     private static ResourceArnBuilder reading(StoredResourceArns stored) {
         @SuppressWarnings("unchecked")
@@ -2213,6 +2235,9 @@ class ResourceArnBuilderTest {
      */
     @Test
     void sageMakerChecksTheResourceItsNameNames() {
+        // A JSON request is a POST to the root, which no SageMaker Runtime route takes.
+        when(ctx.getMethod()).thenReturn("POST");
+        request("/");
         setJsonBody("{\"ModelName\":\"churn\"}");
         assertEquals(List.of("arn:aws:sagemaker:us-east-1:000000000000:model/churn"),
                 builder.buildResources("sagemaker", "sagemaker:DescribeModel", ctx, "us-east-1", ACCOUNT, "aws"));
@@ -2392,6 +2417,10 @@ class ResourceArnBuilderTest {
     private List<String> lambda(ResourceArnBuilder from, String method, String sent, String operation) {
         when(ctx.getMethod()).thenReturn(method);
         request(sent);
+        // Claimed as a REST request, as every one reaching the filter is: its route gives the API version it is read
+        // for, never an older one's reading of the same member.
+        contextProperties.put(AwsProtocolClaimFilter.CLAIM_PROPERTY, new ProtocolClaim(WireProtocol.REST, null, null,
+                null));
         return from.buildResources("lambda", "lambda:" + operation, ctx, "us-east-1", ACCOUNT, "aws");
     }
 
@@ -2586,9 +2615,11 @@ class ResourceArnBuilderTest {
         queryParams.putSingle("Arn", version);
         assertEquals(version, layerResource("GetLayerVersionByArn", "us-east-1", "GET", "/2018-10-31/layers"));
         queryParams.clear();
-        // Listing layers, a layer's versions or configs, and creating a config, name no resource.
+        // Listing a layer's versions names the layer, the type AWS gives ListLayerVersions.
+        assertEquals("arn:aws:lambda:us-east-1:000000000000:layer:my-layer",
+                layerResource("ListLayerVersions", "us-east-1", "GET", "/2018-10-31/layers/my-layer/versions"));
+        // Listing layers or configs, and creating a config, name no resource.
         assertEquals("*", layerResource("ListLayers", "us-east-1", "GET", "/2018-10-31/layers"));
-        assertEquals("*", layerResource("ListLayerVersions", "us-east-1", "GET", "/2018-10-31/layers/my-layer/versions"));
         assertEquals(List.of("*"), lambda("GET", "/2020-04-22/code-signing-configs", "ListCodeSigningConfigs"));
         assertEquals(List.of("*"), lambda("POST", "/2020-04-22/code-signing-configs", "CreateCodeSigningConfig"));
         // PublishLayerVersion makes a version of the layer, so it is checked against the layer.

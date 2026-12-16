@@ -10,6 +10,7 @@ import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * Service principals are {@code <service>.amazonaws.com} in every partition (the CDK's rule in
@@ -27,6 +28,14 @@ class ServicePrincipalsTest {
         assertEquals("logs.amazonaws.com",
                 ServicePrincipals.canonical("logs." + partition.region() + "." + partition.dnsSuffix()));
         assertEquals("logs", ServicePrincipals.serviceName("logs." + partition.region() + "." + partition.dnsSuffix()));
+    }
+
+    @Test
+    void aPrincipalNeedsAServiceName() {
+        IllegalArgumentException error =
+                assertThrows(IllegalArgumentException.class, () -> ServicePrincipals.of(null));
+
+        assertEquals("A service principal needs a service name", error.getMessage());
     }
 
     @Test

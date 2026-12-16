@@ -5,6 +5,7 @@ import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.opensearch.model.Domain;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.DockerAvailability;
+import io.floci.aws.testutil.AwsRequestSigner;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.QuarkusTestProfile;
 import io.quarkus.test.junit.TestProfile;
@@ -15,8 +16,12 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.iam.IamClient;
+import software.amazon.awssdk.services.iam.model.AccessKey;
 import software.amazon.awssdk.services.opensearch.OpenSearchClient;
 import software.amazon.awssdk.services.opensearch.model.DomainStatus;
+import software.amazon.awssdk.services.sts.StsClient;
+import software.amazon.awssdk.services.sts.model.Credentials;
 import tools.jackson.core.type.TypeReference;
 
 import java.net.URI;
@@ -43,7 +48,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * restart reads back, and the restore is what startup calls.
  *
  * <p>With fine-grained access control opted in, a domain that enables it runs the OpenSearch Security plugin: its
- * master user is enforced, and the roles and role mappings made through the plugin's API outlive the restart too.
+ * master user is enforced, and the roles and role mappings made through the plugin's API outlive the restart too. An
+ * IAM master role's signed requests reach the plugin as that role, at an endpoint the restart keeps.
  *
  * <p>A nightly check: it runs a real OpenSearch node, which the shared test configuration mocks, with the domain
  * records on disk, which it keeps in memory.
@@ -168,6 +174,68 @@ class OpenSearchDomainRestartNightlyIntegrationTest {
                 client.deleteDomain(request -> request.domainName(name));
             }
         }
+    }
+
+    @Test
+    void anOptedInDomainWithAnIamMasterRoleTakesThatRolesSignedRequestsAndRefusesAnUnmappedIdentity()
+            throws Exception {
+        String name = "fgac-iam-" + UUID.randomUUID().toString().substring(0, 8);
+        try (OpenSearchClient client = AwsTestClients.create(OpenSearchClient.builder(), ACCOUNT, Region.of(REGION));
+             IamClient iam = AwsTestClients.create(IamClient.builder(), ACCOUNT, Region.of(REGION));
+             StsClient sts = AwsTestClients.create(StsClient.builder(), ACCOUNT, Region.of(REGION))) {
+            String roleArn = iam.createRole(request -> request.roleName(name).assumeRolePolicyDocument(
+                    "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":"
+                            + "{\"AWS\":\"arn:aws:iam::" + ACCOUNT + ":root\"},\"Action\":\"sts:AssumeRole\"}]}"))
+                    .role().arn();
+            client.createDomain(request -> request.domainName(name).engineVersion(OpenSearchVersions.DEFAULT_VERSION)
+                    .advancedSecurityOptions(options -> options.enabled(true).internalUserDatabaseEnabled(false)
+                            .masterUserOptions(user -> user.masterUserARN(roleArn))));
+            try {
+                String endpoint = awaitReady(client, name);
+                Credentials session = sts.assumeRole(request -> request.roleArn(roleArn).roleSessionName("master"))
+                        .credentials();
+                AwsRequestSigner master = AwsRequestSigner.signedAs(session.accessKeyId(), session.secretAccessKey(),
+                        "es").inRegion(REGION).withSessionToken(session.sessionToken());
+                iam.createUser(request -> request.userName(name));
+                AccessKey key = iam.createAccessKey(request -> request.userName(name)).accessKey();
+                AwsRequestSigner unmapped = AwsRequestSigner.signedAs(key.accessKeyId(), key.secretAccessKey(), "es")
+                        .inRegion(REGION);
+                String role = "{\"cluster_permissions\":[\"cluster_composite_ops_ro\"],\"index_permissions\":[]}";
+
+                assertEquals(401, send(endpoint, "GET", "/", null, null).statusCode());
+                assertEquals(200, signedSend(endpoint, master, "GET", "/_cluster/health", null).statusCode());
+                assertEquals(201, signedSend(endpoint, master, "PUT", ROLE, role).statusCode());
+                HttpResponse<String> refused = signedSend(endpoint, unmapped, "GET", "/", null);
+                assertEquals(403, refused.statusCode(), refused.body());
+                assertTrue(refused.body().contains("security_exception"), refused.body());
+
+                dockerClient.removeContainerCmd(openSearchService.describeDomain(name, REGION).getContainerId())
+                        .withForce(true).exec();
+                storageFactory.create("opensearch", "opensearch-domains.json",
+                        new TypeReference<Map<String, Domain>>() {}).load();
+                openSearchService.restorePersistedRuntime().join();
+
+                assertEquals(endpoint, awaitReady(client, name), "the front keeps its port");
+                HttpResponse<String> kept = signedSend(endpoint, master, "GET", ROLE, null);
+                assertEquals(200, kept.statusCode(), kept.body());
+                assertTrue(kept.body().contains("cluster_composite_ops_ro"), kept.body());
+            } finally {
+                client.deleteDomain(request -> request.domainName(name));
+            }
+        }
+    }
+
+    private HttpResponse<String> signedSend(String endpoint, AwsRequestSigner signer, String method, String path,
+                                            String body) throws Exception {
+        byte[] bytes = body == null ? new byte[0] : body.getBytes(StandardCharsets.UTF_8);
+        Map<String, String> headers = signer.headersFor(method, URI.create(endpoint + path), Map.of(), bytes);
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create(endpoint + path))
+                .header("Content-Type", "application/json")
+                .method(method, body == null ? HttpRequest.BodyPublishers.noBody()
+                        : HttpRequest.BodyPublishers.ofByteArray(bytes))
+                .timeout(Duration.ofSeconds(30));
+        headers.forEach(request::header);
+        return http.send(request.build(), HttpResponse.BodyHandlers.ofString());
     }
 
     private static String basic(String user, String password) {

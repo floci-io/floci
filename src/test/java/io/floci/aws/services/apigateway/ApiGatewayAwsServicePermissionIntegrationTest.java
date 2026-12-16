@@ -1,0 +1,254 @@
+package io.floci.aws.services.apigateway;
+
+import io.floci.aws.testing.EnforcementFixtures;
+import io.floci.aws.testing.IamEnforcementProfile;
+import io.floci.aws.testing.PartitionCleanup;
+import io.floci.aws.testing.RestAssuredJsonUtils;
+import io.quarkus.test.junit.QuarkusTest;
+import io.quarkus.test.junit.TestProfile;
+import io.restassured.RestAssured;
+import io.restassured.response.ValidatableResponse;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.RegisterExtension;
+
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.UUID;
+
+import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.ACCOUNT;
+import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.REGION;
+import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.apiGateway;
+import static io.floci.aws.services.apigateway.ApiGatewayLambdaFixtures.signed;
+import static io.restassured.RestAssured.given;
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.equalTo;
+
+/**
+ * With IAM enforcement on, a REST API {@code AWS} integration with a service other than Lambda is checked as the
+ * same request made directly. One with a role calls as that role, which API Gateway has to be able to assume: when
+ * it cannot, the gateway answers 500 "Internal server error"; when the role may not make the call, the service's own
+ * access denied answer comes back as the integration's response, and the integration responses map it by its status.
+ * One without a role, and one passing through a caller that no signature authenticated, is decided by the target's
+ * resource policy.
+ */
+@QuarkusTest
+@TestProfile(IamEnforcementProfile.class)
+class ApiGatewayAwsServicePermissionIntegrationTest {
+
+    private static final String API_GATEWAY = "apigateway.amazonaws.com";
+    private static final String PASSTHROUGH = "arn:aws:iam::*:user/*";
+
+    private final Deque<Runnable> cleanup = new ArrayDeque<>();
+
+    @RegisterExtension
+    final PartitionCleanup roleCleanup = new PartitionCleanup();
+
+    private String name;
+    private String topicArn;
+
+    @BeforeAll
+    static void configureRestAssured() {
+        RestAssuredJsonUtils.configureAwsContentTypes();
+    }
+
+    @BeforeEach
+    void createTopic() {
+        name = "rest-permission-" + UUID.randomUUID().toString().substring(0, 8);
+        topicArn = signed("sns").contentType("application/x-www-form-urlencoded")
+                .formParams(Map.of("Action", "CreateTopic", "Name", name))
+                .post("/")
+                .then().statusCode(200)
+                .extract().xmlPath().getString("**.find { it.name() == 'TopicArn' }");
+        cleanup.push(() -> signed("sns").contentType("application/x-www-form-urlencoded")
+                .formParams(Map.of("Action", "DeleteTopic", "TopicArn", topicArn)).post("/"));
+    }
+
+    @AfterEach
+    void deleteWhatTheTestCreated() {
+        while (!cleanup.isEmpty()) {
+            cleanup.pop().run();
+        }
+    }
+
+    @Test
+    void roleAllowedToPublishToTheTopicPublishes() {
+        String apiId = publishApi(role(statement("sns:Publish", topicArn)));
+
+        execute(apiId).statusCode(200).body(containsString("MessageId"));
+    }
+
+    @Test
+    void roleAllowedToPublishToAnotherTopicGetsTheServicesAccessDenied() {
+        String apiId = publishApi(role(statement("sns:Publish", topicArn + "-other")));
+
+        execute(apiId).statusCode(403)
+                .body("__type", equalTo("AccessDeniedException"))
+                .body("message", containsString("is not authorized to perform: sns:Publish"));
+    }
+
+    @Test
+    void roleThatDoesNotTrustApiGatewayAnswersInternalServerError() {
+        String apiId = publishApi(createRole("lambda.amazonaws.com", policy(statement("sns:Publish", topicArn))));
+
+        execute(apiId).statusCode(500).body("message", equalTo("Internal server error"));
+    }
+
+    @Test
+    void topicPolicyGrantingTheMethodLetsAnIntegrationWithoutARolePublish() {
+        String apiId = publishApi(null);
+        allowPublishFrom("arn:aws:execute-api:" + REGION + ":" + ACCOUNT + ":" + apiId + "/test/POST/send");
+
+        execute(apiId).statusCode(200).body(containsString("MessageId"));
+    }
+
+    @Test
+    void anIntegrationWithoutARoleOrAGrantIsRefused() {
+        String apiId = publishApi(null);
+
+        execute(apiId).statusCode(403).body(containsString("sns:Publish"));
+    }
+
+    @Test
+    void callerPassthroughOnAnUnsignedMethodIsDecidedByTheTopicPolicy() {
+        String apiId = publishApi(PASSTHROUGH);
+
+        execute(apiId).statusCode(403);
+
+        allowPublishFrom("arn:aws:execute-api:" + REGION + ":" + ACCOUNT + ":" + apiId + "/test/POST/send");
+        execute(apiId).statusCode(200).body(containsString("MessageId"));
+    }
+
+    @Test
+    void queryIntegrationRoleAllowedToSendToTheQueueSends() {
+        String queue = createQueue();
+        String apiId = sendMessageApi(queue, role(statement("sqs:SendMessage", queueArn(queue))));
+
+        execute(apiId).statusCode(200).body(containsString("<SendMessageResponse"));
+    }
+
+    @Test
+    void queryIntegrationRoleAllowedToSendToAnotherQueueGetsTheServicesAccessDenied() {
+        String queue = createQueue();
+        String apiId = sendMessageApi(queue, role(statement("sqs:SendMessage", queueArn(queue) + "-other")));
+
+        execute(apiId).statusCode(403).body(containsString("<Code>AccessDenied</Code>"));
+    }
+
+    /** An API whose {@code POST /send} publishes to the topic through SNS's JSON request. */
+    private String publishApi(String credentials) {
+        Map<String, Object> integration = new LinkedHashMap<>();
+        integration.put("uri", "arn:aws:apigateway:" + REGION + ":sns:action/Publish");
+        integration.put("requestTemplates", Map.of("application/json",
+                "{\"TopicArn\":\"" + topicArn + "\",\"Message\":\"hi\"}"));
+        return awsApi(integration, credentials);
+    }
+
+    /** An API whose {@code POST /send} sends to {@code queue} through a {@code path/} URI's query request. */
+    private String sendMessageApi(String queue, String credentials) {
+        Map<String, Object> integration = new LinkedHashMap<>();
+        integration.put("uri", "arn:aws:apigateway:" + REGION + ":sqs:path/" + ACCOUNT + "/" + queue);
+        integration.put("requestParameters", Map.of(
+                "integration.request.header.Content-Type", "'application/x-www-form-urlencoded'"));
+        integration.put("requestTemplates", Map.of("application/json", "Action=SendMessage&MessageBody=hi"));
+        return awsApi(integration, credentials);
+    }
+
+    /**
+     * An API whose {@code POST /send} makes {@code integration}'s call, answering a 4xx from the service with 403 and
+     * anything else with 200, each passing the service's answer through.
+     */
+    private String awsApi(Map<String, Object> integration, String credentials) {
+        String apiId = apiGateway().body(Map.of("name", name)).post("/restapis")
+                .then().statusCode(201).extract().path("id");
+        cleanup.push(() -> apiGateway().delete("/restapis/" + apiId).then().statusCode(202));
+        String rootId = apiGateway().get("/restapis/" + apiId + "/resources")
+                .then().statusCode(200).extract().path("item[0].id");
+        String resourceId = apiGateway().body(Map.of("pathPart", "send"))
+                .post("/restapis/" + apiId + "/resources/" + rootId)
+                .then().statusCode(201).extract().path("id");
+        String methodPath = "/restapis/" + apiId + "/resources/" + resourceId + "/methods/POST";
+        apiGateway().body(Map.of("authorizationType", "NONE")).put(methodPath).then().statusCode(201);
+
+        Map<String, Object> request = new LinkedHashMap<>(integration);
+        request.put("type", "AWS");
+        request.put("httpMethod", "POST");
+        if (credentials != null) {
+            request.put("credentials", credentials);
+        }
+        apiGateway().body(request).put(methodPath + "/integration").then().statusCode(201);
+        integrationResponse(methodPath, 200, "");
+        integrationResponse(methodPath, 403, "4\\d{2}");
+
+        String deploymentId = apiGateway().body("{}").post("/restapis/" + apiId + "/deployments")
+                .then().statusCode(201).extract().path("id");
+        apiGateway().body(Map.of("stageName", "test", "deploymentId", deploymentId))
+                .post("/restapis/" + apiId + "/stages").then().statusCode(201);
+        return apiId;
+    }
+
+    private static void integrationResponse(String methodPath, int status, String pattern) {
+        apiGateway().body(Map.of()).put(methodPath + "/responses/" + status).then().statusCode(201);
+        apiGateway().body(Map.of("selectionPattern", pattern))
+                .put(methodPath + "/integration/responses/" + status).then().statusCode(201);
+    }
+
+    private static ValidatableResponse execute(String apiId) {
+        return given().contentType("application/json").body("{}")
+                .when().post("/execute-api/" + apiId + "/test/send").then();
+    }
+
+    private String createQueue() {
+        String queue = name + "-queue";
+        String queueUrl = signed("sqs").contentType("application/x-www-form-urlencoded")
+                .formParams(Map.of("Action", "CreateQueue", "QueueName", queue))
+                .post("/")
+                .then().statusCode(200)
+                .extract().xmlPath().getString("**.find { it.name() == 'QueueUrl' }");
+        cleanup.push(() -> signed("sqs").contentType("application/x-www-form-urlencoded")
+                .formParams(Map.of("Action", "DeleteQueue", "QueueUrl", queueUrl)).post("/"));
+        return queue;
+    }
+
+    private static String queueArn(String queue) {
+        return "arn:aws:sqs:" + REGION + ":" + ACCOUNT + ":" + queue;
+    }
+
+    /** A topic policy letting API Gateway publish for {@code sourceArn}. */
+    private void allowPublishFrom(String sourceArn) {
+        String topicPolicy = """
+                {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Principal":{"Service":"%s"},
+                "Action":"sns:Publish","Resource":"%s","Condition":{"ArnLike":{"aws:SourceArn":"%s"}}}]}
+                """.formatted(API_GATEWAY, topicArn, sourceArn);
+        signed("sns").contentType("application/x-www-form-urlencoded")
+                .formParams(Map.of("Action", "SetTopicAttributes", "TopicArn", topicArn,
+                        "AttributeName", "Policy", "AttributeValue", topicPolicy))
+                .post("/")
+                .then().statusCode(200);
+    }
+
+    /** A role API Gateway may assume, allowed {@code statements}. */
+    private String role(String... statements) {
+        return createRole(API_GATEWAY, policy(statements));
+    }
+
+    /** Creates a role {@code service} may assume, with {@code policy} inline, deleted after the test. */
+    private String createRole(String service, String policy) {
+        return EnforcementFixtures.createRole(roleCleanup, RestAssured.port, ACCOUNT, "/",
+                "integration-" + UUID.randomUUID().toString().substring(0, 8),
+                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":{\"Service\":\""
+                        + service + "\"},\"Action\":\"sts:AssumeRole\"}]}", policy);
+    }
+
+    private static String statement(String action, String resource) {
+        return EnforcementFixtures.statement("Allow", action, resource);
+    }
+
+    private static String policy(String... statements) {
+        return "{\"Version\":\"2012-10-17\",\"Statement\":[" + String.join(",", statements) + "]}";
+    }
+}

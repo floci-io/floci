@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -129,6 +130,23 @@ class IotDomainConfigurationServiceTest {
         assertEquals(new IotDomainConfiguration.ClientCertificateConfig(
                 "arn:aws:lambda:us-east-1:000000000000:function:callback"), created.getClientCertificateConfig());
         assertEquals(Map.of("env", "test"), created.getTags());
+    }
+
+    /**
+     * IAM finds a configuration a request names by its name alone, the id IoT minted into its ARN included, and reads
+     * its tags by that whole ARN: an ARN with another id names nothing.
+     */
+    @Test
+    void iamFindsAConfigurationByItsNameAndReadsItsTagsByItsWholeArn() {
+        ObjectNode request = mapper.createObjectNode();
+        request.putArray("tags").addObject().put("Key", "team").put("Value", "data");
+        String arn = service.createDomainConfiguration("iam-domain", request, REGION).getDomainConfigurationArn();
+
+        assertEquals(Optional.of(arn), service.findArn("iam-domain", REGION));
+        assertEquals(Optional.empty(), service.findArn("absent", REGION));
+        assertEquals(Map.of("team", "data"), service.storedTags(arn));
+        assertEquals(Map.of(), service.storedTags(arn.substring(0, arn.lastIndexOf('/')) + "/other"));
+        assertEquals(Map.of(), service.storedTags("arn:aws:iot:us-east-1:000000000000:policy/iam-domain"));
     }
 
     @Test

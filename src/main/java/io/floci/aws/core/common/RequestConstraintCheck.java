@@ -13,6 +13,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
@@ -203,6 +204,24 @@ public final class RequestConstraintCheck {
         return model.path("operations").has(operation);
     }
 
+    /**
+     * The type of the shape a member {@code operation} carries in the query string has, such as {@code integer} or
+     * {@code list}: empty for a name the model does not put there, a member of the body included. Read from the
+     * {@code query} block a generator vendors for a service that answers a REST protocol.
+     */
+    public Optional<String> queryMemberType(String operation, String member) {
+        boolean located = false;
+        for (JsonNode name : model.path("query").path(operation)) {
+            located |= member.equals(JsonNodes.asText(name));
+        }
+        if (!located) {
+            return Optional.empty();
+        }
+        String input = JsonNodes.asText(model.path("operations").path(operation));
+        String shape = JsonNodes.asText(model.path("shapes").path(input).path("members").path(member));
+        return Optional.of(JsonNodes.asText(model.path("shapes").path(shape).path("type")));
+    }
+
     /** Checks {@code request}, the body of {@code operation}, against the operation's input shape. */
     public void check(String operation, JsonNode request) {
         checkValue(JsonNodes.asText(model.path("operations").path(operation)), request, operation);
@@ -216,6 +235,19 @@ public final class RequestConstraintCheck {
     /** Checks one modeled value without treating it as a whole request. */
     public void checkShape(String shapeName, JsonNode value) {
         checkValue(shapeName, value, shapeName);
+    }
+
+    /**
+     * Checks {@code value}, the member {@code member} of {@code operation}'s request, against the member's shape,
+     * naming each violation by its path in the whole request. The rest of the request is not checked.
+     */
+    public void checkMember(String operation, String member, JsonNode value) {
+        String input = JsonNodes.asText(model.path("operations").path(operation));
+        String shape = JsonNodes.asText(model.path("shapes").path(input).path("members").path(member));
+        if (!model.path("shapes").has(shape)) {
+            throw new IllegalArgumentException(operation + "." + member + " is not a modeled member");
+        }
+        checkValue(shape, value, operation + "." + member);
     }
 
     /** Checks a modeled request list's count without validating its members as one batch error. */
@@ -391,7 +423,7 @@ public final class RequestConstraintCheck {
         JsonNode shape = model.path("shapes").path(name);
         String type = JsonNodes.asText(shape.path("type"));
         switch (type) {
-            case "string", "integer", "long", "float", "double", "boolean" -> {
+            case "string", "integer", "long", "float", "double", "boolean", "blob" -> {
             }
             case "structure" -> {
                 if (seen.add(name)) {
@@ -451,7 +483,8 @@ public final class RequestConstraintCheck {
             JsonNode child = value.get(field);
             if (child == null || child.isNull()) {
                 if (required.contains(field)) {
-                    found.add(SmithyValidationErrors.notNull(memberPath));
+                    JsonNode memberShape = model.path("shapes").path(JsonNodes.asText(member.getValue()));
+                    found.add(formOf(memberShape).notNull(memberPath));
                 }
                 continue;
             }
@@ -486,6 +519,11 @@ public final class RequestConstraintCheck {
             }
             case "boolean" -> {
                 if (!value.isBoolean()) {
+                    throw messages.type(errorPath, type);
+                }
+            }
+            case "blob" -> {
+                if (!value.isBinary()) {
                     throw messages.type(errorPath, type);
                 }
             }

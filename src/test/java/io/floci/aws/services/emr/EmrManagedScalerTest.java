@@ -102,8 +102,17 @@ class EmrManagedScalerTest {
 
         assertEquals(List.of(id), fixture.clusterStorage.yarnAsked);
         assertEquals(List.of(4), requested(fixture, id));
+        // "events on every resize initiation and completion controlled by managed scaling": its core group resizes
+        // until its nodes have followed.
+        EmrInstanceGroup core = fixture.service.describeCluster(id).getInstanceGroups().getLast();
+        assertEquals("RESIZING", core.getState());
+        assertEquals(2, core.getRunningInstanceCount());
         fixture.runStepThread();
         assertEquals(4, fixture.clusterStorage.resizes.getLast().nodes().size());
+        core = fixture.service.describeCluster(id).getInstanceGroups().getLast();
+        assertEquals("RUNNING", core.getState());
+        assertEquals(4, core.getRunningInstanceCount());
+        assertEquals(List.of("RESIZING", "RUNNING"), fixture.groupStates());
     }
 
     @Test

@@ -26,6 +26,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
+import static io.floci.aws.services.apigateway.ApiGatewayMethodParameters.methodDeclaringSourcesOf;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -156,7 +157,7 @@ class ApiGatewayHttpProxyIntegrationTest {
         }
 
         given().contentType(ContentType.JSON)
-                .body("{\"authorizationType\":\"" + authorizationType + "\"}")
+                .body(methodDeclaringSourcesOf(authorizationType, requestParametersJson))
                 .when().put("/restapis/" + apiId + "/resources/" + resourceId + "/methods/" + httpMethod)
                 .then().statusCode(201);
 

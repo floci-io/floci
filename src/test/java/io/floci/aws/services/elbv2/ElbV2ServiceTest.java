@@ -245,6 +245,23 @@ class ElbV2ServiceTest {
                 .map(AvailabilityZone::getSubnetId).toList());
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    void enablingAccessLogsChecksTheBucketOnlyWhileTheyAreDelivered(boolean delivered) {
+        ElbV2AccessLogs accessLogs = mock(ElbV2AccessLogs.class);
+        service.accessLogs = accessLogs;
+        service.config = albZoneConfig(EmulatorConfig.AlbZoneRule.ALLOW_SINGLE_ZONE, Map.of());
+        when(service.config.services().elbv2().accessLogsEnabled()).thenReturn(delivered);
+        LoadBalancer lb = service.createLoadBalancer(REGION, "access-logs-delivery", "internal", "application",
+                "ipv4", ALB_SUBNETS, List.of(), Map.of());
+
+        service.modifyLoadBalancerAttributes(REGION, lb.getLoadBalancerArn(),
+                Map.of("access_logs.s3.enabled", "true", "access_logs.s3.bucket", "no-such-bucket"));
+
+        verify(accessLogs, times(delivered ? 1 : 0)).requireDeliverable(any());
+        assertEquals("true", lb.getAttributes().get("access_logs.s3.enabled"));
+    }
+
     private static EmulatorConfig albZoneConfig(EmulatorConfig.AlbZoneRule global,
                                                 Map<String, EmulatorConfig.AlbZoneRule> overrides) {
         EmulatorConfig settings = mock(EmulatorConfig.class);
@@ -458,6 +475,54 @@ class ElbV2ServiceTest {
                 Map.of());
         AwsException refusal = assertThrows(AwsException.class, () -> service.createLoadBalancer(REGION,
                 "taken", "internal", "application", "ipv4", List.of(), List.of(), Map.of()));
+        assertEquals("DuplicateLoadBalancerName", refusal.getErrorCode());
+    }
+
+    @Test
+    void aRequestRepeatingTheSameSettingsGetsTheExistingLoadBalancer() {
+        LoadBalancer first = service.createLoadBalancerRequest(REGION, "replayed", "internal", "application",
+                "ipv4", ALB_SUBNETS, List.of("sg-1"), Map.of("env", "dev"));
+        LoadBalancer again = service.createLoadBalancerRequest(REGION, "replayed", "internal", null, null,
+                ALB_SUBNETS.reversed(), List.of("sg-1"), Map.of("env", "dev"));
+        assertEquals(first.getLoadBalancerArn(), again.getLoadBalancerArn());
+        assertEquals(1, service.describeLoadBalancers(REGION, null, List.of("replayed"), null, null).size());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"scheme", "type", "ipAddressType", "subnets", "securityGroups", "tags"})
+    void aRequestChangingASettingOfAnExistingNameIsRefused(String changed) {
+        service.createLoadBalancerRequest(REGION, "replayed", "internal", "application", "ipv4", ALB_SUBNETS,
+                List.of("sg-1"), Map.of("env", "dev"));
+        AwsException refusal = assertThrows(AwsException.class, () -> service.createLoadBalancerRequest(REGION,
+                "replayed",
+                "scheme".equals(changed) ? "internet-facing" : "internal",
+                "type".equals(changed) ? "network" : "application",
+                "ipAddressType".equals(changed) ? "dualstack" : "ipv4",
+                "subnets".equals(changed) ? List.of("subnet-a") : ALB_SUBNETS,
+                "securityGroups".equals(changed) ? List.of("sg-2") : List.of("sg-1"),
+                "tags".equals(changed) ? Map.of() : Map.of("env", "dev")));
+        assertEquals("DuplicateLoadBalancerName", refusal.getErrorCode());
+        assertEquals("A load balancer with the same name 'replayed' exists, but with different settings",
+                refusal.getMessage());
+        assertEquals(400, refusal.getHttpStatus());
+    }
+
+    @Test
+    void aRequestRepeatingASubnetOfAnExistingNameIsRefused() {
+        service.createLoadBalancerRequest(REGION, "replayed", "internal", "application", "ipv4", ALB_SUBNETS,
+                List.of(), Map.of());
+        AwsException refusal = assertThrows(AwsException.class, () -> service.createLoadBalancerRequest(REGION,
+                "replayed", "internal", "application", "ipv4", List.of("subnet-a", "subnet-b", "subnet-a"),
+                List.of(), Map.of()));
+        assertEquals("DuplicateLoadBalancerName", refusal.getErrorCode());
+    }
+
+    @Test
+    void anInternalCreateStillReportsATakenName() {
+        service.createLoadBalancer(REGION, "taken", "internal", "application", "ipv4", ALB_SUBNETS, List.of(),
+                Map.of());
+        AwsException refusal = assertThrows(AwsException.class, () -> service.createLoadBalancer(REGION,
+                "taken", "internal", "application", "ipv4", ALB_SUBNETS, List.of(), Map.of()));
         assertEquals("DuplicateLoadBalancerName", refusal.getErrorCode());
     }
 

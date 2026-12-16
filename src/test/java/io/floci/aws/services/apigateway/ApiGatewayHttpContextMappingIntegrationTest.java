@@ -40,6 +40,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
+import static io.floci.aws.services.apigateway.ApiGatewayMethodParameters.declaredParameters;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.junit.jupiter.api.Assertions.*;
@@ -167,7 +168,7 @@ class ApiGatewayHttpContextMappingIntegrationTest {
                 null, null, List.of(), null, null);
         Map<String, Object> auth = cognitoService.initiateAuth(client.getClientId(),
                 "USER_PASSWORD_AUTH", Map.of("USERNAME", username, "PASSWORD", "Perm1234!"));
-        String token = (String) ((Map<?, ?>) auth.get("AuthenticationResult")).get("AccessToken");
+        String token = (String) ((Map<?, ?>) auth.get("AuthenticationResult")).get("IdToken");
 
         String authorizerId = given().contentType(ContentType.JSON).body(Map.of(
                         "name", "groups-authorizer", "type", "COGNITO_USER_POOLS",
@@ -667,12 +668,23 @@ class ApiGatewayHttpContextMappingIntegrationTest {
                                       String requestTemplate) {
         // POST makes the HTTP integration's rendered request body observable at the echo backend.
         String integrationMethod = "HTTP".equals(type) && "GET".equals(method) ? "POST" : method;
+        declareMappedParameters(method, parameters);
         given().contentType(ContentType.JSON)
                 .body(Map.of("type", type, "httpMethod", integrationMethod,
                         "uri", "http://127.0.0.1:" + backend.getAddress().getPort() + "/users/{principal}/{proxy}",
                         "requestParameters", parameters, "requestTemplates", Map.of("application/json",
                                 requestTemplate)))
                 .put(methodPath + method + "/integration").then().statusCode(201);
+    }
+
+    private void declareMappedParameters(String method, Map<String, String> parameters) {
+        List<Map<String, String>> operations = declaredParameters(parameters.values()).keySet().stream()
+                .map(declared -> Map.of("op", "add", "path", "/requestParameters/" + declared, "value", "false"))
+                .toList();
+        if (!operations.isEmpty()) {
+            given().contentType(ContentType.JSON).body(Map.of("patchOperations", operations))
+                    .patch(methodPath + method).then().statusCode(200);
+        }
     }
 
     private void deploy() {

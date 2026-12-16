@@ -9,7 +9,6 @@ import io.floci.aws.services.kinesis.KinesisService;
 import io.floci.aws.services.kinesis.model.KinesisStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.mockito.Mockito;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -20,6 +19,7 @@ import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.AdditionalMatchers.not;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyMap;
@@ -278,7 +278,8 @@ class KinesisCfnProvisionerTest {
     }
 
     @Test
-    void aRenameCreatesTheNewStreamAndBestEffortDeletesTheOld() {
+    void aRenameCreatesTheNewStreamAndDefersDeletionToCleanupInTheStackRegion() {
+        when(kinesis.describeStream("old", REGION)).thenReturn(stream("arn-old", 24));
         when(kinesis.createStream(eq("new"), anyInt(), any(), any(), anyMap(), any(), any(), any(), anyString()))
                 .thenReturn(stream("arn", 24));
 
@@ -287,22 +288,11 @@ class KinesisCfnProvisionerTest {
                 """, "old");
 
         assertEquals("new", r.getPhysicalId());
+        verify(kinesis, never()).deleteStream(eq("old"), any());
+
+        assertTrue(provisioner.completeUpdate(r).complete());
         verify(kinesis).deleteStream("old", REGION);
-    }
-
-    /** A failure deleting the renamed-away stream must not fail the resource. */
-    @Test
-    void aFailedCleanupOfTheRenamedStreamIsSwallowed() {
-        when(kinesis.createStream(eq("new"), anyInt(), any(), any(), anyMap(), any(), any(), any(), anyString()))
-                .thenReturn(stream("arn", 24));
-        Mockito.doThrow(new RuntimeException("boom"))
-                .when(kinesis).deleteStream("old", REGION);
-
-        StackResource r = provision("""
-                {"Name": "new"}
-                """, "old");
-
-        assertEquals("new", r.getPhysicalId(), "the new stream is still the resource's physical id");
+        verify(kinesis, never()).deleteStream(eq("old"), not(eq(REGION)));
     }
 
     @Test

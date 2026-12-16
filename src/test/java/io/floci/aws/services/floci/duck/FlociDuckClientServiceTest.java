@@ -17,8 +17,10 @@ import tools.jackson.databind.ObjectMapper;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -70,6 +72,75 @@ class FlociDuckClientServiceTest {
 
         assertEquals("CREATE VIEW example AS SELECT 1", requestBody.get().path("sql").asString());
         assertFalse(requestBody.get().has("output_s3_path"));
+        assertFalse(requestBody.get().has("allowed_statement_types"), "floci-duck then admits a SELECT only");
+    }
+
+    @Test
+    void requestsNameTheirStatementTypesTheHadoopS3SchemesAndTheToken() throws Exception {
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        Map<String, JsonNode> bodies = new ConcurrentHashMap<>();
+        Map<String, String> authorizations = new ConcurrentHashMap<>();
+        server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        for (String path : List.of("/execute", "/query")) {
+            server.createContext(path, exchange -> {
+                bodies.put(path, mapper.readTree(exchange.getRequestBody().readAllBytes()));
+                authorizations.put(path, String.valueOf(exchange.getRequestHeaders().getFirst("Authorization")));
+                byte[] response = "{\"status\": \"success\", \"rows\": []}".getBytes(StandardCharsets.UTF_8);
+                exchange.sendResponseHeaders(200, response.length);
+                exchange.getResponseBody().write(response);
+                exchange.close();
+            });
+        }
+        server.start();
+
+        FlociDuckClient client = clientOfServer(mapper, "duck-secret");
+        client.execute("MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN DELETE", null, null, "111111111111",
+                List.of("MERGE_INTO"));
+        client.query("COPY (SELECT 1) TO 's3://b/k.parquet' (FORMAT PARQUET)", null, "111111111111",
+                FlociDuckClient.COPY_STATEMENT);
+
+        assertEquals("[\"MERGE_INTO\"]", bodies.get("/execute").path("allowed_statement_types").toString());
+        assertEquals("[\"COPY\"]", bodies.get("/query").path("allowed_statement_types").toString());
+        for (String path : List.of("/execute", "/query")) {
+            assertEquals("[\"s3a://\",\"s3n://\"]", bodies.get(path).path("allowed_prefixes").toString());
+            assertEquals("Bearer duck-secret", authorizations.get(path));
+        }
+    }
+
+    @Test
+    void noTokenSendsNoAuthorization() throws Exception {
+        ObjectMapper mapper = JacksonConfig.jsonMapper();
+        AtomicReference<String> authorization = new AtomicReference<>("unset");
+        server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
+        server.createContext("/execute", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            authorization.set(String.valueOf(exchange.getRequestHeaders().getFirst("Authorization")));
+            exchange.sendResponseHeaders(200, -1);
+            exchange.close();
+        });
+        server.start();
+
+        FlociDuckClient client = clientOfServer(mapper, null);
+        client.execute("SELECT 1", null, null);
+
+        assertEquals("null", authorization.get());
+    }
+
+    /** A client of the floci-duck {@link #server} stands in for, sending {@code token} when it is not null. */
+    private FlociDuckClient clientOfServer(ObjectMapper mapper, String token) {
+        FlociDuckManager duckManager = mock(FlociDuckManager.class);
+        EmulatorConfig config = mock(EmulatorConfig.class);
+        DockerHostResolver dockerHostResolver = mock(DockerHostResolver.class);
+        EmbeddedDnsServer embeddedDnsServer = mock(EmbeddedDnsServer.class);
+        when(duckManager.ensureReady()).thenReturn("http://localhost:" + server.getAddress().getPort());
+        when(duckManager.token()).thenReturn(Optional.ofNullable(token));
+        when(config.baseUrl()).thenReturn("http://localhost:4566");
+        when(config.defaultRegion()).thenReturn("us-east-1");
+        when(config.tls()).thenReturn(mock(EmulatorConfig.TlsConfig.class));
+        when(embeddedDnsServer.getServerIp()).thenReturn(Optional.empty());
+        when(dockerHostResolver.resolve()).thenReturn("127.0.0.1");
+        return new FlociDuckClient(duckManager, config,
+                new ContainerReachableEndpoint(config, dockerHostResolver, embeddedDnsServer, null, 4566), mapper);
     }
 
     @Test

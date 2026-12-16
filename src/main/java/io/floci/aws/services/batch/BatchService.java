@@ -894,7 +894,7 @@ public class BatchService {
             throw client("jobs is required");
         }
         if (ids.size() > DESCRIBE_JOBS_LIMIT) {
-            throw client("DescribeJobs accepts at most 100 job IDs");
+            throw client("Maximum number of jobs supported is  100 .");
         }
         ArrayNode list = objectMapper.createArrayNode();
         for (String id : ids) {
@@ -911,6 +911,12 @@ public class BatchService {
         String multiNodeJobId = textOrNull(request, "multiNodeJobId");
         int selectorCount = (jobQueueRef != null ? 1 : 0) + (arrayJobId != null ? 1 : 0)
                 + (multiNodeJobId != null ? 1 : 0);
+        if (selectorCount == 0) {
+            throw client("Job queue name is required.");
+        }
+        if (arrayJobId != null && multiNodeJobId != null && jobQueueRef == null) {
+            throw client("Array job id and multinode job id cannot both be set.");
+        }
         if (selectorCount != 1) {
             throw client("Exactly one of jobQueue, arrayJobId, or multiNodeJobId is required");
         }
@@ -925,10 +931,8 @@ public class BatchService {
         String status = textOrNull(request, "jobStatus");
         ListFilter filter = listFilter(request);
         String effectiveStatusFilter = filter == null && status == null ? BatchStatus.RUNNING.name() : status;
-        int maxResults = request.hasNonNull("maxResults")
-                ? Math.max(1, Math.min(filter == null ? DEFAULT_MAX_RESULTS : FILTERED_MAX_RESULTS,
-                        JsonNodes.asInt(request.path("maxResults"), 0)))
-                : filter == null ? DEFAULT_MAX_RESULTS : FILTERED_MAX_RESULTS;
+        int maxResults = listJobsMaxResults(request,
+                filter == null ? DEFAULT_MAX_RESULTS : FILTERED_MAX_RESULTS);
         int offset = parseNextToken(textOrNull(request, "nextToken"));
 
         // A queue-level listing shows one entry per array job (the parent), matching AWS.
@@ -960,9 +964,7 @@ public class BatchService {
     // Only jobStatus is honored here; AWS's filters parameter doesn't apply to array children.
     private ObjectNode listArrayChildren(String arrayJobId, JsonNode request) {
         String status = textOrNull(request, "jobStatus");
-        int maxResults = request.hasNonNull("maxResults")
-                ? Math.max(1, Math.min(FILTERED_MAX_RESULTS, JsonNodes.asInt(request.path("maxResults"), 0)))
-                : FILTERED_MAX_RESULTS;
+        int maxResults = listJobsMaxResults(request, FILTERED_MAX_RESULTS);
         int offset = parseNextToken(textOrNull(request, "nextToken"));
 
         List<BatchJob> children = jobsInRegion().stream()
@@ -985,9 +987,7 @@ public class BatchService {
     }
 
     private ObjectNode listMultiNodeJobNodes(String jobId, JsonNode request) {
-        int maxResults = request.hasNonNull("maxResults")
-                ? Math.max(1, Math.min(DEFAULT_MAX_RESULTS, JsonNodes.asInt(request.path("maxResults"), 0)))
-                : DEFAULT_MAX_RESULTS;
+        int maxResults = listJobsMaxResults(request, DEFAULT_MAX_RESULTS);
         int offset = parseNextToken(textOrNull(request, "nextToken"));
         ArrayNode summaries = objectMapper.createArrayNode();
         ObjectNode out = objectMapper.createObjectNode();
@@ -2101,11 +2101,34 @@ public class BatchService {
         }
     }
 
+    private int listJobsMaxResults(JsonNode request, int cap) {
+        if (!request.hasNonNull("maxResults")) {
+            return cap;
+        }
+        JsonNode value = request.path("maxResults");
+        if (value.isNumber() && !JsonNodes.canConvertToInt(value)) {
+            throw client("maxResults is out of range");
+        }
+        int maxResults = JsonNodes.asInt(value, 0);
+        if (maxResults < 1) {
+            throw client("maxResults must be at least 1");
+        }
+        return Math.min(cap, maxResults);
+    }
+
     private int describeMaxResults(JsonNode request) {
         if (!request.hasNonNull("maxResults")) {
-            return DEFAULT_MAX_RESULTS;
+            return DESCRIBE_JOBS_LIMIT;
         }
-        return Math.max(1, Math.min(DESCRIBE_JOBS_LIMIT, JsonNodes.asInt(request.path("maxResults"), 0)));
+        JsonNode value = request.path("maxResults");
+        if (!value.isIntegralNumber() || !value.canConvertToInt()) {
+            throw client("maxResults must be an integer between 1 and 100");
+        }
+        int maxResults = value.intValue();
+        if (maxResults < 1 || maxResults > DESCRIBE_JOBS_LIMIT) {
+            throw client("maxResults must be between 1 and 100");
+        }
+        return maxResults;
     }
 
     /** The request's Region's job {@code jobId}: job ids are unique, but a job is visible only in its own Region. */

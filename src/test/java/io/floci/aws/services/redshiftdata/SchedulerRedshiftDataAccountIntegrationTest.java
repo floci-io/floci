@@ -49,7 +49,7 @@ class SchedulerRedshiftDataAccountIntegrationTest {
     @BeforeEach
     void setUp() throws SQLException {
         redshiftDataService.clear();
-        when(resolver.resolve(any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
+        when(resolver.resolve(any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
                 "arn:aws:redshift:us-east-1:" + SCHEDULE_ACCOUNT + ":cluster:analytics",
                 "127.0.0.1", 5439, "dev", "admin", "x",
                 new SpectrumSession(SCHEDULE_ACCOUNT, SCHEDULE_ACCOUNT + ":analytics", "dev", List.of(), false)));

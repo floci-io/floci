@@ -3,17 +3,18 @@ package io.floci.aws.services.dynamodb;
 import io.floci.aws.testing.PartitionCleanup;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
-import io.restassured.response.ValidatableResponse;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
 
-import java.util.UUID;
-
+import static io.floci.aws.services.dynamodb.DynamoDbPartiQLStatementFixture.createTable;
+import static io.floci.aws.services.dynamodb.DynamoDbPartiQLStatementFixture.escaped;
+import static io.floci.aws.services.dynamodb.DynamoDbPartiQLStatementFixture.executeStatement;
+import static io.floci.aws.services.dynamodb.DynamoDbPartiQLStatementFixture.getItem;
+import static io.floci.aws.services.dynamodb.DynamoDbPartiQLStatementFixture.insert;
 import static io.floci.aws.testing.DynamoDbRequests.ddb;
 import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.equalTo;
-import static org.hamcrest.Matchers.notNullValue;
 import static org.hamcrest.Matchers.nullValue;
 
 @QuarkusTest
@@ -34,7 +35,7 @@ class DynamoDbPartiQLTupleIntegrationTest {
 
     @Test
     void refusesAWordAsAKeyAndStoresNothing() {
-        String table = table();
+        String table = createTable(cleanup, "partiql-tuple-key-");
         String statement = insert(table, "'sk': 'word', foo: 1");
 
         executeStatement(statement)
@@ -46,7 +47,7 @@ class DynamoDbPartiQLTupleIntegrationTest {
 
     @Test
     void refusesTheKeyAttributeWrittenAsAWord() {
-        String table = table();
+        String table = createTable(cleanup, "partiql-tuple-key-");
         String statement = "INSERT INTO \"" + table + "\" VALUE {pk: 'p', 'sk': 'first'}";
 
         executeStatement(statement)
@@ -58,7 +59,7 @@ class DynamoDbPartiQLTupleIntegrationTest {
 
     @Test
     void countsTheQuotesOfADoubleQuotedKey() {
-        String table = table();
+        String table = createTable(cleanup, "partiql-tuple-key-");
         String statement = insert(table, "'sk': 'quoted', \"value\": 1");
 
         executeStatement(statement)
@@ -69,7 +70,7 @@ class DynamoDbPartiQLTupleIntegrationTest {
 
     @Test
     void refusesAWordAsAKeyOfANestedMap() {
-        String table = table();
+        String table = createTable(cleanup, "partiql-tuple-key-");
         String statement = insert(table, "'sk': 'nested', 'm': {foo: 1}");
 
         executeStatement(statement)
@@ -80,7 +81,7 @@ class DynamoDbPartiQLTupleIntegrationTest {
 
     @Test
     void refusesARepeatedKeyAndStoresNothing() {
-        String table = table();
+        String table = createTable(cleanup, "partiql-tuple-key-");
         String statement = insert(table, "'sk': 'twice', 'a': 1, 'a': 2");
 
         executeStatement(statement)
@@ -92,7 +93,7 @@ class DynamoDbPartiQLTupleIntegrationTest {
 
     @Test
     void storesKeysInSingleQuotesWhateverTheyAreCalled() {
-        String table = table();
+        String table = createTable(cleanup, "partiql-tuple-key-");
 
         executeStatement(insert(table, "'sk': 'quoted', 'value': 1, 'size': 2, 'select': 3")).statusCode(200);
 
@@ -104,7 +105,7 @@ class DynamoDbPartiQLTupleIntegrationTest {
 
     @Test
     void refusesAWordAsAKeyInABatch() {
-        String table = table();
+        String table = createTable(cleanup, "partiql-tuple-key-");
         String statement = insert(table, "'sk': 'batch', foo: 1");
 
         ddb("BatchExecuteStatement", "{\"Statements\":[{\"Statement\":\"" + escaped(statement) + "\"}]}")
@@ -117,7 +118,7 @@ class DynamoDbPartiQLTupleIntegrationTest {
 
     @Test
     void refusesAWordAsAKeyInATransaction() {
-        String table = table();
+        String table = createTable(cleanup, "partiql-tuple-key-");
         String statement = insert(table, "'sk': 'transaction', foo: 1");
 
         ddb("ExecuteTransaction", "{\"TransactStatements\":[{\"Statement\":\"" + escaped(statement) + "\"}]}")
@@ -130,7 +131,7 @@ class DynamoDbPartiQLTupleIntegrationTest {
 
     @Test
     void refusesAWordAsAValueAndStoresNothing() {
-        String table = table();
+        String table = createTable(cleanup, "partiql-tuple-key-");
         String statement = insert(table, "'sk': 'word', 'v': yes");
 
         executeStatement(statement)
@@ -142,7 +143,7 @@ class DynamoDbPartiQLTupleIntegrationTest {
 
     @Test
     void countsTheQuotesOfADoubleQuotedValue() {
-        String table = table();
+        String table = createTable(cleanup, "partiql-tuple-key-");
         String statement = insert(table, "'sk': 'quoted', 'v': \"foo\"");
 
         executeStatement(statement)
@@ -153,7 +154,7 @@ class DynamoDbPartiQLTupleIntegrationTest {
 
     @Test
     void refusesAWordAsAMemberOfAMapOrAList() {
-        String table = table();
+        String table = createTable(cleanup, "partiql-tuple-key-");
         String map = insert(table, "'sk': 'map', 'm': {'a': foo}");
         String list = insert(table, "'sk': 'list', 'l': [1, foo]");
 
@@ -169,7 +170,7 @@ class DynamoDbPartiQLTupleIntegrationTest {
 
     @Test
     void refusesAPathAndMissingAsAMember() {
-        String table = table();
+        String table = createTable(cleanup, "partiql-tuple-key-");
         String path = insert(table, "'sk': 'path', 'm': {'a': foo.bar}");
         String missing = insert(table, "'sk': 'absent', 'm': {'a': missing}");
 
@@ -185,7 +186,7 @@ class DynamoDbPartiQLTupleIntegrationTest {
 
     @Test
     void reportsWhereASetMemberIsNotALiteral() {
-        String table = table();
+        String table = createTable(cleanup, "partiql-tuple-key-");
         String first = insert(table, "'sk': 'first', 's': <<foo>>");
         String later = insert(table, "'sk': 'later', 's': <<'a', foo>>");
 
@@ -201,7 +202,7 @@ class DynamoDbPartiQLTupleIntegrationTest {
 
     @Test
     void refusesAWordAsAMemberInABatch() {
-        String table = table();
+        String table = createTable(cleanup, "partiql-tuple-key-");
         String statement = insert(table, "'sk': 'batch-member', 'm': {'a': foo}");
 
         ddb("BatchExecuteStatement", "{\"Statements\":[{\"Statement\":\"" + escaped(statement) + "\"}]}")
@@ -214,7 +215,7 @@ class DynamoDbPartiQLTupleIntegrationTest {
 
     @Test
     void refusesAWordAsAMemberInATransaction() {
-        String table = table();
+        String table = createTable(cleanup, "partiql-tuple-key-");
         String statement = insert(table, "'sk': 'transaction-member', 'm': {'a': foo}");
 
         ddb("ExecuteTransaction", "{\"TransactStatements\":[{\"Statement\":\"" + escaped(statement) + "\"}]}")
@@ -225,48 +226,7 @@ class DynamoDbPartiQLTupleIntegrationTest {
         getItem(table, "transaction-member").body("Item", nullValue());
     }
 
-    private static String insert(String table, String members) {
-        return "INSERT INTO \"" + table + "\" VALUE {'pk': 'p', " + members + "}";
-    }
-
     private static String position(String statement, String token, int length) {
         return "1:" + (statement.indexOf(token, statement.indexOf("VALUE")) + 1) + ":" + length;
-    }
-
-    private static String escaped(String statement) {
-        return statement.replace("\"", "\\\"");
-    }
-
-    private static ValidatableResponse executeStatement(String statement) {
-        return ddb("ExecuteStatement", "{\"Statement\":\"" + escaped(statement) + "\"}");
-    }
-
-    private static ValidatableResponse getItem(String table, String sortKey) {
-        return ddb("GetItem", """
-                {"TableName":"%s","Key":{"pk":{"S":"p"},"sk":{"S":"%s"}}}
-                """.formatted(table, sortKey))
-            .statusCode(200);
-    }
-
-    private String table() {
-        String table = "partiql-tuple-key-" + UUID.randomUUID().toString().substring(0, 8);
-        ddb("CreateTable", """
-                {
-                  "TableName": "%s",
-                  "AttributeDefinitions": [
-                    {"AttributeName":"pk","AttributeType":"S"},
-                    {"AttributeName":"sk","AttributeType":"S"}
-                  ],
-                  "KeySchema": [
-                    {"AttributeName":"pk","KeyType":"HASH"},
-                    {"AttributeName":"sk","KeyType":"RANGE"}
-                  ],
-                  "BillingMode": "PAY_PER_REQUEST"
-                }
-                """.formatted(table))
-            .statusCode(200)
-            .body("TableDescription.TableName", notNullValue());
-        cleanup.register(() -> ddb("DeleteTable", "{\"TableName\":\"" + table + "\"}").statusCode(200));
-        return table;
     }
 }

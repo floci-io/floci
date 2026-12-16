@@ -1,18 +1,24 @@
 package io.floci.aws.services.stepfunctions;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.stepfunctions.model.HistoryEvent;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class HistoryChainTest {
@@ -202,6 +208,83 @@ class HistoryChainTest {
             List<String> types = typesOf(history);
             boolean cutMidState = types.contains("TaskStateEntered") && !types.contains("TaskStateExited");
             assertEquals(cutMidState, "Task".equals(reported), "round " + round + ": " + reported + " with " + types);
+        }
+    }
+
+    /**
+     * Branches and child executions share the execution's data key: whichever reaches it first once its period has
+     * passed asks for it again, and a refused request gives none, so the next one asks again.
+     */
+    @Test
+    void theDataKeyIsAskedForOnceEachPeriodByWhicheverChainFirstAndAgainAfterARefusal() {
+        long second = Duration.ofSeconds(1).toNanos();
+        AtomicInteger requests = new AtomicInteger();
+        AtomicBoolean refusing = new AtomicBoolean();
+        DataKeyRenewal dataKey = new DataKeyRenewal(Duration.ofSeconds(60), () -> {
+            requests.incrementAndGet();
+            if (refusing.get()) {
+                throw new AwsException("KmsInvalidStateException", "disabled", 400);
+            }
+        });
+        HistoryChain top = HistoryChain.of(new ArrayList<>(), dataKey, 0L);
+        HistoryChain branch = top.fork();
+        HistoryChain child = top.childExecution();
+
+        top.renewDataKeyIfDue(59 * second);
+        assertEquals(0, requests.get());
+        branch.renewDataKeyIfDue(60 * second);
+        child.renewDataKeyIfDue(60 * second);
+        top.renewDataKeyIfDue(119 * second);
+        assertEquals(1, requests.get());
+
+        refusing.set(true);
+        assertThrows(AwsException.class, () -> child.renewDataKeyIfDue(120 * second));
+        assertThrows(AwsException.class, () -> top.renewDataKeyIfDue(120 * second));
+        assertEquals(3, requests.get());
+    }
+
+    /** A chain that finds the data key due while another asks for it goes on only on that request's outcome. */
+    @Test
+    void aChainWaitsForTheDataKeyAnotherIsAskingFor() throws InterruptedException {
+        long due = Duration.ofSeconds(60).toNanos();
+        AtomicInteger requests = new AtomicInteger();
+        CountDownLatch asking = new CountDownLatch(1);
+        CountDownLatch answer = new CountDownLatch(1);
+        HistoryChain top = HistoryChain.of(new ArrayList<>(), new DataKeyRenewal(Duration.ofSeconds(60), () -> {
+            if (requests.incrementAndGet() == 1) {
+                asking.countDown();
+                try {
+                    answer.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+            throw new AwsException("KmsInvalidStateException", "disabled", 400);
+        }), 0L);
+        HistoryChain branch = top.fork();
+        List<Throwable> refused = Collections.synchronizedList(new ArrayList<>());
+        Thread first = new Thread(() -> renewCapturing(top, due, refused));
+        Thread second = new Thread(() -> renewCapturing(branch, due, refused));
+
+        first.start();
+        asking.await();
+        second.start();
+        await().atMost(Duration.ofSeconds(10)).until(() -> second.getState() == Thread.State.BLOCKED);
+        assertEquals(1, requests.get());
+        assertTrue(refused.isEmpty());
+
+        answer.countDown();
+        first.join();
+        second.join();
+        assertEquals(2, requests.get());
+        assertEquals(2, refused.size());
+    }
+
+    private static void renewCapturing(HistoryChain chain, long nowNanos, List<Throwable> refused) {
+        try {
+            chain.renewDataKeyIfDue(nowNanos);
+        } catch (AwsException e) {
+            refused.add(e);
         }
     }
 

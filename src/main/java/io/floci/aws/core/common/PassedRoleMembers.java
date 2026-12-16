@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -64,7 +65,8 @@ final class PassedRoleMembers {
      * names none) and whether the member takes the role by name as well as by ARN. {@code queryKeys} matches
      * the form parameters the Query protocol sends the member as; null for a member it cannot carry. A member
      * that names an instance profile ({@code instanceProfile}), by its name or its ARN, passes the profile's roles, and
-     * one that names an ECS task definition ({@code taskDefinition}) the task definition's. A member holding an OpenAPI
+     * one that names an ECS task definition the task definition's, {@code taskDefinition} being the kind the reference's
+     * resource names ({@code task-definition}, or a daemon's {@code daemon-task-definition}). A member holding an OpenAPI
      * definition ({@code openApi}) passes the roles its API Gateway extensions name, and is
      * the request's whole body when it is its payload ({@code payload}). A member holding a CloudWatch pipeline
      * configuration ({@code pipeline}) passes the roles its parameters name, each to the services the configuration's
@@ -75,20 +77,24 @@ final class PassedRoleMembers {
      * that structure's other members hold them, as an option setting's {@code Value} where its {@code Name} is
      * {@code IAM_ROLE_ARN}. A member with {@code document} holds a JSON document whose
      * keys name the roles, as a launch constraint's {@code Parameters} does by {@code RoleArn} or
-     * {@code LocalRoleName}. A member naming an EC2 instance ({@code instance}) passes the roles of the instance's
-     * profile, and one naming a launch template ({@code launchTemplate}) those of the template's, its
-     * {@code queryKeys} matching each form parameter of the structure and capturing the structure's own as
-     * {@code holder}. A member names nothing while the request names any of the members {@code unless} gives, as a
+     * {@code LocalRoleName}, a document read as YAML while each other member of the request {@code documentYamlWhen}
+     * gives holds one of its values, as an Automation runbook's content names the role it runs with by
+     * {@code assumeRole} in the format its {@code DocumentFormat} names. A member naming an EC2 instance
+     * ({@code instance}) passes the roles of the instance's profile, and one naming a launch template
+     * ({@code launchTemplate}) those of the template's, its {@code queryKeys} matching each form parameter of the
+     * structure and capturing the structure's own
+     * as {@code holder}. A member names nothing while the request names any of the members {@code unless} gives, as a
      * launch configuration made from an instance takes the instance's profile unless it names one, and passes none of
      * the service-linked roles {@code exceptRoles} names under the service-linked path of the service it goes to, as
      * Auto Scaling's default service-linked role. A member naming no role passes the one the table's {@code default}
-     * gives ({@code fallback}), as a self-managed StackSet passes its default administration role.
+     * gives ({@code fallback}), as a self-managed StackSet passes its default administration role. A member naming an
+     * Automation runbook ({@code runbook}) passes the role the runbook's {@code assumeRole} gives.
      */
     record Member(String path, List<Step> steps, Pattern queryKeys, String passedTo, boolean byName,
-                  boolean instanceProfile, boolean taskDefinition, OpenApi openApi, boolean payload,
+                  boolean instanceProfile, String taskDefinition, OpenApi openApi, boolean payload,
                   Pipeline pipeline, Map<String, Set<String>> when, String heldBy, List<DocumentKey> document,
-                  boolean instance, Set<String> unless, Set<String> exceptRoles, LaunchTemplate launchTemplate,
-                  Default fallback) {
+                  Map<String, Set<String>> documentYamlWhen, boolean instance, Set<String> unless,
+                  Set<String> exceptRoles, LaunchTemplate launchTemplate, Default fallback, Runbook runbook) {
 
         /**
          * Whether the member's condition is read beside it in each structure of the request holding it, rather than in
@@ -117,6 +123,14 @@ final class PassedRoleMembers {
     record LaunchTemplate(String id, String name, String version, String appliedTo) {
     }
 
+    /**
+     * The members beside one naming an Automation runbook that give the runbook's version ({@code version}) and the
+     * parameters it runs with ({@code parameters}), and the steps in a parameter's value to the values it gives
+     * ({@code values}; none where the value is their list), as a remediation's {@code StaticValue.Values}.
+     */
+    record Runbook(String version, String parameters, List<Step> values) {
+    }
+
     /** A key of the JSON document a member holds, by its steps in the document, and whether it names a role by name. */
     record DocumentKey(List<Step> steps, boolean byName) {
     }
@@ -140,9 +154,15 @@ final class PassedRoleMembers {
                     String alsoRouteKey) {
     }
 
-    /** The file: the members of each operation read from it, and the operations it says are not read. */
+    /**
+     * The file: the members of each operation read from it, the operations it says are not read, the Automation
+     * runbooks AWS owns, each with the parameter naming the role it runs with ({@code ownedRunbooks}), and the system
+     * variables a runbook names the account ({@code account}) and the partition ({@code partition}) it runs in by
+     * ({@code runbookVariables}).
+     */
     record Table(Map<String, List<Member>> members, Set<String> notRead,
-                 Set<String> namespaces, Set<String> notCovered, Set<String> otherNamespaces) {
+                 Set<String> namespaces, Set<String> notCovered, Set<String> otherNamespaces,
+                 Map<String, String> ownedRunbooks, Map<String, String> runbookVariables) {
     }
 
     private static final class Holder {
@@ -160,6 +180,22 @@ final class PassedRoleMembers {
 
     static Table table() {
         return Holder.TABLE;
+    }
+
+    /**
+     * The parameter naming the role the Automation runbook AWS owns under {@code name} runs with, as the Automation
+     * Runbook Reference describes it; empty for a name AWS owns no such runbook under.
+     */
+    static Optional<String> ownedRunbookRoleParameter(String name) {
+        return Optional.ofNullable(Holder.TABLE.ownedRunbooks().get(name));
+    }
+
+    /**
+     * The Automation system variable a runbook names the account ({@code account}) or the partition
+     * ({@code partition}) it runs in by, as the Automation variables page describes it.
+     */
+    static Map<String, String> runbookVariables() {
+        return Holder.TABLE.runbookVariables();
     }
 
     static Table parse(InputStream in) throws IOException {
@@ -187,7 +223,8 @@ final class PassedRoleMembers {
         return new Table(Map.copyOf(members), Set.copyOf(notRead),
                 Set.copyOf(document.path("namespaces").propertyStream().map(Map.Entry::getKey).toList()),
                 Set.copyOf(document.path("notCovered").propertyStream().map(Map.Entry::getKey).toList()),
-                Set.copyOf(document.path("otherNamespaces").valueStream().map(JsonNodes::asText).toList()));
+                Set.copyOf(document.path("otherNamespaces").valueStream().map(JsonNodes::asText).toList()),
+                textMap(document.path("ownedRunbooks")), textMap(document.path("runbookVariables")));
     }
 
     private static Member member(String operation, JsonNode role) {
@@ -202,6 +239,13 @@ final class PassedRoleMembers {
         JsonNode pipeline = role.path("pipeline");
         JsonNode template = role.path("launchTemplate");
         JsonNode fallback = role.path("default");
+        JsonNode runbook = role.path("runbook");
+        List<Step> runbookValues = runbook.hasNonNull("values") ? steps(JsonNodes.asText(runbook.get("values")))
+                : List.of();
+        if (runbookValues == null) {
+            throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + "'s runbook parameters at "
+                    + JsonNodes.asText(runbook.get("values")) + ", which is no member path");
+        }
         // A member of a structure the request holds is read beside that structure's own members, so it is one of its
         // own, and a resource is named by the request itself.
         if (steps.size() > 1 && (role.path("when").isObject() && steps.get(steps.size() - 1).into() != Into.NONE
@@ -209,8 +253,8 @@ final class PassedRoleMembers {
             throw new IllegalStateException(RESOURCE_NAME + " reads " + operation + " at " + path
                     + " beside a structure or resource it cannot be read beside");
         }
-        // A form carries no OpenAPI definition and no pipeline configuration.
-        Pattern queryKeys = openApi.isObject() || pipeline.isObject() ? null : queryKeys(steps);
+        // A form carries no OpenAPI definition, no pipeline configuration and no runbook, whose services take JSON.
+        Pattern queryKeys = openApi.isObject() || pipeline.isObject() || runbook.isObject() ? null : queryKeys(steps);
         if (template.isObject() && queryKeys != null) {
             // A launch template is a structure, which a form sends as each of its keys under the member's name.
             queryKeys = Pattern.compile("(?<holder>" + queryKeys.pattern() + ")\\.[^.]+");
@@ -218,19 +262,22 @@ final class PassedRoleMembers {
         return new Member(path, steps, queryKeys, passedTo,
                 JsonNodes.asBoolean(role.path("byName"), false),
                 JsonNodes.asBoolean(role.path("instanceProfile"), false),
-                JsonNodes.asBoolean(role.path("taskDefinition"), false), openApi.isObject() ? new OpenApi(
+                JsonNodes.asText(role.path("taskDefinition"), null), openApi.isObject() ? new OpenApi(
                         textMap(openApi.path("operation")), textMap(openApi.path("securityScheme")),
                         JsonNodes.asText(openApi.path("anyMethod"), null)) : null,
                 JsonNodes.asBoolean(role.path("payload"), false),
                 pipeline.isObject() ? pipeline(operation, pipeline) : null, when(role.path("when")),
                 JsonNodes.asText(role.path("heldBy"), null), document(operation, role.path("document")),
+                when(role.path("documentYamlWhen")),
                 JsonNodes.asBoolean(role.path("instance"), false),
                 texts(role.path("unless")), texts(role.path("exceptRoles")),
                 template.isObject() ? new LaunchTemplate(JsonNodes.asText(template.path("id")),
                         JsonNodes.asText(template.path("name")), JsonNodes.asText(template.path("version")),
                         JsonNodes.asText(template.path("appliedTo"), null)) : null,
                 fallback.isObject() ? new Default(JsonNodes.asText(fallback.path("role")),
-                        when(fallback.path("unlessHolds"))) : null);
+                        when(fallback.path("unlessHolds"))) : null,
+                runbook.isObject() ? new Runbook(JsonNodes.asText(runbook.path("version")),
+                        JsonNodes.asText(runbook.path("parameters")), runbookValues) : null);
     }
 
     /** The texts a list holds; none for no list. */

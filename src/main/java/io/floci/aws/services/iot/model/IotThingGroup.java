@@ -16,6 +16,10 @@ public class IotThingGroup {
     private Map<String, String> attributes = new HashMap<>();
     private long version = 1L;
     private Instant creationDate;
+    /** The fleet index query of a dynamic thing group, null for a static one. */
+    private String queryString;
+    private String indexName;
+    private String queryVersion;
 
     public String getThingGroupName() { return thingGroupName; }
     public void setThingGroupName(String thingGroupName) { this.thingGroupName = thingGroupName; }
@@ -37,4 +41,16 @@ public class IotThingGroup {
 
     public Instant getCreationDate() { return creationDate; }
     public void setCreationDate(Instant creationDate) { this.creationDate = creationDate; }
+
+    public String getQueryString() { return queryString; }
+    public void setQueryString(String queryString) { this.queryString = queryString; }
+
+    public String getIndexName() { return indexName; }
+    public void setIndexName(String indexName) { this.indexName = indexName; }
+
+    public String getQueryVersion() { return queryVersion; }
+    public void setQueryVersion(String queryVersion) { this.queryVersion = queryVersion; }
+
+    /** Not a bean getter, so it is not persisted. */
+    public boolean dynamic() { return queryString != null; }
 }

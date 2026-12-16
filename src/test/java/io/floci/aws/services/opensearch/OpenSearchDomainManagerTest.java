@@ -81,6 +81,7 @@ class OpenSearchDomainManagerTest {
     private ContainerBuilder.Builder builder;
     private ContainerDetector containerDetector;
     private PortAllocator portAllocator;
+    private OpenSearchSecurityFronts securityFronts;
     private OpenSearchDomainManager manager;
 
     @BeforeEach
@@ -117,8 +118,9 @@ class OpenSearchDomainManagerTest {
         when(containerBuilder.newContainer(anyString())).thenReturn(builder);
         when(builder.build()).thenReturn(new ContainerSpec("test-image"));
         containerDetector = mock(ContainerDetector.class);
+        securityFronts = mock(OpenSearchSecurityFronts.class);
         manager = new OpenSearchDomainManager(containerBuilder, lifecycleManager,
-                containerDetector, portAllocator, config);
+                containerDetector, portAllocator, securityFronts, config);
     }
 
     @Test
@@ -178,6 +180,98 @@ class OpenSearchDomainManagerTest {
             }
         }
         assertEquals(List.of("config.yml 644", "internal_users.yml 644", "roles_mapping.yml 644"), placed);
+    }
+
+    @Test
+    void aDomainKeptWithASigningKeyStartsItsSigV4FrontOnItsRunningNode() {
+        Domain domain = runsThePlugin(fineGrainedDomain());
+        domain.setSecurityPluginSigningKey("a2V5");
+        List<String> endpointsSeen = new ArrayList<>();
+        Mockito.doAnswer(start -> endpointsSeen.add(start.<Domain>getArgument(0).getEndpoint()))
+                .when(securityFronts).start(domain);
+
+        manager.startDomain(domain);
+
+        assertEquals(List.of("http://172.17.0.5:9200"), endpointsSeen, "the front relays to the node's endpoint");
+    }
+
+    @Test
+    void aDomainKeptWithoutASigningKeyHasNoFront() {
+        manager.startDomain(runsThePlugin(fineGrainedDomain()));
+
+        verify(securityFronts, never()).start(any());
+    }
+
+    @Test
+    void aFrontThatCannotListenTakesTheDomainsNewContainerWithIt() {
+        Domain domain = runsThePlugin(fineGrainedDomain());
+        domain.setSecurityPluginSigningKey("a2V5");
+        doThrow(new IllegalStateException("no port")).when(securityFronts).start(domain);
+
+        assertThrows(IllegalStateException.class, () -> manager.startDomain(domain));
+
+        verify(lifecycleManager).stopAndRemove("container-id", null);
+        verify(portAllocator).release(9400);
+    }
+
+    @Test
+    void aFrontStartedAsShutdownOvertookItStopsAgain() {
+        Domain domain = runsThePlugin(fineGrainedDomain());
+        domain.setSecurityPluginSigningKey("a2V5");
+        Mockito.doAnswer(start -> {
+            manager.markShuttingDown();
+            return null;
+        }).when(securityFronts).start(domain);
+
+        assertThrows(OpenSearchDomainManager.ShuttingDownException.class, () -> manager.startDomain(domain));
+
+        verify(securityFronts, Mockito.atLeastOnce()).stop(domain);
+        verify(lifecycleManager).stopAndRemove("container-id", null);
+    }
+
+    @Test
+    void stoppingOrRemovingADomainStopsItsFront() {
+        Domain stopped = domain("000000000000", "us-east-1");
+        manager.stopDomain(stopped);
+        verify(securityFronts).stop(stopped);
+
+        Domain removed = domain("000000000000", "us-west-2");
+        manager.removeDomainContainers(removed);
+        verify(securityFronts).stop(removed);
+    }
+
+    @Test
+    void aClientReachesADomainWithAFrontOnlyAtItsFront() {
+        Domain plain = domain("000000000000", "us-east-1");
+        plain.setEndpoint("http://172.17.0.5:9200");
+        assertEquals("http://172.17.0.5:9200", manager.clientEndpoint(plain));
+
+        Domain fronted = fineGrainedDomain();
+        fronted.setSecurityPluginSigningKey("a2V5");
+        fronted.setSecurityPluginEnabled(true);
+        fronted.setEndpoint("http://172.17.0.5:9200");
+        assertNull(manager.clientEndpoint(fronted), "not the node's, before its front has a port");
+
+        when(securityFronts.endpoint(fronted)).thenReturn(Optional.of("localhost:9500"));
+        assertEquals("localhost:9500", manager.clientEndpoint(fronted));
+    }
+
+    @Test
+    void aKeptRunningContainerGetsItsFrontAgain() {
+        Domain domain = fineGrainedDomain();
+        domain.setSecurityPluginSigningKey("a2V5");
+        domain.setSecurityPluginEnabled(true);
+        domain.setContainerId("old-id");
+        when(lifecycleManager.adopt(eq("old-id"), eq(List.of(9200)), any())).thenReturn(
+                new ContainerLifecycleManager.ContainerInfo("old-id",
+                        Map.of(9200, new ContainerLifecycleManager.EndpointInfo("172.17.0.9", 9200)),
+                        Map.of(9200, 9411)));
+
+        assertTrue(manager.adoptRunningDomain(domain));
+        verify(securityFronts).start(domain);
+
+        doThrow(new IllegalStateException("no port")).when(securityFronts).start(domain);
+        assertFalse(manager.adoptRunningDomain(domain), "not kept: the restart starts it afresh");
     }
 
     @Test
@@ -957,6 +1051,15 @@ class OpenSearchDomainManagerTest {
         try (OutputStream out = exchange.getResponseBody()) {
             out.write(body);
         }
+    }
+
+    // The domain, with Docker placing the Security plugin's files when its container is created.
+    private Domain runsThePlugin(Domain domain) {
+        when(lifecycleManager.getDockerClient()).thenReturn(mock(DockerClient.class, RETURNS_DEEP_STUBS));
+        when(lifecycleManager.createAndStart(any(ContainerSpec.class), ArgumentMatchers.<Consumer<String>>any()))
+                .thenReturn(new ContainerLifecycleManager.ContainerInfo("container-id", Map.of(
+                        9200, new ContainerLifecycleManager.EndpointInfo("172.17.0.5", 9200))));
+        return domain;
     }
 
     // An OpenSearch domain with fine-grained access control and an internal master user, created while it was opted in.

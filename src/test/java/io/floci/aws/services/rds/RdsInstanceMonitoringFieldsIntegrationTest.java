@@ -3,12 +3,16 @@ package io.floci.aws.services.rds;
 import io.floci.aws.testing.RdsMockProfile;
 import io.quarkus.test.junit.QuarkusTest;
 import io.quarkus.test.junit.TestProfile;
+import io.restassured.response.Response;
 import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
+import java.nio.charset.StandardCharsets;
+
 import static io.floci.aws.testing.RdsRequests.rds;
+import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.containsString;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.not;
@@ -74,6 +78,126 @@ class RdsInstanceMonitoringFieldsIntegrationTest {
                 .body(RESULT + "MaxAllocatedStorage", equalTo("100"))
                 .body(RESULT + "EnabledCloudwatchLogsExports.member[0]", equalTo("postgresql"))
                 .body(RESULT + "EnabledCloudwatchLogsExports.member[1]", equalTo("upgrade"));
+    }
+
+    /** A customer managed key of the KMS service: its id, and the ARN a live account reports for it. */
+    private static String[] createKmsKey() {
+        Response response = given()
+                .header("X-Amz-Target", "TrentService.CreateKey")
+                .contentType("application/x-amz-json-1.1")
+                .body("{\"Description\": \"performance-insights\"}".getBytes(StandardCharsets.UTF_8))
+                .when().post("/").then().statusCode(200).extract().response();
+        return new String[] {response.path("KeyMetadata.KeyId"), response.path("KeyMetadata.Arn")};
+    }
+
+    /** The ARN of the account's default RDS key, as the KMS service reports it for its alias. */
+    private static String defaultRdsKeyArn() {
+        return given()
+                .header("X-Amz-Target", "TrentService.DescribeKey")
+                .contentType("application/x-amz-json-1.1")
+                .body("{\"KeyId\": \"alias/aws/rds\"}".getBytes(StandardCharsets.UTF_8))
+                .when().post("/").then().statusCode(200).extract().path("KeyMetadata.Arn");
+    }
+
+    @Test
+    void createDBInstance_reportsThePerformanceInsightsKeyAsItsArn() {
+        String[] key = createKmsKey();
+        create()
+                .formParam("EnablePerformanceInsights", "true")
+                .formParam("PerformanceInsightsKMSKeyId", key[0])
+                .when().post("/").then().statusCode(200);
+
+        describe()
+                .body(RESULT + "PerformanceInsightsEnabled", equalTo("true"))
+                .body(RESULT + "PerformanceInsightsKMSKeyId", equalTo(key[1]));
+    }
+
+    @Test
+    void createDBInstance_withoutAPerformanceInsightsKey_reportsTheDefaultRdsKey() {
+        create().formParam("EnablePerformanceInsights", "true").when().post("/").then().statusCode(200);
+
+        describe().body(RESULT + "PerformanceInsightsKMSKeyId", equalTo(defaultRdsKeyArn()));
+    }
+
+    @Test
+    void createDBInstance_withoutPerformanceInsights_reportsNoKey() {
+        create().when().post("/").then().statusCode(200);
+
+        describe().body(not(containsString("PerformanceInsightsKMSKeyId")));
+    }
+
+    @Test
+    void createDBInstance_refusesAPerformanceInsightsKeyItCannotUse() {
+        create()
+                .formParam("EnablePerformanceInsights", "true")
+                .formParam("PerformanceInsightsKMSKeyId", "alias/does-not-exist")
+                .when().post("/").then().statusCode(400)
+                .body(containsString("KMSKeyNotAccessibleFault"));
+    }
+
+    @Test
+    void createDBInstance_refusesADisabledPerformanceInsightsKey() {
+        String[] key = createKmsKey();
+        given().header("X-Amz-Target", "TrentService.DisableKey").contentType("application/x-amz-json-1.1")
+                .body(("{\"KeyId\": \"" + key[0] + "\"}").getBytes(StandardCharsets.UTF_8))
+                .when().post("/").then().statusCode(200);
+
+        create().formParam("EnablePerformanceInsights", "true").formParam("PerformanceInsightsKMSKeyId", key[0])
+                .when().post("/").then().statusCode(400).body(containsString("KMSKeyNotAccessibleFault"));
+    }
+
+    @Test
+    void modifyDBInstance_changesThePerformanceInsightsKmsKey() {
+        create().formParam("EnablePerformanceInsights", "true").when().post("/").then().statusCode(200);
+        String[] key = createKmsKey();
+
+        rds("ModifyDBInstance").formParam("DBInstanceIdentifier", ID)
+                .formParam("PerformanceInsightsKMSKeyId", key[0])
+                .formParam("ApplyImmediately", "true")
+                .when().post("/").then().statusCode(200);
+
+        describe().body(RESULT + "PerformanceInsightsKMSKeyId", equalTo(key[1]));
+    }
+
+    @Test
+    void modifyDBInstance_turningPerformanceInsightsOn_reportsTheDefaultRdsKey() {
+        create().when().post("/").then().statusCode(200);
+
+        rds("ModifyDBInstance").formParam("DBInstanceIdentifier", ID)
+                .formParam("EnablePerformanceInsights", "true")
+                .formParam("ApplyImmediately", "true")
+                .when().post("/").then().statusCode(200);
+
+        describe().body(RESULT + "PerformanceInsightsKMSKeyId", equalTo(defaultRdsKeyArn()));
+    }
+
+    @Test
+    void modifyDBInstance_withoutAKey_keepsThePerformanceInsightsKey() {
+        String[] key = createKmsKey();
+        create().formParam("EnablePerformanceInsights", "true")
+                .formParam("PerformanceInsightsKMSKeyId", key[0]).when().post("/").then().statusCode(200);
+
+        rds("ModifyDBInstance").formParam("DBInstanceIdentifier", ID)
+                .formParam("PerformanceInsightsRetentionPeriod", "93")
+                .formParam("ApplyImmediately", "true")
+                .when().post("/").then().statusCode(200);
+
+        describe().body(RESULT + "PerformanceInsightsKMSKeyId", equalTo(key[1]))
+                .body(RESULT + "PerformanceInsightsRetentionPeriod", equalTo("93"));
+    }
+
+    @Test
+    void modifyDBInstance_refusingAKey_appliesNothingOfTheRequest() {
+        create().formParam("EnablePerformanceInsights", "true").formParam("BackupRetentionPeriod", "1")
+                .when().post("/").then().statusCode(200);
+
+        rds("ModifyDBInstance").formParam("DBInstanceIdentifier", ID)
+                .formParam("PerformanceInsightsKMSKeyId", "alias/does-not-exist")
+                .formParam("BackupRetentionPeriod", "7")
+                .formParam("ApplyImmediately", "true")
+                .when().post("/").then().statusCode(400).body(containsString("KMSKeyNotAccessibleFault"));
+
+        describe().body(RESULT + "BackupRetentionPeriod", equalTo("1"));
     }
 
     @Test

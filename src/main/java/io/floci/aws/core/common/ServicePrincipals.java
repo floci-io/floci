@@ -27,8 +27,13 @@ public final class ServicePrincipals {
      * {@code of("s3.amazonaws.com.cn")} both give {@code s3.amazonaws.com}. A name with no known
      * suffix is taken as a bare service name, so {@code rds.application-autoscaling} keeps its
      * dotted form.
+     *
+     * @throws IllegalArgumentException when {@code service} is null: there is no principal to name
      */
     public static String of(String service) {
+        if (service == null) {
+            throw new IllegalArgumentException("A service principal needs a service name");
+        }
         String canonical = canonical(service);
         return canonical.endsWith(UNIVERSAL_SUFFIX) ? canonical : canonical + UNIVERSAL_SUFFIX;
     }
