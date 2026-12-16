@@ -37,7 +37,7 @@ public class SchedulerExecutionRole {
             return Optional.empty();
         }
         AwsArnUtils.Arn owner = AwsArnUtils.parse(schedule.getArn());
-        String groupArn = AwsArnUtils.Arn.of("scheduler", owner.region(), owner.accountId(),
+        String groupArn = new AwsArnUtils.Arn(owner.partition(), "scheduler", owner.region(), owner.accountId(),
                 "schedule-group/" + schedule.getGroupName()).toString();
         return serviceRoles.refusal(schedule.getTarget().getRoleArn(), owner.accountId(),
                 ServicePrincipals.of("scheduler"), groupArn, List.of());
