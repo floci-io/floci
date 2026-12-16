@@ -940,6 +940,10 @@ public final class RequestResources {
                                         UnaryOperator<List<RequestResourceMembers.Resource>> serving,
                                         Supplier<Map<String, String>> sentForm, Supplier<JsonNode> sentBody,
                                         String partition, String region, String accountId) {
+        // CreateTable authorizes request tags on the parent bucket (AWS observations in #11031).
+        if ("s3tables:CreateTable".equals(operation) && "s3tables:TagResource".equals(tagging)) {
+            return List.of();
+        }
         List<RequestResourceMembers.Created> creates = operation == null ? null : table.creates().get(operation);
         List<RequestResourceMembers.Resource> made = operation == null || creates != null ? List.of()
                 : serving.apply(table.operations().getOrDefault(operation, List.of())).stream()

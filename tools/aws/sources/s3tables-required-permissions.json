@@ -1,0 +1,26 @@
+{
+  "_provenance": {
+    "references": [
+      "https://docs.aws.amazon.com/cli/latest/reference/s3tables/create-table.html",
+      "https://docs.aws.amazon.com/cli/latest/reference/s3tables/create-table-bucket.html"
+    ],
+    "resourceScopes": "https://github.com/floci-io/floci/issues/11031"
+  },
+  "required": [
+    {
+      "operation": "CreateTable",
+      "permissions": [
+        {"action": "s3tables:PutTableData", "member": "metadata", "types": ["Table"]},
+        {"action": "s3tables:PutTableEncryption", "member": "encryptionConfiguration"},
+        {"action": "s3tables:PutTableStorageClass", "member": "storageClassConfiguration"}
+      ]
+    },
+    {
+      "operation": "CreateTableBucket",
+      "permissions": [
+        {"action": "s3tables:PutTableBucketEncryption", "member": "encryptionConfiguration"},
+        {"action": "s3tables:PutTableBucketStorageClass", "member": "storageClassConfiguration"}
+      ]
+    }
+  ]
+}

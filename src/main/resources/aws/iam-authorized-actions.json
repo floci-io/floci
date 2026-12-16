@@ -2533,6 +2533,40 @@
         }
       ]
     },
+    "s3tables": {
+      "CreateTable": [
+        {
+          "action": "s3tables:PutTableData",
+          "member": "metadata",
+          "types": [
+            "Table"
+          ],
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3tables:PutTableEncryption",
+          "member": "encryptionConfiguration",
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3tables:PutTableStorageClass",
+          "member": "storageClassConfiguration",
+          "callerPolicyWhenChained": false
+        }
+      ],
+      "CreateTableBucket": [
+        {
+          "action": "s3tables:PutTableBucketEncryption",
+          "member": "encryptionConfiguration",
+          "callerPolicyWhenChained": false
+        },
+        {
+          "action": "s3tables:PutTableBucketStorageClass",
+          "member": "storageClassConfiguration",
+          "callerPolicyWhenChained": false
+        }
+      ]
+    },
     "secretsmanager": {
       "BatchGetSecretValue": [
         {

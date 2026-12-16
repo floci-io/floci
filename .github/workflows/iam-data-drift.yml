@@ -256,6 +256,7 @@ on:
       - 'tools/aws/fetch_s3_api_permissions.py'
       - 'tools/aws/sources/s3-api-permissions.json'
       - 'tools/aws/test_fetch_s3_api_permissions.py'
+      - 'tools/aws/sources/s3tables-required-permissions.json'
       - 'tools/aws/fetch_s3_encryption_context.py'
       - 'tools/aws/sources/s3-encryption-context.json'
       - 'tools/aws/test_fetch_s3_encryption_context.py'

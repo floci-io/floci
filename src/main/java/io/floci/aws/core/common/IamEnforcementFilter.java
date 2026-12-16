@@ -2528,6 +2528,10 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
             return ProtocolErrorResponses.wrappedJson(documented.get().errorWrapperMember(), "AccessDeniedException",
                     message, documented.get().status());
         }
+        // The native S3 Tables API gives a plain ForbiddenException when CreateTable cannot write its metadata.
+        if ("s3tables".equals(credentialScope) && "s3tables:PutTableData".equals(action)) {
+            return ProtocolErrorResponses.restJson("ForbiddenException", "Access Denied", 403);
+        }
         WireProtocol protocol = claimedProtocol(ctx);
         if (ProtocolErrorResponses.isCbor(protocol)) {
             // 403, the status the Kinesis and CloudWatch common errors give AccessDeniedException.
