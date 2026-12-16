@@ -173,7 +173,12 @@ Beyond the members' names, botocore's shapes and documentation say what a member
   and each structure of a top-level list whose structures hold a list documented as overriding a thing's parameters
   ("Any parameters that you specify override the same parameters in the launch template") gives the fields of its
   structures and of each override and its structures (CreateFleet's `LaunchTemplateConfigs[].LaunchTemplateSpecification
-  .LaunchTemplateId`, `LaunchTemplateConfigs[].Overrides[].SubnetId` and `.Placement.GroupName`);
+  .LaunchTemplateId`, `LaunchTemplateConfigs[].Overrides[].SubnetId` and `.Placement.GroupName`), and so does each
+  structure of a list documented as given instead of such a list ("If you specify LaunchSpecifications, you can't
+  specify LaunchTemplateConfigs"), its fields, its structures' and each structure of its lists'; both also one step
+  inside a top-level structure (RequestSpotFleet's `SpotFleetRequestConfig`). A launch's field names a type by its
+  documentation too, as a launch's own member does (`LaunchSpecifications[].KeyName`, "The name of the key pair"), and
+  each of a launch's fields named as a type's variable names one of its own (a spot fleet's subnets);
 - the id a create answers beside another type's ARN is that type's (`RunJobFlow`: `JobFlowId`, `ClusterArn`), an
   account id member fills a type's `AccountId`, a member qualified by the type's name fills it first
   (`SnapshotClusterIdentifier` for a snapshot), and a variable the reference names `ResourceId` is the type's own
@@ -2088,19 +2093,25 @@ def documented_members(models: dict[str, dict], operation: str) -> dict[str, dic
                 continue
             shape = model["shapes"][member["shape"]]
             entries = [(name, member, shape)]
+            launches = []
             if shape["type"] == "structure" and member.get("location") in BODY_LOCATIONS:
                 entries += [(f"{name}.{field}", nested, model["shapes"][nested["shape"]])
                             for field, nested in shape.get("members", {}).items()]
+                for field, nested in shape.get("members", {}).items():
+                    launches += overriding_fields(model, f"{name}.{field}", model["shapes"][nested["shape"]])
+                    launches += launches_instead(model, f"{name}.", shape, field)
             if member.get("location") in BODY_LOCATIONS:
-                entries += overriding_fields(model, name, shape)
-            for path, item, item_shape in entries:
+                launches += overriding_fields(model, name, shape)
+                launches += launches_instead(model, "", model["shapes"][spec["input"]["shape"]], name)
+            launched = {path for path, _, _ in launches}
+            for path, item, item_shape in entries + launches:
                 strings = _strings(model, item_shape)
                 # A list inside a structure (`InstanceSpecification.ExcludeDataVolumeIds`) is no path the vendored
                 # file or its reader takes, so it names nothing.
                 if strings is None or "." in path and strings:
                     continue
                 element = model["shapes"][item_shape["member"]["shape"]] if item_shape["type"] == "list" else item_shape
-                found.setdefault(path, {"path": path + strings, "nested": "." in path,
+                found.setdefault(path, {"path": path + strings, "nested": "." in path, "launch": path in launched,
                                         "lead": _without_service_name(_lead(item.get("documentation")
                                                                             or item_shape.get("documentation")), model),
                                         "text": _lead_text(item.get("documentation")
@@ -2109,6 +2120,43 @@ def documented_members(models: dict[str, dict], operation: str) -> dict[str, dic
                                             r"(?:^|\. )this value is an amazon resource name \(arn\)\.",
                                             _lead_text(item.get("documentation") or item_shape.get("documentation")))),
                                         "pattern": element.get("pattern") or ""})
+    return found
+
+
+# A list of structures documented as given instead of another, RequestSpotFleet's `LaunchSpecifications`: "If you
+# specify LaunchSpecifications, you can't specify LaunchTemplateConfigs".
+INSTEAD_OF_RE = r"\bif you specify {own}, you can(?:'|no)t specify {other}\b"
+
+
+def launches_instead(model: dict, prefix: str, structure: dict, field: str) -> list[tuple[str, dict, dict]]:
+    """The fields each launch takes from each structure of the list `field` of `structure`, under `prefix`, documented
+    as given instead of a sibling list whose structures the request launches from (`overriding_fields`,
+    `INSTEAD_OF_RE`):
+    the fields of each structure (RequestSpotFleet's `SpotFleetRequestConfig.LaunchSpecifications[].ImageId`), of its
+    structures (`.Placement.GroupName`) and of each structure each of its lists holds (`.SecurityGroups[].GroupId`),
+    each with its botocore member and shape; none for any other list."""
+    shapes = model["shapes"]
+    members = structure.get("members", {})
+    shape = shapes[members[field]["shape"]]
+    element = shapes[shape["member"]["shape"]] if shape["type"] == "list" else None
+    if element is None or element["type"] != "structure":
+        return []
+    text = _lead_text(members[field].get("documentation"))
+    if not any(re.search(INSTEAD_OF_RE.format(own=re.escape(field.lower()), other=re.escape(other.lower())), text)
+               and overriding_fields(model, prefix + other, shapes[ref["shape"]])
+               for other, ref in members.items() if other != field):
+        return []
+
+    def leaves(path: str, inner: dict) -> list[tuple[str, dict, dict]]:
+        return [(f"{path}.{name}", ref, shapes[ref["shape"]]) for name, ref in inner.get("members", {}).items()]
+
+    found = leaves(f"{prefix}{field}[]", element)
+    for name, ref in element.get("members", {}).items():
+        inner = shapes[ref["shape"]]
+        if inner["type"] == "structure":
+            found += leaves(f"{prefix}{field}[].{name}", inner)
+        elif inner["type"] == "list" and shapes[inner["member"]["shape"]]["type"] == "structure":
+            found += leaves(f"{prefix}{field}[].{name}[]", shapes[inner["member"]["shape"]])
     return found
 
 
@@ -2306,6 +2354,10 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
                 if aliased and (related(aliased, stem(variable)) or related(aliased, kind_stem)) \
                         and compatible(field, variable) and not names_another_type(fact["lead"], kind, kinds, formats):
                     candidates.append(("fill", fact["path"]))
+                # A launch's field is a parameter of the launch, documented as a launch's own member is: a spot
+                # fleet's `LaunchSpecifications[].KeyName`, "The name of the key pair", as RunInstances' `KeyName`.
+                elif fact["launch"] and doc_names(fact["lead"], kind, formats) and compatible(field, variable):
+                    candidates.append(("fill", fact["path"]))
             elif doc_names(fact["lead"], kind, formats):
                 said = doc_kind(fact["lead"]) or kind_of(field)
                 # "Identifier" can mean a name; an explicitly named member cannot fill a generated id.
@@ -2324,6 +2376,16 @@ def with_documented(operation: str, types: list[str], formats: dict[str, str], m
                 candidates.append(("fill", fact["path"]))
             elif variable == "AccountId" and path in accounts:
                 candidates.append(("fill", fact["path"]))
+        # Each launch's field named as the variable names a resource of the type the launch uses: a spot fleet's
+        # subnet in each launch specification, in each of its network interfaces and in each template's override.
+        exact = [path for how, path in candidates if how == "fill" and facts[path.removesuffix("[]")]["launch"]
+                 and path.removesuffix("[]").split(".")[-1] == variable]
+        if current is None and len(candidates) > 1 and len(exact) == len(candidates):
+            for path in exact:
+                resources.append({"type": kind, "fill": {variable: path}})
+                if selecting:
+                    resources += exclusive_name_find(models, name, kind, formats, facts, path)
+            continue
         if len(candidates) != 1:
             continue
         how, path = candidates[0]
@@ -7605,20 +7667,26 @@ def render(document: dict) -> str:
 # Gates
 # --------------------------------------------------------------------------- #
 PATH_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\[])?$")
+# A list of structures read below may be a field of a top-level structure, one step before it: RequestSpotFleet's
+# `SpotFleetRequestConfig.LaunchSpecifications[].ImageId`; a list of strings there is still none.
+IN_STRUCTURE = r"(?:[A-Za-z][A-Za-z0-9_]*\.(?=[A-Za-z][A-Za-z0-9_]*\[]\.))?"
 # A member a service finds a resource by: one list, a value at any depth of structures
 # (`AlternateIdentifier.ExternalId.Id`), or one at any depth of each of a list's structures
 # (`LaunchTemplateConfigs[].LaunchTemplateSpecification.LaunchTemplateName`).
-FIND_PATH_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\[](\.[A-Za-z][A-Za-z0-9_]*)*|(\.[A-Za-z][A-Za-z0-9_]*)*)$")
+FIND_PATH_RE = re.compile(r"^" + IN_STRUCTURE
+                          + r"[A-Za-z][A-Za-z0-9_]*(\[](\.[A-Za-z][A-Za-z0-9_]*)*|(\.[A-Za-z][A-Za-z0-9_]*)*)$")
 # A member a resource is named `when` or `unless` it has a value by: a value at any depth of structures, or one of
 # each of a list's structures, which holds for each of them apart beside a find by that list.
-WHEN_PATH_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\[](\.[A-Za-z][A-Za-z0-9_]*)+|(\.[A-Za-z][A-Za-z0-9_]*)*)$")
+WHEN_PATH_RE = re.compile(r"^" + IN_STRUCTURE
+                          + r"[A-Za-z][A-Za-z0-9_]*(\[](\.[A-Za-z][A-Za-z0-9_]*)+|(\.[A-Za-z][A-Za-z0-9_]*)*)$")
 # A member of a request's body at any depth, as `body_only_identifiers` writes it: `Delete.Objects[].Key`.
 BODY_PATH_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\[])?(\.[A-Za-z][A-Za-z0-9_]*(\[])?)*$")
 # A member filling a variable may also be a field of a structure, or of a structure inside one, or of each element of
 # a list of structures, one value for each, or each of a list each element holds (`NetworkInterfaces[].Groups[]`), or a
 # field of each structure of that list or of a structure inside it (`LaunchTemplateConfigs[].Overrides[].SubnetId`,
 # `LaunchTemplateConfigs[].Overrides[].Placement.GroupName`).
-FILL_PATH_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\[]|\[]\.[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*"
+FILL_PATH_RE = re.compile(r"^" + IN_STRUCTURE
+                          + r"[A-Za-z][A-Za-z0-9_]*(\[]|\[]\.[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*"
                           r"|\[](\.[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)?)?)?|\{}"
                           r"|\{}\.[A-Za-z][A-Za-z0-9_]*|(\.[A-Za-z][A-Za-z0-9_]*){1,2})?$")
 # ARN paths can traverse structures, array elements ([]) and map values ({}).

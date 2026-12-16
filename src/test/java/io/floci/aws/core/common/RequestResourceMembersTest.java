@@ -47,7 +47,9 @@ class RequestResourceMembersTest {
 
     /**
      * A resource may be named when a field of a structure has a value, and when a field of each of a list's structures
-     * has one only beside a find by a field of that list's structures, which is read for each of them apart.
+     * has one only beside a find by a field of that list's structures, which is read for each of them apart; that list
+     * may be a field of a top-level structure (RequestSpotFleet's
+     * {@code SpotFleetRequestConfig.LaunchTemplateConfigs}).
      */
     @Test
     void aResourceIsNamedWhenAFieldOfEachOfAListsStructuresHasAValueOnlyBesideAFindByThatList() throws Exception {
@@ -60,7 +62,19 @@ class RequestResourceMembersTest {
         assertEquals(Map.of("Configs[].Spec.Id", List.of("")), read.when());
         assertEquals("Spec.Name", parse(templates(nested)).operations().get("ec2:CreateFleet").getFirst().find()
                 .getFirst().path());
+        String inStructure = "{\"type\": \"launch-template\", \"fill\": {}, "
+                + "\"find\": [\"Fleet.Configs[].Spec.Name\"], \"when\": {\"Fleet.Configs[].Spec.Id\": [null]}}";
+        RequestResourceMembers.Resource deeper = parse(templates(inStructure)).operations().get("ec2:CreateFleet")
+                .getFirst();
+        assertEquals("Fleet.Configs[].Spec.Name", deeper.find().getFirst().path());
+        RequestResourceMembers.Listed listed = RequestResourceMembers.listed(deeper.find().getFirst());
+        assertEquals("Fleet.Configs", listed.name());
+        assertEquals("Configs[].Spec.Name", listed.list().path());
         for (String refused : List.of(
+                "{\"type\": \"launch-template\", \"fill\": {}, \"find\": [\"Fleet.Configs[].Spec.Name\"], "
+                        + "\"when\": {\"Configs[].Spec.Id\": [null]}}",
+                "{\"type\": \"launch-template\", \"fill\": {}, \"find\": [\"Configs[].Spec.Name\"], "
+                        + "\"when\": {\"Fleet.Configs[].Spec.Id\": [null]}}",
                 "{\"type\": \"launch-template\", \"fill\": {}, \"find\": [\"Spec.Name\"], "
                         + "\"when\": {\"Configs[].Spec.Id\": [null]}}",
                 "{\"type\": \"launch-template\", \"fill\": {}, \"find\": [\"Others[].Spec.Name\"], "
@@ -782,6 +796,13 @@ class RequestResourceMembersTest {
             assertThrows(IllegalStateException.class, () -> parse(document(formats,
                     "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"" + bad + "\"}}")), bad);
         }
+        // A field of each of the structures of a list inside a top-level structure fills one (RequestSpotFleet's
+        // `SpotFleetRequestConfig.LaunchSpecifications[].ImageId`); a list of strings there does not, as above.
+        assertEquals(Map.of("ThingName", new Member("Fleet", false, new Member("Specs", true,
+                        new Member("Groups", true, new Member("Name", false))))),
+                parseUnchecked(document(formats,
+                        "{\"type\":\"thing\",\"fill\":{\"ThingName\":\"Fleet.Specs[].Groups[].Name\"}}"))
+                        .operations().get("a:Op").getFirst().fill());
         // A field of each structure a list of each of a list's structures holds fills a variable, or a field of a
         // structure inside it (CreateFleet's `LaunchTemplateConfigs[].Overrides[].Placement.GroupName`).
         assertEquals(Map.of("ThingName", new Member("A", true, new Member("Items", true,
