@@ -30,7 +30,8 @@ class Ec2R6gCatalogIntegrationTest {
     @CsvSource({
             "r6g.large, 2, 16384, 3, 10, 0",
             "r6g.xlarge, 4, 32768, 4, 15, 0",
-            "r6gd.large, 2, 16384, 3, 10, 118"
+            "r6gd.large, 2, 16384, 3, 10, 118",
+            "r6gd.xlarge, 4, 32768, 4, 15, 237"
     })
     void describesMemoryOptimizedGravitonType(String name, int vcpus, long memoryMiB,
                                               int interfaces, int addresses, long storageGB) {
@@ -52,7 +53,7 @@ class Ec2R6gCatalogIntegrationTest {
                 assertEquals(storageGB, type.instanceStorageInfo().totalSizeInGB());
                 assertEquals("required", type.instanceStorageInfo().nvmeSupportAsString());
                 assertThat(type.instanceStorageInfo().disks(), contains(DiskInfo.builder()
-                        .count(1).sizeInGB(118L).type("ssd").build()));
+                        .count(1).sizeInGB(storageGB).type("ssd").build()));
             } else {
                 assertNull(type.instanceStorageInfo());
             }
@@ -62,7 +63,7 @@ class Ec2R6gCatalogIntegrationTest {
     @ParameterizedTest
     @ValueSource(strings = {"Windows", "Windows (Amazon VPC)", "Linux/UNIX"})
     void spotHistoryListsOnlyTypesSupportingTheProduct(String product) {
-        List<String> types = List.of("r5.large", "r6g.large", "r6g.xlarge", "r6gd.large");
+        List<String> types = List.of("r5.large", "r6g.large", "r6g.xlarge", "r6gd.large", "r6gd.xlarge");
         try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.EU_WEST_1)) {
             List<String> offered = ec2.describeSpotPriceHistory(r -> r.instanceTypesWithStrings(types)
                             .availabilityZone("eu-west-1a").productDescriptions(product))
@@ -74,7 +75,7 @@ class Ec2R6gCatalogIntegrationTest {
 
     @Test
     void listsGravitonAndX86OfferingsAcrossAvailabilityZones() {
-        List<String> names = List.of("r5.large", "r6g.large", "r6g.xlarge", "r6gd.large");
+        List<String> names = List.of("r5.large", "r6g.large", "r6g.xlarge", "r6gd.large", "r6gd.xlarge");
         List<String> zones = List.of("eu-west-1a", "eu-west-1b", "eu-west-1c");
         try (Ec2Client ec2 = AwsTestClients.create(Ec2Client.builder(), "test", Region.EU_WEST_1)) {
             List<InstanceTypeOffering> offerings = ec2.describeInstanceTypeOfferings(r -> r
