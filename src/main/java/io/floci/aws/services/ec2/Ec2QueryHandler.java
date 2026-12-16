@@ -1013,7 +1013,7 @@ public class Ec2QueryHandler {
                         launchTemplateData.getCreditSpecification().getCpuCredits());
             }
             imageId = firstNonBlank(imageId, taken.getImageId());
-            instanceType = firstNonBlank(instanceType, launchTemplateData.getInstanceType());
+            instanceType = Ec2LaunchTemplateInputs.instanceType(p, taken);
             keyName = firstNonBlank(keyName, taken.getKeyName());
             if (userDataEncoded == null || userDataEncoded.isBlank()) {
                 userData = launchTemplateData.getUserData();
@@ -1076,10 +1076,7 @@ public class Ec2QueryHandler {
         // The request's EbsOptimized wins over a launch template's. Applied after the launch, on this
         // API path only: CloudFormation, Auto Scaling and Fleet launches still read false. Passing it
         // into Ec2Service.runInstances would cover all of them.
-        Boolean ebsOptimized = boolParam(p, "EbsOptimized");
-        if (ebsOptimized == null && launchTemplateData != null) {
-            ebsOptimized = launchTemplateData.getEbsOptimized();
-        }
+        Boolean ebsOptimized = Ec2LaunchTemplateInputs.ebsOptimized(p, taken);
         if (ebsOptimized != null) {
             for (Instance inst : res.getInstances()) {
                 service.modifyInstanceAttribute(region, inst.getInstanceId(), "ebsOptimized", ebsOptimized.toString());

@@ -13,7 +13,8 @@ import static io.floci.aws.services.ec2.Ec2QueryProtocol.intParam;
 /**
  * What RunInstances takes from its launch template beside the request's own parameters, read by the launch and by its
  * authorization alike, so that IAM checks the resources the launch applies: the template's image, key pair, security
- * groups, primary network interface and capacity reservation, each where the request gives none of its own. A
+ * groups, primary network interface and capacity reservation, and the instance type and EBS optimization of the
+ * instances it makes, each where the request gives none of its own. A
  * template's other resources (its placement group, license configurations, other interfaces) are not applied by the
  * launch, and are not taken, nor are its security groups or subnet where the launch uses an existing interface, which
  * brings its own ({@code Ec2Service.runInstances}).
@@ -28,8 +29,8 @@ final class Ec2LaunchTemplateInputs {
      * where the request gives none that is not blank; the template's security groups (its own, else its interfaces')
      * where the request gives none ({@link #requestSecurityGroupIds}) and the launch uses no existing interface; its
      * primary interface, without its groups, which travel as the launch's, and without its subnet where it names an
-     * existing interface, where the request sends no interface; and its capacity reservation where the request sends
-     * none.
+     * existing interface, where the request sends no interface; its capacity reservation where the request sends
+     * none; and its instance type and EBS optimization where the request gives none that is not blank.
      */
     static LaunchTemplateData taken(LaunchTemplateData template, MultivaluedMap<String, String> request) {
         LaunchTemplateData taken = new LaunchTemplateData();
@@ -57,6 +58,12 @@ final class Ec2LaunchTemplateInputs {
         }
         if (request.keySet().stream().noneMatch(name -> name.startsWith("CapacityReservationSpecification."))) {
             taken.setCapacityReservationSpecification(template.getCapacityReservationSpecification());
+        }
+        if (!isSet(request.getFirst("InstanceType"))) {
+            taken.setInstanceType(template.getInstanceType());
+        }
+        if (boolParam(request, "EbsOptimized") == null) {
+            taken.setEbsOptimized(template.getEbsOptimized());
         }
         return taken;
     }
@@ -150,6 +157,25 @@ final class Ec2LaunchTemplateInputs {
         Ec2Service.requireValidLaunchDevices(own);
         return LaunchTemplateData.BlockDeviceMapping.merge(template.getBlockDeviceMappings(),
                 Ec2Service.spelledAs(template.getBlockDeviceMappings(), own));
+    }
+
+    /**
+     * The instance type a launch applies: its own, else its launch template's ({@link #taken}), else none, for
+     * {@link Ec2Service#runInstances} to give its default. The launch and IAM's check of the instances it makes both
+     * read it here, so they agree.
+     */
+    static String instanceType(MultivaluedMap<String, String> request, LaunchTemplateData taken) {
+        String own = request.getFirst("InstanceType");
+        return isSet(own) || taken == null ? own : taken.getInstanceType();
+    }
+
+    /**
+     * The EBS optimization a launch applies: its own, else its launch template's ({@link #taken}), else null where
+     * neither gives one. Read by the launch and by IAM's check of the instances it makes, as {@link #instanceType} is.
+     */
+    static Boolean ebsOptimized(MultivaluedMap<String, String> request, LaunchTemplateData taken) {
+        Boolean own = boolParam(request, "EbsOptimized");
+        return own != null || taken == null ? own : taken.getEbsOptimized();
     }
 
     private static boolean isSet(String value) {
