@@ -590,7 +590,7 @@ operand    := path | literal | array | call
 array      := '[' [operand (',' operand)*] ']'
 call       := topic() | topic(<segment>) | startswith(operand, operand) | endswith(operand, operand)
             | clientid() | timestamp() | accountid() | newuuid() | isNull(operand) | isUndefined(operand)
-            | parse_time('<pattern>', operand)
+            | parse_time(operand, operand [, operand])
 path       := identifier ('.' identifier)*
 literal    := 'string' | "string" | number | TRUE | FALSE | NULL
 ```
@@ -602,10 +602,9 @@ Semantics:
 - `clientid()` is the MQTT client that published the message, or `N/A` for an IoT Data `Publish`
   over HTTP and for a device shadow event, as on AWS. `accountid()` is the account that owns the rule. `timestamp()` is the
   current time in milliseconds since the epoch. `newuuid()` is a fresh random UUID.
-- `parse_time(pattern, t)` prints the millisecond timestamp `t` in UTC with a numeric date pattern, as
-  AWS does, so `parse_time("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", timestamp())` is the current time in
-  ISO 8601. `t` may be a numeric string, and a fraction is dropped. Any other `t` makes the result
-  undefined.
+- `parse_time(pattern, t[, zone])` prints the millisecond timestamp `t` with a Joda-Time pattern and
+  English names, in UTC unless `zone` names another time zone. `t` is a number or a numeric string, and
+  its fraction is dropped. Any other `t`, an invalid pattern or an unknown zone makes the result undefined.
 - `isNull(x)` is true only for a JSON `null`, `isUndefined(x)` only for a missing field or an
   undefined expression. Neither is ever undefined itself.
 - `x IN y` is true when the array `y` holds a value equal to `x` under the equality rules below,
@@ -663,8 +662,6 @@ Current limitations:
   rest of the AWS function list; arithmetic; array indexing; `CASE`; `SELECT VALUE`; object
   literals; the `SET` clause; `EXISTS` subqueries; and `${}` substitution templates in action
   fields. A rule using any of them takes the unparsed path described above.
-- `parse_time` takes only its two-argument form, so the result is always in UTC, and a literal pattern
-  of the numeric fields `y`, `M`, `d`, `H`, `h`, `m`, `s` and `S`. Anything else takes the unparsed path.
 - `awsIotSqlVersion` is stored and echoed back but not acted on. The versions differ in how
   `SELECT *` treats arrays, which Floci does not model.
 - Less common AWS IoT rule action types are follow-up scope.

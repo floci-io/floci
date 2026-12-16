@@ -18,14 +18,12 @@ import io.floci.aws.services.iot.rules.RuleSql.Projection;
 import io.floci.aws.services.iot.rules.RuleSql.SelectAll;
 
 import java.math.BigDecimal;
-import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
-import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -43,7 +41,7 @@ import java.util.stream.Stream;
  * array      := '[' [operand (',' operand)*] ']'
  * call       := topic '(' [integer] ')' | (startswith | endswith) '(' operand ',' operand ')'
  *             | (clientid | timestamp | accountid | newuuid) '(' ')' | (isNull | isUndefined) '(' operand ')'
- *             | parse_time '(' string ',' operand ')'
+ *             | parse_time '(' operand ',' operand [',' operand] ')'
  * path       := identifier ('.' identifier)*
  * literal    := 'string' | "string" | number | TRUE | FALSE | NULL
  * </pre>
@@ -69,11 +67,8 @@ public final class RuleSqlParser {
                     new Signature("topic", 0, 1), new Signature("startswith", 2, 2), new Signature("endswith", 2, 2),
                     new Signature("clientid", 0, 0), new Signature("timestamp", 0, 0), new Signature("accountid", 0, 0),
                     new Signature("newuuid", 0, 0), new Signature("isNull", 1, 1), new Signature("isUndefined", 1, 1),
-                    new Signature("parse_time", 2, 2))
+                    new Signature("parse_time", 2, 3))
             .collect(Collectors.toMap(signature -> signature.name().toLowerCase(Locale.ROOT), Function.identity()));
-
-    /** A {@code parse_time} pattern outside its quoted text: numeric date and time fields and plain separators. */
-    private static final Pattern TIME_FIELDS = Pattern.compile("[yMdHhmsS0-9 :/.,_-]+");
 
     private final List<Token> tokens;
     private int index;
@@ -291,31 +286,12 @@ public final class RuleSqlParser {
         if (signature.name().equals("topic") && !arguments.isEmpty()) {
             validateTopicSegment(arguments.getFirst(), name);
         }
-        if (signature.name().equals("parse_time")) {
-            validateTimePattern(arguments.getFirst(), name);
-        }
         return new Call(signature.name(), arguments);
     }
 
     private void validateTopicSegment(Expr argument, Token name) {
         if (!(argument instanceof Literal literal) || !literal.value().isIntegralNumber() || JsonNodes.asLong(literal.value(), 0L) < 1) {
             throw fail("topic() takes no argument or a segment number starting at 1", name);
-        }
-    }
-
-    private void validateTimePattern(Expr argument, Token name) {
-        String reason = "parse_time() takes a string pattern of the numeric fields y, M, d, H, h, m, s and S";
-        String pattern = argument instanceof Literal literal && literal.value().isString()
-                ? literal.value().stringValue(null)
-                : "";
-        String fields = pattern.replaceAll("'[^']*'", " ");
-        if (!TIME_FIELDS.matcher(fields).matches() || fields.contains("MMM")) {
-            throw fail(reason, name);
-        }
-        try {
-            DateTimeFormatter.ofPattern(pattern, Locale.ROOT);
-        } catch (IllegalArgumentException e) {
-            throw fail(reason, name);
         }
     }
 

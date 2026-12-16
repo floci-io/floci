@@ -52,7 +52,9 @@ class RuleSqlFunctionsTest {
             "d/M/yy h:mm           | 3/2/09 2:05",
             "HH'h'mm 'o''clock'    | 14h05 o'clock",
             "ss.SSS                | 06.007",
-            "ss.SSSSSS             | 06.007000"
+            "ss.SSSSSS             | 06.007000",
+            "MMM EEE a             | Feb Tue PM",
+            "ddd                   | 003"
     })
     void parseTimePrintsAPayloadTimestampInUtcWithThePattern(String pattern, String expected) throws Exception {
         assertEquals(expected, json(evaluate("SELECT parse_time(\"" + pattern + "\", ts) AS t FROM 'a/b'",
@@ -60,9 +62,22 @@ class RuleSqlFunctionsTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"'yyyy', missing", "'yyyy', 'soon'", "'yyyy', TRUE", "'yyyy', NULL"})
+    @CsvSource(delimiter = '|', quoteCharacter = '"', value = {
+            "'yyyy-MM-dd HH:mm ZZ', ts, 'America/New_York' | 2016-12-15 13:07 -05:00",
+            "f, ts, z                                       | 2016 13:07",
+            "'yyyy-MM-dd', 253402300800000                  | 10000-01-01"
+    })
+    void parseTimePrintsWithThePatternInTheZone(String arguments, String expected) throws Exception {
+        assertEquals(expected, json(evaluate("SELECT parse_time(" + arguments + ") AS t FROM 'a/b'", MQTT,
+                "{\"f\":\"yyyy HH:mm\",\"ts\":1481825251155,\"z\":\"America/New_York\"}")).get("t").stringValue());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"'b', ts", "'', ts", "quote, ts", "missing, ts", "'yyyy', ts, 'Nope/Zone'", "'yyyy', missing",
+            "'yyyy', 'soon'", "'yyyy', TRUE", "'yyyy', NULL"})
     void parseTimeIsUndefinedForAnInvalidArgument(String arguments) {
-        assertEquals("{}", text(evaluate("SELECT parse_time(" + arguments + ") AS t FROM 'a/b'", MQTT, "{}")));
+        assertEquals("{}", text(evaluate("SELECT parse_time(" + arguments + ") AS t FROM 'a/b'", MQTT,
+                "{\"ts\":1481825251155,\"quote\":\"'\"}")));
     }
 
     @ParameterizedTest

@@ -17,6 +17,8 @@ import io.floci.aws.services.iot.rules.RuleSql.Payload;
 import io.floci.aws.services.iot.rules.RuleSql.Projection;
 import io.floci.aws.services.iot.rules.RuleSql.SelectAll;
 import org.jboss.logging.Logger;
+import org.joda.time.DateTimeZone;
+import org.joda.time.format.DateTimeFormat;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
@@ -32,9 +34,6 @@ import tools.jackson.databind.node.StringNode;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
-import java.time.Instant;
-import java.time.ZoneOffset;
-import java.time.format.DateTimeFormatter;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
@@ -199,20 +198,24 @@ public final class RuleSqlEvaluator {
         return index < 1 || index > segments.length ? null : StringNode.valueOf(segments[(int) index - 1]);
     }
 
-    /** A timestamp in milliseconds since the epoch, printed in UTC with the pattern the parser accepted. */
+    /** Prints a millisecond timestamp in UTC or the given zone. An invalid argument makes the result Undefined. */
     private JsonNode parseTime(Call call, RuleSqlContext context, ObjectNode document) {
-        if (!(call.arguments().getFirst() instanceof Literal pattern)) {
-            return null;
-        }
+        String pattern = text(value(call.arguments().get(0), context, document));
         JsonNode timestamp = value(call.arguments().get(1), context, document);
         BigDecimal millis = timestamp == null ? null : decimal(timestamp);
-        if (millis == null) {
+        String zone = call.arguments().size() < 3 ? "UTC" : text(value(call.arguments().get(2), context, document));
+        if (pattern == null || millis == null || zone == null) {
             return null;
         }
-        DateTimeFormatter formatter = DateTimeFormatter.ofPattern(pattern.value().stringValue(null), Locale.ROOT);
-        // Like AWS, longValue drops the fraction and wraps a timestamp beyond a long.
-        Instant instant = Instant.ofEpochMilli(millis.longValue());
-        return StringNode.valueOf(formatter.format(instant.atOffset(ZoneOffset.UTC)));
+        try {
+            // Joda-Time and not java.time, because AWS reads the pattern as a Joda-Time pattern.
+            // Like AWS, longValue drops the fraction and wraps a timestamp beyond a long.
+            return StringNode.valueOf(DateTimeFormat.forPattern(pattern).withLocale(Locale.ENGLISH)
+                    .withZone(DateTimeZone.forID(zone)).print(millis.longValue()));
+        } catch (IllegalArgumentException | UnsupportedOperationException e) {
+            LOG.debugv("parse_time is Undefined for pattern {0} and zone {1}: {2}", pattern, zone, e.getMessage());
+            return null;
+        }
     }
 
     private JsonNode stringPredicate(Call call, RuleSqlContext context, ObjectNode document) {
