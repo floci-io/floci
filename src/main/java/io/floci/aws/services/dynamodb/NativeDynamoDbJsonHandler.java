@@ -95,19 +95,22 @@ public class NativeDynamoDbJsonHandler {
     private final boolean randomizeOrder;
     private final DynamoDbPartiQLHandler partiQLHandler;
     private final DynamoDbBulkOperationService bulkOperations;
+    private final DynamoDbReplicaAutoScalingService replicaAutoScaling;
     private final Object importLock = new Object();
 
     @Inject
     public NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, NativeDynamoDbTableService tableService,
                                      ObjectMapper objectMapper, EmulatorConfig config,
-                                     DynamoDbBulkOperationService bulkOperations) {
+                                     DynamoDbBulkOperationService bulkOperations,
+                                     DynamoDbReplicaAutoScalingService replicaAutoScaling) {
         this(dynamoDbService, tableService, objectMapper, config,
-                config.services().dynamodb().randomizeAttributeOrder(), bulkOperations);
+                config.services().dynamodb().randomizeAttributeOrder(), bulkOperations, replicaAutoScaling);
     }
 
     private NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, NativeDynamoDbTableService tableService,
                                       ObjectMapper objectMapper, EmulatorConfig config, boolean randomizeOrder,
-                                      DynamoDbBulkOperationService bulkOperations) {
+                                      DynamoDbBulkOperationService bulkOperations,
+                                      DynamoDbReplicaAutoScalingService replicaAutoScaling) {
         this.dynamoDbService = dynamoDbService;
         this.tableService = tableService;
         this.objectMapper = objectMapper;
@@ -115,13 +118,14 @@ public class NativeDynamoDbJsonHandler {
         this.randomizeOrder = randomizeOrder;
         this.partiQLHandler = new DynamoDbPartiQLHandler(dynamoDbService, objectMapper);
         this.bulkOperations = bulkOperations;
+        this.replicaAutoScaling = replicaAutoScaling;
     }
 
     /** Package-private constructor for testing. */
     NativeDynamoDbJsonHandler(DynamoDbService dynamoDbService, DynamoDbStreamService dynamoDbStreamService,
                               KinesisService kinesisService, ObjectMapper objectMapper) {
         this(dynamoDbService, new NativeDynamoDbTableService(dynamoDbService, dynamoDbStreamService, kinesisService),
-                objectMapper, null, false, null);
+                objectMapper, null, false, null, null);
     }
 
     private <T> T withShuffledFailureItem(Supplier<T> call) {
@@ -183,6 +187,10 @@ public class NativeDynamoDbJsonHandler {
             case "DescribeGlobalTable" -> handleDescribeGlobalTable(request, region);
             case "UpdateGlobalTable" -> handleUpdateGlobalTable(request, region);
             case "ListGlobalTables" -> handleListGlobalTables(request, region);
+            case "DescribeTableReplicaAutoScaling" ->
+                    Response.ok(replicaAutoScaling.describe(request, region)).build();
+            case "UpdateTableReplicaAutoScaling" ->
+                    Response.ok(replicaAutoScaling.update(request, region)).build();
             case "DescribeExport" -> handleDescribeExport(request, region);
             case "ListExports" -> handleListExports(request, region);
             case "ImportTable" -> handleImportTable(request, region);

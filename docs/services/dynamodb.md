@@ -92,6 +92,8 @@ table of that name, the one DynamoDB acts on.
 | `DescribeGlobalTable` | Read a global table's replication group |
 | `UpdateGlobalTable` | Add or remove replica regions |
 | `ListGlobalTables` | List global tables, optionally filtered by region |
+| `DescribeTableReplicaAutoScaling` | Read the auto scaling settings of every replica and its global secondary indexes |
+| `UpdateTableReplicaAutoScaling` | Set write auto scaling for every replica and read auto scaling for one replica |
 | `DescribeExport` | Get export status and metadata |
 | `ListExports` | List exports, optionally filtered by table ARN |
 | `ImportTable` | Create a table and load DynamoDB JSON from S3 into it |
@@ -709,6 +711,30 @@ size and total size quotas are not enforced, and global tables are not refused. 
 own `s3:GetObject`, `s3:ListBucket` and `s3:PutObject` permissions are not checked, as `ImportTable` does not check
 them. Reports are written once, when the
 operation ends, instead of while it runs.
+
+## Replica auto scaling
+
+`DescribeTableReplicaAutoScaling` and `UpdateTableReplicaAutoScaling` read and write
+[Application Auto Scaling](applicationautoscaling.md), as AWS does: DynamoDB keeps no auto scaling
+settings of its own. Each replica's settings are the scalable targets and target tracking policies on
+`table/<name>` and `table/<name>/index/<index>` in that replica's region, so the
+Application Auto Scaling APIs show what these operations set, and the reverse.
+
+- **Replicas.** A global table lists its home region and every replica, in region name order. A table
+  with no replicas is its own single replica, in the region it is in.
+- **Write capacity** is kept the same on every replica, so `ProvisionedWriteCapacityAutoScalingUpdate`
+  and `GlobalSecondaryIndexUpdates` apply in every replica's region. **Read capacity** is set per
+  replica, so `ReplicaUpdates` apply to the region they name, which must be a replica of the table.
+- **Scalable targets.** An update registers the target. Application Auto Scaling uses the DynamoDB
+  service linked role for it, as it does for every namespace that has one, whatever `AutoScalingRoleArn`
+  says. A target that does not exist yet needs both `MinimumUnits` and `MaximumUnits`.
+  `AutoScalingDisabled` suspends or resumes the target's dynamic scaling in and out.
+- **Policies.** `ScalingPolicyUpdate` puts a target tracking policy on the predefined metric
+  `DynamoDBReadCapacityUtilization` or `DynamoDBWriteCapacityUtilization`, named
+  `<metric>:<resource id>` when no `PolicyName` is given. The description lists the target tracking
+  policies of each target.
+- **All or nothing.** Every change is checked before any is applied, so a refused request leaves
+  every replica's settings as they were.
 
 ## On-demand backups
 
