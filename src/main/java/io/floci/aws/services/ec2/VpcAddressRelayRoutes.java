@@ -3,6 +3,7 @@ package io.floci.aws.services.ec2;
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.docker.ContainerExec;
+import io.floci.aws.core.common.docker.DockerBridgeAddress;
 import io.floci.aws.services.ec2.net.VpcRoutes;
 import org.jboss.logging.Logger;
 
@@ -54,22 +55,32 @@ public final class VpcAddressRelayRoutes {
     private final Ec2Service ec2;
     private final NamespaceRunner runner;
     private final BooleanSupplier enabled;
+    /**
+     * Where {@code host.docker.internal} points from a relay on native Linux: the host's address on Docker's default
+     * bridge, {@code host-gateway}, which the relay's hosts file maps the name to; empty where Docker resolves the
+     * name itself, as Docker Desktop does.
+     */
+    private final Supplier<Optional<String>> hostGateway;
     /** Relays a program is queued for; a change that finds one queued leaves it to that program. */
     private final Set<String> queued = ConcurrentHashMap.newKeySet();
     /** The container of each relay whose namespace may hold Floci's routes: one a program set routes in. */
     private final Map<String, String> programmed = new ConcurrentHashMap<>();
     /** Started by the first program, so a Floci that never serves a relay starts no thread. */
     private ExecutorService updates;
+    private boolean closed;
 
     /**
-     * @param ec2     reads the route tables and the routes' targets
-     * @param runner  runs the routes' script in a relay's namespace
-     * @param enabled whether VPC routes are programmed, as for EC2 instances
+     * @param ec2         reads the route tables and the routes' targets
+     * @param runner      runs the routes' script in a relay's namespace
+     * @param enabled     whether VPC routes are programmed, as for EC2 instances
+     * @param hostGateway where {@code host.docker.internal} points from a relay, when Docker doesn't resolve it
      */
-    public VpcAddressRelayRoutes(Ec2Service ec2, NamespaceRunner runner, BooleanSupplier enabled) {
+    public VpcAddressRelayRoutes(Ec2Service ec2, NamespaceRunner runner, BooleanSupplier enabled,
+                                 Supplier<Optional<String>> hostGateway) {
         this.ec2 = ec2;
         this.runner = runner;
         this.enabled = enabled;
+        this.hostGateway = hostGateway;
     }
 
     /**
@@ -77,9 +88,18 @@ public final class VpcAddressRelayRoutes {
      * ({@code vpc-route-programming}, outside mock mode), as for its instances.
      */
     public static VpcAddressRelayRoutes of(EmulatorConfig config, Ec2Service ec2,
-                                           SecurityGroupFirewallManager firewallManager) {
+                                           SecurityGroupFirewallManager firewallManager,
+                                           DockerBridgeAddress dockerBridgeAddress) {
         return new VpcAddressRelayRoutes(ec2, firewallManager::runInNamespace,
-                () -> config.services().ec2().vpcRouteProgramming() && !config.services().ec2().mock());
+                () -> config.services().ec2().vpcRouteProgramming() && !config.services().ec2().mock(),
+                dockerBridgeAddress::resolve);
+    }
+
+    /** Routes for relays that get none, as with VPC route programming off. */
+    public static VpcAddressRelayRoutes none() {
+        return new VpcAddressRelayRoutes(null, (containerId, script, timeout) -> {
+            throw new IllegalStateException("no relay routes are programmed");
+        }, () -> false, Optional::empty);
     }
 
     /**
@@ -106,12 +126,31 @@ public final class VpcAddressRelayRoutes {
         programmed.remove(id);
     }
 
+    /**
+     * Notes that the namespace of the relay {@code id}, in {@code containerId}, may hold Floci's routes from before
+     * Floci restarted, so its next program brings it to its routes even with none due.
+     */
+    public void mayHoldRoutes(String id, String containerId) {
+        programmed.put(id, containerId);
+    }
+
+    /** Stops the program thread, as Floci shuts down; no program runs after. */
+    public synchronized void close() {
+        closed = true;
+        if (updates != null) {
+            updates.shutdownNow();
+        }
+    }
+
     /** Waits until the programs queued so far have run; for tests. */
     void awaitUpdates() throws Exception {
         updates().submit(() -> { }).get(60, TimeUnit.SECONDS);
     }
 
     private synchronized ExecutorService updates() {
+        if (closed) {
+            throw new RejectedExecutionException("VPC address relay route updates are stopped");
+        }
         if (updates == null) {
             updates = Executors.newSingleThreadExecutor(runnable -> {
                 Thread thread = new Thread(runnable, "vpc-address-relay-routes");
@@ -133,14 +172,15 @@ public final class VpcAddressRelayRoutes {
 
     /**
      * {@link VpcRoutes#script} for {@code routes}, guarding {@code flociHost}, the host the relay reaches its target
-     * at. {@code host.docker.internal} is guarded when the namespace resolves it: the script runs in a helper sharing
-     * the relay's namespace but not the hosts file entry Floci gives the relay on Linux, as for EKS's server container
-     * on Docker Desktop.
+     * at. The script runs in a helper sharing the relay's namespace but not its hosts file, so for
+     * {@code host.docker.internal} it guards {@code hostGateway}, the address the relay's hosts file maps the name to
+     * on native Linux, and the name itself where it resolves, as Docker Desktop resolves it.
      */
-    static String script(List<VpcRoutes.Entry> routes, String flociHost) {
-        return DOCKER_HOST_NAME.equalsIgnoreCase(flociHost)
-                ? VpcRoutes.script(routes, List.of(), List.of(flociHost))
-                : VpcRoutes.script(routes, List.of(flociHost == null ? "" : flociHost));
+    static String script(List<VpcRoutes.Entry> routes, String flociHost, Optional<String> hostGateway) {
+        if (!DOCKER_HOST_NAME.equalsIgnoreCase(flociHost)) {
+            return VpcRoutes.script(routes, List.of(flociHost == null ? "" : flociHost));
+        }
+        return VpcRoutes.script(routes, hostGateway.map(List::of).orElse(List.of()), List.of(flociHost));
     }
 
     private void program(String id, Target target) {
@@ -160,7 +200,8 @@ public final class VpcAddressRelayRoutes {
         }
         ContainerExec.Result result;
         try {
-            result = runner.run(target.containerId(), script(routes, target.flociHost()), TIMEOUT_SECONDS);
+            result = runner.run(target.containerId(), script(routes, target.flociHost(), hostGateway.get()),
+                    TIMEOUT_SECONDS);
         } catch (RuntimeException e) {
             LOG.warnv("Could not program the routes of {0}: {1}", target.name(), e.getMessage());
             return;

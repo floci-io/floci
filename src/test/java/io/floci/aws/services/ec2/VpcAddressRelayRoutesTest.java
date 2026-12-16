@@ -13,16 +13,21 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -41,7 +46,10 @@ class VpcAddressRelayRoutesTest {
     private final Ec2Service ec2 = mock(Ec2Service.class);
     private final VpcAddressRelayRoutes.NamespaceRunner runner = mock(VpcAddressRelayRoutes.NamespaceRunner.class);
     private final AtomicBoolean enabled = new AtomicBoolean(true);
-    private final VpcAddressRelayRoutes routes = new VpcAddressRelayRoutes(ec2, runner, enabled::get);
+    private final AtomicReference<Optional<String>> hostGateway = new AtomicReference<>(Optional.empty());
+    private final VpcAddressRelayRoutes routes = new VpcAddressRelayRoutes(ec2, runner, enabled::get,
+            hostGateway::get);
+    private VpcRelayFixture fixture;
     private final RouteTable subnetTable = table("rtb-a", false, "subnet-1");
     private final RouteTable main = table("rtb-main", true, null);
     private VpcAddressRelays relays;
@@ -58,7 +66,8 @@ class VpcAddressRelayRoutesTest {
         when(ec2.vpcPeeringRouterAddress("pcx-1", ACCOUNT, REGION, VPC)).thenReturn(Optional.of("10.0.0.3"));
         when(ec2.transitGatewayRouterAddress("tgw-1", ACCOUNT, REGION, VPC)).thenReturn(Optional.of("10.0.0.4"));
         when(runner.run(anyString(), anyString(), anyInt())).thenReturn(new ContainerExec.Result(0, "", "", false));
-        relays = new VpcRelayFixture(ec2).relays("test-endpoint", "floci-net", routes);
+        fixture = new VpcRelayFixture(ec2);
+        relays = fixture.relays("test-endpoint", "floci-net", routes);
     }
 
     /** Through the routers of the peering connection and the transit gateway; the VPC's own range stays connected. */
@@ -85,16 +94,86 @@ class VpcAddressRelayRoutesTest {
 
     /**
      * Floci's address is guarded as the script must resolve it; {@code host.docker.internal} as it may, as the helper
-     * running the script lacks the relay's hosts file entry for it.
+     * running the script lacks the relay's hosts file entry for it, with the address that entry gives it on native
+     * Linux, Docker's bridge gateway, guarded as given.
      */
     @Test
     void theRelaysWayToFlociIsGuardedHowItCanBeResolved() {
         List<VpcRoutes.Entry> entries = List.of(new VpcRoutes.Entry("10.10.0.0/16", "10.0.0.4", null, true));
 
         assertEquals(VpcRoutes.script(entries, List.of("172.18.0.2")),
-                VpcAddressRelayRoutes.script(entries, "172.18.0.2"));
+                VpcAddressRelayRoutes.script(entries, "172.18.0.2", Optional.of("172.17.0.1")));
         assertEquals(VpcRoutes.script(entries, List.of(), List.of("host.docker.internal")),
-                VpcAddressRelayRoutes.script(entries, "host.docker.internal"));
+                VpcAddressRelayRoutes.script(entries, "host.docker.internal", Optional.empty()));
+        assertEquals(VpcRoutes.script(entries, List.of("172.17.0.1"), List.of("host.docker.internal")),
+                VpcAddressRelayRoutes.script(entries, "host.docker.internal", Optional.of("172.17.0.1")));
+    }
+
+    /**
+     * A route covering Docker's bridge, where {@code host.docker.internal} points from a relay on native Linux, would
+     * take the relay's way to Floci: the script refuses it rather than install it, as the address is guarded even
+     * where the helper cannot resolve the name.
+     */
+    @Test
+    void aRouteOverDockersBridgeCannotTakeTheRelaysWayToFloci() throws Exception {
+        hostGateway.set(Optional.of("172.17.0.1"));
+        subnetTable.getRoutes().add(transitGatewayRoute("172.16.0.0/12"));
+
+        relays.serve(relay("lb1"), null);
+        routes.awaitUpdates();
+
+        verify(runner).run(eq("relay-1"), argThat(script -> script.contains("172.17.0.1")), anyInt());
+    }
+
+    /**
+     * A relay an earlier Floci left, taken up as it starts, holds the routes it had then: it is brought to its
+     * routes now, even with none due.
+     */
+    @Test
+    void aRelayTakenUpOnRestartIsBroughtToItsRoutes() throws Exception {
+        relays.serve(relay("lb1"), null);
+        routes.awaitUpdates();
+        VpcAddressRelayRoutes restartedRoutes = new VpcAddressRelayRoutes(ec2, runner, enabled::get,
+                hostGateway::get);
+        VpcAddressRelays restarted = fixture.relays("test-endpoint", "floci-net", restartedRoutes);
+        String name = restarted.containerName("lb1");
+        doThrow(new IllegalStateException("daemon busy")).when(fixture.lifecycleManager).removeIfExistsStrict(name);
+        fixture.leased.clear();
+
+        restarted.recoverAll();
+        restartedRoutes.awaitUpdates();
+
+        verify(runner).run(name, VpcRoutes.script(List.of(), List.of(), List.of("host.docker.internal")), 30);
+    }
+
+    /**
+     * Shutting down stops the program thread, and one not started yet stays unstarted: a relay served or a change
+     * after it programs nothing.
+     */
+    @Test
+    void closedRoutesProgramNothing() throws Exception {
+        subnetTable.getRoutes().add(peeringRoute("10.98.0.0/16"));
+        routes.close();
+
+        relays.serve(relay("lb1"), null);
+        relays.routeTableUpdated(REGION, subnetTable);
+
+        assertThrows(RejectedExecutionException.class, routes::awaitUpdates);
+        verify(runner, never()).run(anyString(), anyString(), anyInt());
+    }
+
+    @Test
+    void routesClosedWhileProgrammingProgramNothingMore() throws Exception {
+        subnetTable.getRoutes().add(peeringRoute("10.98.0.0/16"));
+        relays.serve(relay("lb1"), null);
+        routes.awaitUpdates();
+        clearInvocations(runner);
+
+        routes.close();
+        relays.routeTableUpdated(REGION, subnetTable);
+
+        assertThrows(RejectedExecutionException.class, routes::awaitUpdates);
+        verify(runner, never()).run(anyString(), anyString(), anyInt());
     }
 
     @Test

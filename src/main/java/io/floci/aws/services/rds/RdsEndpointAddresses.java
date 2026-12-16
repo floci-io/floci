@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.DockerBridgeAddress;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -20,6 +21,7 @@ import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.rds.model.DbCluster;
 import io.floci.aws.services.rds.model.DbEndpoint;
 import io.floci.aws.services.rds.model.DbInstance;
+import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -89,14 +91,15 @@ public class RdsEndpointAddresses implements VpcDependencyProvider, ContainerTea
     public RdsEndpointAddresses(EmulatorConfig config, Ec2Service ec2Service, RegionResolver regionResolver,
                                 ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                                 DockerHostResolver dockerHostResolver, StorageFactory storageFactory,
-                                SecurityGroupFirewallManager firewallManager) {
+                                SecurityGroupFirewallManager firewallManager,
+                                DockerBridgeAddress dockerBridgeAddress) {
         this(config, regionResolver, dockerHostResolver, new VpcAddressRelays(
                 new VpcContainerLeases(ec2Service, "RDS endpoint", lifecycleManager::getDockerClient),
                 containerBuilder, lifecycleManager, config, SERVICE, config.services().ec2().socatImage(),
                 config.services().rds().dockerNetwork().orElse(null),
                 VpcAddressRelays.Placements.stored(storageFactory.create("rds", "rds-endpoint-relays.json",
                         new TypeReference<Map<String, VpcAddressRelays.Placement>>() {})),
-                VpcAddressRelayRoutes.of(config, ec2Service, firewallManager)));
+                VpcAddressRelayRoutes.of(config, ec2Service, firewallManager, dockerBridgeAddress)));
     }
 
     RdsEndpointAddresses(EmulatorConfig config, RegionResolver regionResolver, DockerHostResolver dockerHostResolver,
@@ -105,6 +108,20 @@ public class RdsEndpointAddresses implements VpcDependencyProvider, ContainerTea
         this.regionResolver = regionResolver;
         this.dockerHostResolver = dockerHostResolver;
         this.relays = relays;
+    }
+
+    /**
+     * Stops programming the relays' routes as Floci shuts down; a reset keeps them, as its relays are served again.
+     */
+    @Override
+    public void beginShutdown() {
+        relays.close();
+    }
+
+    /** As {@link #beginShutdown}, should the shutdown teardown not have run. */
+    @PreDestroy
+    void close() {
+        relays.close();
     }
 
     /** Whether new endpoints go in their VPC: the setting on, outside mock mode, with Docker-backed VPC networks. */

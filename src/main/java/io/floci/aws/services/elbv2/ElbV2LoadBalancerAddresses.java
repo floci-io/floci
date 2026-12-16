@@ -7,6 +7,7 @@ import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.Resettable;
 import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
+import io.floci.aws.core.common.docker.DockerBridgeAddress;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
@@ -19,6 +20,7 @@ import io.floci.aws.services.ec2.VpcRouteTableListener;
 import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
+import jakarta.annotation.PreDestroy;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
@@ -68,11 +70,12 @@ public class ElbV2LoadBalancerAddresses implements VpcDependencyProvider, Contai
     public ElbV2LoadBalancerAddresses(EmulatorConfig config, Ec2Service ec2Service, RegionResolver regionResolver,
                                       ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
                                       DockerHostResolver dockerHostResolver, StorageFactory storageFactory,
-                                      SecurityGroupFirewallManager firewallManager) {
+                                      SecurityGroupFirewallManager firewallManager,
+                                      DockerBridgeAddress dockerBridgeAddress) {
         this(config, regionResolver, dockerHostResolver, ec2Service, containerBuilder, lifecycleManager,
                 VpcAddressRelays.Placements.stored(storageFactory.create("elbv2", "elbv2-node-relays.json",
                         new TypeReference<Map<String, VpcAddressRelays.Placement>>() {})),
-                VpcAddressRelayRoutes.of(config, ec2Service, firewallManager));
+                VpcAddressRelayRoutes.of(config, ec2Service, firewallManager, dockerBridgeAddress));
     }
 
     private ElbV2LoadBalancerAddresses(EmulatorConfig config, RegionResolver regionResolver,
@@ -96,6 +99,20 @@ public class ElbV2LoadBalancerAddresses implements VpcDependencyProvider, Contai
         for (int i = 0; i < LOCK_STRIPES; i++) {
             locks[i] = new Object();
         }
+    }
+
+    /**
+     * Stops programming the relays' routes as Floci shuts down; a reset keeps them, as its relays are served again.
+     */
+    @Override
+    public void beginShutdown() {
+        relays.close();
+    }
+
+    /** As {@link #beginShutdown}, should the shutdown teardown not have run. */
+    @PreDestroy
+    void close() {
+        relays.close();
     }
 
     /** Whether load balancers get addresses in their VPC: the setting on, outside mock mode, with Docker-backed VPCs. */

@@ -56,7 +56,7 @@ public final class VpcAddressRelays {
     /** The network the relays share with Floci, or null for Floci's default. */
     private final String network;
     private final Placements placements;
-    /** Programs the relays' VPC routes, or null when they get none. */
+    /** Programs the relays' VPC routes ({@link VpcAddressRelayRoutes#none} when they get none). */
     private final VpcAddressRelayRoutes routes;
     /** The relay serving each endpoint, by the endpoint's relay id. */
     private final Map<String, Served> served = new ConcurrentHashMap<>();
@@ -75,13 +75,6 @@ public final class VpcAddressRelays {
      *                         service's {@code docker-network} setting names it, or null for Floci's default
      * @param placements       where the relays that may exist are written down, to outlive a restart
      */
-    public VpcAddressRelays(VpcContainerLeases leases, ContainerBuilder containerBuilder,
-                            ContainerLifecycleManager lifecycleManager, EmulatorConfig config, String service,
-                            String image, String network, Placements placements) {
-        this(leases, containerBuilder, lifecycleManager, config, service, image, network, placements, null);
-    }
-
-    /** As above; with {@code routes}, each relay gets its subnet's VPC routes ({@link VpcAddressRelayRoutes}). */
     public VpcAddressRelays(VpcContainerLeases leases, ContainerBuilder containerBuilder,
                             ContainerLifecycleManager lifecycleManager, EmulatorConfig config, String service,
                             String image, String network, Placements placements, VpcAddressRelayRoutes routes) {
@@ -340,9 +333,7 @@ public final class VpcAddressRelays {
             served.remove(id, current);
             leases.releaseIfGone(current.containerId());
         }
-        if (routes != null) {
-            routes.forget(id);
-        }
+        routes.forget(id);
         placed.forEach(placements::remove);
     }
 
@@ -361,7 +352,7 @@ public final class VpcAddressRelays {
      * route table or a target its routes go through changed ({@link VpcRouteTableListener}).
      */
     public void vpcChanged(String accountId, String region, String vpcId) {
-        if (routes == null || vpcId == null || region == null) {
+        if (vpcId == null || region == null) {
             return;
         }
         for (Served current : List.copyOf(served.values())) {
@@ -375,9 +366,6 @@ public final class VpcAddressRelays {
 
     /** Queues a program of the relay's routes, which reads the relay as it is served when it runs. */
     private void queueRoutes(String id) {
-        if (routes == null) {
-            return;
-        }
         routes.queue(id, () -> Optional.ofNullable(served.get(id)).map(current -> new VpcAddressRelayRoutes.Target(
                 current.containerId(), current.relay().accountId(), current.relay().region(), vpcOf(current),
                 current.relay().subnetId(), current.relay().targetHost(), current.relay().name())));
@@ -430,7 +418,12 @@ public final class VpcAddressRelays {
                     leases.reclaim(placement.relay().accountId(), placement.relay().region(),
                                     placement.relay().subnetId(), name, List.of(placement.address()),
                                     placement.relay().name())
-                            .ifPresent(lease -> served.put(id, new Served(placement.relay(), name, lease.address())));
+                            .ifPresent(lease -> {
+                                served.put(id, new Served(placement.relay(), name, lease.address()));
+                                // Its namespace holds the routes it had then, which may have changed since.
+                                routes.mayHoldRoutes(id, name);
+                                queueRoutes(id);
+                            });
                 }
             }
         }
@@ -440,6 +433,11 @@ public final class VpcAddressRelays {
                 lifecycleManager.removeIfExists(survivor.getId());
             }
         }
+    }
+
+    /** Stops programming the relays' routes, as Floci shuts down. */
+    public void close() {
+        routes.close();
     }
 
     /**

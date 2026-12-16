@@ -102,7 +102,7 @@ public final class VpcRelayFixture {
 
     /** Relays for {@code service}'s endpoints, on {@code network}, or Floci's default network when null. */
     public VpcAddressRelays relays(String service, String network) {
-        return relays(service, network, null);
+        return relays(service, network, VpcAddressRelayRoutes.none());
     }
 
     /** As above; with {@code routes}, the relays get their subnet's VPC routes. */
