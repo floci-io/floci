@@ -485,6 +485,23 @@ class ApplicationAutoScalingServiceTest {
         assertEquals("ValidationException", error.getErrorCode());
     }
 
+    @Test
+    void maxResultsIsRefusedOrHeldToEachOperationsMaximum() {
+        register();
+        for (int size : List.of(0, 51)) {
+            assertEquals("MaxResults must be between 1 and 50.", assertThrows(AwsException.class,
+                    () -> service.describeScalableTargets(NAMESPACE, null, null, size, null, REGION)).getMessage());
+            assertEquals("MaxResults must be between 1 and 50.", assertThrows(AwsException.class,
+                    () -> service.describeScheduledActions(NAMESPACE, null, null, null, size, null, REGION))
+                    .getMessage());
+        }
+        assertEquals("MaxResults must be at least 1.", assertThrows(AwsException.class,
+                () -> service.describeScalingPolicies(NAMESPACE, null, null, null, 0, null, REGION)).getMessage());
+        assertEquals(1, service.describeScalableTargets(NAMESPACE, null, null, 50, null, REGION).items().size());
+        assertEquals(0, service.describeScalingPolicies(NAMESPACE, null, null, null, 51, null, REGION)
+                .items().size());
+    }
+
     private static String editedToken(String token) {
         String decoded = new String(Base64.getUrlDecoder().decode(token), StandardCharsets.UTF_8);
         return Base64.getUrlEncoder().withoutPadding().encodeToString((decoded + "edited").getBytes(StandardCharsets.UTF_8));
