@@ -1591,7 +1591,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
 
     /**
      * Rewrites the targets of the task's Service Connect aliases whose endpoint is one of {@code cloudMapServiceIds},
-     * in the helper holding its namespace. A task without aliases, or whose helper is gone, is left alone.
+     * in the helper holding its namespace. A task without aliases, or whose proxy hasn't started or whose helper is
+     * going, is left alone.
      */
     public void refreshServiceConnectTargets(EcsTask task, Collection<String> cloudMapServiceIds) {
         if (!routesServiceConnect(task) || task.getServiceConnectAliases().isEmpty() || firewallManager == null
@@ -1603,10 +1604,9 @@ public class EcsContainerManager implements DnsClientVpcSource {
         String helper = firewallManager.enabled()
                 ? firewallManager.protectedNamespaceName(taskId) : firewallManager.sharedNamespaceName(taskId);
         try {
-            serviceConnectProxy.refresh(task.getTaskArn(), helper, task.getServiceConnectAliases(), cloudMapServiceIds);
+            serviceConnectProxy.refresh(task.getTaskArn(), helper, task.getServiceConnectAliases());
         } catch (RuntimeException e) {
-            LOG.warnv("Could not update the Service Connect targets of ECS task {0}: {1}", task.getTaskArn(),
-                    e.getMessage());
+            LOG.warnv(e, "Could not update the Service Connect targets of ECS task {0}", task.getTaskArn());
         }
     }
 
@@ -1639,6 +1639,10 @@ public class EcsContainerManager implements DnsClientVpcSource {
      * it holds there is free when the ENI is released.
      */
     private void removeNamespaceHelper(EcsTaskHandle handle) {
+        if (serviceConnectProxy != null) {
+            // Before the helper goes, so no refresh of its proxy's targets runs into a removed helper.
+            serviceConnectProxy.forget(handle.getTaskArn());
+        }
         if (handle.getNetworkInterfaceId() == null || firewallManager == null) {
             return;
         }

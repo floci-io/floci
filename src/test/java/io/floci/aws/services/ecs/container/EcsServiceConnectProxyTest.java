@@ -7,22 +7,32 @@ import io.floci.aws.services.cloudmap.CloudMapService;
 import io.floci.aws.services.cloudmap.model.Instance;
 import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ecs.model.ServiceConnectAlias;
+import io.floci.aws.testing.ParallelLocks;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.api.parallel.ResourceAccessMode;
+import org.junit.jupiter.api.parallel.ResourceLock;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -34,6 +44,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /** The Service Connect proxy's listeners, hosts entries and targets, without Docker. */
+// The target-write tests start local processes, and bind no port.
+@ResourceLock(value = ParallelLocks.PORTS, mode = ResourceAccessMode.READ)
 class EcsServiceConnectProxyTest {
 
     private static final List<ServiceConnectAlias> ALIASES = List.of(
@@ -219,6 +231,78 @@ class EcsServiceConnectProxyTest {
         List<String[]> listeners = cmd.getAllValues().subList(0, execs - 1);
         listeners.forEach(c -> assertTrue(c.length == 3 && "sh".equals(c[0]), "the listeners start through sh -c"));
         return listeners.stream().map(c -> c[2]).toList();
+    }
+
+    @Test
+    void onlyATaskWhoseListenersStartedAndThatIsNotForgottenHasItsTargetsRewritten() {
+        EcsServiceConnectProxy started = startedProxy();
+
+        started.refresh("task", "helper", ALIASES);
+        verify(started, never()).exec(anyString(), any(), any());
+
+        started.start("task", "helper", ALIASES, Set.of());
+        clearInvocations(started);
+        started.refresh("task", "helper", ALIASES);
+        verify(started, times(1)).exec(eq("helper"), any(), any());
+
+        started.forget("task");
+        clearInvocations(started);
+        started.refresh("task", "helper", ALIASES);
+        verify(started, never()).exec(anyString(), any(), any());
+    }
+
+    @Test
+    void aRefreshRewritesEveryAliasSoALaterWriteReplacesAnEarlierOneWhole() {
+        EcsServiceConnectProxy started = startedProxy();
+        started.start("task", "helper", ALIASES, Set.of());
+        clearInvocations(started);
+
+        started.refresh("task", "helper", ALIASES);
+        started.refresh("task", "helper", ALIASES);
+
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<String>> env = ArgumentCaptor.forClass(List.class);
+        verify(started, times(2)).exec(eq("helper"), any(), env.capture());
+        assertEquals(List.of(List.of("GENERATION=2", "INDICES=0 1", "TARGETS="),
+                List.of("GENERATION=3", "INDICES=0 1", "TARGETS=")), env.getAllValues());
+    }
+
+    @Test
+    void aTargetWriteNumberedBelowTheLastChangesNothing(@TempDir Path directory) throws Exception {
+        writeTargets(directory, 5, "0", "0 172.31.0.5 80\n");
+        writeTargets(directory, 4, "0 1", "0 172.31.0.9 80\n1 172.31.0.9 81\n");
+
+        assertEquals("172.31.0.5 80\n", Files.readString(directory.resolve("0")));
+        assertFalse(Files.exists(directory.resolve("1")), "the older write wrote nothing");
+    }
+
+    @Test
+    void aTargetWriteStopsTheOneBeforeItThatStillRuns(@TempDir Path directory) throws Exception {
+        Process earlier = new ProcessBuilder("sleep", "60").start();
+        try {
+            Files.writeString(directory.resolve("writer"), earlier.pid() + "\n");
+
+            writeTargets(directory, 1, "0", "0 172.31.0.5 80\n");
+
+            assertTrue(earlier.waitFor(5, TimeUnit.SECONDS), "the earlier write was stopped");
+            assertEquals("172.31.0.5 80\n", Files.readString(directory.resolve("0")));
+            assertFalse(Files.exists(directory.resolve("writer")), "the write gave its process id back");
+        } finally {
+            earlier.destroyForcibly();
+        }
+    }
+
+    /** Runs {@link EcsServiceConnectProxy#targetsScript} in {@code directory} with a local {@code sh}. */
+    private static void writeTargets(Path directory, long generation, String indices, String targets)
+            throws IOException, InterruptedException {
+        ProcessBuilder write = new ProcessBuilder("sh", "-c", EcsServiceConnectProxy.targetsScript(directory.toString()))
+                .redirectErrorStream(true);
+        write.environment().put("GENERATION", Long.toString(generation));
+        write.environment().put("INDICES", indices);
+        write.environment().put("TARGETS", targets);
+        Process process = write.start();
+        assertTrue(process.waitFor(10, TimeUnit.SECONDS), "the write finished");
+        assertEquals(0, process.exitValue(), new String(process.getInputStream().readAllBytes()));
     }
 
     @Test

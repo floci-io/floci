@@ -18,6 +18,8 @@ import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Pattern;
 
 /**
@@ -66,6 +68,10 @@ public class EcsServiceConnectProxy {
     private final SecurityGroupFirewallManager firewallManager;
     // task ARN → held while its proxy's target files are read from Cloud Map and written, so the later write is newer
     private final StripedLocks taskLocks = new StripedLocks(256);
+    // the tasks whose listeners started and whose helper still stands: the only ones a refresh writes to
+    private final Set<String> started = ConcurrentHashMap.newKeySet();
+    // numbers each write of target files, so one that timed out and still runs can't replace a later one's
+    private final AtomicLong writes = new AtomicLong();
 
     @Inject
     public EcsServiceConnectProxy(ContainerLifecycleManager lifecycleManager, CloudMapService cloudMapService,
@@ -106,7 +112,15 @@ public class EcsServiceConnectProxy {
                 exec(helperId, new String[]{"sh", "-c",
                         startScript(aliases, aliasPorts, redirect == Redirect.ABSENT)}, List.of());
             }
-            writeTargets(helperId, aliases, null);
+            writeTargets(helperId, aliases);
+            started.add(taskArn);
+        }
+    }
+
+    /** Called before the helper of the task {@code taskArn} goes: a later refresh leaves the task alone. */
+    public void forget(String taskArn) {
+        synchronized (taskLocks.lockFor(taskArn)) {
+            started.remove(taskArn);
         }
     }
 
@@ -178,13 +192,17 @@ public class EcsServiceConnectProxy {
     }
 
     /**
-     * Rewrites the target files of the aliases among {@code aliases} whose endpoint is one of {@code
-     * cloudMapServiceIds}, from the instances it has now, in {@code helper}, the task {@code taskArn}'s.
+     * Rewrites the target files of {@code aliases}, every one of them, from the instances their endpoints have now,
+     * in {@code helper}, the task {@code taskArn}'s: each write is whole, so a later one replaces an earlier one that
+     * timed out. A task whose listeners haven't started, or whose helper is going, has none to rewrite: its start
+     * reads the instances itself.
      */
-    public void refresh(String taskArn, String helper, List<ServiceConnectAlias> aliases,
-                        Collection<String> cloudMapServiceIds) {
+    public void refresh(String taskArn, String helper, List<ServiceConnectAlias> aliases) {
         synchronized (taskLocks.lockFor(taskArn)) {
-            writeTargets(helper, aliases, cloudMapServiceIds);
+            if (!started.contains(taskArn)) {
+                return;
+            }
+            writeTargets(helper, aliases);
         }
     }
 
@@ -245,29 +263,42 @@ public class EcsServiceConnectProxy {
         return DIRECTORY + "/" + index;
     }
 
-    /** Writes the target files of the aliases {@code cloudMapServiceIds} selects; all of them when it is null. */
-    private void writeTargets(String helper, List<ServiceConnectAlias> aliases, Collection<String> cloudMapServiceIds) {
+    /** Writes the target files of {@code aliases}. */
+    private void writeTargets(String helper, List<ServiceConnectAlias> aliases) {
         StringBuilder indices = new StringBuilder();
         StringBuilder lines = new StringBuilder();
         for (int i = 0; i < aliases.size(); i++) {
-            String cloudMapServiceId = aliases.get(i).cloudMapServiceId();
-            if (cloudMapServiceIds != null && !cloudMapServiceIds.contains(cloudMapServiceId)) {
-                continue;
-            }
             indices.append(i).append(' ');
-            for (String target : targets(cloudMapServiceId)) {
+            for (String target : targets(aliases.get(i).cloudMapServiceId())) {
                 lines.append(i).append(' ').append(target).append('\n');
             }
         }
         if (indices.isEmpty()) {
             return;
         }
-        // Each file is written beside its old one and renamed over it, so a connection never reads half of it.
-        String script = "set -e; cd " + DIRECTORY + "; for i in $INDICES; do : > \"$i.next\"; done; "
-                + "printf '%s' \"$TARGETS\" | awk 'NF == 3 { print $2 \" \" $3 > ($1 \".next\") }'; "
-                + "for i in $INDICES; do mv \"$i.next\" \"$i\"; done";
-        exec(helper, new String[]{"sh", "-c", script},
-                List.of("INDICES=" + indices.toString().trim(), "TARGETS=" + lines));
+        exec(helper, new String[]{"sh", "-c", targetsScript(DIRECTORY)},
+                List.of("GENERATION=" + writes.incrementAndGet(), "INDICES=" + indices.toString().trim(),
+                        "TARGETS=" + lines));
+    }
+
+    /**
+     * The shell that writes the target files in {@code directory}: line {@code <index> <address> <port>} of {@code
+     * $TARGETS} goes to file {@code <index>}, each of {@code $INDICES} rewritten. Each file is written beside its old
+     * one and renamed over it, so a connection never reads half of it. A write that timed out may still run: one
+     * numbered {@code $GENERATION} below the last write's changes nothing, and each write first stops the one before
+     * it, if it still runs.
+     */
+    static String targetsScript(String directory) {
+        return "set -e; cd " + directory + "; "
+                + "if [ -f generation ] && [ \"$(cat generation)\" -ge \"$GENERATION\" ]; then exit 0; fi; "
+                + "if [ -f writer ]; then kill \"$(cat writer)\" 2>/dev/null || true; fi; "
+                + "echo \"$GENERATION\" > generation; echo $$ > writer; "
+                // A write that fails takes its process id back, so no later one kills a process given the same id.
+                + "trap '[ \"$(cat writer 2>/dev/null)\" != \"$$\" ] || rm -f writer' EXIT; rm -f ./*.next.*; "
+                + "for i in $INDICES; do : > \"$i.next.$$\"; done; "
+                + "printf '%s' \"$TARGETS\" | awk -v next_file=\".next.$$\" "
+                + "'NF == 3 { print $2 \" \" $3 > ($1 next_file) }'; "
+                + "for i in $INDICES; do mv \"$i.next.$$\" \"$i\"; done";
     }
 
     /**

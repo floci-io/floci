@@ -497,10 +497,10 @@ class EcsContainerManagerSharedTaskNetworkTest {
         task.setServiceConnectAliases(aliases);
 
         managerWith(proxy).refreshServiceConnectTargets(task, Set.of("srv-other"));
-        managerWith(proxy).refreshServiceConnectTargets(task, Set.of("srv-orders"));
+        verify(proxy, never()).refresh(any(), any(), any());
 
-        verify(proxy).refresh(TASK_ARN, "floci-ecs-shared-abc123", aliases, Set.of("srv-orders"));
-        verify(proxy, never()).refresh(any(), any(), any(), eq(Set.of("srv-other")));
+        managerWith(proxy).refreshServiceConnectTargets(task, Set.of("srv-orders"));
+        verify(proxy).refresh(TASK_ARN, "floci-ecs-shared-abc123", aliases);
     }
 
     private EcsContainerManager managerWith(EcsServiceConnectProxy proxy) {

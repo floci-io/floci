@@ -377,15 +377,31 @@ public class EcsServiceDiscoveryRegistrar {
         if (configuration.get("services") instanceof List<?> services) {
             for (Object entry : services) {
                 if (entry instanceof Map<?, ?> service) {
-                    Object name = service.get("discoveryName") instanceof String discoveryName
-                            && !discoveryName.isBlank() ? discoveryName : service.get("portName");
-                    if (name instanceof String named && !named.isBlank()) {
-                        names.add(named);
+                    String name = discoveryNameOf(service);
+                    if (name != null && !name.isBlank()) {
+                        names.add(name);
                     }
                 }
             }
         }
         return client && serviceArn != null ? List.of(clientDiscoveryName(serviceArn)) : names;
+    }
+
+    /** The Cloud Map service name of a Service Connect {@code services[]} entry: its discoveryName, else its portName. */
+    private static String discoveryNameOf(Map<?, ?> service) {
+        if (service.get("discoveryName") instanceof String discoveryName && !discoveryName.isBlank()) {
+            return discoveryName;
+        }
+        return service.get("portName") instanceof String portName ? portName : null;
+    }
+
+    /** The id of the Cloud Map service named {@code discoveryName} among {@code resources}; null when ECS made none. */
+    private static String cloudMapServiceIdNamed(List<ServiceConnectServiceResource> resources, String discoveryName) {
+        return resources.stream()
+                .filter(resource -> discoveryName.equals(resource.discoveryName()))
+                .map(resource -> serviceIdOf(resource.discoveryArn()))
+                .filter(Objects::nonNull)
+                .findFirst().orElse(null);
     }
 
     /**
@@ -656,17 +672,12 @@ public class EcsServiceDiscoveryRegistrar {
                 continue;
             }
             for (Object entry : entries) {
-                if (!(entry instanceof Map<?, ?> service) || !(service.get("portName") instanceof String portName)
+                if (!(entry instanceof Map<?, ?> service) || !(service.get("portName") instanceof String)
                         || !(service.get("clientAliases") instanceof List<?> clientAliases)) {
                     continue;
                 }
-                String discoveryName = service.get("discoveryName") instanceof String named && !named.isBlank()
-                        ? named : portName;
-                String cloudMapServiceId = serviceConnectResourcesOf(svc).stream()
-                        .filter(resource -> discoveryName.equals(resource.discoveryName()))
-                        .map(resource -> serviceIdOf(resource.discoveryArn()))
-                        .filter(Objects::nonNull)
-                        .findFirst().orElse(null);
+                String discoveryName = discoveryNameOf(service);
+                String cloudMapServiceId = cloudMapServiceIdNamed(serviceConnectResourcesOf(svc), discoveryName);
                 if (cloudMapServiceId == null) {
                     continue;
                 }
@@ -722,12 +733,7 @@ public class EcsServiceDiscoveryRegistrar {
             if (!(entry instanceof Map<?, ?> service) || !(service.get("portName") instanceof String portName)) {
                 continue;
             }
-            String discoveryName = service.get("discoveryName") instanceof String named && !named.isBlank()
-                    ? named : portName;
-            String cloudMapServiceId = resources.stream()
-                    .filter(resource -> discoveryName.equals(resource.discoveryName()))
-                    .map(resource -> serviceIdOf(resource.discoveryArn()))
-                    .findFirst().orElse(null);
+            String cloudMapServiceId = cloudMapServiceIdNamed(resources, discoveryNameOf(service));
             if (cloudMapServiceId == null) {
                 continue;
             }

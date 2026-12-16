@@ -3700,16 +3700,21 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             }
             svc.setStatus("INACTIVE");
             svc.setDesiredCount(0);
+            List<String> deletedEndpoints;
             // Under the service's monitor, which a rollback holds while it brings the endpoints back.
             synchronized (svc) {
+                deletedEndpoints = serviceConnectResourcesOf(svc).stream()
+                        .map(resource -> EcsServiceDiscoveryRegistrar.serviceIdOf(resource.discoveryArn()))
+                        .filter(Objects::nonNull)
+                        .toList();
                 if (discoveryRegistrar != null) {
                     discoveryRegistrar.deleteServiceConnectServices(serviceConnectResourcesOf(svc));
-                    refreshServiceConnectTargets(serviceConnectResourcesOf(svc).stream()
-                            .map(resource -> EcsServiceDiscoveryRegistrar.serviceIdOf(resource.discoveryArn()))
-                            .filter(Objects::nonNull)
-                            .toList());
                 }
                 svc.setServiceConnectResources(new ArrayList<>());
+            }
+            // Outside the monitor: the proxies' execs need not hold up a rollback.
+            if (discoveryRegistrar != null) {
+                refreshServiceConnectTargets(deletedEndpoints);
             }
             cluster.setActiveServicesCount(Math.max(0, cluster.getActiveServicesCount() - 1));
             services.put(key, svc);
