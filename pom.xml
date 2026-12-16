@@ -270,6 +270,13 @@
             <version>9.2.1</version>
         </dependency>
 
+        <!-- Joda-Time for IoT rule SQL parse_time, whose pattern language is Joda-Time's -->
+        <dependency>
+            <groupId>joda-time</groupId>
+            <artifactId>joda-time</artifactId>
+            <version>2.15.2</version>
+        </dependency>
+
         <!-- Snappy for Firehose Snappy/HADOOP_SNAPPY delivery to S3: the only Java
              library that writes the xerial stream format AWS uses. -->
         <dependency>
