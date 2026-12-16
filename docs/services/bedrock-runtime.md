@@ -373,7 +373,7 @@ response = client.invoke_model(
 print(json.loads(response["body"].read())["content"][0]["text"])
 ```
 
-The adapter answers text only: it returns `ValidationException` for tools, images, documents, structured output and extended thinking. To run Floci in a container, its repository has a Dockerfile that adds the adapter and both CLIs to a Floci image.
+The adapter answers text and, from v0.4.0, requests with `toolConfig`: the tool calls come back with `stopReason` `tool_use`, the application runs them and sends the results in the next request, as with Bedrock. It returns `ValidationException` for images, documents, `outputConfig` and extended thinking. To run Floci in a container, its repository has a Dockerfile that adds the adapter and both CLIs to a Floci image.
 
 ## Examples
 
