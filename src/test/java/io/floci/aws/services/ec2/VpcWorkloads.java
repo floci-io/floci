@@ -25,10 +25,10 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * ({@link VpcRoutes#resolve}, then {@link VpcRoutes#script} in its namespace). One per test; {@link #removeAll} in its
  * {@code finally}.
  */
-final class VpcWorkloads {
+public final class VpcWorkloads {
 
     /** A stand-in workload: its container, and where it is. */
-    record Workload(String containerId, String accountId, String region, String vpcId, String subnetId,
+    public record Workload(String containerId, String accountId, String region, String vpcId, String subnetId,
                     String address) {}
 
     private final Ec2Service ec2;
@@ -45,7 +45,7 @@ final class VpcWorkloads {
      * Workloads named {@code namePrefix} and a name of the test's, in the test profile's Docker resource namespace
      * {@code namespace}.
      */
-    VpcWorkloads(Ec2Service ec2, VpcNetworkManager networks, SecurityGroupFirewallManager firewall,
+    public VpcWorkloads(Ec2Service ec2, VpcNetworkManager networks, SecurityGroupFirewallManager firewall,
                  ContainerLifecycleManager lifecycle, ContainerBuilder builder, DockerClient docker,
                  String namePrefix, String namespace) {
         this.ec2 = ec2;
@@ -59,7 +59,7 @@ final class VpcWorkloads {
     }
 
     /** A container on {@code vpcId}'s network serving, at {@code /cgi-bin/addr} on port 8080, its client's address. */
-    Workload start(String name, String accountId, String region, String vpcId, String subnetId) {
+    public Workload start(String name, String accountId, String region, String vpcId, String subnetId) {
         String containerId = lifecycle.createAndStart(builder.newContainer(TestImages.BUSYBOX)
                 .withName(namePrefix + name)
                 .withEntrypoint(List.of("sh", "-c"))
@@ -80,7 +80,7 @@ final class VpcWorkloads {
     }
 
     /** Gives {@code workload} its subnet's routes, as an EC2 instance gets them. */
-    void program(Workload workload) {
+    public void program(Workload workload) {
         List<VpcRoutes.Entry> routes = RequestScopes.callAs(workload.accountId(), workload.region(),
                 () -> VpcRoutes.resolve("test workload", workload.accountId(), workload.region(),
                         VpcRoutes.applicableTables(workload.vpcId(), List.of(workload.subnetId()),
@@ -102,12 +102,12 @@ final class VpcWorkloads {
         return fetched.stdout().trim().replaceAll("^\\[(::ffff:)?|]$", "");
     }
 
-    ContainerExec.Result run(Workload workload, String command) {
+    public ContainerExec.Result run(Workload workload, String command) {
         return ContainerExec.run(docker, workload.containerId(), new String[]{"sh", "-c", command}, 30);
     }
 
     /** Removes every workload started. */
-    void removeAll() {
+    public void removeAll() {
         workloads.forEach(workload -> lifecycle.removeIfExists(workload.containerId()));
     }
 
@@ -125,7 +125,7 @@ final class VpcWorkloads {
     }
 
     /** The main route table of {@code vpcId}. */
-    static String mainTable(Ec2Client client, String vpcId) {
+    public static String mainTable(Ec2Client client, String vpcId) {
         return client.describeRouteTables(r -> r.filters(Filter.builder().name("vpc-id").values(vpcId).build(),
                         Filter.builder().name("association.main").values("true").build()))
                 .routeTables().getFirst().routeTableId();

@@ -10,6 +10,7 @@ import io.floci.aws.core.common.docker.ContainerSpec;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
 import io.floci.aws.core.common.docker.SocatTcpRelay;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.ec2.model.RouteTable;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import org.jboss.logging.Logger;
 
@@ -55,6 +56,8 @@ public final class VpcAddressRelays {
     /** The network the relays share with Floci, or null for Floci's default. */
     private final String network;
     private final Placements placements;
+    /** Programs the relays' VPC routes, or null when they get none. */
+    private final VpcAddressRelayRoutes routes;
     /** The relay serving each endpoint, by the endpoint's relay id. */
     private final Map<String, Served> served = new ConcurrentHashMap<>();
     /** Locks by endpoint, striped so they stay bounded: a serve and a stop of one endpoint never interleave. */
@@ -75,6 +78,14 @@ public final class VpcAddressRelays {
     public VpcAddressRelays(VpcContainerLeases leases, ContainerBuilder containerBuilder,
                             ContainerLifecycleManager lifecycleManager, EmulatorConfig config, String service,
                             String image, String network, Placements placements) {
+        this(leases, containerBuilder, lifecycleManager, config, service, image, network, placements, null);
+    }
+
+    /** As above; with {@code routes}, each relay gets its subnet's VPC routes ({@link VpcAddressRelayRoutes}). */
+    public VpcAddressRelays(VpcContainerLeases leases, ContainerBuilder containerBuilder,
+                            ContainerLifecycleManager lifecycleManager, EmulatorConfig config, String service,
+                            String image, String network, Placements placements, VpcAddressRelayRoutes routes) {
+        this.routes = routes;
         this.leases = leases;
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
@@ -243,6 +254,7 @@ public final class VpcAddressRelays {
             served.put(relay.id(), new Served(relay, containerId, address.get()));
             LOG.infov("{0} served at {1}, relayed to {2} on ports {3}", relay.name(), address.get(),
                     relay.targetHost(), relay.forwards());
+            queueRoutes(relay.id());
             return address.get();
         } catch (RuntimeException e) {
             String joined = joinedContainer.get();
@@ -328,7 +340,43 @@ public final class VpcAddressRelays {
             served.remove(id, current);
             leases.releaseIfGone(current.containerId());
         }
+        if (routes != null) {
+            routes.forget(id);
+        }
         placed.forEach(placements::remove);
+    }
+
+    /**
+     * Programs the VPC routes of every relay of the route table's VPC, as a route or an association of it changed, or
+     * a router its routes go through did ({@link VpcRouteTableListener}).
+     */
+    public void routeTableUpdated(String region, RouteTable routeTable) {
+        if (routes == null || routeTable == null || routeTable.getVpcId() == null) {
+            return;
+        }
+        for (Served current : List.copyOf(served.values())) {
+            Relay relay = current.relay();
+            if (routeTable.getVpcId().equals(vpcOf(current)) && region.equals(relay.region())
+                    && (routeTable.getOwnerId() == null || routeTable.getOwnerId().equals(relay.accountId()))) {
+                queueRoutes(relay.id());
+            }
+        }
+    }
+
+    /** Queues a program of the relay's routes, which reads the relay as it is served when it runs. */
+    private void queueRoutes(String id) {
+        if (routes == null) {
+            return;
+        }
+        routes.queue(id, () -> Optional.ofNullable(served.get(id)).map(current -> new VpcAddressRelayRoutes.Target(
+                current.containerId(), current.relay().accountId(), current.relay().region(), vpcOf(current),
+                current.relay().subnetId(), current.relay().targetHost(), current.relay().name())));
+    }
+
+    /** The VPC the relay's address is in: its lease's, or the one its resource names. */
+    private String vpcOf(Served current) {
+        return leases.lease(current.containerId()).map(VpcContainerLeases.Lease::vpcId)
+                .orElse(current.relay().vpcId());
     }
 
     /**

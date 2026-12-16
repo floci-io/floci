@@ -307,29 +307,40 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
     }
 
     /**
-     * The routes of {@code instance}'s subnet's table that it can be given. One through an instance that isn't running,
-     * a detached interface or a target that is gone is a blackhole, as on AWS: the traffic is dropped, not sent
-     * around a stopped firewall or NAT instance by another route. None through itself, nor a link-local one; one
-     * covering an address the instance reaches Floci at is left out by {@link VpcRoutes#script}, which resolves those
-     * addresses as the instance does.
+     * The routes of {@code instance}'s subnet's table that it can be given ({@link #subnetRoutes}), but none through
+     * itself; a route to a peering connection or a transit gateway is a blackhole under security group enforcement.
      */
     List<VpcRoutes.Entry> routesOf(Instance instance) {
         if (instance.getVpcId() == null || instance.getSubnetId() == null) {
             return List.of();
         }
-        List<RouteTable> tables = ec2.describeRouteTables(instance.getOwnerId(), instance.getRegion(), List.of(),
-                Map.of("vpc-id", List.of(instance.getVpcId())));
-        List<RouteTable> applicable = VpcRoutes.applicableTables(instance.getVpcId(),
-                List.of(instance.getSubnetId()), tables);
-        return VpcRoutes.resolve("EC2 instance " + instance.getInstanceId(), instance.getOwnerId(),
-                        instance.getRegion(), applicable, ec2, true).stream()
-                .filter(entry -> VpcRoutes.notLinkLocal("EC2 instance " + instance.getInstanceId(), entry))
+        return subnetRoutes(ec2, "EC2 instance " + instance.getInstanceId(), instance.getOwnerId(),
+                        instance.getRegion(), instance.getVpcId(), instance.getSubnetId()).stream()
                 .filter(entry -> !instance.getInstanceId().equals(entry.targetInstanceId()))
-                .map(entry -> entry.gatewayIp() == null || entry.targetInstanceId() == null
-                        || isRunning(instance.getOwnerId(), entry.targetInstanceId())
-                        ? entry : new VpcRoutes.Entry(entry.destinationCidrBlock(), null, entry.targetInstanceId()))
                 .map(entry -> entry.tunnel() && ec2.isSecurityGroupEnforcementEnabled()
                         ? unsupportedUnderEnforcement(instance, entry) : entry)
+                .toList();
+    }
+
+    /**
+     * The routes of {@code subnetId}'s table that a namespace in it can be given. One through an instance that isn't
+     * running, a detached interface or a target that is gone is a blackhole, as on AWS: the traffic is dropped, not
+     * sent around a stopped firewall or NAT instance by another route. No link-local one; one covering an address the
+     * namespace reaches Floci at is left out by {@link VpcRoutes#script}, which resolves those addresses as the
+     * namespace does.
+     *
+     * @param programmedFor what the routes are for, for the log
+     */
+    static List<VpcRoutes.Entry> subnetRoutes(Ec2Service ec2, String programmedFor, String accountId, String region,
+                                              String vpcId, String subnetId) {
+        List<RouteTable> tables = ec2.describeRouteTables(accountId, region, List.of(),
+                Map.of("vpc-id", List.of(vpcId)));
+        List<RouteTable> applicable = VpcRoutes.applicableTables(vpcId, List.of(subnetId), tables);
+        return VpcRoutes.resolve(programmedFor, accountId, region, applicable, ec2, true).stream()
+                .filter(entry -> VpcRoutes.notLinkLocal(programmedFor, entry))
+                .map(entry -> entry.gatewayIp() == null || entry.targetInstanceId() == null
+                        || isRunning(ec2, accountId, entry.targetInstanceId())
+                        ? entry : new VpcRoutes.Entry(entry.destinationCidrBlock(), null, entry.targetInstanceId()))
                 .toList();
     }
 
@@ -348,7 +359,7 @@ final class Ec2InstanceRoutes implements VpcRouteTableListener, Ec2ContainerMana
         return new VpcRoutes.Entry(entry.destinationCidrBlock(), null, null);
     }
 
-    private boolean isRunning(String accountId, String instanceId) {
+    private static boolean isRunning(Ec2Service ec2, String accountId, String instanceId) {
         Instance target = ec2.findInstanceById(accountId, instanceId);
         return target != null && target.getState() != null && "running".equals(target.getState().getName());
     }

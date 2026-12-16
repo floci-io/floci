@@ -10,9 +10,13 @@ import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.DockerHostResolver;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
+import io.floci.aws.services.ec2.VpcAddressRelayRoutes;
 import io.floci.aws.services.ec2.VpcAddressRelays;
 import io.floci.aws.services.ec2.VpcContainerLeases;
 import io.floci.aws.services.ec2.VpcDependencyProvider;
+import io.floci.aws.services.ec2.VpcRouteTableListener;
+import io.floci.aws.services.ec2.model.RouteTable;
 import io.floci.aws.services.elbv2.model.AvailabilityZone;
 import io.floci.aws.services.elbv2.model.LoadBalancer;
 import jakarta.enterprise.context.ApplicationScoped;
@@ -41,7 +45,8 @@ import java.util.stream.Collectors;
  * the load balancer's Availability Zone entry, so a restart serves the node again at the address it had.
  */
 @ApplicationScoped
-public class ElbV2LoadBalancerAddresses implements VpcDependencyProvider, ContainerTeardown, Resettable {
+public class ElbV2LoadBalancerAddresses implements VpcDependencyProvider, ContainerTeardown, Resettable,
+        VpcRouteTableListener {
 
     static final String SERVICE = "elbv2-node";
     /** "The DNS entry also specifies the time-to-live (TTL) of 60 seconds" (Elastic Load Balancing User Guide). */
@@ -62,20 +67,22 @@ public class ElbV2LoadBalancerAddresses implements VpcDependencyProvider, Contai
     @Inject
     public ElbV2LoadBalancerAddresses(EmulatorConfig config, Ec2Service ec2Service, RegionResolver regionResolver,
                                       ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
-                                      DockerHostResolver dockerHostResolver, StorageFactory storageFactory) {
+                                      DockerHostResolver dockerHostResolver, StorageFactory storageFactory,
+                                      SecurityGroupFirewallManager firewallManager) {
         this(config, regionResolver, dockerHostResolver, ec2Service, containerBuilder, lifecycleManager,
                 VpcAddressRelays.Placements.stored(storageFactory.create("elbv2", "elbv2-node-relays.json",
-                        new TypeReference<Map<String, VpcAddressRelays.Placement>>() {})));
+                        new TypeReference<Map<String, VpcAddressRelays.Placement>>() {})),
+                VpcAddressRelayRoutes.of(config, ec2Service, firewallManager));
     }
 
     private ElbV2LoadBalancerAddresses(EmulatorConfig config, RegionResolver regionResolver,
                                        DockerHostResolver dockerHostResolver, Ec2Service ec2Service,
                                        ContainerBuilder containerBuilder, ContainerLifecycleManager lifecycleManager,
-                                       VpcAddressRelays.Placements placements) {
+                                       VpcAddressRelays.Placements placements, VpcAddressRelayRoutes routes) {
         this(config, regionResolver, dockerHostResolver, new VpcAddressRelays(
                 new VpcContainerLeases(ec2Service, "ELBv2", lifecycleManager::getDockerClient),
                 containerBuilder, lifecycleManager, config, SERVICE, config.services().ec2().socatImage(), null,
-                placements), placements);
+                placements, routes), placements);
     }
 
     ElbV2LoadBalancerAddresses(EmulatorConfig config, RegionResolver regionResolver,
@@ -215,6 +222,12 @@ public class ElbV2LoadBalancerAddresses implements VpcDependencyProvider, Contai
     @Override
     public boolean hasVpcDependency(String region, String vpcId) {
         return relays.holdsVpc(regionResolver.getAccountId(), region, vpcId);
+    }
+
+    /** Programs the VPC routes of the load balancer nodes of the route table's VPC. */
+    @Override
+    public void onRouteTableUpdated(String region, RouteTable routeTable) {
+        relays.routeTableUpdated(region, routeTable);
     }
 
     @Override
