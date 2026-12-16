@@ -638,7 +638,9 @@ before any container starts, listening on the helper's address there. Each conta
 namespace, with the aliases in its hosts file at addresses in 240.255.0.0/16 (a container's own
 namespace can't send loopback traffic to another, so the reserved 240.0.0.0/4 takes the place of
 127.255.0.0/16), and once it starts a `nat` rule in its namespace sends each alias address and port
-to the proxy's listener. A `host` mode task gets no proxy and resolves no alias. Limits:
+to the proxy's listener. The proxy serves only the task's own containers: each container's address
+on the task's network is added to the proxy's list before its rule, and a connection from any other
+address is closed. A `host` mode task gets no proxy and resolves no alias. Limits:
 
 - Endpoints of `bridge` or `host` mode services are not routed when Floci registered their tasks on
   the Docker host's loopback (`127.0.0.1`, when Floci runs natively): those instances are left out
