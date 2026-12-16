@@ -720,8 +720,9 @@ public class EcsContainerManager implements DnsClientVpcSource {
                     registerContainerDnsAddresses(task.getTaskArn(), dnsVpc, dockerId);
                 }
                 if (bridgeProxy != null) {
-                    serviceConnectProxy.redirectBridge(task.getTaskArn(), dockerId, bridgeAliases,
-                            bridgeProxy.transportAddress(), bridgeListenerPorts);
+                    serviceConnectProxy.redirectBridge(task.getTaskArn(), bridgeProxy.helperId(), dockerId,
+                            inspectContainerIp(dockerId), bridgeAliases, bridgeProxy.transportAddress(),
+                            bridgeListenerPorts);
                 }
 
                 LOG.infov("Created ECS container {0} for task {1} container {2}", dockerId, taskId, def.getName());

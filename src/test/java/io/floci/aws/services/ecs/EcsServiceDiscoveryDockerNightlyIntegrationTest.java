@@ -8,6 +8,7 @@ import io.floci.aws.services.cloudmap.model.Instance;
 import io.floci.aws.services.cloudmap.model.Operation;
 import io.floci.aws.services.cloudmap.model.Service;
 import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ecs.model.AwsVpcConfiguration;
 import io.floci.aws.services.ecs.model.ContainerDefinition;
 import io.floci.aws.services.ecs.model.CreateServiceRequest;
@@ -72,6 +73,9 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
 
     @Inject
     DockerClient dockerClient;
+
+    @Inject
+    SecurityGroupFirewallManager firewallManager;
 
     @BeforeEach
     void requireDocker() {
@@ -347,6 +351,17 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
             await().atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofMillis(500)).untilAsserted(() ->
                     assertEquals("orders", fetch(clientContainer, "http://orders." + namespaceName + "/"),
                             "the alias must reach the orders endpoint's task"));
+
+            // The proxy's listener, on the task's network, serves the task's own container and no other.
+            String proxy = dockerClient.inspectContainerCmd(firewallManager.sharedNamespaceName(
+                    clientTask.getTaskArn().substring(clientTask.getTaskArn().lastIndexOf('/') + 1))).exec()
+                    .getNetworkSettings().getNetworks().values().stream().map(ContainerNetwork::getIpAddress)
+                    .filter(address -> address != null && !address.isBlank()).findFirst().orElseThrow();
+            assertEquals("orders", fetch(clientContainer, "http://" + proxy + ":61000/"));
+            EcsTask ordersTask = ecsService.describeTasks(clusterName,
+                    ecsService.listTasks(clusterName, null, null, "orders-svc", REGION), REGION).getFirst();
+            assertEquals("", fetch(ordersTask.getContainers().getFirst().getDockerId(),
+                    "http://" + proxy + ":61000/"), "another task's container must not be relayed by the proxy");
         } finally {
             for (String service : services) {
                 ecsService.deleteService(clusterName, service, true, REGION);

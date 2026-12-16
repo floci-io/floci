@@ -57,6 +57,11 @@ public class EcsServiceConnectProxy {
     static final String DELETE_NAT_SCRIPT = "nft delete table ip " + NAT_TABLE + " 2>/dev/null; true";
     /** The process ids of the running listeners, one per line, so a later start can stop them first. */
     static final String LISTENERS_FILE = DIRECTORY + "/listeners";
+    /**
+     * A bridge task's containers' addresses, one per line: the only peers its proxy, reachable on the task's Docker
+     * network, serves, as an awsvpc task's listeners on loopback serve only the task itself.
+     */
+    static final String PEERS_FILE = DIRECTORY + "/peers";
     /** How long the listeners get to answer before the task's start fails, in tenths of a second. */
     private static final int LISTEN_TRIES = 50;
     /** Where a bridge task's alias addresses are: 240.255.0.0/16, as its loopback ones are in 127.255.0.0/16. */
@@ -145,8 +150,8 @@ public class EcsServiceConnectProxy {
         synchronized (taskLocks.lockFor(taskArn)) {
             List<Integer> listenerPorts = listenerPorts(aliases, List.of());
             List<String> listenAddresses = aliases.stream().map(alias -> listenAddress).toList();
-            exec(helperId, new String[]{"sh", "-c", startScript(aliases, listenAddresses, listenerPorts, false)},
-                    List.of());
+            exec(helperId, new String[]{"sh", "-c",
+                    startScript(aliases, listenAddresses, listenerPorts, false, true)}, List.of());
             writeTargets(helperId, aliases);
             started.add(taskArn);
             return listenerPorts;
@@ -155,17 +160,25 @@ public class EcsServiceConnectProxy {
 
     /**
      * Sends a {@code bridge} task's alias addresses and ports, in the namespace of its container {@code containerId},
-     * to the listeners {@link #startBridge} started on {@code proxyAddress}, by a {@code nat} rule. Run once the
+     * to the listeners {@link #startBridge} started on {@code proxyAddress} in {@code helperId}, by a {@code nat} rule,
+     * once the proxy serves the container's address on the task's network, {@code containerAddress}. Run once the
      * container started, as its namespace exists only then: a connection it makes before the rule is in place goes
      * nowhere. Without the rule, as on a rootless engine or a kernel without {@code nft_chain_nat}, the container's
      * aliases resolve to addresses nothing answers; that is logged, and the task runs on.
      *
      * @return whether the rule is in place
      */
-    public boolean redirectBridge(String taskArn, String containerId, List<ServiceConnectAlias> aliases,
-                                  String proxyAddress, List<Integer> listenerPorts) {
+    public boolean redirectBridge(String taskArn, String helperId, String containerId, String containerAddress,
+                                  List<ServiceConnectAlias> aliases, String proxyAddress,
+                                  List<Integer> listenerPorts) {
         String failure;
         try {
+            if (containerAddress == null || !IPV4.matcher(containerAddress).matches()) {
+                throw new IllegalStateException("the container has no IPv4 address on the task's network");
+            }
+            // Before the rule, so the container's first connection through it is served.
+            exec(helperId, new String[]{"sh", "-c", "echo \"$PEER\" >> " + PEERS_FILE},
+                    List.of("PEER=" + containerAddress));
             ContainerExec.Result nat = firewallManager.runInNamespace(containerId,
                     bridgeNatScript(aliases, proxyAddress, listenerPorts), EXEC_TIMEOUT_SECONDS);
             if (!nat.timedOut() && nat.exitCode() == 0) {
@@ -281,19 +294,28 @@ public class EcsServiceConnectProxy {
     /** As above; with {@code stopEarlier}, it first stops the listeners an earlier start left, which these replace. */
     static String startScript(List<ServiceConnectAlias> aliases, List<Integer> listenerPorts, boolean stopEarlier) {
         return startScript(aliases, aliases.stream().map(ServiceConnectAlias::address).toList(), listenerPorts,
-                stopEarlier);
+                stopEarlier, false);
     }
 
-    /** As above; each alias's listener on its address in {@code listenAddresses}, not on the alias's own. */
+    /**
+     * As above; each alias's listener on its address in {@code listenAddresses}, not on the alias's own, and with
+     * {@code checkPeers}, each connection served only from an address in {@link #PEERS_FILE} (socat's
+     * {@code SOCAT_PEERADDR}), which starts empty.
+     */
     static String startScript(List<ServiceConnectAlias> aliases, List<String> listenAddresses,
-                              List<Integer> listenerPorts, boolean stopEarlier) {
+                              List<Integer> listenerPorts, boolean stopEarlier, boolean checkPeers) {
         StringBuilder script = new StringBuilder()
                 .append("set -e; mkdir -p ").append(DIRECTORY).append("; ");
         if (stopEarlier) {
             script.append("if [ -f ").append(LISTENERS_FILE).append(" ]; then kill $(cat ").append(LISTENERS_FILE)
                     .append(") 2>/dev/null || true; rm -f ").append(LISTENERS_FILE).append("; fi; ");
         }
-        script.append("printf '%s\\n' '#!/bin/sh' 'set -- $(shuf -n 1 \"$1\")' '[ -n \"$2\" ] || exit 0' ")
+        if (checkPeers) {
+            script.append(": > ").append(PEERS_FILE).append("; ");
+        }
+        script.append("printf '%s\\n' '#!/bin/sh' ")
+                .append(checkPeers ? "'grep -qxF \"$SOCAT_PEERADDR\" " + PEERS_FILE + " || exit 0' " : "")
+                .append("'set -- $(shuf -n 1 \"$1\")' '[ -n \"$2\" ] || exit 0' ")
                 .append("'exec socat - \"TCP:$1:$2,nodelay\"' > ").append(CONNECT_SCRIPT).append("; ")
                 .append("chmod 755 ").append(CONNECT_SCRIPT).append("; ");
         for (int i = 0; i < aliases.size(); i++) {

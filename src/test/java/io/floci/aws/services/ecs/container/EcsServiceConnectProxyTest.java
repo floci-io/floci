@@ -125,6 +125,10 @@ class EcsServiceConnectProxyTest {
         assertEquals(List.of(61000, 61001), started.startBridge("task", "helper", "172.18.0.9", aliases));
 
         String script = listenerScripts(started, 2).getFirst();
+        // Reachable on the task's network, it serves only the addresses of the task's containers, none at first.
+        assertTrue(script.contains(": > /run/floci-service-connect/peers; ")
+                && script.contains("'grep -qxF \"$SOCAT_PEERADDR\" /run/floci-service-connect/peers || exit 0' "),
+                script);
         assertTrue(script.contains("'TCP-LISTEN:61000,bind=172.18.0.9,fork,reuseaddr,nodelay,backlog=4096'")
                 && script.contains("'TCP-LISTEN:61001,bind=172.18.0.9,fork,reuseaddr,nodelay,backlog=4096'")
                 && script.contains("socat -u /dev/null 'TCP:172.18.0.9:61001,nodelay'"), script);
@@ -132,8 +136,13 @@ class EcsServiceConnectProxyTest {
 
         when(firewallManager.runInNamespace(eq("app"), anyString(), anyInt()))
                 .thenReturn(new ContainerExec.Result(0, "", "", false));
-        assertTrue(started.redirectBridge("task", "app", aliases, "172.18.0.9", List.of(61000, 61001)));
-        verify(firewallManager).runInNamespace("app", "printf 'add table ip floci_service_connect\\n"
+        clearInvocations(started);
+        assertTrue(started.redirectBridge("task", "helper", "app", "172.18.0.5", aliases, "172.18.0.9",
+                List.of(61000, 61001)));
+        InOrder order = inOrder(started, firewallManager);
+        order.verify(started).exec("helper", new String[]{"sh", "-c",
+                "echo \"$PEER\" >> /run/floci-service-connect/peers"}, List.of("PEER=172.18.0.5"));
+        order.verify(firewallManager).runInNamespace("app", "printf 'add table ip floci_service_connect\\n"
                 + "add chain ip floci_service_connect output { type nat hook output priority -100; }\\n"
                 + "add rule ip floci_service_connect output ip daddr 240.255.0.1 tcp dport 8080 "
                 + "dnat to 172.18.0.9:61000\\n"
@@ -147,8 +156,27 @@ class EcsServiceConnectProxyTest {
         when(firewallManager.runInNamespace(eq("app"), anyString(), anyInt()))
                 .thenReturn(new ContainerExec.Result(1, "", "nft: no nat", false));
 
-        assertFalse(proxy.redirectBridge("task", "app", EcsServiceConnectProxy.bridgeAliases(ALIASES),
-                "172.18.0.9", List.of(61000, 61001)));
+        EcsServiceConnectProxy started = startedProxy();
+        assertFalse(started.redirectBridge("task", "helper", "app", "172.18.0.5",
+                EcsServiceConnectProxy.bridgeAliases(ALIASES), "172.18.0.9", List.of(61000, 61001)));
+    }
+
+    /** The awsvpc proxy, on loopback, serves the task alone without a peer check. */
+    @Test
+    void anAwsvpcTasksProxyChecksNoPeer() {
+        assertFalse(EcsServiceConnectProxy.startScript(ALIASES, List.of(61000, 61001)).contains("peers"));
+    }
+
+    /** A container without an IPv4 address on the task's network gets no rule, so no alias of it reaches anything. */
+    @Test
+    void aBridgeContainerWithoutAnAddressGetsNoRule() {
+        EcsServiceConnectProxy started = startedProxy();
+
+        assertFalse(started.redirectBridge("task", "helper", "app", null,
+                EcsServiceConnectProxy.bridgeAliases(ALIASES), "172.18.0.9", List.of(61000, 61001)));
+
+        verify(started, never()).exec(anyString(), any(), any());
+        verify(firewallManager, never()).runInNamespace(anyString(), anyString(), anyInt());
     }
 
     @Test

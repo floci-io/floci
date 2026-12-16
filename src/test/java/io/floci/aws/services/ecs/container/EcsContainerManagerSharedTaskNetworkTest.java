@@ -487,7 +487,7 @@ class EcsContainerManagerSharedTaskNetworkTest {
         when(proxy.startBridge(TASK_ARN, "helper-id", "172.18.0.9", bridgeAliases)).thenReturn(List.of(61000));
         when(lifecycleManager.createAndStartEphemeral(any(), any())).thenAnswer(invocation -> {
             verify(proxy).startBridge(TASK_ARN, "helper-id", "172.18.0.9", bridgeAliases);
-            verify(proxy, never()).redirectBridge(any(), any(), any(), any(), any());
+            verify(proxy, never()).redirectBridge(any(), any(), any(), any(), any(), any(), any());
             return new ContainerInfo("docker-id", Map.of());
         });
         EcsTask task = awsvpcTask();
@@ -502,7 +502,8 @@ class EcsContainerManagerSharedTaskNetworkTest {
                 any(), eq(Map.of()), any(), any(), eq(List.of()), eq(List.of()));
         verify(builder).withExtraHost("orders.shop", "240.255.0.1");
         verify(builder, never()).withNetworkMode(anyString());
-        verify(proxy).redirectBridge(TASK_ARN, "docker-id", bridgeAliases, "172.18.0.9", List.of(61000));
+        verify(proxy).redirectBridge(eq(TASK_ARN), eq("helper-id"), eq("docker-id"), any(), eq(bridgeAliases),
+                eq("172.18.0.9"), eq(List.of(61000)));
         verify(proxy, never()).start(any(), any(), any(), any());
 
         managerWith(proxy).cleanupStoppedTask(handle);
