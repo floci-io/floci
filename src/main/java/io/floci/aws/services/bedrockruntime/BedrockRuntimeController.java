@@ -54,6 +54,7 @@ public class BedrockRuntimeController {
         ObjectNode request = readRequest(modelId, body);
 
         JsonNode messages = validateMessages(request);
+        ConverseToolValidator.validate(request);
 
         ObjectNode response = service.buildConverseResponse(modelId, request);
         LOG.debugv("Bedrock Converse: modelId={0}, messages={1}", modelId, messages.size());
@@ -101,6 +102,7 @@ public class BedrockRuntimeController {
         ObjectNode request = readRequest(modelId, body);
 
         JsonNode messages = validateMessages(request);
+        ConverseToolValidator.validate(request);
 
         Consumer<OutputStream> stream = service.buildConverseStreamResponse(modelId, request);
         LOG.debugv("Bedrock Converse Stream: modelId={0}, messages={1}", modelId, messages.size());
