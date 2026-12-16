@@ -141,10 +141,12 @@ continues, with that type's format in its variables, filled with the tags of the
 `s3:BucketTag/` holds its bucket's tags, AWS saying the key "Filters access by the tags associated with the bucket");
 and, for those
 id-list namespaces, `resourceKeys` the type's other condition keys that name a member of its botocore shape (`ec2:Vpc` a network
-interface's `VpcId`), which its service answers from the resource it holds, as an ARN where the reference types the
-key as one. In a namespace `STRUCTURE_KEYS` opts in, an ARN key named as another type with a word before it names the
-structure of the type's shape that begins with the key's name, whose members fill that type's ARN (`ec2:AccepterVpc`
-a peering connection's `AccepterVpcInfo`, its `VpcId`, `Region` and owning account). A namespace `RECORD_KEY_SOURCES`
+interface's `VpcId`, `ec2:VolumeSize` a volume's `Size` after the type's own name), which its service answers from the
+resource it holds, as an ARN where the reference types the key as one. In a namespace `STRUCTURE_KEYS` opts in, an ARN
+key named as another type with a word before it names the structure of the type's shape that begins with the key's
+name, whose members fill that type's ARN (`ec2:AccepterVpc` a peering connection's `AccepterVpcInfo`, its `VpcId`,
+`Region` and owning account), or, where no structure does, the member holding that type's id (`ec2:ParentSnapshot` a
+volume's `SnapshotId`), the type's own id excepted. A namespace `RECORD_KEY_SOURCES`
 grants gives its types' keys at the member its vendored key source names (an EKS access entry's `eks:username`, its
 `username`; a KMS key's `kms:MultiRegionKeyType`, its `KeyMetadata`'s `MultiRegionConfiguration.MultiRegionKeyType`),
 the record's value as it stands, each of a list; one `ASSOCIATION_KEY_SOURCES` grants also gives the keys holding what
@@ -1255,15 +1257,17 @@ SCALAR_SHAPES = ("string", "boolean", "integer", "long")
 
 
 def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[str]]) -> dict[str, dict[str, dict]]:
-    """The condition keys the Service Reference gives each resource type of the id-target namespaces that name a
-    member of the type's botocore shape (`network-interface` is `NetworkInterface`): a key named as a member, or as
-    the member without its `Id` (`ec2:Vpc` its `VpcId`, `ec2:NetworkInterfaceID` its `NetworkInterfaceId`), holding a
-    scalar. Each is `{"member": <member>}`, with `"arn": <type>` where the reference types the key as an ARN and the
-    namespace has a type named as the key (`ec2:Vpc` takes a `vpc` ARN); an ARN key with no such type is left out, as
-    are keys with a variable and keys no member names, but in a namespace `STRUCTURE_KEYS` opts in (`structure_key`),
-    where an ARN key named as another type with a word before it is the structure member that fills that type's ARN,
-    with `"fill"` its members by the variable each fills. The type's service holds the member's value for the resource
-    a request names, which is the key's value."""
+    """The condition keys the Service Reference gives each resource type of the id-target namespaces that name a member
+    of the type's botocore shape (`network-interface` is `NetworkInterface`): a key named as a member, or as the member
+    without its `Id` (`ec2:Vpc` its `VpcId`, `ec2:NetworkInterfaceID` its `NetworkInterfaceId`), either after the
+    shape's own name (`ec2:VolumeSize` a `Volume`'s `Size`), holding a scalar. Each is `{"member": <member>}`, with
+    `"arn": <type>` where the reference types the key as an ARN and the namespace has a type named as the key (`ec2:Vpc`
+    takes a `vpc` ARN); an ARN key with no such type is left out, as are keys with a variable and keys no member names,
+    but in a namespace `STRUCTURE_KEYS` opts in (`structure_key`), where an ARN key named as another type with a word
+    before it is the structure member that fills that type's ARN, with `"fill"` its members by the variable each fills,
+    or, where the shape has no such structure, the member holding that type's id (`ec2:ParentSnapshot` a volume's
+    `SnapshotId`). The type's service holds the member's value for the resource a request names, which is the key's
+    value."""
     result = {}
     for document in documents:
         namespace = document["Name"]
@@ -1291,7 +1295,8 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
                 if keys:
                     found[resource["Name"]] = keys
                 continue
-            shape = shapes.get(_shape_name(resource["Name"]))
+            shape_name = _shape_name(resource["Name"])
+            shape = shapes.get(shape_name)
             if not shape or shape.get("type") != "structure":
                 continue
             members = {name.lower(): (name, spec["shape"]) for name, spec in shape.get("members", {}).items()}
@@ -1300,9 +1305,9 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
                 if not key.startswith(namespace + ":") or "${" in key:
                     continue
                 named = key.split(":", 1)[1].lower()
-                member = members.get(named) or members.get(named + "id")
+                member = _member_named(named, members) or _member_after(named, shape_name, members)
                 if member is None and namespace in STRUCTURE_KEYS and "ARN" in key_types.get(key, []):
-                    structured = structure_key(named, shape, shapes, by_shape_name, formats)
+                    structured = structure_key(named, shape, shapes, by_shape_name, formats, resource["Name"])
                     if structured is not None:
                         keys[key] = structured
                     continue
@@ -1319,6 +1324,21 @@ def resource_keys(documents: list[dict], data: Path, namespaces: dict[str, list[
         if found:
             result[namespace] = dict(sorted(found.items()))
     return dict(sorted(result.items()))
+
+
+def _member_named(named: str, members: dict[str, tuple[str, str]]) -> tuple[str, str] | None:
+    """The member, of `members` by lowered name, that a lowered name names, as itself or without its `Id` (`vpc` a
+    `VpcId`); None for neither."""
+    return members.get(named) or members.get(named + "id")
+
+
+def _member_after(named: str, shape_name: str, members: dict[str, tuple[str, str]]) -> tuple[str, str] | None:
+    """The member a key's name, lowered, gives after the name of the type's shape (`volumesize`, a `Volume`'s `Size`)
+    (`_member_named`); None for a name that does not begin with the shape's."""
+    own = shape_name.lower()
+    if not named.startswith(own) or named == own:
+        return None
+    return _member_named(named[len(own):], members)
 
 
 def recorded_keys(namespace: str, kind: str, condition_keys: list[str], shapes: dict,
@@ -1519,19 +1539,27 @@ def _fills_format(fill: object, format_: str) -> bool:
 
 
 def structure_key(named: str, shape: dict, shapes: dict, by_shape_name: dict[str, str],
-                  formats: dict[str, str]) -> dict | None:
+                  formats: dict[str, str], own: str) -> dict | None:
     """The reading of an ARN key, its name lowered (`acceptervpc`), that names another type of the namespace with a word
     before it (the `vpc` type, the longest type whose shape name ends it): `{"member", "arn", "fill"}`, the one structure
     member of the type's botocore shape `shape` whose name begins with the key's (`AccepterVpcInfo`), and its string
     members filling the other type's ARN, by variable: the type's own variables from the member named as each, the
     Region from the one member named as a Region, and the account from the one documented as an account's id
-    (`ACCOUNT_ID_DOC_RE`). None when the name ends in no other type, or no one structure fills every variable."""
+    (`ACCOUNT_ID_DOC_RE`). Where no member begins with the key's name, `{"member", "arn"}`, the string member named as
+    the other type's id (`ec2:ParentSnapshot` a volume's `SnapshotId`), unless that type is `own`, the type the shape is
+    of, whose id member is its own (a snapshot's `SnapshotId` is no parent snapshot of it). None when the name ends in
+    no other type, or neither reading has one member."""
     named_types = [name for name in by_shape_name if named.endswith(name) and named != name]
     if not named_types:
         return None
-    kind = by_shape_name[max(named_types, key=len)]
+    named_type = max(named_types, key=len)
+    kind = by_shape_name[named_type]
     structures = [(name, spec["shape"]) for name, spec in shape.get("members", {}).items()
                   if name.lower().startswith(named) and shapes.get(spec["shape"], {}).get("type") == "structure"]
+    if not structures and kind != own:
+        ids = [name for name, spec in shape.get("members", {}).items()
+               if name.lower() == named_type + "id" and shapes.get(spec["shape"], {}).get("type") == "string"]
+        return {"member": ids[0], "arn": kind} if len(ids) == 1 else None
     if len(structures) != 1:
         return None
     member, structure = structures[0]

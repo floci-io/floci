@@ -1493,6 +1493,91 @@ class IamRequestResourceEnforcementIntegrationTest {
     }
 
     /**
+     * The EBS User Guide's condition allowing a volume "only if the volume size is less than 20 GiB", on the volumes a
+     * launch makes, which the Service Reference gives {@code ec2:VolumeSize} for: a launch of the 8 GiB default root
+     * goes through, and one whose root or another volume it makes is larger is refused.
+     */
+    @Test
+    void theGuidesVolumeSizeConditionChecksEachVolumeTheLaunchMakes() {
+        User user = user("res-made-size");
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"ec2:RunInstances\",\"Resource\":[\"arn:aws:ec2:*:*:volume/*\"],"
+                + "\"Condition\":{\"NumericLessThan\":{\"ec2:VolumeSize\":\"20\"}}}," + allowOn("ec2:RunInstances",
+                List.of("arn:aws:ec2:*::image/ami-*", "arn:aws:ec2:*:*:network-interface/*",
+                        "arn:aws:ec2:*:*:instance/*", "arn:aws:ec2:*:*:subnet/*", "arn:aws:ec2:*:*:key-pair/*",
+                        "arn:aws:ec2:*:*:security-group/*")));
+        runInstancesDryRun(user).post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+        refused(runInstancesDryRun(user).formParam("BlockDeviceMapping.1.DeviceName", "/dev/xvda")
+                .formParam("BlockDeviceMapping.1.Ebs.VolumeSize", "30")
+                .post("/").then(), "ec2:RunInstances");
+        refused(runInstancesDryRun(user).formParam("BlockDeviceMapping.1.DeviceName", "/dev/sdf")
+                .formParam("BlockDeviceMapping.1.Ebs.VolumeSize", "30")
+                .post("/").then(), "ec2:RunInstances");
+    }
+
+    /**
+     * A grant on the volumes a launch makes conditioned on their IOPS, throughput or parent snapshot, which the Service
+     * Reference also gives a launch's volumes: each volume is checked on what it will hold, and one made with none of
+     * the key's value carries no key, so the grant refuses it.
+     */
+    @Test
+    void eachVolumeTheLaunchMakesIsCheckedOnItsIopsThroughputAndParentSnapshot() {
+        String volume = admin("ec2").formParam("Action", "CreateVolume").formParam("Version", "2016-11-15")
+                .formParam("AvailabilityZone", REGION + "a").formParam("Size", "8")
+                .post("/").then().statusCode(200).extract().path("CreateVolumeResponse.volumeId");
+        cleanup.register(() -> admin("ec2").formParam("Action", "DeleteVolume").formParam("Version", "2016-11-15")
+                .formParam("VolumeId", volume).post("/").then().statusCode(200));
+        String snapshot = admin("ec2").formParam("Action", "CreateSnapshot").formParam("Version", "2016-11-15")
+                .formParam("VolumeId", volume).post("/").then().statusCode(200)
+                .extract().path("CreateSnapshotResponse.snapshotId");
+        cleanup.register(() -> admin("ec2").formParam("Action", "DeleteSnapshot").formParam("Version", "2016-11-15")
+                .formParam("SnapshotId", snapshot).post("/").then().statusCode(200));
+
+        User iops = volumesOnlyIf("res-made-iops", "{\"NumericLessThanEquals\":{\"ec2:VolumeIops\":\"3000\"}}");
+        rootDryRun(iops, Map.of("VolumeType", "io1", "Iops", "3000", "VolumeSize", "100"))
+                .post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+        refused(rootDryRun(iops, Map.of("VolumeType", "io1", "Iops", "4000", "VolumeSize", "100"))
+                .post("/").then(), "ec2:RunInstances");
+        refused(runInstancesDryRun(iops).post("/").then(), "ec2:RunInstances");
+
+        User throughput = volumesOnlyIf("res-made-throughput",
+                "{\"NumericLessThanEquals\":{\"ec2:VolumeThroughput\":\"250\"}}");
+        rootDryRun(throughput, Map.of("VolumeType", "gp3"))
+                .post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+        refused(rootDryRun(throughput, Map.of("VolumeType", "gp3", "Throughput", "500"))
+                .post("/").then(), "ec2:RunInstances");
+        // The image's gp2 root holds no throughput.
+        refused(runInstancesDryRun(throughput).post("/").then(), "ec2:RunInstances");
+
+        User parent = volumesOnlyIf("res-made-parent",
+                "{\"ArnLike\":{\"ec2:ParentSnapshot\":\"arn:aws:ec2:*:*:snapshot/*\"}}");
+        rootDryRun(parent, Map.of("SnapshotId", snapshot))
+                .post("/").then().statusCode(412).body(containsString("DryRunOperation"));
+        refused(runInstancesDryRun(parent).post("/").then(), "ec2:RunInstances");
+    }
+
+    /**
+     * A user allowed to launch, the volumes it makes only under {@code condition}, the launch's other resources and
+     * the snapshots it reads freely.
+     */
+    private User volumesOnlyIf(String name, String condition) {
+        User user = user(name);
+        user.policy("{\"Effect\":\"Allow\",\"Action\":\"ec2:RunInstances\",\"Resource\":[\"arn:aws:ec2:*:*:volume/*\"],"
+                + "\"Condition\":" + condition + "}," + allowOn("ec2:RunInstances",
+                List.of("arn:aws:ec2:*::image/ami-*", "arn:aws:ec2:*::snapshot/*",
+                        "arn:aws:ec2:*:*:network-interface/*", "arn:aws:ec2:*:*:instance/*", "arn:aws:ec2:*:*:subnet/*",
+                        "arn:aws:ec2:*:*:key-pair/*", "arn:aws:ec2:*:*:security-group/*")));
+        return user;
+    }
+
+    /** A dry run of a launch whose root volume takes the EBS parameters {@code ebs}, as {@code user}. */
+    private static RequestSpecification rootDryRun(User user, Map<String, String> ebs) {
+        RequestSpecification request = runInstancesDryRun(user)
+                .formParam("BlockDeviceMapping.1.DeviceName", "/dev/xvda");
+        ebs.forEach((name, value) -> request.formParam("BlockDeviceMapping.1.Ebs." + name, value));
+        return request;
+    }
+
+    /**
      * The EC2 User Guide's policy that "requires users to tag any instances and volumes that are created by
      * RunInstances" with two tags: a launch tagging both with them goes through, and one tagging neither is refused.
      */

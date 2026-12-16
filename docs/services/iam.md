@@ -2872,13 +2872,17 @@ requires that the operation does not make, and EC2 answers which of its resource
 the request. Each resource the launch makes is checked on its own, on the keys it will hold (`StoredResourceArns.made`),
 which are the generated `resourceKeys` of `iam-request-resources.json` for its type, valued from the resource as EC2
 will hold it, as they are for a resource it holds: the interface on the subnet, VPC and zone it is placed in
-(`ec2:Subnet`, `ec2:Vpc`, `ec2:AvailabilityZone`), each volume on its type, zone, encryption and key as the image's
-block device mappings, the launch's own over them, its snapshot and the Region's encryption by default give it
-(`ec2:VolumeType`, `ec2:Encrypted`, `ec2:KmsKeyId`). So the guide's policy keeping launches to one subnet "by denying
-permission to create a network interface, except where subnet subnet-12345678 is specified" lets a launch into that
-subnet through, and its policy that "allows users to launch instances only if the EBS volumes for the instance are
-encrypted" refuses a launch making any volume that is not. The launch then makes its volumes with the Region's
-encryption by default and default key the check read, whatever they become in between.
+(`ec2:Subnet`, `ec2:Vpc`, `ec2:AvailabilityZone`), each volume on its type, size, IOPS, throughput, zone, encryption,
+key and the snapshot it is made from as the image's block device mappings, the launch's own over them, its snapshot and
+the Region's encryption by default give it (`ec2:VolumeType`, `ec2:VolumeSize`, `ec2:VolumeIops`,
+`ec2:VolumeThroughput`, `ec2:Encrypted`, `ec2:KmsKeyId`, and `ec2:ParentSnapshot` as the snapshot's ARN), a volume made
+with no IOPS, throughput or snapshot, as `DescribeVolumes` answers it, carrying no key for it. So the guide's policy
+keeping launches to one subnet "by denying permission to create a network interface, except where subnet subnet-12345678
+is specified" lets a launch into that subnet through, its policy that "allows users to launch instances only if the EBS
+volumes for the instance are encrypted" refuses a launch making any volume that is not, and the EBS User Guide's
+condition allowing a volume "only if the volume size is less than 20 GiB" refuses a launch making a larger one. The
+launch then makes its volumes with the Region's encryption by default and default key the check read, whatever they
+become in between.
 A create is checked as well on each type the reference stars in its action's own row, as required, that its request
 names nothing of, on the one it makes (`type/*`): `CreateFleet`, which requires `instance*` and names no instance, on
 `instance/*` for the instances it launches, `CreateImage` on `snapshot/*` beside its image, and a transit gateway's
