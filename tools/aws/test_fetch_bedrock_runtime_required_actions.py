@@ -24,6 +24,8 @@ REFERENCE = {
         operation("ConverseStream", "InvokeModel"),
         operation("InvokeModelWithResponseStream", "InvokeModel"),
         operation("RetrieveAndGenerateStream", "RetrieveAndGenerate", "InvokeModel", client="bedrock-agent-runtime"),
+        # An operation of the control plane, whose request the guide's view page names what it reads in.
+        operation("GetInferenceProfile", "GetInferenceProfile", client="bedrock"),
     ],
 }
 REQUIRES = ('<p>This operation requires permission for the <code class="code">bedrock:InvokeModel</code> action on '
@@ -68,16 +70,35 @@ CHAT_API = page("<p>The OpenAI Chat Completions API generates conversational res
                 "models.</p>")
 
 
+IDENTIFIED = ("To get information about an inference profile, send a GetInferenceProfile request with an Amazon "
+              "Bedrock control plane endpoint and specify the Amazon Resource Name (ARN) or ID of the inference "
+              "profile in the inferenceProfileIdentifier field.")
+LISTS = ('<p>To list information about the inference profiles that you can use, send a <a href="https://docs.aws.'
+         'amazon.com/bedrock/latest/APIReference/API_ListInferenceProfiles.html">ListInferenceProfiles</a> request '
+         'with an <a href="https://docs.aws.amazon.com/general/latest/gr/bedrock.html#br-cp">Amazon Bedrock control '
+         'plane endpoint</a>. You can specify the following optional parameters:</p>')
+
+
+def view(sentence: str = IDENTIFIED) -> str:
+    """The guide's page on viewing an inference profile, in its markup, giving the sentence."""
+    marked = (sentence.replace("GetInferenceProfile", '<a href="https://docs.aws.amazon.com/bedrock/latest/'
+                                                      'APIReference/API_GetInferenceProfile.html">GetInferenceProfile'
+                                                      '</a>')
+              .replace("inferenceProfileIdentifier", '<code class="code">inferenceProfileIdentifier</code>'))
+    return page(f"<p>{marked}</p>", LISTS)
+
+
 def pages(converse: str, guide: str = page(UNREQUIRED, TOPICS), **others: str) -> dict[str, str]:
-    """Converse's page, and each other runtime operation's, saying nothing of its permissions unless given, and the
-    user guide's page on inference, saying the Converse, Invoke and Chat Completions APIs need no project unless
-    given, and its API pages."""
+    """Converse's page, and each other runtime operation's, saying nothing of its permissions unless given, the user
+    guide's page on inference, saying the Converse, Invoke and Chat Completions APIs need no project unless given, and
+    its API pages, and its page on viewing an inference profile, naming GetInferenceProfile's member unless given."""
     return {"Converse": converse, "InvokeModel": others.get("InvokeModel", page()),
             "InvokeModelWithBidirectionalStream": others.get("InvokeModelWithBidirectionalStream", page()),
             "ConverseStream": page(), "InvokeModelWithResponseStream": page(),
             f"{GUIDE}inference.html": guide, f"{GUIDE}inference-api.html": others.get("invoke", INVOKE_API),
             f"{GUIDE}conversation-inference.html": others.get("converse_api", CONVERSE_API),
-            f"{GUIDE}inference-chat-completions.html": others.get("chat", CHAT_API)}
+            f"{GUIDE}inference-chat-completions.html": others.get("chat", CHAT_API),
+            f"{GUIDE}inference-profiles-view.html": others.get("view", view())}
 
 
 def test_the_action_an_operation_requires_is_read_with_its_sentence():
@@ -185,8 +206,9 @@ def test_the_operations_of_each_api_the_user_guide_says_needs_no_project_are_rea
         {"operation": "InvokeModelWithResponseStream", "api": "Invoke", **said},
         {"operation": "InvokeModelWithBidirectionalStream", "api": "Invoke", **said}]
     assert f.unrequired(sentence) == {"apis": said["apis"], "type": "project"}
-    assert built["_source"]["pages"][-4:] == [f.GUIDE_PAGE, f"{GUIDE}conversation-inference.html",
-                                              f"{GUIDE}inference-api.html", f"{GUIDE}inference-chat-completions.html"]
+    assert built["_source"]["pages"][-5:] == [f.GUIDE_PAGE, f"{GUIDE}conversation-inference.html",
+                                              f"{GUIDE}inference-api.html", f"{GUIDE}inference-chat-completions.html",
+                                              f.VIEW_PAGE]
 
 
 def test_a_reworded_or_removed_guide_sentence_or_api_page_is_refused():
@@ -218,3 +240,29 @@ def test_the_file_is_stale_when_the_guide_says_something_else():
                                                                                        "Converse and Chat"), TOPICS)))
     assert f.stale(vendored, REFERENCE, pages(page(REQUIRES), converse_api=CONVERSE_API.replace(
         f' or {link("ConverseStream")} (for streaming\n responses)', "")))
+
+
+def test_the_member_a_control_plane_request_names_what_it_reads_in_is_read_with_its_sentence():
+    built = f.build(REFERENCE, pages(page(REQUIRES)))
+    # The paragraph after it, on ListInferenceProfiles, names no member and is not read.
+    assert built["identified"] == [{"operation": "GetInferenceProfile", "sentence": IDENTIFIED,
+                                    "member": "inferenceProfileIdentifier"}]
+    assert f.identified(IDENTIFIED) == {"operation": "GetInferenceProfile", "member": "inferenceProfileIdentifier"}
+
+
+def test_a_reworded_or_removed_view_sentence_or_one_naming_an_unknown_operation_is_refused():
+    with pytest.raises(ValueError, match="gives the member a request names what it acts on in in no wording it used"):
+        f.build(REFERENCE, pages(page(REQUIRES), view=view(IDENTIFIED.replace("Amazon Resource Name (ARN) or ID",
+                                                                              "ID"))))
+    with pytest.raises(ValueError, match="names GetNothing, not an operation of the bedrock client"):
+        f.build(REFERENCE, pages(page(REQUIRES), view=view(IDENTIFIED.replace("GetInferenceProfile", "GetNothing"))))
+    # A page saying it nowhere, which would leave the operation checked on no profile again.
+    with pytest.raises(ValueError, match="gives no sentence saying which member a request names what it acts on in"):
+        f.build(REFERENCE, pages(page(REQUIRES), view=page(LISTS)))
+
+
+def test_the_file_is_stale_when_the_view_page_names_another_member():
+    vendored = f.build(REFERENCE, pages(page(REQUIRES)))
+    assert not f.stale(vendored, REFERENCE, pages(page(REQUIRES)))
+    assert f.stale(vendored, REFERENCE, pages(page(REQUIRES), view=view(IDENTIFIED.replace(
+        "inferenceProfileIdentifier", "profileIdentifier"))))

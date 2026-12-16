@@ -37,18 +37,29 @@ with an operation's API reference link) or in a sentence ("To use the Converse A
 ConverseStream (for streaming responses) operations to send messages to a model."). Chat Completions' page links no
 operation of the client, so it names none.
 
+The guide's page on viewing an inference profile says which member of a GetInferenceProfile request names the profile
+it reads, by its ARN or its ID:
+
+    To get information about an inference profile, send a GetInferenceProfile request with an Amazon Bedrock control
+    plane endpoint and specify the Amazon Resource Name (ARN) or ID of the inference profile in the
+    inferenceProfileIdentifier field.
+
+    https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-view.html
+
 This script reads the Service Reference for the operations of the bedrock-runtime client. For those that no action of
 their own name authorizes and that it lists several actions for, it copies the sentence saying the action required as it
 stands, with the action it names. For every one, it copies the sentence after that one saying what a request leaving a
 member out acts on, with the member, the value it stands for and the type it names, and the note's sentence, with the
 member and the actions it names. For each operation of an API the user guide's sentence names, it copies that sentence,
-with the API and the type it says the API needs no resource of. A page of the first kind giving no such sentence, or any
-page giving a sentence saying the operation requires a permission, what a request leaving a member out acts on, or which
-member names what those actions deny, in any other wording, is refused, and so is a guide page giving no sentence saying
-which APIs need no resource or one in another wording, or an API page linking operations of the client but naming them
-in neither wording, so a reworded page fails rather than leaving the operation checked as an action AWS does not
-publish, or on resources other than AWS's. Nothing in the output is written by hand, and the generators read it against
-the Service Reference's authorized actions and the resources botocore gives the request.
+with the API and the type it says the API needs no resource of, and the view page's sentence, with the operation of the
+bedrock client and the member it names. A page of the first kind giving no such sentence, or any page giving a sentence
+saying the operation requires a permission, what a request leaving a member out acts on, or which member names what
+those actions deny, in any other wording, is refused, and so is a guide page giving no sentence saying which APIs need
+no resource or one in another wording, a view page giving no sentence on the member a request names what it reads in,
+one in another wording or one naming an operation the client does not have, or an API page linking operations of the
+client but naming them in neither wording, so a reworded page fails rather than leaving the operation checked as an
+action AWS does not publish, or on resources other than AWS's. Nothing in the output is written by hand, and the
+generators read it against the Service Reference's authorized actions and the resources botocore gives the request.
 
 Run from anywhere in the repo:
     python3 tools/aws/fetch_bedrock_runtime_required_actions.py           # rewrite the vendored file
@@ -69,10 +80,12 @@ from pathlib import Path
 REFERENCE = "https://servicereference.us-east-1.amazonaws.com/v1/bedrock/bedrock.json"
 API_PAGE = "https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_{operation}.html"
 GUIDE_PAGE = "https://docs.aws.amazon.com/bedrock/latest/userguide/inference.html"
+VIEW_PAGE = "https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-view.html"
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUTPUT = REPO_ROOT / "tools/aws/sources/bedrock-runtime-required-actions.json"
 NAMESPACE = "bedrock"
 CLIENT = "bedrock-runtime"
+CONTROL_CLIENT = "bedrock"
 
 ACTION = rf"{NAMESPACE}:[A-Za-z]+"
 # A sentence saying what the operation requires, and the wording the reference gives it in.
@@ -102,6 +115,13 @@ LISTS_RE = re.compile(rf"^Amazon Bedrock offers the following API operations for
                       rf"the (?P<api>{API_NAME}) API:$")
 USES_RE = re.compile(rf"^To use the (?P<api>{API_NAME}) API, you use the (?P<operations>[A-Za-z]+(?: \([^)]*\))?"
                      rf"(?: or [A-Za-z]+(?: \([^)]*\))?)*) operations\b")
+# A sentence of the user guide saying which member of a control plane request names what it acts on, and the wording
+# the guide gives it in.
+IDENTIFIES_RE = re.compile(r"^To\b.*\bsend an? [A-Z][A-Za-z]+ request\b.*\bspecify\b")
+IDENTIFIED_RE = re.compile(r"^To get information about an? (?P<thing>[a-z][a-z ]*[a-z]), send an? "
+                           r"(?P<operation>[A-Z][A-Za-z]+) request with an Amazon Bedrock control plane endpoint and "
+                           r"specify the Amazon Resource Name \(ARN\) or ID of the (?P=thing) in the "
+                           r"(?P<member>[a-z][A-Za-z0-9]*) field\.$")
 RUNTIME_LINK_RE = re.compile(r'href="[^"]*/API_runtime_(?P<operation>[A-Za-z]+)\.html"')
 SENTENCE_RE = re.compile(r"(?<=\.)\s+(?=[A-Z])")
 
@@ -118,11 +138,16 @@ def body(page: str) -> str:
     return match.group("body") if match else page
 
 
+def client_operations(reference: dict, client: str) -> list[str]:
+    """Every operation the Service Reference lists for the client alone."""
+    return sorted(operation["Name"] for operation in reference.get("Operations", [])
+                  if {sdk.get("Name") for sdk in operation.get("SDK") or []} == {client})
+
+
 def runtime_operations(reference: dict) -> list[str]:
     """Every operation of the bedrock-runtime client, whose page may say what a request leaving a member out acts on
     and which member names what inference actions deny."""
-    return sorted(operation["Name"] for operation in reference.get("Operations", [])
-                  if {sdk.get("Name") for sdk in operation.get("SDK") or []} == {CLIENT})
+    return client_operations(reference, CLIENT)
 
 
 def operations(reference: dict) -> list[str]:
@@ -290,6 +315,41 @@ def api_operations(api: str, url: str, page: str, operations: list[str]) -> list
     return found
 
 
+def identified(sentence: str) -> dict | None:
+    """What the guide's sentence on the member a control plane request names what it acts on in says, the operation
+    and the member; None in another wording."""
+    matched = IDENTIFIED_RE.match(sentence)
+    return None if matched is None else {"operation": matched.group("operation"), "member": matched.group("member")}
+
+
+def read_identified(reference: dict, pages: dict[str, str]) -> list[dict]:
+    """The guide page's sentences on the member a request of the control plane names what it acts on in, each with the
+    operation and the member: "To get information about an inference profile, send a GetInferenceProfile request with
+    an Amazon Bedrock control plane endpoint and specify the Amazon Resource Name (ARN) or ID of the inference profile
+    in the inferenceProfileIdentifier field.". A sentence saying so in another wording, or naming an operation the
+    client does not have, is refused, and so is a page giving none."""
+    if VIEW_PAGE not in pages:
+        raise ValueError(f"{VIEW_PAGE} was not read")
+    known = client_operations(reference, CONTROL_CLIENT)
+    found = []
+    for paragraph in re.findall(r"<p>(.*?)</p>", body(pages[VIEW_PAGE]), re.S):
+        for sentence in SENTENCE_RE.split(text(paragraph)):
+            if not IDENTIFIES_RE.match(sentence):
+                continue
+            said = identified(sentence)
+            if said is None:
+                raise ValueError(f"{VIEW_PAGE} says '{sentence}', which gives the member a request names what it acts "
+                                 f"on in in no wording it used: its wording changed")
+            if said["operation"] not in known:
+                raise ValueError(f"{VIEW_PAGE} names {said['operation']}, not an operation of the {CONTROL_CLIENT} "
+                                 f"client")
+            found.append({"operation": said["operation"], "sentence": sentence, "member": said["member"]})
+    if not found:
+        raise ValueError(f"{VIEW_PAGE} gives no sentence saying which member a request names what it acts on in: its "
+                         f"wording changed")
+    return found
+
+
 def read_unrequired(reference: dict, pages: dict[str, str]) -> list[dict]:
     """Each operation of an API the guide page says needs no resource of a type, with the sentence, the API and what
     the sentence says."""
@@ -305,8 +365,9 @@ def read_unrequired(reference: dict, pages: dict[str, str]) -> list[dict]:
     return found
 
 
-# How the generators read each kind of the file's sentences again, and the keys of a row each leaves to the fetcher.
-SENTENCES = {"omitted": omitted, "specified": specified, "unrequired": unrequired}
+# How the generators read each kind of the file's sentences again, and the keys of a row each leaves to the fetcher
+# unless the sentence says it.
+SENTENCES = {"omitted": omitted, "specified": specified, "unrequired": unrequired, "identified": identified}
 ROW_KEYS = ("operation", "sentence", "api")
 
 
@@ -316,7 +377,7 @@ def build(reference: dict, pages: dict[str, str]) -> dict:
     return {
         "_source": {
             "pages": [REFERENCE, *(API_PAGE.format(operation=operation) for operation in stated), GUIDE_PAGE,
-                      *api_pages(pages[GUIDE_PAGE])],
+                      *api_pages(pages[GUIDE_PAGE]), VIEW_PAGE],
             "fetcher": str(Path(__file__).resolve().relative_to(REPO_ROOT)),
             "retrieved": datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             "note": "The sentence of each Bedrock Runtime operation's API reference page saying the action it "
@@ -326,12 +387,15 @@ def build(reference: dict, pages: dict[str, str]) -> dict:
                     "acts on, with the member, the value it stands for and the type it names, and the "
                     "note saying which member names the resources inference actions deny, with the member and the "
                     "actions; and, for each operation of an API the user guide's page on inference says needs no "
-                    "resource of a type, that sentence, with the API, the APIs it names and the type.",
+                    "resource of a type, that sentence, with the API, the APIs it names and the type; and the user "
+                    "guide's sentence on the member a control plane request names the inference profile it reads in, "
+                    "with the operation and the member.",
         },
         "required": [read_required(operation, pages[operation]) for operation in named],
         "omitted": [found for operation in stated for found in read_omitted(operation, pages[operation])],
         "specified": [found for operation in stated for found in read_specified(operation, pages[operation])],
         "unrequired": read_unrequired(reference, pages),
+        "identified": read_identified(reference, pages),
     }
 
 
@@ -342,13 +406,15 @@ def fetch_url(url: str) -> str:
 
 
 def fetch_all(fetch=fetch_url) -> tuple[dict, dict[str, str]]:
-    """The Service Reference, the page of each operation of the bedrock-runtime client, and the guide's page on
-    inference and the page it links for each API it says needs no resource, by URL."""
+    """The Service Reference, the page of each operation of the bedrock-runtime client, the guide's page on inference
+    and the page it links for each API it says needs no resource, and its page on viewing an inference profile, by
+    URL."""
     reference = json.loads(fetch(REFERENCE))
     pages = {operation: fetch(API_PAGE.format(operation=operation)) for operation in runtime_operations(reference)}
     pages[GUIDE_PAGE] = fetch(GUIDE_PAGE)
     for url in api_pages(pages[GUIDE_PAGE]):
         pages[url] = fetch(url)
+    pages[VIEW_PAGE] = fetch(VIEW_PAGE)
     return reference, pages
 
 

@@ -172,7 +172,13 @@ AWS's Service Reference gives its operation, on the resources its request names,
 generated tables like other services' requests: `GetGuardrail` on the guardrail its path names,
 `PutResourcePolicy`, `GetResourcePolicy` and `DeleteResourcePolicy` on the ARN the request
 names, and `TagResource`, `UntagResource` and `ListTagsForResource` on the guardrail or
-application inference profile ARN they carry. A `CreateGuardrail` or `CreateInferenceProfile`
+application inference profile ARN they carry. `GetInferenceProfile` is checked on the inference
+profile its `inferenceProfileIdentifier` names by its ID or its ARN, as the Bedrock user guide
+says a request names it: a system-defined profile as the Region's `inference-profile/<id>`, an
+application one as its `application-inference-profile/<id>`, whichever Floci holds of that
+identifier. An ARN of a profile Floci holds none of, of another account or Region, is checked as
+given; an ID naming no profile is checked on `*`, and the call returns
+`ResourceNotFoundException`. A `CreateGuardrail` or `CreateInferenceProfile`
 carrying tags also needs `bedrock:TagResource`, with `aws:RequestTag` and `aws:TagKeys` taken
 from those tags. `Converse` and `StartAsyncInvoke` are checked as `bedrock:InvokeModel` and
 `ConverseStream` as `bedrock:InvokeModelWithResponseStream`, the actions their API reference
