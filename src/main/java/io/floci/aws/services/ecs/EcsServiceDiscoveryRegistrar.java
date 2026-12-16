@@ -83,8 +83,11 @@ public class EcsServiceDiscoveryRegistrar {
     static final String ECS_MANAGED_TAG = "AmazonECSManaged";
     /** A discovery name ECS takes: up to 64 lowercase letters, numbers, underscores and hyphens, no hyphen first. */
     private static final Pattern DISCOVERY_NAME = Pattern.compile("[a-z0-9_][a-z0-9_-]{0,63}");
-    /** A client alias name a hosts file entry can carry. */
-    private static final Pattern HOST_NAME = Pattern.compile("[A-Za-z0-9_]([A-Za-z0-9_.-]{0,252}[A-Za-z0-9_])?");
+    /**
+     * A client alias name a hosts file entry can carry: any {@link #ALIAS_DNS_NAME} takes, a trailing hyphen
+     * included, and uppercase, which a configuration stored before ECS's rule was checked may hold.
+     */
+    private static final Pattern HOST_NAME = Pattern.compile("[A-Za-z0-9_]([A-Za-z0-9_.-]{0,252}[A-Za-z0-9_-])?");
     /** ECS's answer for a discovery name outside {@link #DISCOVERY_NAME} (measured on AWS). */
     static final String INVALID_DISCOVERY_NAME = "The discovery name that you provided is invalid. This must be "
             + "unique within the AWS Cloud Map namespace. Up to 64 characters are allowed. The characters can "
