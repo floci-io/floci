@@ -1669,13 +1669,6 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 linkLocalIps, serviceConnectHostEntries(task));
     }
 
-    /**
-     * Removes the helper holding a task's one namespace, protected or shared, once its containers are
-     * gone. Throws when Docker keeps it: the helper still holds the task's host ports and link-local
-     * address, which must not be handed on while it does. The handle then says the helper is pending, so
-     * the task's cleanup is retried. A shared helper is also taken off the VPC network, so the ENI address
-     * it holds there is free when the ENI is released.
-     */
     /** Removes a bridge task's Service Connect helper, which holds no ENI, ports or link-local address. */
     private void removeServiceConnectHelper(EcsTaskHandle handle) {
         try {
@@ -1687,6 +1680,13 @@ public class EcsContainerManager implements DnsClientVpcSource {
         }
     }
 
+    /**
+     * Removes the helper holding a task's one namespace, protected or shared, once its containers are
+     * gone. Throws when Docker keeps it: the helper still holds the task's host ports and link-local
+     * address, which must not be handed on while it does. The handle then says the helper is pending, so
+     * the task's cleanup is retried. A shared helper is also taken off the VPC network, so the ENI address
+     * it holds there is free when the ENI is released.
+     */
     private void removeNamespaceHelper(EcsTaskHandle handle) {
         if (serviceConnectProxy != null) {
             // Before the helper goes, so no refresh of its proxy's targets runs into a removed helper.
