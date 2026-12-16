@@ -1,9 +1,18 @@
 package io.floci.aws.services.firehose;
 
+import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.firehose.FirehoseClient;
+import software.amazon.awssdk.services.firehose.model.CreateDeliveryStreamRequest;
+import software.amazon.awssdk.services.firehose.model.DeleteDeliveryStreamRequest;
+import software.amazon.awssdk.services.firehose.model.FirehoseException;
+import software.amazon.awssdk.services.firehose.model.ListTagsForDeliveryStreamRequest;
+import software.amazon.awssdk.services.firehose.model.Tag;
+import software.amazon.awssdk.services.firehose.model.TagDeliveryStreamRequest;
 
 import java.util.List;
 import java.util.Map;
@@ -12,6 +21,8 @@ import java.util.UUID;
 import static io.restassured.RestAssured.given;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 @QuarkusTest
 class FirehoseListTagsLimitIntegrationTest {
@@ -62,5 +73,26 @@ class FirehoseListTagsLimitIntegrationTest {
                 .body(Map.of("DeliveryStreamName", name))
                 .post("/")
                 .then().statusCode(200);
+    }
+
+    @Test
+    void sdkClientSeesValidationExceptionForLimitOutsideRange() {
+        String name = "tags-limit-sdk-" + UUID.randomUUID();
+        try (FirehoseClient firehose = AwsTestClients.create(
+                FirehoseClient.builder(), "000000000000", Region.US_EAST_1)) {
+            firehose.createDeliveryStream(CreateDeliveryStreamRequest.builder().deliveryStreamName(name).build());
+            firehose.tagDeliveryStream(TagDeliveryStreamRequest.builder().deliveryStreamName(name)
+                    .tags(Tag.builder().key("a").value("1").build()).build());
+
+            for (int limit : List.of(0, 51)) {
+                FirehoseException e = assertThrows(FirehoseException.class, () -> firehose.listTagsForDeliveryStream(
+                        ListTagsForDeliveryStreamRequest.builder().deliveryStreamName(name).limit(limit).build()));
+                assertEquals(400, e.statusCode());
+                assertEquals("ValidationException", e.awsErrorDetails().errorCode());
+            }
+            assertEquals(1, firehose.listTagsForDeliveryStream(ListTagsForDeliveryStreamRequest.builder()
+                    .deliveryStreamName(name).limit(50).build()).tags().size());
+            firehose.deleteDeliveryStream(DeleteDeliveryStreamRequest.builder().deliveryStreamName(name).build());
+        }
     }
 }
