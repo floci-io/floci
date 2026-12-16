@@ -52,6 +52,7 @@ import io.floci.aws.services.s3.model.ObjectLockRetention;
 import io.floci.aws.services.s3.model.Part;
 import io.floci.aws.services.s3.model.PutObjectOptions;
 import io.floci.aws.services.s3.model.QueueNotification;
+import io.floci.aws.services.s3.model.RedirectAllRequestsTo;
 import io.floci.aws.services.s3.model.S3Checksum;
 import io.floci.aws.services.s3.model.S3Object;
 import io.floci.aws.services.s3.model.TopicNotification;
@@ -399,7 +400,8 @@ public class S3Controller {
         try {
             S3Service.RequestAuthorization authorization = requestAuthorization(httpHeaders, uriInfo);
             if (isWebsiteRequest(httpHeaders, uriInfo)) {
-                Response websiteResponse = serveWebsiteObject(bucket, "", authorization, false);
+                Response websiteResponse = serveWebsiteObject(bucket, "", authorization, false,
+                        effectiveScheme(httpHeaders, uriInfo));
                 if (websiteResponse != null) {
                     return headOnlyResponse(websiteResponse);
                 }
@@ -708,6 +710,13 @@ public class S3Controller {
             S3QueryParams params = new S3QueryParams(uriInfo);
             validateRawUri();
             S3Service.RequestAuthorization authorization = requestAuthorization(httpHeaders, uriInfo);
+            if (isWebsiteRequest(httpHeaders, uriInfo)) {
+                Response website = serveWebsiteObject(bucket, "", authorization, true,
+                        effectiveScheme(httpHeaders, uriInfo));
+                if (website != null) {
+                    return website;
+                }
+            }
             if (params.has("uploads")) {
                 s3Service.authorizeBucketRead(bucket, "s3:ListBucketMultipartUploads", authorization);
                 return handleListMultipartUploads(bucket, uriInfo);
@@ -846,17 +855,6 @@ public class S3Controller {
                 return Response.ok(xml).type("application/xml").build();
             }
 
-            // --- S3 static-website index resolution (site root) ---
-            // A website endpoint has no S3 REST API, so it serves the index document for the site root
-            // regardless of any query string — e.g. a single-page-app OAuth callback GET
-            // /?code=...&state=... must return index.html, not a ListObjects response. (?list-type and
-            // other sub-resource queries only reach the REST endpoint, never a website host.)
-            if (isWebsiteRequest(httpHeaders, uriInfo)) {
-                Response website = serveWebsiteObject(bucket, "", authorization, true);
-                if (website != null) {
-                    return website;
-                }
-            }
             rejectUnservedSubresource("GET", uriInfo);
 
             s3Service.authorizeListBucket(bucket, authorization);
@@ -1086,6 +1084,8 @@ public class S3Controller {
             String sseCustomerKey = httpHeaders.getHeaderString("x-amz-server-side-encryption-customer-key");
             String sseCustomerKeyMd5 = httpHeaders.getHeaderString("x-amz-server-side-encryption-customer-key-MD5");
             String cannedAcl = httpHeaders.getHeaderString("x-amz-acl");
+            String websiteRedirectLocation = S3Service.validatedWebsiteRedirectLocation(
+                    httpHeaders.getHeaderString("x-amz-website-redirect-location"));
             authorizeObjectCreation(bucket, key, "s3:PutObject", httpHeaders, uriInfo, authorization);
             String written = key;
             authorizeKmsKeys(httpHeaders, uriInfo, "s3:PutObject",
@@ -1106,6 +1106,7 @@ public class S3Controller {
                             .withLegalHoldStatus(lock.legalHoldStatus())
                             .withContentDisposition(contentDisposition)
                             .withCacheControl(cacheControl)
+                            .withWebsiteRedirectLocation(websiteRedirectLocation)
                             .withServerSideEncryption(serverSideEncryption)
                             .withSseKmsKeyId(sseKmsKeyId)
                             .withBucketKeyEnabled(bucketKeyChoice(httpHeaders.getHeaderString(BUCKET_KEY_HEADER)))
@@ -1171,7 +1172,8 @@ public class S3Controller {
             authorization = requestAuthorization(httpHeaders, uriInfo);
 
             if (isWebsiteRequest(httpHeaders, uriInfo)) {
-                Response website = serveWebsiteObject(bucket, key, authorization, true);
+                Response website = serveWebsiteObject(bucket, key, authorization, true,
+                        effectiveScheme(httpHeaders, uriInfo));
                 if (website != null) {
                     return website;
                 }
@@ -1532,7 +1534,8 @@ public class S3Controller {
             key = extractObjectKey(uriInfo, bucket, key);
             authorization = requestAuthorization(httpHeaders, uriInfo);
             if (isWebsiteRequest(httpHeaders, uriInfo)) {
-                Response websiteResponse = serveWebsiteObject(bucket, key, authorization, false);
+                Response websiteResponse = serveWebsiteObject(bucket, key, authorization, false,
+                        effectiveScheme(httpHeaders, uriInfo));
                 if (websiteResponse != null) {
                     return headOnlyResponse(websiteResponse);
                 }
@@ -1810,6 +1813,8 @@ public class S3Controller {
                 String initiated = key;
                 authorizeKmsKeys(httpHeaders, uriInfo, "s3:CreateMultipartUpload",
                         () -> creationKmsKey(bucket, initiated, httpHeaders, null), null);
+                String multipartWebsiteRedirectLocation = S3Service.validatedWebsiteRedirectLocation(
+                        httpHeaders.getHeaderString("x-amz-website-redirect-location"));
                 MultipartUpload upload = s3Service.initiateMultipartUpload(bucket, key, contentType,
                         extractUserMetadata(httpHeaders, uriInfo),
                         httpHeaders.getHeaderString("x-amz-checksum-type"),
@@ -1819,6 +1824,7 @@ public class S3Controller {
                                 .withContentEncoding(toPersistedContentEncoding(
                                         httpHeaders.getHeaderString("Content-Encoding")))
                                 .withCacheControl(httpHeaders.getHeaderString("Cache-Control"))
+                                .withWebsiteRedirectLocation(multipartWebsiteRedirectLocation)
                                 .withServerSideEncryption(httpHeaders.getHeaderString("x-amz-server-side-encryption"))
                                 .withSseKmsKeyId(httpHeaders.getHeaderString(
                                         "x-amz-server-side-encryption-aws-kms-key-id"))
@@ -3498,6 +3504,9 @@ public class S3Controller {
         if (cacheControl != null) {
             resp.header("Cache-Control", cacheControl);
         }
+        if (obj.getWebsiteRedirectLocation() != null) {
+            resp.header("x-amz-website-redirect-location", obj.getWebsiteRedirectLocation());
+        }
         if (obj.getServerSideEncryption() != null) {
             resp.header("x-amz-server-side-encryption", obj.getServerSideEncryption());
         }
@@ -3578,6 +3587,8 @@ public class S3Controller {
                                       UriInfo uriInfo,
                                       S3Service.RequestAuthorization authorization,
                                       ObjectLockHeaders lock) {
+        String copyWebsiteRedirectLocation = S3Service.validatedWebsiteRedirectLocation(
+                httpHeaders.getHeaderString("x-amz-website-redirect-location"));
         CopySourceRef sourceObject = parseCopySource(copySource);
         String sourceBucket = sourceObject.bucket();
         // The AWS SDK (and real S3) marshal the copy annotation directive as
@@ -3625,6 +3636,7 @@ public class S3Controller {
                         .withContentEncoding(copyContentEncoding)
                         .withContentDisposition(copyContentDisposition)
                         .withCacheControl(copyCacheControl)
+                        .withWebsiteRedirectLocation(copyWebsiteRedirectLocation)
                         .withServerSideEncryption(copyServerSideEncryption)
                         .withSseKmsKeyId(copySseKmsKeyId)
                         .withBucketKeyEnabled(bucketKeyChoice(httpHeaders.getHeaderString(BUCKET_KEY_HEADER)))
@@ -4061,14 +4073,14 @@ public class S3Controller {
      */
     private Response serveWebsiteObject(String bucket, String key,
                                         S3Service.RequestAuthorization authorization,
-                                        boolean includeBody) {
+                                        boolean includeBody, String scheme) {
         // The routing layer strips a trailing slash from the object key, so the "directory" intent
         // has to be recovered from the raw request path before handing off to the service.
         String rawPath = currentVertxRequest.getCurrent().request().path();
         try {
             return renderWebsiteResolution(bucket,
                     s3Service.resolveWebsiteRequest(bucket, key, rawPath.endsWith("/"), authorization),
-                    rawPath, includeBody);
+                    rawPath, includeBody, scheme);
         } catch (AwsException e) {
             if (!"InvalidObjectState".equals(e.getErrorCode())) {
                 throw e;
@@ -4082,7 +4094,7 @@ public class S3Controller {
                                                AwsException cause) {
         try {
             return renderWebsiteResolution(bucket,
-                    s3Service.resolveWebsiteError(bucket, authorization, cause.getHttpStatus()), null, true);
+                    s3Service.resolveWebsiteError(bucket, authorization, cause.getHttpStatus()), null, true, null);
         } catch (AwsException websiteException) {
             return xmlErrorResponse(websiteException, bucket);
         }
@@ -4096,7 +4108,7 @@ public class S3Controller {
      * headers come from the resolution's metadata snapshot.
      */
     private Response renderWebsiteResolution(String bucket, S3Service.WebsiteResolution resolution,
-                                             String rawPath, boolean includeBody) {
+                                             String rawPath, boolean includeBody, String scheme) {
         var noOverrides = new ResponseHeaderOverrides(null, null, null, null, null, null);
         return switch (resolution) {
             // A website endpoint serves the index document with no response-header overrides and no
@@ -4114,6 +4126,14 @@ public class S3Controller {
                     Response.status(Response.Status.FOUND)
                             .header("Location", rawPath + "/")
                             .build();
+            case S3Service.WebsiteResolution.RedirectToObjectLocation(String location) ->
+                    Response.status(Response.Status.MOVED_PERMANENTLY)
+                            .header("Location", location)
+                            .build();
+            case S3Service.WebsiteResolution.RedirectToHost(String hostName, String protocol) ->
+                    Response.status(Response.Status.MOVED_PERMANENTLY)
+                            .header("Location", websiteHostRedirectLocation(hostName, protocol, scheme, rawPath))
+                            .build();
             case S3Service.WebsiteResolution.ErrorDocument(S3Object object, int status) ->
                     Response.status(status)
                             .entity(object.getData())
@@ -4125,6 +4145,10 @@ public class S3Controller {
             case S3Service.WebsiteResolution.DefaultError(int status) -> defaultWebsiteErrorResponse(status);
             case S3Service.WebsiteResolution.NotAWebsite() -> null;
         };
+    }
+
+    private static String websiteHostRedirectLocation(String hostName, String protocol, String scheme, String rawPath) {
+        return (protocol != null ? protocol : scheme) + "://" + hostName + rawPath;
     }
 
     private static Response defaultWebsiteErrorResponse(int status) {
@@ -4556,7 +4580,9 @@ public class S3Controller {
                         lcFields.get(S3Service.ENCRYPTION_CONTEXT_HEADER)))
                 .withSseCustomerAlgorithm(lcFields.get("x-amz-server-side-encryption-customer-algorithm"))
                 .withSseCustomerKey(lcFields.get("x-amz-server-side-encryption-customer-key"))
-                .withSseCustomerKeyMd5(lcFields.get("x-amz-server-side-encryption-customer-key-md5")));
+                .withSseCustomerKeyMd5(lcFields.get("x-amz-server-side-encryption-customer-key-md5"))
+                .withWebsiteRedirectLocation(S3Service.validatedWebsiteRedirectLocation(
+                        lcFields.get("x-amz-website-redirect-location"))));
         LOG.infov("Presigned POST upload: {0}/{1} ({2} bytes)", bucket, key, fileData.length);
 
         String redirectLocation = successRedirectLocation(lcFields, bucket, key, obj.getETag());
@@ -5120,6 +5146,9 @@ public class S3Controller {
 
     private Response handleGetBucketWebsite(String bucket) {
         WebsiteConfiguration config = s3Service.getBucketWebsite(bucket);
+        if (config.getRedirectAllRequestsTo() != null) {
+            return Response.ok(redirectAllWebsiteXml(config.getRedirectAllRequestsTo())).build();
+        }
         XmlBuilder xml = new XmlBuilder()
                 .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
                 .start("WebsiteConfiguration", AwsNamespaces.S3)
@@ -5160,6 +5189,11 @@ public class S3Controller {
 
     private Response handlePutBucketWebsite(String bucket, byte[] body) {
         String xml = new String(body, StandardCharsets.UTF_8);
+        List<String> children = XmlParser.childElementNames(xml, "WebsiteConfiguration");
+        if (children.contains("RedirectAllRequestsTo")) {
+            s3Service.putBucketWebsite(bucket, redirectAllConfiguration(body, xml, children));
+            return Response.ok().build();
+        }
         String indexDoc = XmlParser.extractFirst(xml, "Suffix", null);
         String errorDoc = XmlParser.extractFirst(xml, "Key", null);
         if (indexDoc == null) {
@@ -5167,6 +5201,53 @@ public class S3Controller {
         }
         s3Service.putBucketWebsite(bucket, new WebsiteConfiguration(indexDoc, errorDoc));
         return Response.ok().build();
+    }
+
+    private static WebsiteConfiguration redirectAllConfiguration(byte[] body, String xml, List<String> children) {
+        try {
+            XmlParser.parseDocument(body);
+        } catch (Exception malformed) {
+            throw new AwsException("MalformedXML",
+                    "The XML you provided was not well-formed or did not validate against our published schema.", 400);
+        }
+        if (children.size() != 1) {
+            throw new AwsException("MalformedXML",
+                    "RedirectAllRequestsTo cannot be combined with IndexDocument, ErrorDocument or RoutingRules.", 400);
+        }
+        String hostName = trimmedOrEmpty(XmlParser.extractFirst(xml, "HostName", null));
+        if (!isRedirectHostName(hostName)) {
+            throw new AwsException("MalformedXML", "RedirectAllRequestsTo.HostName must be a host name.", 400);
+        }
+        String protocol = trimmedOrEmpty(XmlParser.extractFirst(xml, "Protocol", null));
+        if (protocol.isEmpty()) {
+            protocol = null;
+        } else if (!"http".equals(protocol) && !"https".equals(protocol)) {
+            throw new AwsException("MalformedXML", "RedirectAllRequestsTo.Protocol must be http or https.", 400);
+        }
+        return new WebsiteConfiguration(new RedirectAllRequestsTo(hostName, protocol));
+    }
+
+    private static String trimmedOrEmpty(String value) {
+        return value == null ? "" : value.trim();
+    }
+
+    private static boolean isRedirectHostName(String hostName) {
+        return !hostName.isEmpty() && hostName.chars().noneMatch(c ->
+                Character.isWhitespace(c) || c == '/' || c == '?' || c == '#' || c == '@');
+    }
+
+    private static String redirectAllWebsiteXml(RedirectAllRequestsTo redirect) {
+        XmlBuilder xml = new XmlBuilder()
+                .raw("<?xml version=\"1.0\" encoding=\"UTF-8\"?>")
+                .start("WebsiteConfiguration", AwsNamespaces.S3)
+                .start("RedirectAllRequestsTo")
+                .elem("HostName", redirect.getHostName());
+        if (redirect.getProtocol() != null) {
+            xml.elem("Protocol", redirect.getProtocol());
+        }
+        return xml.end("RedirectAllRequestsTo")
+                .end("WebsiteConfiguration")
+                .build();
     }
 
     /**

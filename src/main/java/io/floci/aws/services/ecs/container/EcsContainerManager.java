@@ -83,6 +83,7 @@ import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -154,6 +155,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
     private final EcsCredentialsProxy credentialsProxy;
     private final EcsTaskLinkLocalAddresses linkLocalAddresses;
     private final EfsService efsService;
+    private final EcsServiceConnectProxy serviceConnectProxy;
     // Stamped as RUN_LABEL on every container this process creates, so a sweep can tell its own apart.
     private final String runId = UUID.randomUUID().toString();
     private final ContainerReconciler containerReconciler;
@@ -161,6 +163,30 @@ public class EcsContainerManager implements DnsClientVpcSource {
     private final Set<String> leftoverTaskVolumeRemovalFailuresReported = ConcurrentHashMap.newKeySet();
     /** Metadata ids of containers whose task is still launching: their lookups wait for the launch, not 404. */
     private final Set<String> launchingMetadataIds = ConcurrentHashMap.newKeySet();
+
+    public EcsContainerManager(ContainerBuilder containerBuilder,
+                               ContainerLifecycleManager lifecycleManager,
+                               ContainerLogStreamer logStreamer,
+                               ContainerDetector containerDetector,
+                               EmulatorConfig config,
+                               RegionResolver regionResolver,
+                               LaunchedContainerAwsEnv awsEnv,
+                               SsmService ssmService,
+                               SecretsManagerService secretsManagerService,
+                               S3Service s3Service,
+                               EcrRegistryManager ecrRegistryManager,
+                               HostVolumePolicy hostVolumePolicy,
+                               Ec2Service ec2Service,
+                               SecurityGroupFirewallManager firewallManager,
+                               EcsTaskRoleCredentials taskRoleCredentials,
+                               EcsCredentialsProxy credentialsProxy,
+                               EcsTaskLinkLocalAddresses linkLocalAddresses,
+                               EfsService efsService) {
+        this(containerBuilder, lifecycleManager, logStreamer, containerDetector, config, regionResolver,
+                awsEnv, ssmService, secretsManagerService, s3Service, ecrRegistryManager, hostVolumePolicy,
+                ec2Service, firewallManager, taskRoleCredentials, credentialsProxy, linkLocalAddresses, efsService,
+                null);
+    }
 
     @Inject
     public EcsContainerManager(ContainerBuilder containerBuilder,
@@ -180,7 +206,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
                                EcsTaskRoleCredentials taskRoleCredentials,
                                EcsCredentialsProxy credentialsProxy,
                                EcsTaskLinkLocalAddresses linkLocalAddresses,
-                               EfsService efsService) {
+                               EfsService efsService,
+                               EcsServiceConnectProxy serviceConnectProxy) {
         this.containerBuilder = containerBuilder;
         this.lifecycleManager = lifecycleManager;
         this.logStreamer = logStreamer;
@@ -199,6 +226,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
         this.credentialsProxy = credentialsProxy;
         this.linkLocalAddresses = linkLocalAddresses;
         this.efsService = efsService;
+        this.serviceConnectProxy = serviceConnectProxy;
         this.containerReconciler = new ContainerReconciler(lifecycleManager, LOG);
     }
 
@@ -453,6 +481,11 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 registerDnsAddress(namespaceOwner, dnsVpc, namespace.transportAddress());
                 registerDnsAddress(namespaceOwner, dnsVpc, namespace.transportIpv6Address());
                 registerContainerDnsAddresses(task.getTaskArn(), dnsVpc, namespace.helperId());
+            }
+            if (namespace != null && routesServiceConnect(task) && !task.getServiceConnectAliases().isEmpty()) {
+                // Listening before any container starts, as ECS's proxy is, so the task's first connection finds it.
+                serviceConnectProxy.start(task.getTaskArn(), namespace.helperId(), task.getServiceConnectAliases(),
+                        mappedPorts(taskDef));
             }
             if (firelensRouter != null && namespace != null) {
                 // Known before the router starts, so a container started ahead of it gets it too.
@@ -1444,7 +1477,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
                     : List.of();
             namespace = firewallManager.createNamespace("ecs", taskId, regionResolver.getAccountId(),
                     region, config.services().ecs().dockerNetwork(), bindings, Map.of(RUN_LABEL, runId),
-                    hostPortBindAddress(), linkLocalIps);
+                    hostPortBindAddress(), linkLocalIps, serviceConnectHostEntries(task));
             List<String> groupIds = eni.getGroups().stream().map(g -> g.getGroupId()).toList();
             List<SecurityGroup> groups = ec2Service.describeSecurityGroups(region, groupIds, List.of(), Map.of());
             if (groups.size() != groupIds.size()) {
@@ -1477,6 +1510,48 @@ public class EcsContainerManager implements DnsClientVpcSource {
         }
     }
 
+    /** Every {@code containerPort}, port of a {@code containerPortRange} and {@code hostPort} the task maps. */
+    static Set<Integer> mappedPorts(TaskDefinition definition) {
+        Set<Integer> ports = new HashSet<>();
+        for (ContainerDefinition container : definition.getContainerDefinitions()) {
+            if (container.getPortMappings() == null) {
+                continue;
+            }
+            for (PortMapping mapping : container.getPortMappings()) {
+                if (mapping.containerPort() > 0) {
+                    ports.add(mapping.containerPort());
+                }
+                ports.addAll(portRange(mapping.containerPortRange()));
+                if (mapping.hostPort() > 0) {
+                    ports.add(mapping.hostPort());
+                }
+            }
+        }
+        return ports;
+    }
+
+    /** The ports of a {@code containerPortRange}, {@code "<first>-<last>"}; none when it is absent or malformed. */
+    static List<Integer> portRange(String range) {
+        if (range == null) {
+            return List.of();
+        }
+        String[] bounds = range.trim().split("-", -1);
+        try {
+            int first = Integer.parseInt(bounds[0].trim());
+            int last = bounds.length == 2 ? Integer.parseInt(bounds[1].trim()) : first;
+            if (bounds.length > 2 || first < 1 || last > 65535 || first > last) {
+                return List.of();
+            }
+            List<Integer> ports = new ArrayList<>(last - first + 1);
+            for (int port = first; port <= last; port++) {
+                ports.add(port);
+            }
+            return ports;
+        } catch (NumberFormatException e) {
+            return List.of();
+        }
+    }
+
     private String hostPortBindAddress() {
         String address = config.services().ecs().hostPortBindAddress();
         return address == null || address.isBlank() ? "127.0.0.1" : address;
@@ -1496,7 +1571,43 @@ public class EcsContainerManager implements DnsClientVpcSource {
      */
     private boolean sharesTaskNetwork(EcsTask task, TaskDefinition definition) {
         return definition.getNetworkMode() == NetworkMode.awsvpc && task.getNetworkInterfaceId() != null
-                && sharedTaskNetworkOn();
+                && (sharedTaskNetworkOn()
+                || (routesServiceConnect(task) && firewallManager != null && !firewallManager.enabled()));
+    }
+
+    /**
+     * Whether the task is one of a service with Service Connect, whose proxy needs the task's one namespace: its
+     * containers share one on Fargate, so here too, whatever {@code shared-task-network} says.
+     */
+    private boolean routesServiceConnect(EcsTask task) {
+        return task.getServiceConnectAliases() != null && serviceConnectProxy != null;
+    }
+
+    /** The hosts file entries that resolve the task's Service Connect aliases to its proxy; none without them. */
+    private List<String> serviceConnectHostEntries(EcsTask task) {
+        return routesServiceConnect(task)
+                ? EcsServiceConnectProxy.hostEntries(task.getServiceConnectAliases()) : List.of();
+    }
+
+    /**
+     * Rewrites the targets of the task's Service Connect aliases whose endpoint is one of {@code cloudMapServiceIds},
+     * in the helper holding its namespace. A task without aliases, or whose proxy hasn't started or whose helper is
+     * going, is left alone.
+     */
+    public void refreshServiceConnectTargets(EcsTask task, Collection<String> cloudMapServiceIds) {
+        if (!routesServiceConnect(task) || task.getServiceConnectAliases().isEmpty() || firewallManager == null
+                || task.getServiceConnectAliases().stream()
+                        .noneMatch(alias -> cloudMapServiceIds.contains(alias.cloudMapServiceId()))) {
+            return;
+        }
+        String taskId = extractTaskId(task.getTaskArn());
+        String helper = firewallManager.enabled()
+                ? firewallManager.protectedNamespaceName(taskId) : firewallManager.sharedNamespaceName(taskId);
+        try {
+            serviceConnectProxy.refresh(task.getTaskArn(), helper, task.getServiceConnectAliases());
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Could not update the Service Connect targets of ECS task {0}", task.getTaskArn());
+        }
     }
 
     /**
@@ -1517,7 +1628,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 : List.of();
         return firewallManager.createSharedNamespace("ecs", taskId, regionResolver.getAccountId(), region,
                 config.services().ecs().dockerNetwork(), bindings, Map.of(RUN_LABEL, runId), hostPortBindAddress(),
-                linkLocalIps);
+                linkLocalIps, serviceConnectHostEntries(task));
     }
 
     /**
@@ -1528,10 +1639,17 @@ public class EcsContainerManager implements DnsClientVpcSource {
      * it holds there is free when the ENI is released.
      */
     private void removeNamespaceHelper(EcsTaskHandle handle) {
+        if (serviceConnectProxy != null) {
+            // Before the helper goes, so no refresh of its proxy's targets runs into a removed helper.
+            serviceConnectProxy.forget(handle.getTaskArn());
+        }
         if (handle.getNetworkInterfaceId() == null || firewallManager == null) {
             return;
         }
         boolean shared = sharedTaskNetworkOn();
+        // A Service Connect task holds a shared helper whatever the setting says, so without enforcement one is
+        // removed by its name too, when there is one.
+        boolean mayHoldShared = shared || !firewallManager.enabled();
         String taskId = extractTaskId(handle.getTaskArn());
         try {
             if (shared) {
@@ -1542,6 +1660,8 @@ public class EcsContainerManager implements DnsClientVpcSource {
                 firewallManager.removeNamespaceStrict(handle.getNetworkInterfaceId());
                 if (firewallManager.enabled()) {
                     firewallManager.removeProtectedNamespaceStrict(taskId);
+                } else {
+                    firewallManager.removeSharedNamespaceStrict(taskId);
                 }
             }
             for (Map<DnsOwner, ClientVpc> owners : dnsOrigins.values()) {
@@ -1554,7 +1674,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
             handle.recordNamespaceHelperPending(false);
         } catch (RuntimeException e) {
             handle.recordNamespaceHelperPending(true);
-            if (shared) {
+            if (mayHoldShared) {
                 detachFromTaskVpc(handle, firewallManager.sharedNamespaceName(taskId));
             }
             throw e;

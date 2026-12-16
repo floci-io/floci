@@ -223,6 +223,11 @@ public final class DynamoDbTableNames {
                 "The caller is not authorized to access the specified resource.", 400);
     }
 
+    static AwsException notResourceOwner() {
+        return new AwsException("ValidationException",
+                "This action is only supported by accounts that match the resource owner’s account.", 400);
+    }
+
     static void requireSameAccount(String account, String callerAccount) {
         if (isAnotherAccount(account, callerAccount)) {
             throw accessDenied();

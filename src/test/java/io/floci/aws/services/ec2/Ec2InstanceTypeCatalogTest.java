@@ -72,6 +72,25 @@ class Ec2InstanceTypeCatalogTest {
                         .forEach(expected::add);
             }
         }
+        // Burstable, instance-store and GPU types: the CSV fixtures only carry virtual sizes.
+        expected.addAll(List.of(
+                "t3.large",
+                "t3.xlarge",
+                "t3.2xlarge",
+                "t3a.micro",
+                "t3a.small",
+                "t3a.medium",
+                "t3a.large",
+                "t3a.xlarge",
+                "t3a.2xlarge",
+                "m5d.large",
+                "m5d.xlarge",
+                "m5d.2xlarge",
+                "m5d.4xlarge",
+                "i3.large",
+                "i4i.metal",
+                "g4dn.2xlarge",
+                "p4d.24xlarge"));
         assertEquals(expected, instanceTypes);
     }
 
@@ -112,10 +131,10 @@ class Ec2InstanceTypeCatalogTest {
 
     @Test
     void defaultCpuSnapshotDoesNotInventOtherDescribeMetadata() {
-        assertEquals(Optional.of(2), instanceTypeCatalog.defaultVcpus("t3.large"));
+        assertEquals(Optional.of(2), instanceTypeCatalog.defaultVcpus("c5n.large"));
         assertEquals(Optional.of(144), instanceTypeCatalog.defaultVcpus("p6e-gb200.36xlarge"));
         assertEquals(Optional.of(2), instanceTypeCatalog.defaultVcpus("cc1.4xlarge"));
-        assertTrue(instanceTypeCatalog.find("t3.large").isEmpty());
+        assertTrue(instanceTypeCatalog.find("c5n.large").isEmpty());
         assertTrue(instanceTypeCatalog.find("p6e-gb200.36xlarge").isEmpty());
         assertTrue(instanceTypeCatalog.defaultVcpus("m9g.metal-24xl").isEmpty());
         assertTrue(instanceTypeCatalog.defaultVcpus("m9gd.metal-24xl").isEmpty());

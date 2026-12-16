@@ -82,6 +82,9 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
     private static final Set<String> GET_PARAMETERS_BY_PATH_FILTER_KEYS = Set.of("Type", "KeyId", "Label");
     private static final String DEFAULT_SSM_KEY_ID = "alias/aws/ssm";
     private static final int STANDARD_TIER_MAX_VALUE_BYTES = 4096;
+    private static final Set<String> PARAMETER_DATA_TYPES = Set.of("text", "aws:ec2:image", "aws:ssm:integration",
+            "aws:region", "aws:account:id", "boolean", "integer", "float", "binary", "hostname", "email",
+            "ipv4-address", "ipv6-address", "url", "json", "jsonc");
     private static final Set<String> PARAMETER_TIERS = Set.of("Standard", "Advanced", "Intelligent-Tiering");
     private static final int MAX_ALLOWED_PATTERN_LENGTH = 1024;
     private static final long ALLOWED_PATTERN_TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(1);
@@ -290,6 +293,15 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
     public long putParameter(String name, String value, String type, String description,
                              boolean overwrite, Map<String, String> tags, String keyId, String allowedPattern,
                              String tier, List<JsonNode> policies, String lastModifiedUser, String region) {
+        return putParameter(name, value, type, description, overwrite, tags, keyId, allowedPattern, tier, policies,
+                null, lastModifiedUser, region);
+    }
+
+    /** As above, with the {@code DataType} of the request, null when it names none so an overwrite keeps the stored one. */
+    public long putParameter(String name, String value, String type, String description,
+                             boolean overwrite, Map<String, String> tags, String keyId, String allowedPattern,
+                             String tier, List<JsonNode> policies, String dataType, String lastModifiedUser,
+                             String region) {
         // Validation reads only the request, so it runs before the lock: an AllowedPattern match can take up
         // to ALLOWED_PATTERN_TIMEOUT_NANOS and must not stall other SSM writers.
         if (tier != null && !PARAMETER_TIERS.contains(tier)) {
@@ -297,11 +309,15 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
                     "Value '" + tier + "' at 'tier' failed to satisfy constraint: "
                             + "Member must satisfy enum value set: [Standard, Advanced, Intelligent-Tiering]");
         }
+        if (dataType != null && !PARAMETER_DATA_TYPES.contains(dataType)) {
+            throw new AwsException("ValidationException", "The following data type is not supported: " + dataType
+                    + " (Data type names are all lowercase.)", 400);
+        }
         validateTagKeys(tags);
         name = withoutSurroundingSpaces(name);
         rejectInvalidName(name);
         return writeParameter(name, value, type, description, overwrite, tags, keyId, allowedPattern, tier, policies,
-                lastModifiedUser, region);
+                dataType, lastModifiedUser, region);
     }
 
     /**
@@ -312,12 +328,13 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
     public long restoreParameter(String name, String value, String type, String description, String keyId,
                                  String allowedPattern, String tier, List<JsonNode> policies, String region) {
         return writeParameter(name, value, type, description, true, null, keyId, allowedPattern, tier, policies,
-                null, region);
+                null, null, region);
     }
 
     private long writeParameter(String name, String value, String type, String description,
                                 boolean overwrite, Map<String, String> tags, String keyId, String allowedPattern,
-                                String tier, List<JsonNode> policies, String lastModifiedUser, String region) {
+                                String tier, List<JsonNode> policies, String dataType, String lastModifiedUser,
+                                String region) {
         if (overwrite && tags != null && !tags.isEmpty()) {
             throw new AwsException("ValidationException",
                     "Invalid request: tags and overwrite can't be used together. To create a "
@@ -362,7 +379,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         // Same monitor as the other synchronized SSM writers: the version read and the write are one step.
         synchronized (this) {
             stored = storeParameter(name, value, type, description, overwrite, tags, keyId, allowedPattern,
-                    tier, policies, lastModifiedUser, region);
+                    tier, policies, dataType, lastModifiedUser, region);
         }
         // A new parameter starts at version 1, an overwrite never does.
         eventPublisher.parameterChanged(stored.getVersion() == 1 ? "Create" : "Update", stored, region);
@@ -371,7 +388,8 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
 
     private Parameter storeParameter(String name, String value, String type, String description,
                                 boolean overwrite, Map<String, String> tags, String keyId, String allowedPattern,
-                                String tier, List<JsonNode> policies, String lastModifiedUser, String region) {
+                                String tier, List<JsonNode> policies, String dataType, String lastModifiedUser,
+                                String region) {
         String storageKey = regionKey(region, name);
         Parameter existing = parameterStore.get(storageKey).orElse(null);
 
@@ -389,6 +407,11 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         }
         Parameter parameter = new Parameter(name, value, type);
         parameter.setVersion(version);
+        if (dataType != null) {
+            parameter.setDataType(dataType);
+        } else if (existing != null && existing.getDataType() != null) {
+            parameter.setDataType(existing.getDataType());
+        }
         parameter.setDescription(description);
         parameter.setKeyId(keyIdOf(parameter.getType(), keyId));
         parameter.setAllowedPattern(allowedPattern);
@@ -674,7 +697,7 @@ public class SsmService implements ResourceProvider, StoredResourceArns, PassedR
         parameter.setKeyId(history.getKeyId() != null ? history.getKeyId()
                 : history.getVersion() == current.getVersion() ? current.getKeyId() : null);
         parameter.setArn(current.getArn());
-        parameter.setDataType(current.getDataType());
+        parameter.setDataType(history.getDataType() != null ? history.getDataType() : current.getDataType());
         return parameter;
     }
 

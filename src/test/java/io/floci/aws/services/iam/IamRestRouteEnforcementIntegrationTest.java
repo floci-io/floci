@@ -284,8 +284,8 @@ class IamRestRouteEnforcementIntegrationTest {
 
     /**
      * An AppSync route is checked on the GraphQL API or the custom domain name it names, by the id or the name in its
-     * path, as the Service Reference gives their operations. Listing an API's data sources is checked on its GraphQL
-     * API. An {@code aws:ResourceTag} condition reads the tags AppSync holds on the API or the domain name.
+     * path, as the Service Reference gives their own operations and the listing of an API's data sources; and an
+     * {@code aws:ResourceTag} condition reads the tags AppSync holds on the API or the domain name.
      */
     @Test
     void anAppSyncRouteIsCheckedOnTheGraphqlApiOrDomainNameItNames() {
@@ -298,12 +298,12 @@ class IamRestRouteEnforcementIntegrationTest {
         request(user, "appsync", "GET", "/v1/apis/" + tagged, null).statusCode(200);
         refused(request(user, "appsync", "GET", "/v1/apis/" + other, null), "appsync:GetGraphqlApi");
 
+        // Listing an API's data sources is checked on that API.
+        policy(user, allow("appsync:ListDataSources", prefix + "apis/" + other));
+        refused(request(user, "appsync", "GET", "/v1/apis/" + tagged + "/datasources", null),
+                "appsync:ListDataSources");
         policy(user, allow("appsync:ListDataSources", prefix + "apis/" + tagged));
         request(user, "appsync", "GET", "/v1/apis/" + tagged + "/datasources", null).statusCode(200);
-        refused(request(user, "appsync", "GET", "/v1/apis/" + other + "/datasources", null),
-                "appsync:ListDataSources");
-        policy(user, allow("appsync:ListDataSources", "*"));
-        request(user, "appsync", "GET", "/v1/apis/" + other + "/datasources", null).statusCode(200);
 
         policy(user, onTeam("Allow", "appsync:GetGraphqlApi", "data"));
         request(user, "appsync", "GET", "/v1/apis/" + tagged, null).statusCode(200);

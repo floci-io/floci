@@ -5,9 +5,13 @@ import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.ServiceRegistry;
+import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.ecs.EcsService;
+import io.floci.aws.services.ecs.container.HostVolumePolicy;
 import io.floci.aws.services.ecs.model.ContainerOverride;
+import io.floci.aws.services.ecs.model.KeyValuePair;
 import io.floci.aws.services.ecs.model.LaunchType;
+import io.floci.aws.services.ecs.model.RunTaskRequest;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -107,7 +111,9 @@ class ScheduleInvokerTest {
         ServiceRegistry serviceRegistry = mock(ServiceRegistry.class);
         when(serviceRegistry.isServiceEnabled("redshift-data")).thenReturn(redshiftEnabled && redshiftDataEnabled);
         return new ScheduleInvoker(sqsService, sqsJson, lambdaService, snsService,
-                eventBridgeService, ecsService, stepFunctionsService, redshiftDataService,
+                eventBridgeService, ecsService,
+                new EcsJsonHandler(ecsService, JacksonConfig.jsonMapper(), new HostVolumePolicy(config)),
+                stepFunctionsService, redshiftDataService,
                 JacksonConfig.jsonMapper(), config, regionResolver, serviceRegistry);
     }
 
@@ -244,6 +250,7 @@ class ScheduleInvokerTest {
 
         assertEquals("{\"Cluster\":\"arn:aws:ecs:us-east-1:000000000000:cluster/proof\",\"Count\":1,"
                 + "\"NetworkConfiguration\":{\"AwsvpcConfiguration\":{\"Subnets\":[\"subnet-a\"]}},"
+                + "\"StartedBy\":\"chronos-schedule/test-schedule\","
                 + "\"TaskDefinition\":\"arn:aws:ecs:us-east-1:000000000000:task-definition/proof:1\"}",
                 materializeRequest(target, "us-east-1"));
     }
@@ -315,8 +322,58 @@ class ScheduleInvokerTest {
                 + "\"Group\":\"batch-group\",\"LaunchType\":\"FARGATE\","
                 + "\"NetworkConfiguration\":{\"AwsvpcConfiguration\":{\"AssignPublicIp\":\"DISABLED\","
                 + "\"SecurityGroups\":[\"sg-a\"],\"Subnets\":[\"subnet-a\",\"subnet-b\"]}},"
+                + "\"StartedBy\":\"chronos-schedule/test-schedule\","
                 + "\"TaskDefinition\":\"arn:aws:ecs:us-east-1:000000000000:task-definition/proof:1\"}",
                 materializeRequest(target, "us-east-1"));
+    }
+
+    @Test
+    void materializesEcsOverridesWithSdkMemberNamesInAlphabeticalOrder() {
+        Target target = ecsTarget();
+        target.setInput("{\"memory\":\"512\",\"ephemeralStorage\":{\"sizeInGiB\":30},\"cpu\":\"256\","
+                + "\"containerOverrides\":[{\"name\":\"app\",\"command\":[\"echo\",\"hi\"],"
+                + "\"environment\":[{\"name\":\"RUN\",\"value\":\"<aws.scheduler.execution-id>\"},"
+                + "{\"name\":\"A\",\"value\":\"1\"}]}]}");
+
+        assertEquals("{\"Cluster\":\"arn:aws:ecs:us-east-1:000000000000:cluster/proof\",\"Count\":1,"
+                + "\"Overrides\":{\"ContainerOverrides\":[{\"Command\":[\"echo\",\"hi\"],"
+                + "\"Environment\":[{\"Name\":\"RUN\",\"Value\":\"" + EXECUTION_ID + "\"},"
+                + "{\"Name\":\"A\",\"Value\":\"1\"}],\"Name\":\"app\"}],\"Cpu\":\"256\","
+                + "\"EphemeralStorage\":{\"SizeInGiB\":30},\"Memory\":\"512\"},"
+                + "\"StartedBy\":\"chronos-schedule/test-schedule\","
+                + "\"TaskDefinition\":\"arn:aws:ecs:us-east-1:000000000000:task-definition/proof:1\"}",
+                invoker.materializeRequest(scheduleIn("us-east-1", target), SCHEDULED_AT, EXECUTION_ID, 1));
+    }
+
+    @Test
+    void materializesAnEmptyEcsInputAsEmptyOverrides() {
+        Target target = ecsTarget();
+        target.setInput("{}");
+
+        assertEquals("{\"Cluster\":\"arn:aws:ecs:us-east-1:000000000000:cluster/proof\",\"Count\":1,"
+                + "\"Overrides\":{},\"StartedBy\":\"chronos-schedule/test-schedule\","
+                + "\"TaskDefinition\":\"arn:aws:ecs:us-east-1:000000000000:task-definition/proof:1\"}",
+                materializeRequest(target, "us-east-1"));
+    }
+
+    @Test
+    void materializesAnEventBusTargetWithoutInputWithAnEmptyDetail() {
+        Target target = new Target();
+        target.setArn("arn:aws:events:us-east-1:000000000000:event-bus/my-bus");
+
+        assertEquals("{\"Entries\":[{\"Detail\":\"{}\",\"DetailType\":\"Scheduled Event\","
+                + "\"EventBusName\":\"arn:aws:events:us-east-1:000000000000:event-bus/my-bus\","
+                + "\"Source\":\"aws.scheduler\"}]}",
+                materializeRequest(target, "us-east-1"));
+    }
+
+    private static Target ecsTarget() {
+        Target target = new Target();
+        target.setArn("arn:aws:ecs:us-east-1:000000000000:cluster/proof");
+        EcsParameters ecsParameters = new EcsParameters();
+        ecsParameters.setTaskDefinitionArn("arn:aws:ecs:us-east-1:000000000000:task-definition/proof:1");
+        target.setEcsParameters(ecsParameters);
+        return target;
     }
 
     @Test
@@ -700,6 +757,19 @@ class ScheduleInvokerTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void eventBusTargetWithoutInputGetsAnEmptyDetail() {
+        Target target = new Target();
+        target.setArn("arn:aws:events:us-east-1:000000000000:event-bus/my-bus");
+
+        invoke(target, "us-east-1");
+
+        ArgumentCaptor<List<Map<String, Object>>> captor = ArgumentCaptor.forClass(List.class);
+        verify(eventBridgeService).putEvents(captor.capture(), eq("us-east-1"));
+        assertEquals("{}", captor.getValue().get(0).get("Detail"));
+    }
+
+    @Test
     void ecsSchedulerTargetRunsTaskWithNetworkConfiguration() {
         Target target = new Target();
         target.setArn("arn:aws:ecs:us-east-1:000000000000:cluster/proof");
@@ -719,21 +789,17 @@ class ScheduleInvokerTest {
 
         invoke(target, "us-west-2");
 
-        // two NetworkConfiguration and AwsVpcConfiguration types: the scheduler model's are imported.
-        ArgumentCaptor<io.floci.aws.services.ecs.model.NetworkConfiguration> networkCaptor =
-                ArgumentCaptor.forClass(io.floci.aws.services.ecs.model.NetworkConfiguration.class);
-        verify(ecsService).runTask(
-                eq("arn:aws:ecs:us-east-1:000000000000:cluster/proof"),
-                eq("arn:aws:ecs:us-east-1:000000000000:task-definition/proof:1"),
-                eq(2),
-                eq(LaunchType.FARGATE),
-                isNull(),
-                eq("batch-group"),
-                eq(List.<ContainerOverride>of()),
-                networkCaptor.capture(),
-                eq("us-east-1"));
+        RunTaskRequest request = deliveredRunTask("us-east-1");
+        assertEquals("arn:aws:ecs:us-east-1:000000000000:cluster/proof", request.getCluster());
+        assertEquals("arn:aws:ecs:us-east-1:000000000000:task-definition/proof:1", request.getTaskDefinition());
+        assertEquals(2, request.getCount());
+        assertEquals(LaunchType.FARGATE, request.getLaunchType());
+        assertEquals("batch-group", request.getGroup());
+        assertEquals("chronos-schedule/test-schedule", request.getStartedBy());
+        assertNull(request.getOverrides());
+        // two AwsVpcConfiguration types: the scheduler model's is imported.
         io.floci.aws.services.ecs.model.AwsVpcConfiguration awsvpc =
-                networkCaptor.getValue().getAwsvpcConfiguration();
+                request.getNetworkConfiguration().getAwsvpcConfiguration();
         assertEquals(List.of("subnet-a", "subnet-b"), awsvpc.getSubnets());
         assertEquals(List.of("sg-a"), awsvpc.getSecurityGroups());
         assertEquals("DISABLED", awsvpc.getAssignPublicIp());
@@ -750,16 +816,35 @@ class ScheduleInvokerTest {
 
         invoke(target, "us-east-1");
 
-        verify(ecsService).runTask(
-                eq("arn:aws:ecs:us-east-1:000000000000:cluster/proof"),
-                eq("arn:aws:ecs:us-east-1:000000000000:task-definition/proof:1"),
-                eq(1),
-                isNull(),
-                isNull(),
-                eq("scheduler"),
-                eq(List.<ContainerOverride>of()),
-                isNull(),
-                eq("us-east-1"));
+        RunTaskRequest request = deliveredRunTask("us-east-1");
+        assertEquals(1, request.getCount());
+        assertNull(request.getLaunchType());
+        assertNull(request.getGroup());
+        assertEquals("chronos-schedule/test-schedule", request.getStartedBy());
+        assertNull(request.getNetworkConfiguration());
+    }
+
+    @Test
+    void ecsSchedulerTargetRunsTaskWithTheInputAsOverrides() {
+        Target target = ecsTarget();
+        target.setInput("{\"cpu\":\"256\",\"containerOverrides\":[{\"name\":\"app\",\"command\":[\"echo\"],"
+                + "\"environment\":[{\"name\":\"ARN\",\"value\":\"<aws.scheduler.schedule-arn>\"}]}]}");
+
+        invoke(target, "us-east-1");
+
+        RunTaskRequest request = deliveredRunTask("us-east-1");
+        assertEquals("256", request.getOverrides().getCpu());
+        ContainerOverride container = request.getOverrides().getContainerOverrides().get(0);
+        assertEquals("app", container.getName());
+        assertEquals(List.of("echo"), container.getCommand());
+        assertEquals(List.of(new KeyValuePair("ARN",
+                "arn:aws:scheduler:us-east-1:000000000000:schedule/default/test-schedule")), container.getEnvironment());
+    }
+
+    private RunTaskRequest deliveredRunTask(String region) {
+        ArgumentCaptor<RunTaskRequest> captor = ArgumentCaptor.forClass(RunTaskRequest.class);
+        verify(ecsService).runTask(captor.capture(), eq(region));
+        return captor.getValue();
     }
 
     @Test
