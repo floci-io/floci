@@ -1530,13 +1530,15 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
                                                List<String> writeAttributes, Map<String, Object> refreshTokenRotation,
                                                Boolean enableTokenRevocation, Integer authSessionValidity) {
         validateAuthSessionValidity(authSessionValidity);
-        UserPoolClient client = addressedUserPoolClient(userPoolId, clientId);
-        UserPoolClient settings = requestedClientSettings(clientName != null ? clientName : client.getClientName(),
+        UserPoolClient stored = addressedUserPoolClient(userPoolId, clientId);
+        UserPoolClient settings = requestedClientSettings(clientName != null ? clientName : stored.getClientName(),
                 Boolean.TRUE.equals(allowedOAuthFlowsUserPoolClient), allowedOAuthFlows, allowedOAuthScopes,
                 analyticsConfiguration, callbackURLs, defaultRedirectURI, explicitAuthFlows, accessTokenValidity,
                 idTokenValidity, logoutURLs, preventUserExistenceErrors, readAttributes, refreshTokenValidity,
                 supportedIdentityProviders, tokenValidityUnits, writeAttributes, refreshTokenRotation,
                 enableTokenRevocation, authSessionValidity);
+        // A copy, so a put that cannot be saved leaves the stored client as it was.
+        UserPoolClient client = MAPPER.convertValue(stored, UserPoolClient.class);
         copyUserPoolClientSettings(settings, client);
 
         client.setLastModifiedDate(System.currentTimeMillis() / 1000L);
@@ -1548,7 +1550,7 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
     /**
      * A copy of the settings {@link #updateUserPoolClient} can change, for a caller that puts them
      * back with {@link #restoreUserPoolClientSettings}: the rollback of a CloudFormation update that
-     * changed the client in place. A deep copy, since an update mutates the stored client.
+     * changed the client in place. A deep copy, so nothing done to it reaches the stored client.
      */
     public UserPoolClient userPoolClientSettings(String userPoolId, String clientId) {
         UserPoolClient settings = new UserPoolClient();
@@ -3472,7 +3474,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
         collectAssetsLengthError(errors, assets);
         throwBrandingValidationErrors(errors);
 
-        UserPoolClient client = describeUserPoolClient(userPoolId, clientId);
+        UserPoolClient client = MAPPER.convertValue(describeUserPoolClient(userPoolId, clientId),
+                UserPoolClient.class);
         validateBrandingSource(useCognitoProvidedValues, settings);
         if (client.getManagedLoginBranding() != null) {
             throw new AwsException("ManagedLoginBrandingExistsException",
@@ -3524,7 +3527,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
         describeManagedLoginBranding(userPoolId, brandingId);
         validateBrandingSource(useCognitoProvidedValues, settings);
-        UserPoolClient client = findBrandingClient(userPoolId, brandingId);
+        UserPoolClient client = MAPPER.convertValue(findBrandingClient(userPoolId, brandingId),
+                UserPoolClient.class);
         ManagedLoginBranding branding = client.getManagedLoginBranding();
 
         if (useCognitoProvidedValues != null) {
@@ -3622,7 +3626,8 @@ public class CognitoService implements ResourceProvider, StoredResourceArns {
 
     public void deleteManagedLoginBranding(String userPoolId, String brandingId) {
         describeManagedLoginBranding(userPoolId, brandingId);
-        UserPoolClient client = findBrandingClient(userPoolId, brandingId);
+        UserPoolClient client = MAPPER.convertValue(findBrandingClient(userPoolId, brandingId),
+                UserPoolClient.class);
         client.setManagedLoginBranding(null);
         clientStore.put(client.getClientId(), client);
     }
