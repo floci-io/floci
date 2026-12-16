@@ -222,7 +222,15 @@ public class FirehoseJsonHandler {
             case "ListTagsForDeliveryStream" -> {
                 String name = getDeliveryStreamName(request);
                 String exclusiveStartTagKey = request.has("ExclusiveStartTagKey") ? JsonNodes.asText(request.get("ExclusiveStartTagKey")) : null;
-                Integer limit = request.has("Limit") ? JsonNodes.asInt(request.get("Limit"), 0) : null;
+                JsonNode limitNode = request.get("Limit");
+                Integer limit = null;
+                if (limitNode != null && !limitNode.isNull()) {
+                    if (!limitNode.isIntegralNumber() || !JsonNodes.canConvertToInt(limitNode)
+                            || limitNode.asInt() < 1 || limitNode.asInt() > 50) {
+                        throw new AwsException("ValidationException", "Limit must be between 1 and 50.", 400);
+                    }
+                    limit = limitNode.asInt();
+                }
 
                 List<DeliveryStreamDescription.Tag> tags = firehoseService.listTagsForDeliveryStream(name, exclusiveStartTagKey, limit);
                 boolean hasMore = false;
