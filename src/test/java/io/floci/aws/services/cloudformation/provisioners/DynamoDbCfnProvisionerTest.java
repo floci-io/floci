@@ -66,6 +66,10 @@ class DynamoDbCfnProvisionerTest {
 
     private ProvisionContext ctx() {
         CloudFormationTemplateEngine engine = mock(CloudFormationTemplateEngine.class);
+        when(engine.resolveJsonAttributeStrict(any())).thenAnswer(inv -> {
+            JsonNode node = inv.getArgument(0);
+            return node == null ? null : node.toString();
+        });
         when(engine.resolve(any())).thenAnswer(inv -> {
             JsonNode node = inv.getArgument(0);
             return node == null ? null : JsonNodes.asText(node);
@@ -489,6 +493,33 @@ class DynamoDbCfnProvisionerTest {
 
         verify(dynamoDb, never()).putResourcePolicy(anyString(), anyString(), anyString());
         verify(dynamoDb, never()).deleteResourcePolicy(anyString(), any(), anyString());
+    }
+
+    @Test
+    void updateThatLeavesTheResourcePolicyBlockAsItWasDoesNotWriteIt() throws Exception {
+        existingTable(table(false));
+        StackResource r = resource("AWS::DynamoDB::Table", "Orders");
+        r.setPhysicalId(TABLE_NAME);
+
+        provisioner.provision(r, props(POLICY_PROPS), updateCtx(TABLE_NAME, POLICY_PROPS));
+
+        verify(dynamoDb, never()).putResourcePolicy(anyString(), anyString(), anyString());
+        verify(dynamoDb, never()).deleteResourcePolicy(anyString(), any(), anyString());
+    }
+
+    @Test
+    void aResourcePolicyWithAnUnresolvedReferenceFailsBeforeTheTableIsCreated() throws Exception {
+        StackResource r = resource("AWS::DynamoDB::Table", "Orders");
+        JsonNode props = props("{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\","
+                + "\"ResourcePolicy\":{\"PolicyDocument\":{\"Version\":\"2012-10-17\"}}}");
+        ProvisionContext ctx = ctx();
+        when(ctx.engine().resolveJsonAttributeStrict(any())).thenThrow(
+                new AwsException("ValidationError", "Policy document contains unresolved CloudFormation intrinsics", 400));
+
+        AwsException e = assertThrows(AwsException.class, () -> provisioner.provision(r, props, ctx));
+
+        assertEquals("ValidationError", e.getErrorCode());
+        verifyNoInteractions(dynamoDb);
     }
 
     @Test
