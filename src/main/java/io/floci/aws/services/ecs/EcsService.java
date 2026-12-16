@@ -63,6 +63,7 @@ import io.floci.aws.services.ecs.model.RegisterContainerInstanceRequest;
 import io.floci.aws.services.ecs.model.RegisterTaskDefinitionRequest;
 import io.floci.aws.services.ecs.model.RunTaskRequest;
 import io.floci.aws.services.ecs.model.RuntimePlatform;
+import io.floci.aws.services.ecs.model.ServiceConnectAlias;
 import io.floci.aws.services.ecs.model.ServiceConnectServiceResource;
 import io.floci.aws.services.ecs.model.ServiceDeployment;
 import io.floci.aws.services.ecs.model.ServiceEvent;
@@ -129,6 +130,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
 import static io.floci.aws.core.storage.AccountAwareStorageBackend.readInAccount;
+import static io.floci.aws.services.ecs.EcsServiceDiscoveryRegistrar.serviceConnectResourcesOf;
 
 @ApplicationScoped
 public class EcsService implements ContainerTeardown, ResourceProvider, Resettable, PassedRoleLookup,
@@ -1749,6 +1751,10 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             if (owningServiceArn != null) {
                 // A service's task is started by its deployment, and registers in Cloud Map under it before returning.
                 task.setDeploymentId(request.getStartedBy());
+                if (taskDef.getNetworkMode() == NetworkMode.awsvpc) {
+                    // Only an awsvpc task gets the one namespace the proxy runs in.
+                    task.setServiceConnectAliases(serviceConnectAliases(owningServiceArn, region));
+                }
             }
             // AWS answers an awsvpc task PROVISIONING, its ENI PRECREATED, until the ENI is attached.
             boolean awsvpc = taskDef.getNetworkMode() == NetworkMode.awsvpc;
@@ -2590,6 +2596,43 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         TaskDefinition taskDefinition = findTaskDefinition(task.getTaskDefinitionArn(), region);
         if (discoveryRegistrar.registersTasks(svc, taskDefinition)) {
             discoveryRegistrar.registerTask(task, svc, taskDefinition, region);
+            refreshServiceConnectTargets(task.getServiceDiscoveryServiceIds());
+        }
+    }
+
+    /**
+     * The Service Connect client aliases a task of the service {@code serviceArn} resolves, those of every endpoint in
+     * the namespace it joined; null for a service without Service Connect.
+     */
+    private List<ServiceConnectAlias> serviceConnectAliases(String serviceArn, String region) {
+        EcsServiceModel svc = serviceByArn(serviceArn);
+        if (discoveryRegistrar == null || svc == null || svc.getServiceConnectNamespaceArn() == null) {
+            return null;
+        }
+        return discoveryRegistrar.clientAliases(svc.getServiceConnectNamespaceArn(), servicesInRegion(region), region);
+    }
+
+    /** The services of every cluster in {@code region}, INACTIVE ones included. */
+    private List<EcsServiceModel> servicesInRegion(String region) {
+        return services.entrySet().stream()
+                .filter(e -> e.getKey().startsWith(region + "::"))
+                .map(Map.Entry::getValue)
+                .toList();
+    }
+
+    /**
+     * Points the Service Connect proxies of the running tasks at the instances the Cloud Map services {@code
+     * cloudMapServiceIds} have now, after ECS registered or deregistered some of them.
+     */
+    private void refreshServiceConnectTargets(Collection<String> cloudMapServiceIds) {
+        if (!dockerMode || cloudMapServiceIds.isEmpty()) {
+            return;
+        }
+        Set<String> changed = Set.copyOf(cloudMapServiceIds);
+        for (EcsTask task : tasks.values()) {
+            if (task.getServiceConnectAliases() != null && !TaskStatus.STOPPED.name().equals(task.getLastStatus())) {
+                containerManager.refreshServiceConnectTargets(task, changed);
+            }
         }
     }
 
@@ -2625,8 +2668,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             lbRegistrar.evictUnrecordedTargets(task, targetGroupArns, targetAddresses(task), region);
         }
         if (discoveryRegistrar != null && !cloudMapServiceIds.isEmpty()) {
-            discoveryRegistrar.evictUnrecordedInstances(task, cloudMapServiceIds, instanceAddresses(task, region),
-                    region);
+            refreshServiceConnectTargets(discoveryRegistrar.evictUnrecordedInstances(task, cloudMapServiceIds,
+                    instanceAddresses(task, region), region));
         }
     }
 
@@ -2735,7 +2778,9 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         if (discoveryRegistrar == null || !dockerMode || task.getServiceDiscoveryServiceIds().isEmpty()) {
             return;
         }
+        List<String> registered = List.copyOf(task.getServiceDiscoveryServiceIds());
         discoveryRegistrar.deregisterTask(task, region);
+        refreshServiceConnectTargets(registered);
     }
 
     // ── ECS Exec ──────────────────────────────────────────────────────────────
@@ -3481,17 +3526,26 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         if (!dockerMode || discoveryRegistrar == null || cluster == null) {
             return;
         }
-        for (EcsTask task : tasks.values()) {
-            if (!ownedBy(task, svc, cluster) || !which.test(task)) {
-                continue;
-            }
-            synchronized (task) {
-                if (!TaskStatus.RUNNING.name().equals(task.getLastStatus())) {
+        // Collected over every task and applied once, so each proxy is rewritten once, not once per task, and
+        // even when a task's registration fails, for the tasks registered before it.
+        Set<String> changed = new LinkedHashSet<>();
+        try {
+            for (EcsTask task : tasks.values()) {
+                if (!ownedBy(task, svc, cluster) || !which.test(task)) {
                     continue;
                 }
-                discoveryRegistrar.reregisterTask(task, svc, findTaskDefinition(task.getTaskDefinitionArn(), region),
-                        region);
+                synchronized (task) {
+                    if (!TaskStatus.RUNNING.name().equals(task.getLastStatus())) {
+                        continue;
+                    }
+                    changed.addAll(task.getServiceDiscoveryServiceIds());
+                    discoveryRegistrar.reregisterTask(task, svc,
+                            findTaskDefinition(task.getTaskDefinitionArn(), region), region);
+                    changed.addAll(task.getServiceDiscoveryServiceIds());
+                }
             }
+        } finally {
+            refreshServiceConnectTargets(changed);
         }
     }
 
@@ -3646,12 +3700,21 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
             }
             svc.setStatus("INACTIVE");
             svc.setDesiredCount(0);
+            List<String> deletedEndpoints;
             // Under the service's monitor, which a rollback holds while it brings the endpoints back.
             synchronized (svc) {
+                deletedEndpoints = serviceConnectResourcesOf(svc).stream()
+                        .map(resource -> EcsServiceDiscoveryRegistrar.serviceIdOf(resource.discoveryArn()))
+                        .filter(Objects::nonNull)
+                        .toList();
                 if (discoveryRegistrar != null) {
                     discoveryRegistrar.deleteServiceConnectServices(serviceConnectResourcesOf(svc));
                 }
                 svc.setServiceConnectResources(new ArrayList<>());
+            }
+            // Outside the monitor: the proxies' execs need not hold up a rollback.
+            if (discoveryRegistrar != null) {
+                refreshServiceConnectTargets(deletedEndpoints);
             }
             cluster.setActiveServicesCount(Math.max(0, cluster.getActiveServicesCount() - 1));
             services.put(key, svc);
@@ -3765,9 +3828,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         if (namespaceArn == null) {
             throw new AwsException("NamespaceNotFoundException", "Failed to retrieve namespace for " + namespace, 400);
         }
-        List<String> arns = services.entrySet().stream()
-                .filter(e -> e.getKey().startsWith(region + "::"))
-                .map(Map.Entry::getValue)
+        List<String> arns = servicesInRegion(region).stream()
                 .filter(svc -> !"INACTIVE".equals(svc.getStatus()))
                 .filter(svc -> namespaceArn.equals(svc.getServiceConnectNamespaceArn()))
                 .map(EcsServiceModel::getServiceArn)
@@ -3819,11 +3880,6 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         return discoveryRegistrar.syncServiceConnectServices(current,
                 EcsServiceDiscoveryRegistrar.discoveryNames(configuration, serviceArn), namespaceArn, region,
                 serviceArn, errorCode);
-    }
-
-    /** A service stored before the field existed reads back with none. */
-    private static List<ServiceConnectServiceResource> serviceConnectResourcesOf(EcsServiceModel svc) {
-        return svc.getServiceConnectResources() != null ? svc.getServiceConnectResources() : List.of();
     }
 
     // ── Tags ──────────────────────────────────────────────────────────────────

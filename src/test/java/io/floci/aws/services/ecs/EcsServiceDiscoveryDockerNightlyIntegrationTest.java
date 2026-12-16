@@ -2,6 +2,7 @@ package io.floci.aws.services.ecs;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.model.ContainerNetwork;
+import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.services.cloudmap.CloudMapService;
 import io.floci.aws.services.cloudmap.model.Instance;
 import io.floci.aws.services.cloudmap.model.Operation;
@@ -26,10 +27,13 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
+import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -225,9 +229,85 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
         }
     }
 
-    /** Every address the task container holds on a Docker network, i.e. where a peer reaches it. */
+    @Test
+    void aClientTaskReachesEachEndpointThroughItsAliasEvenWhenTwoAliasesShareAPort() {
+        String namespaceName = unique("ecsscr");
+        cloudMapService.createHttpNamespace(namespaceName, null, null, Map.of(), REGION);
+        String clusterName = unique("scr-cluster");
+        ecsService.createCluster(clusterName, REGION);
+        List<String> services = new ArrayList<>();
+        try {
+            // Two endpoints whose aliases take the same port; each answers its own name.
+            for (String name : List.of("orders", "payments")) {
+                ContainerDefinition app = new ContainerDefinition();
+                app.setName(CONTAINER_NAME);
+                app.setImage(BUSYBOX_IMAGE);
+                app.setCommand(List.of("sh", "-c", "mkdir -p /www && echo " + name + " > /www/index.html"
+                        + " && exec httpd -f -p 8080 -h /www"));
+                app.setPortMappings(List.of(new PortMapping(8080, 0, "tcp", "http", "http", null)));
+                TaskDefinition taskDef = ecsService.registerTaskDefinition(unique(name), List.of(app),
+                        NetworkMode.awsvpc, null, null, null, null, null, REGION);
+                CreateServiceRequest request = createServiceRequest(clusterName, taskDef, null);
+                request.setServiceName(name + "-svc");
+                // Both aliases take 8080, the port each application listens on too, in a task that resolves both.
+                request.setServiceConnectConfiguration(Map.of("enabled", true, "namespace", namespaceName,
+                        "services", List.of(Map.of("portName", "http", "discoveryName", name,
+                                "clientAliases", List.of(Map.of("port", 8080))))));
+                ecsService.createService(request, REGION);
+                services.add(name + "-svc");
+            }
+            ecsService.reconcile();
+            // A client-only service in the namespace: its task resolves both aliases through its proxy.
+            CreateServiceRequest client = createServiceRequest(clusterName,
+                    registerTaskDefinition(unique("client")), null);
+            client.setServiceName("client-svc");
+            client.setServiceConnectConfiguration(Map.of("enabled", true, "namespace", namespaceName));
+            ecsService.createService(client, REGION);
+            services.add("client-svc");
+            ecsService.reconcile();
+
+            EcsTask clientTask = ecsService.describeTasks(clusterName,
+                    ecsService.listTasks(clusterName, null, null, "client-svc", REGION), REGION).getFirst();
+            assertEquals("RUNNING", clientTask.getLastStatus(), "the client must be up: "
+                    + clientTask.getStoppedReason());
+            String clientContainer = clientTask.getContainers().getFirst().getDockerId();
+            for (String name : List.of("orders", "payments")) {
+                await().atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofMillis(500)).untilAsserted(() ->
+                        assertEquals(name, fetch(clientContainer,
+                                        "http://" + name + "." + namespaceName + ":8080/"),
+                                "the alias must reach the " + name + " endpoint's task"));
+            }
+
+            // An endpoint whose service is gone takes its task out of the client's proxy.
+            ecsService.deleteService(clusterName, "orders-svc", true, REGION);
+            services.remove("orders-svc");
+            assertEquals("", fetch(clientContainer, "http://orders." + namespaceName + ":8080/"),
+                    "the alias of a deleted endpoint must reach no task");
+            assertEquals("payments", fetch(clientContainer, "http://payments." + namespaceName + ":8080/"));
+        } finally {
+            for (String service : services) {
+                ecsService.deleteService(clusterName, service, true, REGION);
+            }
+        }
+    }
+
+    /** What {@code url} answers inside the container, or an empty string when nothing answers. */
+    private String fetch(String containerId, String url) {
+        ContainerExec.Result result = ContainerExec.run(dockerClient, containerId,
+                new String[]{"wget", "-q", "-T", "3", "-O", "-", url}, 15);
+        return result.exitCode() == 0 ? result.stdout().trim() : "";
+    }
+
+    /**
+     * Every address the task container holds on a Docker network, i.e. where a peer reaches it: the namespace
+     * helper's, for a container that joined one.
+     */
     private List<String> containerAddresses(EcsTask task) {
         String dockerId = task.getContainers().getFirst().getDockerId();
+        String networkMode = dockerClient.inspectContainerCmd(dockerId).exec().getHostConfig().getNetworkMode();
+        if (networkMode != null && networkMode.startsWith("container:")) {
+            dockerId = networkMode.substring("container:".length());
+        }
         return dockerClient.inspectContainerCmd(dockerId).exec()
                 .getNetworkSettings().getNetworks().values().stream()
                 .map(ContainerNetwork::getIpAddress)
