@@ -57,7 +57,11 @@ public record RuleSql(List<Projection> projections, String topicFilter, Expr whe
     }
 
     public sealed interface Expr
-            permits Path, Literal, Call, ArrayLiteral, Comparison, Membership, Conjunction, Disjunction, Negation {
+            permits Payload, Path, Literal, Call, ArrayLiteral, Comparison, Membership, Conjunction, Disjunction, Negation {
+    }
+
+    /** The whole payload document, which {@code * AS alias} writes under its alias. */
+    public record Payload() implements Expr {
     }
 
     /** A dotted field path such as {@code state.reported.temperature}. */

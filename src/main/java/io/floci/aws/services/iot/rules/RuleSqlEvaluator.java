@@ -13,6 +13,7 @@ import io.floci.aws.services.iot.rules.RuleSql.Membership;
 import io.floci.aws.services.iot.rules.RuleSql.Negation;
 import io.floci.aws.services.iot.rules.RuleSql.Operator;
 import io.floci.aws.services.iot.rules.RuleSql.Path;
+import io.floci.aws.services.iot.rules.RuleSql.Payload;
 import io.floci.aws.services.iot.rules.RuleSql.Projection;
 import io.floci.aws.services.iot.rules.RuleSql.SelectAll;
 import org.jboss.logging.Logger;
@@ -107,7 +108,7 @@ public final class RuleSqlEvaluator {
     }
 
     /**
-     * Builds the projected document. Every payload field is copied first when {@code *} is
+     * Builds the projected document. Every payload field is copied first when a bare {@code *} is
      * present, so a select item whose alias collides with a payload field overwrites it,
      * which is what AWS does for statements such as {@code SELECT *, topic() as topic}.
      */
@@ -130,6 +131,7 @@ public final class RuleSqlEvaluator {
     private JsonNode value(Expr expression, RuleSqlContext context, ObjectNode document) {
         return switch (expression) {
             case Literal literal -> literal.value();
+            case Payload ignored -> document;
             case Path path -> resolve(path, document);
             case Call call -> call(call, context, document);
             case ArrayLiteral array -> array(array, context, document);

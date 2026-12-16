@@ -30,6 +30,7 @@ class RuleSqlFuzzTest {
             "SELECT *, 15 as speed FROM 'topic/subtopic'",
             "SELECT *, topic() as topic FROM '$aws/things/+/shadow/name/building/update/accepted' WHERE endswith(clientToken, 'inbound')",
             "SELECT *, topic(3) AS thingId FROM 'prod/fleet/+/ingest_v1'",
+            "SELECT * AS payload, topic(2) AS device_id, topic(3) AS kind FROM 'devices/+/events'",
             "SELECT * FROM '$aws/events/presence/connected/+' WHERE startswith(clientId, 'gw-')",
             "SELECT * FROM 'plant/+/events' WHERE endswith(clientToken, ':ingest:inbound') OR (endswith(clientToken, ':events:outbound') AND startswith(clientToken, 'gateway:'))",
             "SELECT state.reported.temperature AS temp FROM '$aws/things/+/shadow/update/accepted' WHERE state.reported.temperature >= 30.5",

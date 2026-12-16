@@ -581,7 +581,7 @@ for rules restored from storage. The grammar Floci understands is:
 
 ```
 statement  := SELECT item (',' item)* FROM '<topic filter>' [WHERE expr]
-item       := '*' | operand [AS identifier]
+item       := '*' [AS identifier] | operand [AS identifier]
 expr       := term (OR term)*
 term       := factor (AND factor)*
 factor     := NOT factor | '(' expr ')' | operand [comparison operand | IN operand]
@@ -610,9 +610,13 @@ Semantics:
   silently dropped.
 - A select item without `AS` is written under the last segment of its path, or under the function
   name, so `topic()` becomes `topic`.
-- When `*` is present, every payload field is copied first and the other select items are written
+- With a bare `*`, every payload field is copied first and the other select items are written
   over it. `SELECT *, topic() as topic` on a payload that already has a `topic` field therefore
   yields the MQTT topic, which is what AWS does.
+- `* AS x` writes the whole payload document under `x`, beside the other select items, so
+  `SELECT * AS payload, topic(2) AS device_id` nests the message instead of copying its fields. It
+  builds a new document, so unlike a bare `*` it needs a JSON object payload. AWS also nests a JSON
+  array.
 - A select item whose value is undefined is left out of the document.
 - A missing field, an out of range topic segment, and a function argument that cannot be converted
   are `Undefined`, as in AWS. It spreads: a comparison, `AND`, `OR` or `NOT` with an undefined

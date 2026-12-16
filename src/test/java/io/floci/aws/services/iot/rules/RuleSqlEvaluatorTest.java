@@ -50,6 +50,29 @@ class RuleSqlEvaluatorTest {
     }
 
     @Test
+    void selectAllWithAnAliasWritesThePayloadUnderItBesideTheOtherItems() {
+        Optional<byte[]> result = evaluate("SELECT * AS payload, topic(2) AS device_id FROM 'devices/+/events'",
+                "devices/abc/events", "{\"level\":3,\"device_id\":\"stale\"}");
+
+        assertEquals("{\"payload\":{\"level\":3,\"device_id\":\"stale\"},\"device_id\":\"abc\"}", text(result));
+    }
+
+    @Test
+    void selectAllWithAnAliasAloneBuildsANewDocumentWhereABareSelectAllForwardsTheBytes() {
+        String payload = "{\n  \"level\" : 3\n}";
+
+        assertEquals("{\"payload\":{\"level\":3}}", text(evaluate("SELECT * AS payload FROM 'a/b'", "a/b", payload)));
+        assertArrayEquals(payload.getBytes(StandardCharsets.UTF_8),
+                evaluate("SELECT * FROM 'a/b'", "a/b", payload).orElseThrow());
+    }
+
+    @Test
+    void selectAllWithAnAliasSkipsAPayloadThatIsNotAJsonObject() {
+        assertFalse(evaluate("SELECT * AS payload FROM 'a/b'", "a/b", "plain text").isPresent());
+        assertFalse(evaluate("SELECT * AS payload FROM 'a/b'", "a/b", "[1,2,3]").isPresent());
+    }
+
+    @Test
     void projectsTopicSegmentsStartingAtOne() {
         Optional<byte[]> result = evaluate("SELECT topic(1) AS env, topic(3) AS thingId FROM 'prod/fleet/+/ingest'",
                 "prod/fleet/sensor-7/ingest", "{\"value\":1}");
