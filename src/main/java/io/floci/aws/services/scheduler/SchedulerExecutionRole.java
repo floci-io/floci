@@ -2,14 +2,16 @@ package io.floci.aws.services.scheduler;
 
 import io.floci.aws.config.EmulatorConfig;
 import io.floci.aws.core.common.AwsArnUtils;
-import io.floci.aws.core.common.AwsRegions;
-import io.floci.aws.core.common.RegionResolver;
+import io.floci.aws.core.common.PassedRoleLookups;
+import io.floci.aws.core.common.ServicePrincipals;
 import io.floci.aws.services.iam.RoleResourceAccessAuthorizer;
+import io.floci.aws.services.iam.ServiceRoleAuthorizer;
 import io.floci.aws.services.scheduler.model.Schedule;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tools.jackson.databind.JsonNode;
 
+import java.util.List;
 import java.util.Optional;
 
 @ApplicationScoped
@@ -17,28 +19,36 @@ public class SchedulerExecutionRole {
 
     private final EmulatorConfig config;
     private final RoleResourceAccessAuthorizer roleAccess;
-    private final RegionResolver regionResolver;
+    private final ServiceRoleAuthorizer serviceRoles;
+    private final PassedRoleLookups passedRoles;
 
     @Inject
     public SchedulerExecutionRole(EmulatorConfig config, RoleResourceAccessAuthorizer roleAccess,
-                                  RegionResolver regionResolver) {
+                                  ServiceRoleAuthorizer serviceRoles, PassedRoleLookups passedRoles) {
         this.config = config;
         this.roleAccess = roleAccess;
-        this.regionResolver = regionResolver;
+        this.serviceRoles = serviceRoles;
+        this.passedRoles = passedRoles;
+    }
+
+    /** Scheduler gives {@code aws:SourceArn} the schedule group's ARN when it assumes the role. */
+    Optional<String> assumeRefusal(Schedule schedule) {
+        if (!config.services().iam().enforcementEnabled()) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn owner = AwsArnUtils.parse(schedule.getArn());
+        String groupArn = AwsArnUtils.Arn.of("scheduler", owner.region(), owner.accountId(),
+                "schedule-group/" + schedule.getGroupName()).toString();
+        return serviceRoles.refusal(schedule.getTarget().getRoleArn(), owner.accountId(),
+                ServicePrincipals.of("scheduler"), groupArn, List.of());
     }
 
     Optional<String> refusal(Schedule schedule, String operation, JsonNode request, String region) {
         if (!config.services().iam().enforcementEnabled()) {
             return Optional.empty();
         }
-        String accountId = regionResolver.getDefaultAccountId();
-        String partition = AwsRegions.partitionFor(region);
-        if (schedule.getArn() != null && AwsArnUtils.isArn(schedule.getArn())) {
-            AwsArnUtils.Arn owner = AwsArnUtils.parse(schedule.getArn());
-            accountId = owner.accountId();
-            partition = owner.partition();
-        }
-        return roleAccess.requestRefusal(schedule.getTarget().getRoleArn(), operation, request, partition, region,
-                accountId);
+        AwsArnUtils.Arn owner = AwsArnUtils.parse(schedule.getArn());
+        return roleAccess.requestRefusal(schedule.getTarget().getRoleArn(), operation, request, owner.partition(),
+                region, owner.accountId(), passedRoles);
     }
 }

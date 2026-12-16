@@ -23,6 +23,7 @@ import org.junit.jupiter.api.extension.RegisterExtension;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ecs.EcsClient;
 import software.amazon.awssdk.services.ecs.model.DescribeTasksResponse;
+import software.amazon.awssdk.services.ecs.model.Task;
 import software.amazon.awssdk.services.iam.IamClient;
 
 import java.time.Instant;
@@ -41,6 +42,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 class SchedulerEcsExecutionRoleIntegrationTest {
 
     private static final String ACCOUNT = "000000000000";
+    private static final String SCHEDULER = "scheduler.amazonaws.com";
+    private static final String SEND_MESSAGE =
+            "{\"Effect\":\"Allow\",\"Action\":\"sqs:SendMessage\",\"Resource\":\"*\"}";
 
     private static IamClient iam;
     private static EcsClient ecs;
@@ -83,48 +87,103 @@ class SchedulerEcsExecutionRoleIntegrationTest {
         ecs.close();
     }
 
-    private record Scenario(String cluster, String taskDefinitionArn, String taskRoleArn, String roleName,
-                            String scheduleName, String dlqUrl, Instant fireAt) {
+    private record Resources(String cluster, String clusterArn, String taskDefinitionArn, String taskRoleArn) {
+    }
+
+    private record Scenario(Resources resources, String roleName, String scheduleName, String dlqUrl,
+                            Instant fireAt) {
     }
 
     @Test
     void roleWithoutRunTaskOrPassRole_namesRunTaskFirst() {
-        Scenario scenario = start(false, false);
+        Resources resources = resources(false);
+        Scenario scenario = schedule(resources, trust(SCHEDULER, null), SEND_MESSAGE, overrideInput(resources));
 
         fire(scenario);
 
         Message record = deadLetter(scenario);
         assertEquals("AccessDeniedException", attribute(record, "ERROR_CODE"));
-        assertEquals(denied(scenario, "ecs:RunTask", scenario.taskDefinitionArn()),
+        assertEquals(denied(scenario, "ecs:RunTask", resources.taskDefinitionArn()),
                 attribute(record, "ERROR_MESSAGE"));
         assertEquals(0, startedTasks(scenario));
     }
 
     @Test
     void roleWithRunTaskButNoPassRole_namesPassRole() {
-        Scenario scenario = start(true, false);
+        Resources resources = resources(false);
+        Scenario scenario = schedule(resources, trust(SCHEDULER, null), SEND_MESSAGE + "," + runTask(null),
+                overrideInput(resources));
 
         fire(scenario);
 
         Message record = deadLetter(scenario);
         assertEquals("AccessDeniedException", attribute(record, "ERROR_CODE"));
-        assertEquals(denied(scenario, "iam:PassRole", scenario.taskRoleArn()), attribute(record, "ERROR_MESSAGE"));
+        assertEquals(denied(scenario, "iam:PassRole", resources.taskRoleArn()), attribute(record, "ERROR_MESSAGE"));
+        assertEquals(0, startedTasks(scenario));
+    }
+
+    @Test
+    void roleWithoutPassRoleOnTheDefinitionsRole_namesPassRole() {
+        Resources resources = resources(true);
+        Scenario scenario = schedule(resources, trust(SCHEDULER, null), SEND_MESSAGE + "," + runTask(null), null);
+
+        fire(scenario);
+
+        Message record = deadLetter(scenario);
+        assertEquals("AccessDeniedException", attribute(record, "ERROR_CODE"));
+        assertEquals(denied(scenario, "iam:PassRole", resources.taskRoleArn()), attribute(record, "ERROR_MESSAGE"));
         assertEquals(0, startedTasks(scenario));
     }
 
     @Test
     void roleWithRunTaskAndPassRole_runsTheTask() {
-        Scenario scenario = start(true, true);
+        Resources resources = resources(false);
+        Scenario scenario = schedule(resources, trust(SCHEDULER, null),
+                SEND_MESSAGE + "," + runTask(null) + "," + passRole(resources), overrideInput(resources));
 
         fire(scenario);
 
-        DescribeTasksResponse tasks = ecs.describeTasks(r -> r.cluster(scenario.cluster()).tasks(
-                ecs.listTasks(l -> l.cluster(scenario.cluster())).taskArns()));
-        assertEquals(1, tasks.tasks().size());
-        assertEquals(scenario.taskRoleArn(), tasks.tasks().getFirst().overrides().taskRoleArn());
+        assertEquals(resources.taskRoleArn(), startedTask(scenario).overrides().taskRoleArn());
     }
 
-    private Scenario start(boolean allowRunTask, boolean allowPassRole) {
+    @Test
+    void runTaskAllowedOnTheTargetClusterOnly_runsTheTask() {
+        Resources resources = resources(false);
+        String onCluster = "{\"ArnEquals\":{\"ecs:cluster\":\"" + resources.clusterArn() + "\"}}";
+        Scenario scenario = schedule(resources, trust(SCHEDULER, null),
+                SEND_MESSAGE + "," + runTask(onCluster) + "," + passRole(resources), overrideInput(resources));
+
+        fire(scenario);
+
+        assertEquals(resources.taskRoleArn(), startedTask(scenario).overrides().taskRoleArn());
+    }
+
+    @Test
+    void roleTrustingSchedulerForTheScheduleGroup_runsTheTask() {
+        Resources resources = resources(false);
+        String forGroup = "{\"StringEquals\":{\"aws:SourceAccount\":\"" + ACCOUNT + "\",\"aws:SourceArn\":"
+                + "\"arn:aws:scheduler:us-east-1:" + ACCOUNT + ":schedule-group/default\"}}";
+        Scenario scenario = schedule(resources, trust(SCHEDULER, forGroup),
+                SEND_MESSAGE + "," + runTask(null) + "," + passRole(resources), overrideInput(resources));
+
+        fire(scenario);
+
+        assertEquals(resources.taskRoleArn(), startedTask(scenario).overrides().taskRoleArn());
+    }
+
+    @Test
+    void roleNotTrustingScheduler_runsNothingAndSendsNoDeadLetter() {
+        Resources resources = resources(false);
+        Scenario scenario = schedule(resources, trust("ecs-tasks.amazonaws.com", null),
+                SEND_MESSAGE + "," + runTask(null) + "," + passRole(resources), overrideInput(resources));
+
+        fire(scenario);
+
+        assertEquals(0, sqsService.receiveMessage(scenario.dlqUrl(), 10, 30, 0, REGION).size());
+        assertEquals(0, startedTasks(scenario));
+    }
+
+    private Resources resources(boolean roleOnDefinition) {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String cluster = "sched-role-" + suffix;
         String clusterArn = ecs.createCluster(r -> r.clusterName(cluster)).cluster().clusterArn();
@@ -134,29 +193,26 @@ class SchedulerEcsExecutionRoleIntegrationTest {
                 ecs.stopTask(r -> r.cluster(cluster).task(taskArn));
             }
         });
+
+        String taskRoleName = "sched-task-" + suffix;
+        String taskRoleArn = iam.createRole(r -> r.roleName(taskRoleName)
+                .assumeRolePolicyDocument(trust("ecs-tasks.amazonaws.com", null))).role().arn();
+        cleanup.register(() -> iam.deleteRole(r -> r.roleName(taskRoleName)));
+
         String taskDefinitionArn = ecs.registerTaskDefinition(r -> r.family("sched-role-" + suffix)
+                .taskRoleArn(roleOnDefinition ? taskRoleArn : null)
                 .containerDefinitions(c -> c.name("app").image("busybox").memory(128).essential(true)))
                 .taskDefinition().taskDefinitionArn();
         cleanup.register(() -> ecs.deleteTaskDefinitions(r -> r.taskDefinitions(taskDefinitionArn)));
         cleanup.register(() -> ecs.deregisterTaskDefinition(r -> r.taskDefinition(taskDefinitionArn)));
+        return new Resources(cluster, clusterArn, taskDefinitionArn, taskRoleArn);
+    }
 
-        String taskRoleName = "sched-task-" + suffix;
-        String taskRoleArn = iam.createRole(r -> r.roleName(taskRoleName)
-                .assumeRolePolicyDocument(trust("ecs-tasks.amazonaws.com"))).role().arn();
-        cleanup.register(() -> iam.deleteRole(r -> r.roleName(taskRoleName)));
-
-        String roleName = "sched-role-" + suffix;
-        String roleArn = iam.createRole(r -> r.roleName(roleName)
-                .assumeRolePolicyDocument(trust("scheduler.amazonaws.com"))).role().arn();
+    private Scenario schedule(Resources resources, String trustDocument, String statements, String input) {
+        String roleName = "sched-role-" + UUID.randomUUID().toString().substring(0, 8);
+        String roleArn = iam.createRole(r -> r.roleName(roleName).assumeRolePolicyDocument(trustDocument))
+                .role().arn();
         cleanup.register(() -> iam.deleteRole(r -> r.roleName(roleName)));
-        String statements = "{\"Effect\":\"Allow\",\"Action\":\"sqs:SendMessage\",\"Resource\":\"*\"}";
-        if (allowRunTask) {
-            statements += ",{\"Effect\":\"Allow\",\"Action\":\"ecs:RunTask\",\"Resource\":\"*\"}";
-        }
-        if (allowPassRole) {
-            statements += ",{\"Effect\":\"Allow\",\"Action\":\"iam:PassRole\",\"Resource\":\""
-                    + taskRoleArn + "\"}";
-        }
         String document = "{\"Version\":\"2012-10-17\",\"Statement\":[" + statements + "]}";
         iam.putRolePolicy(r -> r.roleName(roleName).policyName("run").policyDocument(document));
         cleanup.register(() -> iam.deleteRolePolicy(r -> r.roleName(roleName).policyName("run")));
@@ -166,12 +222,12 @@ class SchedulerEcsExecutionRoleIntegrationTest {
         String scheduleName = uniqueName("sched-role");
         Instant fireAt = Instant.now().plus(1, ChronoUnit.DAYS).truncatedTo(ChronoUnit.SECONDS);
         EcsParameters ecsParameters = new EcsParameters();
-        ecsParameters.setTaskDefinitionArn(taskDefinitionArn);
+        ecsParameters.setTaskDefinitionArn(resources.taskDefinitionArn());
         ecsParameters.setLaunchType("EC2");
         Target target = new Target();
-        target.setArn(clusterArn);
+        target.setArn(resources.clusterArn());
         target.setRoleArn(roleArn);
-        target.setInput("{\"taskRoleArn\":\"" + taskRoleArn + "\"}");
+        target.setInput(input);
         target.setEcsParameters(ecsParameters);
         target.setRetryPolicy(new RetryPolicy(3600, 0));
         target.setDeadLetterConfig(new DeadLetterConfig(queueArn(dlqName)));
@@ -182,12 +238,27 @@ class SchedulerEcsExecutionRoleIntegrationTest {
         request.setTarget(target);
         schedulerService.createSchedule(request, REGION);
         harness.trackSchedule(scheduleName);
-        return new Scenario(cluster, taskDefinitionArn, taskRoleArn, roleName, scheduleName, dlqUrl, fireAt);
+        return new Scenario(resources, roleName, scheduleName, dlqUrl, fireAt);
     }
 
-    private static String trust(String service) {
+    private static String overrideInput(Resources resources) {
+        return "{\"taskRoleArn\":\"" + resources.taskRoleArn() + "\"}";
+    }
+
+    private static String runTask(String condition) {
+        return "{\"Effect\":\"Allow\",\"Action\":\"ecs:RunTask\",\"Resource\":\"*\""
+                + (condition == null ? "" : ",\"Condition\":" + condition) + "}";
+    }
+
+    private static String passRole(Resources resources) {
+        return "{\"Effect\":\"Allow\",\"Action\":\"iam:PassRole\",\"Resource\":\""
+                + resources.taskRoleArn() + "\"}";
+    }
+
+    private static String trust(String service, String condition) {
         return "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Principal\":"
-                + "{\"Service\":\"" + service + "\"},\"Action\":\"sts:AssumeRole\"}]}";
+                + "{\"Service\":\"" + service + "\"},\"Action\":\"sts:AssumeRole\""
+                + (condition == null ? "" : ",\"Condition\":" + condition) + "}]}";
     }
 
     private void fire(Scenario scenario) {
@@ -211,6 +282,14 @@ class SchedulerEcsExecutionRoleIntegrationTest {
     }
 
     private int startedTasks(Scenario scenario) {
-        return ecs.listTasks(r -> r.cluster(scenario.cluster())).taskArns().size();
+        return ecs.listTasks(r -> r.cluster(scenario.resources().cluster())).taskArns().size();
+    }
+
+    private Task startedTask(Scenario scenario) {
+        String cluster = scenario.resources().cluster();
+        DescribeTasksResponse tasks = ecs.describeTasks(r -> r.cluster(cluster).tasks(
+                ecs.listTasks(l -> l.cluster(cluster)).taskArns()));
+        assertEquals(1, tasks.tasks().size());
+        return tasks.tasks().getFirst();
     }
 }

@@ -451,6 +451,12 @@ public class ScheduleInvoker {
         Target target = schedule.getTarget();
         EcsParameters ecs = target.getEcsParameters();
         ObjectNode apiRequest = ecsRunTaskRequest(schedule, input);
+        Optional<String> untrusted = executionRole.assumeRefusal(schedule);
+        if (untrusted.isPresent()) {
+            // AWS sends the dead-letter message as the same role, so nothing reaches the queue either.
+            LOG.warnv("Schedule {0} ran no task: {1}", schedule.getArn(), untrusted.get());
+            return;
+        }
         Optional<String> refusal = executionRole.refusal(schedule, "ecs:RunTask", apiRequest, region);
         if (refusal.isPresent()) {
             throw new AwsException("AccessDeniedException", refusal.get(), 400);
