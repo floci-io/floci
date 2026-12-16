@@ -3200,9 +3200,34 @@ class ElastiCacheServiceTest {
         assertEquals(List.of("6.0", "6.2"), service.describeCacheEngineVersions(null, null, "redis6.x", false)
                 .stream().map(ElastiCacheService.CacheEngineVersion::engineVersion).toList());
         assertTrue(service.describeCacheEngineVersions("redis", "0.1", null, false).isEmpty());
-        assertEquals(List.of("1.6.22", "7.1", "9.0"), service.describeCacheEngineVersions(null, null, null, true)
+        assertEquals(List.of("1.4.34", "1.5.16", "1.6.22", "2.6.13", "2.8.24", "3.2.10", "4.0.10", "5.0.6", "6.2",
+                        "7.1", "7.2", "8.1", "9.0"), service.describeCacheEngineVersions(null, null, null, true)
                 .stream().map(ElastiCacheService.CacheEngineVersion::engineVersion).toList());
         assertEquals(List.of("6.2"), service.describeCacheEngineVersions("redis", null, "redis6.x", true)
                 .stream().map(ElastiCacheService.CacheEngineVersion::engineVersion).toList());
+    }
+
+    @Test
+    void describeCacheEngineVersions_refusesAnUnknownEngine() {
+        AwsException ex = assertThrows(AwsException.class,
+                () -> service.describeCacheEngineVersions("not-an-engine", null, null, false));
+        assertEquals("InvalidParameterValue", ex.getErrorCode());
+        assertEquals("Invalid engine name: not-an-engine", ex.getMessage());
+        assertEquals(400, ex.getHttpStatus());
+    }
+
+    @Test
+    void describeCacheEngineVersions_validatesMaxRecordsAndPagesWithMarker() {
+        for (int bad : new int[] {19, 101}) {
+            AwsException ex = assertThrows(AwsException.class,
+                    () -> service.describeCacheEngineVersions(null, null, null, false, bad, null));
+            assertEquals("Invalid value for max records. Must be between 20 and 100", ex.getMessage());
+        }
+        assertThrows(AwsException.class,
+                () -> service.describeCacheEngineVersions(null, null, null, false, null, "bogus"));
+        int total = service.describeCacheEngineVersions(null, null, null, false).size();
+        assertTrue(total < 20, "catalogue fits one page at the minimum size");
+        assertEquals(total, service.describeCacheEngineVersions(null, null, null, false, 20, null).items().size());
+        assertEquals(null, service.describeCacheEngineVersions(null, null, null, false, 20, null).nextToken());
     }
 }

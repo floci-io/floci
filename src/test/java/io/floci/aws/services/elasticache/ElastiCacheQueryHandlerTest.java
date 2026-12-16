@@ -1,6 +1,7 @@
 package io.floci.aws.services.elasticache;
 
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.services.elasticache.model.AuthMode;
 import io.floci.aws.services.elasticache.model.CacheCluster;
@@ -948,21 +949,24 @@ class ElastiCacheQueryHandlerTest {
 
     @Test
     void describeCacheEngineVersions_passesFiltersAndListsEachVersion() {
-        when(service.describeCacheEngineVersions(any(), any(), any(), anyBoolean())).thenReturn(List.of(
-                new ElastiCacheService.CacheEngineVersion("valkey", "8.1", "valkey8")));
+        when(service.describeCacheEngineVersions(any(), any(), any(), anyBoolean(), any(), any()))
+                .thenReturn(new PaginatedResult<>(List.of(
+                        new ElastiCacheService.CacheEngineVersion("valkey", "8.1", "valkey8")), "tok"));
         MultivaluedMap<String, String> p = params();
         p.add("Engine", "valkey");
         p.add("EngineVersion", "8.1");
         p.add("DefaultOnly", "true");
+        p.add("MaxRecords", "25");
+        p.add("Marker", "m");
 
         Response response = handler.handle("DescribeCacheEngineVersions", p, "us-east-1");
         String body = (String) response.getEntity();
         assertEquals(200, response.getStatus(), body);
-        verify(service).describeCacheEngineVersions("valkey", "8.1", null, true);
+        verify(service).describeCacheEngineVersions("valkey", "8.1", null, true, 25, "m");
         assertTrue(body.contains("<CacheEngineVersions><CacheEngineVersion><Engine>valkey</Engine>"
                 + "<EngineVersion>8.1</EngineVersion><CacheParameterGroupFamily>valkey8</CacheParameterGroupFamily>"
                 + "<CacheEngineDescription>Valkey</CacheEngineDescription>"
                 + "<CacheEngineVersionDescription>Valkey 8.1</CacheEngineVersionDescription>"
-                + "</CacheEngineVersion></CacheEngineVersions>"), body);
+                + "</CacheEngineVersion></CacheEngineVersions><Marker>tok</Marker>"), body);
     }
 }

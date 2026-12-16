@@ -495,10 +495,17 @@ public class ElastiCacheQueryHandler {
     // ── Engine Versions ───────────────────────────────────────────────────────
 
     private Response handleDescribeCacheEngineVersions(MultivaluedMap<String, String> params) {
+        PaginatedResult<ElastiCacheService.CacheEngineVersion> page;
+        try {
+            page = service.describeCacheEngineVersions(
+                    params.getFirst("Engine"), params.getFirst("EngineVersion"),
+                    params.getFirst("CacheParameterGroupFamily"), Boolean.parseBoolean(params.getFirst("DefaultOnly")),
+                    intParam(params, "MaxRecords"), params.getFirst("Marker"));
+        } catch (AwsException e) {
+            return AwsQueryResponse.error(e.getErrorCode(), e.getMessage(), AwsNamespaces.EC, e.getHttpStatus());
+        }
         XmlBuilder xml = new XmlBuilder().start("CacheEngineVersions");
-        for (ElastiCacheService.CacheEngineVersion v : service.describeCacheEngineVersions(
-                params.getFirst("Engine"), params.getFirst("EngineVersion"),
-                params.getFirst("CacheParameterGroupFamily"), Boolean.parseBoolean(params.getFirst("DefaultOnly")))) {
+        for (ElastiCacheService.CacheEngineVersion v : page.items()) {
             String engineName = switch (v.engine()) {
                 case "memcached" -> "Memcached";
                 case "valkey" -> "Valkey";
@@ -513,6 +520,9 @@ public class ElastiCacheQueryHandler {
                     .end("CacheEngineVersion");
         }
         xml.end("CacheEngineVersions");
+        if (page.nextToken() != null) {
+            xml.elem("Marker", page.nextToken());
+        }
         return Response.ok(AwsQueryResponse.envelope("DescribeCacheEngineVersions", AwsNamespaces.EC,
                 xml.build())).build();
     }

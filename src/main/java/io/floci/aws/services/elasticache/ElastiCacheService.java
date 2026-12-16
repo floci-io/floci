@@ -3853,13 +3853,33 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
             .map(CacheEngineVersion::family).distinct().toList();
 
     /**
-     * DescribeCacheEngineVersions. Each filter narrows the catalogue when given; {@code defaultOnly}
-     * keeps the newest matching version of each engine.
+     * DescribeCacheEngineVersions, one page. MaxRecords is 20..100 (default 100), as on the sibling
+     * describes; the marker is the sort key of the last version returned.
+     */
+    public PaginatedResult<CacheEngineVersion> describeCacheEngineVersions(String engine, String engineVersion,
+            String family, boolean defaultOnly, Integer maxRecords, String marker) {
+        if (maxRecords != null && (maxRecords < 20 || maxRecords > 100)) {
+            throw new AwsException("InvalidParameterValue",
+                    "Invalid value for max records. Must be between 20 and 100", 400);
+        }
+        List<CacheEngineVersion> matching = describeCacheEngineVersions(engine, engineVersion, family, defaultOnly);
+        return Pagination.paginate(matching, v -> v.engine() + "/" + v.engineVersion(),
+                maxRecords != null ? maxRecords : 100, marker, "elasticache-engine-versions",
+                token -> new AwsException("InvalidParameterValue", "Invalid value " + marker + " for Marker.", 400));
+    }
+
+    /**
+     * Each filter narrows the catalogue when given; an engine the catalogue lacks is refused, not
+     * answered empty. {@code defaultOnly} keeps the newest matching version of each engine and
+     * parameter group family.
      */
     public List<CacheEngineVersion> describeCacheEngineVersions(String engine, String engineVersion,
                                                                 String family, boolean defaultOnly) {
+        if (engine != null && ENGINE_VERSIONS.stream().noneMatch(v -> v.engine().equalsIgnoreCase(engine))) {
+            throw new AwsException("InvalidParameterValue", "Invalid engine name: " + engine, 400);
+        }
         List<CacheEngineVersion> matches = ENGINE_VERSIONS.stream()
-                .filter(v -> engine == null || engine.isBlank() || v.engine().equalsIgnoreCase(engine))
+                .filter(v -> engine == null || v.engine().equalsIgnoreCase(engine))
                 .filter(v -> engineVersion == null || engineVersion.isBlank() || v.engineVersion().equals(engineVersion))
                 .filter(v -> family == null || family.isBlank() || v.family().equals(family))
                 .toList();
@@ -3867,7 +3887,7 @@ public class ElastiCacheService implements ResourceProvider, Resettable {
             return matches;
         }
         Map<String, CacheEngineVersion> newest = new LinkedHashMap<>();
-        matches.forEach(v -> newest.put(v.engine(), v));
+        matches.forEach(v -> newest.put(v.engine() + "/" + v.family(), v));
         return List.copyOf(newest.values());
     }
 
