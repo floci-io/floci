@@ -19,6 +19,7 @@ import tools.jackson.databind.node.ObjectNode;
 
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
@@ -107,15 +108,14 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
     }
 
     @Test
-    void aDescriptionOnlyChangeReplacesThePreviousRuleInsteadOfFailingAsADuplicate() {
+    void aDescriptionOnlyChangeUpdatesThePreviousRuleInsteadOfFailingAsADuplicate() {
         SecurityGroupRule previous = rule("sgr-old");
         previous.setIpProtocol("tcp");
         previous.setFromPort(443);
         previous.setToPort(443);
         previous.setCidrIpv4("10.0.0.0/16");
         when(ec2.authorizeSecurityGroupIngress(eq("us-east-1"), eq("sg-123"), anyList()))
-                .thenThrow(new AwsException("InvalidPermission.Duplicate", "exists", 400))
-                .thenReturn(List.of(rule("sgr-new")));
+                .thenThrow(new AwsException("InvalidPermission.Duplicate", "exists", 400));
         when(ec2.describeSecurityGroupRules("us-east-1", List.of("sg-123"), List.of("sgr-old")))
                 .thenReturn(List.of(previous));
         StackResource r = resource(INGRESS, "WebIngress");
@@ -126,8 +126,10 @@ class Ec2SecurityGroupRuleCfnProvisionerTest {
 
         provisioner.provision(r, props, ctx());
 
-        assertEquals("sgr-new", r.getPhysicalId());
-        verify(ec2).deleteSecurityGroupRule("us-east-1", "sgr-old");
+        assertEquals("sgr-old", r.getPhysicalId());
+        verify(ec2).modifySecurityGroupRules("us-east-1", "sg-123",
+                List.of(Map.of("SecurityGroupRuleId", "sgr-old", "Description", "new text")));
+        verify(ec2, never()).deleteSecurityGroupRule(anyString(), anyString());
     }
 
     @Test

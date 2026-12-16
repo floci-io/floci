@@ -19,6 +19,7 @@ import tools.jackson.databind.JsonNode;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Stream;
 
@@ -79,18 +80,22 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
             rules = authorize(ingress, ctx.region(), groupId, perm);
         } catch (AwsException e) {
             // A change to the description alone names the very rule the previous run created, which EC2
-            // rejects as a duplicate. That rule is the one being replaced, so revoking it first
-            // loses nothing; a duplicate of any other rule is a real failure.
-            if (!"InvalidPermission.Duplicate".equals(e.getErrorCode()) || !hadPrevious
-                    || !isSameCidrRule(ctx.region(), groupId, previousRuleId, perm)) {
+            // rejects as a duplicate. That rule already stands, so only its description is updated;
+            // a duplicate of any other rule is a real failure.
+            Optional<SecurityGroupRule> same = "InvalidPermission.Duplicate".equals(e.getErrorCode()) && hadPrevious
+                    ? findSameCidrRule(ctx.region(), groupId, previousRuleId, perm) : Optional.empty();
+            if (same.isEmpty()) {
                 throw e;
             }
-            ec2Service.deleteSecurityGroupRule(ctx.region(), previousRuleId);
-            rules = authorize(ingress, ctx.region(), groupId, perm);
-            previousRuleId = null;
+            String description = perm.getIpRanges().isEmpty()
+                    ? perm.getIpv6Ranges().getFirst().getDescription() : perm.getIpRanges().getFirst().getDescription();
+            ec2Service.modifySecurityGroupRules(ctx.region(), groupId,
+                    List.of(Map.of("SecurityGroupRuleId", previousRuleId, "Description", description == null ? "" : description)));
+            r.getAttributes().put("Id", previousRuleId);
+            return;
         }
 
-        if (hadPrevious && previousRuleId != null) {
+        if (hadPrevious) {
             ec2Service.deleteSecurityGroupRule(ctx.region(), previousRuleId);
         }
         // Ref and Fn::GetAtt Id both return the rule id, as they do in CloudFormation. The logical
@@ -110,19 +115,20 @@ public class Ec2SecurityGroupRuleCfnProvisioner implements CfnResourceProvisione
     }
 
     /**
-     * Whether the recorded rule is the CIDR rule {@code perm} declares, protocol and ports as the
+     * The recorded rule, if it is the CIDR rule {@code perm} declares, protocol and ports as the
      * template spells them. shortcut: a template that respells the protocol (tcp to 6) in the same
      * update is not recognised, and fails as the duplicate it is.
      */
-    private boolean isSameCidrRule(String region, String groupId, String ruleId, IpPermission perm) {
+    private Optional<SecurityGroupRule> findSameCidrRule(String region, String groupId, String ruleId, IpPermission perm) {
         String cidr4 = perm.getIpRanges().isEmpty() ? null : perm.getIpRanges().getFirst().getCidrIp();
         String cidr6 = perm.getIpv6Ranges().isEmpty() ? null : perm.getIpv6Ranges().getFirst().getCidrIpv6();
         return ec2Service.describeSecurityGroupRules(region, List.of(groupId), List.of(ruleId)).stream()
-                .anyMatch(rule -> Objects.equals(rule.getIpProtocol(), perm.getIpProtocol())
+                .filter(rule -> Objects.equals(rule.getIpProtocol(), perm.getIpProtocol())
                         && Objects.equals(rule.getFromPort(), perm.getFromPort())
                         && Objects.equals(rule.getToPort(), perm.getToPort())
                         && (cidr4 == null ? rule.getCidrIpv4() == null : CidrCanonicalizer.sameBlock(rule.getCidrIpv4(), cidr4))
-                        && (cidr6 == null ? rule.getCidrIpv6() == null : CidrCanonicalizer.sameBlock(rule.getCidrIpv6(), cidr6)));
+                        && (cidr6 == null ? rule.getCidrIpv6() == null : CidrCanonicalizer.sameBlock(rule.getCidrIpv6(), cidr6)))
+                .findFirst();
     }
 
     @Override
