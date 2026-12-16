@@ -32,14 +32,19 @@ final class Ec2CatalogAssertions {
 
             Set<String> zones = ec2.describeAvailabilityZones().availabilityZones().stream()
                     .map(AvailabilityZone::zoneName).collect(Collectors.toSet());
-            Set<String> offered = ec2.describeInstanceTypeOfferings(r -> r
-                            .locationType(LocationType.AVAILABILITY_ZONE)
-                            .filters(f -> f.name("instance-type").values(type),
-                                    f -> f.name("location").values(zones)))
-                    .instanceTypeOfferings().stream().map(InstanceTypeOffering::location)
-                    .collect(Collectors.toSet());
+            Set<String> offered = locations(ec2, LocationType.AVAILABILITY_ZONE, type, zones);
             assertEquals(zones, offered);
             return info;
         }
+    }
+
+    /** The locations of the given type that offer the instance type, out of the candidate locations. */
+    static Set<String> locations(Ec2Client ec2, LocationType locationType, String instanceType,
+            Set<String> candidates) {
+        return ec2.describeInstanceTypeOfferings(r -> r.locationType(locationType).filters(
+                        f -> f.name("instance-type").values(instanceType),
+                        f -> f.name("location").values(candidates)))
+                .instanceTypeOfferings().stream().map(InstanceTypeOffering::location)
+                .collect(Collectors.toSet());
     }
 }

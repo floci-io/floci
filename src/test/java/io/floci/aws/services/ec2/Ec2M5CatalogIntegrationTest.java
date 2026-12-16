@@ -7,13 +7,13 @@ import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.AvailabilityZone;
-import software.amazon.awssdk.services.ec2.model.InstanceTypeOffering;
 import software.amazon.awssdk.services.ec2.model.LocationType;
 
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.services.ec2.Ec2CatalogAssertions.locations;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 @QuarkusTest
@@ -29,17 +29,9 @@ class Ec2M5CatalogIntegrationTest {
             Set<String> zoneNames = zones.stream().map(AvailabilityZone::zoneName).collect(Collectors.toSet());
             Set<String> zoneIds = zones.stream().map(AvailabilityZone::zoneId).collect(Collectors.toSet());
 
-            assertEquals(zoneNames, locations(ec2, LocationType.AVAILABILITY_ZONE, zoneNames));
-            assertEquals(zoneIds, locations(ec2, LocationType.AVAILABILITY_ZONE_ID, zoneIds));
-            assertEquals(Set.of(regionName), locations(ec2, LocationType.REGION, Set.of(regionName)));
+            assertEquals(zoneNames, locations(ec2, LocationType.AVAILABILITY_ZONE, "m5.xlarge", zoneNames));
+            assertEquals(zoneIds, locations(ec2, LocationType.AVAILABILITY_ZONE_ID, "m5.xlarge", zoneIds));
+            assertEquals(Set.of(regionName), locations(ec2, LocationType.REGION, "m5.xlarge", Set.of(regionName)));
         }
-    }
-
-    private static Set<String> locations(Ec2Client ec2, LocationType type, Set<String> locations) {
-        return ec2.describeInstanceTypeOfferings(r -> r.locationType(type).filters(
-                        f -> f.name("instance-type").values("m5.xlarge"),
-                        f -> f.name("location").values(locations)))
-                .instanceTypeOfferings().stream().map(InstanceTypeOffering::location)
-                .collect(Collectors.toSet());
     }
 }
