@@ -63,6 +63,7 @@ class ResponseHeadersPolicyValidatorTest {
 
     @Test
     void rejectsAnEmptyCorsAllowList() {
+        // Empty methods and origins were already refused; those two cases pin existing behavior.
         for (String field : List.of("AccessControlAllowHeaders", "AccessControlAllowMethods",
                 "AccessControlAllowOrigins")) {
             assertError("InvalidArgument", policy("empty-" + field, Map.of("CorsConfig", corsWith(field, List.of()))));
