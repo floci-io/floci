@@ -34,7 +34,7 @@
 | `DescribeArchive` | - |
 | `UpdateArchive` | - |
 | `DeleteArchive` | - |
-| `ListArchives` | - |
+| `ListArchives` | List archives in name order, paged by `Limit` (1 to 100, default 100) and `NextToken` |
 | `CreateConnection` | Create a connection for API destinations (credential values are stored but never returned) |
 | `DescribeConnection` | Get connection details with credential values stripped |
 | `UpdateConnection` | Update connection description, auth type, or auth parameters |
@@ -48,10 +48,10 @@
 | `StartReplay` | - |
 | `DescribeReplay` | - |
 | `CancelReplay` | - |
-| `ListReplays` | - |
+| `ListReplays` | List replays in name order, paged by `Limit` (1 to 100, default 100) and `NextToken` |
 <!-- floci:actions:end -->
 
-`ListRules` and `ListConnections` accept `NextToken` values of 1 to 2048
+`ListRules`, `ListConnections`, `ListArchives` and `ListReplays` accept `NextToken` values of 1 to 2048
 characters. Empty or overlong tokens return `ValidationException`; unrecognized
 cursors within those bounds return `InvalidToken`.
 
