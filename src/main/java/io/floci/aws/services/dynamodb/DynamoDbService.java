@@ -4357,14 +4357,14 @@ public class DynamoDbService {
         }
     }
 
-    public String putResourcePolicy(String tableName, String policy, JsonNode document, String expectedRevisionId,
-                                    String region) {
+    public String putResourcePolicy(String tableName, JsonNode document, String expectedRevisionId, String region) {
+        ObjectNode kept = DynamoDbResourcePolicies.kept(document, AwsRegions.partitionFor(region));
         synchronized (resourcePolicyLock) {
             TableDefinition table = tableForResourcePolicy(tableName, region);
             checkExpectedRevision(table, tableName, expectedRevisionId);
             String lastRevision = table.getResourcePolicyRevisionId();
             if (table.getResourcePolicy() != null
-                    && document.equals(DynamoDbResourcePolicies.parseDocument(table.getResourcePolicy()))) {
+                    && kept.equals(DynamoDbResourcePolicies.parseDocument(table.getResourcePolicy()))) {
                 return lastRevision;
             }
             long revision = clock.millis();
@@ -4376,7 +4376,7 @@ public class DynamoDbService {
                 }
             }
             String revisionId = Long.toString(revision);
-            table.setResourcePolicy(policy);
+            table.setResourcePolicy(DynamoDbResourcePolicies.compact(kept));
             table.setResourcePolicyRevisionId(revisionId);
             tableStore.put(regionKey(region, table.getTableName()), table);
             LOG.debugv("Put resource policy: {0}", tableName);

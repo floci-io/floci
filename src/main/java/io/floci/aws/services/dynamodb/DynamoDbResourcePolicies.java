@@ -197,7 +197,7 @@ final class DynamoDbResourcePolicies {
         };
     }
 
-    static ObjectNode kept(ObjectMapper mapper, JsonNode document, String partition) {
+    static ObjectNode kept(JsonNode document, String partition) {
         JsonNode statements = document.get("Statement");
         List<JsonNode> list = new ArrayList<>();
         if (statements != null) {
@@ -210,27 +210,30 @@ final class DynamoDbResourcePolicies {
         List<JsonNode> keptStatements = new ArrayList<>();
         for (JsonNode statement : list) {
             keptStatements.add(statement.isObject()
-                    ? StoredPolicyForm.statement(mapper, statement,
-                            (name, value) -> keptElement(mapper, name, value, partition))
+                    ? StoredPolicyForm.statement(JSON, statement, (name, value) -> keptElement(name, value, partition))
                     : statement);
         }
-        return StoredPolicyForm.document(mapper, document.get("Version"), document.get("Id"), keptStatements);
+        return StoredPolicyForm.document(JSON, document.get("Version"), document.get("Id"), keptStatements);
     }
 
-    private static JsonNode keptElement(ObjectMapper mapper, String name, JsonNode value, String partition) {
+    static String compact(JsonNode kept) {
+        return StoredPolicyForm.compact(JSON, kept);
+    }
+
+    private static JsonNode keptElement(String name, JsonNode value, String partition) {
         return switch (name) {
             case "Sid", "Effect" -> value;
-            case "Principal", "NotPrincipal" -> keptPrincipal(mapper, value, partition);
-            case "Condition" -> keptCondition(mapper, value);
-            default -> values(mapper, value);
+            case "Principal", "NotPrincipal" -> keptPrincipal(value, partition);
+            case "Condition" -> keptCondition(value);
+            default -> values(value);
         };
     }
 
-    private static JsonNode keptPrincipal(ObjectMapper mapper, JsonNode principal, String partition) {
+    private static JsonNode keptPrincipal(JsonNode principal, String partition) {
         if (!principal.isObject()) {
             return principal;
         }
-        ObjectNode kept = mapper.createObjectNode();
+        ObjectNode kept = JSON.createObjectNode();
         for (Map.Entry<String, JsonNode> type : principal.properties()) {
             List<String> texts = scalarTexts(type.getValue());
             if (texts == null) {
@@ -241,36 +244,36 @@ final class DynamoDbResourcePolicies {
             for (String text : texts) {
                 unique.add("AWS".equals(type.getKey()) ? StoredPolicyForm.accountAsRoot(partition, text) : text);
             }
-            kept.set(type.getKey(), StoredPolicyForm.oneOrMany(mapper, new ArrayList<>(unique)));
+            kept.set(type.getKey(), StoredPolicyForm.oneOrMany(JSON, List.copyOf(unique)));
         }
         return kept;
     }
 
-    private static JsonNode keptCondition(ObjectMapper mapper, JsonNode condition) {
+    private static JsonNode keptCondition(JsonNode condition) {
         if (!condition.isObject()) {
             return condition;
         }
         Map<String, JsonNode> operators = new LinkedHashMap<>();
         for (Map.Entry<String, JsonNode> operator : condition.properties()) {
             if (operator.getValue().isObject()) {
-                ObjectNode keys = mapper.createObjectNode();
+                ObjectNode keys = JSON.createObjectNode();
                 for (Map.Entry<String, JsonNode> key : operator.getValue().properties()) {
-                    keys.set(key.getKey(), values(mapper, key.getValue()));
+                    keys.set(key.getKey(), values(key.getValue()));
                 }
                 operators.put(operator.getKey(), keys);
             } else {
                 operators.put(operator.getKey(), operator.getValue());
             }
         }
-        return StoredPolicyForm.inHashMapOrder(mapper, operators);
+        return StoredPolicyForm.inHashMapOrder(JSON, operators);
     }
 
-    private static JsonNode values(ObjectMapper mapper, JsonNode node) {
+    private static JsonNode values(JsonNode node) {
         List<String> texts = scalarTexts(node);
         if (texts == null) {
             return node;
         }
-        return node.isArray() ? StoredPolicyForm.oneOrMany(mapper, texts) : StringNode.valueOf(texts.getFirst());
+        return node.isArray() ? StoredPolicyForm.oneOrMany(JSON, texts) : StringNode.valueOf(texts.getFirst());
     }
 
     private static List<String> scalarTexts(JsonNode node) {
