@@ -18279,17 +18279,24 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
     // ─── Instance Types ────────────────────────────────────────────────────────
 
     public List<Map<String, Object>> describeInstanceTypes(List<String> instanceTypeNames) {
-        if (instanceTypeNames.isEmpty()) {
-            return instanceTypeCatalog.instanceTypes().stream()
-                    .map(Ec2InstanceTypeCatalog.CatalogInstanceType::toResponseMap)
-                    .collect(Collectors.toList());
+        return describeInstanceTypes(instanceTypeNames, List.of());
+    }
+
+    List<Map<String, Object>> describeInstanceTypes(List<String> instanceTypeNames,
+                                                   List<Map.Entry<String, List<String>>> filters) {
+        Stream<CatalogInstanceType> types = instanceTypeNames.isEmpty()
+                ? instanceTypeCatalog.instanceTypes().stream()
+                : instanceTypeNames.stream().distinct().map(instanceTypeCatalog::find).flatMap(Optional::stream);
+        List<List<String>> storageSupported = filterValues(filters, "instance-storage-supported");
+        List<List<String>> totalSize = filterValues(filters, "instance-storage-info.total-size-in-gb");
+        if (!storageSupported.isEmpty() || !totalSize.isEmpty()) {
+            types = types.filter(type -> {
+                int sizeGB = type.instanceStorageSizeInGB();
+                return everyFilterAdmits(storageSupported, Boolean.toString(sizeGB > 0))
+                        && everyFilterAdmits(totalSize, sizeGB > 0 ? Integer.toString(sizeGB) : null);
+            });
         }
-        return instanceTypeNames.stream()
-                .distinct()
-                .map(instanceTypeCatalog::find)
-                .flatMap(Optional::stream)
-                .map(Ec2InstanceTypeCatalog.CatalogInstanceType::toResponseMap)
-                .collect(Collectors.toList());
+        return types.map(CatalogInstanceType::toResponseMap).collect(Collectors.toList());
     }
 
     public PaginatedResult<Map<String, String>> describeInstanceTypeOfferings(String region, List<String> instanceTypeNames,
