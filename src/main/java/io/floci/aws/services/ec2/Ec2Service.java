@@ -695,19 +695,27 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             LOG.warnv(e, "Could not read the route targets' state for route table {0}", routeTable.getRouteTableId());
             return;
         }
+        tellRouteTableListeners(listener -> listener.onRouteTableUpdated(region, view), routeTable.getRouteTableId());
+    }
+
+    /**
+     * Tells every route table listener, those added directly and then the CDI ones, through {@code call}; one that
+     * fails is logged, naming {@code what} it was told about, and the others are still told.
+     */
+    private void tellRouteTableListeners(Consumer<VpcRouteTableListener> call, String what) {
         for (VpcRouteTableListener listener : routeTableListeners) {
             try {
-                listener.onRouteTableUpdated(region, view);
-            } catch (Exception e) {
-                LOG.warnv("Route table listener failed for {0}: {1}", routeTable.getRouteTableId(), e.getMessage());
+                call.accept(listener);
+            } catch (RuntimeException e) {
+                LOG.warnv("Route table listener failed for {0}: {1}", what, e.getMessage());
             }
         }
         if (routeTableListenersInstance != null && !routeTableListenersInstance.isUnsatisfied()) {
             for (VpcRouteTableListener listener : routeTableListenersInstance) {
                 try {
-                    listener.onRouteTableUpdated(region, view);
-                } catch (Exception e) {
-                    LOG.warnv("CDI route table listener failed for {0}: {1}", routeTable.getRouteTableId(), e.getMessage());
+                    call.accept(listener);
+                } catch (RuntimeException e) {
+                    LOG.warnv("CDI route table listener failed for {0}: {1}", what, e.getMessage());
                 }
             }
         }
@@ -1377,7 +1385,24 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             containerManager.setGuestShutdownHandler(this::applyGuestShutdown);
             instanceRoutes = new Ec2InstanceRoutes(this, containerManager,
                     () -> config.services().ec2().vpcRouteProgramming() && !config.services().ec2().mock());
-            containerManager.setNamespaceListener(instanceRoutes);
+            containerManager.setNamespaceListener(new Ec2ContainerManager.NamespaceListener() {
+                @Override
+                public void namespaceReady(Instance instance, boolean mayHoldRoutes) {
+                    instanceRoutes.namespaceReady(instance, mayHoldRoutes);
+                    notifyVpcTargetsChanged(instance);
+                }
+
+                @Override
+                public void namespaceGone(Instance instance) {
+                    instanceRoutes.namespaceGone(instance);
+                    notifyVpcTargetsChanged(instance);
+                }
+
+                @Override
+                public void namespaceRestarting(Instance instance) {
+                    instanceRoutes.namespaceRestarting(instance);
+                }
+            });
             addRouteTableListener(instanceRoutes);
         }
         stampUntimedTerminatedRecords();
@@ -1595,6 +1620,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (instanceRoutes != null) {
             instanceRoutes.restored(instance);
         }
+        notifyVpcTargetsChanged(instance);
         return true;
     }
 
@@ -11525,6 +11551,7 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         if (instanceRoutes != null) {
             instanceRoutes.namespaceGone(instance);
         }
+        notifyVpcTargetsChanged(instance);
     }
 
     /** An instance a previous run left pending or stopping, now settled: running, as restored, or stopped. */
@@ -11537,12 +11564,42 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
         } else {
             instanceRoutes.namespaceGone(instance);
         }
+        notifyVpcTargetsChanged(instance);
     }
 
     private void instanceRoutesOfVpcChanged(String accountId, String region, String vpcId) {
         if (instanceRoutes != null) {
             instanceRoutes.vpcChanged(accountId, region, vpcId);
         }
+        notifyVpcTargetsChanged(accountId, region, vpcId);
+    }
+
+    /** As below, for each VPC {@code instance} has a network interface in, its own first. */
+    private void notifyVpcTargetsChanged(Instance instance) {
+        Set<String> vpcs = new LinkedHashSet<>();
+        vpcs.add(instance.getVpcId());
+        List<InstanceNetworkInterface> interfaces = instance.getNetworkInterfaces();
+        if (interfaces != null) {
+            // A copy, as an attachment on a request thread may change the list meanwhile.
+            for (Object ni : interfaces.toArray()) {
+                if (ni instanceof InstanceNetworkInterface attached) {
+                    vpcs.add(attached.getVpcId());
+                }
+            }
+        }
+        vpcs.forEach(vpcId -> notifyVpcTargetsChanged(instance.getOwnerId(), instance.getRegion(), vpcId));
+    }
+
+    /**
+     * Tells the route table listeners that a target {@code vpcId}'s routes may go through changed
+     * ({@link VpcRouteTableListener#onVpcTargetsChanged}), as {@link Ec2InstanceRoutes} learns it for the instances.
+     */
+    private void notifyVpcTargetsChanged(String accountId, String region, String vpcId) {
+        if (vpcId == null || region == null || !hasRouteTableListeners()) {
+            return;
+        }
+        tellRouteTableListeners(listener -> listener.onVpcTargetsChanged(accountId, region, vpcId),
+                "the targets of VPC " + vpcId);
     }
 
     @PreDestroy
@@ -21052,17 +21109,17 @@ public class Ec2Service implements ContainerTeardown, ResourceProvider, Resettab
             synchronized (attachmentTopologyLock(region)) {
                 inst.getNetworkInterfaces().remove(e);
                 NetworkInterface ni = networkInterfaces.get(key(region, e.getNetworkInterfaceId())).orElse(null);
-                if (ni == null) {
-                    continue;
-                }
-                if (deleted) {
+                if (ni != null && deleted) {
                     networkInterfaces.delete(key(region, ni.getNetworkInterfaceId()));
-                    continue;
+                } else if (ni != null) {
+                    ni.setAttachment(null);
+                    ni.setStatus("available");
+                    networkInterfaces.put(key(region, ni.getNetworkInterfaceId()), ni);
                 }
-                ni.setAttachment(null);
-                ni.setStatus("available");
-                networkInterfaces.put(key(region, ni.getNetworkInterfaceId()), ni);
             }
+            // Once the instance no longer has the interface, so a reprogram of its VPC, which may be another than
+            // the instance's, finds it gone; the instance's own VPC is told as the instance goes.
+            notifyVpcTargetsChanged(inst.getOwnerId(), region, e.getVpcId());
         }
     }
 
