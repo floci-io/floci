@@ -17,6 +17,8 @@ class CfnReplacementPolicyTest {
             "AWS::Nope::Nope, false"
     })
     void engineRecordsOnlyOptedInTypes(String type, boolean expected) {
+        // The first lookup loads the real table, which parses every row against the row grammar and
+        // fails the load on a bad row; CfnSchemaCoverageTest does not repeat that grammar.
         assertEquals(expected, CfnReplacementPolicy.engineRecords(type), type);
     }
 }

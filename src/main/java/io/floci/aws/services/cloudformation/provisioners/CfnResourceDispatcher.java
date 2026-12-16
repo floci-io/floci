@@ -179,8 +179,9 @@ public class CfnResourceDispatcher {
                 }
                 ProvisionContext ctx = new ProvisionContext(engine, region, accountId, stackName, existingPhysicalId,
                         progress, priorProperties, changes, delegatedRoleBoundaryArn, priorEngine);
-                // Read before provisioning, so a missing or malformed table fails ahead of any side effect.
-                boolean engineRecords = ctx.isUpdate() && CfnReplacementPolicy.engineRecords(resourceType);
+                // Read on every provision, before the provisioner runs, so a missing or malformed table
+                // fails ahead of any side effect, on a create as on an update.
+                boolean engineRecords = CfnReplacementPolicy.engineRecords(resourceType) && ctx.isUpdate();
                 owner.provision(resource, properties, ctx);
                 // A provisioner that migrated a stub without writing its own Arn would leave the
                 // stub's, and the real resource would read as a stub on its next update.
@@ -190,9 +191,10 @@ public class CfnResourceDispatcher {
                 }
                 // The service is back on, so the real resource has every attribute it declares.
                 resource.getAttributes().remove(CloudFormationTemplateEngine.SERVICE_DISABLED_ATTR);
-                // An engine row of replacement-policy.tsv: the dispatcher records the replacement. The
-                // attributes from before the update differ from a provisioner's own snapshot only in
-                // __Floci keys, which the record never restores.
+                // An engine row of replacement-policy.tsv: the dispatcher records the replacement, with the
+                // attributes from before the update. A type moves to engine only when its provisioner
+                // changed nothing but __Floci keys before its own snapshot; ReplacementCleanup restores
+                // none of those except __FlociUses* and *TagKeys.
                 if (engineRecords) {
                     ReplacementCleanup.record(resource, ctx, existingAttributes);
                 }

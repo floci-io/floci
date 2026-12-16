@@ -227,18 +227,6 @@ class CfnSchemaCoverageTest {
                 REPLACEMENT_POLICY + " does not match " + ROLLBACK_POLICY + ".",
                 "(missing types): add their replacement policies", "(extra types): remove their replacement policies");
 
-        for (Map.Entry<String, String> row : policies.entrySet()) {
-            String policy = row.getValue();
-            String[] parts = policy.split(":", 2);
-            boolean valid = switch (parts[0]) {
-                case "engine", "provisioner" -> parts.length == 1;
-                case "own", "inline", "unchecked" -> parts.length == 2 && !parts[1].isBlank()
-                        && !parts[1].contains("\t");
-                default -> false;
-            };
-            assertTrue(valid, () -> "Invalid replacement policy for " + row.getKey() + ": " + policy);
-        }
-
         // A file-wide search can attribute calls only when the owner serves exclusively engine types.
         Map<String, List<String>> typesByOwner = inventory().entrySet().stream()
                 .collect(Collectors.groupingBy(Map.Entry::getValue,

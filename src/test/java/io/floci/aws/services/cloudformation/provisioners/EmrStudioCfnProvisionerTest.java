@@ -1,7 +1,6 @@
 package io.floci.aws.services.cloudformation.provisioners;
 
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.services.cloudformation.CfnProvisionerFixture;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.emr.EmrStudioService;
 import io.floci.aws.services.emr.EmrStudioService.Identity;
@@ -222,7 +221,7 @@ class EmrStudioCfnProvisionerTest {
         ObjectNode props = studioProps("notebooks", "v1");
         props.put("VpcId", "vpc-0fedcba9876543210");
 
-        StackResource r = CfnProvisionerFixture.provisionUpdate(provisioner, provisionedStudio(), props,
+        StackResource r = ProvisionContexts.provisionUpdate(provisioner, provisionedStudio(), props,
                 ctx(STUDIO_ID, studioProps("notebooks", "v1")));
 
         assertEquals("es-REPLACEMENT", r.getPhysicalId());
