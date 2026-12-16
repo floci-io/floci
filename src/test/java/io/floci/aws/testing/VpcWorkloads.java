@@ -1,4 +1,4 @@
-package io.floci.aws.services.ec2;
+package io.floci.aws.testing;
 
 import com.github.dockerjava.api.DockerClient;
 import com.github.dockerjava.api.model.Container;
@@ -7,9 +7,10 @@ import io.floci.aws.core.common.docker.ContainerBuilder;
 import io.floci.aws.core.common.docker.ContainerExec;
 import io.floci.aws.core.common.docker.ContainerLifecycleManager;
 import io.floci.aws.core.common.docker.ContainerStorageHelper;
+import io.floci.aws.services.ec2.Ec2Service;
+import io.floci.aws.services.ec2.SecurityGroupFirewallManager;
 import io.floci.aws.services.ec2.net.VpcNetworkManager;
 import io.floci.aws.services.ec2.net.VpcRoutes;
-import io.floci.aws.testing.TestImages;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Filter;
 
@@ -20,10 +21,10 @@ import java.util.Map;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * Stand-in workloads on Docker-backed VPC networks, for the nightlies of the routers between VPCs: each is a container
- * on its VPC's network serving its client's address over HTTP, given its subnet's routes as an EC2 instance is
- * ({@link VpcRoutes#resolve}, then {@link VpcRoutes#script} in its namespace). One per test; {@link #removeAll} in its
- * {@code finally}.
+ * Stand-in workloads on Docker-backed VPC networks, for the nightlies of the routers between VPCs and of the
+ * addresses served in a VPC: each is a container on its VPC's network serving its client's address over HTTP, given
+ * its subnet's routes as an EC2 instance is ({@link VpcRoutes#resolve}, then {@link VpcRoutes#script} in its
+ * namespace). One per test; {@link #removeAll} in its {@code finally}.
  */
 public final class VpcWorkloads {
 
@@ -92,12 +93,12 @@ public final class VpcWorkloads {
         assertEquals(0, result.exitCode(), result.summary());
     }
 
-    ContainerExec.Result fetch(Workload from, Workload to) {
+    public ContainerExec.Result fetch(Workload from, Workload to) {
         return run(from, "wget -q -T 5 -O - http://" + to.address() + ":8080/cgi-bin/addr");
     }
 
     /** The client address a workload answered with; its {@code httpd} writes an IPv4 one as IPv6-mapped. */
-    static String seen(ContainerExec.Result fetched) {
+    public static String seen(ContainerExec.Result fetched) {
         assertEquals(0, fetched.exitCode(), fetched.summary());
         return fetched.stdout().trim().replaceAll("^\\[(::ffff:)?|]$", "");
     }
@@ -112,7 +113,7 @@ public final class VpcWorkloads {
     }
 
     /** What the routers of {@code component} in this namespace serve, by their {@code resourceLabel}. */
-    List<String> routers(String component, String resourceLabel) {
+    public List<String> routers(String component, String resourceLabel) {
         return docker.listContainersCmd().withShowAll(true)
                 .withLabelFilter(Map.of(ContainerStorageHelper.COMPONENT_LABEL, component))
                 .exec().stream()
