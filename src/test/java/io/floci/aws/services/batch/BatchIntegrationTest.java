@@ -17,6 +17,7 @@ import software.amazon.awssdk.services.batch.model.ListJobsResponse;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
@@ -285,12 +286,14 @@ class BatchIntegrationTest {
         try (BatchClient batch = AwsTestClients.create(BatchClient.builder(), "test", Region.US_EAST_1)) {
             List<JobDetail> jobs = batch.describeJobs(r -> r.jobs(oldId, newId, otherId)).jobs();
             assertThat(jobs.stream().map(JobDetail::jobId).toList(), containsInAnyOrder(oldId, newId, otherId));
-            long earliest = jobs.stream().mapToLong(JobDetail::createdAt).min().orElseThrow();
+            List<Long> creationTimes = jobs.stream().map(JobDetail::createdAt).toList();
+            long earliest = Collections.min(creationTimes);
             assertThat(jobsCreatedAfter(batch, queueArn, earliest - 1), containsInAnyOrder(oldId, newId, otherId));
 
-            List<String> laterIds = jobs.stream().filter(job -> job.createdAt() > earliest)
+            long cutoff = firstUnusedTimestampAfter(earliest, creationTimes);
+            List<String> laterIds = jobs.stream().filter(job -> job.createdAt() > cutoff)
                     .map(JobDetail::jobId).sorted().toList();
-            assertEquals(laterIds, jobsCreatedAfter(batch, queueArn, earliest).stream().sorted().toList());
+            assertEquals(laterIds, jobsCreatedAfter(batch, queueArn, cutoff).stream().sorted().toList());
         }
 
         givenJson("""
@@ -307,6 +310,14 @@ class BatchIntegrationTest {
         .then()
             .statusCode(400)
             .body("__type", equalTo("ClientException"));
+    }
+
+    private static long firstUnusedTimestampAfter(long timestamp, List<Long> creationTimes) {
+        long cutoff = timestamp + 1;
+        while (creationTimes.contains(cutoff)) {
+            cutoff++;
+        }
+        return cutoff;
     }
 
     private List<String> jobsCreatedAfter(BatchClient batch, String queueArn, long cutoff) {
