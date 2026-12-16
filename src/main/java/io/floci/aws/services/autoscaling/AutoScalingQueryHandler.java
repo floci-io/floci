@@ -625,7 +625,7 @@ public class AutoScalingQueryHandler {
 
     private Response handleDescribeAutoScalingInstances(MultivaluedMap<String, String> p, String region) {
         List<AutoScalingService.AutoScalingInstanceDetails> instances = service.describeAutoScalingInstances(
-                region, memberList(p, "InstanceIds"));
+                region, memberList(p, "InstanceIds"), p.getFirst("NextToken"));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeAutoScalingInstancesResponse", NS)
                   .start("DescribeAutoScalingInstancesResult")
@@ -1430,7 +1430,8 @@ public class AutoScalingQueryHandler {
 
     private Response handleDescribeScalingActivities(MultivaluedMap<String, String> p, String region) {
         List<ScalingActivity> activities = service.describeScalingActivities(
-                region, p.getFirst("AutoScalingGroupName"), indexedMembers(p, "ActivityIds"));
+                region, p.getFirst("AutoScalingGroupName"), indexedMembers(p, "ActivityIds"),
+                p.getFirst("NextToken"));
         XmlBuilder xml = new XmlBuilder()
                 .start("DescribeScalingActivitiesResponse", NS)
                   .start("DescribeScalingActivitiesResult")

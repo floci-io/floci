@@ -7,6 +7,7 @@ import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.autoscaling.model.*;
@@ -920,6 +921,12 @@ public class AutoScalingService implements PassedRoleLookup {
     public record AutoScalingInstanceDetails(String autoScalingGroupName, AsgInstance instance) {}
 
     public List<AutoScalingInstanceDetails> describeAutoScalingInstances(String region, List<String> instanceIds) {
+        return describeAutoScalingInstances(region, instanceIds, null);
+    }
+
+    public List<AutoScalingInstanceDetails> describeAutoScalingInstances(String region, List<String> instanceIds,
+                                                                         String nextToken) {
+        rejectUnissuedToken(region, nextToken, "is");
         List<AutoScalingInstanceDetails> all = groups.values().stream()
                 .filter(Objects::nonNull)
                 .filter(g -> region.equals(g.getRegion()))
@@ -2180,6 +2187,12 @@ public class AutoScalingService implements PassedRoleLookup {
     }
 
     public List<ScalingActivity> describeScalingActivities(String region, String asgName, List<String> activityIds) {
+        return describeScalingActivities(region, asgName, activityIds, null);
+    }
+
+    public List<ScalingActivity> describeScalingActivities(String region, String asgName, List<String> activityIds,
+                                                           String nextToken) {
+        rejectUnissuedToken(region, nextToken, "was");
         Set<String> requestedIds = activityIds == null ? Set.of() : new HashSet<>(activityIds);
         return activities.values().stream()
                 .filter(a -> a.getRegion() == null || a.getRegion().equals(region))
@@ -2715,6 +2728,19 @@ public class AutoScalingService implements PassedRoleLookup {
                     "Unsupported instance refresh strategy '" + strategy + "'.", 400);
         }
         return strategy;
+    }
+
+    /**
+     * Floci issues no token for these two operations, so any NextToken is one it never gave out. AWS words it
+     * "is invalid" on DescribeAutoScalingInstances and "was invalid" on DescribeScalingActivities. The no-group case
+     * is not rejected because AWS validates the token only when the account holds a group.
+     */
+    private void rejectUnissuedToken(String region, String nextToken, String verb) {
+        if (nextToken != null && !nextToken.isBlank()
+                && groups.values().stream().anyMatch(g -> g != null && region.equals(g.getRegion()))) {
+            throw new AwsException("InvalidNextToken",
+                    "The token '" + XmlBuilder.cleaned(nextToken) + "' " + verb + " invalid", 400);
+        }
     }
 
     private static int parseNextToken(String nextToken) {
