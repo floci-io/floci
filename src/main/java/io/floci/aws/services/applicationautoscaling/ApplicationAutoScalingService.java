@@ -725,7 +725,7 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
         List<ScalingPolicy> matching = describeScalingPolicies(serviceNamespace, resourceId,
                 scalableDimension, policyNames, region);
         return signedPage(Pagination.paginate(matching, ApplicationAutoScalingService::scalingPolicyCursor,
-                pageSize(maxResults, MAX_POLICY_PAGE_SIZE), cursor,
+                policyPageSize(maxResults), cursor,
                 pageNamespace(policyNames, "DescribeScalingPolicies", region, serviceNamespace,
                         resourceId, scalableDimension),
                 token -> invalidNextToken("DescribeScalingPolicies")));
@@ -1073,6 +1073,14 @@ public class ApplicationAutoScalingService implements StoredResourceArns {
                     "MaxResults must be between 1 and " + maximum + ".", 400);
         }
         return maxResults == null ? maximum : maxResults;
+    }
+
+    // AWS accepts a MaxResults above ten here; pages stay at the documented ten policies.
+    private static int policyPageSize(Integer maxResults) {
+        if (maxResults != null && maxResults < 1) {
+            throw new AwsException("ValidationException", "MaxResults must be at least 1.", 400);
+        }
+        return maxResults == null ? MAX_POLICY_PAGE_SIZE : Math.min(maxResults, MAX_POLICY_PAGE_SIZE);
     }
 
     private static AwsException invalidNextToken(String operation) {
