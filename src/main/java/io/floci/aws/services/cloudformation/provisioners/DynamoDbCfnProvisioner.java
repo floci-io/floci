@@ -80,6 +80,8 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
     private static final int TABLE_NAME_MAX_LENGTH = 255;
     private static final String KINESIS_STREAM_SPECIFICATION = "KinesisStreamSpecification";
     private static final String RESOURCE_POLICY = "ResourcePolicy";
+    /** The document this resource last attached, so a reference that now resolves differently is written again. */
+    static final String APPLIED_POLICY_ATTR = "__FlociDynamoDbAppliedResourcePolicy";
     private static final String DESTINATION_ACTIVE = "ACTIVE";
     private static final int STREAM_ARN_MIN_LENGTH = 37;
     private static final int STREAM_ARN_MAX_LENGTH = 1024;
@@ -332,10 +334,13 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
                 requireTimeToLiveChangeAllowed(currentTtl, desiredTtl);
             }
             Map<String, String> currentTags = dynamoDb.tables().listTagsOfResource(scope, table.getTableArn());
-            // The policy is written when the table is new or when the update edited or removed the block, so a
-            // policy changed outside the stack survives an update that leaves the block as it was.
+            // The policy is written when the table is new, when the update edited or removed the block, or when the
+            // block resolves to another document than the one attached last (a reference to a replaced resource).
+            // A policy changed outside the stack survives an update that leaves the document as it was.
             boolean policyApplies = policyManaged
-                    && (created || !ctx.isUpdate() || policyEdited(ctx.changes(TABLE, props)));
+                    && (created || !ctx.isUpdate() || policyEdited(ctx.changes(TABLE, props))
+                    || desiredPolicy != null
+                    && !desiredPolicy.equals(r.getAttributes().get(APPLIED_POLICY_ATTR)));
             if (inPlaceUpdate && TABLE.equals(r.getResourceType())) {
                 String priorPolicy = policyApplies
                         ? dynamoDb.tables().resourcePolicy(scope, tableName).orElse(null)
@@ -351,6 +356,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             // template declared detaches the policy it attached.
             if (policyApplies) {
                 reconcileResourcePolicy(scope, tableName, desiredPolicy);
+                recordAppliedPolicy(r, desiredPolicy);
             }
 
             if (inPlaceUpdate && plainTable) {
@@ -672,6 +678,14 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
         return engine.resolveJsonAttributeStrict(document);
     }
 
+    private static void recordAppliedPolicy(StackResource r, String policy) {
+        if (policy == null) {
+            r.getAttributes().remove(APPLIED_POLICY_ATTR);
+        } else {
+            r.getAttributes().put(APPLIED_POLICY_ATTR, policy);
+        }
+    }
+
     private static boolean policyEdited(PropertyChanges changes) {
         PropertyChanges.Kind kind = changes.kindOf(RESOURCE_POLICY);
         return kind != null && kind != PropertyChanges.Kind.UNCHANGED;
@@ -955,6 +969,7 @@ public class DynamoDbCfnProvisioner implements CfnResourceProvisioner {
             } else {
                 dynamoDb.tables().deleteResourcePolicy(scope, tableName);
             }
+            recordAppliedPolicy(resource, priorPolicy);
         }
 
         if (snapshot.has("kinesisDestinations")) {

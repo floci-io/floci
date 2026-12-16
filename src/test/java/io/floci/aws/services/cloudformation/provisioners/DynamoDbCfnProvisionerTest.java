@@ -457,6 +457,8 @@ class DynamoDbCfnProvisionerTest {
     private static final String POLICY_PROPS = "{\"TableName\":\"orders\",\"BillingMode\":\"PAY_PER_REQUEST\","
             + "\"ResourcePolicy\":{\"PolicyDocument\":{\"Version\":\"2012-10-17\"}}}";
 
+    private static final String DOCUMENT = "{\"Version\":\"2012-10-17\"}";
+
     @Test
     void createWithAResourcePolicyAttachesItsDocument() throws Exception {
         when(onDemandCreate(dynamoDb)).thenReturn(table(false));
@@ -500,11 +502,26 @@ class DynamoDbCfnProvisionerTest {
         existingTable(table(false));
         StackResource r = resource("AWS::DynamoDB::Table", "Orders");
         r.setPhysicalId(TABLE_NAME);
+        r.getAttributes().put(DynamoDbCfnProvisioner.APPLIED_POLICY_ATTR, DOCUMENT);
 
         provisioner.provision(r, props(POLICY_PROPS), updateCtx(TABLE_NAME, POLICY_PROPS));
 
         verify(dynamoDb, never()).putResourcePolicy(anyString(), anyString(), anyString());
         verify(dynamoDb, never()).deleteResourcePolicy(anyString(), any(), anyString());
+    }
+
+    /** A document whose template text is unchanged still changes when a reference in it resolves to a new value. */
+    @Test
+    void updateWhoseUnchangedBlockResolvesToANewDocumentWritesIt() throws Exception {
+        existingTable(table(false));
+        StackResource r = resource("AWS::DynamoDB::Table", "Orders");
+        r.setPhysicalId(TABLE_NAME);
+        r.getAttributes().put(DynamoDbCfnProvisioner.APPLIED_POLICY_ATTR, "{\"Version\":\"old-role\"}");
+
+        provisioner.provision(r, props(POLICY_PROPS), updateCtx(TABLE_NAME, POLICY_PROPS));
+
+        verify(dynamoDb).putResourcePolicy(TABLE_NAME, DOCUMENT, "us-east-1");
+        assertEquals(DOCUMENT, r.getAttributes().get(DynamoDbCfnProvisioner.APPLIED_POLICY_ATTR));
     }
 
     @Test

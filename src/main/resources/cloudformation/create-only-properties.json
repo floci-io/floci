@@ -193,6 +193,7 @@
     "AgentRuntimeId",
     "Name"
   ],
+  "AWS::CDK::Metadata": [],
   "AWS::CertificateManager::Certificate": [
     "SubjectAlternativeNames",
     "DomainValidationOptions",
