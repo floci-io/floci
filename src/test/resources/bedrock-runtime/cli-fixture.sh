@@ -15,6 +15,22 @@ case "$request" in
     echo '{"messageStop":{"stopReason":"end_turn"}}'
     echo '{"metadata":{"usage":{"inputTokens":3,"outputTokens":5}}}'
     ;;
+  *'"modelId":"cli-tool"'*'"toolResult":'*)
+    # The turn after a tool call: keeps the request next to $1 for the test to read, then answers.
+    printf '%s' "$request" > "$(dirname "$1")/tool-result-request.json"
+    printf '%s\n' '{"contentBlockDelta":{"delta":{"text":"It is sunny in Taipei."}}}'
+    printf '%s\n' '{"messageStop":{"stopReason":"end_turn"}}'
+    ;;
+  *'"modelId":"cli-tool"'*)
+    # Calls the get_weather tool, its input split over two fragments.
+    printf '%s\n' '{"messageStart":{"role":"assistant"}}'
+    printf '%s\n' '{"contentBlockStart":{"contentBlockIndex":0,"start":{"toolUse":{"toolUseId":"tooluse_fixture_1","name":"get_weather"}}}}'
+    printf '%s\n' '{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"toolUse":{"input":"{\"city\":"}}}}'
+    printf '%s\n' '{"contentBlockDelta":{"contentBlockIndex":0,"delta":{"toolUse":{"input":"\"Taipei\"}"}}}}'
+    printf '%s\n' '{"contentBlockStop":{"contentBlockIndex":0}}'
+    printf '%s\n' '{"messageStop":{"stopReason":"tool_use"}}'
+    printf '%s\n' '{"metadata":{"usage":{"inputTokens":7,"outputTokens":4}}}'
+    ;;
   *'"modelId":"cli-throttled"'* | *'"modelId":"anthropic.cli-throttled"'*)
     echo '{"error":{"kind":"throttling","message":"Usage limit reached"}}'
     ;;

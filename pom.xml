@@ -165,6 +165,13 @@
             <version>${aws.sdk.version}</version>
             <scope>test</scope>
         </dependency>
+        <dependency>
+            <!-- BedrockRuntimeCliIntegrationTest streams ConverseStream through the SDK's async client. -->
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>netty-nio-client</artifactId>
+            <version>${aws.sdk.version}</version>
+            <scope>test</scope>
+        </dependency>
         <!-- Quarkus REST (RESTEasy Reactive) -->
         <dependency>
           <groupId>io.quarkus</groupId>
