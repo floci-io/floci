@@ -20,5 +20,13 @@ public record OrganizationConfigRule(
         @JsonProperty("OrganizationCustomRuleMetadata") JsonNode organizationCustomRuleMetadata,
         @JsonProperty("OrganizationCustomPolicyRuleMetadata") JsonNode organizationCustomPolicyRuleMetadata,
         @JsonProperty("ExcludedAccounts") List<String> excludedAccounts,
-        @JsonProperty("LastUpdateTime") Long lastUpdateTime) {
+        @JsonProperty("LastUpdateTime") Long lastUpdateTime,
+        // Internal: true once a put has replaced the rule, for the status. Not part of the Describe shape.
+        @JsonProperty("Updated") Boolean updated) {
+
+    public OrganizationConfigRule withoutUpdated() {
+        return new OrganizationConfigRule(organizationConfigRuleName, organizationConfigRuleArn,
+                organizationManagedRuleMetadata, organizationCustomRuleMetadata,
+                organizationCustomPolicyRuleMetadata, excludedAccounts, lastUpdateTime, null);
+    }
 }

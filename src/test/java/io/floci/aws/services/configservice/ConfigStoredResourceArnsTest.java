@@ -88,4 +88,17 @@ class ConfigStoredResourceArnsTest {
         assertEquals(Map.of("team", "blue"), stored.storedTags(arn));
         assertEquals(Map.of(), stored.storedTags(arn.replace(REGION, "zz-nowhere-9")));
     }
+
+    /** An organization config rule is found by name under its minted ARN, and its tags answer an aws:ResourceTag. */
+    @Test
+    void anOrganizationConfigRuleFindsItsArnAndItsTags() {
+        var metadata = new tools.jackson.databind.ObjectMapper().createObjectNode().put("RuleIdentifier", "X");
+        String arn = config.putOrganizationConfigRule(REGION, "org", metadata, null, null, null,
+                List.of(Map.of("Key", "team", "Value", "blue"))).organizationConfigRuleArn();
+
+        assertEquals(Optional.of(arn), stored.find("OrganizationConfigRule", List.of("org"), REGION));
+        assertEquals(Optional.empty(), stored.find("OrganizationConfigRule", List.of("other"), REGION));
+        assertEquals(Map.of("team", "blue"), stored.storedTags(arn));
+        assertEquals(Map.of(), stored.storedTags(arn.replace(REGION, "zz-nowhere-9")));
+    }
 }

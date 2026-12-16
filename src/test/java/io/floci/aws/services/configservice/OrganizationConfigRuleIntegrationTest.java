@@ -22,6 +22,10 @@ class OrganizationConfigRuleIntegrationTest {
     private static final String TARGET_PREFIX = "StarlingDoveService.";
     private static final String RULE = "org-rule-crud-test";
 
+    private static final String METADATA_MESSAGE =
+            "Exactly one of OrganizationManagedRuleMetadata, OrganizationCustomRuleMetadata or "
+                    + "OrganizationCustomPolicyRuleMetadata must be specified.";
+
     private static String ruleArn;
 
     @BeforeAll
@@ -106,6 +110,16 @@ class OrganizationConfigRuleIntegrationTest {
                     equalTo(ruleArn))
             .body("OrganizationConfigRules.find { it.OrganizationConfigRuleName == '" + RULE + "' }.ExcludedAccounts",
                     contains("222222222222"));
+        call("DescribeOrganizationConfigRuleStatuses", """
+                {"OrganizationConfigRuleNames": ["%s"]}
+                """.formatted(RULE))
+            .statusCode(200)
+            .body("OrganizationConfigRuleStatuses[0].OrganizationRuleStatus", equalTo("UPDATE_SUCCESSFUL"));
+        call("DescribeOrganizationConfigRules", """
+                {"OrganizationConfigRuleNames": ["%s"]}
+                """.formatted(RULE))
+            .statusCode(200)
+            .body("OrganizationConfigRules[0]", not(hasKey("Updated")));
     }
 
     @Test
@@ -130,6 +144,11 @@ class OrganizationConfigRuleIntegrationTest {
                 """.formatted(ruleArn))
             .statusCode(200)
             .body("Tags", empty());
+        call("TagResource", """
+                {"ResourceArn": "%s", "Tags": [{"Key": "env", "Value": "dev"}]}
+                """.formatted(ruleArn))
+            .statusCode(400)
+            .body("__type", equalTo("ResourceNotFoundException"));
         call("DescribeOrganizationConfigRules", """
                 {"OrganizationConfigRuleNames": ["%s"]}
                 """.formatted(RULE))
@@ -174,7 +193,8 @@ class OrganizationConfigRuleIntegrationTest {
                 {"OrganizationConfigRuleName": "org-rule-no-metadata"}
                 """)
             .statusCode(400)
-            .body("__type", equalTo("InvalidParameterValueException"));
+            .body("__type", equalTo("InvalidParameterValueException"))
+            .body("message", equalTo(METADATA_MESSAGE));
     }
 
     @Test
@@ -191,31 +211,63 @@ class OrganizationConfigRuleIntegrationTest {
                 }
                 """)
             .statusCode(400)
-            .body("__type", equalTo("InvalidParameterValueException"));
+            .body("__type", equalTo("InvalidParameterValueException"))
+            .body("message", equalTo(METADATA_MESSAGE));
     }
 
     @Test
     @Order(11)
     void describeOmitsCustomPolicyText() {
-        call("PutOrganizationConfigRule", """
-                {
-                    "OrganizationConfigRuleName": "org-rule-policy",
-                    "OrganizationCustomPolicyRuleMetadata": {
-                        "PolicyRuntime": "guard-2.x.x",
-                        "PolicyText": "rule check { }",
-                        "OrganizationConfigRuleTriggerTypes": ["ConfigurationItemChangeNotification"]
+        try {
+            call("PutOrganizationConfigRule", """
+                    {
+                        "OrganizationConfigRuleName": "org-rule-policy",
+                        "OrganizationCustomPolicyRuleMetadata": {
+                            "PolicyRuntime": "guard-2.x.x",
+                            "PolicyText": "rule check { }",
+                            "OrganizationConfigRuleTriggerTypes": ["ConfigurationItemChangeNotification"]
+                        }
                     }
+                    """).statusCode(200);
+            call("DescribeOrganizationConfigRules", """
+                    {"OrganizationConfigRuleNames": ["org-rule-policy"]}
+                    """)
+                .statusCode(200)
+                .body("OrganizationConfigRules[0].OrganizationCustomPolicyRuleMetadata.PolicyRuntime",
+                        equalTo("guard-2.x.x"))
+                .body("OrganizationConfigRules[0].OrganizationCustomPolicyRuleMetadata", not(hasKey("PolicyText")));
+        } finally {
+            call("DeleteOrganizationConfigRule", """
+                    {"OrganizationConfigRuleName": "org-rule-policy"}
+                    """);
+        }
+    }
+
+    @Test
+    @Order(12)
+    void creationTagsAreAppliedAtCreationOnly() {
+        String name = "org-rule-tagged";
+        String body = """
+                {
+                    "OrganizationConfigRuleName": "%s",
+                    "OrganizationManagedRuleMetadata": {"RuleIdentifier": "S3_BUCKET_VERSIONING_ENABLED"},
+                    "Tags": [{"Key": "%s", "Value": "v"}]
                 }
-                """).statusCode(200);
-        call("DescribeOrganizationConfigRules", """
-                {"OrganizationConfigRuleNames": ["org-rule-policy"]}
-                """)
-            .statusCode(200)
-            .body("OrganizationConfigRules[0].OrganizationCustomPolicyRuleMetadata.PolicyRuntime",
-                    equalTo("guard-2.x.x"))
-            .body("OrganizationConfigRules[0].OrganizationCustomPolicyRuleMetadata", not(hasKey("PolicyText")));
-        call("DeleteOrganizationConfigRule", """
-                {"OrganizationConfigRuleName": "org-rule-policy"}
-                """).statusCode(200);
+                """;
+        try {
+            String arn = call("PutOrganizationConfigRule", body.formatted(name, "first"))
+                .statusCode(200).extract().path("OrganizationConfigRuleArn");
+            call("PutOrganizationConfigRule", body.formatted(name, "second")).statusCode(200);
+            call("ListTagsForResource", """
+                    {"ResourceArn": "%s"}
+                    """.formatted(arn))
+                .statusCode(200)
+                .body("Tags", hasSize(1))
+                .body("Tags[0].Key", equalTo("first"));
+        } finally {
+            call("DeleteOrganizationConfigRule", """
+                    {"OrganizationConfigRuleName": "%s"}
+                    """.formatted(name));
+        }
     }
 }

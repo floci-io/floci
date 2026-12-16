@@ -938,7 +938,7 @@ public class AwsConfigService {
      *  does not consult Organizations, so the rule is stored in any account and deploys nothing. */
     public OrganizationConfigRule putOrganizationConfigRule(String region, String ruleName,
             JsonNode managedMetadata, JsonNode customMetadata, JsonNode customPolicyMetadata,
-            List<String> excludedAccounts) {
+            List<String> excludedAccounts, List<Map<String, String>> tagList) {
         if (isBlank(ruleName)) {
             throw new AwsException("InvalidParameterValueException",
                     "OrganizationConfigRuleName must be specified.", 400);
@@ -950,30 +950,49 @@ public class AwsConfigService {
                     "Exactly one of OrganizationManagedRuleMetadata, OrganizationCustomRuleMetadata or "
                             + "OrganizationCustomPolicyRuleMetadata must be specified.", 400);
         }
-        Map<String, OrganizationConfigRule> store = organizationRulesFor(region);
-        OrganizationConfigRule existing = store.get(ruleName);
-        String ruleArn = existing != null ? existing.organizationConfigRuleArn()
-                : AwsArnUtils.Arn.of("config", region, regionResolver.getAccountId(),
-                        "organization-config-rule/" + ruleName + "-" + shortId()).toString();
-        OrganizationConfigRule rule = new OrganizationConfigRule(ruleName, ruleArn,
-                nullIfJsonNull(managedMetadata), nullIfJsonNull(customMetadata), withoutPolicyText(customPolicyMetadata),
-                excludedAccounts, now());
-        store.put(ruleName, rule);
-        persistRegion(organizationConfigRules, region);
-        return rule;
+        // One lock for the read of the existing rule, the ARN choice, the write and the delete, as
+        // for conformance packs: unlocked, two first puts could return different ARNs and a put
+        // racing a delete could restore the rule under its old ARN with its tags gone.
+        synchronized (lockFor(organizationRuleLockKey(region, ruleName))) {
+            Map<String, OrganizationConfigRule> store = organizationRulesFor(region);
+            OrganizationConfigRule existing = store.get(ruleName);
+            String ruleArn = existing != null ? existing.organizationConfigRuleArn()
+                    : AwsArnUtils.Arn.of("config", region, regionResolver.getAccountId(),
+                            "organization-config-rule/" + ruleName + "-" + shortId()).toString();
+            OrganizationConfigRule rule = new OrganizationConfigRule(ruleName, ruleArn,
+                    nullIfJsonNull(managedMetadata), nullIfJsonNull(customMetadata),
+                    withoutPolicyText(customPolicyMetadata), excludedAccounts, now(), existing != null);
+            // Request tags are applied at creation only, before the rule, as for conformance packs.
+            if (existing == null && tagList != null && !tagList.isEmpty()) {
+                applyTags(ruleArn, tagList);
+            }
+            store.put(ruleName, rule);
+            persistRegion(organizationConfigRules, region);
+            return rule;
+        }
+    }
+
+    private static String organizationRuleLockKey(String region, String ruleName) {
+        return "organization-config-rule|" + region + "|" + ruleName;
     }
 
     /** The rule's tags go with it, so a later rule of the same name starts untagged. */
     public void deleteOrganizationConfigRule(String region, String ruleName) {
-        OrganizationConfigRule removed = organizationRulesFor(region).remove(ruleName);
-        if (removed == null) {
-            throw noSuchOrganizationConfigRule(ruleName);
+        synchronized (lockFor(organizationRuleLockKey(region, ruleName))) {
+            OrganizationConfigRule removed = organizationRulesFor(region).remove(ruleName);
+            if (removed == null) {
+                throw noSuchOrganizationConfigRule(ruleName);
+            }
+            persistRegion(organizationConfigRules, region);
+            tags.remove(removed.organizationConfigRuleArn());
         }
-        persistRegion(organizationConfigRules, region);
-        tags.remove(removed.organizationConfigRuleArn());
     }
 
     public List<OrganizationConfigRule> describeOrganizationConfigRules(String region, List<String> names) {
+        return storedOrganizationConfigRules(region, names).stream().map(OrganizationConfigRule::withoutUpdated).toList();
+    }
+
+    private List<OrganizationConfigRule> storedOrganizationConfigRules(String region, List<String> names) {
         Map<String, OrganizationConfigRule> store = organizationRulesFor(region);
         List<OrganizationConfigRule> result = new ArrayList<>();
         if (names == null || names.isEmpty()) {
@@ -996,13 +1015,15 @@ public class AwsConfigService {
         return paginate(describeOrganizationConfigRules(region, names), limit, nextToken, 100);
     }
 
-    /** Nothing is deployed to member accounts, so every stored rule reports CREATE_SUCCESSFUL. */
+    /** Nothing is deployed to member accounts, so a stored rule reports CREATE_SUCCESSFUL, or
+     *  UPDATE_SUCCESSFUL once a later put has replaced it. */
     public Paged<OrganizationConfigRuleStatus> describeOrganizationConfigRuleStatuses(String region,
             List<String> names, Integer limit, String nextToken) {
         List<OrganizationConfigRuleStatus> result = new ArrayList<>();
-        for (OrganizationConfigRule rule : describeOrganizationConfigRules(region, names)) {
+        for (OrganizationConfigRule rule : storedOrganizationConfigRules(region, names)) {
             result.add(new OrganizationConfigRuleStatus(rule.organizationConfigRuleName(),
-                    "CREATE_SUCCESSFUL", rule.lastUpdateTime()));
+                    Boolean.TRUE.equals(rule.updated()) ? "UPDATE_SUCCESSFUL" : "CREATE_SUCCESSFUL",
+                    rule.lastUpdateTime()));
         }
         return paginate(result, limit, nextToken, 100);
     }
@@ -1296,6 +1317,13 @@ public class AwsConfigService {
                 yield pack != null && arn.equals(pack.conformancePackArn())
                         ? conformancePackLockKey(region, packName) : null;
             }
+            case "organization-config-rule" -> {
+                Map<String, OrganizationConfigRule> rules = organizationConfigRules.get(region);
+                yield rules == null ? null : rules.values().stream()
+                        .filter(rule -> arn.equals(rule.organizationConfigRuleArn()))
+                        .map(rule -> organizationRuleLockKey(region, rule.organizationConfigRuleName()))
+                        .findFirst().orElse(null);
+            }
             case "aggregation-authorization" -> {
                 Map<String, AggregationAuthorization> authorizations = aggregationAuthorizations.get(region);
                 String authorizedAccountId = parts.length == 3 ? parts[1] : "";
@@ -1338,6 +1366,18 @@ public class AwsConfigService {
                 exists = () -> {
                     ConformancePack pack = packsFor(region).get(packName);
                     return pack != null && arn.equals(pack.conformancePackArn());
+                };
+            }
+            case "organization-config-rule" -> {
+                // The ARN carries the name and an id, so the name is found by ARN, as for rules.
+                String ruleName = organizationRulesFor(region).values().stream()
+                        .filter(rule -> arn.equals(rule.organizationConfigRuleArn()))
+                        .map(OrganizationConfigRule::organizationConfigRuleName)
+                        .findFirst().orElse("");
+                lockKey = organizationRuleLockKey(region, ruleName);
+                exists = () -> {
+                    OrganizationConfigRule rule = organizationRulesFor(region).get(ruleName);
+                    return rule != null && arn.equals(rule.organizationConfigRuleArn());
                 };
             }
             case "aggregation-authorization" -> {
@@ -1431,6 +1471,9 @@ public class AwsConfigService {
                     .filter(recorder -> recorder.name().equals(name)).map(ConfigurationRecorder::arn);
             case "ConformancePack" -> Optional.ofNullable(conformancePacks.getOrDefault(region, Map.of()).get(name))
                     .map(ConformancePack::conformancePackArn);
+            case "OrganizationConfigRule" -> Optional.ofNullable(
+                    organizationConfigRules.getOrDefault(region, Map.of()).get(name))
+                    .map(OrganizationConfigRule::organizationConfigRuleArn);
             case "ConfigurationAggregator" -> Optional.ofNullable(
                     configurationAggregators.getOrDefault(runtimeKey(region), Map.of()).get(name))
                     .map(ConfigurationAggregator::configurationAggregatorArn);
