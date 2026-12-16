@@ -2503,9 +2503,6 @@
         {
           "action": "s3tables:PutTableData",
           "member": "metadata",
-          "types": [
-            "Table"
-          ],
           "callerPolicyWhenChained": false
         },
         {

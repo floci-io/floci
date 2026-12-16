@@ -1398,8 +1398,7 @@ public final class IamAuthorizedActions {
                 }
                 needed.add(new Companion(actionOf(namespace.getKey(), operation.getKey(), companion.path("action")),
                         member, attribute, claim, key, carried,
-                        JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false,
-                        texts(companion.path("types")),
+                        JsonNodes.asBoolean(companion.path("callerPolicyWhenChained"), false), false, List.of(),
                         header, List.copyOf(values), JsonNodes.asBoolean(companion.path("source"), false),
                         defaultValue, JsonNodes.asBoolean(companion.path("copied"), false), false, Map.of()));
             }

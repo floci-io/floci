@@ -294,7 +294,7 @@ SESSION_CLAIM_RE = re.compile(r"^https://aws\.amazon\.com/[a-z][a-z0-9_]*$")
 # The AWS Secrets Manager API reference's required permissions of each operation the Service Reference lists as
 # authorized by another of its actions, as tools/aws/fetch_secretsmanager_required_permissions.py copies them.
 REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/secretsmanager-required-permissions.json"
-# The S3 Tables API's required permissions, with the resource scopes reported in Floci issue #11031.
+# The permissions bullets from the S3 Tables CreateTable and CreateTableBucket API reference pages.
 S3TABLES_REQUIRED_PERMISSIONS = REPO_ROOT / "tools/aws/sources/s3tables-required-permissions.json"
 # The response elements the AWS Lambda API reference says an operation returns only with a permission, as
 # tools/aws/fetch_lambda_response_permissions.py copies them.
@@ -2032,8 +2032,7 @@ def _required_permission_companions(documents: list[dict], source: dict | None,
     and s3:PutObjectAnnotation permission on the destination." for a CopyObject, among whose actions the reference
     lists neither). Each action of a clause needing one on the source object is needed for what the copy carries
     over from its source (`copied`), which only the source holds: the operation's handler checks it where it reads
-    the source. Where the source specifies resource `types`, the action is checked on those resources instead of
-    assuming the operation's own resource (S3 Tables' CreateTable checks PutTableData on the new table).
+    the source.
 
     And from the S3 user guide's conditionally required rows (`page`, `load_s3_required`), each row whose words name
     one member of the operation's request likewise ("the object access control list (ACL)" is `ACL`), with each of its
@@ -2085,9 +2084,7 @@ def _required_permission_companions(documents: list[dict], source: dict | None,
                  **({"values": permission["values"]} if "values" in permission else {}),
                  **({"default": permission["default"]} if "default" in permission else {}),
                  **({"source": True} if permission.get("source") else {}),
-                 **({"copied": True} if copied else {}),
-                 **({"types": permission["types"]} if "types" in permission else {}),
-                 "callerPolicyWhenChained": False})
+                 **({"copied": True} if copied else {}), "callerPolicyWhenChained": False})
     return found
 
 
@@ -2738,14 +2735,11 @@ def _companion_source_holds(namespace: str, companion: dict) -> bool:
                                                and isinstance(next(iter(given.values())), str)
                                                and bool(next(iter(given.values())).strip())
                                                for key, given in keys.items())
-    if "member" in fields and fields <= {"member", "header", "values", "default", "source", "copied", "types"}:
+    if "member" in fields and fields <= {"member", "header", "values", "default", "source", "copied"}:
         values = companion.get("values", [""])
-        types = companion.get("types", ["Resource"])
         return bool(NAME_RE.match(str(companion["member"]))) \
             and ("header" not in fields or bool(HEADER_NAME_RE.match(str(companion["header"])))) \
             and isinstance(values, list) and bool(values) and all(isinstance(value, str) for value in values) \
-            and isinstance(types, list) and bool(types) \
-            and all(isinstance(kind, str) and NAME_RE.fullmatch(kind) for kind in types) \
             and ("default" not in fields or "values" in fields and isinstance(companion["default"], str)
                  and bool(companion["default"].strip())) \
             and companion.get("source", True) is True and companion.get("copied", True) is True
@@ -2966,6 +2960,15 @@ def main(argv: list[str] | None = None) -> int:
                     print(f"error: {S3_API_PERMISSIONS.relative_to(REPO_ROOT)} no longer says what the Amazon S3 API "
                           f"reference does (run tools/aws/fetch_s3_api_permissions.py)", file=sys.stderr)
                     return 1
+            s3tables_required_permissions = load_required_permissions(S3TABLES_REQUIRED_PERMISSIONS)
+            if args.source_dir is None and s3tables_required_permissions is not None:
+                import fetch_s3tables_required_permissions
+                if fetch_s3tables_required_permissions.stale(s3tables_required_permissions,
+                                                           fetch_s3tables_required_permissions.fetch_all()):
+                    print(f"error: {S3TABLES_REQUIRED_PERMISSIONS.relative_to(REPO_ROOT)} no longer matches the "
+                          "S3 Tables API reference (run tools/aws/fetch_s3tables_required_permissions.py)",
+                          file=sys.stderr)
+                    return 1
             encryption_context = load_s3_encryption_context()
             if args.source_dir is None and encryption_context is not None:
                 import fetch_s3_encryption_context
@@ -3096,8 +3099,8 @@ def main(argv: list[str] | None = None) -> int:
         named = vendored_sections(documents, page, models, query, upstream)
         sections = {**named,
                     "companions": companions(documents, source_identity, None, session_tags, merged_sources(
-                        "required", load_required_permissions(), s3_api_permissions,
-                        load_required_permissions(S3TABLES_REQUIRED_PERMISSIONS)), endpoint_permissions, page,
+                        "required", load_required_permissions(), s3_api_permissions, s3tables_required_permissions),
+                        endpoint_permissions, page,
                         together_permissions),
                     "perEntry": _merged_namespaces(per_entry_actions(documents, load_required_permissions()),
                                                    s3_per_entry(documents, page, named["versioned"])),

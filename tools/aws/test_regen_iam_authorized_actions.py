@@ -901,24 +901,29 @@ def test_a_required_permission_needed_when_the_request_does_something_is_a_compa
     assert r.validate(document, []) == []
 
 
-def test_s3tables_create_permissions_keep_the_metadata_resources_distinct():
+def test_s3tables_create_permissions_follow_the_vendored_request_members():
     s3tables = service("s3tables", {
         "CreateTable": ["s3tables:CreateTable"],
         "CreateTableBucket": ["s3tables:CreateTableBucket"],
     }, ["CreateTable", "CreateTableBucket", "PutTableData", "PutTableEncryption", "PutTableStorageClass",
-        "PutTableBucketEncryption", "PutTableBucketStorageClass"])
+        "PutTableBucketEncryption", "PutTableBucketStorageClass", "TagResource"])
+    s3tables["Actions"][-1]["Annotations"] = {"Properties": {"IsTaggingOnly": True}}
     requests = {"s3tables": {
-        "CreateTable": {"metadata", "encryptionConfiguration", "storageClassConfiguration"},
-        "CreateTableBucket": {"encryptionConfiguration", "storageClassConfiguration"},
+        "CreateTable": {"metadata", "encryptionConfiguration", "storageClassConfiguration", "tags"},
+        "CreateTableBucket": {"encryptionConfiguration", "storageClassConfiguration", "tags"},
     }}
     document = r.build([s3tables, *ANCHOR_SERVICES], "a test", [], requests=requests)
     table, bucket = (document["companions"]["s3tables"][operation]
                      for operation in ("CreateTable", "CreateTableBucket"))
-    assert len(table) == 3
-    assert table[0] == {"action": "s3tables:PutTableData", "member": "metadata", "types": ["Table"],
-                        "callerPolicyWhenChained": False}
-    assert all("types" not in entry for entry in table[1:] + bucket)
-    assert len(bucket) == 2
+    assert [(entry["action"], entry["member"]) for entry in table] == [
+        ("s3tables:PutTableData", "metadata"),
+        ("s3tables:PutTableEncryption", "encryptionConfiguration"),
+        ("s3tables:PutTableStorageClass", "storageClassConfiguration"),
+    ]
+    assert [(entry["action"], entry["member"]) for entry in bucket] == [
+        ("s3tables:PutTableBucketEncryption", "encryptionConfiguration"),
+        ("s3tables:PutTableBucketStorageClass", "storageClassConfiguration"),
+    ]
     assert r.validate(document, []) == []
 
 
