@@ -30,6 +30,7 @@ import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -347,7 +348,7 @@ public class ScheduleInvoker {
         try {
             JsonNode node = objectMapper.readTree(input);
             return node.isObject() ? node : null;
-        } catch (Exception e) {
+        } catch (JacksonException e) {
             LOG.debugv("Scheduler: ECS target input is not a TaskOverride: {0}", e.getMessage());
             return null;
         }
