@@ -7,9 +7,11 @@ import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServiceRegistry;
+import io.floci.aws.services.ecs.EcsJsonHandler;
 import io.floci.aws.services.ecs.EcsService;
 import io.floci.aws.services.ecs.model.LaunchType;
 import io.floci.aws.services.ecs.model.NetworkConfiguration;
+import io.floci.aws.services.ecs.model.RunTaskRequest;
 import io.floci.aws.services.eventbridge.EventBridgeService;
 import io.floci.aws.services.lambda.LambdaService;
 import io.floci.aws.services.lambda.model.InvocationType;
@@ -28,6 +30,7 @@ import io.floci.aws.services.stepfunctions.StepFunctionsService;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
+import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
@@ -35,6 +38,7 @@ import tools.jackson.databind.node.ObjectNode;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collection;
 import java.util.LinkedHashMap;
@@ -63,6 +67,7 @@ public class ScheduleInvoker {
     static final String CONTEXT_ATTEMPT_NUMBER = "<aws.scheduler.attempt-number>";
 
     private static final String UNIVERSAL_TARGET = "aws-sdk";
+    private static final String ECS_STARTED_BY_PREFIX = "chronos-schedule/";
 
     private final SqsService sqsService;
     private final SqsJsonHandler sqsJson;
@@ -70,6 +75,7 @@ public class ScheduleInvoker {
     private final SnsService snsService;
     private final EventBridgeService eventBridgeService;
     private final EcsService ecsService;
+    private final EcsJsonHandler ecsJson;
     private final StepFunctionsService stepFunctionsService;
     private final RedshiftDataService redshiftDataService;
     private final ObjectMapper objectMapper;
@@ -84,6 +90,7 @@ public class ScheduleInvoker {
                            SnsService snsService,
                            EventBridgeService eventBridgeService,
                            EcsService ecsService,
+                           EcsJsonHandler ecsJson,
                            StepFunctionsService stepFunctionsService,
                            RedshiftDataService redshiftDataService,
                            ObjectMapper objectMapper,
@@ -96,6 +103,7 @@ public class ScheduleInvoker {
         this.snsService = snsService;
         this.eventBridgeService = eventBridgeService;
         this.ecsService = ecsService;
+        this.ecsJson = ecsJson;
         this.stepFunctionsService = stepFunctionsService;
         this.redshiftDataService = redshiftDataService;
         this.objectMapper = objectMapper;
@@ -133,7 +141,7 @@ public class ScheduleInvoker {
         }
 
         TargetKind kind = TargetKind.of(target);
-        String payload = templatedPayload(schedule, input, scheduledAt);
+        String payload = templatedPayload(kind, schedule, input, scheduledAt);
         String targetRegion = AwsArnUtils.regionOrDefault(arn, region);
         switch (kind) {
             case SQS -> {
@@ -152,7 +160,7 @@ public class ScheduleInvoker {
                 LOG.debugv("Scheduler delivered to SNS: {0}", arn);
             }
             case ECS_RUN_TASK -> {
-                deliverToEcsRunTask(target, targetRegion);
+                deliverToEcsRunTask(schedule, payload, targetRegion);
                 LOG.debugv("Scheduler delivered to ECS RunTask: {0}", arn);
             }
             case STEP_FUNCTIONS -> {
@@ -168,7 +176,7 @@ public class ScheduleInvoker {
             case UNSUPPORTED ->
                     throw new UnsupportedOperationException("Scheduler: unsupported target ARN type: " + arn);
         }
-        return templatedTargetRequest(target, kind, payload, executionId);
+        return templatedTargetRequest(schedule, kind, payload, executionId);
     }
 
     /**
@@ -192,8 +200,9 @@ public class ScheduleInvoker {
         if (isUniversalTarget(target.getArn())) {
             return universalTargetRequest(input);
         }
-        return templatedTargetRequest(target, TargetKind.of(target),
-                templatedPayload(schedule, input, scheduledAt), executionId);
+        TargetKind kind = TargetKind.of(target);
+        return templatedTargetRequest(schedule, kind, templatedPayload(kind, schedule, input, scheduledAt),
+                executionId);
     }
 
     static String formatScheduledTime(Instant scheduledAt) {
@@ -266,7 +275,8 @@ public class ScheduleInvoker {
         return validJsonOrString(input != null ? input : "{}");
     }
 
-    private String templatedTargetRequest(Target target, TargetKind kind, String payload, String executionId) {
+    private String templatedTargetRequest(Schedule schedule, TargetKind kind, String payload, String executionId) {
+        Target target = schedule.getTarget();
         String arn = target.getArn();
         Map<String, Object> request = new TreeMap<>();
         switch (kind) {
@@ -287,7 +297,7 @@ public class ScheduleInvoker {
                 request.put("Message", payload);
                 request.put("TopicArn", arn);
             }
-            case ECS_RUN_TASK -> request.putAll(ecsRunTaskRequest(target));
+            case ECS_RUN_TASK -> request.putAll(ecsRunTaskRequest(schedule, payload));
             case STEP_FUNCTIONS -> {
                 request.put("Input", payload);
                 request.put("Name", executionId);
@@ -301,10 +311,16 @@ public class ScheduleInvoker {
         return writeJson(request);
     }
 
-    private static Map<String, Object> ecsRunTaskRequest(Target target) {
+    private Map<String, Object> ecsRunTaskRequest(Schedule schedule, String input) {
+        Target target = schedule.getTarget();
         EcsParameters ecs = target.getEcsParameters();
         Map<String, Object> request = new TreeMap<>();
         request.put("Cluster", target.getArn());
+        request.put("StartedBy", ecsStartedBy(schedule));
+        JsonNode overrides = ecsOverrides(input);
+        if (overrides != null) {
+            request.put("Overrides", sdkMembers(overrides));
+        }
         request.put("TaskDefinition", ecs.getTaskDefinitionArn());
         request.put("Count", ecs.getTaskCount() != null ? ecs.getTaskCount() : 1);
         putIfPresent(request, "LaunchType", ecs.getLaunchType());
@@ -320,6 +336,49 @@ public class ScheduleInvoker {
         return request;
     }
 
+    private static String ecsStartedBy(Schedule schedule) {
+        return ECS_STARTED_BY_PREFIX + schedule.getName();
+    }
+
+    /** The target's {@code Input} as the RunTask {@code overrides}, in the ECS API's camelCase form. */
+    private JsonNode ecsOverrides(String input) {
+        if (input == null) {
+            return null;
+        }
+        try {
+            JsonNode node = objectMapper.readTree(input);
+            return node.isObject() ? node : null;
+        } catch (JacksonException e) {
+            LOG.debugv("Scheduler: ECS target input is not a TaskOverride: {0}", e.getMessage());
+            return null;
+        }
+    }
+
+    /** ECS API members as an SDK request names them: capitalized, in alphabetical order at every level. */
+    private static Object sdkMembers(JsonNode node) {
+        if (node.isObject()) {
+            Map<String, Object> members = new TreeMap<>();
+            for (Map.Entry<String, JsonNode> member : node.properties()) {
+                if (!member.getValue().isNull()) {
+                    members.put(sdkMemberName(member.getKey()), sdkMembers(member.getValue()));
+                }
+            }
+            return members;
+        }
+        if (node.isArray()) {
+            List<Object> items = new ArrayList<>();
+            for (JsonNode item : node) {
+                items.add(sdkMembers(item));
+            }
+            return items;
+        }
+        return node;
+    }
+
+    private static String sdkMemberName(String name) {
+        return name.isEmpty() ? name : Character.toUpperCase(name.charAt(0)) + name.substring(1);
+    }
+
     private static void putIfPresent(Map<String, Object> map, String key, Object value) {
         if (value != null && !(value instanceof Collection<?> values && values.isEmpty())) {
             map.put(key, value);
@@ -328,10 +387,18 @@ public class ScheduleInvoker {
 
     /**
      * The payload a templated target receives: the target's {@code Input}, or Scheduler's default
-     * notification when no {@code Input} was configured (API reference, {@code Target.Input}).
+     * notification when no {@code Input} was configured (API reference, {@code Target.Input}). Without
+     * an {@code Input} an event bus gets the detail "{}" and an ECS task no overrides instead.
      */
-    private String templatedPayload(Schedule schedule, String input, Instant scheduledAt) {
-        return input != null ? input : defaultScheduledEvent(schedule, scheduledAt);
+    private String templatedPayload(TargetKind kind, Schedule schedule, String input, Instant scheduledAt) {
+        if (input != null) {
+            return input;
+        }
+        return switch (kind) {
+            case EVENT_BRIDGE -> "{}";
+            case ECS_RUN_TASK -> null;
+            default -> defaultScheduledEvent(schedule, scheduledAt);
+        };
     }
 
     /**
@@ -372,18 +439,23 @@ public class ScheduleInvoker {
         }
     }
 
-    private void deliverToEcsRunTask(Target target, String region) {
+    private void deliverToEcsRunTask(Schedule schedule, String input, String region) {
+        Target target = schedule.getTarget();
         EcsParameters ecs = target.getEcsParameters();
-        ecsService.runTask(
+        RunTaskRequest request = EcsService.runTaskRequest(
                 target.getArn(),
                 ecs.getTaskDefinitionArn(),
                 ecs.getTaskCount() != null ? ecs.getTaskCount() : 1,
                 parseLaunchType(ecs.getLaunchType()),
+                ecs.getGroup(),
+                ecsStartedBy(schedule),
                 null,
-                ecs.getGroup() != null ? ecs.getGroup() : "scheduler",
-                List.of(),
-                ecsNetworkConfiguration(ecs.getNetworkConfiguration()),
-                region);
+                ecsNetworkConfiguration(ecs.getNetworkConfiguration()));
+        JsonNode overrides = ecsOverrides(input);
+        if (overrides != null) {
+            request.setOverrides(ecsJson.parseTaskOverride(overrides));
+        }
+        ecsService.runTask(request, region);
     }
 
     private static LaunchType parseLaunchType(String launchType) {
