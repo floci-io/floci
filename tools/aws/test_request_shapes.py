@@ -21,12 +21,14 @@ import pytest
 import regen_account_shapes
 import regen_apigateway_documentation_shapes
 import regen_apigateway_shapes
+import regen_apigateway_stage_shapes
 import regen_athena_shapes
 import regen_cur_shapes
 import regen_dynamodb_shapes
 import regen_ecr_shapes
 import regen_ecs_shapes
 import regen_eks_shapes
+import regen_sqs_shapes
 import regen_emr_containers_shapes
 import regen_eventbridgev2_shapes
 import regen_emr_serverless_shapes
@@ -35,6 +37,7 @@ import regen_cloudfront_keyvaluestore_shapes
 import regen_config_shapes
 import regen_kinesis_shapes
 import regen_kinesisvideo_shapes
+import regen_kms_shapes
 import regen_lambda_microvm_shapes
 import regen_organizations_shapes
 import regen_payment_cryptography_data_shapes
@@ -43,6 +46,7 @@ import regen_pricing_shapes
 import regen_logs_delivery_shapes
 import regen_resource_groups_shapes
 import regen_rekognition_shapes
+import regen_s3vectors_shapes
 import regen_securityhub_shapes
 import regen_sesv2_shapes
 import regen_sts_shapes
@@ -193,6 +197,27 @@ def test_check_reports_changed_shapes(tmp_path, monkeypatch):
     assert _main(output) == 1
 
 
+def test_main_adds_the_generators_own_reading_of_the_model_and_checks_against_it(tmp_path, monkeypatch):
+    output = tmp_path / "shapes.json"
+    monkeypatch.setattr(r, "resolve_botocore_data", lambda explicit: (tmp_path, "botocore test"))
+    monkeypatch.setattr(r, "load_model", lambda data, model: DYNAMODB_MODEL)
+
+    def operation_count(model: dict, document: dict) -> None:
+        document["operationCount"] = len(model["operations"])
+
+    def run(*argv: str) -> int:
+        return r.main([*argv, "--output", str(output)], script=r.__file__, model=Path("svc/service-2.json"),
+                      output=output, description="test", extend=operation_count)
+
+    assert run() == 0
+    assert json.loads(output.read_text(encoding="utf-8"))["operationCount"] == 3
+    assert run("--check") == 0
+    # A file without the reading is stale.
+    output.write_text(r.render(r.build(DYNAMODB_MODEL, "botocore test", "tools/aws/regen_test_shapes.py")),
+                      encoding="utf-8")
+    assert run("--check") == 1
+
+
 def test_output_is_stable():
     first = r.render(r.build(DYNAMODB_MODEL, "botocore test", "tools/aws/regen_dynamodb_shapes.py"))
     second = r.render(r.build(DYNAMODB_MODEL, "botocore test", "tools/aws/regen_dynamodb_shapes.py"))
@@ -233,7 +258,10 @@ def test_load_model_without_a_service_model_exits(tmp_path):
     (regen_apigateway_shapes, "apigateway/2015-07-09", "apigateway-request-shapes.json", {}),
     (regen_ecs_shapes, "ecs/2014-11-13", "ecs-request-shapes.json", {}),
     (regen_eks_shapes, "eks/2017-11-01", "eks-request-shapes.json", {}),
+    (regen_sqs_shapes, "sqs/2012-11-05", "sqs-request-shapes.json", {}),
     (regen_organizations_shapes, "organizations/2016-11-28", "organizations-request-shapes.json", {}),
+    (regen_kms_shapes, "kms/2014-11-01", "kms-request-shapes.json",
+     {"required": True, "extend": regen_kms_shapes.readings}),
 ])
 def test_each_script_runs_the_shared_main_with_its_model_and_output(script, model, output, options, monkeypatch):
     calls = []
@@ -334,6 +362,28 @@ def test_build_constraints_keeps_the_sensitive_mark_only_when_asked():
     assert "sensitive" not in asked["shapes"]["Kind"]
 
 
+def test_build_constraints_names_the_query_string_members_only_when_asked():
+    model = deepcopy(CONSTRAINED_MODEL)
+    model["shapes"]["PutRequest"]["members"]["kind"] = {"shape": "Kind", "location": "querystring"}
+
+    asked = r.build_constraints(model, ("Put", "Unused"), "botocore test", "tools/aws/regen_x_shapes.py", query=True)
+    default = r.build_constraints(model, ("Put", "Unused"), "botocore test", "tools/aws/regen_x_shapes.py")
+
+    # The URI member and the body members stay out, and so does an operation with no query string member.
+    assert asked["query"] == {"Put": ["kind"]}
+    assert asked["shapes"] == default["shapes"]
+    assert "query" not in default
+
+
+def test_build_constraints_refuses_a_query_string_member_sent_under_another_name():
+    model = deepcopy(CONSTRAINED_MODEL)
+    model["shapes"]["PutRequest"]["members"]["kind"] = {"shape": "Kind", "location": "querystring",
+                                                        "locationName": "k"}
+
+    with pytest.raises(ValueError, match="kind"):
+        r.build_constraints(model, ("Put",), "botocore test", "tools/aws/regen_x_shapes.py", query=True)
+
+
 def test_build_constraints_refuses_an_operation_the_model_does_not_name():
     # A misspelled name in a generator's OPERATIONS fails the generation rather than vendoring a
     # file quietly missing that operation, which --check would then call up to date.
@@ -405,6 +455,7 @@ def test_build_constraints_output_is_stable():
 @pytest.mark.parametrize("script, model, output, extra", [
     (regen_apigateway_documentation_shapes, "apigateway/2015-07-09",
      "apigateway-documentation-request-shapes.json", {}),
+    (regen_apigateway_stage_shapes, "apigateway/2015-07-09", "apigateway-stage-request-shapes.json", {}),
     # IAM vendors some operations in part, so it hands the driver its reductions as well as the
     # list: the required members an operation answers for itself and the members it answers in a
     # wording of its own.
@@ -413,6 +464,7 @@ def test_build_constraints_output_is_stable():
     (regen_sts_shapes, "sts/2011-06-15", "sts-request-shapes.json", {}),
     (regen_account_shapes, "account/2021-02-01", "account-request-shapes.json", {}),
     (regen_kinesisvideo_shapes, "kinesisvideo/2017-09-30", "kinesisvideo-request-shapes.json", {}),
+    (regen_s3vectors_shapes, "s3vectors/2025-07-15", "s3vectors-request-shapes.json", {}),
     (regen_securityhub_shapes, "securityhub/2018-10-26", "securityhub-request-shapes.json",
      {"prepare": regen_securityhub_shapes.prepare}),
     (regen_ecr_shapes, "ecr/2015-09-21", "ecr-request-shapes.json", {}),
@@ -469,6 +521,7 @@ def vendored(script) -> tuple[str, ...]:
 @pytest.mark.parametrize("script", [
     regen_apigateway_documentation_shapes, regen_ecr_shapes, regen_iam_shapes, regen_logs_delivery_shapes,
     regen_resource_groups_shapes, regen_sts_shapes,
+    regen_apigateway_stage_shapes,
     regen_securityhub_shapes,
     regen_kinesis_shapes,
     regen_config_shapes,
@@ -481,6 +534,7 @@ def vendored(script) -> tuple[str, ...]:
     regen_account_shapes,
     regen_kinesisvideo_shapes,
     regen_eventbridgev2_shapes,
+    regen_s3vectors_shapes,
 ])
 def test_each_vendored_constraints_file_carries_its_operations_and_resolves_its_shapes(script):
     doc = json.loads(script.OUTPUT.read_text(encoding="utf-8"))
@@ -600,14 +654,18 @@ def test_eventbridgev2_shapes_keep_the_measured_orders_and_the_sensitive_mark():
     doc = json.loads(regen_eventbridgev2_shapes.OUTPUT.read_text(encoding="utf-8"))
     shapes = doc["shapes"]
 
-    assert sorted(doc["operations"]) == ["CreateEventSource", "DeleteEventSource", "DescribeEventSource",
-                                         "ListEventSources", "ListTagsForResource", "PutEvents",
-                                         "RevokeResource", "RotateWebhookCredentials", "TagResource",
-                                         "UntagResource", "UpdateEventSource"]
+    assert sorted(doc["operations"]) == ["CreateEventSource", "DeleteEventSource", "DeleteResourcePolicy",
+                                         "DescribeEventSource", "GetResourcePolicy", "ListEventSources",
+                                         "ListResourcePolicies", "ListTagsForResource", "PutEvents", "PutRawEvents",
+                                         "PutResourcePolicy", "RevokeResource", "RotateWebhookCredentials",
+                                         "TagResource", "UntagResource", "UpdateEventBus", "UpdateEventSource"]
     assert shapes["WebhookSecretValue"] == {"type": "string", "min": 6, "max": 512, "sensitive": True}
     assert shapes["WebhookMetadataHttpHeaderList"]["max"] == 20
     assert shapes["TagMap"]["max"] == 200
     assert "Time" not in shapes["PutEventsRequestEntry"]["members"]
+    assert shapes["PutRawEventsRequestEntry"]["members"]["Data"] == "EventData"
+    assert shapes["EventData"] == {"type": "blob", "sensitive": True}
+    assert "sensitive" not in shapes["EventMetadataValue"]
     assert {name: shape["enum"] for name, shape in shapes.items() if "enum" in shape} == {
         "WebhookHmacAlgorithm": ["SHA1", "SHA256"],
         "WebhookHmacEncoding": ["BASE64", "HEX"],
@@ -626,6 +684,8 @@ def test_eventbridgev2_shapes_list_members_in_the_order_aws_walks_them():
     assert list(shapes["CreateEventSourceRequest"]["members"]) == [
         "Configuration", "ClientToken", "Name", "Description", "EventBusArn", "Tags"]
     assert list(shapes["UpdateEventSourceRequest"]["members"]) == ["Configuration", "EventSourceArn", "Description"]
+    assert list(shapes["UpdateEventBusRequest"]["members"]) == [
+        "StorageConfiguration", "Description", "EncryptionConfiguration", "EventBusArn"]
     assert list(shapes["ListEventSourcesRequest"]["members"]) == [
         "MaxResults", "NextToken", "NamePrefix", "EventBusArn"]
     assert list(shapes["RevokeResourceRequest"]["members"]) == ["Arn"]
@@ -705,6 +765,14 @@ def test_apigateway_documentation_shapes_keep_path_query_and_body_constraints():
     assert "API" in shapes["DocumentationPartType"]["enum"]
     assert shapes["GetDocumentationPartsRequest"]["members"]["locationStatus"] == "LocationStatusType"
     assert shapes["LocationStatusType"]["enum"] == ["DOCUMENTED", "UNDOCUMENTED"]
+
+
+def test_apigateway_stage_shapes_keep_the_cache_sizes_aws_offers():
+    doc = json.loads(regen_apigateway_stage_shapes.OUTPUT.read_text(encoding="utf-8"))
+    shapes = doc["shapes"]
+
+    assert shapes["CreateStageRequest"]["members"]["cacheClusterSize"] == "CacheClusterSize"
+    assert "0.5" in shapes["CacheClusterSize"]["enum"]
 
 
 def test_ecr_shapes_name_the_ecr_model_and_its_registry_setting_actions():

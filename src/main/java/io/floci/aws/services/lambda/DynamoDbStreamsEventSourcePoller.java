@@ -1,6 +1,7 @@
 package io.floci.aws.services.lambda;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.Resettable;
@@ -108,7 +109,7 @@ public class DynamoDbStreamsEventSourcePoller implements Resettable {
 
     public void startPersistedPollers() {
         for (EventSourceMapping esm : esmStore.listAll()) {
-            if (esm.getEventSourceArn() != null && esm.getEventSourceArn().contains(":dynamodb:")) {
+            if (AwsArnUtils.isArnFor(esm.getEventSourceArn(), "dynamodb")) {
                 if (streamReader.checkpointLifetime() == DynamoDbStreamReader.CheckpointLifetime.PROCESS) {
                     discardStaleShardCheckpoints(esm);
                 }

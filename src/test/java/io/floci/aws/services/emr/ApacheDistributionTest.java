@@ -97,8 +97,18 @@ class ApacheDistributionTest {
     }
 
     @Test
-    void theImageNamesItByItsChecksum() {
-        assertEquals("zookeeper " + "ab".repeat(64), distribution("AB".repeat(64)).identity());
+    void theImageNamesItByItsChecksumAndTheFilesItsLayoutWrites() {
+        assertEquals("zookeeper " + "ab".repeat(64) + " {conf/java.env=export JVMFLAGS=-Xmx512m\n, "
+                + "conf/zoo.cfg=tickTime=2000\n}", distribution("AB".repeat(64)).identity());
+    }
+
+    @Test
+    void anotherFileItsLayoutWritesMakesAnotherImage() {
+        ApacheDistribution.Layout other = new ApacheDistribution.Layout(LAYOUT.folder(), LAYOUT.name(),
+                LAYOUT.folders(), LAYOUT.files(), false, LAYOUT.leftOut(), Map.of("conf/zoo.cfg", "tickTime=3000\n"));
+
+        assertNotEquals(distribution("AB".repeat(64)).identity(), new ApacheDistribution("Apache ZooKeeper", other,
+                List.of(url()), "SHA-512", "AB".repeat(64), "example.sha512", TIMEOUT, TIMEOUT, downloads).identity());
     }
 
     @Test

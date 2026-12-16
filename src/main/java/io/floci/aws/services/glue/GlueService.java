@@ -519,6 +519,7 @@ public class GlueService {
     }
 
     public Page<Table> getTables(String databaseName, Integer maxResults, String nextToken) {
+        getDatabase(databaseName);
         String prefix = normalizeName(databaseName) + ":";
         Page<Table> page = paginate(() -> tableStore.scan(key -> key.startsWith(prefix)),
                 maxResults, nextToken, 100, Table::getName, "glue-tables:" + prefix);

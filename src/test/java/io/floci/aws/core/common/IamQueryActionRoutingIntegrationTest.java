@@ -68,8 +68,9 @@ class IamQueryActionRoutingIntegrationTest {
         for (String action : List.of("CreateOpenIDConnectProvider", "GetOpenIDConnectProvider",
                 "ListOpenIDConnectProviders", "DeleteOpenIDConnectProvider",
                 "AddClientIDToOpenIDConnectProvider", "RemoveClientIDFromOpenIDConnectProvider",
-                "UpdateOpenIDConnectProviderThumbprint", "TagOpenIDConnectProvider",
-                "UntagOpenIDConnectProvider", "ListOpenIDConnectProviderTags")) {
+                "UpdateOpenIDConnectProvider", "UpdateOpenIDConnectProviderThumbprint",
+                "TagOpenIDConnectProvider", "UntagOpenIDConnectProvider",
+                "ListOpenIDConnectProviderTags")) {
             assertRoutesToIam(action);
         }
     }

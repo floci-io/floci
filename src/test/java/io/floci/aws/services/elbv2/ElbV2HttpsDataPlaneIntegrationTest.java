@@ -31,7 +31,6 @@ import org.junit.jupiter.api.TestMethodOrder;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLHandshakeException;
-import javax.net.ssl.SSLParameters;
 import javax.net.ssl.SSLSession;
 import javax.net.ssl.SSLSocket;
 import javax.net.ssl.TrustManagerFactory;
@@ -99,6 +98,7 @@ class ElbV2HttpsDataPlaneIntegrationTest {
     private static final String SHARED_CERTIFICATE_HOST = "shared.elb.localhost.localstack.cloud";
     private static final int HTTPS_PORT = 7794;
     private static final int HTTP_PORT = 7795;
+    private static final String ACCOUNT = "000000000000";
 
     private static String firstLbArn;
     private static String firstTargetGroupArn;
@@ -744,9 +744,11 @@ class ElbV2HttpsDataPlaneIntegrationTest {
     }
 
     private static void awaitPlainResponse(String host, int port, String body) {
-        await().ignoreException(ConnectException.class)
-                .atMost(Duration.ofSeconds(10)).pollInterval(Duration.ofMillis(100)).untilAsserted(() ->
-                assertPlainResponse(host, port, body));
+        ElbV2TlsReadiness.await(() -> {
+            HttpResult response = parseResponse(ElbV2TlsReadiness.plainExchange(port, 2000, requestTo(host)));
+            assertEquals(200, response.statusCode());
+            assertEquals(body, response.body());
+        });
     }
 
     @Test
@@ -1507,6 +1509,104 @@ class ElbV2HttpsDataPlaneIntegrationTest {
     }
 
     @Test
+    @Order(12)
+    void tlsListenerOnANetworkLoadBalancerDoesNotHoldItsPortAgainstAnHttpsListener() throws Exception {
+        String network = null;
+        String laterNetwork = null;
+        String targetGroup = null;
+        String tlsListener = null;
+        String laterTlsListener = null;
+        LoadBalancerRef application = null;
+        String httpsListener = null;
+        Certificate certificate = null;
+        try {
+            network = AlbFixtures.createLoadBalancer(ACCOUNT, "tls-before-https-nlb", "network");
+            targetGroup = AlbFixtures.createTargetGroup(ACCOUNT, "tls-before-https-tg", "TCP", "ip", 443);
+            application = createLoadBalancer("tls-before-https-alb");
+            certificate = requestCertificate(application.dnsName());
+            tlsListener = createNetworkListener(network, "TLS", HTTPS_PORT, certificate.getArn(), targetGroup);
+            httpsListener = createFixedResponseListener(application.arn(), "HTTPS", HTTPS_PORT,
+                    certificate.getArn(), "alb");
+
+            HttpsResult served = awaitHttps(application.dnsName(), certificate);
+            assertEquals(200, served.statusCode());
+            assertEquals("alb", served.body());
+            assertPeerCertificate(served.session(), certificate, application.dnsName());
+
+            laterNetwork = AlbFixtures.createLoadBalancer(ACCOUNT, "https-before-tls-nlb", "network");
+            laterTlsListener = createNetworkListener(laterNetwork, "TLS", HTTPS_PORT, certificate.getArn(),
+                    targetGroup);
+            assertEquals("alb", awaitHttps(application.dnsName(), certificate).body());
+        } finally {
+            deleteListener(httpsListener);
+            deleteListener(tlsListener);
+            deleteListener(laterTlsListener);
+            deleteLoadBalancer(laterNetwork);
+            if (application != null) {
+                deleteLoadBalancer(application.arn());
+            }
+            deleteLoadBalancer(network);
+            deleteTargetGroup(targetGroup);
+            if (certificate != null) {
+                acmService.deleteCertificate(certificate.getArn(), REGION);
+            }
+        }
+        awaitListenerPortClosed();
+    }
+
+    @Test
+    @Order(13)
+    void changingATcpListenerToTlsReleasesItsPortForAnHttpsListener() throws Exception {
+        String network = null;
+        String targetGroup = null;
+        String networkListener = null;
+        LoadBalancerRef application = null;
+        String httpsListener = null;
+        Certificate certificate = null;
+        try {
+            network = AlbFixtures.createLoadBalancer(ACCOUNT, "tcp-to-tls-nlb", "network");
+            targetGroup = AlbFixtures.createTargetGroup(ACCOUNT, "tcp-to-tls-tg", "TCP", "ip", 443);
+            application = createLoadBalancer("tcp-to-tls-alb");
+            certificate = requestCertificate(application.dnsName());
+            networkListener = createNetworkListener(network, "TCP", HTTPS_PORT, null, targetGroup);
+            AlbFixtures.awaitListenerSocket(HTTPS_PORT);
+
+            given().header("Authorization", AUTH)
+                    .formParam("Action", "ModifyListener").formParam("ListenerArn", networkListener)
+                    .formParam("Protocol", "TLS")
+                    .formParam("SslPolicy", "ELBSecurityPolicy-TLS13-1-2-2021-06")
+                    .formParam("Certificates.member.1.CertificateArn", certificate.getArn())
+                .when().post("/").then().statusCode(200);
+            awaitListenerPortClosed();
+
+            httpsListener = createFixedResponseListener(application.arn(), "HTTPS", HTTPS_PORT,
+                    certificate.getArn(), "after-tls");
+            HttpsResult served = awaitHttps(application.dnsName(), certificate);
+            assertEquals(200, served.statusCode());
+            assertEquals("after-tls", served.body());
+        } finally {
+            deleteListener(httpsListener);
+            deleteListener(networkListener);
+            if (application != null) {
+                deleteLoadBalancer(application.arn());
+            }
+            deleteLoadBalancer(network);
+            deleteTargetGroup(targetGroup);
+            if (certificate != null) {
+                acmService.deleteCertificate(certificate.getArn(), REGION);
+            }
+        }
+        awaitListenerPortClosed();
+    }
+
+    private static String createNetworkListener(String lbArn, String protocol, int port, String certificateArn,
+                                                String targetGroupArn) {
+        return createListener(lbArn, protocol, port, certificateArn, Map.of(
+                "Type", "forward",
+                "TargetGroupArn", targetGroupArn));
+    }
+
+    @Test
     @Order(Integer.MAX_VALUE - 2)
     void cleanupResources() {
         deleteListener(firstListenerArn);
@@ -1575,16 +1675,23 @@ class ElbV2HttpsDataPlaneIntegrationTest {
 
     private static String createFixedResponseListener(
             String lbArn, String protocol, int port, String certificateArn, String body) {
+        return createListener(lbArn, protocol, port, certificateArn, Map.of(
+                "Type", "fixed-response",
+                "FixedResponseConfig.StatusCode", "200",
+                "FixedResponseConfig.ContentType", "text/plain",
+                "FixedResponseConfig.MessageBody", body));
+    }
+
+    /** A listener whose one default action has {@code defaultAction}'s fields, each under DefaultActions.member.1. */
+    private static String createListener(String lbArn, String protocol, int port, String certificateArn,
+                                         Map<String, String> defaultAction) {
         RequestSpecification request = given()
                 .formParam("Action", "CreateListener")
                 .formParam("LoadBalancerArn", lbArn)
                 .formParam("Protocol", protocol)
                 .formParam("Port", String.valueOf(port))
-                .formParam("DefaultActions.member.1.Type", "fixed-response")
-                .formParam("DefaultActions.member.1.FixedResponseConfig.StatusCode", "200")
-                .formParam("DefaultActions.member.1.FixedResponseConfig.ContentType", "text/plain")
-                .formParam("DefaultActions.member.1.FixedResponseConfig.MessageBody", body)
                 .header("Authorization", AUTH);
+        defaultAction.forEach((field, value) -> request.formParam("DefaultActions.member.1." + field, value));
         if (certificateArn != null) {
             request.formParam("SslPolicy", "ELBSecurityPolicy-TLS13-1-2-2021-06")
                     .formParam("Certificates.member.1.CertificateArn", certificateArn);
@@ -1681,7 +1788,10 @@ class ElbV2HttpsDataPlaneIntegrationTest {
     private static HttpsResult awaitHttpsAtPort(String host, int port, Certificate... trustedCertificates) {
         HttpsResult[] result = new HttpsResult[1];
         ElbV2TlsReadiness.await(() -> {
-                    result[0] = httpsRequest(host, port, trustedCertificates);
+                    try (SSLSocket socket = ElbV2TlsReadiness.connect(
+                            () -> openTlsConnection(host, port, trustedCertificates))) {
+                        result[0] = httpsRequest(socket, host);
+                    }
                 });
         return result[0];
     }
@@ -1689,50 +1799,44 @@ class ElbV2HttpsDataPlaneIntegrationTest {
     private static void awaitHttpsMaterial(String host, int status, String body, Certificate expected,
                                           Certificate... trustedCertificates) {
         ElbV2TlsReadiness.await(() -> {
-                    HttpsResult response = httpsRequest(host, HTTPS_PORT, trustedCertificates);
-                    assertEquals(status, response.statusCode());
-                    assertEquals(body, response.body());
-                    assertPeerCertificate(response.session(), expected, host);
+                    try (SSLSocket socket = ElbV2TlsReadiness.connect(
+                            () -> openTlsConnection(host, HTTPS_PORT, trustedCertificates))) {
+                        HttpsResult response = httpsRequest(socket, host);
+                        assertEquals(status, response.statusCode());
+                        assertEquals(body, response.body());
+                        assertPeerCertificate(response.session(), expected, host);
+                    }
                 });
     }
 
     private static HttpsResult httpsRequest(String host, int port, Certificate... certificates) throws Exception {
         try (SSLSocket socket = openTlsConnection(host, port, certificates)) {
-            HttpResult response = request(socket, host);
-            return new HttpsResult(response.statusCode(), response.body(), socket.getSession());
+            return httpsRequest(socket, host);
         }
+    }
+
+    private static HttpsResult httpsRequest(SSLSocket socket, String host) throws IOException {
+        HttpResult response = request(socket, host);
+        return new HttpsResult(response.statusCode(), response.body(), socket.getSession());
     }
 
     private static SSLSocket openTlsConnection(String host, int port, Certificate... certificates) throws Exception {
-        SSLContext context = trustedContext(certificates);
-        Socket transport = new Socket();
-        try {
-            transport.connect(new InetSocketAddress("127.0.0.1", port), 2000);
-            SSLSocket socket = (SSLSocket) context.getSocketFactory().createSocket(transport, host, port, true);
-            try {
-                socket.setSoTimeout(2000);
-                SSLParameters parameters = socket.getSSLParameters();
-                parameters.setEndpointIdentificationAlgorithm("HTTPS");
-                socket.setSSLParameters(parameters);
-                socket.startHandshake();
-                return socket;
-            } catch (Exception failure) {
-                try (socket) {
-                    throw failure;
-                }
-            }
-        } catch (Exception failure) {
-            try (transport) {
-                throw failure;
-            }
-        }
+        return ElbV2TlsReadiness.openTlsConnection(trustedContext(certificates), host, port, 2000, "HTTPS");
     }
 
     private static HttpResult request(Socket socket, String host) throws IOException {
-        socket.getOutputStream().write(("GET / HTTP/1.1\r\nHost: " + host
-                + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+        socket.getOutputStream().write(requestTo(host));
         socket.getOutputStream().flush();
-        String response = new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        return parseResponse(socket.getInputStream().readAllBytes());
+    }
+
+    private static byte[] requestTo(String host) {
+        return ("GET / HTTP/1.1\r\nHost: " + host
+                + "\r\nConnection: close\r\n\r\n").getBytes(StandardCharsets.US_ASCII);
+    }
+
+    private static HttpResult parseResponse(byte[] served) {
+        String response = new String(served, StandardCharsets.UTF_8);
         int headersEnd = response.indexOf("\r\n\r\n");
         assertTrue(headersEnd >= 0, "Incomplete HTTP response: " + response);
         String statusLine = response.substring(0, response.indexOf("\r\n"));

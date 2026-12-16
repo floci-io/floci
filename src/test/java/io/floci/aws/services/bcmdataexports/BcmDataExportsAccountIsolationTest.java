@@ -1,9 +1,13 @@
 package io.floci.aws.services.bcmdataexports;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
+import io.floci.aws.services.bcmdataexports.model.DataQuery;
+import io.floci.aws.services.bcmdataexports.model.DestinationConfiguration;
 import io.floci.aws.services.bcmdataexports.model.Export;
 import io.floci.aws.services.bcmdataexports.model.ExportExecution;
+import io.floci.aws.services.bcmdataexports.model.RefreshCadence;
 import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.Test;
 
@@ -14,6 +18,8 @@ import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.containsInAnyOrder;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasKey;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.when;
 
 /**
  * Pure unit test that simulates two distinct accounts owning BCM exports and
@@ -71,6 +77,44 @@ class BcmDataExportsAccountIsolationTest {
                 "arn:aws:bcm-data-exports:us-east-1:777777777777:export/x::"
                         + exec.getExecutionId()).orElseThrow();
         assertThat(roundtrip.getCreatedBy(), equalTo("SCHEDULE"));
+    }
+
+    /** The export's ARN and its owner name the one account the create ran in, not the deployment default. */
+    @Test
+    void createExport_mintsTheArnInTheAccountThatOwnsTheExport() {
+        AccountAwareStorageBackend<Export> exportStore =
+                new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "111111111111");
+        AccountAwareStorageBackend<ExportExecution> executionStore =
+                new AccountAwareStorageBackend<>(new InMemoryStorage<>(), null, "111111111111");
+        RegionResolver resolver = spy(new RegionResolver("us-east-1", "111111111111"));
+        when(resolver.getAccountId()).thenReturn("222222222222");
+        BcmDataExportsService service = new BcmDataExportsService(exportStore, executionStore, resolver);
+
+        Export created = service.createExport(validExport("alpha"), null, "us-east-1");
+
+        AwsArnUtils.Arn arn = AwsArnUtils.parse(created.getExportArn());
+        assertThat(arn.accountId(), equalTo("222222222222"));
+        assertThat(created.getOwnerAccountId(), equalTo(arn.accountId()));
+        assertThat(arn.region(), equalTo("us-east-1"));
+        assertThat(arn.resource(), equalTo("export/alpha"));
+    }
+
+    private static Export validExport(String name) {
+        DataQuery query = new DataQuery();
+        query.setQueryStatement("SELECT 1");
+        DestinationConfiguration.S3Destination s3 = new DestinationConfiguration.S3Destination();
+        s3.setS3Bucket("exports-bucket");
+        s3.setS3Region("us-east-1");
+        DestinationConfiguration destination = new DestinationConfiguration();
+        destination.setS3Destination(s3);
+        RefreshCadence cadence = new RefreshCadence();
+        cadence.setFrequency("SYNCHRONOUS");
+        Export export = new Export();
+        export.setName(name);
+        export.setDataQuery(query);
+        export.setDestinationConfigurations(destination);
+        export.setRefreshCadence(cadence);
+        return export;
     }
 
     private static Export exportNamed(String name, String ownerAccountId) {

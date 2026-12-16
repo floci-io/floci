@@ -1,7 +1,7 @@
 package io.floci.aws.services.ec2;
 
+import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
-import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.CidrCanonicalizer;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.acm.AcmService;
@@ -258,8 +258,7 @@ public class Ec2ClientVpnService implements VpcDependencyProvider {
 
     /** {@code *.cvpn-endpoint-<id>.prod.clientvpn.<region>.<dns suffix>}, as AWS names it. */
     public static String dnsNameOf(ClientVpnEndpoint endpoint, String region) {
-        return "*." + endpoint.getClientVpnEndpointId() + ".prod.clientvpn." + region + "."
-                + AwsRegions.dnsSuffixFor(region);
+        return "*." + endpoint.getClientVpnEndpointId() + ".prod." + AwsEndpoints.host("clientvpn", region);
     }
 
     // ── Target networks ──

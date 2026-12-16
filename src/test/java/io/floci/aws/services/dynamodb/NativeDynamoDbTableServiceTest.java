@@ -124,7 +124,7 @@ class NativeDynamoDbTableServiceTest {
     private static UpdateTableRequest updateRequest(List<GsiThroughputUpdate> gsiUpdates,
                                                     List<String> replicaUpdates, TableSettings settings) {
         return new UpdateTableRequest(TABLE, null, List.of(), List.of(), List.of(), gsiUpdates,
-                List.of(), List.of(), List.of(), List.of(), replicaUpdates, settings, null);
+                List.of(), List.of(), List.of(), List.of(), replicaUpdates, settings, null, false);
     }
 
     private void assertValidationFailure(Executable call, String message) {

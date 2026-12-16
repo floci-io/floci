@@ -1,5 +1,6 @@
 package io.floci.aws.services.dynamodb;
 
+import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.DelayedTaskScheduler;
 import io.floci.aws.core.common.JsonNodes;
@@ -504,10 +505,6 @@ public class KinesisStreamingForwarder {
     }
 
     private String extractStreamName(String streamArn) {
-        int idx = streamArn.lastIndexOf('/');
-        if (idx >= 0) {
-            return streamArn.substring(idx + 1);
-        }
-        return streamArn;
+        return AwsArnUtils.isArn(streamArn) ? AwsArnUtils.parse(streamArn).resourceId() : streamArn;
     }
 }

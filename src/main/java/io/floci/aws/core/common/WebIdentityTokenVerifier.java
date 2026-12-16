@@ -5,8 +5,10 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import org.jboss.logging.Logger;
 import tools.jackson.core.JacksonException;
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.ObjectReader;
 
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -53,15 +55,22 @@ public class WebIdentityTokenVerifier {
     /** The nested member, and the flattened claim, naming the keys to set as transitive. */
     private static final String TRANSITIVE_KEYS = "transitive_tag_keys";
     private static final String FLATTENED_TRANSITIVE_CLAIM = TAGS_CLAIM + "/" + TRANSITIVE_KEYS;
+    /** What a token listing several audiences without an authorized party is refused with, AWS's message. */
+    static final String MULTIPLE_AUDIENCES =
+            "Token audience contains more than one audience while authorized party is not present";
     /** What a transitive tag key claim of any other shape is refused with, Floci's own wording. */
     static final String TRANSITIVE_KEYS_MALFORMED =
             "The web identity token's transitive tag keys do not read as an array of strings";
 
-    private final ObjectMapper objectMapper;
+    /**
+     * Reads a token's segments with their numbers exact, so a claim such as {@code 899.99999999999999} stays the
+     * fraction it is rather than rounding to a whole number through a double.
+     */
+    private final ObjectReader segmentReader;
 
     @Inject
     public WebIdentityTokenVerifier(ObjectMapper objectMapper) {
-        this.objectMapper = objectMapper;
+        this.segmentReader = objectMapper.reader().with(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS);
     }
 
     /** Thrown when a token claiming a Floci-known issuer fails verification. */
@@ -92,16 +101,35 @@ public class WebIdentityTokenVerifier {
     }
 
     /**
+     * Reads the claims without verifying the signature, for a token Floci accepts unverified. Empty when
+     * {@code token} is not a parseable JWT.
+     */
+    public Optional<JsonNode> peekClaims(String token) {
+        return parseClaims(token);
+    }
+
+    /**
      * Reads the {@code kid} header without verifying the signature: the id of the issuer's key the
      * token names as its signer. Empty when {@code token} is not a JWT or names none.
      */
     public Optional<String> peekKeyId(String token) {
-        String[] parts = token == null ? new String[0] : token.split("\\.", -1);
-        if (parts.length != 3) {
-            return Optional.empty();
-        }
-        return decodeJson(parts[0]).map(header -> JsonNodes.asText(header.path("kid"), null))
+        return peekHeader(token).map(header -> JsonNodes.asText(header.path("kid"), null))
                 .filter(kid -> kid != null && !kid.isBlank());
+    }
+
+    /**
+     * Whether {@code token} is a JWT whose header names no key: it has no {@code kid}, or a null one. A {@code kid}
+     * that is no key id (an object, an array, a blank string) names a key, one no issuer publishes.
+     */
+    public boolean namesNoKey(String token) {
+        return peekHeader(token).map(header -> header.path("kid"))
+                .filter(kid -> kid.isMissingNode() || kid.isNull()).isPresent();
+    }
+
+    /** The header of {@code token}, read without verifying the signature; empty when it is not a JWT. */
+    private Optional<JsonNode> peekHeader(String token) {
+        String[] parts = token == null ? new String[0] : token.split("\\.", -1);
+        return parts.length == 3 ? decodeJson(parts[0]) : Optional.empty();
     }
 
     /**
@@ -129,6 +157,11 @@ public class WebIdentityTokenVerifier {
      * As {@link #verify(String, RSAPublicKey, String, List)}, the token's audience read from the first of
      * {@code audienceClaims} the token sets ({@link #audienceClaim}): AWS STS reads it from {@code azp} where a
      * token sets both, as the generated {@code iam-authorized-actions.json} gives it.
+     *
+     * <p>A token that leaves the first of {@code audienceClaims} unset and lists more than one audience in the claim
+     * read in its place is refused before its audiences are matched: "AWS doesn't support JWT tokens with multiple
+     * audiences", and refuses one with "InvalidIdentityToken: Token audience contains more than one audience while
+     * authorized party is not present" (AWS Knowledge Center, How do I resolve OIDC IdP federation errors in IAM?).
      */
     public WebIdentityToken verify(String token, RSAPublicKey publicKey, String expectedIssuer,
                                    List<String> acceptedAudiences, List<String> audienceClaims)
@@ -161,7 +194,11 @@ public class WebIdentityTokenVerifier {
                     + "OIDC provider: " + issuer);
         }
 
-        List<String> audiences = readAudiences(claims, audienceClaim(claims, audienceClaims));
+        String audienceClaim = audienceClaim(claims, audienceClaims);
+        List<String> audiences = readAudiences(claims, audienceClaim);
+        if (audiences.size() > 1 && !audienceClaims.getFirst().equals(audienceClaim)) {
+            throw new InvalidTokenException(MULTIPLE_AUDIENCES);
+        }
         if (audiences.stream().noneMatch(acceptedAudiences::contains)) {
             throw new InvalidTokenException("The web identity token audience does not include "
                     + String.join(" or ", acceptedAudiences));
@@ -338,7 +375,7 @@ public class WebIdentityTokenVerifier {
     private Optional<JsonNode> decodeJson(String base64UrlSegment) {
         try {
             byte[] decoded = Base64.getUrlDecoder().decode(base64UrlSegment);
-            JsonNode node = objectMapper.readTree(decoded);
+            JsonNode node = segmentReader.readTree(decoded);
             return node != null && node.isObject() ? Optional.of(node) : Optional.empty();
         } catch (IllegalArgumentException | JacksonException e) {
             // Not base64url, or not JSON. Callers treat an empty result as "unparseable segment",

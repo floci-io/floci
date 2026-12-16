@@ -105,6 +105,19 @@ class AlarmSnsNotifierTest {
     }
 
     @Test
+    void namesThePercentileOfAPercentileAlarm() throws Exception {
+        alarm.setStatistic(null);
+        alarm.setExtendedStatistic("p99");
+        service.setAlarmState("test-alarm", "ALARM", "breached", null, REGION);
+        ArgumentCaptor<String> message = ArgumentCaptor.forClass(String.class);
+        verify(sns).publish(eq(TOPIC), isNull(), message.capture(), anyString(), eq(REGION));
+        JsonNode trigger = mapper.readTree(message.getValue()).path("Trigger");
+        assertEquals("ExtendedStatistic", trigger.path("StatisticType").asString());
+        assertEquals("p99", trigger.path("ExtendedStatistic").asString());
+        assertTrue(trigger.path("Statistic").isMissingNode());
+    }
+
+    @Test
     void disabledActionsDoNotPublish() {
         alarm.setActionsEnabled(false);
         service.setAlarmState("test-alarm", "ALARM", "breached", null, REGION);

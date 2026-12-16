@@ -35,6 +35,8 @@ import java.util.regex.Pattern;
 @ApplicationScoped
 public class MarketplaceService implements Resettable {
     private static final String CATALOG = "AWSMarketplace";
+    // How the request-resources table renders a variable no member of the request fills.
+    private static final String OPEN_ENTITY_TYPE = "*";
     private static final String REGION = "us-east-1"; // partition-literal: AWS Marketplace is commercial-only and AWS pins its APIs to these regions
     private static final Pattern CLIENT_TOKEN = Pattern.compile("[!-~]{1,64}");
     private static final Pattern CHANGE_SET_NAME = Pattern.compile("[\\w\\s+=.:@-]{1,100}");
@@ -325,6 +327,40 @@ public class MarketplaceService implements Resettable {
         }
         return AccountAwareStorageBackend.readInAccount(resourcePolicies, AwsArnUtils.parse(arn).accountId(), arn)
                 .map(JsonNodes::asText);
+    }
+
+    /**
+     * The ARN of the catalog entity an Entity ARN with its entity type open names, as a request naming an entity by
+     * its catalog and id alone gives it, and as {@link #describeEntity} reads an entity by its id in the caller's
+     * account; empty for an ARN naming its entity type, or when the ARN's account stores no entity of that id. Read in
+     * place, in the ARN's account.
+     */
+    public Optional<String> storedEntityArn(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "aws-marketplace")) {
+            return Optional.empty();
+        }
+        AwsArnUtils.Arn parsed = AwsArnUtils.parse(arn);
+        String[] parts = parsed.resource().split("/", -1);
+        if (parts.length != 3 || !CATALOG.equals(parts[0]) || !OPEN_ENTITY_TYPE.equals(parts[1])) {
+            return Optional.empty();
+        }
+        return AccountAwareStorageBackend.readInAccount(entities, parsed.accountId(), parts[2])
+                .map(entity -> JsonNodes.asText(entity.path("EntityArn")))
+                .filter(stored -> !stored.isEmpty());
+    }
+
+    /**
+     * The tags the catalog keeps on the entity or change set an ARN names, read in place in the ARN's account, which
+     * IAM's {@code aws:ResourceTag} keys take; empty for any other ARN or one the catalog does not hold.
+     */
+    public Map<String, String> storedTags(String arn) {
+        if (!AwsArnUtils.isArnFor(arn, "aws-marketplace")) {
+            return Map.of();
+        }
+        Map<String, String> found = new LinkedHashMap<>();
+        AccountAwareStorageBackend.readInAccount(tags, AwsArnUtils.parse(arn).accountId(), arn).ifPresent(list ->
+                list.forEach(tag -> found.put(JsonNodes.asText(tag.path("Key")), JsonNodes.asText(tag.path("Value")))));
+        return found;
     }
 
     public ObjectNode getResourcePolicy(String arn, String region) {

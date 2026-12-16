@@ -1,0 +1,41 @@
+{
+  "_source": {
+    "namespace": "config",
+    "pages": [
+      "https://docs.aws.amazon.com/config/latest/APIReference/API_RemediationConfiguration.html",
+      "https://docs.aws.amazon.com/config/latest/developerguide/remediation.html",
+      "https://docs.aws.amazon.com/config/latest/APIReference/API_StaticValue.html",
+      "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-variables.html",
+      "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-troubleshooting.html"
+    ],
+    "fetcher": "tools/aws/fetch_member_roles.py",
+    "retrieved": "2026-12-09",
+    "note": "Each member's description on its API reference page, copied as it stands, and the sentence of it saying what the member names (sentence), with the sentence of another page or entry it joins (guideSentence): a member naming no role the request passes (passesNone), one naming a role the rule does not read (namesRole), or one whose role goes to the services the trust policies on its role's page name (trustedBy), with that page's title and its sentence joining the description. A member naming an Automation runbook, whose assumeRole is the role starting it passes (checkSentence): a constant ARN, or the runbook parameter it names, as the request's parameters or else the runbook's default give it, by the members beside it giving the runbook's version and parameters and the path in a structured parameter value to its values (namesRunbook, runbook)."
+  },
+  "members": [
+    {
+      "type": "RemediationConfiguration",
+      "member": "TargetId",
+      "page": "https://docs.aws.amazon.com/config/latest/APIReference/API_RemediationConfiguration.html",
+      "description": "Target ID is the name of the SSM document.",
+      "sentence": "Target ID is the name of the SSM document.",
+      "guidePage": "https://docs.aws.amazon.com/config/latest/developerguide/remediation.html",
+      "guideSentence": "AWS Config applies remediation using AWS Systems Manager Automation documents .",
+      "runbook": {
+        "version": "TargetVersion",
+        "versionSentence": "Version of the target. For example, version of the SSM document.",
+        "parameters": "Parameters",
+        "parametersSentence": "An object of the RemediationParameterValue.",
+        "values": "StaticValue.Values",
+        "valuesPage": "https://docs.aws.amazon.com/config/latest/APIReference/API_StaticValue.html",
+        "valuesSentence": "A list of values. For example, the ARN of the assumed role.",
+        "page": "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-variables.html",
+        "constantSentence": "Constant ARN assumeRole at creation.",
+        "parameterSentence": "Runbook parameter supplied for AssumeRole when the automation is started. Must be defined in the parameter list of the runbook.",
+        "checkPage": "https://docs.aws.amazon.com/systems-manager/latest/userguide/automation-troubleshooting.html",
+        "checkSentence": "The user attempting to start the automation doesn't have PassRole permission for the assume role."
+      },
+      "namesRunbook": true
+    }
+  ]
+}

@@ -16,7 +16,11 @@ reference cannot:
   Pipes uses the IAM role that you specify on the pipe"), one the request takes away ("Zero or more IAM roles in ARN
   format to disassociate from the cluster"), one the request names as the default of the roles it holds ("the IAM role
   that was set as default for the cluster"), or a role that is no IAM role at all ("The Snowflake role you wish to
-  configure", "The Amazon Redshift system-defined roles that an IdP group can grant").
+  configure", "The Amazon Redshift system-defined roles that an IdP group can grant", or a QuickSight data source's
+  "DatabaseAccessControlRole", for which "the default Snowflake role is used"). A member holding others holds none
+  when it is a list the request's own parameters are only compared with ("The API operation compares the
+  DataSourceParameters structure that's in the request with the structures in the AlternateDataSourceParameters
+  allow list"), every role under it left out.
 - A member the rule does not read names one (`namesRole`), by its description ("This is the ARN of the IAM role in
   your AWS account that Amazon Cognito will use to send SMS messages"), the description of a key of the map it is
   ("The LAUNCH_ROLE key accepts role ARNs"), or a guide's page ("The IAM role that defines the view must have ... The
@@ -24,6 +28,13 @@ reference cannot:
 - A member the rule does not read names an instance profile, whose role is the one passed (`namesInstanceProfile`), by
   its description ("The Amazon Resource Name (ARN) of the instance profile") and the IAM user guide's "Use an instance
   profile to pass an IAM role to an EC2 instance".
+- A member names an Automation runbook, whose assumeRole is the role passed (`namesRunbook`): a constant ARN, or the
+  runbook parameter it names, as the request's parameters or else the runbook's default give it. The Systems Manager
+  guide's Automation variables page names those two forms ("Constant ARN assumeRole at creation", "Runbook parameter
+  supplied for AssumeRole when the automation is started"), its troubleshooting page says starting an automation needs
+  iam:PassRole on that role ("The user attempting to start the automation doesn't have PassRole permission for the
+  assume role"), and the members beside it give the runbook's version and parameters (`runbook`), each by its entry, with the path in
+  a structured parameter value to the values it gives (Config's StaticValue.Values, "the ARN of the assumed role").
 - A member the rule does not read names an ECS task definition, whose roles are the ones passed (`namesTaskDefinition`),
   by its description ("The family and revision (family:revision) or full ARN of the task definition to run") and the
   ECS developer guide's "you must add iam:PassRole permissions for each task execution role, task role, or task role
@@ -53,7 +64,14 @@ reference cannot:
   cannot modify PermissionModel if there are stack instances associated with your stack set").
 - A member holding a JSON document one of whose keys names a role (`document`): a CloudWatch Logs subscription
   filter policy's "RoleArn The ARN of an IAM role that grants CloudWatch Logs permissions to deliver ingested log
-  events to the destination stream", and a Service Catalog launch constraint's `RoleArn` and `LocalRoleName`.
+  events to the destination stream", and a Service Catalog launch constraint's `RoleArn` and `LocalRoleName`. A
+  document its member's own sentence says may be YAML is read as YAML while another member of the request holds the
+  value that member's entry lists for it, and as JSON otherwise (`documentYamlWhen`), as an SSM document's content
+  ("The content for the new SSM document in JSON or YAML format") is in the format its `DocumentFormat` names ("The
+  document format can be JSON, YAML, or TEXT. JSON is the default format."). Its Automation runbook's constant
+  `assumeRole` is the role the Automation variables page says the request is checked for ("Constant ARN assumeRole at
+  creation. An authorization check is performed to verify that the calling user is permitted to pass the given
+  assumeRole").
 - A member naming a role only when another member of the request holds a value its entry lists (`when`), as
   SetTopicAttributes' `AttributeValue` does when its `AttributeName` is one of the delivery status roles the
   AttributeName entry lists ("HTTPSuccessFeedbackRoleArn – Indicates successful message delivery status"), and, on
@@ -64,11 +82,23 @@ reference cannot:
   ARN of the IAM role that grants access to the S3 bucket where you want to store your audit logs."
 - The service a member's role goes to, where the reference passes an operation's roles to several (`trustedBy`): the
   service principals the trust policies on the guide's page of that role name ("Create the CodePipeline service role
-  (CLI)", `"Service": "codepipeline.amazonaws.com"`).
+  (CLI)", `"Service": "codepipeline.amazonaws.com"`), for a member the rule reads or one it does not (`namesRole` with
+  the role's page), as an Automation runbook's assumeRole goes to the service its page's trust policy names ("Use the
+  following procedure to create a service role (or assume role) for Systems Manager Automation").
 - A service the reference passes a namespace's roles to that serves its preview environment at an endpoint of its own
   (`previews`): "To create an instance in the Database Preview Environment using the RDS API or the AWS CLI, use the
   following endpoint. rds-preview.us-east-2.amazonaws.com". The endpoint is the service's name, a Region and
   amazonaws.com, so the service is the name before the Region: `rds-preview`.
+- The Automation runbooks AWS owns, whose content Floci holds no copy of, with the parameter naming the role each runs
+  with (`ownedRunbooks`). The Systems Manager Automation Runbook Reference describes each, one page to a runbook its
+  table of contents lists ("This reference includes topics that describe each of the Systems Manager runbooks that are
+  owned by AWS, AWS Support, and AWS Config"). A runbook's role parameter is the one its page describes as the role
+  that allows Automation to perform the actions on your behalf, as the Automation variables page's example runbook
+  names the parameter it describes so in its `assumeRole` ("assumeRole: '{{AutomationAssumeRole}}'", "The ARN of the
+  role that allows Automation to perform the actions on your behalf").
+- The Automation system variables a runbook names the account and the partition it runs in by (`runbookVariables`),
+  as the Automation variables page's table of system variables describes them ("global:ACCOUNT_ID: The AWS account ID
+  of the user or role in which Automation runs").
 
 Each member is declared below by the page and entry describing it (by the entry's id, or on a page whose entries carry
 none, as the Redshift API reference's do, by the term it is listed under) and the literal sentence saying it, each
@@ -84,12 +114,18 @@ Run from anywhere in the repo:
 from __future__ import annotations
 
 import argparse
+import html
 import json
 import re
 import sys
+import time
+import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import urljoin, urlsplit
 
 from fetch_batch_roles import SERVICE_RE, body, code, statements, text, trusted_by
 
@@ -102,6 +138,8 @@ CLOUDFORMATION_GUIDE = "https://docs.aws.amazon.com/AWSCloudFormation/latest/Use
 AUTOSCALING_GUIDE = "https://docs.aws.amazon.com/autoscaling/ec2/userguide/"
 BUDGETS = "https://docs.aws.amazon.com/aws-cost-management/latest/APIReference/"
 CODEPIPELINE = "https://docs.aws.amazon.com/codepipeline/latest/APIReference/"
+CONFIG = "https://docs.aws.amazon.com/config/latest/APIReference/"
+CONFIG_GUIDE = "https://docs.aws.amazon.com/config/latest/developerguide/"
 CODEPIPELINE_GUIDE = "https://docs.aws.amazon.com/codepipeline/latest/userguide/"
 COGNITO = "https://docs.aws.amazon.com/cognito-user-identity-pools/latest/APIReference/"
 DMS = "https://docs.aws.amazon.com/dms/latest/APIReference/"
@@ -110,6 +148,7 @@ ECS = "https://docs.aws.amazon.com/AmazonECS/latest/APIReference/"
 ECS_GUIDE = "https://docs.aws.amazon.com/AmazonECS/latest/developerguide/"
 FIREHOSE = "https://docs.aws.amazon.com/firehose/latest/APIReference/"
 LOGS = "https://docs.aws.amazon.com/AmazonCloudWatchLogs/latest/APIReference/"
+MARKETPLACE = "https://docs.aws.amazon.com/marketplace-catalog/latest/api-reference/"
 GLUE = "https://docs.aws.amazon.com/glue/latest/webapi/"
 GLUE_GUIDE = "https://docs.aws.amazon.com/glue/latest/dg/"
 IAM_GUIDE = "https://docs.aws.amazon.com/IAM/latest/UserGuide/"
@@ -118,6 +157,8 @@ OPENSEARCH = "https://docs.aws.amazon.com/opensearch-service/latest/APIReference
 OPENSEARCH_GUIDE = "https://docs.aws.amazon.com/opensearch-service/latest/developerguide/"
 PIPES = "https://docs.aws.amazon.com/eventbridge/latest/pipes-reference/"
 PIPES_GUIDE = "https://docs.aws.amazon.com/eventbridge/latest/userguide/"
+QUICK_GUIDE = "https://docs.aws.amazon.com/quick/latest/userguide/"
+QUICKSIGHT = "https://docs.aws.amazon.com/quicksight/latest/APIReference/"
 RDS = "https://docs.aws.amazon.com/AmazonRDS/latest/APIReference/"
 RDS_GUIDE = "https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/"
 REDSHIFT = "https://docs.aws.amazon.com/redshift/latest/APIReference/"
@@ -135,7 +176,7 @@ VPC_GUIDE = "https://docs.aws.amazon.com/vpc/latest/userguide/"
 
 # What each kind of declaration says of its member.
 READS = ("passesNone", "namesRole", "namesInstanceProfile", "namesTaskDefinition", "namesLaunchTemplate",
-         "namesInstance", "sameRoleAs", "trustedBy")
+         "namesInstance", "namesRunbook", "sameRoleAs", "trustedBy")
 
 # Each namespace's members, each by the request's own member of an operation (`operation`) or a member of a type a
 # request holds (`type`), and for a map, the key whose value names the role (`key`): the page and entry describing it
@@ -156,7 +197,35 @@ STACK_SET_DEFAULT = {"page": CLOUDFORMATION_GUIDE + "stacksets-prereqs-self-mana
                      "unlessHolds": {"member": "PermissionModel", "value": "SERVICE_MANAGED", "term": "PermissionModel",
                                      "says": r"With service-managed permissions, StackSets automatically creates the IAM "
                                              r"roles required to deploy to accounts managed by AWS Organizations\."}}
+# A runbook's assumeRole is the role a request running it passes: the Systems Manager guide's Automation variables page
+# checks a constant ARN and takes a runbook parameter the request supplies, which the runbook declares.
+RUNBOOK = {"page": SSM_GUIDE + "automation-variables.html",
+           "constant": r"Constant ARN assumeRole at creation\.",
+           "parameter": r"Runbook parameter supplied for AssumeRole when the automation is started\. Must be defined "
+                        r"in the parameter list of the runbook\.",
+           "check": {"page": SSM_GUIDE + "automation-troubleshooting.html",
+                     "says": r"The user attempting to start the automation doesn't have PassRole permission for the "
+                             r"assume role\."}}
 DECLARATIONS: dict[str, tuple[dict, ...]] = {
+    "aws-marketplace": (
+        # A single-AMI product's new version names the role AWS Marketplace reads each AMI with, deep in the details of
+        # the change adding its delivery options, as the Catalog API's request example gives them, whether the change
+        # gives its details as a string or as a JSON value.
+        *({"type": "Change", "member": member, "reads": "namesRole", "page": MARKETPLACE + "API_Change.html",
+           "entry": f"AWSMarketplaceService-Type-Change-{member}", "says": says, "document": key,
+           "documentIn": {"page": MARKETPLACE + "ami-products.html",
+                          "says": r"AccessRoleArn \(string\) – IAM role Amazon Resource Name \(ARN\) used by AWS "
+                                  r"Marketplace ?to access the provided AMI\."},
+           "when": {"member": "ChangeType", "value": "AddDeliveryOptions",
+                    "example": {"page": MARKETPLACE + "ami-products.html", "document": "DetailsDocument"}}}
+          for member, says in (
+              ("Details", r"This object contains details specific to the change type of the requested change\."),
+              ("DetailsDocument", r"Alternative field that accepts a JSON value instead of a string for ChangeType "
+                                  r"details\."))
+          for key in ("DeliveryOptions[].Details.AmiDeliveryOptionDetails.AmiSource.AccessRoleArn",
+                      "DeliveryOptions[].Details.DeploymentTemplateDeliveryOptionDetails.TemplateSources[].AmiSource."
+                      "AccessRoleArn")),
+    ),
     "autoscaling": (
         {"operation": "CreateLaunchConfiguration", "member": "IamInstanceProfile", "reads": "namesInstanceProfile",
          "page": AUTOSCALING + "API_CreateLaunchConfiguration.html", "term": "IamInstanceProfile",
@@ -390,6 +459,22 @@ DECLARATIONS: dict[str, tuple[dict, ...]] = {
               ("UpdateService", r"The family and revision \(\s*family:revision\s*\) or full ARN of the task definition "
                                 r"to run in your service\."),
               ("CreateTaskSet", r"The task definition for the tasks in the task set to use\."))),
+        # A daemon runs the tasks of the daemon task definition it names, whose task execution role the daemon task
+        # definition guide has the reader select as ecsTaskExecutionRole, the role the task execution role page creates.
+        *({"operation": operation, "member": "daemonTaskDefinitionArn", "reads": "namesTaskDefinition",
+           "page": ECS + f"API_{operation}.html", "entry": f"ECS-{operation}-request-daemonTaskDefinitionArn",
+           "says": says,
+           "guide": {"page": ECS_GUIDE + "managed-daemons-task-definitions.html",
+                     "says": r"For Task execution role ?, select ecsTaskExecutionRole ?\."},
+           "rolePage": ECS_GUIDE + "task_execution_IAM_role.html",
+           "roleTitle": r"^Amazon ECS task execution IAM role - ",
+           "roleSays": r"Create an IAM role named ecsTaskExecutionRole using the trust policy created in the previous "
+                       r"step\."}
+          for operation, says in (
+              ("CreateDaemon", r"The Amazon Resource Name \(ARN\) of the daemon task definition to use for the "
+                               r"daemon\."),
+              ("UpdateDaemon", r"The Amazon Resource Name \(ARN\) of the daemon task definition to use for the "
+                               r"updated daemon\."))),
     ),
     "es": (
         {"type": "SAMLOptionsInput", "member": "MasterBackendRole", "reads": "passesNone",
@@ -399,6 +484,14 @@ DECLARATIONS: dict[str, tuple[dict, ...]] = {
          "guide": {"page": OPENSEARCH_GUIDE + "saml.html",
                    "says": r"If you add admins to the SAML master backend role field, any user that belongs to the "
                            r"admins group receives full permissions\."}},
+        # An OpenSearch UI application's IAM Identity Center role, which the IAM policy reference passes to the
+        # application.
+        {"type": "IamIdentityCenterOptionsInput", "member": "iamRoleForIdentityCenterApplicationArn",
+         "reads": "namesRole", "page": OPENSEARCH + "API_IamIdentityCenterOptionsInput.html",
+         "entry": "opensearchservice-Type-IamIdentityCenterOptionsInput-iamRoleForIdentityCenterApplicationArn",
+         "says": r"The ARN of the IAM role associated with the IAM Identity Center application\.",
+         "guide": {"page": OPENSEARCH_GUIDE + "application-iam-policy-reference.html",
+                   "says": r"iam:PassRole Pass the IAM role to the AWS IAM Identity Center application"}},
     ),
     "firehose": (
         {"type": "SnowflakeRoleConfiguration", "member": "SnowflakeRole", "reads": "passesNone",
@@ -437,6 +530,15 @@ DECLARATIONS: dict[str, tuple[dict, ...]] = {
                            r"iam:PassRole permission for AWS Glue and Lake Formation\."}},
     ),
     "logs": (
+        {"operation": "CreateImportTask", "member": "importRoleArn", "reads": "trustedBy",
+         "page": LOGS + "API_CreateImportTask.html", "entry": "CWL-CreateImportTask-request-importRoleArn",
+         "says": r"The ARN of the IAM role that grants CloudWatch Logs permission to import from the CloudTrail Lake "
+                 r"Event Data Store\.",
+         "guide": {"page": LOGS + "API_CreateImportTask.html",
+                   "says": r"The API caller must have permissions to access the data in the provided source and to "
+                           r"perform iam:PassRole on the provided import role"},
+         "rolePage": LOGS + "API_CreateImportTask.html",
+         "roleSays": r'The provided IAM role must trust the "cloudtrail\.amazonaws\.com" principal'},
         {"operation": "PutAccountPolicy", "member": "policyDocument", "document": "RoleArn", "reads": "namesRole",
          "when": {"member": "policyType", "value": "SUBSCRIPTION_FILTER_POLICY",
                   "entry": "CWL-PutAccountPolicy-request-policyType"},
@@ -459,6 +561,32 @@ DECLARATIONS: dict[str, tuple[dict, ...]] = {
                                  r"task\."),
             ("TaskRoleArn", r"The Amazon Resource Name \(ARN\) of the IAM role that containers in this task can "
                             r"assume\."))),
+    "quicksight": (
+        # A data source's database access control role is a role of the database it connects to, whose default the
+        # database takes when the request names none.
+        *({"type": f"{engine}Parameters", "member": "DatabaseAccessControlRole", "reads": "passesNone",
+           "page": QUICKSIGHT + f"API_{engine}Parameters.html",
+           "entry": f"QS-Type-{engine}Parameters-DatabaseAccessControlRole",
+           "says": r"The database access control role\.",
+           "guide": {"page": QUICK_GUIDE + f"connecting-to-{engine.lower()}.html",
+                     "says": r"Tables are displayed based on the role used in the DatabaseAccessControlRole parameter "
+                             r"that is passed in a CreateDataSource API call\. If this parameter is not defined when "
+                             rf"the data source connection is created, the default {engine} role is used\."}}
+          for engine in ("Snowflake", "Starburst")),
+        # A cross-account Athena data source's consumer account role is one its RoleArn assumes.
+        {"type": "AthenaParameters", "member": "ConsumerAccountRoleArn", "reads": "passesNone",
+         "page": QUICKSIGHT + "API_AthenaParameters.html",
+         "entry": "QS-Type-AthenaParameters-ConsumerAccountRoleArn",
+         "says": r"Provide this along with RoleArn to enable role-chaining, where Amazon Quick Sight first assumes the "
+                 r"RoleArn and then assumes the ConsumerAccountRoleArn to access Athena resources\."},
+        # The alternate parameters of a data source's credentials are an allow list the request's own parameters are
+        # compared with, so the roles in them are none the request passes.
+        {"type": "CredentialPair", "member": "AlternateDataSourceParameters", "reads": "passesNone",
+         "page": QUICKSIGHT + "API_CredentialPair.html",
+         "entry": "QS-Type-CredentialPair-AlternateDataSourceParameters",
+         "says": r"The API operation compares the DataSourceParameters structure that's in the request with the "
+                 r"structures in the AlternateDataSourceParameters allow list\."},
+    ),
     # The rule reads RDS's members itself; its source gives the service of its preview environment (PREVIEWS).
     "rds": (
         # An option's settings name a role in the value of the setting named IAM_ROLE_ARN, as SQL Server's audit and
@@ -608,7 +736,65 @@ DECLARATIONS: dict[str, tuple[dict, ...]] = {
          "says": r"DeliveryStatusIAMRole – The ARN of the IAM role that allows Amazon SNS to write logs about SMS "
                  r"deliveries in CloudWatch Logs\."},
     ),
+    "config": (
+        # A remediation runs the Automation runbook its TargetId names, with the static values its parameters give.
+        {"type": "RemediationConfiguration", "member": "TargetId", "reads": "namesRunbook",
+         "page": CONFIG + "API_RemediationConfiguration.html", "entry": "config-Type-RemediationConfiguration-TargetId",
+         "says": r"Target ID is the name of the SSM document\.",
+         "runbook": {"version": ("TargetVersion", r"Version of the target\. For example, version of the SSM "
+                                                  r"document\."),
+                     "parameters": ("Parameters", r"An object of the RemediationParameterValue\."),
+                     "values": {"path": "StaticValue.Values", "page": CONFIG + "API_StaticValue.html",
+                                "entry": "config-Type-StaticValue-Values",
+                                "says": r"A list of values\. For example, the ARN of the assumed role\."}},
+         "guide": {"page": CONFIG_GUIDE + "remediation.html",
+                   "says": r"AWS Config applies remediation using AWS Systems Manager Automation documents ?\."}},
+    ),
     "ssm": (
+        # An automation runs the runbook its DocumentName names, and a change request each of its runbooks.
+        {"operation": "StartAutomationExecution", "member": "DocumentName", "reads": "namesRunbook",
+         "page": SSM + "API_StartAutomationExecution.html",
+         "entry": "systemsmanager-StartAutomationExecution-request-DocumentName",
+         "says": r"The name of the SSM document to run\.",
+         "runbook": {"version": ("DocumentVersion", r"The version of the Automation runbook to use for this "
+                                                    r"execution\."),
+                     "parameters": ("Parameters", r"A key-value map of execution parameters, which match the declared "
+                                                  r"parameters in the Automation runbook\.")},
+         "guide": {"page": SSM_GUIDE + "automation-troubleshooting.html",
+                   "says": r"The user attempting to start the automation doesn't have PassRole permission for the "
+                           r"assume role\."}},
+        {"type": "Runbook", "member": "DocumentName", "reads": "namesRunbook", "page": SSM + "API_Runbook.html",
+         "entry": "systemsmanager-Type-Runbook-DocumentName",
+         "says": r"The name of the Automation runbook used in a runbook workflow\.",
+         "runbook": {"version": ("DocumentVersion", r"The version of the Automation runbook used in a runbook "
+                                                    r"workflow\."),
+                     "parameters": ("Parameters", r"The key-value map of execution parameters, which were supplied "
+                                                  r"when calling StartChangeRequestExecution ?\.")}},
+        # An Automation runbook's content names, as a constant ARN, the role it runs with, which creating the runbook is
+        # checked for; its trust policy is for Systems Manager.
+        {"operation": "CreateDocument", "member": "Content", "reads": "namesRole",
+         "page": SSM + "API_CreateDocument.html", "entry": "systemsmanager-CreateDocument-request-Content",
+         "says": r"The content for the new SSM document in JSON or YAML format\.", "document": "assumeRole",
+         "documentIn": {"page": RUNBOOK["page"],
+                        "says": r"Constant ARN assumeRole at creation\. An authorization check is performed to verify "
+                                r"that the calling user is permitted to pass the given assumeRole ?\."},
+         "when": {"member": "DocumentType", "value": "Automation",
+                  "entry": "systemsmanager-CreateDocument-request-DocumentType"},
+         "documentYamlWhen": {"member": "DocumentFormat", "value": "YAML",
+                              "entry": "systemsmanager-CreateDocument-request-DocumentFormat",
+                              "says": r"The document format can be JSON, YAML, or TEXT\. JSON is the default format\."},
+         "rolePage": SSM_GUIDE + "automation-setup-iam.html",
+         "roleSays": r"Use the following procedure to create a service role \(or assume role ?\) for Systems Manager "
+                     r"Automation\."},
+        # The Default Host Management Configuration's setting names the role EC2 instances are managed with, by name.
+        {"operation": "UpdateServiceSetting", "member": "SettingValue", "reads": "namesRole",
+         "page": SSM + "API_UpdateServiceSetting.html", "entry": "systemsmanager-UpdateServiceSetting-request-SettingValue",
+         "says": r"For /ssm/managed-instance/default-ec2-instance-management-role ?, enter the name of an IAM role\.",
+         "when": {"member": "SettingId", "value": "/ssm/managed-instance/default-ec2-instance-management-role",
+                  "entry": "systemsmanager-UpdateServiceSetting-request-SettingId"},
+         "guide": {"page": SSM_GUIDE + "fleet-manager-default-host-management-configuration.html",
+                   "says": r"Additionally, you must have permissions for the iam:PassRole permission for the "
+                           r"AWSSystemsManagerDefaultEC2InstanceManagementRole IAM role\."}},
         {"type": "TargetLocation", "member": "ExecutionRoleName", "reads": "passesNone",
          "page": SSM + "API_TargetLocation.html", "entry": "systemsmanager-Type-TargetLocation-ExecutionRoleName",
          "says": r"If not specified, the default value is (?P<role>[A-Za-z0-9+=,.@_-]+) \.",
@@ -646,12 +832,13 @@ def description(page: str, url: str, entry: str | None = None, term: str | None 
 
 def listed_values(page: str, url: str, entry: str | None = None, term: str | None = None) -> list[str]:
     """The values an entry lists: each name it gives with a dash, as SNS's AttributeName entry does, each list item
-    that is a value alone, as CreateConstraint's Type entry lists LAUNCH, and those under its "Valid Keys" or "Valid
+    that is a value alone, as CreateConstraint's Type entry lists LAUNCH and SSM's UpdateServiceSetting SettingId entry
+    lists /ssm/managed-instance/default-ec2-instance-management-role, and those under its "Valid Keys" or "Valid
     Values"."""
     markup = entry_markup(page, url, entry, term)
     shown = text(markup)
     values = re.findall(r"(?<![A-Za-z0-9<>])([A-Za-z][A-Za-z0-9_]*) –", shown)
-    values += re.findall(r"<li\b[^>]*>\s*<p>\s*<code\b[^>]*>([A-Za-z][A-Za-z0-9_]*)</code>\s*</p>\s*</li>", markup)
+    values += re.findall(r"<li\b[^>]*>\s*<p>\s*<code\b[^>]*>([^<\s]+)</code>\s*</p>\s*</li>", markup)
     match = re.search(r"Valid (?:Keys|Values):\s*(?P<values>[A-Za-z0-9_]+(?:\s*\|\s*[A-Za-z0-9_]+)*)", shown)
     if match is not None:
         values += re.split(r"\s*\|\s*", match.group("values"))
@@ -755,8 +942,17 @@ def read_member(declared: dict, fetch) -> dict:
         when = declared["when"]
         where = ({name: when[name] for name in ("entry", "term") if name in when}
                  or {name: declared[name] for name in ("entry", "term") if name in declared})
-        listed = when.get("page", url)
-        if "table" in when:
+        listed = when.get("page", when.get("example", {}).get("page", url))
+        if "example" in when:
+            # The value is one a request example of the page gives the other member, in a structure whose document
+            # member holds the member's key, as the Catalog API's AddDeliveryOptions example holds AccessRoleArn.
+            example = when["example"]
+            if declared.get("document") not in example_paths(fetch(listed), when["member"], when["value"],
+                                                             example["document"], declared.get("document", "")):
+                raise ValueError(f"{listed}'s request examples give no {when['member']} {when['value']} whose "
+                                 f"{example['document']} holds {declared.get('document')}")
+            found["whenExample"] = example["document"]
+        elif "table" in when:
             row = table_row(fetch(listed), listed, when["table"], when["value"])
             found["whenSentence"] = sentence(when["says"], row[-1], f"{listed}'s table {when['table']} row "
                                              f"{when['value']}").group(0)
@@ -777,10 +973,34 @@ def read_member(declared: dict, fetch) -> dict:
     if "document" in declared:
         # The member holds a JSON document whose key names the role, as PutAccountPolicy's policyDocument does by
         # "RoleArn The ARN of an IAM role that grants CloudWatch Logs permissions"; the sentence names the key.
-        if re.search(r"(?<![A-Za-z0-9_])" + re.escape(declared["document"]) + r"(?![A-Za-z0-9_])",
-                     said.group(0)) is None:
-            raise ValueError(f"{url}'s sentence {said.group(0)!r} does not name the key {declared['document']}")
+        # A key deep in the document may be one a page of the document's own describes (`documentIn`), as the Catalog
+        # API's single-AMI page describes AccessRoleArn, its sentence then naming the key's last step.
+        key = re.sub(r"\[[^\]]*\]|\{[^}]*\}", "", declared["document"].rsplit(".", 1)[-1])
+        named = said.group(0)
+        if "documentIn" in declared:
+            within = declared["documentIn"]
+            named = sentence(within["says"], text(body(fetch(within["page"]))), within["page"]).group(0)
+            found.update({"documentPage": within["page"], "documentSentence": named})
+        if re.search(r"(?<![A-Za-z0-9_])" + re.escape(key) + r"(?![A-Za-z0-9_])", named) is None:
+            raise ValueError(f"{url}'s sentence {named!r} does not name the key {key}")
         found["document"] = declared["document"]
+        if "documentYamlWhen" in declared:
+            # The document is YAML while another member of the request holds the value its entry lists for that format,
+            # and JSON otherwise, as an SSM document's content is in the format its DocumentFormat names: "The document
+            # format can be JSON, YAML, or TEXT. JSON is the default format." The member's own sentence must say it may
+            # be YAML: "The content for the new SSM document in JSON or YAML format".
+            yaml_when = declared["documentYamlWhen"]
+            where = f"{url}'s entry {yaml_when.get('entry', yaml_when.get('term'))}"
+            shown = description(fetch(url), url, yaml_when.get("entry"), yaml_when.get("term"))
+            said_format = sentence(yaml_when["says"], shown, where)
+            if yaml_when["value"] not in listed_values(fetch(url), url, yaml_when.get("entry"), yaml_when.get("term")):
+                raise ValueError(f"{where} does not list {yaml_when['value']}")
+            if re.search(r"\bYAML\b", said.group(0)) is None:
+                raise ValueError(f"{url}'s sentence {said.group(0)!r} does not say the document may be YAML")
+            found.update({"documentYamlWhen": {yaml_when["member"]: yaml_when["value"]},
+                          "documentYamlWhenSentence": said_format.group(0)})
+    elif "documentYamlWhen" in declared:
+        raise ValueError(f"{declared['member']} says when its document is YAML, but holds no document")
     if "unless" in declared:
         # The member names nothing while the request names another member a page says overrides what it takes, as a
         # launch configuration made from an instance takes the instance's profile unless it names one itself.
@@ -849,7 +1069,9 @@ def read_member(declared: dict, fetch) -> dict:
         shown = description(page, guide["page"], guide["entry"]) if "entry" in guide else text(body(page))
         pattern = guide["says"].format(**{name: re.escape(value) for name, value in said.groupdict().items()})
         found.update({"guidePage": guide["page"], "guideSentence": sentence(pattern, shown, guide["page"]).group(0)})
-    if declared["reads"] in ("trustedBy", "namesTaskDefinition"):
+    if declared["reads"] in ("trustedBy", "namesTaskDefinition") or "rolePage" in declared:
+        # The services the role goes to, by the trust policies of its page: a member the rule reads by its name, one
+        # naming a task definition, or one the rule does not read, as an Automation runbook's assumeRole.
         page = fetch(declared["rolePage"])
         title = re.search(r"<title>(?P<title>.*?)</title>", page, re.S)
         title = text(title.group("title")) if title else ""
@@ -863,8 +1085,23 @@ def read_member(declared: dict, fetch) -> dict:
         if "roleSays" in declared:
             found["roleSentence"] = sentence(declared["roleSays"], text(body(page)), declared["rolePage"]).group(0)
         found["trustedBy"] = sorted(services)
+    if ("runbook" in declared) != (declared["reads"] == "namesRunbook"):
+        raise ValueError(f"{declared['member']} names a runbook without the members beside it giving its version and "
+                         f"parameters, or gives them without naming one")
+    if "runbook" in declared:
+        found["runbook"] = read_runbook(declared, fetch)
     if declared["reads"] not in ("trustedBy", "sameRoleAs"):
         found[declared["reads"]] = True
+    if declared["reads"] == "namesTaskDefinition":
+        # The kind of task definition the member names, by the resource its name gives and its sentence says: RunTask's
+        # taskDefinition a task-definition ("full ARN of the task definition to run"), CreateDaemon's
+        # daemonTaskDefinitionArn a daemon-task-definition ("ARN of the daemon task definition").
+        kind = "-".join(word.lower() for word in re.findall(r"[A-Z]?[a-z0-9]+", re.sub(r"Arn$", "",
+                                                                                         declared["member"])))
+        if re.search(r"\b" + kind.replace("-", " ") + r"\b", said.group(0)) is None:
+            raise ValueError(f"{url}'s sentence for {declared['member']} does not name a {kind.replace('-', ' ')}: "
+                             f"its wording changed")
+        found["namesTaskDefinition"] = kind
     return found
 
 
@@ -912,6 +1149,111 @@ CHECKS: dict[str, dict] = {
                             r"the ec2:RunInstances and iam:PassRole actions\.",
                     "reads": "namesLaunchTemplate"},
 }
+# A namespace whose role source gives the Automation runbooks AWS owns, by the runbook reference describing each
+# (`page`, `says`), one page to a runbook its table of contents (`contents`) lists: the parameter a runbook's page
+# describes in a sentence matching `parameterSays`, which the example runbook on `rolePage` shows is the one its
+# assumeRole names (`roleNamed`), describing it in a sentence matching `roleSays`.
+RUNBOOK_REFERENCE = "https://docs.aws.amazon.com/systems-manager-automation-runbooks/latest/userguide/"
+OWNED_RUNBOOKS: dict[str, dict] = {
+    "ssm": {"contents": RUNBOOK_REFERENCE + "toc-contents.json",
+            "page": RUNBOOK_REFERENCE + "automation-runbook-reference.html",
+            "says": r"This reference includes topics that describe each of the Systems Manager runbooks that are owned "
+                    r"by AWS, AWS Support, and AWS Config\.",
+            "rolePage": RUNBOOK["page"],
+            "roleNamed": r"assumeRole: '\{\{ ?(?P<parameter>[A-Za-z0-9_]+) ?\}\}'",
+            "roleSays": r"The ARN of the role that allows Automation to perform the actions on your behalf\.",
+            # The page's own words for that role, naming Systems Manager as AWS, SSM or neither, as the role or its ARN.
+            "parameterSays": r"(?:The|Enter the) [^.]*?role (?:ARN )?(?:that allows (?:the )?(?:AWS )?"
+                             r"(?:Systems Manager |SSM )?(?:\(Systems Manager\) )?Automation(?: runbook)? to perform"
+                             r"|that (?:AWS )?(?:Systems Manager |SSM )?Automation uses to perform) "
+                             r"(?:the )?actions on your behalf\.",
+            # The system variables `rolePage` describes as the account and the partition a runbook runs in.
+            "variables": {"account": r"The AWS account ID of the user or role in which Automation runs\.",
+                          "partition": r"The partition that the resource is in\."}},
+}
+# A heading naming a runbook parameter, as a parameter list or a page's instructions give it: "AutomationAssumeRole",
+# "AutomationAssumeRole (Optional):".
+RUNBOOK_PARAMETER_RE = re.compile(r"(?P<parameter>[A-Za-z][A-Za-z0-9_]*)(?: ?\((?:Optional|Required)\))?:?"
+                                  r"(?: ?\((?:Optional|Required)\))?")
+# An SSM document's name, as the reference's runbooks are named.
+RUNBOOK_NAME_RE = re.compile(r"[A-Za-z0-9_.\-]{3,128}")
+# An Automation system variable, as the Automation variables page's table names one: "global:ACCOUNT_ID".
+RUNBOOK_VARIABLE_RE = re.compile(r"global:[A-Z_]+")
+
+
+def example_paths(page: str, member: str, value: str, document: str, key: str) -> set[str]:
+    """The paths, in the member `document` of each structure of the page's request examples whose `member` holds
+    `value`, to each key named as `key`'s last step is, a list's elements marked `[]`: the Catalog API's
+    AddDeliveryOptions example holds AccessRoleArn at
+    DeliveryOptions[].Details.AmiDeliveryOptionDetails.AmiSource.AccessRoleArn. An example's `//` comments are left out,
+    as JSON has none, and an example that still does not parse gives nothing."""
+    name = re.sub(r"\[[^\]]*\]|\{[^}]*\}", "", key.rsplit(".", 1)[-1])
+
+    def structures(node):
+        if isinstance(node, dict):
+            yield node
+            for child in node.values():
+                yield from structures(child)
+        elif isinstance(node, list):
+            for child in node:
+                yield from structures(child)
+
+    def paths(node, prefix):
+        if isinstance(node, dict):
+            for child_name, child in node.items():
+                path = f"{prefix}.{child_name}" if prefix else child_name
+                if child_name == name:
+                    yield path
+                yield from paths(child, path)
+        elif isinstance(node, list):
+            for child in node:
+                yield from paths(child, prefix + "[]")
+
+    found: set[str] = set()
+    for block in re.findall(r"<pre\b[^>]*>(.*?)</pre>", page, re.S):
+        shown = html.unescape(re.sub(r"<[^>]+>", "", block))
+        start = shown.find("{")
+        if start < 0:
+            continue
+        try:
+            example = json.loads(re.sub(r'("(?:\\.|[^"\\])*")|//[^\n]*', lambda m: m.group(1) or "", shown[start:]))
+        except ValueError:
+            continue
+        for holder in structures(example):
+            if holder.get(member) == value and isinstance(holder.get(document), (dict, list)):
+                found.update(paths(holder[document], ""))
+    return found
+
+
+def read_runbook(declared: dict, fetch) -> dict:
+    """What the members beside one naming a runbook give, each by its entry's sentence on the member's page: the
+    runbook's version (`version`) and the parameters it runs with (`parameters`), and, where a parameter's value is a
+    structure, the path in it to the values it gives (`values`), by that member's own entry; with the sentences of the
+    guide naming the forms a runbook's assumeRole takes and saying starting an automation passes it (RUNBOOK)."""
+    runbook = declared["runbook"]
+    page = fetch(declared["page"])
+    stem = declared["entry"].rsplit("-", 1)[0]
+    found: dict = {}
+    for key in ("version", "parameters"):
+        member, says = runbook[key]
+        entry = f"{stem}-{member}"
+        found[key] = member
+        found[key + "Sentence"] = sentence(says, description(page, declared["page"], entry),
+                                           f"{declared['page']}'s entry {entry}").group(0)
+    if "values" in runbook:
+        values = runbook["values"]
+        shown = description(fetch(values["page"]), values["page"], values["entry"])
+        found.update({"values": values["path"], "valuesPage": values["page"],
+                      "valuesSentence": sentence(values["says"], shown,
+                                                 f"{values['page']}'s entry {values['entry']}").group(0)})
+    shown = text(body(fetch(RUNBOOK["page"])))
+    found.update({"page": RUNBOOK["page"],
+                  "constantSentence": sentence(RUNBOOK["constant"], shown, RUNBOOK["page"]).group(0),
+                  "parameterSentence": sentence(RUNBOOK["parameter"], shown, RUNBOOK["page"]).group(0)})
+    check = RUNBOOK["check"]
+    found.update({"checkPage": check["page"],
+                  "checkSentence": sentence(check["says"], text(body(fetch(check["page"]))), check["page"]).group(0)})
+    return found
 
 
 def read_launch_template(declared: dict, fetch) -> dict:
@@ -934,11 +1276,162 @@ def read_checks(declared: dict, fetch) -> dict:
             "operations": re.findall(r"[A-Z][A-Za-z]+", said.group("operations")), "reads": declared["reads"]}
 
 
+class _Headed(HTMLParser):
+    """A page's title and, as each closes, innermost first, each list item and each definition list entry as its heading
+    (an item's first paragraph, an entry's term) and its own text."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.title: list[str] = []
+        self.items: list[tuple[str, str]] = []
+        self._open: list[dict] = []
+        self._in_title = False
+        self._term: list[str] | None = None
+        self._last_term = ""
+        self._definition: list[str] | None = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "li":
+            self._open.append({"text": [], "heading": None, "paragraph": None})
+        elif tag == "p" and self._open and self._open[-1]["heading"] is None and self._open[-1]["paragraph"] is None:
+            self._open[-1]["paragraph"] = []
+        elif tag == "h1":
+            self._in_title = True
+        elif tag == "dt":
+            self._term = []
+        elif tag == "dd":
+            self._definition = []
+
+    def handle_endtag(self, tag):
+        if tag == "li" and self._open:
+            item = self._open.pop()
+            self.items.append((_flat("".join(item["heading"] or ())), _flat("".join(item["text"]))))
+        elif tag == "p" and self._open and self._open[-1]["paragraph"] is not None:
+            self._open[-1]["heading"], self._open[-1]["paragraph"] = self._open[-1]["paragraph"], None
+        elif tag == "h1":
+            self._in_title = False
+        elif tag == "dt" and self._term is not None:
+            self._last_term, self._term = _flat("".join(self._term)), None
+        elif tag == "dd" and self._definition is not None:
+            self.items.append((self._last_term, _flat("".join(self._definition))))
+            self._definition = None
+
+    def handle_data(self, data):
+        for item in self._open:
+            item["text"].append(data)
+        if self._open and self._open[-1]["paragraph"] is not None:
+            self._open[-1]["paragraph"].append(data)
+        for collected in (self.title if self._in_title else None, self._term, self._definition):
+            if collected is not None:
+                collected.append(data)
+
+
+def _flat(shown: str) -> str:
+    return re.sub(r"\s+", " ", shown).strip()
+
+
+def _hrefs(contents) -> list[str]:
+    """The pages a table of contents lists, in its order, each once."""
+    found: list[str] = []
+    if isinstance(contents, dict):
+        if "href" in contents:
+            found.append(contents["href"])
+        for child in contents.values():
+            found += _hrefs(child)
+    elif isinstance(contents, list):
+        for child in contents:
+            found += _hrefs(child)
+    return list(dict.fromkeys(found))
+
+
+def read_owned_runbooks(declared: dict, fetch, vendored: list[dict] = ()) -> dict:
+    """The Automation runbooks the reference describes as AWS's, each with the parameter its page describes as the role
+    that allows Automation to perform the actions on your behalf, and that sentence; the example runbook joining such a
+    parameter to the assumeRole naming it. A runbook naming no such parameter is left out, and one naming two fails the
+    script, as a page whose wording changed does, a page listing a parameter other pages describe so in other words,
+    and a table of contents that does not parse or lists a page outside the reference. So does a runbook `vendored`
+    already holds whose page the contents still list and which still names its role parameter, but no longer as its
+    role; one whose page is gone, or no longer names that parameter, is left out, as AWS retired it or its role."""
+    owned = sentence(declared["says"], text(body(fetch(declared["page"]))), declared["page"])
+    example = None
+    for block in re.findall(r"<pre\b[^>]*>(.*?)</pre>", body(fetch(declared["rolePage"])), re.S):
+        shown = _flat(code(block))
+        named = re.search(declared["roleNamed"], shown)
+        said = named and re.search(rf"\b{re.escape(named.group('parameter'))}: (?:(?![A-Za-z0-9_]+: type:).)*?"
+                                   rf"(?P<sentence>{declared['roleSays']})", shown)
+        if said:
+            example = (named.group(0), said.group("sentence"))
+            break
+    if example is None:
+        raise ValueError(f"{declared['rolePage']} has no example runbook whose assumeRole names a parameter it "
+                         f"describes as {declared['roleSays']!r}: its wording changed")
+    try:
+        contents = json.loads(fetch(declared["contents"]))
+    except ValueError as e:
+        raise ValueError(f"{declared['contents']} is no table of contents ({e}): its layout changed") from e
+    urls = [urljoin(declared["contents"], href) for href in _hrefs(contents)]
+    reference = urljoin(declared["contents"], ".")
+    outside = [url for url in urls if not url.startswith(reference)]
+    if outside:
+        raise ValueError(f"{declared['contents']} lists {outside[0]}, which is no page of {reference}: its layout "
+                         f"changed")
+    # The reference has a page to each of several hundred runbooks.
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        pages = list(pool.map(fetch, urls))
+    runbooks: dict[str, dict] = {}
+    listed: dict[str, list] = {}
+    for url, page in zip(urls, pages):
+        headed = _Headed()
+        headed.feed(body(page))
+        listed[url] = headed.items
+        found: dict[str, str] = {}
+        for heading, shown in headed.items:
+            parameter = RUNBOOK_PARAMETER_RE.fullmatch(heading)
+            said = parameter and re.search(declared["parameterSays"], shown)
+            if said:
+                found.setdefault(parameter.group("parameter"), said.group(0))
+        if not found:
+            continue
+        name = _flat("".join(headed.title))
+        if not RUNBOOK_NAME_RE.fullmatch(name) or len(found) != 1:
+            raise ValueError(f"{url} describes {sorted(found)} as the role of {name!r}, which is not one runbook's "
+                             f"one parameter: its wording changed")
+        ((parameter, said),) = found.items()
+        if name in runbooks and runbooks[name]["parameter"] != parameter:
+            raise ValueError(f"{runbooks[name]['page']} and {url} name different role parameters of {name}")
+        runbooks.setdefault(name, {"runbook": name, "page": url, "parameter": parameter, "sentence": said})
+    if not runbooks:
+        raise ValueError(f"{declared['contents']} lists no runbook naming its role: its layout changed")
+    roles = {runbook["parameter"] for runbook in runbooks.values()}
+    for url, items in listed.items():
+        for heading, shown in items:
+            parameter = RUNBOOK_PARAMETER_RE.fullmatch(heading)
+            if parameter and parameter.group("parameter") in roles and not re.search(declared["parameterSays"], shown):
+                raise ValueError(f"{url} lists {parameter.group('parameter')}, which other pages describe as a "
+                                 f"runbook's role, in other words: its wording changed")
+    pages_by_url = dict(zip(urls, pages))
+    for before in vendored:
+        if before["runbook"] in runbooks or before["page"] not in pages_by_url:
+            continue
+        if re.search(rf"\b{re.escape(before['parameter'])}\b", text(body(pages_by_url[before["page"]]))):
+            raise ValueError(f"{before['page']} still names {before['parameter']}, the role of {before['runbook']}, "
+                             f"but no longer as its role: its wording or layout changed")
+    return {"page": declared["page"], "sentence": owned.group(0), "contents": declared["contents"],
+            "rolePage": declared["rolePage"], "roleExample": example[0], "roleSentence": example[1],
+            "runbooks": [runbooks[name] for name in sorted(runbooks)]}
+
+
 def build(namespace: str, fetch) -> dict:
     members = [read_member(declared, fetch) for declared in DECLARATIONS[namespace]]
     previews = [read_preview(PREVIEWS[namespace], fetch)] if namespace in PREVIEWS else []
     template = read_launch_template(LAUNCH_TEMPLATES[namespace], fetch) if namespace in LAUNCH_TEMPLATES else None
     checks = [read_checks(CHECKS[namespace], fetch)] if namespace in CHECKS else []
+    owned = (read_owned_runbooks(OWNED_RUNBOOKS[namespace], fetch,
+                                 _vendored(namespace).get("ownedRunbooks", {}).get("runbooks", ()))
+             if namespace in OWNED_RUNBOOKS else None)
+    variables = read_runbook_variables(OWNED_RUNBOOKS[namespace], fetch) if namespace in OWNED_RUNBOOKS else None
+    if owned is not None and not any(member.get("namesRunbook") for member in members):
+        raise ValueError(f"{namespace} gives the runbooks AWS owns, but declares no member naming a runbook")
     for member in members:
         scope = "operation" if "operation" in member else "type"
         for other in member.get("unless", ()):
@@ -957,10 +1450,14 @@ def build(namespace: str, fetch) -> dict:
         pages += [member["page"]] + [member[key] for key in ("keysPage", "guidePage", "rolePage", "whenPage",
                                                              "heldByPage", "unlessPage", "exceptPage",
                                                              "exceptGuidePage", "appliedToPage", "sameRolePage",
-                                                             "policyPage", "absentPage") if key in member]
+                                                             "policyPage", "absentPage", "documentPage")
+                                     if key in member]
+        pages += [member["runbook"][key] for key in ("valuesPage", "page", "checkPage")
+                  if key in member.get("runbook", {})]
     pages += [preview["page"] for preview in previews]
     pages += [template["page"]] if template is not None else []
     pages += [check["page"] for check in checks]
+    pages += [owned[key] for key in ("contents", "page", "rolePage")] if owned is not None else []
     built = {
         "_source": {
             "namespace": namespace,
@@ -981,14 +1478,35 @@ def build(namespace: str, fetch) -> dict:
     if any("document" in member for member in members):
         built["_source"]["note"] += (" A member holding a JSON document whose key, which its sentence names, names a "
                                      "role (document).")
+    if any("documentPage" in member for member in members):
+        built["_source"]["note"] += (" A key deep in the document is named by the last step of its path, in the "
+                                     "sentence of a page describing the document (documentPage, documentSentence).")
+    if any(member.get("namesRole") and "trustedBy" in member for member in members):
+        built["_source"]["note"] += (" A member naming a role the rule does not read may give the services its role "
+                                     "goes to the same way (namesRole, trustedBy).")
+    if any("documentYamlWhen" in member for member in members):
+        built["_source"]["note"] += (" A document the member's own sentence says may be YAML is read as YAML while "
+                                     "another member of the request holds the value that member's entry lists for "
+                                     "it, and as JSON otherwise, by that entry's sentence (documentYamlWhen, "
+                                     "documentYamlWhenSentence).")
     if any("when" in member for member in members):
         built["_source"]["note"] += (" A member naming a role only when another member of the request, or of the "
                                      "structure holding it, holds the value its entry lists (when), or a guide's "
                                      "table gives in a row whose description says what the member names "
                                      "(whenSentence).")
+    if any("whenExample" in member for member in members):
+        built["_source"]["note"] += (" A value no entry lists is one a request example on its page (whenPage) gives the "
+                                     "other member, in a structure whose member the example names (whenExample) holds "
+                                     "the document's key at its path.")
     if any("heldBy" in member for member in members):
         built["_source"]["note"] += (" The other member being the one of the resource another member of the request "
                                      "names, by that member's sentence (heldBy).")
+    if any(member.get("namesRunbook") for member in members):
+        built["_source"]["note"] += (" A member naming an Automation runbook, whose assumeRole is the role starting "
+                                     "it passes (checkSentence): a constant ARN, or the runbook parameter it names, as the request's parameters or "
+                                     "else the runbook's default give it, by the members beside it giving the "
+                                     "runbook's version and parameters and the path in a structured parameter value "
+                                     "to its values (namesRunbook, runbook).")
     if any(member.get("namesTaskDefinition") for member in members):
         built["_source"]["note"] += (" A member naming a task definition, whose roles are the ones passed, to the services "
                                      "the trust policies on its roles' page name (namesTaskDefinition).")
@@ -1025,11 +1543,46 @@ def build(namespace: str, fetch) -> dict:
         built["_source"]["note"] += (" The operations a guide's sentence names as checking iam:PassRole for what a kind "
                                      "of member names (checks).")
         built["checks"] = checks
+    if owned is not None:
+        built["_source"]["note"] += (" The Automation runbooks AWS owns, each by the page of the runbook reference "
+                                     "describing it, with the parameter its page describes as its role and that "
+                                     "sentence, as the example runbook on another page names such a parameter in its "
+                                     "assumeRole (ownedRunbooks). The system variables the Automation variables "
+                                     "page describes as the account and the partition a runbook runs in "
+                                     "(runbookVariables).")
+        built["ownedRunbooks"] = owned
+        built["runbookVariables"] = variables
     return built
+
+
+def read_runbook_variables(declared: dict, fetch) -> dict:
+    """The Automation system variables the variables page's table describes as the account and the partition a
+    runbook runs in, each with its sentence; a table describing either other than once fails the script, as a page
+    whose wording changed does."""
+    page = declared["rolePage"]
+    rows = []
+    for row in re.findall(r"<tr\b[^>]*>(.*?)</tr>", body(fetch(page)), re.S):
+        cells = [_flat(text(cell)) for cell in re.findall(r"<td\b[^>]*>(.*?)</td>", row, re.S)]
+        if len(cells) == 2 and RUNBOOK_VARIABLE_RE.fullmatch(cells[0]):
+            rows.append(cells)
+    variables = []
+    for value, says in sorted(declared["variables"].items()):
+        found = [(variable, said.group(0)) for variable, details in rows if (said := re.match(says, details))]
+        if len(found) != 1:
+            raise ValueError(f"{page} describes {len(found)} system variables as {says!r}, not one: its wording "
+                             f"changed")
+        variables.append({"variable": found[0][0], "value": value, "sentence": found[0][1]})
+    return {"page": page, "variables": variables}
 
 
 def output(namespace: str) -> Path:
     return SOURCES / f"{namespace}-roles.json"
+
+
+def _vendored(namespace: str) -> dict:
+    """The namespace's vendored file as it stands, or nothing before its first fetch."""
+    path = output(namespace)
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
 def _shown(path: Path) -> Path:
@@ -1039,9 +1592,33 @@ def _shown(path: Path) -> Path:
         return path
 
 
-def fetch_url(url: str) -> str:
+def fetch_url(url: str, attempts: int = 3) -> str:
+    """The page, asked for again after a failure, as the documentation site now and then fails one request of the
+    several hundred the runbook reference takes."""
+    for attempt in range(1, attempts):
+        try:
+            return _fetch_once(url)
+        except OSError:
+            time.sleep(2 ** attempt)
+    return _fetch_once(url)
+
+
+class _SameSiteRedirects(urllib.request.HTTPRedirectHandler):
+    """Follows a redirect only within the site asked, so no page the script reads leads it to another site."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        asked, led = urlsplit(req.full_url), urlsplit(newurl)
+        if (led.scheme, led.netloc) != (asked.scheme, asked.netloc):
+            raise urllib.error.HTTPError(newurl, code, f"{req.full_url} redirects off its site", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(_SameSiteRedirects)
+
+
+def _fetch_once(url: str) -> str:
     request = urllib.request.Request(url, headers={"User-Agent": "floci-tools"})
-    with urllib.request.urlopen(request, timeout=60) as response:
+    with _OPENER.open(request, timeout=60) as response:
         return response.read().decode("utf-8")
 
 
@@ -1062,7 +1639,8 @@ def fetch_all(fetch=fetch_url) -> tuple:
 def stale(vendored: dict, pages: dict[str, str]) -> bool:
     """Whether the pages now give something other than the vendored file of the namespace it names, its date aside."""
     built = build(vendored["_source"]["namespace"], lambda url: pages[url])
-    return any(vendored.get(key) != built.get(key) for key in ("members", "previews", "launchTemplate", "checks"))
+    return any(vendored.get(key) != built.get(key)
+               for key in ("members", "previews", "launchTemplate", "checks", "ownedRunbooks", "runbookVariables"))
 
 
 def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
@@ -1073,6 +1651,9 @@ def main(argv: list[str] | None = None, fetch=fetch_url) -> int:
         (pages,) = fetch_all(fetch)
     except OSError as e:
         print(f"error: could not read the AWS documentation ({e})", file=sys.stderr)
+        return 2
+    except ValueError as e:
+        print(f"error: the AWS documentation no longer reads as this script expects ({e})", file=sys.stderr)
         return 2
     if args.verify:
         changed = [namespace for namespace in DECLARATIONS

@@ -1,7 +1,7 @@
 {
   "_source": {
     "generator": "tools/aws/regen_sesv2_shapes.py",
-    "botocore": "botocore 1.44.18 (local/aws/botocore)"
+    "botocore": "botocore 1.44.22 (local/aws/botocore)"
   },
   "operations": {
     "AssociateEmailIdentityCertificate": "AssociateEmailIdentityCertificateRequest",
@@ -1086,6 +1086,9 @@
     "MailFromDomainName": {
       "type": "string"
     },
+    "MailManagerRuleSetArn": {
+      "type": "string"
+    },
     "MailType": {
       "type": "string"
     },
@@ -1171,6 +1174,15 @@
     },
     "MessageTagValue": {
       "type": "string"
+    },
+    "MessageThreading": {
+      "type": "structure",
+      "members": {
+        "Status": "FeatureStatus",
+        "ReplyToLocalPartPrefix": "ReplyToLocalPartPrefix",
+        "ReplyToDisplayName": "ReplyToDisplayName",
+        "ReplyRuleSetArn": "MailManagerRuleSetArn"
+      }
     },
     "Metric": {
       "type": "string"
@@ -1416,6 +1428,12 @@
       "members": {
         "ReplacementTemplateData": "EmailTemplateData"
       }
+    },
+    "ReplyToDisplayName": {
+      "type": "string"
+    },
+    "ReplyToLocalPartPrefix": {
+      "type": "string"
     },
     "ReportName": {
       "type": "string"
@@ -1703,7 +1721,8 @@
       "type": "structure",
       "members": {
         "CustomRedirectDomain": "CustomRedirectDomain",
-        "HttpsPolicy": "HttpsPolicy"
+        "HttpsPolicy": "HttpsPolicy",
+        "MessageThreading": "MessageThreading"
       }
     },
     "UnsubscribeAll": {
@@ -1723,7 +1742,8 @@
       "type": "structure",
       "members": {
         "ConfigurationSetName": "ConfigurationSetName",
-        "MessageSecurityOptions": "MessageSecurityOptions"
+        "MessageSecurityOptions": "MessageSecurityOptions",
+        "TrackingOptions": "TrackingOptions"
       }
     },
     "UpdateContactListRequest": {

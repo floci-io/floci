@@ -24,10 +24,44 @@ public record RuleSql(List<Projection> projections, String topicFilter, Expr whe
     /**
      * True when {@code *} is the only select item. Such a rule forwards the published bytes
      * unchanged instead of rebuilding a document, so the payload keeps its exact formatting
-     * and, when there is no {@code WHERE}, does not have to be JSON at all.
+     * and, unless its {@code WHERE} reads the payload, does not have to be JSON at all.
      */
     public boolean isSelectAllOnly() {
         return projections.size() == 1 && projections.getFirst() instanceof SelectAll;
+    }
+
+    /**
+     * True when the statement uses something from the payload: a field, {@code * AS alias}, or {@code *}
+     * beside other select items. As on AWS, only such a statement needs a JSON object or array payload.
+     */
+    public boolean readsPayload() {
+        if (isSelectAllOnly()) {
+            return reads(where);
+        }
+        return reads(where) || projections.stream().anyMatch(RuleSql::reads);
+    }
+
+    private static boolean reads(Projection projection) {
+        return switch (projection) {
+            case SelectAll ignored -> true;
+            case Aliased aliased -> reads(aliased.expression());
+        };
+    }
+
+    private static boolean reads(Expr expression) {
+        return switch (expression) {
+            case null -> false;
+            case Payload ignored -> true;
+            case Path ignored -> true;
+            case Literal ignored -> false;
+            case Call call -> call.arguments().stream().anyMatch(RuleSql::reads);
+            case ArrayLiteral array -> array.elements().stream().anyMatch(RuleSql::reads);
+            case Comparison comparison -> reads(comparison.left()) || reads(comparison.right());
+            case Membership membership -> reads(membership.element()) || reads(membership.array());
+            case Conjunction conjunction -> reads(conjunction.left()) || reads(conjunction.right());
+            case Disjunction disjunction -> reads(disjunction.left()) || reads(disjunction.right());
+            case Negation negation -> reads(negation.operand());
+        };
     }
 
     /**
@@ -57,7 +91,11 @@ public record RuleSql(List<Projection> projections, String topicFilter, Expr whe
     }
 
     public sealed interface Expr
-            permits Path, Literal, Call, ArrayLiteral, Comparison, Membership, Conjunction, Disjunction, Negation {
+            permits Payload, Path, Literal, Call, ArrayLiteral, Comparison, Membership, Conjunction, Disjunction, Negation {
+    }
+
+    /** The whole payload document, which {@code * AS alias} writes under its alias. */
+    public record Payload() implements Expr {
     }
 
     /** A dotted field path such as {@code state.reported.temperature}. */

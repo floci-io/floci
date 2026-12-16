@@ -27,6 +27,7 @@ public class KinesisStream {
     private int retentionPeriodHours = 24;
     private Instant streamCreationTimestamp;
     private volatile Map<String, String> tags = new HashMap<>();
+    private volatile String resourcePolicy;
     private String encryptionType = "NONE";
     private String keyId;
     private String streamMode = "PROVISIONED";
@@ -88,6 +89,9 @@ public class KinesisStream {
 
     public Map<String, String> getTags() { return tags; }
     public void setTags(Map<String, String> tags) { this.tags = tags; }
+
+    public String getResourcePolicy() { return resourcePolicy; }
+    public void setResourcePolicy(String resourcePolicy) { this.resourcePolicy = resourcePolicy; }
 
     public String getEncryptionType() { return encryptionType; }
     public void setEncryptionType(String encryptionType) { this.encryptionType = encryptionType; }

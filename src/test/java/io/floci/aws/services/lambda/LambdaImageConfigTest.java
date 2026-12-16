@@ -264,7 +264,7 @@ class LambdaImageConfigTest {
                     runtimeApiServerFactory, dockerHostResolver, config,
                     new RegionResolver("us-east-1", "000000000000"), ecrRegistryManager,
                     mock(LambdaLayerService.class), awsEnv,
-                    mock(LambdaExecutionRoleCredentials.class), null, mock(DockerExitEvents.class));
+                    mock(LambdaExecutionRoleCredentials.class), null, null, mock(DockerExitEvents.class));
 
             when(runtimeApiServerFactory.create()).thenReturn(runtimeApiServer);
             when(runtimeApiServer.getPort()).thenReturn(9000);

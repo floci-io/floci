@@ -1,11 +1,13 @@
 package io.floci.aws.services.autoscaling;
 
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.PaginatedResult;
 import io.floci.aws.core.common.Pagination;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.common.SmithyValidationErrors;
+import io.floci.aws.core.common.XmlBuilder;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
 import io.floci.aws.services.autoscaling.model.*;
@@ -158,11 +160,16 @@ public class AutoScalingService implements PassedRoleLookup {
     private final Map<String, Object> groupLocks = new ConcurrentHashMap<>();
     private AccountAwareStorageBackend<AutoScalingGroup> groupsStore;
     private Map<String, LifecycleHook> hooks = new ConcurrentHashMap<>();
-    private Map<String, ScalingPolicy> policies = new ConcurrentHashMap<>();
+    Map<String, ScalingPolicy> policies = new ConcurrentHashMap<>();
     private Map<String, ScalingActivity> activities = new ConcurrentHashMap<>();
     private Map<String, InstanceRefresh> instanceRefreshes = new ConcurrentHashMap<>();
-    private Map<String, ScheduledAction> scheduledActions = new ConcurrentHashMap<>();
+    Map<String, ScheduledAction> scheduledActions = new ConcurrentHashMap<>();
     private Map<String, WarmPoolConfiguration> warmPools = new ConcurrentHashMap<>();
+    /**
+     * Held over each write of a scaling policy or a scheduled action, from reading it to writing it back, and over
+     * each delete, so an update cannot write a deleted one, and its ARN, back over the one created in its place.
+     */
+    private final Object groupItemsLock = new Object();
 
     @PostConstruct
     void initializeStorage()
@@ -264,7 +271,7 @@ public class AutoScalingService implements PassedRoleLookup {
         lc.setLaunchConfigurationName(name);
         lc.setLaunchConfigurationArn(
                 AwsArnUtils.Arn.of("autoscaling", region, regionResolver.getAccountId(),
-                        "launchConfiguration:" + name).toString());
+                        "launchConfiguration:" + UUID.randomUUID() + ":launchConfigurationName/" + name).toString());
         lc.setImageId(imageId);
         lc.setInstanceType(instanceType);
         lc.setKeyName(keyName);
@@ -454,7 +461,7 @@ public class AutoScalingService implements PassedRoleLookup {
         AutoScalingGroup asg = new AutoScalingGroup();
         asg.setAutoScalingGroupName(name);
         asg.setAutoScalingGroupArn(AwsArnUtils.Arn.of("autoscaling", region, regionResolver.getAccountId(),
-                "autoScalingGroup:" + name).toString());
+                "autoScalingGroup:" + UUID.randomUUID() + ":autoScalingGroupName/" + name).toString());
         asg.setMinSize(minSize);
         asg.setMaxSize(maxSize);
         asg.setDesiredCapacity(desiredCapacity);
@@ -677,10 +684,14 @@ public class AutoScalingService implements PassedRoleLookup {
                     && name.equals(e.getValue().getAutoScalingGroupName()));
         }
         // clean up associated hooks and policies
-        hooks.entrySet().removeIf(e -> e.getValue().getAutoScalingGroupName().equals(name));
-        policies.entrySet().removeIf(e -> e.getValue().getAutoScalingGroupName().equals(name));
-        scheduledActions.entrySet().removeIf(e -> region.equals(e.getValue().getRegion())
+        hooks.entrySet().removeIf(e -> e.getKey().startsWith(region + "::")
                 && name.equals(e.getValue().getAutoScalingGroupName()));
+        synchronized (groupItemsLock) {
+            policies.entrySet().removeIf(e -> region.equals(e.getValue().getRegion())
+                    && name.equals(e.getValue().getAutoScalingGroupName()));
+            scheduledActions.entrySet().removeIf(e -> region.equals(e.getValue().getRegion())
+                    && name.equals(e.getValue().getAutoScalingGroupName()));
+        }
         warmPools.remove(warmPoolKey(region, name));
     }
 
@@ -910,6 +921,12 @@ public class AutoScalingService implements PassedRoleLookup {
     public record AutoScalingInstanceDetails(String autoScalingGroupName, AsgInstance instance) {}
 
     public List<AutoScalingInstanceDetails> describeAutoScalingInstances(String region, List<String> instanceIds) {
+        return describeAutoScalingInstances(region, instanceIds, null);
+    }
+
+    public List<AutoScalingInstanceDetails> describeAutoScalingInstances(String region, List<String> instanceIds,
+                                                                         String nextToken) {
+        rejectUnissuedToken(region, nextToken, "is");
         List<AutoScalingInstanceDetails> all = groups.values().stream()
                 .filter(Objects::nonNull)
                 .filter(g -> region.equals(g.getRegion()))
@@ -1066,7 +1083,7 @@ public class AutoScalingService implements PassedRoleLookup {
                     inst.setLifecycleState("InService");
                     inst.setHealthStatus("Healthy");
                     inst.setAvailabilityZone(
-                            asg.getAvailabilityZones().isEmpty() ? region + "a" : asg.getAvailabilityZones().get(0));
+                            asg.getAvailabilityZones().isEmpty() ? AvailabilityZones.first(region) : asg.getAvailabilityZones().get(0));
                     inst.setLaunchConfigurationName(asg.getLaunchConfigurationName());
                     inst.setLaunchTemplateId(asg.getLaunchTemplateId());
                     inst.setLaunchTemplateName(asg.getLaunchTemplateName());
@@ -2000,27 +2017,33 @@ public class AutoScalingService implements PassedRoleLookup {
                                            ScalingPolicy.TargetTrackingConfiguration targetTrackingConfiguration) {
         requireGroup(region, asgName);
         String key = policyKey(region, asgName, policyName);
-        ScalingPolicy policy = policies.computeIfAbsent(key, k -> new ScalingPolicy());
-        policy.setPolicyName(policyName);
-        policy.setPolicyArn(AwsArnUtils.Arn.of("autoscaling", region, regionResolver.getAccountId(),
-                "scalingPolicy:" + asgName + ":" + policyName).toString());
-        policy.setAutoScalingGroupName(asgName);
-        policy.setPolicyType(policyType != null ? policyType : "SimpleScaling");
-        policy.setAdjustmentType(adjustmentType);
-        policy.setScalingAdjustment(scalingAdjustment);
-        policy.setCooldown(cooldown);
-        policy.setEstimatedInstanceWarmup(estimatedInstanceWarmup);
-        policy.setTargetTrackingConfiguration(targetTrackingConfiguration);
-        policy.setRegion(region);
-        policies.put(key, policy);
-        return policy;
+        synchronized (groupItemsLock) {
+            ScalingPolicy policy = policies.computeIfAbsent(key, k -> {
+                ScalingPolicy created = new ScalingPolicy();
+                created.setPolicyArn(groupItemArn(region, "scalingPolicy", asgName, "policyName", policyName));
+                return created;
+            });
+            policy.setPolicyName(policyName);
+            policy.setAutoScalingGroupName(asgName);
+            policy.setPolicyType(policyType != null ? policyType : "SimpleScaling");
+            policy.setAdjustmentType(adjustmentType);
+            policy.setScalingAdjustment(scalingAdjustment);
+            policy.setCooldown(cooldown);
+            policy.setEstimatedInstanceWarmup(estimatedInstanceWarmup);
+            policy.setTargetTrackingConfiguration(targetTrackingConfiguration);
+            policy.setRegion(region);
+            policies.put(key, policy);
+            return policy;
+        }
     }
 
     public void deletePolicy(String region, String asgName, String policyNameOrArn) {
-        policies.entrySet().removeIf(e -> {
-            ScalingPolicy p = e.getValue();
-            return p.getPolicyName().equals(policyNameOrArn) || p.getPolicyArn().equals(policyNameOrArn);
-        });
+        synchronized (groupItemsLock) {
+            policies.entrySet().removeIf(e -> {
+                ScalingPolicy p = e.getValue();
+                return p.getPolicyName().equals(policyNameOrArn) || p.getPolicyArn().equals(policyNameOrArn);
+            });
+        }
     }
 
     public List<ScalingPolicy> describePolicies(String region, String asgName, List<String> policyNames) {
@@ -2045,25 +2068,45 @@ public class AutoScalingService implements PassedRoleLookup {
                                                            Integer desiredCapacity) {
         requireGroup(region, asgName);
         String key = scheduledActionKey(region, asgName, actionName);
-        ScheduledAction action = scheduledActions.computeIfAbsent(key, k -> new ScheduledAction());
-        action.setScheduledActionName(actionName);
-        action.setAutoScalingGroupName(asgName);
-        action.setScheduledActionArn(AwsArnUtils.Arn.of("autoscaling", region, regionResolver.getAccountId(),
-                "scheduledUpdateGroupAction:" + asgName + ":" + actionName).toString());
-        action.setStartTime(startTime);
-        action.setEndTime(endTime);
-        action.setRecurrence(recurrence);
-        action.setTimeZone(timeZone);
-        action.setMinSize(minSize);
-        action.setMaxSize(maxSize);
-        action.setDesiredCapacity(desiredCapacity);
-        action.setRegion(region);
-        scheduledActions.put(key, action);
-        return action;
+        synchronized (groupItemsLock) {
+            ScheduledAction action = scheduledActions.computeIfAbsent(key, k -> {
+                ScheduledAction created = new ScheduledAction();
+                created.setScheduledActionArn(groupItemArn(region, "scheduledUpdateGroupAction", asgName,
+                        "scheduledActionName", actionName));
+                return created;
+            });
+            action.setScheduledActionName(actionName);
+            action.setAutoScalingGroupName(asgName);
+            action.setStartTime(startTime);
+            action.setEndTime(endTime);
+            action.setRecurrence(recurrence);
+            action.setTimeZone(timeZone);
+            action.setMinSize(minSize);
+            action.setMaxSize(maxSize);
+            action.setDesiredCapacity(desiredCapacity);
+            action.setRegion(region);
+            scheduledActions.put(key, action);
+            return action;
+        }
+    }
+
+    /**
+     * The ARN of a group's scaling policy or scheduled action, a {@code type}: an id of its own, then the group's name
+     * and its own under {@code nameKey}, as botocore's examples give them, such as
+     * {@code scalingPolicy:2233f3d7-6290-403b-b632-93c553560106:autoScalingGroupName/my-auto-scaling-group:}
+     * {@code policyName/ScaleIn}. It is minted once, when the policy or action is created, so an update keeps the ARN
+     * an alarm or a stack names.
+     */
+    private String groupItemArn(String region, String type, String asgName, String nameKey, String name) {
+        return AwsArnUtils.Arn.of("autoscaling", region, regionResolver.getAccountId(),
+                type + ":" + UUID.randomUUID() + ":autoScalingGroupName/" + asgName + ":" + nameKey + "/" + name)
+                .toString();
     }
 
     public void deleteScheduledAction(String region, String asgName, String actionName) {
-        scheduledActions.remove(scheduledActionKey(region, asgName, actionName));
+        synchronized (groupItemsLock) {
+            scheduledActions.remove(scheduledActionKey(region, asgName, actionName));
+        }
     }
 
     public List<ScheduledAction> describeScheduledActions(String region, String asgName, List<String> actionNames) {
@@ -2144,6 +2187,12 @@ public class AutoScalingService implements PassedRoleLookup {
     }
 
     public List<ScalingActivity> describeScalingActivities(String region, String asgName, List<String> activityIds) {
+        return describeScalingActivities(region, asgName, activityIds, null);
+    }
+
+    public List<ScalingActivity> describeScalingActivities(String region, String asgName, List<String> activityIds,
+                                                           String nextToken) {
+        rejectUnissuedToken(region, nextToken, "was");
         Set<String> requestedIds = activityIds == null ? Set.of() : new HashSet<>(activityIds);
         return activities.values().stream()
                 .filter(a -> a.getRegion() == null || a.getRegion().equals(region))
@@ -2679,6 +2728,19 @@ public class AutoScalingService implements PassedRoleLookup {
                     "Unsupported instance refresh strategy '" + strategy + "'.", 400);
         }
         return strategy;
+    }
+
+    /**
+     * Floci issues no token for these two operations, so any NextToken is one it never gave out. AWS words it
+     * "is invalid" on DescribeAutoScalingInstances and "was invalid" on DescribeScalingActivities. The no-group case
+     * is not rejected because AWS validates the token only when the account holds a group.
+     */
+    private void rejectUnissuedToken(String region, String nextToken, String verb) {
+        if (nextToken != null && !nextToken.isBlank()
+                && groups.values().stream().anyMatch(g -> g != null && region.equals(g.getRegion()))) {
+            throw new AwsException("InvalidNextToken",
+                    "The token '" + XmlBuilder.cleaned(nextToken) + "' " + verb + " invalid", 400);
+        }
     }
 
     private static int parseNextToken(String nextToken) {

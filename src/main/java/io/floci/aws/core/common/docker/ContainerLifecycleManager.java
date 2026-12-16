@@ -22,14 +22,18 @@ import com.github.dockerjava.api.model.ContainerNetwork;
 import com.github.dockerjava.api.model.ExposedPort;
 import com.github.dockerjava.api.model.Frame;
 import com.github.dockerjava.api.model.HostConfig;
+import com.github.dockerjava.api.model.Info;
 import com.github.dockerjava.api.model.Mount;
 import com.github.dockerjava.api.model.MountType;
 import com.github.dockerjava.api.model.Ports;
 import com.github.dockerjava.api.model.Volume;
+import com.github.dockerjava.api.model.VolumeOptions;
 import com.github.dockerjava.api.model.WaitContainerCondition;
 import com.github.dockerjava.core.command.WaitContainerResultCallback;
 import io.floci.aws.config.ContainerCaBundle;
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.Digests;
+import io.floci.aws.core.common.StripedLocks;
 import io.quarkus.runtime.annotations.RegisterForReflection;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -74,6 +78,10 @@ public class ContainerLifecycleManager {
      * {@link #createWithRecovery}.
      */
     static final String CREATE_ATTEMPT_LABEL = "floci_create_attempt_id";
+    static final String EFS_ACCESS_POINT_ROOT_LABEL = "io.floci.efs.access-point-root";
+    private static final String EFS_ACCESS_POINT_STATE_VOLUME = "efs-access-point-state";
+    private static final Pattern EFS_ACCESS_POINT_GENERATION =
+            Pattern.compile("[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}");
 
     // Matches crun/runc's "join keyctl '<id>': Disk quota exceeded" error, which the OCI runtime
     // reports for the kernel session-keyring quota (kernel.keys.maxkeys), not actual disk space.
@@ -88,9 +96,6 @@ public class ContainerLifecycleManager {
     private static final long NANO_CPUS_PER_CPU = 1_000_000_000L;
     private static final String CONTAINER_NETWORK_MODE_PREFIX = "container:";
 
-    /** Host interface a port marked loopback-only publishes on. */
-    private static final String LOOPBACK_HOST_IP = "127.0.0.1";
-
     private final DockerClient dockerClient;
     private final DockerClient streamingDockerClient;
     private final ImageProvider imageProvider;
@@ -101,12 +106,20 @@ public class ContainerLifecycleManager {
     private final CreateWait createWait;
     private final GelfLogListener gelfLogListener;
     private final SshDockerEndpoint sshEndpoint;
+    private final PublishedPortAddress publishedPortAddress;
 
     /** Volumes whose shared-ownership root has already been initialised this process (run-once guard). */
     private final ConcurrentHashMap<String, Boolean> initializedSharedVolumes = new ConcurrentHashMap<>();
+    private record TrustSeed(String name, Map<String, String> labels) {}
+    private static final String TRUST_VOLUME_LABEL = "io.floci.ca-trust-volume";
+    private final Set<String> pendingTrustVolumeCleanup = ConcurrentHashMap.newKeySet();
+    private final Set<TrustSeed> pendingTrustSeedCleanup = ConcurrentHashMap.newKeySet();
+
+    private final StripedLocks accessPointVolumeLocks = new StripedLocks(64);
+    private final Map<String, String> initializedAccessPointVolumes = new ConcurrentHashMap<>();
 
     /** Daemon CPU count, resolved on first use. Null until then, so that empty can mean "unknown". */
-    private final AtomicReference<OptionalInt> hostCpuCount = new AtomicReference<>();
+    private final AtomicReference<Info> daemonCpuInfo = new AtomicReference<>();
 
     /** Whether the daemon is Docker Desktop, resolved on first use and kept. Null until then. */
     private final AtomicReference<Boolean> dockerDesktop = new AtomicReference<>();
@@ -118,10 +131,11 @@ public class ContainerLifecycleManager {
                                      ContainerDetector containerDetector,
                                      EmulatorConfig config,
                                      GelfLogListener gelfLogListener,
-                                     SshDockerEndpoint sshEndpoint) {
+                                     SshDockerEndpoint sshEndpoint,
+                                     PublishedPortAddress publishedPortAddress) {
         this(dockerClient, streamingDockerClient, imageProvider, containerDetector, config,
                 RetryingTarCopier.DEFAULT_BACKOFF_MS, System::nanoTime, TimeUnit.NANOSECONDS::sleep,
-                gelfLogListener, sshEndpoint);
+                gelfLogListener, sshEndpoint, publishedPortAddress);
     }
 
     public ContainerLifecycleManager(DockerClient dockerClient,
@@ -130,7 +144,7 @@ public class ContainerLifecycleManager {
                                      ContainerDetector containerDetector,
                                      EmulatorConfig config) {
         this(dockerClient, streamingDockerClient, imageProvider, containerDetector, config,
-                GelfLogListener.disabled(), SshDockerEndpoint.none());
+                GelfLogListener.disabled(), SshDockerEndpoint.none(), PublishedPortAddress.everyInterface());
     }
 
     ContainerLifecycleManager(DockerClient dockerClient,
@@ -150,7 +164,8 @@ public class ContainerLifecycleManager {
                               LongSupplier nanoTime,
                               CreateWait createWait) {
         this(dockerClient, dockerClient, imageProvider, containerDetector, config, archiveRetryBackoffMillis,
-                nanoTime, createWait, GelfLogListener.disabled(), SshDockerEndpoint.none());
+                nanoTime, createWait, GelfLogListener.disabled(), SshDockerEndpoint.none(),
+                PublishedPortAddress.everyInterface());
     }
 
     ContainerLifecycleManager(DockerClient dockerClient,
@@ -158,9 +173,19 @@ public class ContainerLifecycleManager {
                               ContainerDetector containerDetector,
                               EmulatorConfig config,
                               GelfLogListener gelfLogListener) {
+        this(dockerClient, imageProvider, containerDetector, config, gelfLogListener,
+                PublishedPortAddress.everyInterface());
+    }
+
+    ContainerLifecycleManager(DockerClient dockerClient,
+                              ImageProvider imageProvider,
+                              ContainerDetector containerDetector,
+                              EmulatorConfig config,
+                              GelfLogListener gelfLogListener,
+                              PublishedPortAddress publishedPortAddress) {
         this(dockerClient, dockerClient, imageProvider, containerDetector, config,
                 RetryingTarCopier.DEFAULT_BACKOFF_MS, System::nanoTime, TimeUnit.NANOSECONDS::sleep, gelfLogListener,
-                SshDockerEndpoint.none());
+                SshDockerEndpoint.none(), publishedPortAddress);
     }
 
     private ContainerLifecycleManager(DockerClient dockerClient,
@@ -172,9 +197,11 @@ public class ContainerLifecycleManager {
                                       LongSupplier nanoTime,
                                       CreateWait createWait,
                                       GelfLogListener gelfLogListener,
-                                      SshDockerEndpoint sshEndpoint) {
+                                      SshDockerEndpoint sshEndpoint,
+                                      PublishedPortAddress publishedPortAddress) {
         this.gelfLogListener = gelfLogListener;
         this.sshEndpoint = sshEndpoint;
+        this.publishedPortAddress = publishedPortAddress;
         this.dockerClient = dockerClient;
         this.streamingDockerClient = streamingDockerClient;
         this.imageProvider = imageProvider;
@@ -270,9 +297,13 @@ public class ContainerLifecycleManager {
             }
             return withPublishedHostPorts(startCreated(containerId, spec), spec);
         } catch (RuntimeException failure) {
-            removeFailedContainer(containerId, failure, removeAnonymousVolumes);
+            removeFailedContainer(containerId, failure, removeVolumesOnFailure(spec, removeAnonymousVolumes));
             throw failure;
         }
+    }
+
+    private static boolean removeVolumesOnFailure(ContainerSpec spec, boolean removeAnonymousVolumes) {
+        return removeAnonymousVolumes || spec.readonlyRootfs();
     }
 
     private void removeFailedContainer(String containerId, RuntimeException failure, boolean removeAnonymousVolumes) {
@@ -345,7 +376,7 @@ public class ContainerLifecycleManager {
             try {
                 attachNetworkBeforeStart(containerId, spec);
             } catch (RuntimeException e) {
-                removeFailedContainer(containerId, e, removeAnonymousVolumes);
+                removeFailedContainer(containerId, e, removeVolumesOnFailure(spec, removeAnonymousVolumes));
                 throw new IllegalStateException(
                         "Failed to attach pre-start network configuration for container " + containerId, e);
             }
@@ -354,7 +385,7 @@ public class ContainerLifecycleManager {
             try {
                 dockerClient.connectToNetworkCmd().withContainerId(containerId).withNetworkId(network).exec();
             } catch (RuntimeException e) {
-                removeFailedContainer(containerId, e, removeAnonymousVolumes);
+                removeFailedContainer(containerId, e, removeVolumesOnFailure(spec, removeAnonymousVolumes));
                 throw new IllegalStateException("Could not connect container " + containerId + " to Docker network "
                         + network + ": " + e.getMessage(), e);
             }
@@ -375,7 +406,9 @@ public class ContainerLifecycleManager {
         if (caBundle.isEmpty()) {
             return createContainer(spec, resolvedImage, platform, hostConfig, spec.env());
         }
-        List<String> env = ContainerCaBundle.appendEnv(spec.env());
+        String volume = spec.readonlyRootfs() ? trustVolumeName(spec.name()) : null;
+        String trustDirectory = volume != null ? "/floci-trust-" + UUID.randomUUID() : ContainerCaBundle.CONTAINER_DIR;
+        List<String> env = ContainerCaBundle.appendEnv(spec.env(), trustDirectory);
         Path javaTrustStore = null;
         List<String> jvmImageEnv = List.of();
         if (spec.javaTrustStore()) {
@@ -384,26 +417,125 @@ public class ContainerLifecycleManager {
             if (imageEnv.isPresent()) {
                 javaTrustStore = trustStore.get();
                 jvmImageEnv = imageEnv.get();
-                env = ContainerCaBundle.appendJavaTrustEnv(env, jvmImageEnv);
+                env = ContainerCaBundle.appendJavaTrustEnv(env, jvmImageEnv, trustDirectory);
             }
         }
         if (spec.httpsFlociEndpoint() != null && (!spec.javaTrustStore() || javaTrustStore != null)
                 && !ContainerCaBundle.namesOwnTrustStore(spec.env(), jvmImageEnv)) {
             env = withHttpsFlociEndpoint(env, spec.httpsFlociEndpoint());
         }
-        String containerId = createContainer(spec, resolvedImage, platform, hostConfig, env);
-        if (copyCaBundle(containerId, caBundle.get(), javaTrustStore)) {
+        List<Mount> originalMounts = hostConfig.getMounts();
+        if (spec.readonlyRootfs()) {
+            // Docker 28 requires a source name for a read-only volume mount. ECS owns its lifetime.
+            List<Mount> mounts = originalMounts == null ? new ArrayList<>() : new ArrayList<>(originalMounts);
+            Map<String, String> labels = mergedLabels(spec.labels());
+            labels.put(TRUST_VOLUME_LABEL, "true");
+            mounts.add(new Mount().withType(MountType.VOLUME).withSource(volume).withTarget(trustDirectory).withReadOnly(true)
+                    .withVolumeOptions(new VolumeOptions().withNoCopy(true).withLabels(labels)));
+            hostConfig.withMounts(mounts);
+        }
+        String containerId;
+        try {
+            containerId = createContainer(spec, resolvedImage, platform, hostConfig, env);
+        } finally {
+            // Even a create whose response was lost may have allocated the named mount.
+            if (volume != null) {
+                pendingTrustVolumeCleanup.add(volume);
+            }
+        }
+        boolean copied = spec.readonlyRootfs()
+                ? populateReadOnlyTrustVolume(spec, containerId, volume, resolvedImage, platform,
+                        caBundle.get(), javaTrustStore)
+                : copyCaBundle(containerId, caBundle.get(), javaTrustStore);
+        if (copied) {
             return containerId;
         }
         // SSL_CERT_FILE and friends replace the image's trust store, and so does JAVA_TOOL_OPTIONS
         // the JVM's, so they must never name a file that is not there. Start over without them: the
         // container keeps its own trust, and the spec's own environment names Floci over http.
-        if (removeAnonymousVolumes) {
+        if (removeVolumesOnFailure(spec, removeAnonymousVolumes)) {
             removeIfExistsStrict(containerId, true);
         } else {
             dockerClient.removeContainerCmd(containerId).withForce(true).exec();
         }
+        if (volume != null) {
+            removeVolume(volume);
+        }
+        hostConfig.withMounts(originalMounts);
         return createContainer(spec, resolvedImage, platform, hostConfig, spec.env());
+    }
+
+    /** The private volume owned by a read-only task container, also derivable when recovering its task handle. */
+    public static String trustVolumeName(String containerName) {
+        return "floci-trust-" + (containerName == null ? UUID.randomUUID()
+                : Digests.sha256Hex(containerName));
+    }
+
+    // Seed just the target's trust volume through the Docker API. This also works with a remote daemon:
+    // neither a host bind path nor a writable task root filesystem is needed. The helper never starts.
+    private boolean populateReadOnlyTrustVolume(ContainerSpec spec, String containerId, String volume, String image,
+                                                String platform, Path bundle, Path javaTrustStore) {
+        try {
+            Mount writable = new Mount().withType(MountType.VOLUME).withSource(volume)
+                    .withTarget(ContainerCaBundle.CONTAINER_DIR).withVolumeOptions(new VolumeOptions().withNoCopy(true));
+            String attempt = UUID.randomUUID().toString();
+            String helperName = "floci-trust-seed-" + attempt;
+            Map<String, String> labels = mergedLabels(spec.labels());
+            labels.put(CREATE_ATTEMPT_LABEL, attempt);
+            CreateContainerCmd create = dockerClient.createContainerCmd(image).withName(helperName).withLabels(labels)
+                    .withEntrypoint("/unused").withHostConfig(HostConfig.newHostConfig().withNetworkMode("none")
+                            .withMounts(List.of(writable)));
+            if (platform != null) {
+                create.withPlatform(platform);
+            }
+            String helperId;
+            try {
+                helperId = createWithRecovery(create, helperName, labels);
+            } catch (RuntimeException failure) {
+                if (mayHaveCreatedContainer(failure)) {
+                    // A delayed response or an unreadable inventory may have exhausted the recovery budget.
+                    pendingTrustSeedCleanup.add(new TrustSeed(helperName, labels));
+                }
+                throw failure;
+            }
+            try {
+                return copyCaBundle(helperId, bundle, javaTrustStore);
+            } finally {
+                try {
+                    removeIfExistsStrict(helperId, true);
+                } catch (RuntimeException cleanupFailure) {
+                    pendingTrustSeedCleanup.add(new TrustSeed(helperName, labels));
+                    LOG.warnv(cleanupFailure, "Will retry removing CA seed helper {0}", helperId);
+                }
+            }
+        } catch (RuntimeException e) {
+            LOG.warnv(e, "Could not prepare the CA volume for read-only container {0}", containerId);
+            return false;
+        }
+    }
+
+    /** Retries seed cleanup after transient daemon errors, including when the task was removed first. */
+    public void retryTrustSeedCleanup() {
+        for (TrustSeed seed : pendingTrustSeedCleanup) {
+            try {
+                findByNameStrict(seed.name()).filter(container -> matchesSpec(container, seed.labels()))
+                        .ifPresent(container -> removeIfExistsStrict(container.getId(), true));
+                pendingTrustSeedCleanup.remove(seed);
+            } catch (RuntimeException failure) {
+                LOG.debugv(failure, "CA seed cleanup pending for {0}", seed.name());
+            }
+        }
+        Set<String> unused = new HashSet<>(pendingTrustVolumeCleanup);
+        if (!unused.isEmpty()) {
+            // One inventory for all outstanding volumes, including callers without an ECS task handle.
+            // Docker also refuses removal if a mount was attached after the inventory was read.
+            ListVolumesResponse inUse = dockerClient.listVolumesCmd().withDanglingFilter(false)
+                    .withFilter("label", List.of(TRUST_VOLUME_LABEL + "=true")).exec();
+            for (InspectVolumeResponse volume : inUse.getVolumes()) {
+                unused.remove(volume.getName());
+            }
+            unused.forEach(this::removeVolume);
+        }
     }
 
     /**
@@ -484,7 +616,7 @@ public class ContainerLifecycleManager {
         }
         String containerId;
         try {
-            containerId = createWithRecovery(createCmd, spec, createAttemptId);
+            containerId = createWithRecovery(createCmd, spec.name(), labels);
             DockerContainerServices.record(containerId, spec.name(), labels);
         } catch (DockerException e) {
             if (ContainerRejectedException.isRejection(e)) {
@@ -521,12 +653,12 @@ public class ContainerLifecycleManager {
      * <p>The container may take time to appear in the list. Poll for up to one configured Docker
      * API timeout using monotonic elapsed time. Each lookup retains its own transport timeout.
      */
-    private String createWithRecovery(CreateContainerCmd createCmd, ContainerSpec spec,
-                                      String createAttemptId) {
+    private String createWithRecovery(CreateContainerCmd createCmd, String name,
+                                      Map<String, String> expectedLabels) {
         try {
             return createCmd.exec().getId();
         } catch (RuntimeException e) {
-            if (spec.name() == null || !mayHaveCreatedContainer(e)) {
+            if (name == null || !mayHaveCreatedContainer(e)) {
                 throw e;
             }
             long started = nanoTime.getAsLong();
@@ -538,7 +670,7 @@ public class ContainerLifecycleManager {
                 }
                 Optional<Container> existing;
                 try {
-                    existing = findByNameStrict(spec.name());
+                    existing = findByNameStrict(name);
                 } catch (RuntimeException lookupFailure) {
                     // An unreadable inventory is not evidence that creation is still pending.
                     e.addSuppressed(lookupFailure);
@@ -548,9 +680,9 @@ public class ContainerLifecycleManager {
                     break;
                 }
                 if (existing.isPresent()) {
-                    if (matchesSpec(existing.get(), spec, createAttemptId)) {
+                    if (matchesSpec(existing.get(), expectedLabels)) {
                         LOG.infov("Recovered container {0} after losing the create response for {1}",
-                                existing.get().getId(), spec.name());
+                                existing.get().getId(), name);
                         return existing.get().getId();
                     }
                     break;
@@ -560,7 +692,7 @@ public class ContainerLifecycleManager {
                     break;
                 }
                 if (attempt == 0) {
-                    LOG.infov("Waiting for container {0} after losing its create response", spec.name());
+                    LOG.infov("Waiting for container {0} after losing its create response", name);
                 }
                 attempt++;
                 long delay = TimeUnit.MILLISECONDS.toNanos(DockerRetry.backoffDelay(
@@ -696,9 +828,7 @@ public class ContainerLifecycleManager {
      * this recovery exists to prevent, arising precisely under the daemon churn that makes a lost
      * create response likely. The attempt-id match already excludes every foreign container.
      */
-    private boolean matchesSpec(Container existing, ContainerSpec spec, String createAttemptId) {
-        Map<String, String> expectedLabels = mergedLabels(spec.labels());
-        expectedLabels.put(CREATE_ATTEMPT_LABEL, createAttemptId);
+    private static boolean matchesSpec(Container existing, Map<String, String> expectedLabels) {
         Map<String, String> actualLabels = existing.getLabels();
         return actualLabels != null && actualLabels.entrySet().containsAll(expectedLabels.entrySet());
     }
@@ -1045,11 +1175,10 @@ public class ContainerLifecycleManager {
     }
 
     /**
-     * {@link #ensureVolume} for a volume an operator named, created when absent without any
-     * Floci label, the umbrella and extra ones alike. The operator named the volume, so its
-     * lifecycle is theirs: nothing that sweeps Floci-labelled volumes may collect it, neither
-     * a floci-scoped {@code docker volume prune} nor a testcontainers module reaping a run's
-     * labelled child resources through labels injected into {@code floci.docker.extra-labels}.
+     * Creates a named volume without Floci's cleanup labels. The caller owns its lifecycle.
+     * This excludes the volume from a Floci-scoped {@code docker volume prune} and from a
+     * testcontainers module reaping a run's labelled child resources through labels injected
+     * into {@code floci.docker.extra-labels}.
      */
     public void ensureUnmanagedVolume(String volumeName) {
         if (volumeExists(volumeName)) {
@@ -1057,7 +1186,7 @@ public class ContainerLifecycleManager {
         }
         dockerClient.createVolumeCmd()
                 .withName(volumeName)
-                // An explicit empty map, never mergedLabels: the operator-named volume
+                // An explicit empty map, never mergedLabels: the caller-owned volume
                 // carries no Floci label, so no label-based sweep collects it.
                 .withLabels(Map.of())
                 .exec();
@@ -1134,6 +1263,30 @@ public class ContainerLifecycleManager {
                 Optional.of(rootPermissions), initImage);
     }
 
+    /**
+     * Initializes new Lambda access-point volumes before launch. The Docker label identifies a
+     * volume generation, and the private state volume records success across emulator restarts.
+     * A failed helper leaves the volume eligible for retry.
+     */
+    public void ensureAccessPointVolume(String volumeName, long ownerUid, long ownerGid,
+                                        String rootPermissions, String initImage) {
+        if (!isValidPermissions(rootPermissions)) {
+            throw new IllegalArgumentException("Access-point root permissions must be 3-4 octal digits");
+        }
+        synchronized (accessPointVolumeLocks.lockFor(volumeName)) {
+            createVolumeIfAbsent(volumeName, Map.of(EFS_ACCESS_POINT_ROOT_LABEL, UUID.randomUUID().toString()));
+            Map<String, String> labels = tryVolumeLabels(volumeName).orElseThrow(
+                    () -> new IllegalStateException("Could not read access-point volume labels: " + volumeName));
+            String generation = labels.get(EFS_ACCESS_POINT_ROOT_LABEL);
+            if (generation != null && EFS_ACCESS_POINT_GENERATION.matcher(generation).matches()
+                    && !generation.equals(initializedAccessPointVolumes.get(volumeName))) {
+                initSharedVolumeRoot(volumeName, OptionalLong.of(ownerUid), OptionalLong.of(ownerGid),
+                        Optional.of(rootPermissions), initImage, generation);
+                initializedAccessPointVolumes.put(volumeName, generation);
+            }
+        }
+    }
+
     private void ensureSharedVolumeRoot(String volumeName, OptionalLong ownerUid, OptionalLong ownerGid,
                                         Optional<String> rootPermissions, String initImage) {
         // A volume created now is root:root 0755 again, so a memo left by a volume of the same name
@@ -1165,7 +1318,7 @@ public class ContainerLifecycleManager {
         // Returning null on failure leaves the volume unmemoised, so the next launch retries.
         initializedSharedVolumes.computeIfAbsent(volumeName, k -> {
             try {
-                initSharedVolumeRoot(volumeName, ownerUid, ownerGid, rootPermissions, initImage);
+                initSharedVolumeRoot(volumeName, ownerUid, ownerGid, rootPermissions, initImage, null);
                 return Boolean.TRUE;
             } catch (RuntimeException e) {
                 LOG.warnv("Failed to initialise shared volume {0} ownership: {1}", volumeName, e.getMessage());
@@ -1175,9 +1328,24 @@ public class ContainerLifecycleManager {
     }
 
     private void initSharedVolumeRoot(String volumeName, OptionalLong ownerUid, OptionalLong ownerGid,
-                                      Optional<String> rootPermissions, String initImage) {
+                                      Optional<String> rootPermissions, String initImage, String generation) {
         String mount = "/floci-shared-volume";
+        String stateMount = "/floci-efs-state";
+        String marker = stateMount + "/" + generation;
         StringBuilder script = new StringBuilder();
+        List<Mount> mounts = new ArrayList<>();
+        Mount rootMount = new Mount().withType(MountType.VOLUME).withSource(volumeName).withTarget(mount);
+        mounts.add(rootMount);
+        if (generation != null) {
+            String stateVolume = ContainerStorageHelper.dockerName(config, EFS_ACCESS_POINT_STATE_VOLUME);
+            // The helper releases this volume between launches. A Floci-labelled prune must
+            // preserve its records even when it skips data volumes still mounted by functions.
+            ensureUnmanagedVolume(stateVolume);
+            rootMount.withVolumeOptions(new VolumeOptions().withNoCopy(true));
+            mounts.add(new Mount().withType(MountType.VOLUME).withSource(stateVolume).withTarget(stateMount)
+                    .withVolumeOptions(new VolumeOptions().withNoCopy(true)));
+            script.append("if [ -d ").append(marker).append(" ]; then exit 0; fi; ");
+        }
         // ownerUid and ownerGid are validated to be present together by the caller, so the chown
         // always has both operands (no trailing colon). setgid is expressed via a 4-digit octal
         // rootPermissions (e.g. "2775"), matching CreationInfo.Permissions.
@@ -1186,16 +1354,22 @@ public class ContainerLifecycleManager {
                     .append(' ').append(mount).append(" && ");
         }
         rootPermissions.ifPresent(p -> script.append("chmod ").append(p).append(' ').append(mount).append(" && "));
-        script.append("true");
+        if (generation != null) {
+            script.append("mkdir -m 0700 ").append(marker);
+        } else {
+            script.append("true");
+        }
 
         String image = (initImage != null && !initImage.isBlank()) ? initImage : "busybox:stable";
         imageProvider.ensureImageExists(image);
 
-        HostConfig hostConfig = HostConfig.newHostConfig().withMounts(List.of(
-                new Mount().withType(MountType.VOLUME).withSource(volumeName).withTarget(mount)));
+        HostConfig hostConfig = HostConfig.newHostConfig().withMounts(mounts);
         CreateContainerCmd command = dockerClient.createContainerCmd(image)
                 .withHostConfig(hostConfig)
                 .withCmd("sh", "-c", script.toString());
+        if (generation != null) {
+            command.withUser("0");
+        }
         runStorageInitHelper(command, "shared volume " + volumeName);
         LOG.infov("Initialised shared volume {0} root (cmd: {1})", volumeName, script);
     }
@@ -1255,9 +1429,11 @@ public class ContainerLifecycleManager {
         try {
             dockerClient.removeVolumeCmd(volumeName).exec();
             LOG.debugv("Removed volume {0}", volumeName);
+            pendingTrustVolumeCleanup.remove(volumeName);
             return true;
         } catch (NotFoundException e) {
             // Already gone, which satisfies the caller's goal just as much as removing it would.
+            pendingTrustVolumeCleanup.remove(volumeName);
             return true;
         } catch (Exception e) {
             LOG.warnv("Error removing volume {0}: {1}", volumeName, e.getMessage());
@@ -1385,8 +1561,8 @@ public class ContainerLifecycleManager {
         }
     }
 
-    // The networks a container is on, by name.
-    private Map<String, ContainerNetwork> networksOf(String containerId) {
+    /** The networks the container {@code containerId} is on, by name; empty when Docker reports none. */
+    public Map<String, ContainerNetwork> networksOf(String containerId) {
         InspectContainerResponse inspect = dockerClient.inspectContainerCmd(containerId).exec();
         Map<String, ContainerNetwork> networks = inspect.getNetworkSettings() != null
                 ? inspect.getNetworkSettings().getNetworks() : null;
@@ -1934,6 +2110,12 @@ public class ContainerLifecycleManager {
         if (!linux.tmpfs().isEmpty()) {
             hostConfig.withTmpFs(linux.tmpfs());
         }
+        if (!linux.storageOpts().isEmpty()) {
+            hostConfig.withStorageOpt(linux.storageOpts());
+        }
+        if (!linux.ulimits().isEmpty()) {
+            hostConfig.withUlimits(linux.ulimits());
+        }
 
         if (spec.cgroupnsMode() != null && !spec.cgroupnsMode().isBlank()) {
             hostConfig.withCgroupnsMode(spec.cgroupnsMode());
@@ -2043,25 +2225,38 @@ public class ContainerLifecycleManager {
     }
 
     /**
+     * The host address a container port this manager publishes binds when its caller names none:
+     * {@link PublishedPortAddress#LOOPBACK} or a configured address, or null for every interface.
+     * A caller that publishes with an explicit address for a reason of its own (an address family,
+     * say) uses it to keep that choice as narrow as the default.
+     */
+    public String defaultPublishedHostIp() {
+        return publishedPortAddress.defaultHostIp();
+    }
+
+    /**
      * The host interface a published port binds to.
      *
      * <p>An explicit address from {@code portBindingHostIps} wins, so a caller that reads the
      * address from configuration keeps control of it. {@code loopbackPortBindings} is the fixed
      * form of the same decision, for a port that is an implementation detail and must never leave
-     * the host. A port in neither binds every interface, which is Docker's own default and what
-     * every caller that does not ask has always got.
+     * the host. A port in neither binds {@link PublishedPortAddress}'s address, which follows Floci's
+     * own listener: loopback when Floci is reachable on loopback only, every interface (Docker's own
+     * default) otherwise.
      *
      * <p>A host port of 0 leaves the port to the daemon, and the endpoint is read back from
      * inspect after start. A port Floci picked itself would be probed where Floci runs, not where
      * the daemon binds it: on Docker Desktop that is the VM, whose ephemeral range lies inside the
      * Mac's, so a VM socket on the same number fails the start with "address already in use".
      */
-    private static Ports.Binding bindingFor(ContainerSpec spec, int containerPort, int hostPort) {
+    private Ports.Binding bindingFor(ContainerSpec spec, int containerPort, int hostPort) {
         String hostIp = spec.portBindingHostIps() == null
                 ? null
                 : spec.portBindingHostIps().get(containerPort);
         if (hostIp == null || hostIp.isBlank()) {
-            hostIp = spec.loopbackPortBindings().contains(containerPort) ? LOOPBACK_HOST_IP : null;
+            hostIp = spec.loopbackPortBindings().contains(containerPort)
+                    ? PublishedPortAddress.LOOPBACK
+                    : publishedPortAddress.defaultHostIp();
         }
         return new Ports.Binding(hostIp, hostPort == 0 ? null : String.valueOf(hostPort));
     }
@@ -2074,36 +2269,39 @@ public class ContainerLifecycleManager {
      * larger task on fewer CPUs is closer to the caller's intent than refusing to run it.
      */
     private long clampToHostCpus(long nanoCpus) {
-        OptionalInt cpus = hostCpuCount();
-        if (cpus.isEmpty()) {
+        Info info = daemonCpuInfo();
+        Integer cpus = info == null ? null : info.getNCPU();
+        if (cpus == null || cpus <= 0) {
             return nanoCpus;
         }
-        long ceiling = cpus.getAsInt() * NANO_CPUS_PER_CPU;
+        long ceiling = cpus * NANO_CPUS_PER_CPU;
         if (nanoCpus <= ceiling) {
             return nanoCpus;
         }
         LOG.warnv("Requested {0} nanoCPUs but the Docker daemon reports {1} CPUs; clamping to {2}",
-                nanoCpus, cpus.getAsInt(), ceiling);
+                nanoCpus, cpus, ceiling);
         return ceiling;
     }
 
-    /** The daemon's CPU count, resolved once. Empty when the daemon did not report one. */
-    private OptionalInt hostCpuCount() {
-        OptionalInt cached = hostCpuCount.get();
+    /** Whether an optional quota should be skipped for this launch. */
+    public boolean cpuQuotaUnavailable() {
+        Info info = daemonCpuInfo();
+        return info == null || Boolean.FALSE.equals(info.getCpuCfsQuota());
+    }
+
+    /** Cache successful discovery only so a transient error can be retried on a later launch. */
+    private Info daemonCpuInfo() {
+        Info cached = daemonCpuInfo.get();
         if (cached != null) {
             return cached;
         }
-        OptionalInt resolved = OptionalInt.empty();
         try {
-            Integer ncpu = dockerClient.infoCmd().exec().getNCPU();
-            if (ncpu != null && ncpu > 0) {
-                resolved = OptionalInt.of(ncpu);
-            }
+            Info info = dockerClient.infoCmd().exec();
+            daemonCpuInfo.compareAndSet(null, info);
         } catch (RuntimeException e) {
-            LOG.debugv(e, "Could not read the Docker daemon's CPU count; leaving CPU quotas unclamped");
+            LOG.debugv(e, "Could not read the Docker daemon's CPU information");
         }
-        hostCpuCount.set(resolved);
-        return resolved;
+        return daemonCpuInfo.get();
     }
 
     /**
@@ -2177,7 +2375,7 @@ public class ContainerLifecycleManager {
 
             if (binding != null && binding.length > 0) {
                 int hostPort = Integer.parseInt(binding[0].getHostPortSpec());
-                return new EndpointInfo(sshEndpoint.publishedPortHost(), hostPort);
+                return new EndpointInfo(nativeDialHost(binding[0].getHostIp()), hostPort);
             }
             if (requireReachable) {
                 throw new IllegalStateException(
@@ -2192,6 +2390,15 @@ public class ContainerLifecycleManager {
                     "Container " + inspect.getId() + " has no reachable address for port " + containerPort);
         }
         return new EndpointInfo(host, containerPort);
+    }
+
+    /**
+     * The host a natively running Floci dials a binding published on {@code hostIp} on: the daemon's host for every
+     * interface or {@code 127.0.0.1}, otherwise the address itself, bracketed when IPv6, since a port bound on one
+     * specific address answers there only.
+     */
+    String nativeDialHost(String hostIp) {
+        return PublishedPortAddress.specificHost(hostIp).orElseGet(sshEndpoint::publishedPortHost);
     }
 
     private String resolveReachableHost(InspectContainerResponse inspect, String preferredNetwork) {

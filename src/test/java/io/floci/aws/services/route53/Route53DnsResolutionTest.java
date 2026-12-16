@@ -15,6 +15,8 @@ import io.quarkus.test.junit.QuarkusTest;
 import jakarta.inject.Inject;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.parallel.ResourceLock;
+import org.junit.jupiter.api.parallel.Resources;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.NullSource;
@@ -28,6 +30,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 
+import static io.floci.aws.testing.LocaleTestSupport.withTurkishLocale;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -376,15 +379,15 @@ class Route53DnsResolutionTest {
     }
 
     @Test
+    @ResourceLock(Resources.LOCALE)
     void privateCnameToEmulatorSuffixUsesTheAdvertisedDnsAddress() {
         Mockito.when(embeddedDnsServer.getServerIp()).thenReturn(Optional.of("172.26.0.2"));
         String zone = uniqueZone();
         String zoneId = createPrivateZone(zone);
-        addRecord(zoneId, "service." + zone, "CNAME", "s3.localhost.floci.io");
+        addRecord(zoneId, "service." + zone, "CNAME", "S3.LOCALHOST.FLOCI.IO");
 
-        Optional<DnsAnswer> result = resolveFromVpc("service." + zone);
-        assertTrue(result.isPresent());
-        assertEquals(List.of("172.26.0.2"), result.get().addresses());
+        withTurkishLocale(() -> assertEquals(List.of("172.26.0.2"),
+                resolveFromVpc("service." + zone).orElseThrow().addresses()));
     }
 
     @Test

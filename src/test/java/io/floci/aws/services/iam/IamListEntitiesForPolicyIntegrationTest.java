@@ -2,6 +2,7 @@ package io.floci.aws.services.iam;
 
 import io.floci.aws.core.common.XmlParser;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.ValidatableResponse;
 import io.restassured.specification.RequestSpecification;
 import org.junit.jupiter.api.Test;
 
@@ -28,6 +29,10 @@ class IamListEntitiesForPolicyIntegrationTest {
     private static final String IAM_AUTH =
             "AWS4-HMAC-SHA256 Credential=test/20260205/us-east-1/iam/aws4_request";
 
+    private static final String EC2_TRUST_POLICY =
+            "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
+            + "\"Principal\":{\"Service\":\"ec2.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"}]}";
+
     private String iam(String action, String... kv) {
         RequestSpecification req = given()
             .contentType("application/x-www-form-urlencoded")
@@ -45,6 +50,14 @@ class IamListEntitiesForPolicyIntegrationTest {
 
     /** An absent {@code entityFilter} leaves out the form parameter, so the request asks for all kinds. */
     private String listEntities(String policyArn, String entityFilter) {
+        return listEntitiesResponse(policyArn, entityFilter).statusCode(200).extract().asString();
+    }
+
+    /**
+     * The {@code ListEntitiesForPolicy} response before its status is asserted, so the 200, 400 and 404
+     * cases all build the request here. An absent {@code entityFilter} leaves out the form parameter.
+     */
+    private ValidatableResponse listEntitiesResponse(String policyArn, String entityFilter) {
         RequestSpecification req = given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", IAM_AUTH)
@@ -53,7 +66,29 @@ class IamListEntitiesForPolicyIntegrationTest {
         if (entityFilter != null) {
             req = req.formParam("EntityFilter", entityFilter);
         }
-        return req.when().post("/").then().statusCode(200).extract().asString();
+        return req.when().post("/").then();
+    }
+
+    /** Creates a managed policy with one {@code s3:GetObject} statement and the three entities to attach it to. */
+    private String createPolicyAndEntities(String policyName, String roleName, String userName,
+                                           String groupName) {
+        String createPolicy = iam("CreatePolicy",
+                "PolicyName", policyName,
+                "PolicyDocument",
+                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:GetObject\",\"Resource\":\"*\"}]}");
+        String policyArn = XmlParser.extractFirst(createPolicy, "Arn", null);
+        assertNotNull(policyArn, "CreatePolicy should return an ARN");
+        iam("CreateRole", "RoleName", roleName, "AssumeRolePolicyDocument", EC2_TRUST_POLICY);
+        iam("CreateUser", "UserName", userName);
+        iam("CreateGroup", "GroupName", groupName);
+        return policyArn;
+    }
+
+    /** Attaches a managed policy to the role, user and group with these names. */
+    private void attachPolicyToAll(String policyArn, String roleName, String userName, String groupName) {
+        iam("AttachRolePolicy", "RoleName", roleName, "PolicyArn", policyArn);
+        iam("AttachUserPolicy", "UserName", userName, "PolicyArn", policyArn);
+        iam("AttachGroupPolicy", "GroupName", groupName, "PolicyArn", policyArn);
     }
 
     /**
@@ -61,20 +96,8 @@ class IamListEntitiesForPolicyIntegrationTest {
      * returns the policy ARN.
      */
     private String policyAttachedTo(String roleName, String userName, String groupName) {
-        String createPolicy = iam("CreatePolicy",
-                "PolicyName", roleName + "-policy",
-                "PolicyDocument",
-                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:GetObject\",\"Resource\":\"*\"}]}");
-        String policyArn = XmlParser.extractFirst(createPolicy, "Arn", null);
-        assertNotNull(policyArn, "CreatePolicy should return an ARN");
-        iam("CreateRole", "RoleName", roleName, "AssumeRolePolicyDocument",
-                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                + "\"Principal\":{\"Service\":\"ec2.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"}]}");
-        iam("CreateUser", "UserName", userName);
-        iam("CreateGroup", "GroupName", groupName);
-        iam("AttachRolePolicy", "RoleName", roleName, "PolicyArn", policyArn);
-        iam("AttachUserPolicy", "UserName", userName, "PolicyArn", policyArn);
-        iam("AttachGroupPolicy", "GroupName", groupName, "PolicyArn", policyArn);
+        String policyArn = createPolicyAndEntities(roleName + "-policy", roleName, userName, groupName);
+        attachPolicyToAll(policyArn, roleName, userName, groupName);
         return policyArn;
     }
 
@@ -86,31 +109,13 @@ class IamListEntitiesForPolicyIntegrationTest {
         String userName = "lefp-user-" + suffix;
         String groupName = "lefp-group-" + suffix;
 
-        String createPolicy = iam("CreatePolicy",
-                "PolicyName", policyName,
-                "PolicyDocument",
-                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"s3:GetObject\",\"Resource\":\"*\"}]}");
-        String policyArn = XmlParser.extractFirst(createPolicy, "Arn", null);
-        assertNotNull(policyArn, "CreatePolicy should return an ARN");
-
-        iam("CreateRole", "RoleName", roleName, "AssumeRolePolicyDocument",
-                "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\","
-                + "\"Principal\":{\"Service\":\"ec2.amazonaws.com\"},\"Action\":\"sts:AssumeRole\"}]}");
-        iam("CreateUser", "UserName", userName);
-        iam("CreateGroup", "GroupName", groupName);
+        String policyArn = createPolicyAndEntities(policyName, roleName, userName, groupName);
 
         // A policy with no attachments yet: all three entity lists are empty.
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .header("Authorization", IAM_AUTH)
-            .formParam("Action", "ListEntitiesForPolicy")
-            .formParam("PolicyArn", policyArn)
-        .when().post("/").then().statusCode(200)
+        listEntitiesResponse(policyArn, null).statusCode(200)
             .body(allOf(not(containsString(roleName)), not(containsString(userName)), not(containsString(groupName))));
 
-        iam("AttachRolePolicy", "RoleName", roleName, "PolicyArn", policyArn);
-        iam("AttachUserPolicy", "UserName", userName, "PolicyArn", policyArn);
-        iam("AttachGroupPolicy", "GroupName", groupName, "PolicyArn", policyArn);
+        attachPolicyToAll(policyArn, roleName, userName, groupName);
 
         // Now the response exposes all three entity groups with SDK-readable names and ids.
         String entities = listEntities(policyArn);
@@ -171,14 +176,7 @@ class IamListEntitiesForPolicyIntegrationTest {
         // Both an out-of-enum value and an empty one fail the model-driven enum constraint, so
         // neither a misspelling nor a blank reaches the handler.
         for (String entityFilter : List.of("NotAnEntityKind", "")) {
-            given()
-                .contentType("application/x-www-form-urlencoded")
-                .header("Authorization", IAM_AUTH)
-                .formParam("Action", "ListEntitiesForPolicy")
-                .formParam("PolicyArn", policyArn)
-                .formParam("EntityFilter", entityFilter)
-            .when().post("/").then()
-                .statusCode(400)
+            listEntitiesResponse(policyArn, entityFilter).statusCode(400)
                 .body(containsString("must satisfy enum value set"));
         }
     }
@@ -202,15 +200,66 @@ class IamListEntitiesForPolicyIntegrationTest {
     }
 
     @Test
+    void policyUsageFilterSeparatesAttachmentsFromPermissionsBoundaries() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String roleName = "lefp-usage-role-" + suffix;
+        String userName = "lefp-usage-user-" + suffix;
+        String groupName = "lefp-usage-group-" + suffix;
+        String boundedRole = "lefp-usage-bounded-role-" + suffix;
+        String boundedUser = "lefp-usage-bounded-user-" + suffix;
+        String policyArn = policyAttachedTo(roleName, userName, groupName);
+        iam("CreateRole", "RoleName", boundedRole, "PermissionsBoundary", policyArn, "AssumeRolePolicyDocument", EC2_TRUST_POLICY);
+        iam("CreateUser", "UserName", boundedUser, "PermissionsBoundary", policyArn);
+        String bothUser = "lefp-usage-both-user-" + suffix;
+        iam("CreateUser", "UserName", bothUser, "PermissionsBoundary", policyArn);
+        iam("AttachUserPolicy", "UserName", bothUser, "PolicyArn", policyArn);
+
+        assertEquals(List.of(bothUser, boundedRole, boundedUser),
+                memberNames(iam("ListEntitiesForPolicy", "PolicyArn", policyArn,
+                        "PolicyUsageFilter", "PermissionsBoundary")));
+        assertEquals(List.of(bothUser, groupName, roleName, userName),
+                memberNames(iam("ListEntitiesForPolicy", "PolicyArn", policyArn,
+                        "PolicyUsageFilter", "PermissionsPolicy")));
+        // Without a usage filter both uses are listed, and an entity that has both appears once.
+        assertEquals(List.of(bothUser, boundedRole, boundedUser, groupName, roleName, userName),
+                memberNames(iam("ListEntitiesForPolicy", "PolicyArn", policyArn)));
+        assertEquals(List.of(bothUser, boundedUser),
+                memberNames(iam("ListEntitiesForPolicy", "PolicyArn", policyArn,
+                        "PolicyUsageFilter", "PermissionsBoundary", "EntityFilter", "User")));
+    }
+
+    @Test
+    void pathPrefixKeepsOnlyEntitiesUnderThePath() {
+        String suffix = Long.toString(System.nanoTime(), 36);
+        String path = "/lefp-path-" + suffix + "/";
+        String policyArn = policyAttachedTo("lefp-path-role-" + suffix, "lefp-path-user-" + suffix,
+                "lefp-path-group-" + suffix);
+        String pathedRole = "lefp-pathed-role-" + suffix;
+        String pathedUser = "lefp-pathed-user-" + suffix;
+        String pathedGroup = "lefp-pathed-group-" + suffix;
+        iam("CreateRole", "RoleName", pathedRole, "Path", path, "AssumeRolePolicyDocument", EC2_TRUST_POLICY);
+        iam("CreateUser", "UserName", pathedUser, "Path", path);
+        iam("CreateGroup", "GroupName", pathedGroup, "Path", path);
+        attachPolicyToAll(policyArn, pathedRole, pathedUser, pathedGroup);
+
+        assertEquals(List.of(pathedGroup, pathedRole, pathedUser),
+                memberNames(iam("ListEntitiesForPolicy", "PolicyArn", policyArn, "PathPrefix", path)));
+        assertEquals(6, memberNames(iam("ListEntitiesForPolicy", "PolicyArn", policyArn, "PathPrefix", "/")).size());
+    }
+
+    /** The role, user and group names a ListEntitiesForPolicy response lists, sorted. */
+    private static List<String> memberNames(String body) {
+        return XmlParser.extractGroups(body, "member").stream()
+                .map(member -> member.getOrDefault("RoleName",
+                        member.getOrDefault("UserName", member.get("GroupName"))))
+                .sorted()
+                .toList();
+    }
+
+    @Test
     void unknownPolicyArnReturnsNoSuchEntity() {
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .header("Authorization", IAM_AUTH)
-            .formParam("Action", "ListEntitiesForPolicy")
-            .formParam("PolicyArn", "arn:aws:iam::000000000000:policy/does-not-exist-"
-                    + Long.toString(System.nanoTime(), 36))
-        .when().post("/").then()
-            .statusCode(404)
+        listEntitiesResponse("arn:aws:iam::000000000000:policy/does-not-exist-"
+                + Long.toString(System.nanoTime(), 36), null).statusCode(404)
             .body(containsString("NoSuchEntity"));
     }
 

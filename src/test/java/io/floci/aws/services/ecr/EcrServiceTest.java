@@ -115,10 +115,39 @@ class EcrServiceTest {
         assertEquals("docker-hub", rule.getEcrRepositoryPrefix());
         assertEquals("registry-1.docker.io", rule.getUpstreamRegistryUrl());
         assertEquals("docker-hub", rule.getUpstreamRegistry());
-        assertEquals("ROOT", rule.getUpstreamRepositoryPrefix());
+        assertNull(rule.getUpstreamRepositoryPrefix());
         assertEquals(ACCOUNT, rule.getRegistryId());
         assertNotNull(rule.getCreatedAt());
         assertEquals(rule.getCreatedAt(), rule.getUpdatedAt());
+    }
+
+    @Test
+    void createPullThroughCacheRule_ecrUpstreamWithoutPrefix_defaultsToRoot() {
+        PullThroughCacheRule rule = service.createPullThroughCacheRule(
+                "ecr-upstream", "111122223333.dkr.ecr.us-west-2.amazonaws.com", null, null,
+                null, null, null, REGION);
+
+        assertEquals("ecr", rule.getUpstreamRegistry());
+        assertEquals("ROOT", rule.getUpstreamRepositoryPrefix());
+    }
+
+    @Test
+    void createPullThroughCacheRule_rootPrefixOnNonEcrUpstreamWithoutUpstreamPrefix_returnsNoUpstreamPrefix() {
+        PullThroughCacheRule rule = service.createPullThroughCacheRule(
+                "ROOT", "public.ecr.aws", null, null,
+                null, null, null, REGION);
+
+        assertEquals("ROOT", rule.getEcrRepositoryPrefix());
+        assertNull(rule.getUpstreamRepositoryPrefix());
+    }
+
+    @Test
+    void createPullThroughCacheRule_explicitRootUpstreamPrefix_isKept() {
+        PullThroughCacheRule rule = service.createPullThroughCacheRule(
+                "explicit-root", "public.ecr.aws", null, null,
+                null, null, "ROOT", REGION);
+
+        assertEquals("ROOT", rule.getUpstreamRepositoryPrefix());
     }
 
     @Test
@@ -500,6 +529,20 @@ class EcrServiceTest {
         assertEquals("ServerException",
                 assertThrows(AwsException.class,
                         () -> service.batchDeleteImage(REPO, List.of(), null, REGION)).getErrorCode());
+    }
+
+    /**
+     * The archived statuses are answered from what Floci stores, so a registry that cannot start cannot
+     * change them: a sweep for archived images is empty whether or not Docker is reachable.
+     */
+    @Test
+    void archivedImageStatusAnswersEmptyWhenRegistryIsUnavailable() {
+        service.createRepository(REPO, null, null, null, null, null, null, REGION);
+        when(registryManager.tryEnsureStarted()).thenReturn(false);
+
+        assertTrue(service.listImages(REPO, null, REGION, null, null, null, "ARCHIVED").items().isEmpty());
+        assertTrue(service.describeImages(REPO, null, null, REGION, null, "ACTIVATING", null, null)
+                .imageDetails().isEmpty());
     }
 
     @Test

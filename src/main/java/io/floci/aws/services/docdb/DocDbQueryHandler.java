@@ -1,6 +1,7 @@
 package io.floci.aws.services.docdb;
 
 import io.floci.aws.config.EmulatorConfig;
+import io.floci.aws.core.common.AvailabilityZones;
 import io.floci.aws.core.common.AwsException;
 import io.floci.aws.core.common.AwsNamespaces;
 import io.floci.aws.core.common.AwsQueryResponse;
@@ -136,7 +137,15 @@ public class DocDbQueryHandler {
     }
 
     public List<String> instanceRowsXml(String filterId) {
-        return service.listDbInstances(filterId).stream().map(this::instanceInnerXml).toList();
+        return instanceRowsXml(filterId, List.of());
+    }
+
+    /** The instance rows of the clusters a {@code db-cluster-id} filter names; every row when it is empty. */
+    public List<String> instanceRowsXml(String filterId, Collection<String> clusterIds) {
+        return service.listDbInstances(filterId).stream()
+                .filter(i -> RdsFamilyQuerySupport.inCluster(i.getDbClusterIdentifier(), i.getDbInstanceArn(), clusterIds))
+                .map(this::instanceInnerXml)
+                .toList();
     }
 
     private Response handleDescribeGlobalClusters(MultivaluedMap<String, String> params) {
@@ -490,7 +499,7 @@ public class DocDbQueryHandler {
                 .elem("MultiAZ", false)
                 .elem("StorageEncrypted", storageEncryptedOf(i))
                 .elem("AvailabilityZone", i.getAvailabilityZone() != null
-                        ? i.getAvailabilityZone() : config.defaultAvailabilityZone())
+                        ? i.getAvailabilityZone() : AvailabilityZones.defaultForArn(i.getDbInstanceArn(), config))
                 .elem("AutoMinorVersionUpgrade", i.isAutoMinorVersionUpgrade())
                 .elem("PreferredMaintenanceWindow", i.getPreferredMaintenanceWindow() != null
                         ? i.getPreferredMaintenanceWindow() : BackupWindows.DEFAULT_MAINTENANCE_WINDOW)

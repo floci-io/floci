@@ -268,12 +268,12 @@ class SnsIntegrationTest {
             .formParam("Message", "hello")
             .formParam("MessageAttributes.entry.1.Name", "binarycontent")
             .formParam("MessageAttributes.entry.1.Value.DataType", "Binary")
-            .formParam("MessageAttributes.entry.1.Value.BinaryValue", "not valid base64!!!")
+            .formParam("MessageAttributes.entry.1.Value.BinaryValue", "Y")
         .when()
             .post("/")
         .then()
             .statusCode(400)
-            .body(containsString("InvalidParameterValue"));
+            .body(containsString("MalformedInput"));
     }
 
     @Test
@@ -325,7 +325,7 @@ class SnsIntegrationTest {
 
     @Test
     @Order(21)
-    void publishBatch_jsonProtocol_emptyEntries() {
+    void publishBatch_jsonProtocol_emptyEntriesIsRefused() {
         given()
             .contentType(SNS_CONTENT_TYPE)
             .header("X-Amz-Target", "SNS_20100331.PublishBatch")
@@ -338,9 +338,8 @@ class SnsIntegrationTest {
         .when()
             .post("/")
         .then()
-            .statusCode(200)
-            .body("Successful.size()", equalTo(0))
-            .body("Failed.size()", equalTo(0));
+            .statusCode(400)
+            .body("__type", containsString("EmptyBatchRequest"));
     }
 
     @Test
@@ -759,6 +758,73 @@ class SnsIntegrationTest {
             .then()
                 .statusCode(200)
                 .body(containsString("mybucket"));
+        } finally {
+            given().contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "Unsubscribe").formParam("SubscriptionArn", subscription)
+                .when().post("/");
+            given().contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "DeleteQueue").formParam("QueueUrl", queueUrl)
+                .when().post("/");
+        }
+    }
+
+    @Test
+    @Order(20)
+    void filterPolicy_messageBodyDottedKeyMatchesANestedPath() {
+        String queueUrl = given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "CreateQueue")
+            .formParam("QueueName", "sns-dotted-key-filter-" + UUID.randomUUID())
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .extract().xmlPath().getString("CreateQueueResponse.CreateQueueResult.QueueUrl");
+
+        String subscription = given()
+            .contentType("application/x-www-form-urlencoded")
+            .formParam("Action", "Subscribe")
+            .formParam("TopicArn", topicArn)
+            .formParam("Protocol", "sqs")
+            .formParam("Endpoint", queueUrl)
+            .formParam("Attributes.entry.1.key", "FilterPolicyScope")
+            .formParam("Attributes.entry.1.value", "MessageBody")
+            .formParam("Attributes.entry.2.key", "FilterPolicy")
+            .formParam("Attributes.entry.2.value",
+                    "{\"order\":{\"items\":{\"items.status\":[\"SHIPPED\",\"RETURNED\"]}}}")
+        .when()
+            .post("/")
+        .then()
+            .statusCode(200)
+            .extract().xmlPath().getString("SubscribeResponse.SubscribeResult.SubscriptionArn");
+
+        try {
+            for (String message : new String[] {
+                    "{\"id\":\"filtered-out\",\"order\":{\"items\":{\"items\":[{\"status\":\"PENDING\"}]}}}",
+                    "{\"id\":\"delivered\",\"order\":{\"items\":{\"items\":[{\"status\":\"PENDING\"},"
+                            + "{\"status\":\"SHIPPED\"}]}}}"}) {
+                given()
+                    .contentType("application/x-www-form-urlencoded")
+                    .formParam("Action", "Publish")
+                    .formParam("TopicArn", topicArn)
+                    .formParam("Message", message)
+                .when()
+                    .post("/")
+                .then()
+                    .statusCode(200);
+            }
+
+            given()
+                .contentType("application/x-www-form-urlencoded")
+                .formParam("Action", "ReceiveMessage")
+                .formParam("QueueUrl", queueUrl)
+                .formParam("MaxNumberOfMessages", "10")
+            .when()
+                .post("/")
+            .then()
+                .statusCode(200)
+                .body(containsString("delivered"))
+                .body(not(containsString("filtered-out")));
         } finally {
             given().contentType("application/x-www-form-urlencoded")
                 .formParam("Action", "Unsubscribe").formParam("SubscriptionArn", subscription)

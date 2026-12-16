@@ -115,11 +115,12 @@ class EventsV2CfnProvisionerTest {
         when(service.createSubscriber(any(), eq(REGION))).thenReturn(subscriber("large", "LATEST"));
         StackResource r = resource(EventsV2CfnProvisioner.SUBSCRIBER);
 
-        provisioner.provision(r, json(subscriberProperties("")), ctx(null));
+        provisioner.provision(r, json(subscriberProperties(",\"ResumePosition\":\"LATEST\"")), ctx(null));
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).createSubscriber(request.capture(), eq(REGION));
         assertEquals("DATA", request.getValue().path("FilterConfiguration").path("Filters").path(0).path("Scope").asString());
+        assertFalse(request.getValue().has("ResumePosition"), "the resource type ignores ResumePosition on create");
         assertEquals(SUBSCRIBER, r.getPhysicalId());
         assertEquals(SUBSCRIBER, r.getAttributes().get("SubscriberArn"));
         assertEquals("orders", r.getAttributes().get("BusName"));
@@ -138,7 +139,7 @@ class EventsV2CfnProvisionerTest {
 
         ArgumentCaptor<JsonNode> request = ArgumentCaptor.forClass(JsonNode.class);
         verify(service).replaceSubscriberSettings(eq(SUBSCRIBER), request.capture(), eq(REGION));
-        assertFalse(request.getValue().has("ResumePosition"), "ResumePosition is not a subscriber setting");
+        assertEquals("LATEST", request.getValue().path("ResumePosition").asString());
         verify(service, never()).createSubscriber(any(), anyString());
     }
 

@@ -1,5 +1,6 @@
 package io.floci.aws.services.cloudformation;
 
+import io.floci.aws.core.common.AwsException;
 import io.floci.aws.services.cloudformation.model.Stack;
 import io.floci.aws.services.cloudformation.model.StackResource;
 import io.floci.aws.services.cloudformation.provisioners.CfnResourceDispatcher;
@@ -7,6 +8,7 @@ import io.floci.aws.services.cloudformation.provisioners.UpdateCleanupResult;
 import io.floci.aws.services.s3.S3Service;
 import io.floci.aws.testing.InMemoryStorageFactory;
 import io.floci.core.storage.InMemoryStorage;
+import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -90,6 +92,28 @@ class CloudFormationDeleteFailureTokenRaceTest {
         } finally {
             service.stop();
         }
+    }
+
+    @Test
+    void rejectedRetryPreservesThePreviousDeleteFailureReason() {
+        Stack stack = stackWithQueue();
+        stack.setStatus("DELETE_FAILED");
+        stack.setStatusReason("Previous delete failed");
+        InMemoryStorage<String, Stack> backing = new InMemoryStorage<>();
+        backing.put(stack.getStackName() + ":" + REGION, stack);
+        InMemoryStorageFactory storage = new InMemoryStorageFactory(ACCOUNT)
+                .withStore("cloudformation-stacks.json", backing);
+        CloudFormationService service = CloudFormationServiceFixture.create(
+                mock(CfnResourceDispatcher.class), mock(S3Service.class), Clock.systemUTC(), storage);
+        service.loadPersistedState();
+        service.stop();
+
+        AwsException refusal = assertThrows(AwsException.class,
+                () -> service.deleteStackForRequest(stack.getStackName(), List.of(), REGION, "retry-token"));
+
+        assertEquals("LimitExceededException", refusal.getErrorCode());
+        assertEquals("DELETE_FAILED", stack.getStatus());
+        assertEquals("Previous delete failed", stack.getStatusReason());
     }
 
     private static Stack stackWithQueue() {

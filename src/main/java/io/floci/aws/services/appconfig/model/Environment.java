@@ -21,7 +21,7 @@ public class Environment {
     @JsonProperty("Description")
     private String description;
     @JsonProperty("State")
-    private String state; // READY, DEPLOYING, ROLLING_BACK, ROLLED_BACK
+    private String state; // ReadyForDeployment when stored; answers derive it from the deployments
     // Null when the environment was created without monitors: AWS then returns no Monitors member.
     @JsonProperty("Monitors")
     @JsonInclude(JsonInclude.Include.NON_NULL)

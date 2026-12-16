@@ -20,6 +20,11 @@
 # creation date too. A policy past v1 whose page cannot be read has no createDate. Only the
 # default version's document is bundled, so superseded version ids resolve to NoSuchEntity.
 #
+# attachable: false marks a policy whose reference page says "You cannot attach this policy to
+# your users, groups, or roles.", a policy AWS keeps for a service-linked role; AttachUserPolicy,
+# AttachGroupPolicy and AttachRolePolicy refuse it with PolicyNotAttachable. Every other policy
+# attaches.
+#
 # Names and paths derive from the public AWS managed policy list, via
 # https://github.com/iann0036/iam-dataset (MIT). To refresh against a real account:
 #   aws iam list-policies --scope AWS
@@ -54,6 +59,7 @@ policies:
     path: "/"
   - name: "APIGatewayServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWS-SSM-Automation-DiagnosisBucketPolicy"
     path: "/"
   - name: "AWS-SSM-DiagnosisAutomation-AdministrationRolePolicy"
@@ -82,16 +88,19 @@ policies:
     path: "/"
   - name: "AWSAgentRegistryServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSAgentlessDiscoveryService"
     path: "/"
   - name: "AWSAppConfigServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSAppFabricFullAccess"
     path: "/"
   - name: "AWSAppFabricReadOnlyAccess"
     path: "/"
   - name: "AWSAppFabricServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSAppMeshEnvoyAccess"
     path: "/"
   - name: "AWSAppMeshFullAccess"
@@ -100,10 +109,12 @@ policies:
     path: "/"
   - name: "AWSAppMeshPreviewServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSAppMeshReadOnly"
     path: "/"
   - name: "AWSAppMeshServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSAppRunnerFullAccess"
     path: "/"
   - name: "AWSAppRunnerReadOnlyAccess"
@@ -120,36 +131,52 @@ policies:
     path: "/"
   - name: "AWSAppSyncServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSApplicationAutoScalingCustomResourcePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSApplicationAutoscalingAppStreamFleetPolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSApplicationAutoscalingCassandraTablePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSApplicationAutoscalingComprehendEndpointPolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSApplicationAutoscalingDynamoDBTablePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSApplicationAutoscalingEC2SpotFleetRequestPolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSApplicationAutoscalingECSServicePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSApplicationAutoscalingEMRInstanceGroupPolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSApplicationAutoscalingElastiCacheRGPolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSApplicationAutoscalingKafkaClusterPolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSApplicationAutoscalingLambdaConcurrencyPolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSApplicationAutoscalingNeptuneClusterPolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSApplicationAutoscalingRDSClusterPolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSApplicationAutoscalingSageMakerEndpointPolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSApplicationAutoscalingWorkSpacesPoolPolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSApplicationDiscoveryAgentAccess"
     path: "/"
   - name: "AWSApplicationDiscoveryAgentlessCollectorAccess"
@@ -188,6 +215,7 @@ policies:
     path: "/"
   - name: "AWSApplicationMigrationServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSApplicationMigrationVCenterClientPolicy"
     path: "/"
   - name: "AWSArtifactAccountSync"
@@ -204,14 +232,18 @@ policies:
     path: "/"
   - name: "AWSArtifactServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSAuditManagerAdministratorAccess"
     path: "/"
   - name: "AWSAuditManagerServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSAutoScalingPlansEC2AutoScalingPolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSBCMDataExportsServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSBackupAccessPointOperatorAccess"
     path: "/"
   - name: "AWSBackupAuditAccess"
@@ -234,8 +266,10 @@ policies:
     path: "/"
   - name: "AWSBackupServiceLinkedRolePolicyForBackup"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSBackupServiceLinkedRolePolicyForBackupTest"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSBackupServiceRolePolicyForBackup"
     path: "/service-role/"
   - name: "AWSBackupServiceRolePolicyForIndexing"
@@ -258,22 +292,28 @@ policies:
     path: "/service-role/"
   - name: "AWSBatchServiceRolePolicyForSageMaker"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSBedrockAgentCoreGatewayNetworkServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSBedrockAgentCoreIdentityNetworkServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSBedrockAgentCoreRuntimeInstancesServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSBillingConductorFullAccess"
     path: "/"
   - name: "AWSBillingConductorReadOnlyAccess"
     path: "/"
   - name: "AWSBillingConductorRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSBillingReadOnlyAccess"
     path: "/"
   - name: "AWSBillingServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSBudgetsActionsWithAWSResourceControlAccess"
     path: "/"
   - name: "AWSBudgetsActions_RolePolicyForResourceAdministrationWithSSM"
@@ -282,12 +322,14 @@ policies:
     path: "/"
   - name: "AWSBudgetsSpendLimitMemberRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSBugBustFullAccess"
     path: "/"
   - name: "AWSBugBustPlayerAccess"
     path: "/"
   - name: "AWSBugBustServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSCertificateManagerFullAccess"
     path: "/"
   - name: "AWSCertificateManagerPrivateCAAuditor"
@@ -304,6 +346,7 @@ policies:
     path: "/"
   - name: "AWSChatbotServiceLinkedRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSCleanRoomsFullAccess"
     path: "/"
   - name: "AWSCleanRoomsFullAccessNoQuerying"
@@ -316,6 +359,7 @@ policies:
     path: "/"
   - name: "AWSCleanRoomsServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSCloud9Administrator"
     path: "/"
   - name: "AWSCloud9EnvironmentMember"
@@ -324,6 +368,7 @@ policies:
     path: "/"
   - name: "AWSCloud9ServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSCloud9User"
     path: "/"
   - name: "AWSCloudFormationFullAccess"
@@ -334,8 +379,10 @@ policies:
     description: "Provides access to AWS CloudFormation via the AWS Management Console."
   - name: "AWSCloudFrontLogger"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSCloudFrontVPCOriginServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSCloudHSMFullAccess"
     path: "/"
   - name: "AWSCloudHSMReadOnlyAccess"
@@ -360,8 +407,10 @@ policies:
     description: "Provides read-only access to AWS CloudTrail."
   - name: "AWSCloudWatchAlarms_ActionSSMIncidentsServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSCloudWatchOmniServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSCodeArtifactAdminAccess"
     path: "/"
   - name: "AWSCodeArtifactReadOnlyAccess"
@@ -408,6 +457,7 @@ policies:
     path: "/"
   - name: "AWSCodeStarNotificationsServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSCodeStarServiceRole"
     path: "/service-role/"
   - name: "AWSCompromisedKeyQuarantine"
@@ -418,8 +468,10 @@ policies:
     path: "/"
   - name: "AWSConfigMultiAccountSetupPolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSConfigRemediationServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSConfigRole"
     path: "/service-role/"
   - name: "AWSConfigRoleForOrganizations"
@@ -429,16 +481,20 @@ policies:
     description: "Allows AWS Config Rules Lambda functions to call AWS services and read the configuration of AWS resources."
   - name: "AWSConfigServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSConfigThirdPartyServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSConfigUserAccess"
     path: "/"
   - name: "AWSConnector"
     path: "/"
   - name: "AWSContinuumCollectorServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSControlTowerAccountServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSControlTowerCloudTrailRolePolicy"
     path: "/service-role/"
   - name: "AWSControlTowerIdentityCenterManagementPolicy"
@@ -449,8 +505,10 @@ policies:
     path: "/service-role/"
   - name: "AWSDMSFleetAdvisorServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSDMSServerlessServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSDataExchangeDataGrantOwnerFullAccess"
     path: "/"
   - name: "AWSDataExchangeDataGrantReceiverFullAccess"
@@ -463,8 +521,10 @@ policies:
     path: "/"
   - name: "AWSDataExchangeServiceRolePolicyForLicenseManagement"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSDataExchangeServiceRolePolicyForOrganizationDiscovery"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSDataExchangeSubscriberFullAccess"
     path: "/"
   - name: "AWSDataLifecycleManagerSSMFullAccess"
@@ -479,12 +539,14 @@ policies:
     path: "/"
   - name: "AWSDataSyncDiscoveryServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSDataSyncFullAccess"
     path: "/"
   - name: "AWSDataSyncReadOnlyAccess"
     path: "/"
   - name: "AWSDataSyncServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSDeadlineCloud-FleetWorker"
     path: "/"
   - name: "AWSDeadlineCloud-UserAccessFarms"
@@ -519,14 +581,17 @@ policies:
     path: "/"
   - name: "AWSDeviceFarmServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSDeviceFarmTestGridServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSDirectConnectFullAccess"
     path: "/"
   - name: "AWSDirectConnectReadOnlyAccess"
     path: "/"
   - name: "AWSDirectConnectServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSDirectoryServiceDataFullAccess"
     path: "/"
   - name: "AWSDirectoryServiceDataReadOnlyAccess"
@@ -537,28 +602,36 @@ policies:
     path: "/"
   - name: "AWSDirectoryServiceServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSDiscoveryContinuousExportFirehosePolicy"
     path: "/"
   - name: "AWSEC2CapacityManagerServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSEC2CapacityReservationFleetRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSEC2FleetServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSEC2SpotFleetServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSEC2SpotServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSEC2SqlHaInstancePolicy"
     path: "/"
   - name: "AWSEC2SqlHaServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSEC2VssRestorePolicy"
     path: "/"
   - name: "AWSEC2VssSnapshotPolicy"
     path: "/"
   - name: "AWSECRPullThroughCache_ServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSElasticBeanstalkCustomPlatformforEC2Role"
     path: "/"
   - name: "AWSElasticBeanstalkEKSImageBuild"
@@ -571,10 +644,12 @@ policies:
     path: "/service-role/"
   - name: "AWSElasticBeanstalkMaintenance"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSElasticBeanstalkManagedUpdatesCustomerRolePolicy"
     path: "/"
   - name: "AWSElasticBeanstalkManagedUpdatesServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSElasticBeanstalkMulticontainerDocker"
     path: "/"
   - name: "AWSElasticBeanstalkReadOnly"
@@ -595,6 +670,7 @@ policies:
     path: "/service-role/"
   - name: "AWSElasticBeanstalkServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSElasticBeanstalkWebTier"
     path: "/"
   - name: "AWSElasticBeanstalkWorkerTier"
@@ -629,14 +705,17 @@ policies:
     path: "/service-role/"
   - name: "AWSElasticDisasterRecoveryServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSElasticDisasterRecoveryStagingAccountPolicy"
     path: "/service-role/"
   - name: "AWSElasticDisasterRecoveryStagingAccountPolicy_v2"
     path: "/service-role/"
   - name: "AWSElasticLoadBalancingClassicServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSElasticLoadBalancingServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSElementalMediaConnectCreateBridge"
     path: "/"
   - name: "AWSElementalMediaConnectCreateFlow"
@@ -675,6 +754,7 @@ policies:
     path: "/"
   - name: "AWSEnhancedClassicNetworkingMangementPolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSEntityResolutionConsoleFullAccess"
     path: "/"
   - name: "AWSEntityResolutionConsoleReadOnlyAccess"
@@ -699,14 +779,18 @@ policies:
     path: "/service-role/"
   - name: "AWSFinOpsAgentServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSFinSpaceServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSForWordPressPluginPolicy"
     path: "/"
   - name: "AWSGitSyncServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSGlobalAcceleratorSLRPolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSGlueConsoleFullAccess"
     path: "/"
   - name: "AWSGlueConsoleSageMakerNotebookFullAccess"
@@ -745,22 +829,29 @@ policies:
     path: "/"
   - name: "AWSHealthImagingServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSHealthOmicsServiceLinkedRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSHealth_EventProcessorServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSIAMIdentityCenterAllowListForIdentityContext"
     path: "/"
   - name: "AWSIAMRoleManagerServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSIPAMServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSIQContractServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSIQFullAccess"
     path: "/"
   - name: "AWSIQPermissionServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSIdentityCenterExternalManagementPolicy"
     path: "/service-role/"
   - name: "AWSIdentitySyncFullAccess"
@@ -781,6 +872,7 @@ policies:
     path: "/"
   - name: "AWSIncidentManagerServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSIoTAnalyticsFullAccess"
     path: "/"
   - name: "AWSIoTAnalyticsReadOnlyAccess"
@@ -817,6 +909,7 @@ policies:
     path: "/service-role/"
   - name: "AWSIoTFleetwiseServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSIoTFullAccess"
     path: "/"
   - name: "AWSIoTLogging"
@@ -825,6 +918,7 @@ policies:
     path: "/"
   - name: "AWSIoTManagedIntegrationsRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSIoTOTAUpdate"
     path: "/service-role/"
   - name: "AWSIoTRuleActions"
@@ -837,12 +931,14 @@ policies:
     path: "/service-role/"
   - name: "AWSIoTSiteWiseMonitorServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSIoTSiteWiseReadOnlyAccess"
     path: "/"
   - name: "AWSIoTThingsRegistration"
     path: "/service-role/"
   - name: "AWSIoTTwinMakerServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSIoTWirelessDataAccess"
     path: "/"
   - name: "AWSIoTWirelessFullAccess"
@@ -857,8 +953,10 @@ policies:
     path: "/"
   - name: "AWSKeyManagementServiceCustomKeyStoresServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSKeyManagementServiceMultiRegionKeysServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSKeyManagementServicePowerUser"
     path: "/"
   - name: "AWSLakeFormationCrossAccountManager"
@@ -897,6 +995,7 @@ policies:
     path: "/"
   - name: "AWSLambdaReplicator"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSLambdaRole"
     path: "/service-role/"
   - name: "AWSLambdaSQSQueueExecutionRole"
@@ -904,6 +1003,7 @@ policies:
     description: "Provides receive message, delete message, and read attribute access to SQS queues, and write permissions to CloudWatch Logs."
   - name: "AWSLambdaServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSLambdaVPCAccessExecutionRole"
     path: "/service-role/"
     description: "Provides minimum permissions for a Lambda function to execute while accessing a resource within a VPC."
@@ -915,16 +1015,22 @@ policies:
     path: "/service-role/"
   - name: "AWSLicenseManagerLinuxSubscriptionsServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSLicenseManagerMasterAccountRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSLicenseManagerMemberAccountRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSLicenseManagerServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSLicenseManagerUserSubscriptionsServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSM2ServicePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSMCPSignInOAuthAccessPolicy"
     path: "/"
   - name: "AWSMSKReplicatorExecutionRole"
@@ -944,14 +1050,19 @@ policies:
     path: "/service-role/"
   - name: "AWSManagedServicesDeploymentToolkitPolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSManagedServices_ContactsServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSManagedServices_DetectiveControlsConfig_ServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSManagedServices_EventsServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSManagedServices_SelfServiceReporting_ServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSManagedSettingsAdminAccess"
     path: "/"
   - name: "AWSManagedSettingsReadOnlyAccess"
@@ -966,6 +1077,7 @@ policies:
     path: "/"
   - name: "AWSMarketplaceDeploymentServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSMarketplaceDiscoveryFullAccess"
     path: "/"
   - name: "AWSMarketplaceFullAccess"
@@ -974,6 +1086,7 @@ policies:
     path: "/"
   - name: "AWSMarketplaceLicenseManagementServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSMarketplaceManageSubscriptions"
     path: "/"
   - name: "AWSMarketplaceMeteringFullAccess"
@@ -984,10 +1097,12 @@ policies:
     path: "/"
   - name: "AWSMarketplacePurchaseOrdersServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSMarketplaceRead-only"
     path: "/"
   - name: "AWSMarketplaceResaleAuthorizationServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSMarketplaceSellerFullAccess"
     path: "/"
   - name: "AWSMarketplaceSellerOfferManagement"
@@ -1002,10 +1117,13 @@ policies:
     path: "/"
   - name: "AWSMediaConnectServicePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSMediaLiveAnywhereServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSMediaTailorServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSMigrationHubDMSAccess"
     path: "/service-role/"
   - name: "AWSMigrationHubDiscoveryAccess"
@@ -1020,6 +1138,7 @@ policies:
     path: "/"
   - name: "AWSMigrationHubOrchestratorServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSMigrationHubRefactorSpaces-EnvironmentsWithoutBridgesFullAccess"
     path: "/"
   - name: "AWSMigrationHubRefactorSpaces-SSMAutomationPolicy"
@@ -1028,6 +1147,7 @@ policies:
     path: "/"
   - name: "AWSMigrationHubRefactorSpacesServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSMigrationHubSMSAccess"
     path: "/service-role/"
   - name: "AWSMigrationHubStrategyCollector"
@@ -1036,42 +1156,53 @@ policies:
     path: "/"
   - name: "AWSMigrationHubStrategyServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSNATGatewayServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSNetworkFirewallFullAccess"
     path: "/"
   - name: "AWSNetworkFirewallReadOnlyAccess"
     path: "/"
   - name: "AWSNetworkFirewallServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSNetworkManagerCloudWANServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSNetworkManagerFullAccess"
     path: "/"
   - name: "AWSNetworkManagerReadOnlyAccess"
     path: "/"
   - name: "AWSNetworkManagerServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSObservabilityAdminLogsCentralizationServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSObservabilityAdminServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSObservabilityAdminTelemetryEnablementServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSOrganizationsFullAccess"
     path: "/"
   - name: "AWSOrganizationsReadOnlyAccess"
     path: "/"
   - name: "AWSOrganizationsServiceTrustPolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSOutpostsAuthorizeServerPolicy"
     path: "/"
   - name: "AWSOutpostsServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSPCSComputeNodePolicy"
     path: "/"
   - name: "AWSPCSServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSPanoramaApplianceRolePolicy"
     path: "/service-role/"
   - name: "AWSPanoramaApplianceServiceRolePolicy"
@@ -1084,6 +1215,7 @@ policies:
     path: "/service-role/"
   - name: "AWSPanoramaServiceLinkedRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSPanoramaServiceRolePolicy"
     path: "/service-role/"
   - name: "AWSPartnerCentralChannelHandshakeApprovalManagement"
@@ -1131,10 +1263,12 @@ policies:
     path: "/"
   - name: "AWSPrivateNetworksServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSProtonCodeBuildProvisioningBasicAccess"
     path: "/"
   - name: "AWSProtonCodeBuildProvisioningServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSProtonDeveloperAccess"
     path: "/"
   - name: "AWSProtonFullAccess"
@@ -1143,8 +1277,10 @@ policies:
     path: "/"
   - name: "AWSProtonServiceGitSyncServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSProtonSyncServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSPurchaseOrdersServiceRolePolicy"
     path: "/"
   - name: "AWSQuickSetupCFGCPacksPermissionsBoundary"
@@ -1219,6 +1355,7 @@ policies:
     path: "/service-role/"
   - name: "AWSReachabilityAnalyzerServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSRefactoringToolkitFullAccess"
     path: "/"
   - name: "AWSRefactoringToolkitSidecarPolicy"
@@ -1231,6 +1368,7 @@ policies:
     path: "/"
   - name: "AWSResilienceHubServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSResilienceHubV2AssessmentExecutionPolicy"
     path: "/"
   - name: "AWSResourceAccessManagerFullAccess"
@@ -1241,6 +1379,7 @@ policies:
     path: "/"
   - name: "AWSResourceAccessManagerServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSResourceExplorerFullAccess"
     path: "/"
   - name: "AWSResourceExplorerOrganizationsAccess"
@@ -1249,6 +1388,7 @@ policies:
     path: "/"
   - name: "AWSResourceExplorerServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSResourceGroupsReadOnlyAccess"
     path: "/"
   - name: "AWSRevenueAttributionManagement"
@@ -1257,6 +1397,7 @@ policies:
     path: "/"
   - name: "AWSRoboMakerServicePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSRoboMakerServiceRolePolicy"
     path: "/"
   - name: "AWSRoboMaker_FullAccess"
@@ -1267,14 +1408,19 @@ policies:
     path: "/"
   - name: "AWSRolesAnywhereServicePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSS3OnOutpostsServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSSDMPServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSSSMForSAPServiceLinkedRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSSSMOpsInsightsServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSSSODirectoryAdministrator"
     path: "/"
   - name: "AWSSSODirectoryReadOnly"
@@ -1287,6 +1433,7 @@ policies:
     path: "/"
   - name: "AWSSSOServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSSavingsPlansFullAccess"
     path: "/"
   - name: "AWSSavingsPlansReadOnlyAccess"
@@ -1297,6 +1444,7 @@ policies:
     path: "/"
   - name: "AWSSecurityAgentServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSSecurityAgentWebAppPolicy"
     path: "/service-role/"
   - name: "AWSSecurityHubFullAccess"
@@ -1307,8 +1455,10 @@ policies:
     path: "/"
   - name: "AWSSecurityHubServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSSecurityHubV2ServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSSecurityIncidentResponseCaseFullAccess"
     path: "/"
   - name: "AWSSecurityIncidentResponseFullAccess"
@@ -1317,8 +1467,10 @@ policies:
     path: "/"
   - name: "AWSSecurityIncidentResponseServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSSecurityIncidentResponseTriageServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSServiceCatalogAdminFullAccess"
     path: "/"
   - name: "AWSServiceCatalogAdminReadOnlyAccess"
@@ -1329,66 +1481,94 @@ policies:
     path: "/"
   - name: "AWSServiceCatalogAppRegistryServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSServiceCatalogEndUserFullAccess"
     path: "/"
   - name: "AWSServiceCatalogEndUserReadOnlyAccess"
     path: "/"
   - name: "AWSServiceCatalogOrgsDataSyncServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSServiceCatalogSyncServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSServiceRoleForAIDevOpsPolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSServiceRoleForAWSTransform"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSServiceRoleForAWSTransformCustom"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSServiceRoleForAmazonEKSNodegroup"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSServiceRoleForAmazonQDeveloper"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSServiceRoleForCloudWatchAlarmsActionSSMServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSServiceRoleForCloudWatchMetrics_DbPerfInsightsServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSServiceRoleForCodeGuru-Profiler"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSServiceRoleForCodeWhispererPolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSServiceRoleForEC2ScheduledInstances"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSServiceRoleForGroundStationDataflowEndpointGroupPolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSServiceRoleForImageBuilder"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSServiceRoleForIoTSiteWise"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSServiceRoleForLogDeliveryPolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSServiceRoleForMonitronPolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSServiceRoleForNeptuneGraphPolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSServiceRoleForPrivateMarketplaceAdminPolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSServiceRoleForProcurementInsightsPolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSServiceRoleForSMS"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSServiceRoleForUserSubscriptions"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSServiceRolePolicyForBackupReports"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSServiceRolePolicyForBackupRestoreTesting"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSServiceRolePolicyForWorkspacesInstances"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSShieldDRTAccessPolicy"
     path: "/service-role/"
   - name: "AWSShieldServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSSocialMessagingServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSStepFunctionsConsoleFullAccess"
     path: "/"
   - name: "AWSStepFunctionsFullAccess"
@@ -1401,6 +1581,7 @@ policies:
     path: "/"
   - name: "AWSStorageGatewayServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSSupplyChainFederationAdminAccess"
     path: "/service-role/"
   - name: "AWSSupportAccess"
@@ -1415,12 +1596,16 @@ policies:
     path: "/"
   - name: "AWSSupportPlansServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSSupportServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSSystemsManagerAccountDiscoveryServicePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSSystemsManagerChangeManagementServicePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSSystemsManagerEnableConfigRecordingExecutionPolicy"
     path: "/"
   - name: "AWSSystemsManagerEnableExplorerExecutionPolicy"
@@ -1431,6 +1616,7 @@ policies:
     path: "/"
   - name: "AWSSystemsManagerJustInTimeAccessServicePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSSystemsManagerJustInTimeAccessTokenPolicy"
     path: "/"
   - name: "AWSSystemsManagerJustInTimeAccessTokenSessionPolicy"
@@ -1439,8 +1625,10 @@ policies:
     path: "/"
   - name: "AWSSystemsManagerNotificationsServicePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSSystemsManagerOpsDataSyncServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSThinkboxAWSPortalAdminPolicy"
     path: "/"
   - name: "AWSThinkboxAWSPortalGatewayPolicy"
@@ -1467,6 +1655,7 @@ policies:
     path: "/"
   - name: "AWSTransferServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSTransformApplicationDeploymentPolicy"
     path: "/service-role/"
   - name: "AWSTransformApplicationECSDeploymentPolicy"
@@ -1499,20 +1688,28 @@ policies:
     path: "/"
   - name: "AWSTrustedAdvisorReportingServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSTrustedAdvisorServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSUserAttributeCostAllocationPolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSUserNotificationsServiceLinkedRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSVPCFlowLogsServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSVPCS2SVpnServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSVPCTransitGatewayServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSVPCVerifiedAccessServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSVendorInsightsAssessorFullAccess"
     path: "/"
   - name: "AWSVendorInsightsAssessorReadOnly"
@@ -1523,6 +1720,7 @@ policies:
     path: "/"
   - name: "AWSVpcLatticeServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSWAFConsoleFullAccess"
     path: "/"
   - name: "AWSWAFConsoleReadOnlyAccess"
@@ -1533,12 +1731,16 @@ policies:
     path: "/"
   - name: "AWSWellArchitectedAgentOrganizationsServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSWellArchitectedAgentResourceScanningServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSWellArchitectedDiscoveryServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSWellArchitectedOrganizationsServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSWickrFullAccess"
     path: "/"
   - name: "AWSXRayDaemonWriteAccess"
@@ -1554,16 +1756,21 @@ policies:
     path: "/"
   - name: "AWSZonalAutoshiftPracticeRunSLRPolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWSZoneGroupAccessManagementServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AWS_ConfigRole"
     path: "/service-role/"
   - name: "AWSrePostPrivateCloudWatchAccess"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AccessAnalyzerServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AccountAccessManagerServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AccountManagementFromVercel"
     path: "/"
   - name: "AdministratorAccess"
@@ -1587,6 +1794,7 @@ policies:
     path: "/"
   - name: "AlexaForBusinessNetworkProfileServicePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AlexaForBusinessPolyDelegatedAccessPolicy"
     path: "/"
   - name: "AlexaForBusinessReadOnlyAccess"
@@ -1617,6 +1825,7 @@ policies:
     description: "Provide full access to Amazon Athena and scoped access to the dependencies needed to enable querying, writing results, and data management."
   - name: "AmazonAthenaServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonAugmentedAIFullAccess"
     path: "/"
   - name: "AmazonAugmentedAIHumanLoopFullAccess"
@@ -1668,6 +1877,7 @@ policies:
     path: "/"
   - name: "AmazonBraketServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonChimeFullAccess"
     path: "/"
   - name: "AmazonChimeReadOnly"
@@ -1676,16 +1886,21 @@ policies:
     path: "/"
   - name: "AmazonChimeSDKMediaPipelinesServiceLinkedRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonChimeSDKMessagingServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonChimeServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonChimeTranscriptionServiceLinkedRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonChimeUserManagement"
     path: "/"
   - name: "AmazonChimeVoiceConnectorServiceLinkedRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonCloudDirectoryFullAccess"
     path: "/"
   - name: "AmazonCloudDirectoryReadOnlyAccess"
@@ -1696,6 +1911,7 @@ policies:
     path: "/"
   - name: "AmazonCloudWatchRUMServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonCodeCatalystFullAccess"
     path: "/"
   - name: "AmazonCodeCatalystReadOnlyAccess"
@@ -1714,6 +1930,7 @@ policies:
     path: "/"
   - name: "AmazonCodeGuruReviewerServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonCodeGuruSecurityFullAccess"
     path: "/"
   - name: "AmazonCodeGuruSecurityScanAccess"
@@ -1722,8 +1939,10 @@ policies:
     path: "/"
   - name: "AmazonCognitoIdpEmailServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonCognitoIdpServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonCognitoPowerUser"
     path: "/"
   - name: "AmazonCognitoReadOnly"
@@ -1734,12 +1953,15 @@ policies:
     path: "/"
   - name: "AmazonConnectCampaignsServiceLinkedRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonConnectReadOnlyAccess"
     path: "/"
   - name: "AmazonConnectServiceLinkedRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonConnectSynchronizationServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonConnectVoiceIDFullAccess"
     path: "/"
   - name: "AmazonConnect_FullAccess"
@@ -1787,6 +2009,7 @@ policies:
     path: "/"
   - name: "AmazonDetectiveServiceLinkedRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonDevOpsGuruConsoleFullAccess"
     path: "/"
   - name: "AmazonDevOpsGuruFullAccess"
@@ -1797,8 +2020,10 @@ policies:
     path: "/"
   - name: "AmazonDevOpsGuruServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonDocDB-ElasticServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonDocDBConsoleFullAccess"
     path: "/"
   - name: "AmazonDocDBElasticFullAccess"
@@ -1864,6 +2089,7 @@ policies:
     path: "/service-role/"
   - name: "AmazonECSComputeServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonECSInfrastructureRoleForGatewayHostSharedALB"
     path: "/"
   - name: "AmazonECSInfrastructureRolePolicyForLoadBalancers"
@@ -1882,6 +2108,7 @@ policies:
     path: "/"
   - name: "AmazonECSServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonECSTaskExecutionRolePolicy"
     path: "/service-role/"
     description: "Provides the Amazon ECS container agent and Fargate agent permissions to make AWS API calls on your behalf."
@@ -1900,21 +2127,25 @@ policies:
     path: "/"
   - name: "AmazonEKSConnectorServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonEKSDashboardConsoleReadOnly"
     path: "/"
   - name: "AmazonEKSDashboardServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonEKSFargatePodExecutionRolePolicy"
     path: "/"
     description: "Provides access to other AWS service resources required to run Amazon EKS pods on AWS Fargate."
   - name: "AmazonEKSForFargateServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonEKSLoadBalancingPolicy"
     path: "/"
   - name: "AmazonEKSLocalOutpostClusterPolicy"
     path: "/"
   - name: "AmazonEKSLocalOutpostServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonEKSMCPReadOnlyAccess"
     path: "/"
   - name: "AmazonEKSNetworkingPolicy"
@@ -1924,6 +2155,7 @@ policies:
     description: "This policy allows Amazon Elastic Container Service for Kubernetes to create and manage the necessary resources to operate EKS Clusters."
   - name: "AmazonEKSServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonEKSVPCResourceController"
     path: "/"
     description: "Policy used by VPC Resource Controller to manage ENI and IPs for worker nodes."
@@ -1937,14 +2169,17 @@ policies:
     description: "Provides the Amazon VPC CNI Plugin the permissions it requires to modify the IP address configuration on your EKS worker nodes."
   - name: "AmazonEMRCleanupPolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonEMRContainersServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonEMRFullAccessPolicy_v2"
     path: "/"
   - name: "AmazonEMRReadOnlyAccessPolicy_v2"
     path: "/"
   - name: "AmazonEMRServerlessServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonEMRServicePolicyForSessions"
     path: "/service-role/"
   - name: "AmazonEMRServicePolicy_v2"
@@ -1957,6 +2192,7 @@ policies:
     path: "/"
   - name: "AmazonEVSServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonElastiCacheFullAccess"
     path: "/"
   - name: "AmazonElastiCacheReadOnlyAccess"
@@ -1980,6 +2216,7 @@ policies:
     path: "/"
   - name: "AmazonElasticFileSystemServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonElasticFileSystemsUtils"
     path: "/"
   - name: "AmazonElasticMapReduceEditorsRole"
@@ -2006,8 +2243,10 @@ policies:
     path: "/"
   - name: "AmazonElasticsearchServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonEventBridgeApiDestinationsServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonEventBridgeFullAccess"
     path: "/"
   - name: "AmazonEventBridgePipesFullAccess"
@@ -2028,8 +2267,10 @@ policies:
     path: "/"
   - name: "AmazonEventBridgeSchemasServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonFISServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonFSxConsoleFullAccess"
     path: "/"
   - name: "AmazonFSxConsoleReadOnlyAccess"
@@ -2040,6 +2281,7 @@ policies:
     path: "/"
   - name: "AmazonFSxServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonForecastFullAccess"
     path: "/"
   - name: "AmazonFraudDetectorFullAccessPolicy"
@@ -2060,14 +2302,17 @@ policies:
     path: "/service-role/"
   - name: "AmazonGrafanaServiceLinkedRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonGuardDutyFullAccess_v2"
     path: "/"
   - name: "AmazonGuardDutyMalwareProtectionServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonGuardDutyReadOnlyAccess"
     path: "/"
   - name: "AmazonGuardDutyServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonHealthLakeFullAccess"
     path: "/"
   - name: "AmazonHealthLakeReadOnlyAccess"
@@ -2078,6 +2323,7 @@ policies:
     path: "/"
   - name: "AmazonHoneycodeServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonHoneycodeTeamAssociationFullAccess"
     path: "/"
   - name: "AmazonHoneycodeTeamAssociationReadOnlyAccess"
@@ -2088,8 +2334,10 @@ policies:
     path: "/"
   - name: "AmazonInspector2AgentlessServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonInspector2AmiScanServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonInspector2FullAccess"
     path: "/"
   - name: "AmazonInspector2FullAccess_v2"
@@ -2102,14 +2350,17 @@ policies:
     path: "/"
   - name: "AmazonInspector2ServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonInspector2ThirdPartyServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonInspectorFullAccess"
     path: "/"
   - name: "AmazonInspectorReadOnlyAccess"
     path: "/"
   - name: "AmazonInspectorServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonKendraFullAccess"
     path: "/"
   - name: "AmazonKendraReadOnlyAccess"
@@ -2140,16 +2391,19 @@ policies:
     path: "/"
   - name: "AmazonLexChannelsAccess"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonLexFullAccess"
     path: "/"
   - name: "AmazonLexReadOnly"
     path: "/"
   - name: "AmazonLexReplicationPolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonLexRunBotsOnly"
     path: "/"
   - name: "AmazonLexV2BotPolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonLookoutEquipmentFullAccess"
     path: "/"
   - name: "AmazonLookoutEquipmentReadOnlyAccess"
@@ -2180,6 +2434,7 @@ policies:
     path: "/"
   - name: "AmazonMQServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonMSKConnectReadOnlyAccess"
     path: "/"
   - name: "AmazonMSKFullAccess"
@@ -2188,8 +2443,10 @@ policies:
     path: "/"
   - name: "AmazonMWAAServerlessServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonMWAAServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonMachineLearningBatchPredictionsAccess"
     path: "/"
   - name: "AmazonMachineLearningCreateOnlyAccess"
@@ -2214,6 +2471,7 @@ policies:
     path: "/service-role/"
   - name: "AmazonMacieServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonManagedBlockchainConsoleFullAccess"
     path: "/"
   - name: "AmazonManagedBlockchainFullAccess"
@@ -2222,6 +2480,7 @@ policies:
     path: "/"
   - name: "AmazonManagedBlockchainServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonMechanicalTurkFullAccess"
     path: "/"
   - name: "AmazonMechanicalTurkReadOnly"
@@ -2266,6 +2525,7 @@ policies:
     path: "/"
   - name: "AmazonODBServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonOmicsFullAccess"
     path: "/"
   - name: "AmazonOmicsReadOnlyAccess"
@@ -2278,6 +2538,7 @@ policies:
     path: "/"
   - name: "AmazonOpenSearchDashboardsServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonOpenSearchDirectQueryGlueCreateAccess"
     path: "/"
   - name: "AmazonOpenSearchIngestionFullAccess"
@@ -2286,8 +2547,10 @@ policies:
     path: "/"
   - name: "AmazonOpenSearchIngestionServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonOpenSearchServerlessServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonOpenSearchServiceCognitoAccess"
     path: "/"
   - name: "AmazonOpenSearchServiceFullAccess"
@@ -2296,6 +2559,7 @@ policies:
     path: "/"
   - name: "AmazonOpenSearchServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonPersonalizeFullAccess"
     path: "/service-role/"
   - name: "AmazonPollyFullAccess"
@@ -2312,6 +2576,7 @@ policies:
     path: "/"
   - name: "AmazonPrometheusScraperServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonQDeveloperAccess"
     path: "/"
   - name: "AmazonQFullAccess"
@@ -2326,12 +2591,15 @@ policies:
     path: "/service-role/"
   - name: "AmazonRDSBetaServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonRDSCustomInstanceProfileRolePolicy"
     path: "/"
   - name: "AmazonRDSCustomPreviewServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonRDSCustomServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonRDSDataFullAccess"
     path: "/"
   - name: "AmazonRDSDirectoryServiceAccess"
@@ -2347,10 +2615,12 @@ policies:
     path: "/"
   - name: "AmazonRDSPreviewServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonRDSReadOnlyAccess"
     path: "/"
   - name: "AmazonRDSServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonRedshiftAllCommandsFullAccess"
     path: "/"
   - name: "AmazonRedshiftDataFullAccess"
@@ -2374,6 +2644,7 @@ policies:
     path: "/"
   - name: "AmazonRedshiftServiceLinkedRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonRekognitionCustomLabelsFullAccess"
     path: "/"
   - name: "AmazonRekognitionFullAccess"
@@ -2462,6 +2733,7 @@ policies:
     path: "/"
   - name: "AmazonSESServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonSNSFullAccess"
     path: "/"
     description: "Provides full access to Amazon SNS via the AWS Management Console."
@@ -2495,6 +2767,7 @@ policies:
     path: "/"
   - name: "AmazonSSMServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonSageMakerAdmin-ServiceCatalogProductsServiceRolePolicy"
     path: "/"
   - name: "AmazonSageMakerCanvasAIServicesAccess"
@@ -2516,10 +2789,12 @@ policies:
     path: "/"
   - name: "AmazonSageMakerCapacityReservationServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonSageMakerClusterInstanceRolePolicy"
     path: "/"
   - name: "AmazonSageMakerCoreServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonSageMakerEdgeDeviceFleetPolicy"
     path: "/service-role/"
   - name: "AmazonSageMakerFeatureStoreAccess"
@@ -2543,10 +2818,12 @@ policies:
     path: "/"
   - name: "AmazonSageMakerHyperPodServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonSageMakerHyperPodTrainingOperatorAccess"
     path: "/"
   - name: "AmazonSageMakerInferenceServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonSageMakerJobFullAccess"
     path: "/"
   - name: "AmazonSageMakerJobRuntimeAccess"
@@ -2561,6 +2838,7 @@ policies:
     path: "/"
   - name: "AmazonSageMakerNotebooksServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonSageMakerPartnerAppsFullAccess"
     path: "/"
   - name: "AmazonSageMakerPartnerServiceCatalogProductsApiGatewayServiceRolePolicy"
@@ -2621,6 +2899,7 @@ policies:
     path: "/"
   - name: "AmazonTimestreamInfluxDBServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonTimestreamReadOnlyAccess"
     path: "/"
   - name: "AmazonTranscribeFullAccess"
@@ -2650,6 +2929,7 @@ policies:
     path: "/"
   - name: "AmazonWorkMailEventsServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonWorkMailFullAccess"
     path: "/"
   - name: "AmazonWorkMailMessageFlowFullAccess"
@@ -2674,12 +2954,14 @@ policies:
     path: "/"
   - name: "AmazonWorkSpacesThinClientMonitoringServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonWorkSpacesThinClientReadOnlyAccess"
     path: "/"
   - name: "AmazonWorkSpacesWebReadOnly"
     path: "/"
   - name: "AmazonWorkSpacesWebServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AmazonWorkspacesPCAAccess"
     path: "/"
   - name: "AmazonZocaloFullAccess"
@@ -2698,22 +2980,29 @@ policies:
     path: "/"
   - name: "AppIntegrationsServiceLinkedRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AppRunnerNetworkingServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AppRunnerServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AppStudioServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "ApplicationAutoScalingForAmazonAppStreamAccess"
     path: "/service-role/"
   - name: "ApplicationDiscoveryServiceContinuousExportServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AssuranceOperatorPolicy"
     path: "/service-role/"
   - name: "AssuranceServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AuroraDsqlServiceLinkedRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AutoScalingConsoleFullAccess"
     path: "/"
   - name: "AutoScalingConsoleReadOnlyAccess"
@@ -2726,6 +3015,7 @@ policies:
     path: "/"
   - name: "AutoScalingServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "AwsGlueDataBrewFullAccessPolicy"
     path: "/"
   - name: "AwsGlueSessionUserRestrictedNotebookPolicy"
@@ -2738,12 +3028,15 @@ policies:
     path: "/service-role/"
   - name: "BatchServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "BedrockAgentCoreFullAccess"
     path: "/"
   - name: "BedrockAgentCoreNetworkServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "BedrockAgentCoreRuntimeIdentityServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "BedrockAgentCoreRuntimeInstancesInstanceRolePolicy"
     path: "/"
   - name: "BedrockAgentCoreRuntimeInstancesOperatorRolePolicy"
@@ -2752,32 +3045,42 @@ policies:
     path: "/job-function/"
   - name: "BudgetsServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "CertificateManagerServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "ClientVPNServiceConnectionsRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "ClientVPNServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "CloudFormationStackSetsOrgAdminServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "CloudFormationStackSetsOrgMemberServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "CloudFrontFullAccess"
     path: "/"
   - name: "CloudFrontReadOnlyAccess"
     path: "/"
   - name: "CloudHSMServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "CloudSearchFullAccess"
     path: "/"
   - name: "CloudSearchReadOnlyAccess"
     path: "/"
   - name: "CloudTrailEventContext"
     path: "/aws-service-role/"
+    attachable: false
   - name: "CloudTrailServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "CloudWatch-CrossAccountAccess"
     path: "/aws-service-role/"
+    attachable: false
   - name: "CloudWatchAPIKeyAccess"
     path: "/"
   - name: "CloudWatchActionsEC2Access"
@@ -2797,6 +3100,7 @@ policies:
     path: "/"
   - name: "CloudWatchApplicationSignalsServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "CloudWatchAutomaticDashboardsAccess"
     path: "/"
   - name: "CloudWatchCrossAccountSharingConfiguration"
@@ -2811,6 +3115,7 @@ policies:
     path: "/"
   - name: "CloudWatchEventsServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "CloudWatchFullAccess"
     path: "/"
     description: "Provides full access to CloudWatch."
@@ -2822,6 +3127,7 @@ policies:
     path: "/"
   - name: "CloudWatchInternetMonitorServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "CloudWatchLambdaApplicationSignalsExecutionRolePolicy"
     path: "/"
     description: "Provides write access to X-Ray and CloudWatch Application Signals log group."
@@ -2840,10 +3146,13 @@ policies:
     path: "/"
   - name: "CloudWatchNetworkFlowMonitorServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "CloudWatchNetworkFlowMonitorTopologyServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "CloudWatchNetworkMonitorServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "CloudWatchOmniAWSIntegrationPolicy"
     path: "/"
   - name: "CloudWatchOmniDomainAccessPolicy"
@@ -2864,6 +3173,7 @@ policies:
     path: "/"
   - name: "CloudwatchApplicationInsightsServiceLinkedRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "ComprehendDataAccessRolePolicy"
     path: "/service-role/"
   - name: "ComprehendFullAccess"
@@ -2874,12 +3184,15 @@ policies:
     path: "/"
   - name: "ComputeOptimizerAutomationServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "ComputeOptimizerReadOnlyAccess"
     path: "/"
   - name: "ComputeOptimizerServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "ConfigConformsServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "ConsoleFullAccessFromVercel"
     path: "/"
   - name: "ConsoleViewOnlyAccessFromVercel"
@@ -2890,10 +3203,13 @@ policies:
     path: "/"
   - name: "CostOptimizationHubServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "CustomerProfilesServiceLinkedRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "DAXServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "DBModDiscoveryAndAssessment"
     path: "/"
   - name: "DBModProvisioningAndMigration"
@@ -2906,22 +3222,30 @@ policies:
     path: "/job-function/"
   - name: "DeclarativePoliciesEC2Report"
     path: "/aws-service-role/"
+    attachable: false
   - name: "DynamoDBCloudWatchContributorInsightsServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "DynamoDBGlobalTableSettingsManagementServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "DynamoDBKinesisReplicationServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "DynamoDBReplicationServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "EC2ApplicationStatusChecksServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "EC2FastLaunchFullAccess"
     path: "/"
   - name: "EC2FastLaunchServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "EC2FleetTimeShiftableServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "EC2ImageBuilderExecutionPolicy"
     path: "/"
   - name: "EC2ImageBuilderLifecycleExecutionPolicy"
@@ -2934,16 +3258,21 @@ policies:
     path: "/"
   - name: "ECRReplicationServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "ECRTemplateServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "EMRDescribeClusterPolicyForEMRWAL"
     path: "/aws-service-role/"
+    attachable: false
   - name: "Ec2ImageBuilderCrossAccountDistributionAccess"
     path: "/"
   - name: "Ec2InstanceConnectEndpoint"
     path: "/aws-service-role/"
+    attachable: false
   - name: "ElastiCacheServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "ElasticLoadBalancingFullAccess"
     path: "/"
   - name: "ElasticLoadBalancingReadOnly"
@@ -2964,10 +3293,13 @@ policies:
     path: "/"
   - name: "EndUserMessagingServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "FMSServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "FSxDeleteServiceLinkedRoleAccess"
     path: "/aws-service-role/"
+    attachable: false
   - name: "FinOpsAgentAgentPolicy"
     path: "/"
   - name: "FinOpsAgentOperatorPolicy"
@@ -2986,6 +3318,7 @@ policies:
     path: "/service-role/"
   - name: "Health_OrganizationsServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "IAMAccessAdvisorReadOnly"
     path: "/"
   - name: "IAMAccessAnalyzerFullAccess"
@@ -3015,36 +3348,51 @@ policies:
     path: "/"
   - name: "IVSRecordToS3"
     path: "/aws-service-role/"
+    attachable: false
   - name: "KafkaConnectServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "KafkaServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "KeyspacesCDCServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "KeyspacesReplicationServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "LakeFormationDataAccessServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "LexBotPolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "LexChannelPolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "LightsailExportAccess"
     path: "/aws-service-role/"
+    attachable: false
   - name: "MediaConnectGatewayInstanceRolePolicy"
     path: "/"
   - name: "MediaPackageServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "MemoryDBServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "MigrationHubDMSAccessServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "MigrationHubSMSAccessServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "MigrationHubServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "MonitronServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "MultiPartyApprovalFullAccess"
     path: "/"
   - name: "MultiPartyApprovalReadOnlyAccess"
@@ -3061,16 +3409,20 @@ policies:
     path: "/job-function/"
   - name: "NetworkSecurityDirectorServiceLinkedRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "NetworkSecurityManagerServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "NovaActServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "OAMFullAccess"
     path: "/"
   - name: "OAMReadOnlyAccess"
     path: "/"
   - name: "OpensearchIngestionSelfManagedVpcePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "PartnerCentralAccountManagementUserRoleAssociation"
     path: "/"
   - name: "PartnerCentralIncentiveBenefitManagement"
@@ -3084,10 +3436,12 @@ policies:
     path: "/"
   - name: "QAppsServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "QBusinessQuicksightPluginPolicy"
     path: "/"
   - name: "QBusinessServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "QuickSightAccessForS3StorageManagementAnalyticsReadOnly"
     path: "/service-role/"
   - name: "RDSCloudHsmAuthorizationRole"
@@ -3124,6 +3478,7 @@ policies:
     path: "/service-role/"
   - name: "RTBFabricServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "ReInventTicketApprovalAccess"
     path: "/"
   - name: "ReadOnlyAccess"
@@ -3131,6 +3486,7 @@ policies:
     description: "Provides read-only access to AWS services and resources."
   - name: "ResourceGroupsServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "ResourceGroupsTaggingAPITagUntagSupportedResources"
     path: "/"
   - name: "ResourceGroupsandTagEditorFullAccess"
@@ -3139,18 +3495,23 @@ policies:
     path: "/"
   - name: "Route53RecoveryReadinessServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "Route53ResolverServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "S3StorageLensServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "S3UnlockBucketPolicy"
     path: "/root-task/"
   - name: "SMSVoiceServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "SQSUnlockQueuePolicy"
     path: "/root-task/"
   - name: "SSMQuickSetupRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "SageMakerStudioAdminIAMConsolePolicy"
     path: "/"
   - name: "SageMakerStudioAdminIAMDefaultExecutionPolicy"
@@ -3219,8 +3580,10 @@ policies:
     description: "The security audit template grants access to read security configuration metadata. It is useful for software that audits the configuration of an AWS account."
   - name: "SecurityLakeResourceManagementServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "SecurityLakeServiceLinkedRole"
     path: "/aws-service-role/"
+    attachable: false
   - name: "ServerMigrationConnector"
     path: "/"
   - name: "ServerMigrationServiceConsoleFullAccess"
@@ -3235,12 +3598,14 @@ policies:
     path: "/"
   - name: "ServiceQuotasServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "SignInLocalDevelopmentAccess"
     path: "/"
   - name: "SimpleWorkflowFullAccess"
     path: "/"
   - name: "SplitCostAllocationDataServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "SupportUser"
     path: "/job-function/"
   - name: "SystemAdministrator"
@@ -3261,10 +3626,13 @@ policies:
     path: "/job-function/"
   - name: "WAFLoggingServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "WAFRegionalLoggingServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "WAFV2LoggingServiceRolePolicy"
     path: "/aws-service-role/"
+    attachable: false
   - name: "WellArchitectedAgentResourceScanning"
     path: "/"
   - name: "WellArchitectedConsoleFullAccess"

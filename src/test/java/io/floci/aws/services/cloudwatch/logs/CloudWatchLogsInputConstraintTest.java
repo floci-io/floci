@@ -8,6 +8,7 @@ import io.floci.core.storage.InMemoryStorage;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -103,6 +104,40 @@ class CloudWatchLogsInputConstraintTest {
             events.addObject().put("timestamp", timestamp).put("message", "x");
         }
         return request;
+    }
+
+    @ParameterizedTest
+    @CsvSource({"GetLogEvents, -1", "GetLogEvents, 0", "GetLogEvents, 10001",
+            "FilterLogEvents, -1", "FilterLogEvents, 0", "FilterLogEvents, 10001"})
+    void eventRetrievalLimitOutsideModeledRangeIsRejected(String action, int limit) {
+        ObjectNode request = eventRetrievalRequest().put("limit", limit);
+        expect400(() -> handler.handle(action, request, REGION));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"GetLogEvents", "FilterLogEvents"})
+    void eventRetrievalLimitRejectsMalformedOrUnrepresentableValues(String action) {
+        expect400(() -> handler.handle(action, eventRetrievalRequest().put("limit", "10"), REGION));
+        expect400(() -> handler.handle(action, eventRetrievalRequest().put("limit", 1.5), REGION));
+        expect400(() -> handler.handle(action, eventRetrievalRequest().put("limit", 2_147_483_648L), REGION));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"GetLogEvents, 1", "GetLogEvents, 10000",
+            "FilterLogEvents, 1", "FilterLogEvents, 10000"})
+    void eventRetrievalLimitAtModeledBoundsIsAccepted(String action, int limit) {
+        assertEquals(200, handler.handle(action, eventRetrievalRequest().put("limit", limit), REGION).getStatus());
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"GetLogEvents", "FilterLogEvents"})
+    void eventRetrievalOmittedOrNullLimitUsesDefault(String action) {
+        assertEquals(200, handler.handle(action, eventRetrievalRequest(), REGION).getStatus());
+        assertEquals(200, handler.handle(action, eventRetrievalRequest().putNull("limit"), REGION).getStatus());
+    }
+
+    private static ObjectNode eventRetrievalRequest() {
+        return MAPPER.createObjectNode().put("logGroupName", GROUP).put("logStreamName", "s1");
     }
 
     @Test

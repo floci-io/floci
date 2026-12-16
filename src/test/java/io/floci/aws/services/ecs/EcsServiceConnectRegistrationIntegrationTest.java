@@ -15,6 +15,7 @@ import software.amazon.awssdk.services.ecs.model.ContainerDefinition;
 import software.amazon.awssdk.services.ecs.model.Deployment;
 import software.amazon.awssdk.services.ecs.model.PortMapping;
 import software.amazon.awssdk.services.ecs.model.Service;
+import software.amazon.awssdk.services.ecs.model.ServiceConnectClientAlias;
 import software.amazon.awssdk.services.ecs.model.ServiceConnectConfiguration;
 import software.amazon.awssdk.services.ecs.model.ServiceConnectService;
 import software.amazon.awssdk.services.ecs.model.ServiceConnectServiceResource;
@@ -27,11 +28,13 @@ import software.amazon.awssdk.services.servicediscovery.model.Tag;
 
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -60,6 +63,12 @@ class EcsServiceConnectRegistrationIntegrationTest {
             + "unique within the AWS Cloud Map namespace. Up to 64 characters are allowed. The characters can "
             + "include lowercase letters, numbers, underscores (_), and hyphens (-). A hyphen can\u2019t be the "
             + "first character.";
+    /** AWS's text for a client alias dnsName outside ECS's rule, as measured, apart from the registrar's copy too. */
+    private static final String INVALID_DNS_NAME = "The DNS name that you provided is invalid. The name must be a "
+            + "valid DNS name but doesn\u2019t need to be fully-qualified. Up to 127 characters are allowed. The "
+            + "characters can include lowercase letters, numbers, underscores (_), hyphens (-), and periods (.). A "
+            + "hyphen can\u2019t be the first character.";
+    private static final String PORT_ZERO = "Port 0 is an invalid value for ServiceConnectClientAlias#port";
     /** Cloud Map's refusal of ECS's CreateService call, as ECS passes it on, its request id varying. */
     private static final String CLOUD_MAP_SERVICE_EXISTS = "Service already exists\\. \\(Service: ServiceDiscovery, "
             + "Status Code: 400, Request ID: [0-9a-f-]{36}\\) \\(SDK Attempt Count: 1\\)";
@@ -161,7 +170,7 @@ class EcsServiceConnectRegistrationIntegrationTest {
         Map<String, ServiceSummary> inNamespace = cloudMapServices();
         assertEquals(1, inNamespace.size());
         String name = inNamespace.keySet().iterator().next();
-        assertTrue(name.matches("aws-ecs-sc\\.client\\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+        assertTrue(name.matches("aws-ecs-sc\\.client\\." + UUID_PATTERN
                 + "\\.client-svc"), name);
         assertEquals(List.of(resource(name, inNamespace.get(name).arn())),
                 created.deployments().getFirst().serviceConnectResources());
@@ -276,6 +285,71 @@ class EcsServiceConnectRegistrationIntegrationTest {
     }
 
     /**
+     * An endpoint has one client alias, on a port other than 0, whose dnsName, when it gives one, is up to 127
+     * lowercase letters, numbers, underscores, hyphens and periods in labels, not beginning with a hyphen or ending
+     * with a period. CreateService refuses any other with nothing created, and UpdateService with the service as
+     * it was (measured on AWS, us-east-1, 2026-12-16).
+     */
+    @Test
+    void aClientAliasOutsideEcsRulesIsRefused() {
+        Map<List<ServiceConnectClientAlias>, String> refused = new LinkedHashMap<>();
+        refused.put(List.of(alias(0, "web")), PORT_ZERO);
+        refused.put(List.of(), "clientAliases must have 1 element.");
+        refused.put(List.of(alias(80, "web"), alias(81, "web")), "2 clientAliases exceeds the max limit of 1");
+        for (String dnsName : List.of("-web", "web.", "web..shop", "Web", "we b", "a".repeat(60) + "."
+                + "b".repeat(60) + ".shop.x")) {
+            refused.put(List.of(alias(80, dnsName)), INVALID_DNS_NAME);
+        }
+        refused.forEach((aliases, message) -> assertRefused("ClientException", message,
+                () -> ecs.createService(r -> r.cluster(CLUSTER).serviceName("bad-svc").taskDefinition(FAMILY)
+                        .desiredCount(0).serviceConnectConfiguration(connect(endpoint("http", "web", aliases))))));
+        assertEquals(List.of(), ecs.listServices(r -> r.cluster(CLUSTER)).serviceArns(), "nothing was created");
+        assertEquals(Map.of(), cloudMapServices());
+
+        createService("web-svc", endpoint("http", "web", 80));
+        refused.forEach((aliases, message) -> assertRefused("InvalidParameterException", message,
+                () -> update("web-svc", connect(endpoint("http", "web", aliases)))));
+        assertEquals(List.of(alias(80, null)), deployment("web-svc").serviceConnectConfiguration().services()
+                .getFirst().clientAliases(), "the service is as it was");
+    }
+
+    /** What ECS takes: an empty dnsName (its default name), underscores, one label, 127 characters, port 65535. */
+    @Test
+    void aClientAliasWithinEcsRulesIsTaken() {
+        String longest = "a".repeat(60) + "." + "b".repeat(60) + ".shop1";
+        createService("web-svc", endpoint("http", "web", List.of(alias(65535, ""))));
+        for (String dnsName : List.of("bad_name.local", "web", "a".repeat(64) + ".shop", longest)) {
+            update("web-svc", connect(endpoint("http", "web", List.of(alias(15000, dnsName)))));
+            assertEquals(dnsName, deployment("web-svc").serviceConnectConfiguration().services().getFirst()
+                    .clientAliases().getFirst().dnsName());
+        }
+        assertEquals(127, longest.length());
+    }
+
+    /**
+     * ECS's order: a bad discoveryName before a port of 0, a port of 0 before the alias count and before a bad
+     * dnsName; a configuration that isn't enabled is not checked (measured on AWS).
+     */
+    @Test
+    void clientAliasesAreCheckedInEcsOrder() {
+        assertRefused("ClientException", INVALID_NAME, () -> ecs.createService(r -> r.cluster(CLUSTER)
+                .serviceName("bad-svc").taskDefinition(FAMILY).desiredCount(0)
+                .serviceConnectConfiguration(connect(endpoint("http", "-web", List.of(alias(0, "web")))))));
+        assertRefused("ClientException", PORT_ZERO, () -> ecs.createService(r -> r.cluster(CLUSTER)
+                .serviceName("bad-svc").taskDefinition(FAMILY).desiredCount(0)
+                .serviceConnectConfiguration(connect(endpoint("http", "web", List.of(alias(0, "-web")))))));
+        assertRefused("ClientException", PORT_ZERO, () -> ecs.createService(r -> r.cluster(CLUSTER)
+                .serviceName("bad-svc").taskDefinition(FAMILY).desiredCount(0)
+                .serviceConnectConfiguration(connect(endpoint("http", "web", List.of(alias(0, "a"), alias(0, "b")))))));
+
+        ecs.createService(r -> r.cluster(CLUSTER).serviceName("off-svc").taskDefinition(FAMILY).desiredCount(0)
+                .serviceConnectConfiguration(ServiceConnectConfiguration.builder().enabled(false)
+                        .services(endpoint("http", "web", List.of(alias(0, "-Web")))).build()));
+        cleanups.push(() -> ecs.deleteService(r -> r.cluster(CLUSTER).service("off-svc").force(true)));
+        assertEquals(Map.of(), cloudMapServices());
+    }
+
+    /**
      * A DNS namespace's Cloud Map service names are DNS labels, so Cloud Map holds {@code Web} and {@code web}
      * as one name, and a Cloud Map service made outside ECS as {@code Web} keeps an endpoint from {@code web}.
      */
@@ -343,6 +417,16 @@ class EcsServiceConnectRegistrationIntegrationTest {
     private static ServiceConnectService endpoint(String portName, String discoveryName, int port) {
         return ServiceConnectService.builder().portName(portName).discoveryName(discoveryName)
                 .clientAliases(alias -> alias.port(port)).build();
+    }
+
+    private static ServiceConnectService endpoint(String portName, String discoveryName,
+                                                  List<ServiceConnectClientAlias> aliases) {
+        return ServiceConnectService.builder().portName(portName).discoveryName(discoveryName)
+                .clientAliases(aliases).build();
+    }
+
+    private static ServiceConnectClientAlias alias(int port, String dnsName) {
+        return ServiceConnectClientAlias.builder().port(port).dnsName(dnsName).build();
     }
 
     private static ServiceConnectServiceResource resource(String discoveryName, String discoveryArn) {

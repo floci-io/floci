@@ -194,7 +194,13 @@ the windows. The same checks as on AWS apply (`KmsKeyId` needs `StorageEncrypted
 windows are at least 30 minutes and may not overlap). `KmsKeyId` is accepted as a key ARN,
 key id, alias ARN or alias name, resolved against the KMS store in the request's region and
 returned as the key ARN; a key that does not exist or is not enabled is
-`KMSKeyNotAccessibleFault`. Where AWS picks a random window,
+`KMSKeyNotAccessibleFault`. A `CreateDBInstance` request with `StorageEncrypted` and no
+`KmsKeyId` encrypts the instance with the account's AWS managed `aws/rds` key, which
+`DescribeDBInstances` returns as its `KmsKeyId`, as AWS does. Only a standalone instance created through
+this request gets the default: an instance in a DB cluster does not, a read replica follows its source,
+and `AWS::RDS::DBInstance` still ignores `KmsKeyId`. The key is stored with the instance as its ARN, so
+when RDS state is persisted but KMS state is not, a restore or copy that reuses the ARN fails with
+`KMSKeyNotAccessibleFault` after a restart, as it does for a key you created. Where AWS picks a random window,
 Floci uses `04:00-06:00` and `mon:00:00-mon:03:00` (or, when the window given on create overlaps the
 usual default, a 30-minute window starting where the given one ends); a window given on modify is
 checked against the instance's other window. Modifications apply immediately —
@@ -285,6 +291,29 @@ to 1 and accepting 0 through 15. Both the instance response and the cluster memb
 list report that value. Invalid tiers are rejected before other requested changes
 are applied. These additions cover configuration read-back; log shipping, snapshot
 tag-copy execution, restore settings and failover target selection are unchanged.
+
+### Cluster Availability Zones
+
+A cluster takes the `AvailabilityZones` its `CreateDBCluster` names, each of which must be a zone
+of its DB subnet group (`InvalidVPCNetworkStateFault` otherwise), and places its writer in the
+first it names. Without them it reports the distinct zones of its subnet group's subnets, sorted by
+name, and places its writer in the zone of the group's first subnet, which need not be the first
+zone of that sorted list. As Aurora does, the cluster reports a list of fewer than three topped up
+to three from the region's zones, even ones outside its subnet group, so a Terraform `aws_rds_cluster` that
+names fewer than three zones plans a replacement after every apply, as it does against AWS.
+`ModifyDBCluster` leaves the list as it is. A cluster snapshot keeps the reported list. As on
+Aurora, a restore does not inherit the zones of its snapshot or source cluster:
+`RestoreDBClusterFromSnapshot` takes the zones it names, which may be outside its subnet group but
+must be zones of the region (`InsufficientStorageClusterCapacity` otherwise, as on Aurora), or else
+its subnet group's, and `RestoreDBClusterToPointInTime` takes its subnet group's.
+`AWS::RDS::DBCluster` passes its `AvailabilityZones` to the create, and replaces the cluster when
+the template's list changes, a reordered or removed list included, as its resource schema makes the
+property create-only under conditions and keeps its order; a change set previews that replacement.
+
+Two differences from AWS remain. Floci models three zones per region, so the zones it adds when
+topping a list up are not the ones AWS would pick. AWS lists the zones in no stable order, while
+Floci lists the named zones first and then the added ones; Terraform compares them as a set, so
+this does not change a plan.
 
 ## Cluster parameter groups
 
@@ -610,6 +639,10 @@ sharing Floci's address on a proxy port:
   Floci there: with Floci in a container, at its address on that network, which Floci is on as RDS's database
   containers need it to be. IAM authentication tokens bind to the name and port,
   and the managed master-user secret carries them.
+- The relay gets the routes of its subnet's route table, as an EC2 instance does
+  (`FLOCI_SERVICES_EC2_VPC_ROUTE_PROGRAMMING`, on by default), and again whenever a route or an association of its
+  VPC changes, or a router its routes go through does, so a client in a peered VPC, or one behind a transit gateway,
+  reaches the endpoint.
 - A stop removes the relay and a start serves the instance again at the address it had; a restart of Floci does the
   same. A `ModifyDBInstance` that names another `DBSubnetGroupName` serves the instance in a subnet of that group;
   a running instance keeps its old address until the new subnet serves it, and keeps it when that subnet has no
@@ -1457,8 +1490,9 @@ in as `rdsadmin`, and the `rdsadmin` database refuses everyone else, as on RDS.
 On RDS, `rds_superuser` can do some things that stock PostgreSQL leaves to a superuser alone. In Floci the master
 cannot:
 
-- create an extension PostgreSQL does not mark trusted, such as `pg_stat_statements`, `postgres_fdw`, `dblink` or
-  `postgis`. An image's init scripts still install theirs in the instance's database, as PostGIS's do;
+- create an extension PostgreSQL does not mark trusted other than `dblink`, `pg_cron`, `pg_stat_statements` and `vector`
+  (below), such as `postgres_fdw`, `postgis` or `file_fdw`. An image's init scripts still install theirs in the
+  instance's database, as PostGIS's do;
 - run `CREATE PUBLICATION ... FOR ALL TABLES` or `ALTER SYSTEM`. Turn logical replication on with
   `rds.logical_replication` in the DB parameter group, as on RDS;
 - open a replication connection with its password, or use a physical replication slot. As a member of
@@ -1477,6 +1511,26 @@ the command ends, through the event triggers
 `floci_extension_privilege_grant` and `floci_extension_privilege_revoke`. Floci installs them in every database,
 in one created from `template0` the first time a client connects to it, and makes them members of `plpgsql`, so
 `pg_dump` leaves them out.
+
+The master and the other members of `rds_superuser` can also create `dblink`, `pg_cron`, `pg_stat_statements` and `vector`,
+which PostgreSQL does not mark trusted, on PostgreSQL 13 and later, as on RDS. The master stays a role without
+`SUPERUSER` (`is_superuser` is `off`) and still cannot run `CREATE ROLE ... SUPERUSER`, `ALTER SYSTEM` or
+`COPY ... PROGRAM`. Floci marks the control files of those extensions trusted when the container starts, so
+PostgreSQL runs their script as the bootstrap superuser, which differs from AWS, where the catalog does not report
+them trusted. The event trigger `floci_extension_guard`, installed in every database beside the two above, refuses
+`CREATE EXTENSION` and `ALTER EXTENSION` of them with `42501` and rolls the command back for a role that is neither
+a superuser nor a member of `rds_superuser`, so such a role gets no more than the trusted-extension rules give it. A
+session that cannot be given the guard is refused at login. The guard checks the current role, as PostgreSQL has
+restored it when the command ends, so a role set with `SET ROLE` or the owner of a `SECURITY DEFINER` function that
+runs the command is the one judged. The backend image must ship the extension. To use `pg_cron`, configure PostgreSQL at
+startup to include `pg_cron` in `shared_preload_libraries`. Install it in the database named by
+`cron.database_name` (set this in the same startup configuration to select a different database).
+The master can then grant other users `USAGE` on the `cron` schema. To collect statistics with
+`pg_stat_statements`, preload it through the backend startup configuration as well. Floci does not apply either of these
+settings from DB or DB cluster parameter groups to PostgreSQL. An image
+without `pg_config`, or with read-only control files, still starts: the control files stay untrusted, Floci logs a
+warning with the script's output, and the master gets PostgreSQL's own `must be superuser` refusal for these
+extensions.
 
 Like any role that is not a superuser, it also cannot set a parameter PostgreSQL leaves to superusers, such as
 `log_min_duration_statement`, nor store a custom placeholder parameter as a role default.
@@ -1528,7 +1582,7 @@ endpoints. Omitting the flag preserves the current setting. Existing connections
 are not disconnected.
 
 
-A token can be signed with an access key or with temporary credentials: an assumed role's, or the execution role credentials Floci hands a Lambda function. A token signed with temporary credentials carries their session token in `X-Amz-Security-Token`, and it is accepted while that session is valid and only with the session token issued alongside the access key.
+A token can be signed with an access key of the database's account or with temporary credentials: an assumed role's, or the execution role credentials Floci hands a Lambda function. A token signed with temporary credentials carries their session token in `X-Amz-Security-Token`, and it is accepted while that session is valid and only with the session token issued alongside the access key.
 
 On RDS, a token is only good for the endpoint it was generated for: the hostname, port and region passed to `generate-db-auth-token` are the ones the instance (or cluster, or RDS Proxy) publishes. MySQL and MariaDB endpoints in Floci always refuse a token generated for another endpoint. PostgreSQL endpoints do the same by default; set `FLOCI_SERVICES_RDS_IAM_TOKEN_ENDPOINT_BINDING=false` to accept a token generated for another name, for clients that generate tokens for a container name or DNS alias the endpoint does not publish. Either way, the username must match the `DBUser` in the token exactly. Because clients on the host reach the same proxy over the loopback interface, a token generated for `localhost` or `127.0.0.1` on the published port is accepted as well. Clients on a Docker network connect by Floci's container name, so set `FLOCI_SERVICES_RDS_ENDPOINT_HOST` to that name (see [Docker Compose](#docker-compose)) so it is what the endpoint publishes and tokens are generated for. With [IAM enforcement](iam.md#iam-enforcement-mode) turned on, the token's principal must also be allowed `rds-db:connect` on the database user, scoped the way AWS scopes it:
 
@@ -1536,7 +1590,7 @@ On RDS, a token is only good for the endpoint it was generated for: the hostname
 arn:aws:rds-db:<region>:<account-id>:dbuser:<DbiResourceId>/<db-user-name>
 ```
 
-Aurora cluster endpoints and their member instance endpoints use the cluster's `DbClusterResourceId`, including after member reboot or runtime recovery, and connections through an RDS Proxy use the proxy's `prx-…` resource id. A token that fails any of these checks is refused with the engine's ordinary authentication failure; the reason is written to Floci's log.
+Aurora cluster endpoints and their member instance endpoints use the cluster's `DbClusterResourceId`, including after member reboot or runtime recovery, and connections through an RDS Proxy use the proxy's `prx-…` resource id. The check is the one IAM enforcement runs on a signed request, so service control policies, permissions boundaries and session policies apply to it too. The RDS guide lists no condition keys for the connection, so an RDS connection carries no `aws:SourceIp`, and a condition on it is evaluated as a condition on any key a request does not carry. A token that fails any of these checks is refused with the engine's ordinary authentication failure; the reason is written to Floci's log.
 
 On native PostgreSQL instance and cluster endpoints, the token names a database
 role (`DBUser`). The role must have its own `LOGIN` attribute and a direct or indirect grant of `rds_iam`, including when
@@ -1565,11 +1619,11 @@ report it, and objects it creates belong to it. A missing role or a role without
 require `rds_iam` membership. Grant the application any additional database
 privileges it needs.
 
-Underneath, the proxy reaches the container as `rdsadmin` and hands the session over to the token's role, since only a superuser can do that. On a data volume whose master user is the bootstrap superuser (see [PostgreSQL master user](#postgresql-master-user)) it reaches it as the master user. An IAM session that talks its way back to that role, via `RESET SESSION AUTHORIZATION` and its variants, is terminated with `FATAL: permission denied to set session authorization` rather than being allowed to regain superuser. `SET ROLE` is untouched: PostgreSQL still permission-checks it against the token's role, exactly as on RDS. One difference from RDS: the proxy learns of the switch from PostgreSQL's own report, so when several statements are batched into a single query after the switch, their results are returned before the session is closed.
+Underneath, the backend logs in as the token's role itself, as on RDS, so PostgreSQL treats the session as any login of that role: `SET SESSION AUTHORIZATION` and `RESET SESSION AUTHORIZATION` reach no role but the token's, and `SET ROLE` is checked against its memberships. To let it, the proxy checks the role on a session of `rdsadmin` (or of the master user, on a data volume whose master user is the bootstrap superuser, see [PostgreSQL master user](#postgresql-master-user)) and gives the role a random password, stored as a SCRAM verifier, for the moment the backend starts; a `VALID UNTIL` the role's password has is lifted for that moment too, since a token login does not depend on it. As soon as the backend has started, or refused the login, the role's own password (or none) and `VALID UNTIL` are back. Logins of one role at the same time share what is lent. Each change holds `pg_authid` against other role changes and finds the role by its OID, so a password or `VALID UNTIL` another session sets in the meantime is kept, a role renamed in the meantime gets its own back under its new name, and a role dropped and created again under the name is not touched. If lending or putting back fails, even with an unknown outcome, the role's next IAM login settles it, and none of these statements, which carry the role's password verifier, is written to the server log, `pg_stat_activity` or `pg_stat_statements`. Differences from RDS: a password login of the same role that starts during that moment can fail; if Floci stops during it, the role is left with the random password, which no one knows, until its password is set again; and on an RDS Proxy endpoint, where the role usually has a password, the proxy logs in this way too, rather than with the password in the proxy's Secrets Manager secret.
 
-The parameters a PostgreSQL client sends when it connects (`options` such as `-c search_path=app`, `application_name`, and any other run-time parameter) apply to the session as they do on RDS. An IAM session for a role other than the master gets them once the session has been handed over to the token's role, applied with `set_config()` so PostgreSQL checks each one against that role's privileges, and a parameter PostgreSQL refuses fails the login with PostgreSQL's own error, as it would at startup. The role's own `ALTER ROLE ... SET` defaults load as they do at login: the role-wide ones, then those for the database. They are the values `RESET` returns to, and they apply with the authority of whoever stored them, so a superuser-only default set by an administrator binds the role even after `RESET ALL`. To get this, a role with defaults has its backend session opened a second time, with the defaults as startup options. A default PostgreSQL refuses is skipped with a `WARNING`, as at login. A `role` default is checked against the role's memberships, and a `client_encoding` default applies unless the client chose an encoding; both are set once the session is the role's, so `RESET` does not return to them. Defaults stored on the role the proxy connects as are not undone for these sessions. A `session_authorization` naming any other role is refused with `permission denied to set session authorization` before anything is applied, since PostgreSQL would authorize it against the superuser the proxy connected as. Because those sessions have already started, two things differ from RDS: `options` may carry only `-c name=value` and `--name=value` switches, and a parameter that can only be set at connection start is refused with `cannot be set after connection start`. And because the values are set with `set_config()` rather than at startup, `RESET` (and `RESET ALL`) takes such a parameter back to the server default, not to the value the client connected with: after `-c search_path=app`, `RESET search_path` gives `"$user", public` where RDS keeps `app`.
+The parameters a PostgreSQL client sends when it connects (`options` such as `-c search_path=app`, `application_name`, and any other run-time parameter) apply to the session as they do on RDS, an IAM session included, since its backend login carries them: PostgreSQL checks each one against the role's privileges, and the role's own `ALTER ROLE ... SET` defaults load beneath them, as at any login.
 
-A logical replication connection (`replication=database`) can log in with an IAM token when the token's role may replicate: it is a member of `rds_replication`, directly or through another role, or has the `REPLICATION` attribute. Any other role is refused with `FATAL: permission denied to start WAL sender`. A physical replication connection (`replication=true`) is refused by the instance, as it is for a password login. On a logical replication connection, physical replication commands are refused, as on RDS, where `rds_replication` covers logical replication only: `BASE_BACKUP`, `START_REPLICATION` other than `START_REPLICATION SLOT ... LOGICAL`, `CREATE_REPLICATION_SLOT` other than a `LOGICAL` slot, `READ_REPLICATION_SLOT`, `TIMELINE_HISTORY` and `UPLOAD_MANIFEST` fail with `ERROR: permission denied to use physical replication` (SQLSTATE `42501`) and the session stays open. PostgreSQL raises that error from PL/pgSQL, so it carries a `CONTEXT` line. Two things differ from RDS. RDS accepts these logins only once `rds.iam_auth_for_replication` and `rds.logical_replication` are both set to 1 in the parameter group; Floci accepts them whenever IAM database authentication is enabled. And PostgreSQL lets a password login open a replication connection only for a role with the `REPLICATION` attribute, so a member of `rds_replication` that logs in with its password cannot open one, and needs an IAM token for one. The master cannot give a role `REPLICATION`, as it does not have the attribute itself, except where the master is the bootstrap superuser (see [PostgreSQL master user](#postgresql-master-user)).
+A logical replication connection (`replication=database`) can log in with an IAM token when the token's role may replicate: it is a member of `rds_replication`, directly or through another role, or has the `REPLICATION` attribute. Any other role is refused with `FATAL: permission denied to start WAL sender`. A physical replication connection (`replication=true`) is refused by the instance, as it is for a password login. On a logical replication connection, physical replication commands are refused, as on RDS, where `rds_replication` covers logical replication only: `BASE_BACKUP`, `START_REPLICATION` other than `START_REPLICATION SLOT ... LOGICAL`, `CREATE_REPLICATION_SLOT` other than a `LOGICAL` slot, `READ_REPLICATION_SLOT`, `TIMELINE_HISTORY` and `UPLOAD_MANIFEST` fail with `ERROR: permission denied to use physical replication` (SQLSTATE `42501`) and the session stays open. PostgreSQL raises that error from PL/pgSQL, so it carries a `CONTEXT` line. Two things differ from RDS. RDS accepts these logins only once `rds.iam_auth_for_replication` and `rds.logical_replication` are both set to 1 in the parameter group; Floci accepts them whenever IAM database authentication is enabled. And PostgreSQL lets a login open a replication connection only for a role with the `REPLICATION` attribute, so a member of `rds_replication` that logs in with its password cannot open one, and needs an IAM token for one: for an IAM login the proxy gives such a role `REPLICATION` for the moment the backend starts, as it does the password above, and takes it back after the last such login. For that moment the role's other sessions have it too, so they may, for instance, create a physical replication slot with the SQL functions below, which stays until it is dropped; and if Floci stops during it, the role keeps `REPLICATION`. The master cannot give a role `REPLICATION`, as it does not have the attribute itself, except where the master is the bootstrap superuser (see [PostgreSQL master user](#postgresql-master-user)).
 
 Over an ordinary connection, a member of `rds_replication`, directly or through another role, can call the SQL functions that manage and read logical replication slots, as on RDS, whether it logs in with its password or an IAM token: `pg_create_logical_replication_slot()`, `pg_drop_replication_slot()`, `pg_replication_slot_advance()`, `pg_copy_logical_replication_slot()`, `pg_logical_slot_get_changes()`, `pg_logical_slot_peek_changes()`, their `_binary_` forms, and `pg_sync_replication_slots()` on PostgreSQL 17 and later. The membership is read on every call, so after `REVOKE rds_replication` the next call is refused with PostgreSQL's own error (SQLSTATE `42501`), and the role's `REPLICATION` attribute is never changed. A member is refused a physical slot with the same error: `pg_create_physical_replication_slot()`, `pg_copy_physical_replication_slot()`, and dropping or advancing a physical slot. Where the current role is a superuser or has `REPLICATION`, including one switched to with `SET ROLE`, PostgreSQL decides as it does without Floci, physical slots included; any other role that is not a member is refused. To do this Floci renames each of those built-ins in `pg_catalog` with a `floci_` prefix, where a direct call still runs PostgreSQL's own check, and puts a function with the same signature, argument names and defaults under the original name. It calls the built-in with the caller's own privileges for such a role, and otherwise a `SECURITY DEFINER` function that checks the membership and that the role may still execute the function under its original name, so `REVOKE EXECUTE` on it refuses a member too. The function under the original name keeps the `EXECUTE` grants the built-in had when Floci installed it. A member needs `EXECUTE` on it for both the role it logged in as and its current role, and on the `floci_` function for its current role, since PostgreSQL checks the current role on both and Floci checks the login role. Floci installs them in every database that accepts connections when the instance starts, in each database a snapshot restore recreates before its schema is replayed, and in a database that lacks them, such as one created from `template0`, when a session other than a replication connection opens it. They are not part of a `pg_dump`, but a view created before they were installed that calls one of the built-ins is dumped with its `floci_` name, which a server without them cannot restore. Two things differ from RDS: a refusal is raised from PL/pgSQL, so it carries a `CONTEXT` line, and the membership checked is that of the role the session logged in as (`session_user`), when it is not a superuser, not of a role it switched to with `SET ROLE` or of the owner of a `SECURITY DEFINER` function that calls a slot function.
 
@@ -1578,8 +1632,8 @@ On MySQL, `AWSAuthenticationPlugin` is proprietary to RDS and ships in no public
 because the plugin is unavailable. The proxy rewrites that
 clause to `IDENTIFIED WITH mysql_native_password AS '*000...0'`, an authentication string no
 password hashes to. The account is therefore created, can be granted to and can be dropped, but
-holds no password of its own, which is what an IAM DB user is: an account whose credentials come
-from IAM rather than from MySQL. This is the MySQL counterpart of the empty `rds_iam` role Floci
+no password a client knows logs it in, which is what an IAM DB user is: an account whose credentials
+come from IAM rather than from MySQL. This is the MySQL counterpart of the empty `rds_iam` role Floci
 pre-creates for PostgreSQL.
 
 On a connection that negotiates zstd compression, the proxy forwards command frames unchanged,
@@ -1588,11 +1642,24 @@ backend rejects the unsupported `AWSAuthenticationPlugin` on that connection.
 
 For users created through the rewrite, `SHOW CREATE USER` reports the substituted plugin rather
 than `AWSAuthenticationPlugin`, so a Terraform or Pulumi refresh sees drift on `auth_plugin`.
-MySQL IAM token login is supported over TLS: the proxy can request a `mysql_clear_password`
-auth switch to validate the token, then authenticates to the container as the master user.
-Unlike RDS, that MySQL session stays the master user: `CURRENT_USER()` reports the master,
-and the IAM user's own grants do not apply. The PostgreSQL proxy instead hands the session
-over to the role named in the token.
+
+MySQL and MariaDB IAM token login is supported over TLS, with the token sent as a
+`mysql_clear_password` response, either from the start or after the proxy asks the client to switch
+to that plugin. As on RDS, the session is a login of the token's user: `CURRENT_USER()` reports that
+user, and its own grants apply. A token for a user that is not an IAM user, the master user
+included, or for a user that does not exist, is refused with `Access denied` (error 1045).
+
+Underneath, the proxy logs the backend in as that user with a password only Floci knows, the same
+for every IAM user. It is kept with the RDS state, so a snapshot, a restore or a read replica of the
+instance logs its IAM users in the same way, and an IAM user renamed with `RENAME USER` stays one, as
+on RDS. The first time an IAM user logs in while it still has the `*000...0` hash it was created
+with, the proxy, as the master user, gives each of the user's accounts that still has that hash the
+password's hash, in one `UPDATE` of the grant table that changes a row only while it still holds
+`*000...0`, runs `FLUSH PRIVILEGES` and logs the user in. On MariaDB only the
+`mysql_native_password` method of the account changes, so its other authentication methods stay.
+After that `SHOW CREATE USER` reports that hash instead of `*000...0`. If the RDS state is lost while
+a database keeps its IAM users, their IAM logins are refused until
+`ALTER USER ... IDENTIFIED WITH AWSAuthenticationPlugin AS 'RDS'` is run for each of them again.
 
 ## Certificate authorities
 

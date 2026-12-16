@@ -4,6 +4,7 @@ import io.floci.aws.core.common.JacksonConfig;
 import io.floci.aws.core.common.RegionResolver;
 import io.floci.aws.core.storage.AccountAwareStorageBackend;
 import io.floci.aws.core.storage.StorageFactory;
+import io.floci.aws.services.kms.KmsService;
 import io.floci.aws.services.stepfunctions.model.Activity;
 import io.floci.aws.services.stepfunctions.model.Execution;
 import io.floci.aws.services.stepfunctions.model.HistoryEvent;
@@ -17,6 +18,7 @@ import java.util.function.BiConsumer;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
@@ -61,9 +63,10 @@ class StepFunctionsServiceExecutionEventsTest {
         executor = mock(AslExecutor.class);
         publisher = mock(StepFunctionsEventPublisher.class);
         doAnswer(i -> publishedStatuses.add(i.<Execution>getArgument(0).getStatus()))
-                .when(publisher).emitStatusChange(any());
+                .when(publisher).emitStatusChange(any(), anyBoolean());
         StepFunctionsService service = new StepFunctionsService(factory, region, executor, JacksonConfig.jsonMapper(),
-                mock(SfnMockLoader.class), publisher);
+                mock(SfnMockLoader.class), publisher, mock(KmsService.class),
+                mock(StepFunctionsKeyAuthorizer.class));
 
         smStore.put(STANDARD_SM_ARN, stateMachine(STANDARD_SM_ARN, "standard-sm", "STANDARD"));
         smStore.put(EXPRESS_SM_ARN, stateMachine(EXPRESS_SM_ARN, "express-sm", "EXPRESS"));
@@ -83,7 +86,7 @@ class StepFunctionsServiceExecutionEventsTest {
     @SuppressWarnings("unchecked")
     private BiConsumer<Execution, List<HistoryEvent>> completionCallback() {
         ArgumentCaptor<BiConsumer<Execution, List<HistoryEvent>>> callback = ArgumentCaptor.forClass(BiConsumer.class);
-        verify(executor).executeAsync(any(), any(), any(), any(), callback.capture());
+        verify(executor).executeAsync(any(), any(), any(), any(), any(), callback.capture());
         return callback.getValue();
     }
 

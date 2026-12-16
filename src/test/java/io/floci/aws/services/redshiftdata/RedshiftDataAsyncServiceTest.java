@@ -29,7 +29,7 @@ class RedshiftDataAsyncServiceTest {
     void cancellationDuringBindingDoesNotStartJdbcQuery() throws Exception {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         RedshiftDataResourceResolver resolver = mock(RedshiftDataResourceResolver.class);
-        when(resolver.resolve(any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
+        when(resolver.resolve(any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
                 "arn:aws:redshift:us-east-1:000000000000:cluster:wh", "localhost", 5439, "dev", "admin", "password"));
         RedshiftDataConnectionFactory factory = mock(RedshiftDataConnectionFactory.class);
         Connection connection = mock(Connection.class);
@@ -67,7 +67,7 @@ class RedshiftDataAsyncServiceTest {
     void batchEmitsOnlyParentEventAndFalseOrOmittedWithEventEmitsNone() throws Exception {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         RedshiftDataResourceResolver resolver = mock(RedshiftDataResourceResolver.class);
-        when(resolver.resolve(any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
+        when(resolver.resolve(any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
                 "arn:aws:redshift:us-east-1:000000000000:cluster:wh", "localhost", 5439, "dev", "admin", "password"));
         RedshiftDataConnectionFactory factory = mock(RedshiftDataConnectionFactory.class);
         Driver.load();
@@ -97,7 +97,7 @@ class RedshiftDataAsyncServiceTest {
     void queuedCancellationPublishesOneAbortedEventAfterTerminalStorage() throws Exception {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         RedshiftDataResourceResolver resolver = mock(RedshiftDataResourceResolver.class);
-        when(resolver.resolve(any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
+        when(resolver.resolve(any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
                 "arn:aws-cn:redshift:cn-north-1:111111111111:cluster:wh", "localhost", 5439, "dev", "admin", "password"));
         RedshiftDataConnectionFactory factory = mock(RedshiftDataConnectionFactory.class);
         RedshiftDataEventPublisher publisher = mock(RedshiftDataEventPublisher.class);
@@ -146,7 +146,7 @@ class RedshiftDataAsyncServiceTest {
     void returnsIdBeforeDatabaseConnectionCompletes() throws Exception {
         ObjectMapper mapper = JacksonConfig.jsonMapper();
         RedshiftDataResourceResolver resolver = mock(RedshiftDataResourceResolver.class);
-        when(resolver.resolve(any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
+        when(resolver.resolve(any(), any(), any())).thenReturn(new RedshiftDataResourceResolver.DatabaseTarget(
                 "arn:aws:redshift:us-east-1:000000000000:cluster:wh", "localhost", 5439, "dev", "admin", "password"));
         RedshiftDataConnectionFactory factory = mock(RedshiftDataConnectionFactory.class);
         CountDownLatch started = new CountDownLatch(1);

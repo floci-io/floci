@@ -20,6 +20,7 @@ import java.util.Set;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
+import static io.floci.aws.testing.TestPatterns.UUID_PATTERN;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -30,7 +31,7 @@ class LightsailResourceProviderTest {
     private static final String ACCOUNT = "000000000000";
     /** The ARN of a resource in the Region and account, carrying the id Lightsail mints for it, as AWS's do. */
     private static final Pattern MINTED = Pattern.compile("arn:aws:lightsail:" + REGION + ":" + ACCOUNT
-            + ":(Instance|Disk|StaticIp|KeyPair)/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
+            + ":(Instance|Disk|StaticIp|KeyPair)/" + UUID_PATTERN);
 
     private final ObjectMapper mapper = JacksonConfig.jsonMapper();
     private LightsailService service;

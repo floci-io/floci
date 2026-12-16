@@ -46,6 +46,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -55,11 +56,13 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
+import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -797,6 +800,27 @@ class DynamoDbServiceTest {
 
         assertEquals(1, results.items().size());
         assertEquals("2024-01-15", results.items().getFirst().get("orderId").get("S").asString());
+    }
+
+    @Test
+    void queryOrdersStringSortKeysByUtf8Bytes() {
+        String region = "eu-west-1";
+        createOrdersTable(region);
+        // U+FF21 is EF BC A1 in UTF-8; U+1F600 is F0 9F 98 80, but its UTF-16 lead unit 0xD83D sorts first.
+        service.putItem("Orders", item("customerId", "c1", "orderId", "😀"), region);
+        service.putItem("Orders", item("customerId", "c1", "orderId", "Ａ"), region);
+        service.putItem("Orders", item("customerId", "c1", "orderId", "a"), region);
+
+        ObjectNode exprValues = mapper.createObjectNode();
+        exprValues.set(":pk", attributeValue("S", "c1"));
+        List<String> ordered = service.query("Orders", null, exprValues, "customerId = :pk", null, null, region)
+                .items().stream().map(found -> found.get("orderId").get("S").asString()).toList();
+        assertEquals(List.of("a", "Ａ", "😀"), ordered);
+
+        exprValues.set(":v", attributeValue("S", "Ａ"));
+        List<String> below = service.query("Orders", null, exprValues, "customerId = :pk AND orderId < :v",
+                null, null, region).items().stream().map(found -> found.get("orderId").get("S").asString()).toList();
+        assertEquals(List.of("a"), below);
     }
 
     @Test
@@ -4532,6 +4556,72 @@ class DynamoDbServiceTest {
     }
 
     @Test
+    void transactGetItemsWaitsForTheWriteThatHoldsAnItem() throws Exception {
+        createUsersTable("us-east-1");
+        service.putItem("Users", item("userId", "a"), "us-east-1");
+        service.putItem("Users", item("userId", "b"), "us-east-1");
+        CountDownLatch deleting = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        FutureTask<JsonNode> delete = new FutureTask<>(() -> service.deleteItem("Users", item("userId", "b"),
+                null, null, null, "us-east-1", "NONE", existing -> {
+                    deleting.countDown();
+                    assertDoesNotThrow(() -> release.await());
+                }));
+        FutureTask<DynamoDbService.TransactGetResult> read = new FutureTask<>(() ->
+                service.transactGetItems(List.of(transactGet("a"), transactGet("b")), "us-east-1"));
+        try {
+            Thread.ofPlatform().daemon().start(delete);
+            assertTrue(deleting.await(5, TimeUnit.SECONDS));
+            Thread reader = Thread.ofPlatform().daemon().start(read);
+            await().until(() -> Set.of(Thread.State.WAITING, Thread.State.TERMINATED).contains(reader.getState()));
+        } finally {
+            release.countDown();
+        }
+
+        delete.get(5, TimeUnit.SECONDS);
+        assertEquals(Arrays.asList(item("userId", "a"), null), read.get(5, TimeUnit.SECONDS).items());
+    }
+
+    @Test
+    void transactGetItemsNeverSeesHalfOfATransaction() throws Exception {
+        createUsersTable("us-east-1");
+        List<JsonNode> transfer = List.of(transactAdd("a", -1), transactAdd("b", 1));
+        service.transactWriteItems(transfer, "us-east-1");
+        FutureTask<Void> transfers = new FutureTask<>(() -> {
+            for (int i = 0; i < 5000; i++) {
+                service.transactWriteItems(transfer, "us-east-1");
+            }
+        }, null);
+        CountDownLatch reading = new CountDownLatch(1);
+        FutureTask<Void> reads = new FutureTask<>(() -> {
+            do {
+                List<JsonNode> items = service.transactGetItems(
+                        List.of(transactGet("a"), transactGet("b")), "us-east-1").items();
+                assertEquals(0, items.stream().mapToInt(item -> Integer.parseInt(item.path("n").path("N").asString())).sum());
+                reading.countDown();
+            } while (!transfers.isDone());
+        }, null);
+
+        Thread.ofPlatform().daemon().start(reads);
+        assertTrue(reading.await(5, TimeUnit.SECONDS));
+        Thread.ofPlatform().daemon().start(transfers);
+
+        transfers.get(30, TimeUnit.SECONDS);
+        reads.get(30, TimeUnit.SECONDS);
+    }
+
+    private JsonNode transactGet(String userId) {
+        return mapper.readTree("{\"Get\":{\"TableName\":\"Users\",\"Key\":{\"userId\":{\"S\":\"" + userId + "\"}}}}");
+    }
+
+    private JsonNode transactAdd(String userId, int amount) {
+        return mapper.readTree("""
+                {"Update":{"TableName":"Users","Key":{"userId":{"S":"%s"}},"UpdateExpression":"ADD n :n",
+                 "ExpressionAttributeValues":{":n":{"N":"%d"}}}}
+                """.formatted(userId, amount));
+    }
+
+    @Test
     void transactWriteItemsCancelledCallDoesNotKeepItsToken() throws Exception {
         createUsersTable("us-east-1");
         JsonNode put = mapper.readTree("""
@@ -4828,11 +4918,11 @@ class DynamoDbServiceTest {
 
     private static S3Service s3With(S3Object... objects) {
         S3Service s3 = mock(S3Service.class);
+        when(s3.getBucketOwnerAccountId("bucket")).thenReturn("000000000000");
         when(s3.listObjects("bucket", "imp/", null, Integer.MAX_VALUE)).thenReturn(List.of(objects));
         for (S3Object object : objects) {
-            when(s3.getObjectMetadata("bucket", object.getKey(), null)).thenReturn(object);
-            when(s3.openObjectStream("bucket", object.getKey(), null))
-                    .thenAnswer(invocation -> new ByteArrayInputStream(object.getData()));
+            when(s3.openObject("bucket", object.getKey(), null))
+                    .thenAnswer(invocation -> new S3Service.ObjectRead(object, new ByteArrayInputStream(object.getData())));
         }
         return s3;
     }
@@ -5012,7 +5102,7 @@ class DynamoDbServiceTest {
     @Test
     void runImport_missingBucket_failsWithS3NoSuchBucket() {
         S3Service s3 = mock(S3Service.class);
-        when(s3.listObjects("missing", "imp/", null, Integer.MAX_VALUE))
+        when(s3.getBucketOwnerAccountId("missing"))
                 .thenThrow(new AwsException("NoSuchBucket", "The specified bucket does not exist.", 404));
         DynamoDbService svc = serviceWithS3(s3, new InMemoryStorage<>());
         createUsersTableInCreating(svc);
@@ -5576,6 +5666,103 @@ class DynamoDbServiceTest {
         assertEquals(List.of("u1"), userIds(restarted.pointInTimeState("Users", "us-east-1", "us-east-1", false, t1)));
         assertEquals(List.of("u1", "u2"),
                 userIds(restarted.pointInTimeState("Users", "us-east-1", "us-east-1", true, null)));
+    }
+
+    @Test
+    void pointInTimeHistoryStoredUnderOlderKeysRestoresTheSameItems() {
+        String region = "us-east-1";
+        StorageBackend<String, TableDefinition> tables = new InMemoryStorage<>();
+        StorageBackend<String, Map<String, JsonNode>> items = new InMemoryStorage<>();
+        StorageBackend<String, PointInTimeChange> changes = new InMemoryStorage<>();
+        DynamoDbService before = pointInTimeService(tables, items, new InMemoryStorage<>(), changes, 0);
+        before.createTable("Users", List.of(new KeySchemaElement("userId", "HASH"), new KeySchemaElement("n", "RANGE")),
+                List.of(new AttributeDefinition("userId", "S"), new AttributeDefinition("n", "N")), 5L, 5L, region);
+        before.updateContinuousBackups("Users", true, null, region);
+        before.putItem("Users", numbered("updated", "1"), null, null, null, region, null);
+        before.putItem("Users", numbered("deleted", "1"), null, null, null, region, null);
+        Instant restoreTime = clock.instant();
+        clock.advance(Duration.ofSeconds(1));
+        before.putItem("Users", numbered("kept", "1"), null, null, null, region, null);
+        before.putItem("Users", numbered("created-and-deleted", "1"), null, null, null, region, null);
+        before.deleteItem("Users", numberedKey("created-and-deleted"), region);
+        before.putItem("Users", numbered("updated", "2"), null, null, null, region, null);
+        before.deleteItem("Users", numberedKey("deleted"), region);
+
+        DynamoDbService restarted = pointInTimeService(tables, olderItems(items, "#1"), new InMemoryStorage<>(),
+                olderChanges(changes, "#1"), 0);
+
+        assertEquals(List.of("deleted=1", "updated=1"), restoredValues(restarted, restoreTime));
+    }
+
+    @Test
+    void pointInTimeHistoryOfAnItemDoesNotFollowAnotherItemWhoseOlderKeyIsItsCurrentKey() {
+        String region = "us-east-1";
+        StorageBackend<String, TableDefinition> tables = new InMemoryStorage<>();
+        StorageBackend<String, Map<String, JsonNode>> items = new InMemoryStorage<>();
+        StorageBackend<String, PointInTimeChange> changes = new InMemoryStorage<>();
+        DynamoDbService before = pointInTimeService(tables, items, new InMemoryStorage<>(), changes, 0);
+        before.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
+                List.of(new AttributeDefinition("userId", "S")), 5L, 5L, region);
+        before.updateContinuousBackups("Users", true, null, region);
+        String hashOfA = DynamoDbKeyHash.hex(item("userId", "a"), List.of("userId"));
+        before.putItem("Users", item("userId", "a", "v", "1"), null, null, null, region, null);
+        before.putItem("Users", item("userId", hashOfA + "a", "v", "1"), null, null, null, region, null);
+        Instant restoreTime = clock.instant();
+        clock.advance(Duration.ofSeconds(1));
+        before.putItem("Users", item("userId", "a", "v", "2"), null, null, null, region, null);
+
+        DynamoDbService restarted = pointInTimeService(tables, items, new InMemoryStorage<>(), changes, 0);
+
+        assertEquals(List.of("a=1", hashOfA + "a=1"), restoredValues(restarted, restoreTime));
+    }
+
+    private ObjectNode numbered(String userId, String value) {
+        ObjectNode node = item("userId", userId, "v", value);
+        node.set("n", attributeValue("N", "1"));
+        return node;
+    }
+
+    private ObjectNode numberedKey(String userId) {
+        ObjectNode node = item("userId", userId);
+        node.set("n", attributeValue("N", "1"));
+        return node;
+    }
+
+    private static StorageBackend<String, Map<String, JsonNode>> olderItems(
+            StorageBackend<String, Map<String, JsonNode>> items, String sortKeyText) {
+        StorageBackend<String, Map<String, JsonNode>> older = new InMemoryStorage<>();
+        for (String key : items.keys()) {
+            Map<String, JsonNode> byOlderKey = new HashMap<>();
+            items.get(key).orElseThrow().forEach((itemKey, stored) ->
+                    byOlderKey.put(olderKey(itemKey, sortKeyText), stored));
+            older.put(key, byOlderKey);
+        }
+        return older;
+    }
+
+    private static StorageBackend<String, PointInTimeChange> olderChanges(
+            StorageBackend<String, PointInTimeChange> changes, String sortKeyText) {
+        StorageBackend<String, PointInTimeChange> older = new InMemoryStorage<>();
+        for (String key : changes.keys()) {
+            PointInTimeChange change = changes.get(key).orElseThrow();
+            PointInTimeChange stored = new PointInTimeChange(change.getSequence(), change.getTime(),
+                    olderKey(change.getItemKey(), sortKeyText), change.getOldItem());
+            stored.setItemKeyVersion(0);
+            older.put(key, stored);
+        }
+        return older;
+    }
+
+    private static String olderKey(String itemKey, String sortKeyText) {
+        String withoutHash = itemKey.substring(DynamoDbKeyHash.HEX_LENGTH);
+        int separator = withoutHash.indexOf('#');
+        return (separator < 0 ? withoutHash : withoutHash.substring(0, separator)) + sortKeyText;
+    }
+
+    private static List<String> restoredValues(DynamoDbService restarted, Instant restoreTime) {
+        return restarted.pointInTimeState("Users", "us-east-1", "us-east-1", false, restoreTime).items().stream()
+                .map(i -> i.path("userId").path("S").asString() + "=" + i.path("v").path("S").asString())
+                .sorted().toList();
     }
 
     @Test

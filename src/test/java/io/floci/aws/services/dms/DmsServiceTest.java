@@ -78,7 +78,7 @@ class DmsServiceTest {
         when(regionResolver.buildArn(anyString(), anyString(), anyString())).thenAnswer(invocation ->
                 "arn:aws:" + invocation.getArgument(0) + ":" + invocation.getArgument(1) + ":" + ACCOUNT_ID + ":"
                         + invocation.getArgument(2));
-        service = new DmsService(storageFactory, ec2Service, regionResolver);
+        service = new DmsService(storageFactory, ec2Service, regionResolver, noWorkers());
     }
 
     @Test
@@ -975,7 +975,7 @@ class DmsServiceTest {
         when(resolver.buildArn(anyString(), anyString(), anyString())).thenAnswer(invocation ->
                 "arn:aws:" + invocation.getArgument(0) + ":" + invocation.getArgument(1) + ":" + ACCOUNT_ID + ":"
                         + invocation.getArgument(2));
-        DmsService withLegacy = new DmsService(legacyStorage, ec2Service, resolver);
+        DmsService withLegacy = new DmsService(legacyStorage, ec2Service, resolver, noWorkers());
         String arn = withLegacy.createEndpoint(mapper.createObjectNode().put("EndpointIdentifier", "legacy-1")
                 .put("EndpointType", "source").put("EngineName", "mysql"), REGION)
                 .getAttributes().path("EndpointArn").asString();
@@ -986,5 +986,9 @@ class DmsServiceTest {
 
         assertEquals(Optional.of(arn), withLegacy.storedArn("Endpoint", "legacy-1", REGION));
         assertEquals(before, Set.copyOf(raw.keys()));
+    }
+
+    private static DmsTaskRunner noWorkers() {
+        return new DmsTaskRunner(List::of, Runnable::run);
     }
 }

@@ -18,20 +18,26 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.ec2.Ec2Client;
 import software.amazon.awssdk.services.ec2.model.Ec2Exception;
 import software.amazon.awssdk.services.ec2.model.LaunchTemplate;
+import software.amazon.awssdk.services.ec2.model.RunInstancesResponse;
+import software.amazon.awssdk.services.ec2.model.Volume;
 
 import java.net.URI;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.anyMap;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 
 @QuarkusTest
@@ -114,6 +120,34 @@ class Ec2LaunchTemplateNameIamIntegrationTest {
                 remove(admin, other.launchTemplateId());
             }
         }
+    }
+
+    /** A launch naming its template by its name is checked on that template, so a deny on it holds either way. */
+    @Test
+    void aLaunchNamingItsTemplateByItsNameIsCheckedOnThatTemplate() throws Exception {
+        try (Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1, endpoint)) {
+            LaunchTemplate target = create(admin, "denied-" + UUID.randomUUID());
+            LaunchTemplate other = create(admin, "allowed-" + UUID.randomUUID());
+            String policy = """
+                    {"Version":"2012-10-17","Statement":[
+                      {"Effect":"Allow","Action":"ec2:RunInstances","Resource":"*"},
+                      {"Effect":"Deny","Action":"ec2:RunInstances","Resource":"%s"}]}
+                    """.formatted(arn(Region.US_EAST_1, target));
+            try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "lt-name-", "launch", policy);
+                    Ec2Client caller = client(user)) {
+                assertEquals("UnauthorizedOperation", launchDryRun(caller, target.launchTemplateName()));
+                assertEquals("DryRunOperation", launchDryRun(caller, other.launchTemplateName()));
+            } finally {
+                remove(admin, target.launchTemplateId());
+                remove(admin, other.launchTemplateId());
+            }
+        }
+    }
+
+    /** The error code a dry run of a launch from the template named {@code name} gets. */
+    private static String launchDryRun(Ec2Client caller, String name) {
+        return assertThrows(Ec2Exception.class, () -> caller.runInstances(r -> r.minCount(1).maxCount(1).dryRun(true)
+                .launchTemplate(t -> t.launchTemplateName(name)))).awsErrorDetails().errorCode();
     }
 
     @Test
@@ -265,6 +299,106 @@ class Ec2LaunchTemplateNameIamIntegrationTest {
         }
     }
 
+    /**
+     * A launch from a template's latest version takes the version its authorization read, whatever version the
+     * template gains in between, so IAM checks the resources the launch then uses.
+     */
+    @Test
+    void aLaunchTakesTheVersionItsAuthorizationRead() throws Exception {
+        try (Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1, endpoint)) {
+            String name = "pinned-" + UUID.randomUUID();
+            LaunchTemplate template = admin.createLaunchTemplate(r -> r.launchTemplateName(name)
+                    .launchTemplateData(d -> d.imageId("ami-0abcdef1234567890").instanceType("t3.micro")))
+                    .launchTemplate();
+            CountDownLatch read = new CountDownLatch(1);
+            CountDownLatch changed = new CountDownLatch(1);
+            doAnswer(invocation -> {
+                Object found = invocation.callRealMethod();
+                read.countDown();
+                assertTrue(changed.await(15, TimeUnit.SECONDS), "the new version must exist before the launch");
+                return found;
+            }).when(resources).parameters(eq("launch-template"), anyMap(), anyMap(), eq("us-east-1"));
+            String policy = """
+                    {"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"ec2:RunInstances","Resource":"*"}]}
+                    """;
+            ExecutorService worker = Executors.newSingleThreadExecutor();
+            try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "lt-pin-", "launch", policy);
+                    Ec2Client caller = client(user)) {
+                Future<RunInstancesResponse> launch = worker.submit(() -> caller.runInstances(r -> r.minCount(1)
+                        .maxCount(1).launchTemplate(t -> t.launchTemplateId(template.launchTemplateId())
+                                .version("$Latest"))));
+                assertTrue(read.await(15, TimeUnit.SECONDS), "IAM must read the template's latest version");
+                admin.createLaunchTemplateVersion(r -> r.launchTemplateId(template.launchTemplateId())
+                        .launchTemplateData(d -> d.imageId("ami-22222222")));
+                changed.countDown();
+                String instance = launch.get(15, TimeUnit.SECONDS).instances().getFirst().instanceId();
+                try {
+                    assertEquals("ami-0abcdef1234567890", admin.describeInstances(r -> r.instanceIds(instance))
+                            .reservations().getFirst().instances().getFirst().imageId());
+                } finally {
+                    admin.terminateInstances(r -> r.instanceIds(instance));
+                }
+            } finally {
+                changed.countDown();
+                worker.shutdownNow();
+                assertTrue(worker.awaitTermination(15, TimeUnit.SECONDS));
+                remove(admin, template.launchTemplateId());
+            }
+        }
+    }
+
+    /**
+     * A launch makes its volumes with the EBS defaults its authorization read for them, whatever they become in
+     * between: a launch allowed only encrypted volumes, encrypted by the Region's default, does not make one that is
+     * not when encryption by default is turned off before it stores them. Runs in a Region no other test launches in,
+     * as it turns encryption by default on there.
+     */
+    @Test
+    void aLaunchMakesItsVolumesWithTheEncryptionDefaultsItsAuthorizationRead() throws Exception {
+        Region region = Region.of("me-central-1");
+        try (Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "test", region, endpoint)) {
+            admin.enableEbsEncryptionByDefault(r -> { });
+            CountDownLatch read = new CountDownLatch(1);
+            CountDownLatch changed = new CountDownLatch(1);
+            doAnswer(invocation -> {
+                Object made = invocation.callRealMethod();
+                read.countDown();
+                assertTrue(changed.await(15, TimeUnit.SECONDS), "encryption by default must be off before the launch");
+                return made;
+            }).when(resources).made(eq("ec2:RunInstances"), eq("volume"), anyMap(), eq("me-central-1"));
+            String policy = """
+                    {"Version":"2012-10-17","Statement":[
+                      {"Effect":"Allow","Action":"ec2:RunInstances","NotResource":"arn:aws:ec2:*:*:volume/*"},
+                      {"Effect":"Allow","Action":"ec2:RunInstances","Resource":"arn:aws:ec2:*:*:volume/*",
+                       "Condition":{"Bool":{"ec2:Encrypted":"true"}}}]}
+                    """;
+            ExecutorService worker = Executors.newSingleThreadExecutor();
+            try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "lt-pin-ebs-", "launch", policy);
+                    Ec2Client caller = AwsTestClients.create(Ec2Client.builder(), user.accessKeyId(),
+                            user.secretAccessKey(), region, endpoint)) {
+                Future<RunInstancesResponse> launch = worker.submit(() -> caller.runInstances(r -> r.minCount(1)
+                        .maxCount(1).imageId("ami-0abcdef1234567890").instanceType("t3.micro")));
+                assertTrue(read.await(15, TimeUnit.SECONDS), "IAM must read the volumes the launch makes");
+                admin.disableEbsEncryptionByDefault(r -> { });
+                changed.countDown();
+                String instance = launch.get(15, TimeUnit.SECONDS).instances().getFirst().instanceId();
+                try {
+                    List<Volume> volumes = admin.describeVolumes(r -> r.filters(
+                            f -> f.name("attachment.instance-id").values(instance))).volumes();
+                    assertFalse(volumes.isEmpty());
+                    assertTrue(volumes.stream().allMatch(Volume::encrypted), volumes::toString);
+                } finally {
+                    admin.terminateInstances(r -> r.instanceIds(instance));
+                }
+            } finally {
+                changed.countDown();
+                worker.shutdownNow();
+                assertTrue(worker.awaitTermination(15, TimeUnit.SECONDS));
+                admin.disableEbsEncryptionByDefault(r -> { });
+            }
+        }
+    }
+
     private void assertDenied(Ec2Client admin, LaunchTemplate template, String policy) throws Exception {
         try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "lt-deny-", "delete", policy);
                 Ec2Client caller = client(user)) {
@@ -274,6 +408,121 @@ class Ec2LaunchTemplateNameIamIntegrationTest {
             assertEquals("UnauthorizedOperation", error.awsErrorDetails().errorCode());
             assertPresent(admin, template);
         }
+    }
+
+    /**
+     * A launch from a template's latest version is checked on the default security group that version leaves it,
+     * whatever version the template gains between its authorization's reads, as the launch takes the version the
+     * first read took.
+     */
+    @Test
+    void aLaunchIsCheckedOnTheDefaultGroupOfTheVersionItsAuthorizationRead() throws Exception {
+        try (Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "test", Region.US_EAST_1, endpoint)) {
+            LaunchTemplate template = admin.createLaunchTemplate(r -> r.launchTemplateName("pinned-group-"
+                    + UUID.randomUUID()).launchTemplateData(d -> d.imageId("ami-0abcdef1234567890")
+                    .instanceType("t3.micro"))).launchTemplate();
+            String group = admin.createSecurityGroup(r -> r.groupName("pinned-group-" + UUID.randomUUID())
+                    .description("pinned")).groupId();
+            CountDownLatch read = new CountDownLatch(1);
+            CountDownLatch changed = new CountDownLatch(1);
+            doAnswer(invocation -> {
+                Object found = invocation.callRealMethod();
+                read.countDown();
+                assertTrue(changed.await(15, TimeUnit.SECONDS), "the new version must exist before the next read");
+                return found;
+            }).when(resources).parameters(eq("launch-template"), anyMap(), anyMap(), eq("us-east-1"));
+            ExecutorService worker = Executors.newSingleThreadExecutor();
+            try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "lt-pin-group-", "launch",
+                    denyingTheDefaultGroup(admin, Region.US_EAST_1));
+                    Ec2Client caller = client(user)) {
+                Future<RunInstancesResponse> launch = worker.submit(() -> caller.runInstances(r -> r.minCount(1)
+                        .maxCount(1).dryRun(true).launchTemplate(t -> t.launchTemplateId(
+                                template.launchTemplateId()).version("$Latest"))));
+                assertTrue(read.await(15, TimeUnit.SECONDS), "IAM must read the template's latest version");
+                // The new latest version names a group, which the launch, taking the version read first, does not.
+                admin.createLaunchTemplateVersion(r -> r.launchTemplateId(template.launchTemplateId())
+                        .launchTemplateData(d -> d.imageId("ami-0abcdef1234567890").securityGroupIds(group)));
+                changed.countDown();
+                ExecutionException refused = assertThrows(ExecutionException.class,
+                        () -> launch.get(15, TimeUnit.SECONDS));
+                assertEquals("UnauthorizedOperation",
+                        ((Ec2Exception) refused.getCause()).awsErrorDetails().errorCode());
+            } finally {
+                changed.countDown();
+                worker.shutdownNow();
+                assertTrue(worker.awaitTermination(15, TimeUnit.SECONDS));
+                remove(admin, template.launchTemplateId());
+                admin.deleteSecurityGroup(r -> r.groupId(group));
+            }
+        }
+    }
+
+    /**
+     * A launch naming no subnet is placed in the subnet its authorization took for it, whose VPC's default group it
+     * was checked on, and is refused when that subnet is gone by then, rather than placed in another VPC's subnet with
+     * a group it was never checked on. Runs in a Region no other test launches in, as it deletes a default subnet,
+     * which Floci cannot make again.
+     */
+    @Test
+    void aLaunchNamingNoSubnetIsPlacedInTheSubnetItsAuthorizationTook() throws Exception {
+        Region region = Region.of("ap-east-2");
+        try (Ec2Client admin = AwsTestClients.create(Ec2Client.builder(), "test", region, endpoint)) {
+            String vpc = admin.createVpc(r -> r.cidrBlock("10.40.0.0/16")).vpc().vpcId();
+            String other = admin.createSubnet(r -> r.vpcId(vpc).cidrBlock("10.40.1.0/24")
+                    .availabilityZone("ap-east-2b")).subnet().subnetId();
+            String otherDefault = admin.describeSecurityGroups(r -> r.filters(
+                    f -> f.name("vpc-id").values(vpc), f -> f.name("group-name").values("default")))
+                    .securityGroups().getFirst().groupId();
+            CountDownLatch read = new CountDownLatch(1);
+            CountDownLatch changed = new CountDownLatch(1);
+            doAnswer(invocation -> {
+                Object found = invocation.callRealMethod();
+                read.countDown();
+                assertTrue(changed.await(15, TimeUnit.SECONDS), "the subnet must be gone before the launch");
+                return found;
+            }).when(resources).used(eq("ec2:RunInstances"), eq("security-group"), anyMap(), eq("ap-east-2"));
+            String policy = """
+                    {"Version":"2012-10-17","Statement":[
+                      {"Effect":"Allow","Action":"ec2:RunInstances","Resource":"*"},
+                      {"Effect":"Deny","Action":"ec2:RunInstances",
+                       "Resource":"arn:aws:ec2:ap-east-2:*:security-group/%s"}]}
+                    """.formatted(otherDefault);
+            ExecutorService worker = Executors.newSingleThreadExecutor();
+            try (SignedIamUsers.User user = SignedIamUsers.createUser(endpoint, "lt-pin-subnet-", "launch", policy);
+                    Ec2Client caller = AwsTestClients.create(Ec2Client.builder(), user.accessKeyId(),
+                            user.secretAccessKey(), region, endpoint)) {
+                Future<RunInstancesResponse> launch = worker.submit(() -> caller.runInstances(r -> r.minCount(1)
+                        .maxCount(1).dryRun(true).imageId("ami-0abcdef1234567890").instanceType("t3.micro")
+                        .placement(p -> p.availabilityZone("ap-east-2b"))));
+                assertTrue(read.await(15, TimeUnit.SECONDS), "IAM must read the zone's default subnet's group");
+                // The zone then holds the other VPC's subnet alone, whose default group the policy denies.
+                admin.deleteSubnet(r -> r.subnetId(Ec2Service.defaultSubnetId("ap-east-2", "b", "000000000000")));
+                changed.countDown();
+                ExecutionException refused = assertThrows(ExecutionException.class,
+                        () -> launch.get(15, TimeUnit.SECONDS));
+                assertEquals("InvalidSubnetID.NotFound",
+                        ((Ec2Exception) refused.getCause()).awsErrorDetails().errorCode());
+            } finally {
+                changed.countDown();
+                worker.shutdownNow();
+                assertTrue(worker.awaitTermination(15, TimeUnit.SECONDS));
+                admin.deleteSubnet(r -> r.subnetId(other));
+                admin.deleteVpc(r -> r.vpcId(vpc));
+            }
+        }
+    }
+
+    /** A policy allowing every launch but one taking the default security group of the Region's default VPC. */
+    private static String denyingTheDefaultGroup(Ec2Client admin, Region region) {
+        String vpc = admin.describeVpcs(r -> r.filters(f -> f.name("is-default").values("true"))).vpcs().getFirst()
+                .vpcId();
+        String group = admin.describeSecurityGroups(r -> r.filters(f -> f.name("vpc-id").values(vpc),
+                f -> f.name("group-name").values("default"))).securityGroups().getFirst().groupId();
+        return """
+                {"Version":"2012-10-17","Statement":[
+                  {"Effect":"Allow","Action":"ec2:RunInstances","Resource":"*"},
+                  {"Effect":"Deny","Action":"ec2:RunInstances","Resource":"arn:aws:ec2:%s:*:security-group/%s"}]}
+                """.formatted(region.id(), group);
     }
 
     private Ec2Client client(SignedIamUsers.User user) {

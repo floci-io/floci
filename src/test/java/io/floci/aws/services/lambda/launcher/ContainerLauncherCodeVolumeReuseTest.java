@@ -73,7 +73,7 @@ class ContainerLauncherCodeVolumeReuseTest {
                     mock(DockerHostResolver.class), config, new RegionResolver("us-east-1", "000000000000"),
                     mock(EcrRegistryManager.class),
                     mock(LambdaLayerService.class), mock(LaunchedContainerAwsEnv.class),
-                    mock(LambdaExecutionRoleCredentials.class), null, mock(DockerExitEvents.class));
+                    mock(LambdaExecutionRoleCredentials.class), null, null, mock(DockerExitEvents.class));
         }
 
         @Override
@@ -289,7 +289,7 @@ class ContainerLauncherCodeVolumeReuseTest {
                 mock(RuntimeApiServerFactory.class), mock(DockerHostResolver.class), config,
                 new RegionResolver("us-east-1", "000000000000"),
                 mock(EcrRegistryManager.class), mock(LambdaLayerService.class),
-                mock(LaunchedContainerAwsEnv.class), mock(LambdaExecutionRoleCredentials.class), null,
+                mock(LaunchedContainerAwsEnv.class), mock(LambdaExecutionRoleCredentials.class), null, null,
                 mock(DockerExitEvents.class));
 
         assertThrows(IllegalStateException.class,
