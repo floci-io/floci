@@ -201,7 +201,10 @@ class CloudFormationCloudFrontPoliciesIntegrationTest {
                 Parameters:
                   Origins:
                     Type: CommaDelimitedList
-                    Default: "https://a.example,https://b.example"
+                    Default: "https://a.example, https://b.example"
+                  Methods:
+                    Type: CommaDelimitedList
+                    Default: "GET, HEAD"
                 Resources:
                   ResponseHeadersPolicy:
                     Type: AWS::CloudFront::ResponseHeadersPolicy
@@ -212,7 +215,7 @@ class CloudFormationCloudFrontPoliciesIntegrationTest {
                           AccessControlAllowOrigins:
                             Items: !Ref Origins
                           AccessControlAllowMethods:
-                            Items: [GET, HEAD]
+                            Items: !Ref Methods
                           AccessControlAllowHeaders:
                             Items: ["*"]
                           AccessControlAllowCredentials: false
@@ -220,13 +223,20 @@ class CloudFormationCloudFrontPoliciesIntegrationTest {
                 Outputs:
                   PolicyId:
                     Value: !Ref ResponseHeadersPolicy
+                  JoinedOrigins:
+                    Value: !Join ["|", !Ref Origins]
                 """.formatted(stackName);
 
         createStack(stackName, template);
 
-        String policyId = output(describeStacks(stackName), "PolicyId");
-        Map<?, ?> cors = (Map<?, ?>) cloudFrontService.getResponseHeadersPolicy(policyId).getConfig().get("CorsConfig");
+        // Measured on CloudFormation (us-east-2, 2026-12-16) with these spaced defaults: each member
+        // is trimmed, in the stored policy and in Fn::Join alike.
+        String describe = describeStacks(stackName);
+        Map<?, ?> cors = (Map<?, ?>) cloudFrontService.getResponseHeadersPolicy(output(describe, "PolicyId"))
+                .getConfig().get("CorsConfig");
         assertEquals(List.of("https://a.example", "https://b.example"), cors.get("AccessControlAllowOrigins"));
+        assertEquals(List.of("GET", "HEAD"), cors.get("AccessControlAllowMethods"));
+        assertEquals("https://a.example|https://b.example", output(describe, "JoinedOrigins"));
 
         deleteStack(stackName);
     }

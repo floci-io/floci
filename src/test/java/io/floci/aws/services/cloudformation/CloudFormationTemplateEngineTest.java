@@ -640,9 +640,10 @@ class CloudFormationTemplateEngineTest {
     @Test
     void resolveNodeMakesARefToAListParameterAListWhereverItIs() {
         // "Text" pins existing behavior: a Ref to a String parameter stays the text, commas and all.
+        // A list parameter's members are trimmed, as CloudFormation does (measured, us-east-2, 2026-12-16).
         Map<String, String> types = Map.of("Str", "String", "Csv", "CommaDelimitedList",
                 "Subnets", "List<AWS::EC2::Subnet::Id>", "SsmCsv", "AWS::SSM::Parameter::Value<CommaDelimitedList>");
-        Map<String, String> values = Map.of("Str", "a,b", "Csv", "a,b", "Subnets", "subnet-a,subnet-b",
+        Map<String, String> values = Map.of("Str", "a, b", "Csv", "a, b", "Subnets", "subnet-a,subnet-b",
                 "SsmCsv", "c,d");
         CloudFormationTemplateEngine e = new CloudFormationTemplateEngine("000000000000", "us-east-1",
                 "my-stack", "stack/id", values, Map.of(), Map.of(), Map.of(), Map.of(), mapper,
@@ -650,7 +651,7 @@ class CloudFormationTemplateEngineTest {
 
         assertEquals(json("""
                 {"Origins": {"Items": ["a", "b"]}, "Subnets": ["subnet-a", "subnet-b"], "Ssm": ["c", "d"],
-                 "Text": "a,b"}
+                 "Text": "a, b"}
                 """), e.resolveNode(json("""
                 {"Origins": {"Items": {"Ref": "Csv"}}, "Subnets": {"Ref": "Subnets"}, "Ssm": {"Ref": "SsmCsv"},
                  "Text": {"Ref": "Str"}}

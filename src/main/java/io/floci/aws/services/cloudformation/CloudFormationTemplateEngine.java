@@ -733,6 +733,15 @@ public class CloudFormationTemplateEngine {
             if (node.has("Fn::Split")) {
                 return resolveSplit(node.get("Fn::Split"));
             }
+            if (refsListParameter(node)) {
+                // CloudFormation trims each member of a list parameter (measured, us-east-2,
+                // 2026-12-16: a CommaDelimitedList "GET, HEAD" is ["GET", "HEAD"]).
+                String value = resolveDynamicReferences ? resolve(node) : resolveIntrinsic(node);
+                if (!value.isEmpty()) {
+                    Arrays.stream(value.split(",", -1)).map(String::trim).forEach(out::add);
+                }
+                return out;
+            }
         }
         String scalar = resolveDynamicReferences ? resolve(node) : resolveIntrinsic(node);
         if (!scalar.isEmpty()) {
