@@ -4386,8 +4386,7 @@ public class DynamoDbService {
 
     /** Attaches a policy given as text, refusing one that is not a policy document as PutResourcePolicy does. */
     public String putResourcePolicy(String tableName, String policy, String region) {
-        return putResourcePolicy(tableName, policy, DynamoDbResourcePolicies.requirePolicyDocument(policy), null,
-                region);
+        return putResourcePolicy(tableName, DynamoDbResourcePolicies.requirePolicyDocument(policy), null, region);
     }
 
     /** The policy attached to the table, empty when it has none. */
