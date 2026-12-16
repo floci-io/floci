@@ -4323,8 +4323,7 @@ public class DynamoDbService {
     private static final String NO_POLICY_REVISION_ID = "NO_POLICY";
 
     DynamoDbResourcePolicies.Target resourcePolicyTarget(String arn, String region) {
-        return DynamoDbResourcePolicies.target(arn, region, regionResolver.partitionForRegion(region),
-                regionResolver.getAccountId());
+        return DynamoDbResourcePolicies.target(arn, region, regionResolver.getAccountId());
     }
 
     private static AwsException policyNotFound(String detail) {

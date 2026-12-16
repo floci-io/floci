@@ -2,6 +2,7 @@ package io.floci.aws.services.dynamodb;
 
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.AwsRegions;
 import io.floci.aws.core.common.SmithyValidationErrors;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonParser;
@@ -65,11 +66,11 @@ final class DynamoDbResourcePolicies {
         }
     }
 
-    static Target target(String arn, String region, String partition, String callerAccount) {
+    static Target target(String arn, String region, String callerAccount) {
         requireArnFormat(arn);
         AwsArnUtils.Arn parsed = AwsArnUtils.parseOrThrow(arn, () -> invalidResourceArn(arn));
         String account = parsed.accountId();
-        if (!"dynamodb".equals(parsed.service()) || !parsed.partition().equals(partition)
+        if (!"dynamodb".equals(parsed.service()) || !parsed.partition().equals(AwsRegions.partitionFor(region))
                 || !parsed.region().equals(region) || account.isEmpty()) {
             throw invalidResourceArn(arn);
         }

@@ -178,20 +178,16 @@ class DynamoDbResourcePolicyTest {
     }
 
     @Test
-    void unknownRegionUsesTheDeploymentPartition() throws Exception {
+    void unknownRegionAcceptsTheArnCreateTableReturns() throws Exception {
         String region = "xx-local-1";
         DynamoDbService china = new DynamoDbService(new InMemoryStorage<>(),
                 new RegionResolver("cn-north-1", ACCOUNT));
         NativeDynamoDbJsonHandler chinaHandler = new NativeDynamoDbJsonHandler(china, null, null, mapper);
-        china.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
-                List.of(new AttributeDefinition("userId", "S")), 5L, 5L, region);
-        String own = "arn:aws-cn:dynamodb:" + region + ":" + ACCOUNT + ":table/Users";
-        assertEquals(200, chinaHandler.handle("PutResourcePolicy", request(own, DOC, null), region).getStatus());
-        String commercial = "arn:aws:dynamodb:" + region + ":" + ACCOUNT + ":table/Users";
-        AwsException e = assertThrows(AwsException.class,
-                () -> chinaHandler.handle("PutResourcePolicy", request(commercial, DOC, null), region));
-        assertEquals("ValidationException", e.getErrorCode());
-        assertEquals(INVALID + "Invalid resource Arn: " + commercial, e.getMessage());
+        String arn = china.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
+                List.of(new AttributeDefinition("userId", "S")), 5L, 5L, region).getTableArn();
+        assertEquals(200, chinaHandler.handle("PutResourcePolicy", request(arn, DOC, null), region).getStatus());
+        assertEquals(200, chinaHandler.handle("GetResourcePolicy", request(arn, null, null), region).getStatus());
+        assertEquals(200, chinaHandler.handle("DeleteResourcePolicy", request(arn, null, null), region).getStatus());
     }
 
     @ParameterizedTest
