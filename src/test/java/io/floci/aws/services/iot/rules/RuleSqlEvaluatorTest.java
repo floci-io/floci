@@ -67,12 +67,6 @@ class RuleSqlEvaluatorTest {
     }
 
     @Test
-    void selectAllWithAnAliasSkipsAPayloadThatIsNotAJsonObject() {
-        assertFalse(evaluate("SELECT * AS payload FROM 'a/b'", "a/b", "plain text").isPresent());
-        assertFalse(evaluate("SELECT * AS payload FROM 'a/b'", "a/b", "[1,2,3]").isPresent());
-    }
-
-    @Test
     void projectsTopicSegmentsStartingAtOne() {
         Optional<byte[]> result = evaluate("SELECT topic(1) AS env, topic(3) AS thingId FROM 'prod/fleet/+/ingest'",
                 "prod/fleet/sensor-7/ingest", "{\"value\":1}");
@@ -312,14 +306,23 @@ class RuleSqlEvaluatorTest {
         assertFalse(evaluate("SELECT * FROM 'a/b' WHERE endswith(clientToken, 'x')", "a/b", "plain text").isPresent());
     }
 
-    @Test
-    void skipsAJsonPayloadThatIsNotAnObject() {
-        assertFalse(evaluate("SELECT *, topic() as topic FROM 'a/b'", "a/b", "[1,2,3]").isPresent());
-    }
-
-    @Test
-    void treatsAnEmptyPayloadAsNonJson() {
-        assertFalse(evaluate("SELECT *, topic() as topic FROM 'a/b'", "a/b", "").isPresent());
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "SELECT topic(2) AS d FROM 'a/+/c'                      | not json | {\"d\":\"b\"}",
+            "SELECT level, topic(2) AS d FROM 'a/+/c'               | [1,2]    | {\"d\":\"b\"}",
+            "SELECT level, topic(2) AS d FROM 'a/+/c'               | ''       | {\"d\":\"b\"}",
+            "SELECT level, topic(2) AS d FROM 'a/+/c'               | 5        | does not fire",
+            "SELECT * AS p FROM 'a/+/c'                             | [1,2]    | {\"p\":[1,2]}",
+            "SELECT * AS p FROM 'a/+/c'                             | ''       | {}",
+            "SELECT * AS p FROM 'a/+/c'                             | not json | does not fire",
+            "SELECT *, topic(2) AS d FROM 'a/+/c'                   | [1,2]    | {\"$unknown\":[1,2],\"d\":\"b\"}",
+            "SELECT * FROM 'a/+/c' WHERE topic(3) = 'c'             | not json | not json",
+            "SELECT * FROM 'a/+/c' WHERE isUndefined(level)         | [1,2]    | [1,2]",
+            "SELECT * FROM 'a/+/c' WHERE isUndefined(level)         | not json | does not fire"
+    })
+    void readsThePayloadOnlyWhenTheStatementDoesAsAwsDoes(String sql, String payload, String expected) {
+        assertEquals(expected, evaluate(sql, "a/b/c", payload).map(bytes -> new String(bytes, StandardCharsets.UTF_8))
+                .orElse("does not fire"), sql + " on " + payload);
     }
 
     @Test

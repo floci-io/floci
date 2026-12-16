@@ -82,14 +82,15 @@ public final class RuleSqlEvaluator {
      */
     public Optional<byte[]> evaluate(String ruleName, RuleSql query, RuleSqlContext context, byte[] payload) {
         byte[] message = payload == null ? new byte[0] : payload;
-        if (query.isSelectAllOnly() && query.where() == null) {
-            return Optional.of(message);
-        }
-        ObjectNode document = readObject(message);
-        if (document == null) {
-            LOG.debugv("Topic rule {0} skipped a payload that is not a JSON object on topic {1}",
-                    ruleName, context.topic());
-            return Optional.empty();
+        // An empty payload is Undefined to a statement that reads it.
+        JsonNode document = null;
+        if (message.length > 0 && query.readsPayload()) {
+            document = readDocument(message);
+            if (document == null) {
+                LOG.debugv("Topic rule {0} skipped a payload that is not a JSON object or array on topic {1}",
+                        ruleName, context.topic());
+                return Optional.empty();
+            }
         }
         if (query.where() != null && !Boolean.TRUE.equals(truth(value(query.where(), context, document)))) {
             return Optional.empty();
@@ -97,13 +98,10 @@ public final class RuleSqlEvaluator {
         return Optional.of(query.isSelectAllOnly() ? message : project(query, context, document));
     }
 
-    private ObjectNode readObject(byte[] payload) {
-        if (payload.length == 0) {
-            return null;
-        }
+    private JsonNode readDocument(byte[] payload) {
         try {
             JsonNode document = payloadReader.readTree(payload);
-            return document instanceof ObjectNode object ? object : null;
+            return document.isObject() || document.isArray() ? document : null;
         } catch (JacksonException e) {
             LOG.debugv(e, "Topic rule payload is not JSON");
             return null;
@@ -114,11 +112,16 @@ public final class RuleSqlEvaluator {
      * Builds the projected document. Every payload field is copied first when a bare {@code *} is
      * present, so a select item whose alias collides with a payload field overwrites it,
      * which is what AWS does for statements such as {@code SELECT *, topic() as topic}.
+     * A bare {@code *} writes an array payload under {@code $unknown}, as AWS does.
      */
-    private byte[] project(RuleSql query, RuleSqlContext context, ObjectNode document) {
+    private byte[] project(RuleSql query, RuleSqlContext context, JsonNode document) {
         ObjectNode projected = objectMapper.createObjectNode();
-        if (query.projections().stream().anyMatch(SelectAll.class::isInstance)) {
-            projected.setAll(document);
+        if (document != null && query.projections().stream().anyMatch(SelectAll.class::isInstance)) {
+            if (document instanceof ObjectNode object) {
+                projected.setAll(object);
+            } else {
+                projected.set("$unknown", document);
+            }
         }
         for (Projection projection : query.projections()) {
             if (projection instanceof Aliased aliased) {
@@ -131,7 +134,7 @@ public final class RuleSqlEvaluator {
         return projected.toString().getBytes(StandardCharsets.UTF_8);
     }
 
-    private JsonNode value(Expr expression, RuleSqlContext context, ObjectNode document) {
+    private JsonNode value(Expr expression, RuleSqlContext context, JsonNode document) {
         return switch (expression) {
             case Literal literal -> literal.value();
             case Payload ignored -> document;
@@ -155,7 +158,7 @@ public final class RuleSqlEvaluator {
         };
     }
 
-    private JsonNode resolve(Path path, ObjectNode document) {
+    private JsonNode resolve(Path path, JsonNode document) {
         JsonNode current = document;
         for (String segment : path.segments()) {
             if (!(current instanceof ObjectNode object)) {
@@ -169,7 +172,7 @@ public final class RuleSqlEvaluator {
         return current;
     }
 
-    private JsonNode call(Call call, RuleSqlContext context, ObjectNode document) {
+    private JsonNode call(Call call, RuleSqlContext context, JsonNode document) {
         return switch (call.function()) {
             case "topic" -> topic(call, context);
             case "clientid" -> StringNode.valueOf(context.clientId() == null ? NO_MQTT_CLIENT : context.clientId());
@@ -199,7 +202,7 @@ public final class RuleSqlEvaluator {
     }
 
     /** Prints a millisecond timestamp in UTC or the given zone. An invalid argument makes the result Undefined. */
-    private JsonNode parseTime(Call call, RuleSqlContext context, ObjectNode document) {
+    private JsonNode parseTime(Call call, RuleSqlContext context, JsonNode document) {
         String pattern = text(value(call.arguments().get(0), context, document));
         JsonNode timestamp = value(call.arguments().get(1), context, document);
         BigDecimal millis = timestamp == null ? null : decimal(timestamp);
@@ -218,7 +221,7 @@ public final class RuleSqlEvaluator {
         }
     }
 
-    private JsonNode stringPredicate(Call call, RuleSqlContext context, ObjectNode document) {
+    private JsonNode stringPredicate(Call call, RuleSqlContext context, JsonNode document) {
         String subject = text(value(call.arguments().get(0), context, document));
         String argument = text(value(call.arguments().get(1), context, document));
         if (subject == null || argument == null) {
@@ -230,7 +233,7 @@ public final class RuleSqlEvaluator {
     }
 
     /** An array literal is undefined as a whole when any element is, so a position is never silently dropped. */
-    private JsonNode array(ArrayLiteral literal, RuleSqlContext context, ObjectNode document) {
+    private JsonNode array(ArrayLiteral literal, RuleSqlContext context, JsonNode document) {
         ArrayNode array = objectMapper.createArrayNode();
         for (Expr element : literal.elements()) {
             JsonNode value = value(element, context, document);
@@ -256,7 +259,7 @@ public final class RuleSqlEvaluator {
         return value.isContainer() ? value.toString() : JsonNodes.asText(value);
     }
 
-    private JsonNode compare(Comparison comparison, RuleSqlContext context, ObjectNode document) {
+    private JsonNode compare(Comparison comparison, RuleSqlContext context, JsonNode document) {
         JsonNode left = value(comparison.left(), context, document);
         JsonNode right = value(comparison.right(), context, document);
         if (left == null || right == null) {

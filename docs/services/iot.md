@@ -618,9 +618,8 @@ Semantics:
   over it. `SELECT *, topic() as topic` on a payload that already has a `topic` field therefore
   yields the MQTT topic, which is what AWS does.
 - `* AS x` writes the whole payload document under `x`, beside the other select items, so
-  `SELECT * AS payload, topic(2) AS device_id` nests the message instead of copying its fields. It
-  builds a new document, so unlike a bare `*` it needs a JSON object payload. AWS also nests a JSON
-  array.
+  `SELECT * AS payload, topic(2) AS device_id` nests the message instead of copying its fields. A
+  JSON array is nested the same way.
 - A select item whose value is undefined is left out of the document.
 - A missing field, an out of range topic segment, and a function argument that cannot be converted
   are `Undefined`, as in AWS. It spreads: a comparison, `AND`, `OR` or `NOT` with an undefined
@@ -644,9 +643,11 @@ Semantics:
 - `startswith` and `endswith` convert numbers, booleans, arrays and objects to their string form
   first. A `null` or undefined argument makes the result undefined.
 - String literals use single or double quotes, doubled to escape the quote itself.
-- A statement that selects only `*` forwards the published bytes unchanged, so the payload does not
-  have to be JSON when there is no `WHERE`. Any other statement needs a JSON object: a payload that
-  is not one is logged at DEBUG and the rule does not fire.
+- A statement that selects only `*` forwards the published bytes. A statement that reads nothing from
+  the payload, such as `SELECT topic(2) AS device_id`, accepts any payload. One that reads it, through
+  a field, `* AS x` or `*` beside other items, needs a JSON object, an array or an empty payload. Any
+  other payload is logged at DEBUG and the rule does not fire. In an array every field is undefined,
+  and `*` beside other items writes the array under `$unknown`. An empty payload is undefined.
 
 Statements outside this grammar are not rejected. They are stored as sent and keep the behavior they
 had before Floci evaluated rule SQL: the topic filter is read out of the statement and the rule fires
