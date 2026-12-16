@@ -69,6 +69,7 @@ public class ScheduleInvoker {
 
     private static final String UNIVERSAL_TARGET = "aws-sdk";
     private static final String ECS_STARTED_BY_PREFIX = "chronos-schedule/";
+    private static final int ECS_STARTED_BY_MAX_LENGTH = 36;
 
     private final SqsService sqsService;
     private final SqsJsonHandler sqsJson;
@@ -347,7 +348,9 @@ public class ScheduleInvoker {
     }
 
     private static String ecsStartedBy(Schedule schedule) {
-        return ECS_STARTED_BY_PREFIX + schedule.getName();
+        String startedBy = ECS_STARTED_BY_PREFIX + schedule.getName();
+        return startedBy.length() > ECS_STARTED_BY_MAX_LENGTH
+                ? startedBy.substring(0, ECS_STARTED_BY_MAX_LENGTH) : startedBy;
     }
 
     /** The target's {@code Input} as the RunTask {@code overrides}, in the ECS API's camelCase form. */
