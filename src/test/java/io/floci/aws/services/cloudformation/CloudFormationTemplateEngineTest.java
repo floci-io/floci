@@ -639,6 +639,7 @@ class CloudFormationTemplateEngineTest {
 
     @Test
     void resolveNodeMakesARefToAListParameterAListWhereverItIs() {
+        // "Text" pins existing behavior: a Ref to a String parameter stays the text, commas and all.
         Map<String, String> types = Map.of("Str", "String", "Csv", "CommaDelimitedList",
                 "Subnets", "List<AWS::EC2::Subnet::Id>", "SsmCsv", "AWS::SSM::Parameter::Value<CommaDelimitedList>");
         Map<String, String> values = Map.of("Str", "a,b", "Csv", "a,b", "Subnets", "subnet-a,subnet-b",
