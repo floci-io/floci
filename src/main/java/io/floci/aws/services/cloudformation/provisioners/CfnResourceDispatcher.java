@@ -163,7 +163,10 @@ public class CfnResourceDispatcher {
         resource.setLogicalId(logicalId);
         resource.setResourceType(resourceType);
         resource.setPhysicalId(existingPhysicalId);
-        resource.setAttributes(new HashMap<>(existingAttributes != null ? existingAttributes : Map.of()));
+        if (existingAttributes == null) {
+            existingAttributes = Map.of();
+        }
+        resource.setAttributes(new HashMap<>(existingAttributes));
 
         try {
             CfnResourceProvisioner owner = registry.forType(resourceType).orElse(null);
@@ -174,9 +177,12 @@ public class CfnResourceDispatcher {
                     // then rolls back.
                     throw new AwsException("ValidationError", ignoredPropertiesMessage(resourceType, ignored), 400);
                 }
-                owner.provision(resource, properties,
-                        new ProvisionContext(engine, region, accountId, stackName, existingPhysicalId, progress,
-                                priorProperties, changes, delegatedRoleBoundaryArn, priorEngine));
+                ProvisionContext ctx = new ProvisionContext(engine, region, accountId, stackName, existingPhysicalId,
+                        progress, priorProperties, changes, delegatedRoleBoundaryArn, priorEngine);
+                // Read on every provision, before the provisioner runs, so a missing or malformed table
+                // fails ahead of any side effect, on a create as on an update.
+                boolean engineRecords = CfnReplacementPolicy.engineRecords(resourceType) && ctx.isUpdate();
+                owner.provision(resource, properties, ctx);
                 // A provisioner that migrated a stub without writing its own Arn would leave the
                 // stub's, and the real resource would read as a stub on its next update.
                 String arn = resource.getAttributes().get("Arn");
@@ -185,6 +191,13 @@ public class CfnResourceDispatcher {
                 }
                 // The service is back on, so the real resource has every attribute it declares.
                 resource.getAttributes().remove(CloudFormationTemplateEngine.SERVICE_DISABLED_ATTR);
+                // An engine row of replacement-policy.tsv: the dispatcher records the replacement, with the
+                // attributes from before the update. A type moves to engine only when its provisioner
+                // changed nothing but __Floci keys before its own snapshot; ReplacementCleanup restores
+                // none of those except __FlociUses* and *TagKeys.
+                if (engineRecords) {
+                    ReplacementCleanup.record(resource, ctx, existingAttributes);
+                }
                 if (!ignored.isEmpty()) {
                     // Warn and give a status reason, as for a stub: the resource reports success while
                     // the properties named here had no effect.

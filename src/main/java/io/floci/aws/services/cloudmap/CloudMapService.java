@@ -197,9 +197,51 @@ public class CloudMapService implements StoredResourceArns {
         return result;
     }
 
-    public PaginatedResult<Namespace> listNamespaces(String region, Integer maxResults, String nextToken) {
-        return paginate(listNamespaces(region), Namespace::getId, maxResults, nextToken,
-                "ListNamespaces", region, null);
+    public PaginatedResult<Namespace> listNamespaces(String region, List<NamespaceFilter> filters,
+                                                     Integer maxResults, String nextToken) {
+        for (NamespaceFilter filter : filters) {
+            if (!NAMESPACE_FILTER_NAMES.contains(filter.name())) {
+                throw new AwsException("InvalidInput", "Namespace filter name " + filter.name()
+                        + " is not one of TYPE, NAME, HTTP_NAME, RESOURCE_OWNER.", 400);
+            }
+        }
+        List<List<String>> query = null;
+        if (!filters.isEmpty()) {
+            query = filters.stream().map(filter -> {
+                List<String> entry = new ArrayList<>(List.of(filter.name(), filter.condition()));
+                entry.addAll(filter.values().stream().distinct().sorted().toList());
+                return entry;
+            }).sorted(Comparator.comparing(List::toString)).toList();
+        }
+        PaginatedResult<Namespace> page = paginate(listNamespaces(region), Namespace::getId, maxResults, nextToken,
+                "ListNamespaces", region, query);
+        List<Namespace> items = page.items().stream().filter(ns -> matchesNamespaceFilters(ns, filters)).toList();
+        return new PaginatedResult<>(items, page.nextToken());
+    }
+
+    private static final Set<String> NAMESPACE_FILTER_NAMES = Set.of("TYPE", "NAME", "HTTP_NAME", "RESOURCE_OWNER");
+
+    public record NamespaceFilter(String name, String condition, List<String> values) {
+    }
+
+    private boolean matchesNamespaceFilters(Namespace ns, List<NamespaceFilter> filters) {
+        for (NamespaceFilter filter : filters) {
+            boolean prefix = "BEGINS_WITH".equals(filter.condition());
+            boolean ok = switch (filter.name()) {
+                case "TYPE" -> matchesNamespaceValue(ns.getType(), filter.values(), prefix);
+                case "NAME", "HTTP_NAME" -> matchesNamespaceValue(ns.getName(), filter.values(), prefix);
+                case "RESOURCE_OWNER" -> filter.values().contains("SELF");
+                default -> true;
+            };
+            if (!ok) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean matchesNamespaceValue(String actual, List<String> values, boolean prefix) {
+        return values.stream().anyMatch(value -> prefix ? actual.startsWith(value) : actual.equals(value));
     }
 
     public void updateNamespace(String id, String description) {

@@ -13,6 +13,7 @@ public class CopyObjectOptions {
     private String contentEncoding;
     private String contentDisposition;
     private String cacheControl;
+    private String websiteRedirectLocation;
     private String serverSideEncryption;
     private String sseKmsKeyId;
     // The write's x-amz-server-side-encryption-bucket-key-enabled choice, null where it makes none, and the
@@ -69,6 +70,9 @@ public class CopyObjectOptions {
 
     public String getCacheControl() { return cacheControl; }
     public CopyObjectOptions withCacheControl(String cacheControl) { this.cacheControl = cacheControl; return this; }
+
+    public String getWebsiteRedirectLocation() { return websiteRedirectLocation; }
+    public CopyObjectOptions withWebsiteRedirectLocation(String websiteRedirectLocation) { this.websiteRedirectLocation = websiteRedirectLocation; return this; }
 
     public String getServerSideEncryption() { return serverSideEncryption; }
     public CopyObjectOptions withServerSideEncryption(String serverSideEncryption) { this.serverSideEncryption = serverSideEncryption; return this; }

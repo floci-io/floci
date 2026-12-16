@@ -1338,8 +1338,8 @@ public final class RequestResources {
      */
     private static boolean appliesTo(RequestResourceMembers.Resource resource, Map<String, String> form,
                                      Element element) {
-        return holds(resource, true,
-                member -> element.first(form, RequestResourceMembers.conditionMember(member).field()));
+        return holds(resource, true, member -> element.first(form,
+                RequestResourceMembers.listed(RequestResourceMembers.conditionMember(member)).list().field()));
     }
 
     /**
@@ -1361,14 +1361,17 @@ public final class RequestResources {
     }
 
     /**
-     * Each of the structures of the list {@code list} names: in a form, from 1 to the first the request gives nothing
-     * of, whichever of its fields the others give, or each a {@link ReadPastAGap} numbers; each a body's list holds.
+     * Each of the structures of the list {@code member} reads each of ({@link RequestResourceMembers#listed}), past the
+     * structures before it: in a form, from 1 to the first the request gives nothing of, whichever of its fields the
+     * others give, or each a {@link ReadPastAGap} numbers; each a body's list holds.
      */
     private static List<Element> elements(Map<String, String> form, JsonNode body,
-                                          RequestResourceMembers.Member list) {
+                                          RequestResourceMembers.Member member) {
+        RequestResourceMembers.Listed listed = RequestResourceMembers.listed(member);
+        String name = listed.name();
         List<Element> elements = new ArrayList<>();
         if (!form.isEmpty()) {
-            List<AwsQueryLists.IndexedMember> numbered = AwsQueryLists.members(form.keySet(), list.name(), null);
+            List<AwsQueryLists.IndexedMember> numbered = AwsQueryLists.members(form.keySet(), name, null);
             if (form instanceof ReadPastAGap) {
                 for (AwsQueryLists.IndexedMember element : numbered) {
                     elements.add(new Element(element.prefix() + ".", null));
@@ -1377,13 +1380,19 @@ public final class RequestResources {
             }
             Set<String> given = form instanceof Ec2Form ec2 ? ec2.elements : numbered.stream()
                     .map(AwsQueryLists.IndexedMember::prefix).collect(Collectors.toSet());
-            String key = list.name() + ".member.";
+            String key = name + ".member.";
             for (int i = 1; given.contains(key + i); i++) {
                 elements.add(new Element(key + i + ".", null));
             }
-        } else if (body != null && body.isObject() && body.path(list.name()).isArray()) {
-            for (JsonNode element : body.path(list.name())) {
-                elements.add(new Element(null, element));
+        } else if (body != null) {
+            JsonNode node = body;
+            for (RequestResourceMembers.Member structure : listed.structures()) {
+                node = node.path(structure.name());
+            }
+            if (node.isObject() && node.path(listed.list().name()).isArray()) {
+                for (JsonNode element : node.path(listed.list().name())) {
+                    elements.add(new Element(null, element));
+                }
             }
         }
         return elements;
@@ -1761,18 +1770,20 @@ public final class RequestResources {
                               Map<String, RequestResourceMembers.ArnFormat> formats, Map<String, String> form,
                               JsonNode body, String partition, String region, String accountId,
                               StoredResourceArns stored) {
-        if (resource.find().size() == 1 && resource.find().getFirst().list()) {
+        RequestResourceMembers.Listed listed = resource.find().size() == 1
+                ? RequestResourceMembers.listed(resource.find().getFirst()) : null;
+        if (listed != null) {
             String account = accountOf(resource, form, body, accountId);
             if (account == null) {
                 return;
             }
-            RequestResourceMembers.Member list = resource.find().getFirst();
+            RequestResourceMembers.Member find = resource.find().getFirst();
             if (!RequestResourceMembers.elementWiseMembers(resource.when(), resource.unless()).isEmpty()) {
                 // Each structure of the list its own: a config naming a template by its name, giving no id of it.
-                for (Element element : elements(form, body, list)) {
-                    String value = element.first(form, list.field());
+                for (Element element : elements(form, body, find)) {
+                    String value = element.first(form, listed.list().field());
                     if (!value.isEmpty() && appliesTo(resource, form, element)) {
-                        foundOne(arns, resource.types().getFirst(), List.of(list.path()), List.of(value), Map.of(),
+                        foundOne(arns, resource.types().getFirst(), List.of(find.path()), List.of(value), Map.of(),
                                 formats, partition, region, account, accountId, stored);
                     }
                 }

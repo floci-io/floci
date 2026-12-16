@@ -63,53 +63,56 @@ public class RuleScheduler implements Resettable {
 
     @PreDestroy
     void shutdown() {
-        scheduleContexts.values().forEach(ctx -> vertx.cancelTimer(ctx.timerId));
-        scheduleContexts.clear();
+        clear();
         LOG.info("RuleScheduler shut down, all timers cancelled");
     }
 
     public void clear() {
-        scheduleContexts.values().forEach(ctx -> vertx.cancelTimer(ctx.timerId));
-        scheduleContexts.clear();
+        scheduleContexts.keySet().forEach(this::stopScheduler);
     }
 
     public void startScheduler(String ruleArn, String scheduleExpr, 
                                Supplier<ScheduleData> dataSupplier) {
-        if (scheduleContexts.containsKey(ruleArn)) {
-            return;
-        }
-
         if (scheduleExpr == null || scheduleExpr.isBlank()) {
             LOG.warnv("Cannot start scheduler for rule {0}: no schedule expression", ruleArn);
             return;
         }
 
+        // Reserve the ARN before creating a timer. A stop during creation invalidates this reservation.
+        ScheduleContext reservation = new ScheduleContext(-1);
+        if (scheduleContexts.putIfAbsent(ruleArn, reservation) != null) {
+            return;
+        }
         try {
             if (ScheduleExpressionParser.isRateExpression(scheduleExpr)) {
-                startRateScheduler(ruleArn, scheduleExpr, dataSupplier);
+                startRateScheduler(ruleArn, scheduleExpr, dataSupplier, reservation);
             } else if (ScheduleExpressionParser.isCronExpression(scheduleExpr)) {
-                scheduleCronFire(ruleArn, scheduleExpr, dataSupplier, null);
+                scheduleCronFire(ruleArn, scheduleExpr, dataSupplier, reservation);
             } else {
                 LOG.warnv("Unknown schedule expression format for rule {0}: {1}", ruleArn, scheduleExpr);
             }
         } catch (Exception e) {
             LOG.warnv("Failed to parse schedule expression for rule {0}: {1}", ruleArn, e.getMessage());
+        } finally {
+            scheduleContexts.remove(ruleArn, reservation);
         }
     }
 
     private void startRateScheduler(String ruleArn, String scheduleExpr,
-                                    Supplier<ScheduleData> dataSupplier) {
+                                    Supplier<ScheduleData> dataSupplier, ScheduleContext reservation) {
         long intervalMs = ScheduleExpressionParser.parseRateToMillis(scheduleExpr);
 
         long timerId = vertx.setPeriodic(intervalMs, id -> tick(ruleArn, id, dataSupplier));
-        scheduleContexts.put(ruleArn, new ScheduleContext(timerId, scheduleExpr));
+        if (!installTimer(ruleArn, reservation, timerId)) {
+            return;
+        }
         currentScheduleData(ruleArn, timerId, dataSupplier);
         LOG.debugv("Started rate scheduler for rule {0} with interval {1}ms", ruleArn, intervalMs);
     }
 
     /**
      * Arms the next cron fire. {@code previous} is the context of the fire that is re-arming,
-     * or {@code null} when the rule is starting.
+     * or the reservation held by the initial start.
      */
     private void scheduleCronFire(String ruleArn, String scheduleExpr,
                                   Supplier<ScheduleData> dataSupplier, ScheduleContext previous) {
@@ -118,34 +121,34 @@ public class RuleScheduler implements Resettable {
             delayMs = ScheduleExpressionParser.millisUntilNextFire(scheduleExpr, ZonedDateTime.now(clock));
         } catch (Exception e) {
             LOG.warnv("Failed to compute next fire time for rule {0}: {1}", ruleArn, e.getMessage());
-            if (previous != null) {
-                scheduleContexts.remove(ruleArn, previous);
-            }
+            scheduleContexts.remove(ruleArn, previous);
             return;
         }
 
         long timerId = vertx.setTimer(delayMs, id -> {
             tick(ruleArn, id, dataSupplier);
             ScheduleContext current = scheduleContexts.get(ruleArn);
-            if (current != null && current.timerId() == id) {
+            if (current != null && current.timerId == id) {
                 scheduleCronFire(ruleArn, scheduleExpr, dataSupplier, current);
             }
         });
-        ScheduleContext next = new ScheduleContext(timerId, scheduleExpr);
-        if (previous == null) {
-            scheduleContexts.put(ruleArn, next);
-        } else if (!scheduleContexts.replace(ruleArn, previous, next)) {
-            // DeleteRule, DisableRule or a restart replaced this fire's context while it was
-            // delivering. Swapping in one step means a stop is either seen here or cancels next.
-            vertx.cancelTimer(timerId);
+        if (!installTimer(ruleArn, previous, timerId)) {
             return;
         }
         LOG.debugv("Scheduled cron fire for rule {0} in {1}ms", ruleArn, delayMs);
     }
 
+    private boolean installTimer(String ruleArn, ScheduleContext previous, long timerId) {
+        if (scheduleContexts.replace(ruleArn, previous, new ScheduleContext(timerId))) {
+            return true;
+        }
+        vertx.cancelTimer(timerId);
+        return false;
+    }
+
     public void stopScheduler(String ruleArn) {
         ScheduleContext ctx = scheduleContexts.remove(ruleArn);
-        if (ctx != null) {
+        if (ctx != null && ctx.timerId >= 0) {
             vertx.cancelTimer(ctx.timerId);
             LOG.debugv("Stopped scheduler for rule {0}", ruleArn);
         }
@@ -158,7 +161,7 @@ public class RuleScheduler implements Resettable {
             LOG.debugv("Rule {0} no longer exists, stopping its timer", ruleArn);
             vertx.cancelTimer(timerId);
             // A rule recreated under the same ARN may already have its own timer; leave that one.
-            scheduleContexts.computeIfPresent(ruleArn, (arn, ctx) -> ctx.timerId() == timerId ? null : ctx);
+            scheduleContexts.computeIfPresent(ruleArn, (arn, ctx) -> ctx.timerId == timerId ? null : ctx);
             return null;
         }
 
@@ -167,7 +170,8 @@ public class RuleScheduler implements Resettable {
 
     private void tick(String ruleArn, long timerId, Supplier<ScheduleData> dataSupplier) {
         ScheduleData data = currentScheduleData(ruleArn, timerId, dataSupplier);
-        if (data == null) {
+        ScheduleContext current = scheduleContexts.get(ruleArn);
+        if (data == null || current == null || current.timerId != timerId) {
             return;
         }
 
@@ -224,5 +228,12 @@ public class RuleScheduler implements Resettable {
 
     public record ScheduleData(Rule rule, List<Target> targets) {}
 
-    private record ScheduleContext(long timerId, String scheduleExpr) {}
+    // Identity distinguishes reservations even when an ARN restarts with the same expression.
+    private static final class ScheduleContext {
+        final long timerId;
+
+        ScheduleContext(long timerId) {
+            this.timerId = timerId;
+        }
+    }
 }

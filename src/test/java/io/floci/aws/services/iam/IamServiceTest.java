@@ -2567,7 +2567,7 @@ class IamServiceTest {
         AwsException ex = assertThrows(AwsException.class,
                 () -> iamService.clearNonDefaultPolicyVersions(policyArn));
         assertEquals("DeleteConflict", ex.getErrorCode());
-        assertEquals("Cannot delete a policy attached to entities. Detach it first.",
+        assertEquals("Cannot delete a policy attached to entities.",
                 ex.getMessage());
         assertEquals(2, iamService.listPolicyVersions(policyArn).size());
     }

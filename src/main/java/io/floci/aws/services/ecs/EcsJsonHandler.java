@@ -1457,7 +1457,8 @@ public class EcsJsonHandler {
         return result;
     }
 
-    private TaskOverride parseTaskOverride(JsonNode node) {
+    /** Parses a RunTask {@code overrides} member. Reused by Scheduler's ECS targets. */
+    public TaskOverride parseTaskOverride(JsonNode node) {
         if (node == null || !node.isObject()) {
             return null;
         }

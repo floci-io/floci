@@ -42,7 +42,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -304,6 +306,7 @@ class EcsServiceDeploymentCircuitBreakerTest {
     @ParameterizedTest
     @ValueSource(strings = {"LATEST", "1.3.0"})
     void rollbackRestoresTheMostRecentSuccessfulRevision(String requestedVersion) {
+        discoveryRegistrar = mock(EcsServiceDiscoveryRegistrar.class);
         EcsEventPublisher publisher = mock(EcsEventPublisher.class);
         EcsService service = newService(new InMemoryStorageFactory(EcsServiceFixtures.ACCOUNT), null, publisher);
         healthy = true;
@@ -351,6 +354,8 @@ class EcsServiceDeploymentCircuitBreakerTest {
         assertEquals("COMPLETED", liveDeployment(service, "cb-rollback").getRolloutState());
         verify(publisher, times(2)).emitDeploymentStateChange(any(), eq("SERVICE_DEPLOYMENT_COMPLETED"),
                 argThat(reason -> reason.contains(successfulDeploymentId)), eq(REGION));
+        // Neither revision has registries or endpoints: the rollback leaves the running task's registrations alone.
+        verify(discoveryRegistrar, never()).reregisterTask(any(), any(), any(), any());
     }
 
     /**
@@ -397,6 +402,7 @@ class EcsServiceDeploymentCircuitBreakerTest {
         String serviceArn = service.createService(request, REGION).getServiceArn();
         service.reconcileServices();
         service.reconcileServices();
+        String restoredTask = service.listTasks("cb-connect-cluster", null, null, null, REGION).getFirst();
 
         healthy = false;
         TaskDefinition broken = registerTaskDef(service, "cb-connect-fam", "app:broken");
@@ -421,6 +427,10 @@ class EcsServiceDeploymentCircuitBreakerTest {
             verify(discoveryRegistrar).syncServiceConnectServices(admin, List.of(), null, REGION, serviceArn,
                     "InvalidParameterException");
         }
+        // The restored revision's task kept running: it registered again when UpdateService replaced its endpoints,
+        // and once more in the endpoints the rollback restored.
+        verify(discoveryRegistrar, times(2)).reregisterTask(argThat(task -> restoredTask.equals(task.getTaskArn())),
+                argThat(svc -> serviceArn.equals(svc.getServiceArn())), any(), eq(REGION));
     }
 
     private static String cloudMapNamespaceArn(String name) {
@@ -492,6 +502,67 @@ class EcsServiceDeploymentCircuitBreakerTest {
         service.reconcile();
         service.reconcileServices();
         assertEquals("ROLLBACK_SUCCESSFUL", deploymentOf(service, "cb-drain", failedId).getStatus());
+    }
+
+    /**
+     * A rollback that restores other Service Connect endpoints registers the restored deployment's running tasks in
+     * them, and not a task of the failed deployment still running until the scheduler drains it.
+     */
+    @Test
+    void aRollbackRegistersOnlyTheRestoredDeploymentsTasksAgain() {
+        discoveryRegistrar = mock(EcsServiceDiscoveryRegistrar.class);
+        String namespace = cloudMapNamespaceArn("shop");
+        when(discoveryRegistrar.namespaceArn("shop", REGION)).thenReturn(namespace);
+        when(discoveryRegistrar.syncServiceConnectServices(any(), eq(List.of("web")), eq(namespace), eq(REGION),
+                any(), any())).thenReturn(List.of(new ServiceConnectServiceResource("web",
+                "arn:aws:servicediscovery:" + REGION + ":000000000000:service/srv-web")));
+        when(discoveryRegistrar.syncServiceConnectServices(any(), eq(List.of("admin")), eq(namespace), eq(REGION),
+                any(), any())).thenReturn(List.of(new ServiceConnectServiceResource("admin",
+                "arn:aws:servicediscovery:" + REGION + ":000000000000:service/srv-admin")));
+        CloudWatchMetricsService metricsService = mock(CloudWatchMetricsService.class);
+        MetricAlarm alarm = new MetricAlarm();
+        alarm.setAlarmName("rollback-endpoints-alarm");
+        alarm.setStateValue("OK");
+        when(metricsService.describeAlarms(List.of("rollback-endpoints-alarm"), null, REGION))
+                .thenReturn(List.of(alarm));
+        EcsService service = newService(new InMemoryStorageFactory(EcsServiceFixtures.ACCOUNT), metricsService);
+        healthy = true;
+        service.createCluster("cb-endpoints-cluster", REGION);
+        registerTaskDef(service, "cb-endpoints-fam", "app:1");
+        CreateServiceRequest request = new CreateServiceRequest();
+        request.setCluster("cb-endpoints-cluster");
+        request.setServiceName("cb-endpoints");
+        request.setTaskDefinition("cb-endpoints-fam");
+        request.setDesiredCount(2);
+        request.setLaunchType(LaunchType.FARGATE);
+        request.setDeploymentConfiguration(Map.of("deploymentCircuitBreaker", breaker(true, true),
+                "alarms", Map.of("enable", true, "rollback", true, "alarmNames", List.of("rollback-endpoints-alarm"))));
+        request.setServiceConnectConfiguration(Map.of("enabled", true, "namespace", "shop",
+                "services", List.of(Map.of("portName", "web"))));
+        service.createService(request, REGION);
+        service.reconcileServices();
+        List<String> restoredTasks = runningTasks(service).stream().map(EcsTask::getTaskArn).toList();
+        assertEquals(2, restoredTasks.size());
+
+        TaskDefinition next = registerTaskDef(service, "cb-endpoints-fam", "app:next");
+        service.updateService("cb-endpoints-cluster", "cb-endpoints", "cb-endpoints-fam:" + next.getRevision(),
+                null, null, null, false, Map.of("enabled", true, "namespace", "shop",
+                        "services", List.of(Map.of("portName", "admin"))), REGION);
+        launches.addAll(List.of(true, false));
+        service.reconcileServices();
+        String failedTask = runningTasks(service).stream().map(EcsTask::getTaskArn)
+                .filter(arn -> !restoredTasks.contains(arn)).findFirst().orElseThrow();
+        clearInvocations(discoveryRegistrar);
+
+        alarm.setStateValue("ALARM");
+        service.reconcileServices();
+
+        for (String restored : restoredTasks) {
+            verify(discoveryRegistrar).reregisterTask(argThat(task -> restored.equals(task.getTaskArn())), any(),
+                    any(), eq(REGION));
+        }
+        verify(discoveryRegistrar, never()).reregisterTask(argThat(task -> failedTask.equals(task.getTaskArn())),
+                any(), any(), any());
     }
 
     /** Only a task that failed to start counts; one a user stopped while it pulled did not fail. */

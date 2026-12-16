@@ -5440,15 +5440,39 @@ OMITTED_PROJECT = {"operation": "Converse", "sentence": "If you omit projectIden
 def test_a_member_the_api_reference_says_a_request_may_leave_out_names_the_default_it_stands_for():
     project = {"type": "project", "fill": {"ResourceId": "projectIdentifier"}, "apis": ["rest-json/2023-09-30"]}
     endpoint = {"type": "bedrock-marketplace-model-endpoint", "fill": {}, "apis": ["rest-json/2023-09-30"]}
-    assert r.with_omitted_values("bedrock:Converse", [endpoint, project], [OMITTED_PROJECT]) == [endpoint, project, {
+    assert r.with_omitted_values("bedrock:Converse", [endpoint, project], [OMITTED_PROJECT], [],
+                                 CONVERSE_TYPES) == [endpoint, project, {
         "type": "project", "apis": ["rest-json/2023-09-30"], "fill": {}, "fixed": {"ResourceId": "default"},
         "when": {"projectIdentifier": [None]}}]
     # A sentence naming a member no resource of its type is filled from alone is refused, not dropped.
     with pytest.raises(ValueError, match="read no project the member alone names"):
-        r.with_omitted_values("bedrock:Converse", [endpoint], [OMITTED_PROJECT])
+        r.with_omitted_values("bedrock:Converse", [endpoint], [OMITTED_PROJECT], [], CONVERSE_TYPES)
     with pytest.raises(ValueError, match="read no project the member alone names"):
         r.with_omitted_values("bedrock:Converse", [dict(project, fill={"ResourceId": "projectIdentifier",
-                                                                       "Other": "other"})], [OMITTED_PROJECT])
+                                                                       "Other": "other"})], [OMITTED_PROJECT], [],
+                              CONVERSE_TYPES)
+
+
+CONVERSE_TYPES = ["bedrock-marketplace-model-endpoint", "foundation-model", "project"]
+UNREQUIRED_PROJECT = {"operation": "Converse", "sentence": "The Converse, Invoke, and Chat Completions APIs don't "
+                                                           "require a project resource.",
+                      "api": "Converse", "apis": ["Converse", "Invoke", "Chat Completions"], "type": "project"}
+
+
+def test_an_api_the_user_guide_says_needs_no_resource_of_a_type_acts_on_no_default_of_it():
+    # The user guide: "The Converse, Invoke, and Chat Completions APIs don't require a project resource", so a
+    # Converse naming no project acts on none, while one naming a project is still checked on it.
+    project = {"type": "project", "fill": {"ResourceId": "projectIdentifier"}, "apis": ["rest-json/2023-09-30"]}
+    endpoint = {"type": "bedrock-marketplace-model-endpoint", "fill": {}, "apis": ["rest-json/2023-09-30"]}
+    assert r.with_omitted_values("bedrock:Converse", [endpoint, project], [OMITTED_PROJECT], [UNREQUIRED_PROJECT],
+                                 CONVERSE_TYPES) == [endpoint, project]
+    # An API needing no resource of another type leaves the default the API reference gives.
+    other = dict(UNREQUIRED_PROJECT, type="guardrail")
+    assert r.with_omitted_values("bedrock:Converse", [endpoint, project], [OMITTED_PROJECT], [other],
+                                 CONVERSE_TYPES + ["guardrail"])[2]["fixed"] == {"ResourceId": "default"}
+    # A type the operation's action does not act on is refused, rather than read as nothing to leave out.
+    with pytest.raises(ValueError, match="needs no \\['guardrail'\\] resource, a type its action does not act on"):
+        r.with_omitted_values("bedrock:Converse", [endpoint, project], [OMITTED_PROJECT], [other], CONVERSE_TYPES)
 
 
 SPECIFIED_MODEL = {"operation": "Converse", "sentence": "To deny all inference access to resources that you specify in "
@@ -5472,6 +5496,21 @@ def test_the_vendored_sentences_on_a_member_are_read_again_as_their_fetcher_read
     source.write_text(json.dumps({"specified": [dict(SPECIFIED_MODEL, actions=["bedrock:InvokeModel"])]}))
     with pytest.raises(ValueError, match="does not say what the file records of modelId"):
         r.member_sentences("bedrock:Converse", "specified")
+    # The guide's sentence on the APIs needing no resource is read again too, the API it is recorded for aside.
+    source.write_text(json.dumps({"unrequired": [UNREQUIRED_PROJECT]}))
+    assert r.member_sentences("bedrock:Converse", "unrequired") == [UNREQUIRED_PROJECT]
+    source.write_text(json.dumps({"unrequired": [dict(UNREQUIRED_PROJECT, type="guardrail")]}))
+    with pytest.raises(ValueError, match="does not say what the file records of guardrail"):
+        r.member_sentences("bedrock:Converse", "unrequired")
+
+
+def test_the_vendored_table_checks_converse_and_invoke_on_the_project_they_name_and_no_default():
+    operations = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
+    for operation in ("bedrock:Converse", "bedrock:ConverseStream", "bedrock:InvokeModel",
+                      "bedrock:InvokeModelWithResponseStream"):
+        projects = [resource for resource in operations[operation]["resources"] if resource.get("type") == "project"]
+        assert projects == [{"type": "project", "fill": {"ResourceId": "projectIdentifier"},
+                             "apis": ["rest-json/2023-09-30"]}], operation
 
 
 def test_the_member_the_api_reference_says_names_what_inference_actions_deny_names_the_rest_through_its_service():
@@ -5504,6 +5543,64 @@ def test_the_member_the_api_reference_says_names_what_inference_actions_deny_nam
     with pytest.raises(ValueError, match="checked as bedrock:InvokeAgent"):
         r.with_specified_resources("bedrock:Converse", "bedrock:InvokeAgent", [project], types, formats,
                                    [SPECIFIED_MODEL], models)
+
+
+IDENTIFIED_PROFILE = {"operation": "GetInferenceProfile",
+                      "sentence": "To get information about an inference profile, send a GetInferenceProfile request "
+                                  "with an Amazon Bedrock control plane endpoint and specify the Amazon Resource Name "
+                                  "(ARN) or ID of the inference profile in the inferenceProfileIdentifier field.",
+                      "member": "inferenceProfileIdentifier"}
+
+
+def test_the_member_the_user_guide_says_a_request_names_what_it_reads_in_names_the_action_s_types_through_it():
+    # The user guide: GetInferenceProfile names the profile it reads by its ARN or ID in inferenceProfileIdentifier,
+    # whose botocore pattern takes either type's ARN, so the generic reading names neither: the service answers the
+    # one it holds, a system-defined or an application profile.
+    formats = {"application-inference-profile": "arn:${Partition}:bedrock:${Region}:${Account}:"
+                                                "application-inference-profile/${ResourceId}",
+               "inference-profile": "arn:${Partition}:bedrock:${Region}:${Account}:inference-profile/${ResourceId}"}
+    models = {"bedrock": {"operations": {"GetInferenceProfile": {"input": {"shape": "GetInferenceProfileRequest"}}},
+                          "shapes": {"GetInferenceProfileRequest": {"type": "structure", "members": {
+                              "inferenceProfileIdentifier": {"shape": "InferenceProfileIdentifier",
+                                                             "location": "uri"},
+                              "projectIdentifier": {"shape": "ProjectIdentifier", "location": "querystring"}}},
+                              "InferenceProfileIdentifier": {"type": "string"},
+                              "ProjectIdentifier": {"type": "string"}}}}
+    types = ["application-inference-profile", "inference-profile"]
+    assert r.with_identified_resources("bedrock:GetInferenceProfile", [], types, formats, [IDENTIFIED_PROFILE],
+                                       models) == [{"types": types, "through": "inferenceProfileIdentifier"}]
+    # A type a resource names already is not named again.
+    application = {"type": "application-inference-profile", "fill": {"ResourceId": "inferenceProfileIdentifier"}}
+    assert r.with_identified_resources("bedrock:GetInferenceProfile", [application], types, formats,
+                                       [IDENTIFIED_PROFILE], models) == [
+        application, {"types": ["inference-profile"], "through": "inferenceProfileIdentifier"}]
+    # A sentence naming a member the request does not have is refused.
+    with pytest.raises(ValueError, match="a request names what it reads in inferenceProflieIdentifier, but the "
+                                         "request has no such member"):
+        r.with_identified_resources("bedrock:GetInferenceProfile", [], types, formats,
+                                    [dict(IDENTIFIED_PROFILE, member="inferenceProflieIdentifier")], models)
+
+
+def test_a_vendored_sentence_naming_its_operation_is_read_again_with_it(tmp_path, monkeypatch):
+    source = tmp_path / "members.json"
+    monkeypatch.setitem(r.MEMBER_SOURCES, "bedrock", source)
+    source.write_text(json.dumps({"identified": [IDENTIFIED_PROFILE]}))
+    assert r.member_sentences("bedrock:GetInferenceProfile", "identified") == [IDENTIFIED_PROFILE]
+    assert r.member_sentences("bedrock:DeleteInferenceProfile", "identified") == []
+    # A row recorded for another operation than the one its sentence names is refused, as one of another member is.
+    source.write_text(json.dumps({"identified": [dict(IDENTIFIED_PROFILE, operation="DeleteInferenceProfile")]}))
+    with pytest.raises(ValueError, match="does not say what the file records of inferenceProfileIdentifier"):
+        r.member_sentences("bedrock:DeleteInferenceProfile", "identified")
+    source.write_text(json.dumps({"identified": [dict(IDENTIFIED_PROFILE, member="projectIdentifier")]}))
+    with pytest.raises(ValueError, match="does not say what the file records of projectIdentifier"):
+        r.member_sentences("bedrock:GetInferenceProfile", "identified")
+
+
+def test_the_vendored_table_checks_get_inference_profile_on_the_profile_its_identifier_names():
+    operations = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]
+    assert operations["bedrock:GetInferenceProfile"]["resources"] == [
+        {"types": ["application-inference-profile", "inference-profile"], "through": "inferenceProfileIdentifier",
+         "apis": ["rest-json/2023-04-20"]}]
 
 
 def test_the_table_reads_invoke_model_s_project_and_model_as_converse_s():
@@ -6125,6 +6222,79 @@ def test_the_vendored_table_reads_each_fleet_configs_template_and_overrides():
     # ModifyFleet's list is sent under another wire name, as botocore gives it.
     assert table["operations"]["ec2:ModifyFleet"]["ec2Query"]["LaunchTemplateConfigs[].Overrides[].SubnetId"] == \
         "LaunchTemplateConfig.Overrides.SubnetId"
+
+
+def _spot_fleet_model(documentation: str) -> dict:
+    """A model whose RequestThingFleet holds, inside its config, the thing template configs of `_fleet_model` and a
+    list of thing specifications documented `documentation`, each an image, a placement and security groups."""
+    model = _fleet_model(OVERRIDING_DOC)
+    shapes = model["shapes"]
+    shapes["Group"] = {"type": "structure", "members": {"GroupId": {"shape": "String"}}}
+    shapes["Groups"] = {"type": "list", "member": {"shape": "Group"}}
+    shapes["ThingSpec"] = {"type": "structure", "members": {"ImageId": {"shape": "String"},
+                                                            "Placement": {"shape": "Placement"},
+                                                            "SecurityGroups": {"shape": "Groups"},
+                                                            "Zones": {"shape": "Strings"}}}
+    shapes["ThingSpecs"] = {"type": "list", "member": {"shape": "ThingSpec"}}
+    shapes["FleetConfig"] = {"type": "structure", "members": {
+        "ThingTemplateConfigs": {"shape": "Configs"},
+        "ThingSpecifications": {"shape": "ThingSpecs", "documentation": documentation}}}
+    shapes["RequestThingFleetIn"] = {"type": "structure", "members": {"FleetConfig": {"shape": "FleetConfig"}}}
+    model["operations"]["RequestThingFleet"] = {"input": {"shape": "RequestThingFleetIn"}}
+    return model
+
+
+INSTEAD_OF_LAUNCHES_DOC = ("<p>The thing specifications. If you specify <code>ThingSpecifications</code>, you can't "
+                           "specify <code>ThingTemplateConfigs</code>.</p>")
+
+
+def test_a_list_given_instead_of_a_list_of_launches_is_read_as_launches_inside_a_structure_too():
+    # RequestSpotFleet's `SpotFleetRequestConfig.LaunchSpecifications`, "If you specify LaunchSpecifications, you
+    # can't specify LaunchTemplateConfigs", the list beside it whose overrides override a launch template's
+    # parameters: each specification's fields, its structures' and each structure of its lists', are a launch's, and
+    # so are the configs' and their overrides' inside the config. A list of strings inside a launch is not read.
+    found = r.documented_members({"svc": _spot_fleet_model(INSTEAD_OF_LAUNCHES_DOC)}, "RequestThingFleet")
+    configs, specs = "FleetConfig.ThingTemplateConfigs[].", "FleetConfig.ThingSpecifications[]."
+    assert {path for path, fact in found.items() if fact["launch"]} == {
+        configs + "ThingTemplateSpecification.ThingTemplateId", configs + "ThingTemplateSpecification.Version",
+        configs + "Overrides[].SubnetId", configs + "Overrides[].ImageId", configs + "Overrides[].Placement.GroupName",
+        specs + "ImageId", specs + "Placement.GroupName", specs + "SecurityGroups[].GroupId"}
+    for path in found:
+        assert r.FILL_PATH_RE.match(path), path
+    # A list not documented as given instead of a list of launches is none.
+    plain = r.documented_members({"svc": _spot_fleet_model("<p>The thing specifications.</p>")}, "RequestThingFleet")
+    assert not [path for path in plain if path.startswith(specs)]
+    assert {path for path, fact in plain.items() if fact["launch"]} == {
+        path for path in found if path.startswith(configs)}
+
+
+def test_a_member_may_pass_one_structure_before_a_list_of_structures():
+    for good in ("Config.Specs[].ImageId", "Config.Specs[].Groups[].GroupId", "Config.Specs[].Placement.GroupName"):
+        assert r.FILL_PATH_RE.match(good), good
+    assert r.FIND_PATH_RE.match("Config.Configs[].Spec.Name") and r.WHEN_PATH_RE.match("Config.Configs[].Spec.Id")
+    # A list of strings in a structure, and a list past two structures, are still none.
+    for bad in ("Config.Names[]", "A.B.Specs[].ImageId"):
+        assert not r.FILL_PATH_RE.match(bad) and not r.FIND_PATH_RE.match(bad), bad
+
+
+def test_the_vendored_table_reads_each_spot_fleet_launch_specification_and_template_config():
+    entry = json.loads(r.OUTPUT.read_text(encoding="utf-8"))["operations"]["ec2:RequestSpotFleet"]
+    specs, configs = "SpotFleetRequestConfig.LaunchSpecifications[].", "SpotFleetRequestConfig.LaunchTemplateConfigs[]."
+    rows = {(row["type"], tuple(row["fill"].values())) for row in entry["resources"] if row.get("fill")}
+    # The key pair by its documentation, "The name of the key pair", as RunInstances' `KeyName`; a subnet from each
+    # field of a launch named as its ARN's variable, `SubnetId`.
+    assert rows == {("image", (specs + "ImageId",)), ("key-pair", (specs + "KeyName",)),
+                    ("placement-group", (specs + "Placement.GroupName",)),
+                    ("security-group", (specs + "SecurityGroups[].GroupId",)),
+                    ("subnet", (specs + "SubnetId",)), ("subnet", (specs + "NetworkInterfaces[].SubnetId",)),
+                    ("subnet", (configs + "Overrides[].SubnetId",)),
+                    ("launch-template", (configs + "LaunchTemplateSpecification.LaunchTemplateId",))}
+    assert {"type": "launch-template", "fill": {}, "find": [configs + "LaunchTemplateSpecification.LaunchTemplateName"],
+            "when": {configs + "LaunchTemplateSpecification.LaunchTemplateId": [None]},
+            "apis": ["ec2/2016-11-15"]} in entry["resources"]
+    # Sent under the names botocore gives: a specification's security groups as `GroupSet`.
+    assert entry["ec2Query"][specs + "SecurityGroups[].GroupId"] == \
+        "SpotFleetRequestConfig.LaunchSpecifications.GroupSet.GroupId"
 
 
 def test_the_vendored_table_has_run_instances_take_the_parameters_of_its_launch_template():

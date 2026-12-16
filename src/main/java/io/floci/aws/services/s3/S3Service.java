@@ -1226,6 +1226,7 @@ public class S3Service implements Resettable, ResourceProvider {
         object.setContentEncoding(effectiveOptions.getContentEncoding());
         object.setContentDisposition(effectiveOptions.getContentDisposition());
         object.setCacheControl(effectiveOptions.getCacheControl());
+        object.setWebsiteRedirectLocation(validatedWebsiteRedirectLocation(effectiveOptions.getWebsiteRedirectLocation()));
         // An object written with neither an encryption header nor an SSE-C key is encrypted with the
         // bucket's default encryption.
         ObjectEncryption encryption = normalizedServerSideEncryption == null && sseCustomerKey == null
@@ -3411,6 +3412,7 @@ public class S3Service implements Resettable, ResourceProvider {
     private S3Object copyPinnedSource(String sourceBucket, String sourceKey, String destBucket, String destKey,
                                       CopySource source, CopyObjectOptions effectiveOptions) {
         try {
+            validatedWebsiteRedirectLocation(effectiveOptions.getWebsiteRedirectLocation());
             checkCopySourcePreconditions(source.object(), effectiveOptions.getCopySourceConditions());
             validateSseCustomerAccess(source.object(),
                     effectiveOptions.getCopySourceSseCustomerAlgorithm(),
@@ -4674,6 +4676,16 @@ public class S3Service implements Resettable, ResourceProvider {
 
         /** Not a website request — fall through to the normal object path. */
         record NotAWebsite() implements WebsiteResolution {}
+
+        /**
+         * The bucket redirects every website request to another host ({@code RedirectAllRequestsTo}).
+         * A null {@code protocol} keeps the protocol of the request. The caller builds the target from
+         * the raw request path.
+         */
+        record RedirectToHost(String hostName, String protocol) implements WebsiteResolution {}
+
+        /** The object carries {@code x-amz-website-redirect-location}: answer 301 with {@code location}. */
+        record RedirectToObjectLocation(String location) implements WebsiteResolution {}
     }
 
     /**
@@ -4702,6 +4714,10 @@ public class S3Service implements Resettable, ResourceProvider {
             }
             return new WebsiteResolution.NotAWebsite();
         }
+        RedirectAllRequestsTo redirectAll = cfg.getRedirectAllRequestsTo();
+        if (redirectAll != null) {
+            return new WebsiteResolution.RedirectToHost(redirectAll.getHostName(), redirectAll.getProtocol());
+        }
         String index = cfg.getIndexDocument();
         if (index == null) {
             return new WebsiteResolution.NotAWebsite();
@@ -4715,13 +4731,21 @@ public class S3Service implements Resettable, ResourceProvider {
                 authorizeGetObject(bucket, indexKey, null, authorization);
                 // Metadata only: the controller fetches the body atomically itself when the
                 // request actually needs one (GET), so HEAD website requests never load it.
-                return new WebsiteResolution.ServeObject(indexKey, headObject(bucket, indexKey, null));
+                S3Object indexObject = headObject(bucket, indexKey, null);
+                if (indexObject.getWebsiteRedirectLocation() != null) {
+                    return new WebsiteResolution.RedirectToObjectLocation(indexObject.getWebsiteRedirectLocation());
+                }
+                return new WebsiteResolution.ServeObject(indexKey, indexObject);
             } catch (AwsException e) {
                 if (!isWebsiteErrorDocumentTrigger(e)) {
                     throw e;
                 }
                 return resolveErrorDocument(bucket, cfg, authorization, e.getHttpStatus());
             }
+        }
+        String objectRedirect = websiteRedirectLocationOf(bucket, prefix, authorization);
+        if (objectRedirect != null) {
+            return new WebsiteResolution.RedirectToObjectLocation(objectRedirect);
         }
         // Not slash-terminated: an exact object is served by the normal path; a prefix that exists
         // only as a "folder" (an index document lives beneath it) redirects to the slash-terminated
@@ -4730,6 +4754,23 @@ public class S3Service implements Resettable, ResourceProvider {
             return new WebsiteResolution.RedirectToDirectory();
         }
         return new WebsiteResolution.NotAWebsite();
+    }
+
+    /**
+     * The redirect location an object carries, or {@code null} when the object is absent, has none,
+     * or the caller may not read it. An unauthorized read is not reported here: it falls through to
+     * the normal object path, which answers it as it always has.
+     */
+    private String websiteRedirectLocationOf(String bucket, String key, RequestAuthorization authorization) {
+        if (!objectExists(bucket, key)) {
+            return null;
+        }
+        try {
+            authorizeGetObject(bucket, key, null, authorization);
+        } catch (AwsException e) {
+            return null;
+        }
+        return headObject(bucket, key, null).getWebsiteRedirectLocation();
     }
 
     /**
@@ -4778,6 +4819,28 @@ public class S3Service implements Resettable, ResourceProvider {
     public static boolean isWebsiteErrorDocumentTrigger(AwsException e) {
         return "NoSuchKey".equals(e.getErrorCode()) || "AccessDenied".equals(e.getErrorCode())
                 || "InvalidObjectState".equals(e.getErrorCode());
+    }
+
+    static final int MAX_WEBSITE_REDIRECT_LOCATION_BYTES = 2048;
+
+    /**
+     * Validates an {@code x-amz-website-redirect-location} value: an absent or empty value means no
+     * redirect; otherwise it must be a path ({@code /...}) or an absolute http or https URL, of at most
+     * 2 KB in UTF-8.
+     */
+    static String validatedWebsiteRedirectLocation(String location) {
+        if (location == null || location.isEmpty()) {
+            return null;
+        }
+        if (!location.startsWith("/") && !location.startsWith("http://") && !location.startsWith("https://")) {
+            throw new AwsException("InvalidRedirectLocation",
+                    "The website redirect location must have a prefix of '/', 'http://' or 'https://'.", 400);
+        }
+        if (location.getBytes(StandardCharsets.UTF_8).length > MAX_WEBSITE_REDIRECT_LOCATION_BYTES) {
+            throw new AwsException("InvalidRedirectLocation",
+                    "The website redirect location must be at most 2048 bytes.", 400);
+        }
+        return location;
     }
 
     public void deleteBucketTagging(String bucketName) {
@@ -5559,6 +5622,7 @@ public class S3Service implements Resettable, ResourceProvider {
             upload.setContentDisposition(contentDisposition);
             upload.setContentEncoding(objectOptions.getContentEncoding());
             upload.setCacheControl(objectOptions.getCacheControl());
+            upload.setWebsiteRedirectLocation(validatedWebsiteRedirectLocation(objectOptions.getWebsiteRedirectLocation()));
             ObjectEncryption requested = new ObjectEncryption(normalizedServerSideEncryption, sseKmsKeyId);
             upload.setServerSideEncryption(requested.algorithm());
             upload.setSseKmsKeyId(requested.keptKmsKeyId());
@@ -6127,6 +6191,7 @@ public class S3Service implements Resettable, ResourceProvider {
                                     .withContentDisposition(upload.getContentDisposition())
                                     .withContentEncoding(upload.getContentEncoding())
                                     .withCacheControl(upload.getCacheControl())
+                                    .withWebsiteRedirectLocation(upload.getWebsiteRedirectLocation())
                                     .withServerSideEncryption(upload.effectiveServerSideEncryption())
                                     .withSseKmsKeyId(upload.effectiveSseKmsKeyId())
                                     .withBucketKeyEnabled(upload.isBucketKeyEnabled())
@@ -10445,6 +10510,7 @@ public class S3Service implements Resettable, ResourceProvider {
                         .withContentEncoding(effectiveContentEncoding)
                         .withContentDisposition(effectiveContentDisposition)
                         .withCacheControl(effectiveCacheControl)
+                        .withWebsiteRedirectLocation(validatedWebsiteRedirectLocation(effectiveOptions.getWebsiteRedirectLocation()))
                         .withServerSideEncryption(effectiveServerSideEncryption)
                         .withSseKmsKeyId(effectiveSseKmsKeyId)
                         .withBucketKeyEnabled(effectiveBucketKey)

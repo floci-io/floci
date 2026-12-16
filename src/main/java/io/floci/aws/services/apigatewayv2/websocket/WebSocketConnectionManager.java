@@ -1,12 +1,19 @@
 package io.floci.aws.services.apigatewayv2.websocket;
 
 import io.floci.aws.core.common.Resettable;
+import io.vertx.core.Context;
 import io.vertx.core.http.ServerWebSocket;
 import jakarta.enterprise.context.ApplicationScoped;
 import org.jboss.logging.Logger;
 
+import java.time.Duration;
 import java.util.Set;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 /**
  * In-memory manager for active WebSocket connections.
@@ -17,8 +24,19 @@ public class WebSocketConnectionManager implements Resettable {
 
     private static final Logger LOG = Logger.getLogger(WebSocketConnectionManager.class);
 
+    /** How long a post or a close waits for the socket of a connection whose upgrade is completing. */
+    private static final Duration SOCKET_WAIT = Duration.ofSeconds(5);
+
     private final ConcurrentHashMap<String, ConnectionInfo> connections = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, ServerWebSocket> sockets = new ConcurrentHashMap<>();
+
+    /**
+     * The socket of a registered connection whose upgrade has not completed yet. The client may already have read the
+     * 101, so a post or a close in that window waits for the socket; it fails, and the caller answers Gone, if the
+     * upgrade fails or the connection is removed.
+     */
+    private final ConcurrentHashMap<String, CompletableFuture<ServerWebSocket>> pendingSockets =
+            new ConcurrentHashMap<>();
 
     /**
      * Tracks connections that were closed server-side via the @connections DELETE API.
@@ -29,12 +47,67 @@ public class WebSocketConnectionManager implements Resettable {
     private final Set<String> serverInitiatedCloses = ConcurrentHashMap.newKeySet();
 
     /**
-     * Register a new WebSocket connection.
+     * Register a new WebSocket connection's metadata, before the upgrade response is written, so that
+     * {@code @connections} finds the connection as soon as the client has read the 101. The socket follows through
+     * {@link #attachSocket} once the upgrade completes.
      */
-    public void register(String connectionId, ConnectionInfo info, ServerWebSocket ws) {
+    public void register(String connectionId, ConnectionInfo info) {
+        pendingSockets.put(connectionId, new CompletableFuture<>());
         connections.put(connectionId, info);
-        sockets.put(connectionId, ws);
         LOG.debugv("Registered WebSocket connection {0}", connectionId);
+    }
+
+    /**
+     * Attach the upgraded socket to a registered connection, and release the posts and closes waiting for it.
+     *
+     * @return false, attaching nothing, when the connection is no longer registered
+     */
+    public boolean attachSocket(String connectionId, ServerWebSocket ws) {
+        boolean[] attached = {false};
+        connections.computeIfPresent(connectionId, (id, info) -> {
+            sockets.put(id, ws);
+            attached[0] = true;
+            return info;
+        });
+        // Removed only after the socket is stored: a caller that finds no pending socket finds the socket.
+        CompletableFuture<ServerWebSocket> pending = pendingSockets.remove(connectionId);
+        if (pending != null) {
+            if (attached[0]) {
+                pending.complete(ws);
+            } else {
+                pending.cancel(false);
+            }
+        }
+        return attached[0];
+    }
+
+    /**
+     * The connection's socket, waiting up to {@link #SOCKET_WAIT} for one whose upgrade is completing. Only a worker
+     * thread waits: on the event loop, which completes the upgrade, a connection without a socket is not active.
+     *
+     * @throws IllegalStateException if the connection is not active
+     */
+    private ServerWebSocket socketOf(String connectionId) {
+        ServerWebSocket ws = sockets.get(connectionId);
+        if (ws != null) {
+            return ws;
+        }
+        CompletableFuture<ServerWebSocket> pending = pendingSockets.get(connectionId);
+        if (pending != null && !Context.isOnEventLoopThread()) {
+            try {
+                return pending.get(SOCKET_WAIT.toMillis(), TimeUnit.MILLISECONDS);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (ExecutionException | TimeoutException | CancellationException e) {
+                LOG.debugv("No socket for connection {0}: {1}", connectionId, e.toString());
+            }
+            throw new IllegalStateException("Connection " + connectionId + " is not active");
+        }
+        ws = sockets.get(connectionId);
+        if (ws == null) {
+            throw new IllegalStateException("Connection " + connectionId + " is not active");
+        }
+        return ws;
     }
 
     /**
@@ -42,19 +115,32 @@ public class WebSocketConnectionManager implements Resettable {
      */
     public void unregister(String connectionId) {
         connections.remove(connectionId);
+        CompletableFuture<ServerWebSocket> pending = pendingSockets.remove(connectionId);
+        if (pending != null) {
+            pending.cancel(false);
+        }
         sockets.remove(connectionId);
         serverInitiatedCloses.remove(connectionId);
         LOG.debugv("Unregistered WebSocket connection {0}", connectionId);
     }
 
     public void clear() {
-        sockets.values().forEach(ws -> {
-            try {
-                ws.close();
-            } catch (Exception ignored) {}
-        });
+        // Connections first: an upgrade completing meanwhile then finds its connection gone and closes its socket,
+        // and a socket attached just before is still in the map the loop below closes.
+        pendingSockets.values().forEach(pending -> pending.cancel(false));
+        pendingSockets.clear();
         connections.clear();
-        sockets.clear();
+        for (String connectionId : sockets.keySet()) {
+            ServerWebSocket ws = sockets.remove(connectionId);
+            if (ws != null) {
+                try {
+                    ws.close();
+                } catch (Exception e) {
+                    LOG.debugv("Failed to close WebSocket connection {0} during reset: {1}",
+                            connectionId, e.toString());
+                }
+            }
+        }
         serverInitiatedCloses.clear();
     }
 
@@ -64,10 +150,7 @@ public class WebSocketConnectionManager implements Resettable {
      * @throws IllegalStateException if the connection is not active
      */
     public void sendMessage(String connectionId, String message) {
-        ServerWebSocket ws = sockets.get(connectionId);
-        if (ws == null) {
-            throw new IllegalStateException("Connection " + connectionId + " is not active");
-        }
+        ServerWebSocket ws = socketOf(connectionId);
         try {
             ws.writeTextMessage(message);
         } catch (Exception e) {
@@ -84,10 +167,7 @@ public class WebSocketConnectionManager implements Resettable {
      * @throws IllegalStateException if the connection is not active
      */
     public void closeConnection(String connectionId) {
-        ServerWebSocket ws = sockets.get(connectionId);
-        if (ws == null) {
-            throw new IllegalStateException("Connection " + connectionId + " is not active");
-        }
+        ServerWebSocket ws = socketOf(connectionId);
         // Mark as server-initiated BEFORE closing so the close handler knows to skip $disconnect
         serverInitiatedCloses.add(connectionId);
         ws.close();

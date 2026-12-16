@@ -2169,6 +2169,29 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
         });
     }
 
+    private String filteredListScope(String operation, String region, String namePrefix, String eventSourceArn,
+                                    Enum<?> state) {
+        String[] parts = {regionResolver.getAccountId(), region, blankToEmpty(namePrefix),
+                blankToEmpty(eventSourceArn), state == null ? "" : state.name()};
+        StringBuilder scope = new StringBuilder("events:").append(operation);
+        for (String part : parts) {
+            scope.append(':').append(part.length()).append(':').append(part);
+        }
+        return scope.toString();
+    }
+
+    private static String blankToEmpty(String value) {
+        return value == null || value.isBlank() ? "" : value;
+    }
+
+    public PaginatedResult<Archive> listArchives(String namePrefix, String eventSourceArn, ArchiveState state,
+                                                 Integer limit, String nextToken, String region) {
+        String scope = filteredListScope("ListArchives", region, namePrefix, eventSourceArn, state);
+        List<Archive> sorted = listArchives(namePrefix, eventSourceArn, state, region).stream()
+                .sorted(Comparator.comparing(Archive::getArchiveName)).toList();
+        return paginate(sorted, Archive::getArchiveName, limit, nextToken, scope);
+    }
+
     // ──────────────────────────── Connections ────────────────────────────
 
     private static final Pattern CONNECTION_NAME_PATTERN =
@@ -2881,6 +2904,14 @@ public class EventBridgeService implements ResourceProvider, StoredResourceArns 
             }
             return true;
         });
+    }
+
+    public PaginatedResult<Replay> listReplays(String namePrefix, String eventSourceArn, ReplayState state,
+                                               Integer limit, String nextToken, String region) {
+        String scope = filteredListScope("ListReplays", region, namePrefix, eventSourceArn, state);
+        List<Replay> sorted = listReplays(namePrefix, eventSourceArn, state, region).stream()
+                .sorted(Comparator.comparing(Replay::getReplayName)).toList();
+        return paginate(sorted, Replay::getReplayName, limit, nextToken, scope);
     }
 
     void updateReplayState(String replayName, ReplayState state, String region) {

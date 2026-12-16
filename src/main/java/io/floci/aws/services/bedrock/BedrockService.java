@@ -537,6 +537,19 @@ public class BedrockService implements ResourceProvider {
         return List.of(arnOf(modelId) != null ? modelId : foundationModelArn(modelId, region));
     }
 
+    /**
+     * The inference profile an identifier names, by its id or its ARN: the one Floci holds of it, a system-defined or
+     * an application one, as it is; an ARN naming none Floci holds as given, of another account or Region, which the
+     * lookup then refuses; empty for an id naming none.
+     */
+    public List<String> namedProfileArns(String identifier, String region) {
+        Optional<InferenceProfileView> profile = heldProfile(identifier, region);
+        if (profile.isPresent()) {
+            return List.of(profile.get().inferenceProfileArn());
+        }
+        return arnOf(identifier) != null ? List.of(identifier) : List.of();
+    }
+
     /** The inference profile Floci holds of an identifier, or empty for one naming none. */
     private Optional<InferenceProfileView> heldProfile(String identifier, String region) {
         try {

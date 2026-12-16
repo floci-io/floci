@@ -4,11 +4,9 @@ import io.floci.aws.testing.CfnStackWaits;
 import io.quarkus.test.junit.QuarkusTest;
 import org.junit.jupiter.api.Test;
 
-import java.time.Duration;
 import java.util.List;
 
 import static io.restassured.RestAssured.given;
-import static org.awaitility.Awaitility.await;
 import static org.hamcrest.MatcherAssert.assertThat;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasItem;
@@ -51,7 +49,7 @@ class CloudFormationVpcGatewayAttachmentIntegrationTest {
                 }
                 """;
 
-        given()
+        String stackId = given()
             .contentType("application/x-www-form-urlencoded")
             .header("Authorization", CFN_AUTH)
             .formParam("Action", "CreateStack")
@@ -60,7 +58,8 @@ class CloudFormationVpcGatewayAttachmentIntegrationTest {
         .when()
             .post("/")
         .then()
-            .statusCode(200);
+            .statusCode(200)
+            .extract().xmlPath().getString("CreateStackResponse.CreateStackResult.StackId");
 
         CfnStackWaits.awaitStatus(stackName, "CREATE_COMPLETE", CFN_AUTH);
 
@@ -80,19 +79,8 @@ class CloudFormationVpcGatewayAttachmentIntegrationTest {
 
         assertThat(attachedVpcIds(igwId), hasItem(vpcId));
 
-        given()
-            .contentType("application/x-www-form-urlencoded")
-            .header("Authorization", CFN_AUTH)
-            .formParam("Action", "DeleteStack")
-            .formParam("StackName", stackName)
-        .when()
-            .post("/")
-        .then()
-            .statusCode(200);
-
-        await("gateway " + igwId + " to detach from VPC " + vpcId)
-                .atMost(Duration.ofSeconds(10)).pollDelay(Duration.ZERO).pollInterval(Duration.ofMillis(50))
-                .until(() -> attachedVpcIds(igwId), not(hasItem(vpcId)));
+        CfnStackWaits.deleteStackAndVerifyStatus(stackName, stackId, CFN_AUTH);
+        assertThat(attachedVpcIds(igwId), not(hasItem(vpcId)));
     }
 
     private static List<String> attachedVpcIds(String igwId) {

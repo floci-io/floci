@@ -475,6 +475,7 @@ class RdsContainerManagerTest {
         Files.writeString(extension.resolve("dblink.control"), "comment = 'x'\nrelocatable = true");
         Files.writeString(extension.resolve("dblink--1.1.control"), "trusted = false\nrelocatable = true\n");
         Files.writeString(extension.resolve("dblink--1.2.control"), "relocatable = true\n");
+        Files.writeString(extension.resolve("pg_cron.control"), "relocatable = false\n");
         Files.writeString(extension.resolve("pg_stat_statements.control"), "trusted = false\ntrusted = false\n");
         Files.writeString(extension.resolve("file_fdw.control"), "comment = 'y'\n");
         writeStubPsql("printf '160004\\n'\n");
@@ -487,11 +488,12 @@ class RdsContainerManagerTest {
                 Files.readString(extension.resolve("dblink.control")));
         assertEquals("trusted = true\nrelocatable = true\n", Files.readString(extension.resolve("dblink--1.1.control")));
         assertEquals("relocatable = true\n", Files.readString(extension.resolve("dblink--1.2.control")));
+        assertEquals("relocatable = false\ntrusted = true\n", Files.readString(extension.resolve("pg_cron.control")));
         assertEquals("trusted = true\n", Files.readString(extension.resolve("pg_stat_statements.control")));
         assertEquals("comment = 'y'\n", Files.readString(extension.resolve("file_fdw.control")));
         assertFalse(Files.exists(extension.resolve("vector.control")));
         try (Stream<Path> files = Files.list(extension)) {
-            assertEquals(5, files.count());
+            assertEquals(6, files.count());
         }
     }
 
