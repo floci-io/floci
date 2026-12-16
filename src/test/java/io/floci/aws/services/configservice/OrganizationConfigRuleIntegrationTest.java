@@ -142,8 +142,8 @@ class OrganizationConfigRuleIntegrationTest {
         call("ListTagsForResource", """
                 {"ResourceArn": "%s"}
                 """.formatted(ruleArn))
-            .statusCode(200)
-            .body("Tags", empty());
+            .statusCode(400)
+            .body("__type", equalTo("ResourceNotFoundException"));
         call("TagResource", """
                 {"ResourceArn": "%s", "Tags": [{"Key": "env", "Value": "dev"}]}
                 """.formatted(ruleArn))
