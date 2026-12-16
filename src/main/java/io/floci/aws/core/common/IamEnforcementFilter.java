@@ -2529,7 +2529,9 @@ public class IamEnforcementFilter implements ContainerRequestFilter {
                     message, documented.get().status());
         }
         // The native S3 Tables API gives a plain ForbiddenException when CreateTable cannot write its metadata.
-        if ("s3tables".equals(credentialScope) && "s3tables:PutTableData".equals(action)) {
+        if ("s3tables:PutTableData".equals(action)
+                && "s3tables:CreateTable".equals(ctx.getProperty(RESOLVED_OPERATION_PROPERTY))
+                && !IamActionRegistry.takenByDocumentedRoute(credentialScope, ctx)) {
             return ProtocolErrorResponses.restJson("ForbiddenException", "Access Denied", 403);
         }
         WireProtocol protocol = claimedProtocol(ctx);
