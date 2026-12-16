@@ -3,11 +3,10 @@ package io.floci.aws.services.dms.migration;
 import io.floci.aws.core.common.AwsArnUtils;
 import io.floci.aws.core.common.AwsEndpoints;
 import io.floci.aws.core.common.AwsException;
+import io.floci.aws.core.common.DatabaseSecretCredentials;
 import io.floci.aws.core.common.JsonNodes;
 import io.floci.aws.core.common.RequestScopes;
 import io.floci.aws.core.common.ServicePrincipals;
-import io.floci.aws.services.iam.ServiceRoleAuthorizer;
-import io.floci.aws.services.iam.ServiceRoleAuthorizer.Permission;
 import io.floci.aws.services.rds.RdsEndpointLocator;
 import io.floci.aws.services.rds.container.RdsBackendConnector;
 import io.floci.aws.services.rds.container.RdsBackendConnector.BackendConnection;
@@ -16,13 +15,12 @@ import io.floci.aws.services.rds.container.RdsBackendGate;
 import io.floci.aws.services.rds.model.DatabaseEngine;
 import io.floci.aws.services.redshift.RedshiftJdbcTargets;
 import io.floci.aws.services.redshift.RedshiftJdbcUrl;
-import io.floci.aws.services.secretsmanager.SecretsManagerService;
-import io.floci.aws.services.secretsmanager.model.SecretVersion;
+import io.floci.aws.services.secretsmanager.RoleSecretReader;
+import io.floci.aws.services.secretsmanager.RoleSecretReader.RoleSecret;
+import io.floci.aws.services.secretsmanager.RoleSecretReader.SecretReadException;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
-import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.sql.SQLException;
@@ -77,28 +75,22 @@ public class DmsEndpointResolver {
     private final RdsEndpointLocator rdsLocator;
     private final RdsBackendConnector backendConnector;
     private final RedshiftJdbcTargets redshiftTargets;
-    private final SecretsManagerService secretsManager;
-    private final ServiceRoleAuthorizer authorizer;
-    private final ObjectMapper mapper;
+    private final RoleSecretReader secretReader;
 
     @Inject
     public DmsEndpointResolver(RdsEndpointLocator rdsLocator, RdsBackendGate backendGate,
                                RdsBackendEndpointResolver backendEndpointResolver,
-                               RedshiftJdbcTargets redshiftTargets, SecretsManagerService secretsManager,
-                               ServiceRoleAuthorizer authorizer, ObjectMapper mapper) {
+                               RedshiftJdbcTargets redshiftTargets, RoleSecretReader secretReader) {
         this(rdsLocator, new RdsBackendConnector(backendGate, backendEndpointResolver, RdsBackendConnector::open),
-                redshiftTargets, secretsManager, authorizer, mapper);
+                redshiftTargets, secretReader);
     }
 
     DmsEndpointResolver(RdsEndpointLocator rdsLocator, RdsBackendConnector backendConnector,
-                        RedshiftJdbcTargets redshiftTargets, SecretsManagerService secretsManager,
-                        ServiceRoleAuthorizer authorizer, ObjectMapper mapper) {
+                        RedshiftJdbcTargets redshiftTargets, RoleSecretReader secretReader) {
         this.rdsLocator = rdsLocator;
         this.backendConnector = backendConnector;
         this.redshiftTargets = redshiftTargets;
-        this.secretsManager = secretsManager;
-        this.authorizer = authorizer;
-        this.mapper = mapper;
+        this.secretReader = secretReader;
     }
 
     /**
@@ -202,17 +194,15 @@ public class DmsEndpointResolver {
         String endpointArn = JsonNodes.asText(endpoint.path("EndpointArn"), null);
         JsonNode settings = endpoint.path(settingsMember);
         String secretId = JsonNodes.asText(settings.path("SecretsManagerSecretId"), null);
-        JsonNode secret = secretId == null ? null : readSecret(run, settings, secretId, settingsMember, role);
+        RoleSecret roleSecret = secretId == null ? null : readSecret(run, settings, secretId, settingsMember, role);
+        JsonNode secret = roleSecret == null ? null : roleSecret.value();
 
         String username;
         String signInPassword;
-        if (secret != null) {
-            username = JsonNodes.asText(secret.path("username"), null);
-            signInPassword = JsonNodes.asText(secret.path("password"), null);
-            if (username == null || signInPassword == null) {
-                throw new EndpointException("The secret " + secretId + " of the " + role
-                        + " endpoint does not hold a username and a password.");
-            }
+        if (roleSecret != null) {
+            DatabaseSecretCredentials credentials = secretCredentials(roleSecret, role);
+            username = credentials.username();
+            signInPassword = credentials.password();
         } else {
             username = JsonNodes.asText(endpoint.path("Username"), null);
             signInPassword = password;
@@ -248,12 +238,11 @@ public class DmsEndpointResolver {
     }
 
     /**
-     * Reads the secret as the access role. The role's permission is checked against the secret's full ARN, which
-     * {@code DescribeSecret} gives for a name or a partial ARN without reading the value. A secret of another
-     * account is refused: its owner's resource policy is not evaluated.
+     * Reads the secret as the access role. A secret of another account is refused: its owner's resource policy is
+     * not evaluated.
      */
-    private JsonNode readSecret(DmsMigrationRun run, JsonNode settings, String secretId, String settingsMember,
-                                String role) {
+    private RoleSecret readSecret(DmsMigrationRun run, JsonNode settings, String secretId, String settingsMember,
+                                  String role) {
         String roleArn = JsonNodes.asText(settings.path("SecretsManagerAccessRoleArn"), null);
         if (roleArn == null) {
             throw new EndpointException("The " + role + " endpoint sets " + settingsMember
@@ -266,37 +255,21 @@ public class DmsEndpointResolver {
                     + named.accountId() + "; only a secret of the task's account " + run.accountId()
                     + " can be read.");
         }
-        String secretRegion = named != null && named.region() != null && !named.region().isBlank()
-                ? named.region() : run.region();
-        String secretArn;
-        SecretVersion version;
         try {
-            secretArn = RequestScopes.callAsService(run.accountId(), secretRegion,
-                    () -> secretsManager.describeSecret(secretId, secretRegion).getArn());
-            Optional<String> refusal = authorizer.refusal(roleArn, run.accountId(), DMS_PRINCIPAL, null,
-                    List.of(new Permission("secretsmanager:GetSecretValue", secretArn)));
-            if (refusal.isPresent()) {
-                throw new EndpointException("The " + role + " endpoint cannot read its secret " + secretArn + ": "
-                        + refusal.get());
-            }
-            version = RequestScopes.callAsService(run.accountId(), secretRegion,
-                    () -> secretsManager.getSecretValue(secretArn, null, null, secretRegion));
-        } catch (AwsException e) {
+            return secretReader.read(roleArn, run.accountId(), DMS_PRINCIPAL, secretId, run.region());
+        } catch (SecretReadException e) {
             throw new EndpointException("The " + role + " endpoint cannot read its secret " + secretId + ": "
                     + e.getMessage());
         }
-        JsonNode secret;
+    }
+
+    private static DatabaseSecretCredentials secretCredentials(RoleSecret secret, String role) {
         try {
-            secret = version.getSecretString() == null ? null : mapper.readTree(version.getSecretString());
-        } catch (JacksonException notJson) {
-            // Reported below in the same words as a secret that is JSON but not an object.
-            secret = null;
+            return secret.credentials();
+        } catch (SecretReadException e) {
+            throw new EndpointException("The secret " + secret.arn() + " of the " + role
+                    + " endpoint does not hold a username and a password.");
         }
-        if (secret == null || !secret.isObject()) {
-            throw new EndpointException("The secret " + secretId + " of the " + role
-                    + " endpoint is not a JSON object.");
-        }
-        return secret;
     }
 
     private static int parsePort(String text) {

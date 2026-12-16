@@ -1,5 +1,6 @@
 package io.floci.aws.services.dms.migration;
 
+import io.floci.aws.core.common.PostgresWire;
 import io.floci.aws.services.dms.migration.DmsMigrationRun.TableName;
 import org.postgresql.PGConnection;
 
@@ -145,13 +146,14 @@ public final class PostgresSourceCatalog {
             }
             sql.append(selectExpression(table.columns().get(i)));
         }
-        sql.append(" FROM ").append(quote(table.name().schema())).append('.').append(quote(table.name().table()))
+        sql.append(" FROM ").append(PostgresWire.quoteIdentifier(table.name().schema())).append('.')
+                .append(PostgresWire.quoteIdentifier(table.name().table()))
                 .append(") TO STDOUT WITH (FORMAT csv)");
         return sql.toString();
     }
 
     private static String selectExpression(SourceColumn column) {
-        String name = quote(column.name());
+        String name = PostgresWire.quoteIdentifier(column.name());
         return switch (column.sourceType()) {
             case "bool" -> name + "::text";
             case "bytea" -> "encode(" + name + ", 'hex')";
@@ -166,10 +168,6 @@ public final class PostgresSourceCatalog {
     private static String finiteTimestamp(String name, String finite) {
         return "CASE WHEN " + name + " = 'infinity' THEN '" + POSITIVE_INFINITY + "' WHEN " + name
                 + " = '-infinity' THEN '" + NEGATIVE_INFINITY + "' ELSE " + finite + " END";
-    }
-
-    static String quote(String identifier) {
-        return "\"" + identifier.replace("\"", "\"\"") + "\"";
     }
 
     private static char firstChar(String value) {

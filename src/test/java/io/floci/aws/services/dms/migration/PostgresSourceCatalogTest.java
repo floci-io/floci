@@ -9,6 +9,9 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
+import static io.floci.aws.services.dms.migration.MappingRules.include;
+import static io.floci.aws.services.dms.migration.MappingRules.mappings;
+import static io.floci.aws.services.dms.migration.MappingRules.selectionOfType;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -16,16 +19,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class PostgresSourceCatalogTest {
 
     private static final PostgresSourceTypes.Options DEFAULTS = new PostgresSourceTypes.Options(false, false);
-
-    private static TableMappings mappings(String rules) {
-        return TableMappings.parse("{\"rules\":[" + rules + "]}");
-    }
-
-    private static String include(String id, String schema, String table, int loadOrder) {
-        return "{\"rule-type\":\"selection\",\"rule-id\":\"" + id + "\",\"rule-name\":\"" + id + "\","
-                + "\"object-locator\":{\"schema-name\":\"" + schema + "\",\"table-name\":\"" + table + "\"},"
-                + "\"rule-action\":\"include\",\"load-order\":" + loadOrder + "}";
-    }
 
     private static CatalogRow column(String schema, String table, String name, String type, int pkPosition) {
         return new CatalogRow(schema, table, 'r', name, pkPosition > 0, type, 'b', 'N', -1, pkPosition);
@@ -40,7 +33,7 @@ class PostgresSourceCatalogTest {
                 column("audit", "log", "entry", "text", 0));
 
         List<SourceTable> tables = PostgresSourceCatalog.selectedTables(rows,
-                mappings(include("1", "public", "%", 1) + "," + include("2", "public", "orders", 5)), DEFAULTS);
+                mappings(include("1", "public", "%", 1), include("2", "public", "orders", 5)), DEFAULTS);
 
         assertEquals(List.of(new TableName("public", "orders"), new TableName("public", "customers")),
                 tables.stream().map(SourceTable::name).toList());
@@ -65,9 +58,7 @@ class PostgresSourceCatalogTest {
     @Test
     void aViewIsSelectedOnlyByARuleThatIncludesViews() {
         CatalogRow viewColumn = new CatalogRow("public", "v_orders", 'v', "id", false, "int4", 'b', 'N', -1, 0);
-        String viewRule = "{\"rule-type\":\"selection\",\"rule-id\":\"1\",\"rule-name\":\"1\","
-                + "\"object-locator\":{\"schema-name\":\"public\",\"table-name\":\"%\",\"table-type\":\"view\"},"
-                + "\"rule-action\":\"include\"}";
+        String viewRule = selectionOfType("1", "include", "public", "%", "view");
 
         assertTrue(PostgresSourceCatalog.selectedTables(List.of(viewColumn), mappings(include("1", "public", "%", 0)),
                 DEFAULTS).isEmpty());

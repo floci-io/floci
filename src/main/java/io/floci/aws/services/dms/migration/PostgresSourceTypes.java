@@ -1,7 +1,10 @@
 package io.floci.aws.services.dms.migration;
 
+import io.floci.aws.core.common.PostgresNumericTypmod;
 import io.floci.aws.services.dms.migration.DmsDataType.Name;
 import tools.jackson.databind.JsonNode;
+
+import java.util.Optional;
 
 /**
  * Maps a PostgreSQL column type to the DMS data type, per "Source data types for PostgreSQL" in the DMS User Guide.
@@ -97,12 +100,12 @@ public final class PostgresSourceTypes {
      * left of the decimal point; such a column holds integers of {@code p - s} digits.
      */
     private static DmsDataType numeric(int typmod) {
-        if (typmod < 0) {
+        Optional<PostgresNumericTypmod> declared = PostgresNumericTypmod.decode(typmod);
+        if (declared.isEmpty()) {
             return DmsDataType.numeric(UNBOUNDED_NUMERIC_PRECISION, UNBOUNDED_NUMERIC_SCALE);
         }
-        int precision = ((typmod - VARHDRSZ) >> 16) & 0xffff;
-        // The scale is a signed 11-bit field: PostgreSQL 15 accepts scales from -1000 to 1000.
-        int scale = (((typmod - VARHDRSZ) & 0x7ff) ^ 0x400) - 0x400;
+        int precision = declared.get().precision();
+        int scale = declared.get().scale();
         if (scale < 0) {
             precision -= scale;
             scale = 0;

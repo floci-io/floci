@@ -233,7 +233,7 @@ From `ReplicationTaskSettings` the run reads these members:
 - `FullLoadSettings.MaxFullLoadSubTasks`, default 8, at most 49.
 - `FullLoadSettings.CommitRate`, default 10000, at most 50000.
 - `TargetMetadata.TargetSchema`, where an empty value keeps the source schema.
-- `TargetMetadata.LobMaxSize`, in kilobytes, default 32. It sizes the columns LOBs become on a
+- `TargetMetadata.LobMaxSize`, in kilobytes, default 32, at most 102400. It sizes the columns LOBs become on a
   target without LOB types; 0 leaves only the target's own limit.
 
 `DescribeTableStatistics` returns the statistics of each table the latest run selected, ordered

@@ -14,8 +14,8 @@ import java.util.Set;
  * {@code CreateReplicationTask} example in the API reference reports for a task created without settings.
  *
  * @param targetSchema the schema tables are created in, or {@code null} to keep each table's source schema
- * @param lobMaxSizeKb {@code TargetMetadata.LobMaxSize}, the largest LOB a column holds in kilobytes, 32 by default;
- *                     0 sets no limit of its own
+ * @param lobMaxSizeKb {@code TargetMetadata.LobMaxSize}, the largest LOB a column holds in kilobytes, 32 by default
+ *                     and at most 102400; 0 sets no limit of its own
  */
 public record TaskSettings(String targetTablePrepMode, String targetSchema, int maxFullLoadSubTasks,
                            int commitRate, int lobMaxSizeKb) {
@@ -31,7 +31,7 @@ public record TaskSettings(String targetTablePrepMode, String targetSchema, int 
     private static final int DEFAULT_COMMIT_RATE = 10_000;
     private static final int MAX_COMMIT_RATE = 50_000;
     private static final int DEFAULT_LOB_MAX_SIZE_KB = 32;
-    private static final int MAX_LOB_MAX_SIZE_KB = Integer.MAX_VALUE / 1024;
+    private static final int MAX_LOB_MAX_SIZE_KB = 102_400;
 
     public static TaskSettings defaults() {
         return new TaskSettings(DROP_AND_CREATE, null, DEFAULT_MAX_FULL_LOAD_SUB_TASKS, DEFAULT_COMMIT_RATE,

@@ -44,6 +44,13 @@ class TaskSettingsTest {
     }
 
     @Test
+    void lobMaxSizeIsAtMostTheHundredMegabytesTheGuideAllows() {
+        assertEquals(102_400, TaskSettings.parse("{\"TargetMetadata\":{\"LobMaxSize\":102400}}").lobMaxSizeKb());
+        assertThrows(IllegalArgumentException.class,
+                () -> TaskSettings.parse("{\"TargetMetadata\":{\"LobMaxSize\":102401}}"));
+    }
+
+    @Test
     void emptyTargetSchemaKeepsTheSourceSchema() {
         assertNull(TaskSettings.parse("{\"TargetMetadata\":{\"TargetSchema\":\"\"}}").targetSchema());
     }
