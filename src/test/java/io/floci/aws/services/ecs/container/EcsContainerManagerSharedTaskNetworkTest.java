@@ -81,6 +81,9 @@ class EcsContainerManagerSharedTaskNetworkTest {
     private static final String NETWORK = "floci-net";
     private static final String ROLE_ARN = "arn:aws:iam::000000000000:role/task-role";
     private static final String RELATIVE_URI = "/v2/credentials/abc";
+    /** The one alias the Service Connect bridge tasks of these tests resolve. */
+    private static final List<ServiceConnectAlias> ORDERS_ALIASES = List.of(
+            new ServiceConnectAlias("orders.shop", 80, "127.255.0.1", "srv-orders"));
     private static final String OTHER_TASK = "arn:aws:ecs:us-east-1:000000000000:task/test-cluster/next";
 
     private ContainerBuilder.Builder builder;
@@ -483,9 +486,7 @@ class EcsContainerManagerSharedTaskNetworkTest {
     void aServiceConnectTaskOfABridgeDefinitionGetsAProxyOfItsOwnThatEachContainerIsSentTo() {
         when(config.services().ecs().sharedTaskNetwork()).thenReturn(false);
         EcsServiceConnectProxy proxy = mock(EcsServiceConnectProxy.class);
-        List<ServiceConnectAlias> aliases = List.of(
-                new ServiceConnectAlias("orders.shop", 80, "127.255.0.1", "srv-orders"));
-        List<ServiceConnectAlias> bridgeAliases = EcsServiceConnectProxy.bridgeAliases(aliases);
+        List<ServiceConnectAlias> bridgeAliases = EcsServiceConnectProxy.bridgeAliases(ORDERS_ALIASES);
         when(proxy.startBridge(TASK_ARN, "helper-id", "172.18.0.9", bridgeAliases)).thenReturn(List.of(61000));
         // The container is running with its address when first inspected, and gone by any later inspect.
         InspectContainerResponse running = mock(InspectContainerResponse.class, RETURNS_DEEP_STUBS);
@@ -502,11 +503,8 @@ class EcsContainerManagerSharedTaskNetworkTest {
             verify(proxy, never()).redirectBridge(any(), any(), any(), any(), any(), any(), any());
             return new ContainerInfo("docker-id", Map.of());
         });
-        EcsTask task = awsvpcTask();
-        task.setNetworkInterfaceId(null);
-        task.setServiceConnectAliases(aliases);
-        TaskDefinition bridge = taskDef(null, container("app", 80));
-        bridge.setNetworkMode(NetworkMode.bridge);
+        EcsTask task = bridgeTask(ORDERS_ALIASES);
+        TaskDefinition bridge = bridgeDef("app");
 
         EcsTaskHandle handle = managerWith(proxy).startTask(task, bridge, List.of(), "us-east-1");
 
@@ -533,17 +531,12 @@ class EcsContainerManagerSharedTaskNetworkTest {
     void aBridgeContainerThatAlreadyExitedGetsNoRule() {
         when(config.services().ecs().sharedTaskNetwork()).thenReturn(false);
         EcsServiceConnectProxy proxy = mock(EcsServiceConnectProxy.class);
-        List<ServiceConnectAlias> aliases = List.of(
-                new ServiceConnectAlias("orders.shop", 80, "127.255.0.1", "srv-orders"));
         when(proxy.startBridge(any(), any(), any(), any())).thenReturn(List.of(61000));
         when(lifecycleManager.createAndStartEphemeral(any(), any()))
                 .thenReturn(new ContainerInfo("docker-id", Map.of()));
         when(dockerClient.inspectContainerCmd("docker-id").exec().getState().getRunning()).thenReturn(false);
-        EcsTask task = awsvpcTask();
-        task.setNetworkInterfaceId(null);
-        task.setServiceConnectAliases(aliases);
-        TaskDefinition bridge = taskDef(null, container("init", 80));
-        bridge.setNetworkMode(NetworkMode.bridge);
+        EcsTask task = bridgeTask(ORDERS_ALIASES);
+        TaskDefinition bridge = bridgeDef("init");
 
         managerWith(proxy).startTask(task, bridge, List.of(), "us-east-1");
 
@@ -556,26 +549,19 @@ class EcsContainerManagerSharedTaskNetworkTest {
         when(firewallManager.enabled()).thenReturn(true);
         when(firewallManager.sharedNamespaceName("abc123")).thenReturn("floci-ecs-shared-abc123");
         EcsServiceConnectProxy proxy = mock(EcsServiceConnectProxy.class);
-        List<ServiceConnectAlias> aliases = List.of(
-                new ServiceConnectAlias("orders.shop", 80, "127.255.0.1", "srv-orders"));
-        EcsTask task = awsvpcTask();
-        task.setNetworkInterfaceId(null);
-        task.setServiceConnectAliases(aliases);
+        EcsTask task = bridgeTask(ORDERS_ALIASES);
 
         managerWith(proxy).refreshServiceConnectTargets(task, Set.of("srv-orders"));
 
-        verify(proxy).refresh(TASK_ARN, "floci-ecs-shared-abc123", aliases);
+        verify(proxy).refresh(TASK_ARN, "floci-ecs-shared-abc123", ORDERS_ALIASES);
     }
 
     /** A bridge task of a service without Service Connect stays as it was: no proxy, no helper. */
     @Test
     void aBridgeTaskWithoutAliasesGetsNoProxy() {
         EcsServiceConnectProxy proxy = mock(EcsServiceConnectProxy.class);
-        EcsTask task = awsvpcTask();
-        task.setNetworkInterfaceId(null);
-        task.setServiceConnectAliases(List.of());
-        TaskDefinition bridge = taskDef(null, container("app", 80));
-        bridge.setNetworkMode(NetworkMode.bridge);
+        EcsTask task = bridgeTask(List.of());
+        TaskDefinition bridge = bridgeDef("app");
 
         EcsTaskHandle handle = managerWith(proxy).startTask(task, bridge, List.of(), "us-east-1");
         managerWith(proxy).cleanupStoppedTask(handle);
@@ -599,6 +585,21 @@ class EcsContainerManagerSharedTaskNetworkTest {
 
         managerWith(proxy).refreshServiceConnectTargets(task, Set.of("srv-orders"));
         verify(proxy).refresh(TASK_ARN, "floci-ecs-shared-abc123", aliases);
+    }
+
+    /** {@link AwsvpcTaskFixtures#awsvpcTask()} as a bridge task runs: no ENI, resolving {@code aliases}. */
+    private static EcsTask bridgeTask(List<ServiceConnectAlias> aliases) {
+        EcsTask task = awsvpcTask();
+        task.setNetworkInterfaceId(null);
+        task.setServiceConnectAliases(aliases);
+        return task;
+    }
+
+    /** A bridge task definition of one container {@code name} mapping port 80. */
+    private static TaskDefinition bridgeDef(String name) {
+        TaskDefinition bridge = taskDef(null, container(name, 80));
+        bridge.setNetworkMode(NetworkMode.bridge);
+        return bridge;
     }
 
     private EcsContainerManager managerWith(EcsServiceConnectProxy proxy) {

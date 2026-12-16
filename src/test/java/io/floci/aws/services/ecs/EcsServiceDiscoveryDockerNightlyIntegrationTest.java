@@ -242,24 +242,10 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
         ecsService.createCluster(clusterName, REGION);
         List<String> services = new ArrayList<>();
         try {
-            // Two endpoints whose aliases take the same port; each answers its own name.
+            // Two endpoints whose aliases both take 8080, the port each application listens on too, in a task that
+            // resolves both; each answers its own name.
             for (String name : List.of("orders", "payments")) {
-                ContainerDefinition app = new ContainerDefinition();
-                app.setName(CONTAINER_NAME);
-                app.setImage(BUSYBOX_IMAGE);
-                app.setCommand(List.of("sh", "-c", "mkdir -p /www && echo " + name + " > /www/index.html"
-                        + " && exec httpd -f -p 8080 -h /www"));
-                app.setPortMappings(List.of(new PortMapping(8080, 0, "tcp", "http", "http", null)));
-                TaskDefinition taskDef = ecsService.registerTaskDefinition(unique(name), List.of(app),
-                        NetworkMode.awsvpc, null, null, null, null, null, REGION);
-                CreateServiceRequest request = createServiceRequest(clusterName, taskDef, null);
-                request.setServiceName(name + "-svc");
-                // Both aliases take 8080, the port each application listens on too, in a task that resolves both.
-                request.setServiceConnectConfiguration(Map.of("enabled", true, "namespace", namespaceName,
-                        "services", List.of(Map.of("portName", "http", "discoveryName", name,
-                                "clientAliases", List.of(Map.of("port", 8080))))));
-                ecsService.createService(request, REGION);
-                services.add(name + "-svc");
+                services.add(createAliasEndpoint(clusterName, namespaceName, name, 8080));
             }
             ecsService.reconcile();
             // A client-only service in the namespace: its task resolves both aliases through its proxy.
@@ -271,10 +257,7 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
             services.add("client-svc");
             ecsService.reconcile();
 
-            EcsTask clientTask = ecsService.describeTasks(clusterName,
-                    ecsService.listTasks(clusterName, null, null, "client-svc", REGION), REGION).getFirst();
-            assertEquals("RUNNING", clientTask.getLastStatus(), "the client must be up: "
-                    + clientTask.getStoppedReason());
+            EcsTask clientTask = runningTask(clusterName, "client-svc");
             String clientContainer = clientTask.getContainers().getFirst().getDockerId();
             for (String name : List.of("orders", "payments")) {
                 await().atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofMillis(500)).untilAsserted(() ->
@@ -308,21 +291,7 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
         ecsService.createCluster(clusterName, REGION);
         List<String> services = new ArrayList<>();
         try {
-            ContainerDefinition app = new ContainerDefinition();
-            app.setName(CONTAINER_NAME);
-            app.setImage(BUSYBOX_IMAGE);
-            app.setCommand(List.of("sh", "-c", "mkdir -p /www && echo orders > /www/index.html"
-                    + " && exec httpd -f -p 8080 -h /www"));
-            app.setPortMappings(List.of(new PortMapping(8080, 0, "tcp", "http", "http", null)));
-            TaskDefinition endpoint = ecsService.registerTaskDefinition(unique("orders"), List.of(app),
-                    NetworkMode.awsvpc, null, null, null, null, null, REGION);
-            CreateServiceRequest orders = createServiceRequest(clusterName, endpoint, null);
-            orders.setServiceName("orders-svc");
-            orders.setServiceConnectConfiguration(Map.of("enabled", true, "namespace", namespaceName,
-                    "services", List.of(Map.of("portName", "http", "discoveryName", "orders",
-                            "clientAliases", List.of(Map.of("port", 80))))));
-            ecsService.createService(orders, REGION);
-            services.add("orders-svc");
+            services.add(createAliasEndpoint(clusterName, namespaceName, "orders", 80));
             ecsService.reconcile();
 
             ContainerDefinition clientApp = new ContainerDefinition();
@@ -341,10 +310,7 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
             services.add("client-svc");
             ecsService.reconcile();
 
-            EcsTask clientTask = ecsService.describeTasks(clusterName,
-                    ecsService.listTasks(clusterName, null, null, "client-svc", REGION), REGION).getFirst();
-            assertEquals("RUNNING", clientTask.getLastStatus(), "the client must be up: "
-                    + clientTask.getStoppedReason());
+            EcsTask clientTask = runningTask(clusterName, "client-svc");
             String clientContainer = clientTask.getContainers().getFirst().getDockerId();
             assertFalse(dockerClient.inspectContainerCmd(clientContainer).exec().getHostConfig().getNetworkMode()
                     .startsWith("container:"), "a bridge task's container keeps a namespace of its own");
@@ -353,14 +319,10 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
                             "the alias must reach the orders endpoint's task"));
 
             // The proxy's listener, on the task's network, serves the task's own container and no other.
-            String proxy = dockerClient.inspectContainerCmd(firewallManager.sharedNamespaceName(
-                    clientTask.getTaskArn().substring(clientTask.getTaskArn().lastIndexOf('/') + 1))).exec()
-                    .getNetworkSettings().getNetworks().values().stream().map(ContainerNetwork::getIpAddress)
-                    .filter(address -> address != null && !address.isBlank()).findFirst().orElseThrow();
+            String proxy = networkAddresses(firewallManager.sharedNamespaceName(
+                    clientTask.getTaskArn().substring(clientTask.getTaskArn().lastIndexOf('/') + 1))).getFirst();
             assertEquals("orders", fetch(clientContainer, "http://" + proxy + ":61000/"));
-            EcsTask ordersTask = ecsService.describeTasks(clusterName,
-                    ecsService.listTasks(clusterName, null, null, "orders-svc", REGION), REGION).getFirst();
-            assertEquals("", fetch(ordersTask.getContainers().getFirst().getDockerId(),
+            assertEquals("", fetch(runningTask(clusterName, "orders-svc").getContainers().getFirst().getDockerId(),
                     "http://" + proxy + ":61000/"), "another task's container must not be relayed by the proxy");
         } finally {
             for (String service : services) {
@@ -386,11 +348,46 @@ class EcsServiceDiscoveryDockerNightlyIntegrationTest {
         if (networkMode != null && networkMode.startsWith("container:")) {
             dockerId = networkMode.substring("container:".length());
         }
-        return dockerClient.inspectContainerCmd(dockerId).exec()
+        return networkAddresses(dockerId);
+    }
+
+    /** Every address container {@code containerId} holds on a Docker network. */
+    private List<String> networkAddresses(String containerId) {
+        return dockerClient.inspectContainerCmd(containerId).exec()
                 .getNetworkSettings().getNetworks().values().stream()
                 .map(ContainerNetwork::getIpAddress)
                 .filter(address -> address != null && !address.isBlank())
                 .toList();
+    }
+
+    /**
+     * Creates service {@code <name>-svc}: an awsvpc task whose httpd answers {@code name} on 8080, published in the
+     * namespace as discovery name {@code name} with a client alias on {@code aliasPort}. Returns the service's name.
+     */
+    private String createAliasEndpoint(String clusterName, String namespaceName, String name, int aliasPort) {
+        ContainerDefinition app = new ContainerDefinition();
+        app.setName(CONTAINER_NAME);
+        app.setImage(BUSYBOX_IMAGE);
+        app.setCommand(List.of("sh", "-c", "mkdir -p /www && echo " + name + " > /www/index.html"
+                + " && exec httpd -f -p 8080 -h /www"));
+        app.setPortMappings(List.of(new PortMapping(8080, 0, "tcp", "http", "http", null)));
+        TaskDefinition taskDef = ecsService.registerTaskDefinition(unique(name), List.of(app),
+                NetworkMode.awsvpc, null, null, null, null, null, REGION);
+        CreateServiceRequest request = createServiceRequest(clusterName, taskDef, null);
+        request.setServiceName(name + "-svc");
+        request.setServiceConnectConfiguration(Map.of("enabled", true, "namespace", namespaceName,
+                "services", List.of(Map.of("portName", "http", "discoveryName", name,
+                        "clientAliases", List.of(Map.of("port", aliasPort))))));
+        ecsService.createService(request, REGION);
+        return name + "-svc";
+    }
+
+    /** The task of service {@code serviceName}, which must be running. */
+    private EcsTask runningTask(String clusterName, String serviceName) {
+        EcsTask task = ecsService.describeTasks(clusterName,
+                ecsService.listTasks(clusterName, null, null, serviceName, REGION), REGION).getFirst();
+        assertEquals("RUNNING", task.getLastStatus(), serviceName + " must be up: " + task.getStoppedReason());
+        return task;
     }
 
     private CreateServiceRequest createServiceRequest(String clusterName, TaskDefinition taskDef,
