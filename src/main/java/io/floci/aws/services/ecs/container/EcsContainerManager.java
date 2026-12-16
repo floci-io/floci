@@ -59,6 +59,7 @@ import io.floci.aws.services.ecs.model.Secret;
 import io.floci.aws.services.ecs.model.ServiceConnectAlias;
 import io.floci.aws.services.ecs.model.TaskDefinition;
 import io.floci.aws.services.ecs.model.TaskNetworkInterface;
+import io.floci.aws.services.ecs.model.TaskOverride;
 import io.floci.aws.services.ecs.model.Volume;
 import io.floci.aws.services.ecs.model.VolumeFrom;
 import io.floci.aws.services.efs.EfsService;
@@ -2320,7 +2321,7 @@ public class EcsContainerManager implements DnsClientVpcSource {
      * whose endpoint is unreachable would fail later and further from the cause.
      */
     private TaskRoleCredentialEndpoint prepareTaskRoleCredentials(EcsTask task, TaskDefinition taskDef) {
-        String taskRoleArn = taskDef.getTaskRoleArn();
+        String taskRoleArn = taskRoleArn(task, taskDef);
         if (taskRoleArn == null || taskRoleArn.isBlank()) {
             return TaskRoleCredentialEndpoint.none();
         }
@@ -2354,6 +2355,15 @@ public class EcsContainerManager implements DnsClientVpcSource {
             throw e;
         }
         return new TaskRoleCredentialEndpoint(relativeUri.get(), network.get());
+    }
+
+    /** The role RunTask's {@code overrides.taskRoleArn} names, else the task definition's. */
+    private static String taskRoleArn(EcsTask task, TaskDefinition taskDef) {
+        TaskOverride overrides = task.getOverrides();
+        if (overrides != null && overrides.getTaskRoleArn() != null && !overrides.getTaskRoleArn().isBlank()) {
+            return overrides.getTaskRoleArn();
+        }
+        return taskDef.getTaskRoleArn();
     }
 
     /**
