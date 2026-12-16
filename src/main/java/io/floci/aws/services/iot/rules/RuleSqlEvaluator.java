@@ -32,6 +32,10 @@ import tools.jackson.databind.node.StringNode;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -178,6 +182,7 @@ public final class RuleSqlEvaluator {
                 yield BooleanNode.valueOf(argument != null && argument.isNull());
             }
             case "isUndefined" -> BooleanNode.valueOf(value(call.arguments().getFirst(), context, document) == null);
+            case "parse_time" -> parseTime(call, context, document);
             default -> stringPredicate(call, context, document);
         };
     }
@@ -192,6 +197,22 @@ public final class RuleSqlEvaluator {
         String[] segments = context.topic().split("/", -1);
         long index = JsonNodes.asLong(position.value(), 0L);
         return index < 1 || index > segments.length ? null : StringNode.valueOf(segments[(int) index - 1]);
+    }
+
+    /** A timestamp in milliseconds since the epoch, printed in UTC with the pattern the parser accepted. */
+    private JsonNode parseTime(Call call, RuleSqlContext context, ObjectNode document) {
+        if (!(call.arguments().getFirst() instanceof Literal pattern)) {
+            return null;
+        }
+        JsonNode timestamp = value(call.arguments().get(1), context, document);
+        BigDecimal millis = timestamp == null ? null : decimal(timestamp);
+        if (millis == null) {
+            return null;
+        }
+        DateTimeFormatter formatter = DateTimeFormatter.ofPattern(pattern.value().stringValue(null), Locale.ROOT);
+        // Like AWS, longValue drops the fraction and wraps a timestamp beyond a long.
+        Instant instant = Instant.ofEpochMilli(millis.longValue());
+        return StringNode.valueOf(formatter.format(instant.atOffset(ZoneOffset.UTC)));
     }
 
     private JsonNode stringPredicate(Call call, RuleSqlContext context, ObjectNode document) {

@@ -55,6 +55,16 @@ class RuleSqlParserFunctionsTest {
     }
 
     @Test
+    void parsesParseTimeWithAPatternLiteralAndAnyTimestampOperand() {
+        RuleSql query = RuleSqlParser.parse("SELECT parse_time('yyyy', ts), PARSE_TIME(\"HH:mm\", timestamp()) AS t FROM 'a/b'");
+
+        assertEquals(List.of(
+                new Aliased(new Call("parse_time", List.of(RuleSql.text("yyyy"), new Path(List.of("ts")))), "parse_time"),
+                new Aliased(new Call("parse_time", List.of(RuleSql.text("HH:mm"), new Call("timestamp", List.of()))), "t")),
+                query.projections());
+    }
+
+    @Test
     void parsesInAgainstAFieldAndAgainstAnArrayLiteral() {
         assertEquals(new Membership(new Path(List.of("x")), new Path(List.of("arr"))),
                 RuleSqlParser.parse("SELECT * FROM 't' WHERE x IN arr").where());
@@ -90,7 +100,8 @@ class RuleSqlParserFunctionsTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"index", "inbound", "int_value", "IN_flag", "isNullable", "isUndefinedYet", "timestamps"})
+    @ValueSource(strings = {"index", "inbound", "int_value", "IN_flag", "isNullable", "isUndefinedYet", "timestamps",
+            "parse_time", "parse_timestamp"})
     void aWordThatBeginsWithANewKeywordOrFunctionIsStillAFieldName(String field) {
         assertEquals(List.of(new Aliased(new Path(List.of(field)), field)),
                 RuleSqlParser.parse("SELECT " + field + " FROM 't'").projections());
@@ -116,7 +127,12 @@ class RuleSqlParserFunctionsTest {
             "SELECT isNull() AS n FROM 't'          | isNull",
             "SELECT isNull(a, b) AS n FROM 't'      | isNull",
             "SELECT isUndefined() AS u FROM 't'     | isUndefined",
-            "SELECT timestamp FROM 't' WHERE timestamp( | ''"
+            "SELECT timestamp FROM 't' WHERE timestamp( | ''",
+            "SELECT parse_time('EEE', ts) AS t FROM 't'         | parse_time",
+            "SELECT parse_time('MMM', ts) AS t FROM 't'         | parse_time",
+            "SELECT parse_time('ddd', ts) AS t FROM 't'         | parse_time",
+            "SELECT parse_time(fmt, ts) AS t FROM 't'           | parse_time",
+            "SELECT parse_time('yyyy', ts, 'UTC') AS t FROM 't' | parse_time"
     })
     void rejectsMalformedUsesNamingTheToken(String sql, String token) {
         RuleSqlParseException failure = assertThrows(RuleSqlParseException.class, () -> RuleSqlParser.parse(sql));
