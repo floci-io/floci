@@ -4358,7 +4358,7 @@ public class DynamoDbService {
     }
 
     public String putResourcePolicy(String tableName, JsonNode document, String expectedRevisionId, String region) {
-        ObjectNode kept = DynamoDbResourcePolicies.kept(document, AwsRegions.partitionFor(region));
+        ObjectNode kept = DynamoDbResourcePolicies.kept(document, regionResolver.partitionForRegion(region));
         synchronized (resourcePolicyLock) {
             TableDefinition table = tableForResourcePolicy(tableName, region);
             checkExpectedRevision(table, tableName, expectedRevisionId);
@@ -4404,10 +4404,10 @@ public class DynamoDbService {
     }
 
     /** A policy stored before Floci kept this form is read in it too. */
-    private static ObjectNode keptPolicy(TableDefinition table, String region) {
+    private ObjectNode keptPolicy(TableDefinition table, String region) {
         String stored = table.getResourcePolicy();
         if (stored != null && DynamoDbResourcePolicies.parseDocument(stored) instanceof ObjectNode document) {
-            return DynamoDbResourcePolicies.kept(document, AwsRegions.partitionFor(region));
+            return DynamoDbResourcePolicies.kept(document, regionResolver.partitionForRegion(region));
         }
         return null;
     }

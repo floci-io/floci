@@ -255,6 +255,22 @@ class DynamoDbResourcePolicyTest {
         assertEquals(200, chinaHandler.handle("DeleteResourcePolicy", request(arn, null, null), region).getStatus());
     }
 
+    @Test
+    void unknownRegionWritesAnAccountIdAsTheRootOfTheDeploymentPartition() throws Exception {
+        String region = "xx-local-1";
+        DynamoDbService china = new DynamoDbService(new InMemoryStorage<>(),
+                new RegionResolver("cn-north-1", ACCOUNT));
+        NativeDynamoDbJsonHandler chinaHandler = new NativeDynamoDbJsonHandler(china, null, null, mapper);
+        String arn = china.createTable("Users", List.of(new KeySchemaElement("userId", "HASH")),
+                List.of(new AttributeDefinition("userId", "S")), 5L, 5L, region).getTableArn();
+        String policy = conditionPolicy("\"" + ACCOUNT + "\"", "\"dynamodb:GetItem\"", null);
+        assertEquals(200, chinaHandler.handle("PutResourcePolicy", request(arn, policy, null), region).getStatus());
+        JsonNode got = mapper.convertValue(
+                chinaHandler.handle("GetResourcePolicy", request(arn, null, null), region).getEntity(), JsonNode.class);
+        assertEquals(conditionPolicy("\"arn:aws-cn:iam::" + ACCOUNT + ":root\"", "\"dynamodb:GetItem\"", null),
+                got.get("Policy").asString());
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"abc", "11111111111", "111111111111"})
     void otherAccountBeatsEveryResourceCheck(String account) throws Exception {
