@@ -597,6 +597,36 @@ class EcsServiceDiscoveryRegistrarTest {
                 registrar.clientAliases(namespaceArn, List.of(svc), REGION));
     }
 
+    /**
+     * A pair a request checked is the service's from then on, though the service isn't stored yet: a second request
+     * claiming it meanwhile is refused, until the first lets it go.
+     */
+    @Test
+    void aClientAliasPairClaimedByARequestNotStoredYetIsRefusedUntilReleased() {
+        String namespaceName = uniqueName("scns");
+        createHttpService(namespaceName, "web");
+        String namespaceArn = registrar.namespaceArn(namespaceName, REGION);
+        String webArn = "arn:aws:ecs:" + REGION + ":000000000000:service/c/web-svc";
+        String apiArn = "arn:aws:ecs:" + REGION + ":000000000000:service/c/api-svc";
+
+        registrar.claimClientAliases(webArn, aliasedOn("front", "app", 80), namespaceArn, List.of(), List.of(),
+                REGION, "ClientException");
+        AwsException refused = assertThrows(AwsException.class, () -> registrar.claimClientAliases(apiArn,
+                aliasedOn("back", "app", 80), namespaceArn, List.of(), List.of(), REGION, "ClientException"));
+        assertEquals("ClientAlias app:80 is already used by service with discovery name front in namespace "
+                + namespaceArn, refused.getMessage());
+
+        registrar.releaseClientAliases(webArn);
+        registrar.claimClientAliases(apiArn, aliasedOn("back", "app", 80), namespaceArn, List.of(), List.of(),
+                REGION, "ClientException");
+        registrar.releaseClientAliases(apiArn);
+    }
+
+    private static Map<String, Object> aliasedOn(String discoveryName, String dnsName, int port) {
+        return Map.of("enabled", true, "services", List.of(Map.of("portName", "http", "discoveryName", discoveryName,
+                "clientAliases", List.of(Map.of("port", port, "dnsName", dnsName)))));
+    }
+
     @Test
     void theAliasAddressesFollowEcsRangeAcrossItsThirdOctet() {
         assertEquals("127.255.0.1", EcsServiceConnectProxy.aliasAddress(0));

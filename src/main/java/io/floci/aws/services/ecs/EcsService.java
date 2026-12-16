@@ -3288,10 +3288,12 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     if (discoveryRegistrar != null) {
                         discoveryRegistrar.deleteServiceConnectServices(svc.getServiceConnectResources());
                     }
+                    releaseClientAliases(svc.getServiceArn());
                     throw e;
                 }
             }
             services.put(key, svc);
+            releaseClientAliases(svc.getServiceArn());
             cluster.setActiveServicesCount(cluster.getActiveServicesCount() + 1);
             persistCluster(region, cluster);
             recordServiceDeployment(svc, taskDefinition, region);
@@ -3484,6 +3486,7 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                     svc.setServiceConnectConfiguration(serviceConnectConfiguration);
                     svc.setServiceConnectNamespaceArn(namespaceArn);
                     svc.setServiceConnectResources(serviceConnectResources);
+                    releaseClientAliases(svc.getServiceArn());
                 }
                 // After the Service Connect endpoints are in place, so the running tasks register in them too.
                 if (registriesChanged || !Objects.equals(endpointsBefore, serviceConnectResourcesOf(svc))
@@ -3866,7 +3869,8 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
      * Creates and deletes the Cloud Map services behind the Service Connect endpoints of the service
      * {@code serviceArn}, which {@code current} holds, to match {@code configuration} in the namespace it joined,
      * and returns them. A configuration ECS refuses is refused with {@code errorCode}: CreateService answers
-     * {@code ClientException} and UpdateService {@code InvalidParameterException} (measured on AWS).
+     * {@code ClientException} and UpdateService {@code InvalidParameterException} (measured on AWS). The
+     * configuration's client aliases are held for the service from then on, until {@link #releaseClientAliases}.
      */
     private List<ServiceConnectServiceResource> syncServiceConnectResources(String serviceArn,
                                                                             Map<String, Object> configuration,
@@ -3877,9 +3881,27 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
         if (discoveryRegistrar == null) {
             return new ArrayList<>();
         }
-        return discoveryRegistrar.syncServiceConnectServices(current,
-                EcsServiceDiscoveryRegistrar.discoveryNames(configuration, serviceArn), namespaceArn, region,
-                serviceArn, errorCode);
+        // Held until the caller stores the configuration, or gives it up: releaseClientAliases.
+        discoveryRegistrar.claimClientAliases(serviceArn, configuration, namespaceArn, current,
+                servicesInRegion(region), region, errorCode);
+        try {
+            return discoveryRegistrar.syncServiceConnectServices(current,
+                    EcsServiceDiscoveryRegistrar.discoveryNames(configuration, serviceArn), namespaceArn, region,
+                    serviceArn, errorCode);
+        } catch (RuntimeException e) {
+            discoveryRegistrar.releaseClientAliases(serviceArn);
+            throw e;
+        }
+    }
+
+    /**
+     * Lets go of the client aliases {@link #syncServiceConnectResources} held for the service, once its configuration
+     * is stored, or the request that checked it failed: the stored configuration holds them from then on.
+     */
+    private void releaseClientAliases(String serviceArn) {
+        if (discoveryRegistrar != null) {
+            discoveryRegistrar.releaseClientAliases(serviceArn);
+        }
     }
 
     // ── Tags ──────────────────────────────────────────────────────────────────
@@ -5639,13 +5661,15 @@ public class EcsService implements ContainerTeardown, ResourceProvider, Resettab
                         svc.getServiceConnectConfiguration(), svc.getServiceConnectNamespaceArn(),
                         serviceConnectResourcesOf(svc), region, "InvalidParameterException"));
             } catch (AwsException e) {
-                // A rollback cannot be refused: when a discovery name was taken meanwhile, the service
-                // goes back without endpoints rather than keep the failed deployment's.
+                // A rollback cannot be refused: when a discovery name or a client alias was taken meanwhile, the
+                // service goes back without endpoints rather than keep the failed deployment's.
                 LOG.warnv("Service {0} rolled back without its Service Connect endpoints: {1}",
                         svc.getServiceArn(), e.getMessage());
                 svc.setServiceConnectResources(syncServiceConnectResources(svc.getServiceArn(), null, null,
                         serviceConnectResourcesOf(svc), region, "InvalidParameterException"));
             }
+            // The restored configuration is the service's own already.
+            releaseClientAliases(svc.getServiceArn());
             // The restored deployment's tasks keep running: changed registries or endpoints get their instances back.
             // The failed deployment's are on their way out and are not registered in what the rollback restores.
             if (!Objects.equals(registriesBefore, svc.getServiceRegistries())
