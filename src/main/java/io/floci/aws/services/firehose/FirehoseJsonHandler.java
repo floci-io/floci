@@ -295,9 +295,13 @@ public class FirehoseJsonHandler {
         if (limitNode == null || limitNode.isNull()) {
             return null;
         }
-        if (!limitNode.isIntegralNumber() || !JsonNodes.canConvertToInt(limitNode)
-                || limitNode.asInt() < 1 || limitNode.asInt() > max) {
+        if (!limitNode.isIntegralNumber() || !JsonNodes.canConvertToLong(limitNode)) {
             throw new AwsException("ValidationException", "Limit must be between 1 and " + max + ".", 400);
+        }
+        String violation = SmithyValidationErrors.Violations.WITHOUT_VALUES
+                .outOfRange("limit", JsonNodes.longValue(limitNode), 1, max);
+        if (violation != null) {
+            throw SmithyValidationErrors.validationException(violation);
         }
         return limitNode.asInt();
     }

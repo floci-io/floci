@@ -3,6 +3,7 @@ package io.floci.aws.services.firehose;
 import io.floci.aws.testing.AwsTestClients;
 import io.floci.aws.testing.RestAssuredJsonUtils;
 import io.quarkus.test.junit.QuarkusTest;
+import io.restassured.response.Response;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import software.amazon.awssdk.regions.Region;
@@ -15,10 +16,9 @@ import software.amazon.awssdk.services.firehose.model.Tag;
 import software.amazon.awssdk.services.firehose.model.TagDeliveryStreamRequest;
 
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 
-import static io.restassured.RestAssured.given;
+import static io.floci.aws.testing.RestAssuredJsonUtils.awsAction;
 import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -27,8 +27,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 @QuarkusTest
 class FirehoseListTagsLimitIntegrationTest {
 
-    private static final String CONTENT_TYPE = "application/x-amz-json-1.1";
-    private static final String TARGET_PREFIX = "Firehose_20150804.";
+    private static final String TARGET = "Firehose_20150804";
 
     @BeforeAll
     static void configureRestAssured() {
@@ -38,41 +37,36 @@ class FirehoseListTagsLimitIntegrationTest {
     @Test
     void rejectsLimitsOutsideAwsModelRange() {
         String name = "tags-limit-" + UUID.randomUUID();
-        given()
-                .header("X-Amz-Target", TARGET_PREFIX + "CreateDeliveryStream")
-                .contentType(CONTENT_TYPE)
-                .body(Map.of("DeliveryStreamName", name))
-                .post("/")
+        awsAction(TARGET, "CreateDeliveryStream", "{\"DeliveryStreamName\":\"" + name + "\"}")
                 .then().statusCode(200);
-        given()
-                .header("X-Amz-Target", TARGET_PREFIX + "TagDeliveryStream")
-                .contentType(CONTENT_TYPE)
-                .body(Map.of("DeliveryStreamName", name, "Tags", List.of(Map.of("Key", "a", "Value", "1"))))
-                .post("/")
-                .then().statusCode(200);
+        try {
+            awsAction(TARGET, "TagDeliveryStream", "{\"DeliveryStreamName\":\"" + name
+                    + "\",\"Tags\":[{\"Key\":\"a\",\"Value\":\"1\"}]}")
+                    .then().statusCode(200);
 
-        for (long limit : List.of(0L, -1L, 51L, 4294967297L)) {
-            given()
-                    .header("X-Amz-Target", TARGET_PREFIX + "ListTagsForDeliveryStream")
-                    .contentType(CONTENT_TYPE)
-                    .body(Map.of("DeliveryStreamName", name, "Limit", limit))
-                    .post("/")
-                    .then().statusCode(400).body("__type", equalTo("ValidationException"));
+            for (String limit : List.of("0", "-1")) {
+                listTags(name, limit).then().statusCode(400)
+                        .body("__type", equalTo("ValidationException"))
+                        .body("message", equalTo("1 validation error detected: Value at 'limit' failed to "
+                                + "satisfy constraint: Member must have value greater than or equal to 1"));
+            }
+            for (String limit : List.of("51", "4294967297")) {
+                listTags(name, limit).then().statusCode(400)
+                        .body("__type", equalTo("ValidationException"))
+                        .body("message", equalTo("1 validation error detected: Value at 'limit' failed to "
+                                + "satisfy constraint: Member must have value less than or equal to 50"));
+            }
+            for (String limit : List.of("1", "50")) {
+                listTags(name, limit).then().statusCode(200).body("Tags", hasSize(1));
+            }
+        } finally {
+            awsAction(TARGET, "DeleteDeliveryStream", "{\"DeliveryStreamName\":\"" + name + "\"}");
         }
-        for (int limit : List.of(1, 50)) {
-            given()
-                    .header("X-Amz-Target", TARGET_PREFIX + "ListTagsForDeliveryStream")
-                    .contentType(CONTENT_TYPE)
-                    .body(Map.of("DeliveryStreamName", name, "Limit", limit))
-                    .post("/")
-                    .then().statusCode(200).body("Tags", hasSize(1));
-        }
-        given()
-                .header("X-Amz-Target", TARGET_PREFIX + "DeleteDeliveryStream")
-                .contentType(CONTENT_TYPE)
-                .body(Map.of("DeliveryStreamName", name))
-                .post("/")
-                .then().statusCode(200);
+    }
+
+    private static Response listTags(String name, String limit) {
+        return awsAction(TARGET, "ListTagsForDeliveryStream",
+                "{\"DeliveryStreamName\":\"" + name + "\",\"Limit\":" + limit + "}");
     }
 
     @Test
@@ -89,6 +83,9 @@ class FirehoseListTagsLimitIntegrationTest {
                         ListTagsForDeliveryStreamRequest.builder().deliveryStreamName(name).limit(limit).build()));
                 assertEquals(400, e.statusCode());
                 assertEquals("ValidationException", e.awsErrorDetails().errorCode());
+                assertEquals("1 validation error detected: Value at 'limit' failed to satisfy constraint: "
+                        + "Member must have value " + (limit < 1 ? "greater than or equal to 1" : "less than or equal to 50"),
+                        e.awsErrorDetails().errorMessage());
             }
             assertEquals(1, firehose.listTagsForDeliveryStream(ListTagsForDeliveryStreamRequest.builder()
                     .deliveryStreamName(name).limit(50).build()).tags().size());
