@@ -39,7 +39,7 @@ class BedrockGlobalProfileIamEnforcementIntegrationTest {
     private static final String PROFILE_ARN =
             "arn:aws:bedrock:us-east-1:" + ACCOUNT + ":inference-profile/" + GLOBAL_PROFILE;
     private static final String REGIONLESS_MODEL_ARN = "arn:aws:bedrock:::foundation-model/" + MODEL;
-    // Floci still checks inference naming no project on the account's default project, which AWS does not.
+    // Inference naming no project is also checked on the account's default project, as the API reference says.
     private static final String DEFAULT_PROJECT_ARN = "arn:aws:bedrock:*:" + ACCOUNT + ":project/default";
 
     @RegisterExtension
