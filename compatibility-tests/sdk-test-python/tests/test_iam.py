@@ -408,3 +408,53 @@ class TestIAMUserPolicy:
             iam_client.detach_user_policy(UserName=user_name, PolicyArn=policy_arn)
             iam_client.delete_user(UserName=user_name)
             iam_client.delete_policy(PolicyArn=policy_arn)
+
+
+class TestIAMPolicyStatementShape:
+    """A Statement that is no statement is a syntax error, inline and managed alike."""
+
+    @staticmethod
+    def _document(statement):
+        return json.dumps({"Version": "2012-10-17", "Statement": statement})
+
+    @staticmethod
+    def _assert_syntax_error(exc_info):
+        response = exc_info.value.response
+        assert response["Error"]["Code"] == "MalformedPolicyDocument"
+        assert response["Error"]["Message"] == "Syntax errors in policy."
+        assert response["ResponseMetadata"]["HTTPStatusCode"] == 400
+
+    @pytest.mark.parametrize(
+        "statement",
+        [
+            "Allow",
+            [{"Effect": "Maybe", "Action": "s3:GetObject", "Resource": "*"}],
+        ],
+    )
+    def test_put_user_policy_refuses_statement_and_stores_nothing(
+        self, iam_client, unique_name, statement
+    ):
+        """PutUserPolicy refuses a non-object Statement or an undefined Effect."""
+        user_name = f"pytest-user-{unique_name}"
+        iam_client.create_user(UserName=user_name)
+        try:
+            with pytest.raises(ClientError) as exc_info:
+                iam_client.put_user_policy(
+                    UserName=user_name,
+                    PolicyName="bad",
+                    PolicyDocument=self._document(statement),
+                )
+            self._assert_syntax_error(exc_info)
+            assert iam_client.list_user_policies(UserName=user_name)["PolicyNames"] == []
+        finally:
+            iam_client.delete_user(UserName=user_name)
+
+    @pytest.mark.parametrize("statement", ["Allow", []])
+    def test_create_policy_refuses_statement(self, iam_client, unique_name, statement):
+        """CreatePolicy refuses a non-object Statement and an empty list."""
+        with pytest.raises(ClientError) as exc_info:
+            iam_client.create_policy(
+                PolicyName=f"pytest-bad-policy-{unique_name}",
+                PolicyDocument=self._document(statement),
+            )
+        self._assert_syntax_error(exc_info)
