@@ -463,8 +463,14 @@ class ApplicationAutoScalingIntegrationTest {
             .body("{ \"ServiceNamespace\": \"ecs\", \"MaxResults\": 10 }")
         .when().post("/").then().statusCode(200);
 
+        for (long size : List.of(11L, 50L, 1000L, 2147483647L)) {
+            call("DescribeScalingPolicies")
+                .body("{ \"ServiceNamespace\": \"ecs\", \"MaxResults\": %d }".formatted(size))
+            .when().post("/").then().statusCode(200);
+        }
+
         call("DescribeScalingPolicies")
-            .body("{ \"ServiceNamespace\": \"ecs\", \"MaxResults\": 11 }")
+            .body("{ \"ServiceNamespace\": \"ecs\", \"MaxResults\": 0 }")
         .when().post("/").then().statusCode(400)
             .body("__type", equalTo("ValidationException"));
     }
